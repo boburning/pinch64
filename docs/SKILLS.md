@@ -1,0 +1,133 @@
+# Repository agent skills
+
+The repository skills provide focused investigation workflows over existing
+Pinch64 contracts and tools. They do not choose the backlog, change authorization,
+replace independent review, or define another emulator API. [AGENTS.md](../AGENTS.md)
+owns shared instructions; technical guides own contracts; Issues and Project #3
+own work; a runner prompt owns the immediate objective.
+
+## Workflows and activation
+
+Use a workflow when its description matches a concrete task. Read only the
+relevant linked sections. Ordinary changes need no specialist invocation.
+These five workflows are retained as a bounded initial library after paired
+instruction evaluations. The sample showed fewer tool calls at group level,
+not a general accuracy or speed improvement. Native provider qualification and
+per-workflow utility remain open in
+[#641](https://github.com/boburning/pinch64/issues/641).
+
+| Skill | Use it for | Boundary |
+| --- | --- | --- |
+| [pinch64-divergence](../.agents/skills/pinch64-divergence/SKILL.md) | A reproducible wrong guest observation or execution/restore disagreement | Localize evidence before a generalized fix; covers unified execution boundaries without inventing future backends. |
+| [pinch64-conformance](../.agents/skills/pinch64-conformance/SKILL.md) | An uncertain hardware expectation or a hardware-derived regression | Independent derivation and the existing test owner; not every Rust test. |
+| [pinch64-performance](../.agents/skills/pinch64-performance/SKILL.md) | A measured slowdown or optimization adoption claim | Artifact identity, equivalent guest work and attributable costs; not a mandatory profiling pass. |
+| [pinch64-session](../.agents/skills/pinch64-session/SKILL.md) | Public diagnostic qualification or graphics/input/progress recovery across guest and host | Uses available case, SDL and Qt paths; no dependency on unfinished renderer checkpoints or future platforms. |
+| [pinch64-qml](../.agents/skills/pinch64-qml/SKILL.md) | Concrete Qt Quick state, focus, dialog or native-bridge behavior | A corrected Qt adaptation, not a visual redesign or generic code-review framework. |
+
+Game compatibility, saved progress and graphics investigations use the relevant
+boundary above. Architecture/prior-art evaluation, dependency selection,
+work coordination/delivery, release qualification and documentation reconciliation
+stay with their existing guides. Add a separate skill only after a recurring
+task demonstrates a gap that these workflows and normal model judgment do not cover.
+
+## Discovery and invocation
+
+Canonical source is `.agents/skills/<name>/`. Generated ordinary-file copies in
+`.claude/skills/<name>/` expose the same bytes to Claude. Edit only canonical
+files; the check below rejects drift. No runtime generator, global install,
+network fetch, hook or personal memory is required. Both roots are versioned,
+so isolated worktrees receive the version on their branch. Repository LF
+attributes keep the source/license fingerprints stable across checkouts.
+
+| Client | Native repository location | Explicit invocation |
+| --- | --- | --- |
+| Codex CLI/IDE | `.agents/skills`, discovered from the working directory toward the repository root | `$pinch64-performance` or select it with `/skills` |
+| Claude Code | `.claude/skills/<name>/SKILL.md` | `/pinch64-performance` |
+| Other Agent Skills clients | Use their supported repository mechanism or explicitly read the canonical SKILL.md | Verify actual loading; do not infer it from a model name. |
+
+See [OpenAI skill discovery](https://learn.chatgpt.com/docs/build-skills) and
+[Claude skill discovery](https://code.claude.com/docs/en/skills).
+Start a fresh session after adding a skill if the client caches its catalog.
+Provider trust, permissions and supported version still apply. A cloud session
+needs the repository attached/checked out; some older Claude project threads and
+self-hosted environments have [documented exceptions](https://code.claude.com/docs/en/claude-projects#what-threads-pick-up-from-your-repositories).
+A web chat with a GitHub connector alone does not prove repository skill discovery.
+
+Symlinks were considered and tested. With `core.symlinks=false`, Git materializes
+a directory link as a text file and the linked skill cannot be read. Generated
+ordinary files avoid this prerequisite on Windows without a synchronization
+service or independently maintained instructions. Native Windows and provider
+invocation still require their own observations; see the evaluation record.
+
+## Authoring and maintenance
+
+Run from the checkout root with Python 3.9 or newer:
+
+```sh
+python3 -I tools/skills/maintain.py --write
+python3 -I tools/skills/maintain.py
+python3 -I -B -m unittest discover -s tools/skills
+```
+
+Use `python` where that is the Python 3 executable on Windows. `--write` refreshes
+known generated files; it refuses unexpected components and never deletes extra
+files. Inspect and remove a retired skill's generated files explicitly. Run the
+check in a fresh checkout/worktree when changing discovery infrastructure.
+`Required` checks content, local file references, provenance pin formats, the
+retained license digest and exact mirror equality, plus the checker's failure
+paths. It does not fetch or reverify the upstream source digest, invoke
+a model or prove useful activation. The check validates this library's small
+profile, not every feature of the Agent Skills specification.
+
+Keep only standard `name` and `description` frontmatter, with a plain matching
+name and a JSON-quoted single-line description (valid YAML). Keep workflow bodies
+short and link authoritative documentation. The current profile permits only
+SKILL.md and a retained LICENSE.txt: adding executable resources, hooks, tool
+permissions or dependencies needs a concrete benefit and normal review before
+expanding it. Optional provider UI metadata is unnecessary for these workflows.
+
+The implementation owner of a skill change owns its evaluation, provenance,
+generated copies and delivery. Use existing dependency triage to inspect relevant
+upstream changes; do not auto-update external instructions. Compare the pinned
+source and license, review every adopted instruction/resource, recheck the
+affected positive and negative tasks, and record the new disposition in the PR.
+An upstream repository's reputation or license does not make its instructions
+project authority. Apply [instruction trust](DEVELOPMENT.md#instruction-trust-and-policy-changes)
+and [dependency adoption](DEPENDENCIES.md#agent-workflow).
+
+## Third-party provenance
+
+`pinch64-qml` adapts selected workflow ideas from
+[The Qt Company's qt-qml](https://github.com/TheQtCompanyRnD/agent-skills/blob/6b14b705c2cda548cf7d40d0473320ffea5bb642/skills/qt-qml/SKILL.md).
+The [provenance record](../tools/skills/provenance.json) pins its source revision,
+source digest and [complete BSD-3-Clause notice](../.agents/skills/pinch64-qml/LICENSE.txt).
+The generated Claude copy retains that notice. No Qt scripts, linters, MCP
+servers, plugin configuration or installers are incorporated.
+
+The adaptation narrows activation to native player behavior, uses Pinch64's
+existing tools, and removes blanket style, approval and reporting rules.
+It corrects upstream claims about readonly binding reevaluation, clipping and
+item opacity against primary Qt documentation linked in the skill. Original
+Pinch64 workflow text and tooling follow [COPYING.md](../COPYING.md).
+No endorsement by The Qt Company is implied.
+
+## Evaluation and scope
+
+The [research and evaluation record](audits/2026-12-11-agent-skills.md) documents
+candidate dispositions, evidence and outstanding provider checks. Repeat
+representative tasks in fresh sessions on identical source/input/binary artifacts,
+with and without the candidate workflow. Keep expected answers away from solvers.
+Include ordinary tasks that should not load a specialist. Retain a workflow for
+material outcome or efficiency value, not merely instruction compliance.
+
+Distinguish task results, native discovery, implicit activation and explicit
+invocation. Record actual model/provider/version, host, commands and limits.
+Report tokens and timing only when observed. A small exploratory sample has no
+statistical confidence, and instruction size is not measured token savings.
+Use the existing issue for unavailable environments rather than adding a hosted
+evaluation platform or paid service.
+
+Use the committed [task prompts, criteria and results](../tools/skills/evals/README.md)
+for the next comparison. Review individual utility during normal use: narrow or
+remove a workflow that repeatedly adds reading without improving evidence or
+reducing work. The initial group result is not a permanent retention exemption.
