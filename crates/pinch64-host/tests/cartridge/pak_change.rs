@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use pinch64_host::PakChange;
+
+const RESULTS: u32 = 0xa80;
+const STATUS: u32 = 0xb00;
+const READ_CARD: u32 = STATUS + 0x40;
+const READ_RUMBLE: u32 = STATUS + 0x80;
+const WRITE_CARD: u32 = STATUS + 0xc0;
+const START_MOTOR: u32 = STATUS + 0x100;
+
+/// Probe once per field, with all SI exchanges finished before the next
+/// scanout starts. Keep a count in RDRAM to observe uninterrupted execution.
+fn pak_probe(port: usize) -> Guest {
+    let mut guest = Guest::default().video();
+    guest.data.push((EXCHANGE, exchange_routine()));
+    let skip = vec![0; port];
+    let mut card = [0x80; 37];
+    card[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
+    let mut motor = [1; 37];
+    motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
+    let packets: [(u32, &[u8], usize); 5] = [
+        (STATUS, &[1, 3, 0], 3),
+        (READ_CARD, &[3, 33, 2, 0x7f, 0xec], 33),
+        (READ_RUMBLE, &[3, 33, 2, 0x80, 0x01], 33),
+        (WRITE_CARD, &card, 1),
+        (START_MOTOR, &motor, 1),
+    ];
+    for (frame, packet, reply_bytes) in packets {
+        guest
+            .data
+            .push((frame, pif_frame(&[&skip[..], packet].concat(), reply_bytes)));
+    }
+
+    guest.code.extend([
+        0x3c0d_a000, // t5 = uncached RDRAM
+        0x3c0b_a440, // t3 = VI
+        0x340c_0064, // t4 = half-line 100, after the field starts at 36
+    ]);
+    let top = guest.code.len();
+    guest.code.extend([
+        0x8d6e_0010, // lw t6, VI_V_CURRENT
+        0x15cc_fffe, // bne t6, t4, wait for half-line 100
+        0,
+    ]);
+    let exchanges: [(u32, &[u32]); 6] = [
+        (STATUS, &[5]),
+        (STATUS, &[5]),
+        (READ_CARD, &[5, 37]),   // first byte and CRC
+        (READ_RUMBLE, &[5, 37]), // first byte and CRC
+        (WRITE_CARD, &[]),
+        (START_MOTOR, &[37]), // reply CRC
+    ];
+    let jal = 0x0c00_0000 | kseg0(EXCHANGE) >> 2 & 0x03ff_ffff;
+    let mut result = RESULTS;
+    for (frame, offsets) in exchanges {
+        guest.code.extend([jal, 0x3404_0000 | frame]); // a0 = frame
+        for &offset in offsets {
+            guest.code.extend([
+                0x91ae_0000 | (REPLY + port as u32 + offset), // lbu t6, reply byte
+                0xa1ae_0000 | result,                         // sb t6, result byte
+            ]);
+            result += 1;
+        }
+    }
+    guest.code.extend([
+        0x91ae_0000 | result, // lbu t6, probe count
+        0x25ce_0001,          // addiu t6, t6, 1
+        0xa1ae_0000 | result, // sb t6, probe count
+        0x8d6e_0010,          // lw t6, VI_V_CURRENT
+        0x11cc_fffe,          // beq t6, t4, wait until the line changes
+        0,
+    ]);
+    let back = top as i32 - guest.code.len() as i32 - 1;
+    guest.code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    guest
+}
+
+#[test]
+fn a_running_guest_sees_controller_pak_removal_and_rumble_insertion() {
+    for port in [0, 3] {
+        let mut session = pak_probe(port).boot();
+        let probe = |session: &mut CartridgeSession, expected: [u8; 8]| {
+            assert_eq!(
+                session.run_field_with_ports([Some(ControllerState::default()); 4]),
+                CartridgeField::Field
+            );
+            assert_eq!(
+                session.machine().observe_bytes(PhysicalAddress(RESULTS), 8),
+                Some(expected.as_slice()),
+                "port {}",
+                port + 1
+            );
+        };
+        let rumble = |session: &CartridgeSession| {
+            if port == 0 {
+                session.rumble()
+            } else {
+                session.extra_rumble(port)
+            }
+        };
+
+        probe(&mut session, [0; 8]); // before the first probe's VI line
+        let mut contents = Box::new([0x5a; CONTROLLER_PAK_BYTES]);
+        contents[PAK_COUNTER..].fill(0xfe);
+        assert_eq!(
+            session.change_pak(port, PakChange::InsertController(&contents)),
+            Ok(None)
+        );
+        // Info twice; Card byte and CRC; Rumble ID and CRC; motor-write CRC;
+        // guest probe count. CRCs follow libdragon's joybus_accessory.c, as
+        // recorded in pinch64-core's cartridge_controller_pak.rs.
+        probe(&mut session, [3, 1, 0xfe, 0xe1, 0, 0, 0xeb, 1]);
+
+        let removed = session.change_pak(port, PakChange::Remove).unwrap();
+        contents[PAK_COUNTER..].fill(0x80); // the guest's committed block
+        assert_eq!(removed, Some(contents));
+        probe(&mut session, [2, 2, 0, 0xff, 0, 0xff, 0x14, 2]);
+
+        assert_eq!(session.change_pak(port, PakChange::InsertRumble), Ok(None));
+        assert_eq!(rumble(&session), Some(false));
+        probe(&mut session, [3, 1, 0, 0, 0x80, 0xb8, 0xeb, 3]);
+        assert_eq!(rumble(&session), Some(true));
+    }
+}

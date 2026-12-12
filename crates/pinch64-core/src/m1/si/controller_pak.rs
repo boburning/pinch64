@@ -71,6 +71,14 @@ impl ControllerPak {
         }
     }
 
+    pub(super) fn into_contents(self) -> Option<Box<[u8; CONTROLLER_PAK_BYTES]>> {
+        match self.kind {
+            Kind::Memory(bytes) => Some(bytes),
+            Kind::Rumble { .. } => None,
+            Kind::Transfer(_) => unreachable!("Transfer Paks require separate media handling"),
+        }
+    }
+
     pub(super) fn contents(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         match &self.kind {
             Kind::Memory(bytes) => Some(bytes),

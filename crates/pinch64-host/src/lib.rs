@@ -35,6 +35,7 @@ pub use pacing::{Pacer, pace_for};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
+pub use pinch64_core::{PakChange, PakChangeError};
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
 pub use storage::{WriteStateError, check_output_paths, write_owned_state, write_state};

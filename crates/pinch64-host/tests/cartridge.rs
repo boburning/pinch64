@@ -15,6 +15,9 @@ use pinch64_host::{
     CartridgeSession, GameBoyCartridge, Halt, LaunchHardware, RestoreError,
 };
 
+#[path = "cartridge/pak_change.rs"]
+mod pak_change;
+
 const COMPAT_IPL3: &[u8; 4096] =
     include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
 /// The compatibility IPL3 copies the payload here and jumps to its start.

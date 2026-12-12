@@ -2495,6 +2495,16 @@ RD64B checks each prepared packet's command, with the same exit.
 A 6105/7105 boot, which answers the PIF challenge, appends `JCHL` and
 a zero byte. Other boots keep their digest.
 
+For manual changes during play, `CartridgeSession::change_pak` accepts
+one removal or insertion on any of the four ports between requests.
+It refuses a halted session, an unfinished tick, a pending SI DMA or direct
+PIF write, an occupied insertion, an empty removal or a Transfer Pak.
+Removal returns the outgoing Controller Pak bytes. The adapter must preserve
+progress and stop host vibration. Run the guest with the slot empty to
+observe removal before a separate insertion. Polls then observe the new
+insertion latch followed by ordinary access. A change does not reset the
+machine or advance guest time.
+
 The empty controller channels and a cartridge with no modeled serial
 peripheral set RX bit 7 and retain the prepared response bytes for any
 well-formed handshake that requests a reply. Its command byte does not require a
@@ -2527,7 +2537,7 @@ CRC. Identify reports a bad address CRC in the previous controller command
 using status bit 2. A skipped PIF handshake leaves that status alone.
 Writes update the Pak at RD64B issue. `cartridge_controller_pak` exposes
 committed bytes for a subsequent launch. Ports 2–4 have their own slots,
-described with the controller ports above. Formatting, port-1 Pak hotplug, accessories
+described with the controller ports above. Formatting, accessories
 other than the Rumble Pak below, and adapter persistence are outside this
 profile.
 
