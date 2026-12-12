@@ -37,8 +37,15 @@ pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 pub const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: u32 = 32;
 pub const RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO: u32 = 34;
 pub const RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: u32 = 35;
+pub const RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: u32 = 65583;
 pub const RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK: u32 = 62;
 pub const RETRO_ENVIRONMENT_GET_THROTTLE_STATE: u32 = 65607;
+pub const retro_av_enable_flags_RETRO_AV_ENABLE_VIDEO: retro_av_enable_flags = 1;
+pub const retro_av_enable_flags_RETRO_AV_ENABLE_AUDIO: retro_av_enable_flags = 2;
+pub const retro_av_enable_flags_RETRO_AV_ENABLE_FAST_SAVESTATES: retro_av_enable_flags = 4;
+pub const retro_av_enable_flags_RETRO_AV_ENABLE_HARD_DISABLE_AUDIO: retro_av_enable_flags = 8;
+pub const retro_av_enable_flags_RETRO_AV_ENABLE_DUMMY: retro_av_enable_flags = 2147483647;
+pub type retro_av_enable_flags = core::ffi::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct retro_controller_description {
