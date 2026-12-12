@@ -126,6 +126,7 @@ fn conflict_path(path: &Path, reserved: &[(PathBuf, PathBuf)]) -> Result<PathBuf
 
 struct SaveTarget {
     path: PathBuf,
+    matches_baseline: bool,
     #[cfg(target_os = "linux")]
     _lock: std::fs::File,
 }
@@ -218,6 +219,7 @@ impl<'a> SaveFile<'a> {
             if current.is_none() || current == self.on_disk {
                 return Ok(SaveTarget {
                     path: target,
+                    matches_baseline: current == self.on_disk,
                     #[cfg(target_os = "linux")]
                     _lock: lock,
                 });
@@ -260,8 +262,8 @@ impl SaveFile<'_> {
             .persisted
             .as_deref()
             .and_then(|bytes| bytes.get(..compared));
-        if persisted == current.get(..compared) {
-            self.error = None;
+        let unchanged = persisted == current.get(..compared);
+        if unchanged && self.error.is_none() {
             return Ok(());
         }
         match self.path {
@@ -269,6 +271,13 @@ impl SaveFile<'_> {
                 let target = self
                     .target(path)
                     .inspect_err(|e| self.error = Some(e.clone()))?;
+                // A failed attempt may have stopped before comparing bytes.
+                // A guest revert clears the error only after confirming the
+                // same baseline. Diversion clears persisted for the new name.
+                if unchanged && self.persisted.is_some() && target.matches_baseline {
+                    self.error = None;
+                    return Ok(());
+                }
                 let written = write_state(&target.path, current);
                 // The file now holds these bytes, even when only the directory
                 // sync after the replacement failed.

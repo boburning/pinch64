@@ -1136,6 +1136,40 @@ fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
     assert_eq!(std::fs::read(conflict).unwrap(), ours);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_revert_during_contention_must_still_check_the_winners_save() {
+    let dir = out_dir("desktop-control-contested-revert");
+    let save = dir.join("game.sav");
+    let original = [0xff; 32 * 1024];
+    std::fs::write(&save, original).unwrap();
+    let desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(true),
+        &["--save", save.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+    let writer = std::fs::File::open(&save).unwrap();
+    writer.try_lock().unwrap();
+    // The guest writes SAVED and then restores the original bytes. The
+    // other session has not yet published, so neither is confirmed.
+    let step = client.step(60);
+    assert!(step["files"][0]["error"].is_string(), "lost pending write");
+    let theirs = [0x32; 32 * 1024];
+    let stage = dir.join("other");
+    std::fs::write(&stage, theirs).unwrap();
+    std::fs::rename(stage, &save).unwrap();
+    drop(writer);
+    let step = client.step(1);
+    let conflict = save.with_added_extension("conflict");
+    assert_eq!(step["files"][0]["conflict"], json!(conflict));
+    assert_eq!(step["files"][0]["error"], Value::Null);
+    desktop.quit(&mut client);
+    assert_eq!(std::fs::read(save).unwrap(), theirs);
+    assert_eq!(std::fs::read(conflict).unwrap(), original);
+}
+
 #[test]
 fn a_failed_save_write_is_reported_to_the_client_until_it_succeeds() {
     let dir = out_dir("desktop-control-save-failure");

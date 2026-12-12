@@ -144,7 +144,10 @@ current name. A first write locks the containing directory and rechecks
 absence, so simultaneous first writes in that directory can briefly contend.
 A busy destination follows the same field retry and final error path as a
 failed write. Keep the session running until pending writes clear. Check the
-reported conflict path before restarting. Keep directories and links stable.
+reported conflict path before restarting. Reverting to a previous guest
+value after a failed write still requires a fresh check of the destination.
+Keep directories and links stable. Reserve staging names (`FILE.partial`
+and `.pinch64-*.partial`) for the writer across all sessions.
 This coordination was exercised on local Linux storage. Other platforms,
 Qt profile locks, external editors and network or synchronized storage do
 not share this guarantee.
