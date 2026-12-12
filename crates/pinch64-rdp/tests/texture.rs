@@ -205,6 +205,58 @@ fn copy_mode_texture_rectangle_copies_texels_verbatim() {
     );
 }
 
+#[test]
+fn standalone_uploads_between_draws_replace_only_the_source_texels() {
+    const WIDTH: u32 = 8;
+    const ROWS: u32 = 3;
+    let mut rdp = Rdp::new_for_host_tile_probe(pinch64_rdp::RDRAM_BASE_BYTES, false).unwrap();
+    write_texture(&mut rdp, WIDTH, ROWS);
+    let guard = SENTINEL.to_be_bytes().repeat((FB_WIDTH * ROWS) as usize);
+    rdp.rdram().unwrap().write(FB as usize, &guard).unwrap();
+    submit(
+        &mut rdp,
+        &[
+            set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
+            set_scissor(0, 0, px(FB_WIDTH - 1), px(ROWS)),
+            set_other_modes_cycle(CYCLE_COPY),
+            set_tile(FORMAT_RGBA, SIZE_16, 2, 0, 0),
+        ],
+    );
+
+    for y in 0..ROWS {
+        let source = TEX + y * WIDTH * 2;
+        submit(
+            &mut rdp,
+            &[
+                set_texture_image(FORMAT_RGBA, SIZE_16, WIDTH, source),
+                load_tile(0, 0, 0, px(WIDTH - 1), 0),
+                sync_load(),
+            ],
+        );
+        // Observe TMEM before drawing to force a separate upload-only pass.
+        let tmem = rdp.tmem().unwrap();
+        for x in 0..WIDTH {
+            let offset = (2 * x) as usize;
+            assert_eq!(tmem[offset..offset + 2], texel(x, y).to_be_bytes());
+        }
+        let rect = texture_rectangle(0, (0, px(y), px(WIDTH - 1), px(y)), (0, 0, 4 << 10, 0));
+        submit_words(&mut rdp, &[&rect, &sync_full()]);
+    }
+
+    let rdram = rdp.rdram().unwrap();
+    for y in 0..ROWS {
+        for x in 0..FB_WIDTH {
+            let expected = if x < WIDTH { texel(x, y) } else { SENTINEL };
+            let address = FB + (y * FB_WIDTH + x) * 2;
+            assert_eq!(
+                rdram.read_u16(address as usize).unwrap(),
+                expected,
+                "({x}, {y})"
+            );
+        }
+    }
+}
+
 /// Nintendo 64 Programming Manual §13.9 documents that texture loads set the
 /// tile bounds. COPY uses texture-image coordinates relative to the tile's
 /// origin (§13.3). The empty transfers leave the loaded texels in place.

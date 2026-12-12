@@ -1,0 +1,12 @@
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -2263,7 +2263,8 @@
+ 	if (need_render_pass)
+ 		submit_depth_blend(cmd, need_tmem_upload ? *tmem_instances : *tmem, false, false);
+ 
+-	if (!caps.ubershader)
++	// Only tile binning writes indirect counts. TMEM uploads leave them clear.
++	if (need_render_pass && !caps.ubershader)
+ 		clear_indirect_buffer(cmd);
+ 
+ 	if (render_pass_is_upscaled())
