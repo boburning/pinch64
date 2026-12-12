@@ -440,6 +440,9 @@ impl Cadence {
 struct Cartridge {
     cadence: Cadence,
     session: CartridgeSession,
+    /// Created at load. No machine has submitted work to this device yet.
+    #[cfg(feature = "rdp")]
+    initial_renderer: Option<host::Renderer>,
     /// `RETRO_MEMORY_SAVE_RAM` (see [`save`]): the frontend writes the save
     /// file it loaded into it after `retro_load_game`, and it holds the
     /// committed save after every run and reset.
@@ -456,17 +459,17 @@ struct Cartridge {
     game_boy: Option<GameBoyMemory>,
 }
 
-// SAFETY: with `pinch64-host`'s `rdp` feature, `CartridgeSession` can hold a
-// paraLLEl-RDP `Renderer`, whose Vulkan state is not `Send`; that is its only
-// part that is not. Vulkan objects need only external synchronization, which
+// SAFETY: with `rdp`, the paraLLEl-RDP renderer is held first by Cartridge
+// and then by its session. Its Vulkan state is not Send.
+// Vulkan objects need only external synchronization, which
 // the frontend lock provides: the renderer is reached only through
 // `FRONTEND`, never concurrently. paraLLEl's only per-thread state in use
 // here is its thread index (its logging and trace thread-locals are never
 // set): the device uses one index, every thread that registers takes
 // index 0, and an unregistered thread falls back to 0 with a log line, so use
 // from another thread stays memory-safe. Libretro calls entry points from one
-// thread (module contract), so no such log is expected. A cold boot creates a
-// new device on its calling thread. Dropping the renderer idles and joins its
+// thread (module contract), so no such log is expected.
+// Dropping the renderer idles and joins its
 // own threads from any thread. The rest of a `Cartridge` is `Send`
 // (`FrontendMemory` states why).
 unsafe impl Send for Cartridge {}
@@ -499,6 +502,8 @@ impl Cartridge {
         let mut cartridge = Self {
             cadence: Cadence::default(),
             session,
+            #[cfg(feature = "rdp")]
+            initial_renderer: None,
             save_memory,
             started: false,
             pak,
@@ -602,8 +607,8 @@ impl Cartridge {
     }
 
     /// Adopt frontend memory before the first field. A reset before that
-    /// field also selects the final accessories. Install board and first
-    /// Pak together so the renderer is rebuilt at most once.
+    /// field also selects the final accessories. Install the board and first
+    /// Pak together before the renderer is attached.
     fn start(&mut self, reset: Option<[PakChoice; PORTS]>) {
         let choices = reset.unwrap_or(self.pak);
         let board = self.save_memory.board();
@@ -1231,6 +1236,8 @@ pub unsafe extern "C" fn retro_run() {
     }
     let outputs = requested_outputs(current.environment);
     let updated_paks = PakChoice::updates(current.environment);
+    #[cfg(feature = "rdp")]
+    let mut renderer_refused = false;
     let mut pak_notice = None;
     let mut pak_report = None;
     let mut callbacks = *callbacks();
@@ -1268,6 +1275,12 @@ pub unsafe extern "C" fn retro_run() {
             Some(Content::Cartridge(cartridge)) => {
                 if !cartridge.started {
                     cartridge.start(None);
+                }
+                // Save adoption and any resets before this first request can
+                // replace the machine. Only the final one needs the device.
+                #[cfg(feature = "rdp")]
+                if let Some(renderer) = cartridge.initial_renderer.take() {
+                    renderer_refused = !cartridge.session.attach_renderer(renderer);
                 }
                 let before = cartridge.pak;
                 let requested = updated_paks.unwrap_or(cartridge.pending_paks);
@@ -1312,6 +1325,13 @@ pub unsafe extern "C" fn retro_run() {
     };
 
     set_rumbles(callbacks.rumble, rumble);
+    #[cfg(feature = "rdp")]
+    if renderer_refused {
+        warn(
+            callbacks.log,
+            c"Pinch64: the session refused the RDP renderer; a guest that draws will stop\n",
+        );
+    }
     if let Some((requested, active, pending)) = pak_report
         && let Ok(line) = std::ffi::CString::new(format!(
             "Pinch64: Paks 1-4 requested {requested:?}, active {active:?}, waiting for SI {pending:?}\n"
@@ -1461,20 +1481,20 @@ fn cartridge_frame(
     None
 }
 
-/// Attach the interim renderer (see [`cartridge_frame`]) to a new session;
+/// Prepare the interim renderer (see [`cartridge_frame`]) at load;
 /// a report when there is none, so a guest that draws will stop.
 #[cfg(feature = "rdp")]
-fn attach_renderer(session: &mut CartridgeSession) -> Option<String> {
-    let renderer = if session.hardware().expansion_pak {
+fn prepare_renderer(cartridge: &mut Cartridge) -> Option<String> {
+    let renderer = if cartridge.session.hardware().expansion_pak {
         host::Renderer::with_expansion_pak()
     } else {
         host::Renderer::new()
     };
     match renderer {
-        Ok(renderer) => (!session.attach_renderer(renderer)).then(|| {
-            "Pinch64: the session refused the RDP renderer; a guest that draws will stop\n"
-                .to_owned()
-        }),
+        Ok(renderer) => {
+            cartridge.initial_renderer = Some(renderer);
+            None
+        }
         Err(error) => Some(format!(
             "Pinch64: no RDP renderer ({error}); a guest that draws will stop\n"
         )),
@@ -1482,7 +1502,7 @@ fn attach_renderer(session: &mut CartridgeSession) -> Option<String> {
 }
 
 #[cfg(not(feature = "rdp"))]
-fn attach_renderer(_: &mut CartridgeSession) -> Option<String> {
+fn prepare_renderer(_: &mut Cartridge) -> Option<String> {
     Some("Pinch64: built without the rdp feature; a guest that draws will stop\n".to_owned())
 }
 
@@ -1921,11 +1941,12 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         let (hardware, conflict) = launch_hardware(&image, requested);
         missing_expansion = conflict;
         CartridgeSession::boot_image(image, None, hardware, accessory)
-            .map(|mut session| {
-                if let Some(report) = attach_renderer(&mut session) {
+            .map(|session| {
+                let mut cartridge = Box::new(Cartridge::new(session, choice, game_boy));
+                if let Some(report) = prepare_renderer(&mut cartridge) {
                     warn_text(&report);
                 }
-                Content::Cartridge(Box::new(Cartridge::new(session, choice, game_boy)))
+                Content::Cartridge(cartridge)
             })
             .map_err(|error| format!("the cartridge was not loaded: {error}"))
     } else {
