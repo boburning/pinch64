@@ -391,7 +391,8 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 		{
 			// Release the staging buffer and fence before rotating the frame context.
 			RDP::VIScanoutBuffer scanout;
-			rdp->processor->scanout_async_buffer(scanout);
+			if (!rdp->processor->scanout_async_buffer(scanout))
+				return P64_RDP_ALLOCATION_FAILED;
 			if (scanout.width && scanout.height)
 			{
 				if (!scanout.buffer || !scanout.fence || !scanout.fence->wait_timeout(UINT64_MAX))

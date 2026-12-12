@@ -47,6 +47,7 @@ fn main() {
         "native/continuation.patch",
         "native/texture-load-tile-state.patch",
         "native/host-import.patch",
+        "native/vi-staging-allocation.patch",
     ];
     let granite_patches = [
         "native/host-texture-allocation.patch",

@@ -478,6 +478,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [Granite allocation patch](../crates/pinch64-rdp/native/host-texture-allocation.patch) ·
   [RDP word interleave](https://hcs64.com/files/RDP_COMMANDS.pdf#page=9) ·
   [Vulkan host-write ordering](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-submission-host-writes)
+- **VI staging allocation.** The pinned scanout helper can receive an empty
+  Vulkan staging handle. The
+  [staged patch](../crates/pinch64-rdp/native/vi-staging-allocation.patch)
+  reports allocation failure before submitting the readback copy. The shim
+  passes the failure through its existing allocation error. Blank scanout
+  still returns an empty successful frame. Remove the patch when the
+  selected export reports the same staging failure safely.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
