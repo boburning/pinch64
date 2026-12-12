@@ -19,7 +19,7 @@
 +// Pinch64: a dead server cannot send individual registry removals.
 +static void core_events_hotplug_error_callback(void *data, uint32_t id, int seq, int res, const char *message)
 +{
-+    if (id == PW_ID_CORE && res == -EPIPE) {
++    if (id == PW_ID_CORE && (res == -EPIPE || res == -ECONNRESET)) {
 +        struct io_node *node, *temp;
 +        spa_list_for_each_safe (node, temp, &hotplug_io_list, link) {
 +            io_list_remove(node->id);
