@@ -1371,7 +1371,7 @@ mod rendered {
             0x3f10_001f,
             FB, // RGBA16 color image, width 32.
             0x3e00_0000,
-            FB + 0x2000, // Disjoint depth plane.
+            FB + 144 * STRIDE, // Depth starts at the second draw's exclusive scissor bound.
             0x2d00_0000,
             0x0007_c030, // Scissor (0, 0) to (31, 12).
             0x2f30_0000,
@@ -1385,7 +1385,7 @@ mod rendered {
             0x2700_0000,
             0, // SyncPipe.
             0x2d00_0000,
-            0x0007_c124, // Extend the scissor to row 73.
+            0x0007_c240, // Extend the scissor to row 144.
             0x2f00_00f0,
             0xf550_4040, // 1-cycle, no dither, force blend fog with memory color.
             0x3cff_ffff,
@@ -1398,7 +1398,7 @@ mod rendered {
             0x0000_0004, // Rectangle from (0, 1) to (7, 72).
         ];
         for (dma, expected_dma_row) in [
-            (FB + 0x4000, [0x03c0, 0x03c0]),      // Outside both draw footprints.
+            (FB + 0x6000, [0x03c0, 0x03c0]),      // Outside both draw footprints.
             (FB + DMA_ROW + 8, [0x03de, 0x7bc0]), // Read by the blend only.
         ] {
             let load = [

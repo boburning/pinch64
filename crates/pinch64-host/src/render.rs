@@ -538,7 +538,10 @@ fn draw_avoids_dirty_pages(
         3 => 4,
         _ => return false,
     };
-    let pixels = ((format & 1023) as usize + 1) * (((scissor & 0xfff) >> 2) as usize + 1);
+    // The renderer bounds its last active quarter scanline by the upper scissor coordinate minus one.
+    // Keep a one-row envelope for an empty scissor.
+    let height = (scissor & 0xfff).div_ceil(4).max(1) as usize;
+    let pixels = ((format & 1023) as usize + 1) * height;
     let color = (color & 0xff_ffff) as usize;
     let depth = (depth & 0xff_ffff) as usize;
     // The window requires identity-mapped RDRAM. At native scale the pinned
@@ -968,5 +971,39 @@ mod tests {
         after.fill(0);
         after[130] = 7;
         assert_eq!(changed_span(&before, &after), Some(130..131));
+    }
+}
+
+#[cfg(test)]
+mod draw_window_tests {
+    use pinch64_core::RdpDrawRegisters;
+
+    use super::draw_avoids_dirty_pages;
+
+    #[test]
+    fn image_planes_can_abut_at_the_exclusive_scissor_row() {
+        // RGBA16 and Z16, 320 pixels wide and 240 rows, occupy 0x25800 bytes
+        // each. Both bases and the end of the second plane are known here.
+        let registers = RdpDrawRegisters {
+            color_image: Some([0x3f10_013f, 0x20000]),
+            depth_image: Some([0x3e00_0000, 0x45800]),
+            scissor: Some([0x2d00_0000, 240 * 4]),
+        };
+        let rdram = 4 * 1024 * 1024;
+        let outside = 0x6b000..0x6c000;
+        assert!(draw_avoids_dirty_pages(registers, &outside, rdram, false));
+        for dirty in [0x20000..0x21000, 0x6a000..0x6b000] {
+            assert!(!draw_avoids_dirty_pages(registers, &dirty, rdram, false));
+        }
+        let partial_next_row = RdpDrawRegisters {
+            scissor: Some([0x2d00_0000, 240 * 4 + 1]),
+            ..registers
+        };
+        assert!(!draw_avoids_dirty_pages(
+            partial_next_row,
+            &outside,
+            rdram,
+            false
+        ));
     }
 }
