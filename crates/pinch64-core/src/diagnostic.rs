@@ -56,7 +56,8 @@ pub enum TestWriteError {
     /// The address is outside the modeled RAM.
     OutsideRam,
     /// The boundary is inside a tick whose host-rendered RDP submission has not
-    /// finished; the tick's device and DMA progress is still to run.
+    /// finished; the tick's device and DMA progress is still to run. Also
+    /// while deferred RDP output is unpublished.
     UnfinishedTick,
 }
 
@@ -459,10 +460,11 @@ impl Machine {
     /// is available inside a tick whose host-rendered RDP submission has not
     /// finished, since that tick's SP DMA progress is still to run.
     pub fn run_rsp(&mut self, instruction_budget: u64) -> Option<RspRunReport> {
+        // The manual RSP does not check deferred RDP output.
         if self
             .dp
             .as_ref()
-            .is_some_and(crate::dp::Dpc::tick_unfinished)
+            .is_some_and(|dp| dp.tick_unfinished() || dp.output_deferred())
         {
             return None;
         }
@@ -518,10 +520,16 @@ impl Machine {
         if record.at != self.cpu.time {
             return Err(TestWriteError::WrongTime);
         }
+        // A direct RDRAM write does not check deferred RDP output, and an
+        // RSP move owed for publication still belongs to this tick.
         if self
             .dp
             .as_ref()
-            .is_some_and(crate::dp::Dpc::tick_unfinished)
+            .is_some_and(|dp| dp.tick_unfinished() || dp.output_deferred())
+            || self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::publication_owed)
         {
             return Err(TestWriteError::UnfinishedTick);
         }

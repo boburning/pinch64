@@ -28,8 +28,17 @@ pub(crate) trait DpcPort {
     /// `None` for a register read this machine does not support.
     fn read(&mut self, register: u32) -> Option<u32>;
     /// `false`, with no effect, for an unsupported write. XBUS transfers fetch
-    /// from `dmem`.
-    fn write(&mut self, register: u32, value: u32, dmem: &SpLocalMemory) -> bool;
+    /// from `dmem`. `sp_dma` is the RDRAM the RSP's own DMA may still access.
+    fn write(
+        &mut self,
+        register: u32,
+        value: u32,
+        dmem: &SpLocalMemory,
+        sp_dma: [Option<crate::dp::DmaSpan>; 2],
+    ) -> bool;
+    /// Whether an SP DMA over `span` must wait until deferred RDP output is
+    /// published. The refused COP0 move then remains owed.
+    fn refuse_dma(&mut self, span: crate::dp::DmaSpan) -> bool;
     /// Whether a submission's RDRAM effects await the host.
     fn output_pending(&self) -> bool;
 }
@@ -42,7 +51,17 @@ impl DpcPort for NoLocalDpc {
         unreachable!("local RSP slice excludes COP0 reads")
     }
 
-    fn write(&mut self, _: u32, _: u32, _: &SpLocalMemory) -> bool {
+    fn write(
+        &mut self,
+        _: u32,
+        _: u32,
+        _: &SpLocalMemory,
+        _: [Option<crate::dp::DmaSpan>; 2],
+    ) -> bool {
+        unreachable!("local RSP slice excludes COP0 writes")
+    }
+
+    fn refuse_dma(&mut self, _: crate::dp::DmaSpan) -> bool {
         unreachable!("local RSP slice excludes COP0 writes")
     }
 
@@ -88,6 +107,11 @@ pub(crate) struct Rsp {
     interrupt_pending: bool,
     signals: u8,
     semaphore: bool,
+    /// The pending tick's move was refused only to publish deferred RDP
+    /// output. Transient and not hashed: it is set only between that stop and
+    /// the next run, which retries the move first, and no request ends with
+    /// it set except at that stop.
+    publication_owed: bool,
 }
 
 impl Default for Rsp {
@@ -109,6 +133,7 @@ impl Default for Rsp {
             interrupt_pending: false,
             signals: 0,
             semaphore: false,
+            publication_owed: false,
         }
     }
 }
@@ -239,6 +264,22 @@ impl Rsp {
         self.dma.active()
     }
 
+    /// RDRAM the active and queued SP DMA may still access.
+    pub(crate) fn dma_spans(&self) -> [Option<crate::dp::DmaSpan>; 2] {
+        self.dma.rdram_spans()
+    }
+
+    /// RDRAM a CPU write of `value` to `physical` would start SP DMA over.
+    pub(crate) fn requested_dma_span(
+        &self,
+        physical: PhysicalAddress,
+        value: u32,
+    ) -> Option<crate::dp::DmaSpan> {
+        let address = Self::register_address(physical)?;
+        self.dma
+            .requested_span(address.0.wrapping_sub(Self::SP_REGISTER_BASE), value)
+    }
+
     #[cfg(feature = "rdp-output-window")]
     pub(crate) fn due_dma_beat(&self) -> Option<(PhysicalAddress, bool)> {
         self.dma.due_beat()
@@ -280,6 +321,19 @@ impl Rsp {
         )
     }
 
+    /// Record that the pending tick waits only for deferred RDP output to
+    /// be published, so it belongs to the tick that already ran.
+    pub(crate) fn owe_publication(&mut self) {
+        self.publication_owed = self.cpu_clock_tick_pending();
+    }
+
+    /// Whether the pending tick waits only for an RDP publication. Unlike
+    /// an unsupported instruction, it then runs before the tick reports a
+    /// request boundary.
+    pub(crate) fn publication_owed(&self) -> bool {
+        self.publication_owed
+    }
+
     // Keep IMEM fetch out of the CPU loop when the RSP is inactive.
     #[inline(never)]
     pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
@@ -292,6 +346,7 @@ impl Rsp {
         dpc: &mut dyn DpcPort,
     ) -> Result<(), ExecutionExit> {
         // An interlock or a taken branch's idle cycle uses this tick.
+        self.publication_owed = false;
         let Some(mut issued) = self.pipeline.prepare(word, self.taken_slot) else {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
@@ -517,7 +572,12 @@ impl Rsp {
                 }
                 (register @ 0..=7, 4) => {
                     let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
-                    if !self.write_reg(address, right) {
+                    if self
+                        .dma
+                        .requested_span(4 * register, right)
+                        .is_some_and(|span| dpc.refuse_dma(span))
+                        || !self.write_reg(address, right)
+                    {
                         return Err(unsupported);
                     }
                 }
@@ -528,7 +588,12 @@ impl Rsp {
                     self.write_register(rt, value);
                 }
                 (register @ 8..=15, 4) if !self.single_step => {
-                    if !dpc.write(4 * (register - 8), right, &self.memory) {
+                    if !dpc.write(
+                        4 * (register - 8),
+                        right,
+                        &self.memory,
+                        self.dma.rdram_spans(),
+                    ) {
                         return Err(unsupported);
                     }
                 }

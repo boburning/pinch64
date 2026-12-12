@@ -11,6 +11,8 @@ pub struct RdpDraws {
     pub unassigned: u64,
     /// Draws for additional targets beyond the bound.
     pub omitted: u64,
+    /// Host publications: each is one RDRAM sync, readback and wait.
+    pub publications: u64,
 }
 
 /// Submitted primitives, including those clipped or otherwise discarded.

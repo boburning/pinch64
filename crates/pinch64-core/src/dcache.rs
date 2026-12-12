@@ -107,6 +107,35 @@ impl DataCache {
         crate::cpu_stall::DATA_LINE_FILL + write_back
     }
 
+    /// Where a fill or Create Dirty Exclusive at `physical` writes back the
+    /// line it replaces, if that line is dirty.
+    pub(crate) fn victim(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+    ) -> Option<PhysicalAddress> {
+        let line = &self.lines[Self::index(address)];
+        (!line.matches(physical)).then(|| self.dirty_at_index(address))?
+    }
+
+    /// Where an index writeback at `address` writes its line, if dirty.
+    pub(crate) fn dirty_at_index(&self, address: VirtualAddress) -> Option<PhysicalAddress> {
+        let index = Self::index(address);
+        let line = &self.lines[index];
+        (line.valid && line.dirty).then(|| backing_address(index, line.tag))
+    }
+
+    /// Where a hit writeback at `physical` writes its line, if held and dirty.
+    pub(crate) fn dirty_hit(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+    ) -> Option<PhysicalAddress> {
+        let line = &self.lines[Self::index(address)];
+        line.matches(physical)
+            .then(|| self.dirty_at_index(address))?
+    }
+
     /// `register_fill` supplies a miss's bytes outside RDRAM memory space,
     /// such as the RDRAM chip registers.
     pub(crate) fn line(

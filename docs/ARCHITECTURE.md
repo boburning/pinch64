@@ -2291,6 +2291,49 @@ render passes in order and publishes their output and TMEM at one
 completion. Unrelated DMA pages stay dirty for the next upload. Field
 output and session checkpoints occur after publication.
 
+A rendered reference session can instead defer publication
+(`Machine::set_rdp_deferral`, on unless `PINCH64_RDP_DEFER=0`). A submission
+that would stop with `RdpOutputPending` retires and completes its tick, and
+the DPC keeps a conservative 4 KiB page footprint of the pending output
+(`rdp_footprint.rs`). Draws write the color and depth images for the lines
+up to the scissor's lower bound, the bound the renderer reads back. Texture
+and TLUT loads read their texels plus 16 bytes, since paraLLEl-RDP reads
+each line in doublewords from its unaligned start. Further
+submissions join the same deferred batch and extend its footprint. An
+incoming transfer that would overflow the capture first publishes the old
+batch, then retries before committing its DPC write. A transfer also
+publishes the batch if it reads pages the batch writes. The renderer's
+texture feedback check uses the declared image base, so this DPC write
+retries once the earlier output is published. Writes to pages the
+batch reads are split the same way as a margin. Within a single DPC write,
+the renderer receives the same uninterrupted command stream as under
+immediate publication. Every
+guest access to RDRAM checks the footprint before it has an effect:
+instruction and data cache fills and victim writes, uncached loads and
+stores, cache operations, DPC command fetches, and RDRAM and RI register
+writes. A read of a written page, or a write of a read or written page, makes
+the output pending and stops before the access, which retries after
+completion. A DMA start (SP, PI, SI or AI) whose RDRAM span conflicts does the
+same, and a submission whose footprint meets a DMA still in flight is
+published at once. An RSP access is refused through its owed-tick mechanism,
+so `run` stops with `RdpOutputPending` before the RSP step. That owed tick
+then runs before the engine reports a request boundary its tick already
+reached, as the move does under immediate publication. The host publishes
+the whole batch with one sync and one readback at the first conflict,
+field presentation, budget exhaustion or halt. It queues a renderer pass
+flush at each recorded boundary so later draws reload the bytes an earlier
+submission stored. Field and checkpoint observers see the published bytes
+in the same order as under immediate publication.
+DP interrupts and DPC status already behave as complete at the store, so
+deferral changes no register or interrupt timing. A deferred batch is not a
+restore point: session snapshots, restoration records, manual RSP runs and
+test writes refuse it. State digests taken while output is deferred are
+comparable only with each other.
+A renderer failure surfaces at the batch's publication rather than at the
+submission, so the host halts after any audio, IS-Viewer text or save writes
+the guest produced in between. Any request without deferral, including
+every native one, publishes deferred output on entry.
+
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,
 convert, scissor, primitive depth, other modes, the fill, fog, blend,
@@ -2982,10 +3025,12 @@ all four ports. `set_extra_accessory` sets the slots for ports 2–4 between
 requests, and a reset keeps every port's accessory, a Rumble Pak's motor
 stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
 software and coprocessor exceptions) continue inside the request. The core
-charges no time for exception entry, so the session charges each machine stop at
-least one retirement against the request, and consecutive deliveries that retire
-nothing and leave the full state digest unchanged halt with `Halt::Stalled`
-instead of looping. Any other stop halts the session with the machine's exit
+charges no time for exception entry. A delivery with no retirement
+since request start or the previous delivery spends one budget slot, so
+exception-only execution can exhaust the request. Renderer publications
+spend no guest budget. Consecutive deliveries that retire nothing and
+leave the full state digest unchanged halt with `Halt::Stalled` instead of
+looping. Any other stop halts the session with the machine's exit
 until reset or restore. `take_audio` drains guest PCM, and `save` exposes the
 committed EEPROM, SRAM or FlashRAM bytes for the adapter's single persistence
 owner, and `controller_pak` the committed Pak contents. `reset` cold-boots the

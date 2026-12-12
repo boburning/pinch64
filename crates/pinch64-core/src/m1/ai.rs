@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::{PhysicalAddress, ri::RdramMap};
+use crate::{PhysicalAddress, dp::DmaSpan, ri::RdramMap};
 
 use super::{CPU_HZ, NTSC_VIDEO_HZ, PAL_VIDEO_HZ, cpu_ticks, cpu_ticks_at};
 
@@ -100,6 +100,35 @@ impl Ai {
 
     pub(crate) fn register(address: PhysicalAddress) -> Option<u32> {
         (address.0 & 0xfff0_0000 == 0x0450_0000).then_some(address.0 & 0x1f)
+    }
+
+    /// RDRAM the active and queued buffers have yet to read.
+    pub(crate) fn rdram_spans(&self) -> [Option<DmaSpan>; 2] {
+        let read = |range: Range<usize>| {
+            (
+                range.start as u32,
+                range.len() as u64,
+                crate::rdp_footprint::Access::Read,
+            )
+        };
+        [
+            self.transfer
+                .as_ref()
+                .map(|transfer| read(transfer.next_address..transfer.end)),
+            self.cartridge
+                .as_ref()
+                .and_then(|fifo| fifo.queued.clone())
+                .map(read),
+        ]
+    }
+
+    /// RDRAM a write of `value` to `register` would queue for reading,
+    /// including a carried start one page later.
+    pub(crate) fn requested_span(&self, register: u32, value: u32) -> Option<DmaSpan> {
+        (register == 4).then(|| {
+            let bytes = (value as usize & MAX_DMA_BYTES) + CARRY_PAGE_BYTES;
+            (self.dram, bytes as u64, crate::rdp_footprint::Access::Read)
+        })
     }
 
     pub(crate) fn interrupt_pending(&self) -> bool {

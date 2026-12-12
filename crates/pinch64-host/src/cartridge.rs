@@ -596,19 +596,23 @@ impl CartridgeSession {
         let mut remaining = CARTRIDGE_FIELD_BUDGET;
         // Consecutive deliveries that retired nothing, and the state the
         // latest of them left once there were two.
+        let mut retired_since_delivery = false;
         let mut unretired = 0u32;
         let mut stalled_at = None;
         let mut carried = 0;
         #[cfg(feature = "rdp")]
         let mut rendered = false;
+        #[cfg(feature = "rdp")]
+        let defer = self.renderer.as_ref().is_some_and(Renderer::defers);
+        #[cfg(feature = "rdp")]
+        self.machine.set_rdp_deferral(defer);
         loop {
             let report = run(&mut self.machine, remaining - carried)
                 .expect("the cartridge profile has a VI");
             let retired = report.retired + std::mem::take(&mut carried);
-            // A delivery that retires nothing still counts against the
-            // request, so the request ends even if the guest never retires.
-            remaining = remaining.saturating_sub(retired.max(1));
+            remaining = remaining.saturating_sub(retired);
             if retired > 0 {
+                retired_since_delivery = true;
                 unretired = 0;
                 stalled_at = None;
             }
@@ -626,9 +630,13 @@ impl CartridgeSession {
                 | ExecutionExit::SoftwareExceptionDelivered { .. }
                 | ExecutionExit::ReservedInstructionDelivered { .. }
                 | ExecutionExit::TlbFaultDelivered { .. } => {
-                    if retired > 0 {
+                    if std::mem::take(&mut retired_since_delivery) {
                         continue;
                     }
+                    // A delivery without intervening retirement still costs
+                    // a slot. Host publication can split execution without
+                    // changing the next guest delivery's charge.
+                    remaining = remaining.saturating_sub(1);
                     // An interrupt at the start of a request, or a fault on a
                     // handler's first instruction, is ordinary. Only from the
                     // second in a row is the state compared: an unchanged
@@ -637,12 +645,21 @@ impl CartridgeSession {
                     if unretired >= 2 {
                         let digest = self.machine.state_digest();
                         if stalled_at == Some(digest) {
+                            #[cfg(feature = "rdp")]
+                            if let Err(halted) = self.publish_deferred() {
+                                return halted;
+                            }
                             return self.halt(Halt::Stalled(report.exit));
                         }
                         stalled_at = Some(digest);
                     }
                 }
                 ExecutionExit::BudgetExhausted => {
+                    #[cfg(feature = "rdp")]
+                    match self.publish_deferred() {
+                        Ok(published) => rendered |= published,
+                        Err(halted) => return halted,
+                    }
                     #[cfg(feature = "rdp")]
                     if rendered
                         && let Some(renderer) = &mut self.renderer
@@ -658,18 +675,18 @@ impl CartridgeSession {
                         .renderer
                         .as_mut()
                         .expect("only an attached renderer selects host RDP output");
-                    let progress = match renderer
-                        .complete(&mut self.machine, EXTEND_DRAWS.then_some(remaining))
-                    {
+                    let progress = match renderer.complete(
+                        &mut self.machine,
+                        (EXTEND_DRAWS && !defer).then_some(remaining),
+                    ) {
                         Ok(progress) => progress,
                         Err(error) => return self.halt(Halt::Render(error)),
                     };
                     rendered = true;
                     if progress.joined {
-                        // A serial second publication would have ended
-                        // its own run, including a charge on zero retirement.
-                        remaining = remaining.saturating_sub(progress.retired.max(1));
+                        remaining = remaining.saturating_sub(progress.retired);
                         if progress.retired > 0 {
+                            retired_since_delivery = true;
                             unretired = 0;
                             stalled_at = None;
                         }
@@ -679,12 +696,39 @@ impl CartridgeSession {
                         carried = progress.retired;
                     }
                 }
-                exit => return self.halt(Halt::Machine(exit)),
+                exit => {
+                    #[cfg(feature = "rdp")]
+                    if let Err(halted) = self.publish_deferred() {
+                        return halted;
+                    }
+                    return self.halt(Halt::Machine(exit));
+                }
             }
         }
     }
 
+    /// Publish RDP output the machine deferred, before the host observes the
+    /// machine or the request ends. Returns whether there was any.
+    #[cfg(feature = "rdp")]
+    fn publish_deferred(&mut self) -> Result<bool, CartridgeField> {
+        if !self.machine.publish_rdp_output() {
+            return Ok(false);
+        }
+        let renderer = self
+            .renderer
+            .as_mut()
+            .expect("only an attached renderer defers RDP output");
+        match renderer.complete(&mut self.machine, None) {
+            Ok(_) => Ok(true),
+            Err(error) => Err(self.halt(Halt::Render(error))),
+        }
+    }
+
     fn present(&mut self) -> CartridgeField {
+        #[cfg(feature = "rdp")]
+        if let Err(halted) = self.publish_deferred() {
+            return halted;
+        }
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut()
             && let Err(error) = renderer.scan_out(&mut self.machine)
@@ -765,7 +809,7 @@ impl CartridgeSession {
     /// In-memory state for this session. `None` while RDP output is pending,
     /// after a render halt, or if the renderer cannot supply its continuation.
     pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
-        if self.machine.rdp_output_pending() {
+        if self.machine.rdp_output_pending() || self.machine.rdp_output_deferred() {
             return None;
         }
         #[cfg(feature = "rdp")]

@@ -144,6 +144,10 @@ pub struct Machine {
     /// Host-side attribution, not guest state: owed stall ticks the
     /// reference passed at once instead of one at a time.
     pub(crate) stall_ticks_skipped: u64,
+    /// Host policy, not guest state: see [`Self::set_rdp_deferral`].
+    pub(crate) rdp_deferral: bool,
+    /// Whether the running request may defer RDP output.
+    pub(crate) rdp_defer_active: bool,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -205,6 +209,8 @@ impl Machine {
             idle_hint: false,
             idle_ticks_skipped: 0,
             stall_ticks_skipped: 0,
+            rdp_deferral: false,
+            rdp_defer_active: false,
         }
     }
 

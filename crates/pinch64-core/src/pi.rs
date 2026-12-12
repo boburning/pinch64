@@ -5,9 +5,11 @@ use crate::{
     cartridge::{
         CARTRIDGE_ROM_BASE, CARTRIDGE_ROM_END, LINEAR_SRAM_BYTES, ParallelSave, SRAM_BYTES,
     },
+    dp::DmaSpan,
     flash::{Flash, FlashRead},
     is_viewer::{BASE as IS_VIEWER_BASE, IsViewer},
     machine::RDRAM_ROW_BYTES,
+    rdp_footprint::Access,
     ri::RdramMap,
 };
 use sha2::{Digest, Sha256};
@@ -343,6 +345,43 @@ impl Pi {
 
     fn write_domain_field(&mut self, index: usize, value: u8) {
         self.domains[index] = value & DOMAIN_FIELD_MASKS[index % DOMAIN_FIELD_MASKS.len()];
+    }
+
+    /// RDRAM the pending transfer may still access, from its next buffer.
+    pub(crate) fn rdram_span(&self) -> Option<DmaSpan> {
+        let transfer = self.pending?;
+        let to_rdram = !matches!(
+            transfer.kind,
+            DmaKind::RdramToSram | DmaKind::RdramToFlash | DmaKind::RdramToOpenBus
+        );
+        Some(Self::span(self.dram, transfer.remaining, to_rdram))
+    }
+
+    /// RDRAM a CPU write of `word` to `physical` would start a transfer over.
+    pub(crate) fn requested_span(&self, physical: PhysicalAddress, word: u32) -> Option<DmaSpan> {
+        let offset @ (0x08 | 0x0c) = Self::offset(physical)? else {
+            return None;
+        };
+        Some(Self::span(
+            self.dram,
+            (word & 0x00ff_ffff) + 1,
+            offset == 0x0c,
+        ))
+    }
+
+    /// A transfer's buffers start at `dram` rounded down to a doubleword and
+    /// never pass its remaining bytes by more than one buffer.
+    fn span(dram: u32, remaining: u32, to_rdram: bool) -> DmaSpan {
+        let access = if to_rdram {
+            Access::Write
+        } else {
+            Access::Read
+        };
+        (
+            dram & !7,
+            u64::from(remaining) + u64::from(BUFFER_BYTES) + 8,
+            access,
+        )
     }
 
     pub(crate) fn interrupt_pending(&self) -> bool {

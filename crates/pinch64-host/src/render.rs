@@ -101,6 +101,10 @@ pub struct Renderer {
     targets: WriteTargets,
     draws: Option<Box<crate::RdpDraws>>,
     frame: Option<Scanout>,
+    /// Let submissions stay unpublished until the guest could observe them
+    /// ([`Machine::set_rdp_deferral`]). `PINCH64_RDP_DEFER=0` publishes each
+    /// submission at once, for comparison.
+    defer: bool,
 }
 
 impl Renderer {
@@ -126,6 +130,7 @@ impl Renderer {
             targets: WriteTargets::default(),
             draws: None,
             frame: None,
+            defer: std::env::var_os("PINCH64_RDP_DEFER").is_none_or(|value| value != "0"),
         })
     }
 
@@ -209,6 +214,11 @@ impl Renderer {
 
     pub fn rdp(&self) -> &Rdp {
         &self.rdp
+    }
+
+    /// Whether this renderer lets the machine defer RDP output.
+    pub(crate) fn defers(&self) -> bool {
+        self.defer
     }
 
     pub(crate) fn frame(&self) -> Option<&Scanout> {
@@ -369,6 +379,9 @@ impl Renderer {
         }
         // Unrelated DMA pages stay recorded for the next ordinary sync.
         self.publish(machine, targets)?;
+        if let Some(draws) = &mut self.draws {
+            draws.publications += 1;
+        }
         Ok(progress)
     }
 
@@ -385,7 +398,11 @@ impl Renderer {
     fn enqueue_capture(&mut self, capture: &RdpCapture) -> Result<Vec<Range<usize>>, RenderError> {
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
-        for command in &capture.commands {
+        let mut boundaries = capture.submission_boundaries.iter().peekable();
+        for (index, command) in capture.commands.iter().enumerate() {
+            if boundaries.next_if(|&&boundary| boundary == index).is_some() {
+                self.rdp.flush_commands().map_err(RenderError::Renderer)?;
+            }
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
             if let Some(draws) = &mut self.draws {
@@ -426,6 +443,14 @@ impl Renderer {
         }
         #[cfg(debug_assertions)]
         self.check_targets(&targets)?;
+        // The machine's own bound decides when deferred output is observed,
+        // so it must contain everything read back here.
+        debug_assert!(
+            targets.iter().all(|range| machine
+                .rdp_footprint_writes_cover(range.clone())
+                .unwrap_or(true)),
+            "the machine's RDP footprint misses write targets {targets:x?}"
+        );
         let mut writes = Vec::new();
         let mut hidden_writes = Vec::new();
         for range in &targets {
@@ -975,6 +1000,139 @@ mod tests {
             let mut value = [0xff];
             renderer.rdp.read_hidden_rdram(address, &mut value).unwrap();
             assert_eq!(value, [expected]);
+        }
+    }
+
+    #[test]
+    fn publishing_deferred_intensity_draws_preserves_their_pass_boundary() {
+        const BASE: usize = 0x0010_0000;
+        const INTERIOR_PAIR: usize = 10 * 32 + 10;
+        const RECTANGLE: [u32; 2] = [0x3604_0040, 0x0002_0020];
+
+        let first = [
+            [0x3f08_001f, BASE as u32], // I8, 32 pixels wide
+            [0x2d00_0000, 0x0008_0080], // 32×32 scissor
+            [0x3cff_ffff, 0xfffd_f6fb], // primitive color and alpha
+            DEPTH,
+            [0x2f00_00f0, 0x000f_0000], // 1-cycle, unblended, no dither
+            [0x3a00_0000, 0xa020_00ff], // red a0, green 20
+            RECTANGLE,
+        ];
+        let second = [
+            [0x2700_0000, 0],           // SyncPipe
+            [0x2f00_00f0, 0xf550_4040], // force blend with framebuffer memory
+            [0x3a00_0000, 0x0000_00ff],
+            [0x3800_0000, 0], // zero fog alpha selects the framebuffer color
+            RECTANGLE,
+        ];
+        let capture = RdpCapture {
+            commands: first
+                .into_iter()
+                .chain(second)
+                .map(Box::<[u32]>::from)
+                .collect(),
+            submission_boundaries: vec![first.len()],
+            incomplete: false,
+        };
+
+        let mut renderer = Renderer::new().unwrap();
+        renderer
+            .rdp
+            .rdram()
+            .unwrap()
+            .write(BASE, &[0; 1024])
+            .unwrap();
+        renderer.enqueue_capture(&capture).unwrap();
+        let mut bytes = [0; 2];
+        renderer
+            .rdp
+            .rdram()
+            .unwrap()
+            .read(BASE + INTERIOR_PAIR, &mut bytes)
+            .unwrap();
+        // I8 stores red at even addresses and green at odd addresses. The
+        // second pass reloads those actual bytes as its framebuffer colors.
+        assert_eq!(bytes, [0xa0, 0x20]);
+    }
+
+    #[test]
+    fn deferred_publication_keeps_the_blank_field_budget() {
+        use crate::{CartridgeField, CartridgeSession};
+        use pinch64_core::ControllerState;
+
+        const FILL_RED: [u32; 2] = [0x3700_0000, 0xf801_f801];
+        const DRAW: [u32; 2] = [0x3601_c01c, 0];
+        const FIRST_COMMAND: u32 = 0xb00;
+        let list = [
+            [0x3f10_001f, 0x0010_0000], // RGBA16, width 32
+            DEPTH,
+            [0x2d00_0000, 0x0008_0080],
+            [0x2f30_0000, 0], // Fill cycle
+            FILL_RED,
+            DRAW,
+        ];
+        let store = |words: &mut Vec<u32>, offset: u32, value: u32| {
+            words.extend([
+                0x3c09_0000 | (value >> 16),
+                0x3529_0000 | (value & 0xffff),
+                0xad09_0000 | offset,
+            ]);
+        };
+        let make_rom = |nop| {
+            let mut words = vec![
+                0x4080_6000, // mtc0 zero, Status: use the kernel exception vector
+                0x3c0a_a010, // t2 is the uncached color image
+                0x3c08_a000, // t0 is uncached RDRAM
+            ];
+            for (address, instruction) in [
+                (0x180, 0x8d42_0000), // First handler instruction reads the draw.
+                (0x184, 0x2610_0001), // Loop with observable guest retirement.
+                (0x188, 0x1000_fffe),
+                (0x18c, 0),
+            ] {
+                store(&mut words, address, instruction);
+            }
+            words.push(0x3c08_a440); // VI
+            store(&mut words, 0, 0); // Blank video reaches the request budget.
+            words.push(0x3c08_a410); // DPC
+            store(&mut words, 0, FIRST_COMMAND);
+            store(&mut words, 4, FIRST_COMMAND + 8 * list.len() as u32);
+            if nop {
+                words.push(0);
+            }
+            words.push(0x0000_000c); // syscall
+            words.resize((FIRST_COMMAND as usize - 0x400) / 4, 0);
+            words.extend(list.into_iter().flatten());
+            let mut rom =
+                include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64")
+                    .to_vec();
+            rom[0x10..0x14].copy_from_slice(&(4 * words.len() as u32).to_be_bytes());
+            rom.extend(words.into_iter().flat_map(u32::to_be_bytes));
+            rom
+        };
+
+        let run = |rom, defer| {
+            let mut session = CartridgeSession::boot(rom, None).unwrap();
+            let mut renderer = Renderer::new().unwrap();
+            renderer.defer = defer;
+            assert!(session.attach_renderer(renderer));
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::NoField
+            );
+            assert_eq!(
+                session.machine().observe_cpu().register(2).unwrap() as u32,
+                0xf801_f801
+            );
+            session.machine().state_digest()
+        };
+        for nop in [true, false] {
+            let rom = make_rom(nop);
+            assert_eq!(
+                run(rom.clone(), false),
+                run(rom, true),
+                "NOP after draw: {nop}"
+            );
         }
     }
 

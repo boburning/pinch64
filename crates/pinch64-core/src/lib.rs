@@ -26,6 +26,7 @@ mod m1;
 mod machine;
 mod mi;
 mod pi;
+mod rdp_footprint;
 mod reference;
 mod ri;
 mod rsp;
