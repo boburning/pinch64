@@ -492,12 +492,14 @@ def boundary(s, request):
 capture = boundary(s, 11)
 saved = s.call("checkpoint", **capture)["checkpoint"]
 first = s.step(4)
+assert first["stop"] == "fields" and first["ran"] == 4
 expected = s.call("observe", state_digest=True)
 load = boundary(s, 12)
 assert load["revision"] == saved["revision"]
 restored = s.call("restore", **load)["restore"]
 assert restored["guest_ticks"] == saved["guest_ticks"]
 again = s.step(4)
+assert again["stop"] == "fields" and again["ran"] == 4
 actual = s.call("observe", state_digest=True)
 assert actual["guest_ticks"] == expected["guest_ticks"]
 assert actual["state_digest"] == expected["state_digest"]

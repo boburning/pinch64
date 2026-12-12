@@ -850,6 +850,7 @@ impl Control {
             return Next::Pump;
         }
         let restoring = matches!(command, Command::Restore(_));
+        let mut next = Next::Idle;
         let result = match command {
             Command::Hello { .. } if client.hello => Err("`hello` was already accepted".into()),
             Command::Hello { token } => {
@@ -994,6 +995,9 @@ impl Control {
             Command::Observe { state_digest } => {
                 let mut reply = observe(view, &client.pads);
                 if state_digest {
+                    // Hashing reads all guest RAM. Pump SDL between pipelined
+                    // digests so a paused window keeps processing events.
+                    next = Next::Pump;
                     reply["state_digest"] = json!(hex(&view.session.machine().state_digest()));
                 }
                 reply["session"] = json!(self.session);
@@ -1052,7 +1056,7 @@ impl Control {
             }
             Err(e) => client.send(failure(id, e)),
         }
-        Next::Idle
+        next
     }
 
     pub fn checkpoint(&self) -> &CartridgeSnapshot {
