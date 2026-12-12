@@ -601,8 +601,8 @@ impl Machine {
     /// Passes owed stall ticks at once while each would change nothing but
     /// time: no device is due before the deadline, Count does not reach
     /// Compare, the request's event is not passed and the RSP neither runs
-    /// nor moves DMA. Returns whether any ticks passed; the loop then takes
-    /// the rest one at a time.
+    /// nor moves DMA. Returns whether any ticks passed. The loop steps the
+    /// limiting tick itself and may skip again after it.
     fn skip_stall_ticks(&mut self, request: &RunRequest) -> bool {
         let pending = self.cpu_stall.map_or(0, |stall| stall.pending);
         // Recomputed after the latest full tick; zero means not yet known.
