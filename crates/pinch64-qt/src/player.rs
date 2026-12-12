@@ -233,6 +233,16 @@ struct InputSample {
     gamepads: Ports,
 }
 
+impl InputSample {
+    fn gameplay(self) -> (ControllerState, [Option<ControllerState>; 3]) {
+        let [first, a, b, c] = self.gamepads;
+        let primary = gamepad::gameplay(first.unwrap_or_default(), self.keyboard);
+        let others = [a, b, c]
+            .map(|pad| pad.map(|state| gamepad::gameplay(state, ControllerState::default())));
+        (primary, others)
+    }
+}
+
 /// The handle stays on the Qt GUI thread. The emulated machine, renderer and
 /// save owner are constructed, used and dropped on the worker thread.
 pub(crate) struct Player {
@@ -987,10 +997,9 @@ impl Active {
 
     fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Duration {
         let input = *exchange.input.lock().unwrap();
-        let [first, a, b, c] = input.gamepads;
-        let primary = gamepad::combine(input.keyboard, first);
+        let (primary, others) = input.gameplay();
         let before = self.session.machine().observe_cpu().time.ticks();
-        let outcome = self.session.run_field_with_controllers(primary, [a, b, c]);
+        let outcome = self.session.run_field_with_controllers(primary, others);
         let ticks = self.session.machine().observe_cpu().time.ticks();
         self.sync_save();
         let batches = self.session.take_audio();
@@ -1219,6 +1228,88 @@ fn content_problem(error: content::Error) -> Problem {
 mod tests {
     use super::*;
 
+    fn check_gameplay_stick_range(io: &mut DesktopIo) {
+        use sdl3::gamepad::Axis;
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let connections: [_; gamepad::PORTS] = std::array::from_fn(|_| {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        .joystick_type(JoystickType::Gamepad)
+                        .with_buttons([Button::South, Button::DPadUp])
+                        .with_axes([Axis::LeftX, Axis::LeftY]),
+                )
+                .unwrap()
+        });
+        let pads = connections
+            .each_ref()
+            .map(|pad| joysticks.open(pad.id()).unwrap());
+        let axes = [Axis::LeftX, Axis::LeftY].map(|axis| axis.to_ll().0 as u32);
+        let positions = [
+            [i16::MAX, 0],
+            [0, i16::MAX],
+            [i16::MIN, i16::MIN],
+            [1000, -1000],
+        ];
+        for (pad, position) in pads.iter().zip(positions) {
+            for (axis, value) in axes.into_iter().zip(position) {
+                pad.set_virtual_axis(axis, value).unwrap();
+            }
+        }
+        pads[0].set_virtual_button(0, true).unwrap();
+        pads[2].set_virtual_button(0, true).unwrap();
+
+        let state = |x, y, buttons| Some(ControllerState { buttons, x, y });
+        let gameplay = |gamepads| {
+            let (primary, [second, third, fourth]) = InputSample {
+                gamepads,
+                ..InputSample::default()
+            }
+            .gameplay();
+            [Some(primary), second, third, fourth]
+        };
+        let (ports, _, _) = io.pump(None, false, None, true);
+        assert_eq!(
+            ports,
+            [
+                state(127, 0, 0x8000),
+                state(0, -128, 0),
+                state(-128, 127, 0x8000),
+                state(3, 3, 0),
+            ]
+        );
+        assert_eq!(
+            gameplay(ports),
+            [
+                state(85, 0, 0x8000),
+                state(0, -85, 0),
+                state(-60, 60, 0x8000),
+                state(0, 0, 0),
+            ]
+        );
+
+        for pad in &pads {
+            for axis in axes {
+                pad.set_virtual_axis(axis, 0).unwrap();
+            }
+        }
+        assert_eq!(
+            gameplay(io.pump(None, false, None, true).0),
+            [
+                state(0, 0, 0x8000),
+                state(0, 0, 0),
+                state(0, 0, 0x8000),
+                state(0, 0, 0),
+            ]
+        );
+
+        drop(pads);
+        drop(connections);
+        assert_eq!(io.pump(None, false, None, false).0, [None; gamepad::PORTS]);
+    }
+
     fn check_reconnect(io: &mut DesktopIo) {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -1392,7 +1483,7 @@ mod tests {
 
     #[test]
     fn desktop_io_recovers_pad_assignment_and_playback_ownership() {
-        // Both behaviors use SDL's thread-owned initializer and event pump.
+        // These checks share SDL's thread-owned initializer and event pump.
         assert!(sdl3::hint::set_with_priority(
             "SDL_AUDIO_DRIVER",
             "dummy",
@@ -1405,6 +1496,7 @@ mod tests {
         ));
         let buffer = Arc::new(AudioBuffer::default());
         let mut io = DesktopIo::new().unwrap();
+        check_gameplay_stick_range(&mut io);
         check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));
         assert!(buffer.available());

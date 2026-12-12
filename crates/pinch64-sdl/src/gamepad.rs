@@ -5,8 +5,8 @@
 //! Each gamepad takes the lowest free port when SDL reports it and keeps that
 //! port until it is removed. Port 1 also takes the keyboard (see
 //! [`crate::input`]); ports 2–4 are empty without a gamepad. The mapping
-//! follows the libretro adapter's RetroPad mapping, so a pad plays the same in
-//! both: south → A, west → B, left trigger → Z, shoulders → L and R, the left
+//! follows the libretro adapter's RetroPad button layout: south → A, west → B,
+//! left trigger → Z, shoulders → L and R, the left
 //! stick → the analog stick, and the right stick past half deflection → the
 //! C buttons.
 
@@ -79,6 +79,41 @@ pub fn combine(keyboard: ControllerState, pad: Option<ControllerState>) -> Contr
         x: either(keyboard.x, pad.x),
         y: either(keyboard.y, pad.y),
     }
+}
+
+/// Standalone gameplay policy, applied once after sampling. Keep the SDL
+/// diagnostic, menu identification and guest recordings in their own domains.
+/// The documented OEM target is approximate (see the Qt player guide).
+pub fn gameplay(mut pad: ControllerState, keyboard: ControllerState) -> ControllerState {
+    const DEAD_ZONE: f64 = 12.0;
+    const MAX: f64 = 85.0;
+
+    // The raw SDL diagnostic uses signed bytes. Treat both extremes as
+    // full travel, then rescale the remaining radius without axial snapping.
+    let x = f64::from(pad.x.max(-127));
+    let y = f64::from(pad.y.max(-127));
+    let radius = (x * x + y * y).sqrt();
+    let gain = if radius <= DEAD_ZONE {
+        0.0
+    } else {
+        MAX * (radius.min(127.0) - DEAD_ZONE) / ((127.0 - DEAD_ZONE) * radius)
+    };
+    // Override only the held keyboard axes. A drifting pad must not
+    // introduce a second direction when a single arrow is held.
+    let axis = |key: i8, analog: f64| {
+        if key == 0 {
+            analog * gain
+        } else {
+            f64::from(key.signum()) * MAX
+        }
+    };
+    let x = axis(keyboard.x, x);
+    let y = axis(keyboard.y, y);
+    let scale = MAX / (x * x + y * y).sqrt().max(MAX);
+    pad.x = (x * scale).round() as i8;
+    pad.y = (y * scale).round() as i8;
+    pad.buttons |= keyboard.buttons;
+    pad
 }
 
 /// How long one vibration request lasts; each field renews it while the
@@ -350,6 +385,35 @@ mod tests {
         assert_eq!((other.x, other.y), (-128, -128));
         let small = held(&[], &[(Axis::LeftX, 0x2080), (Axis::LeftY, 0x1000)]);
         assert_eq!((small.x, small.y), (0x20, -0x10));
+    }
+
+    #[test]
+    fn gameplay_rescales_radially_and_limits_combined_directions() {
+        let sample = |x, y, key_x, key_y| {
+            let state = gameplay(
+                ControllerState {
+                    x,
+                    y,
+                    buttons: 0x4000,
+                },
+                ControllerState {
+                    x: key_x,
+                    y: key_y,
+                    buttons: 0x8000,
+                },
+            );
+            assert_eq!(state.buttons, 0xc000);
+            (state.x, state.y)
+        };
+        assert_eq!(sample(12, 0, 0, 0), (0, 0));
+        assert_eq!(sample(13, 0, 0, 0), (1, 0));
+        assert_eq!(sample(9, 12, 0, 0), (1, 2));
+        assert_eq!(sample(0, -81, 0, 0), (0, -51));
+        assert_eq!(sample(-128, 127, 0, 0), (-60, 60));
+        assert_eq!(sample(90, -90, 0, 0), (60, -60));
+        assert_eq!(sample(3, -4, -127, 0), (-85, 0));
+        assert_eq!(sample(-128, 0, 0, 127), (-60, 60));
+        assert_eq!(sample(0, 0, 127, 127), (60, 60));
     }
 
     #[test]
