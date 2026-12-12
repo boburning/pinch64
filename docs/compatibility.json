@@ -164,6 +164,98 @@
       ]
     },
     {
+      "title": "libdragon EEPROMFS Test 4k",
+      "revision": "98154dafd5ac50e74ee09a5de1035d24a53f54f0",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/DragonMinded/libdragon/tree/98154dafd5ac50e74ee09a5de1035d24a53f54f0/examples/eepromfstest",
+      "sha256": "ee84c83bf2a76acdcdc24f8bb15d7c104517e4e035838cb0d5686ff353934fbc",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "eepromfs-4k-sdl",
+          "origin": "project",
+          "build": "c6091d1ba39c36ea0b421f8098b88376b17ffc15",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "SDL offscreen, rdp, dummy audio, no pacing, scale 1",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Automatic EEPROM, no Paks. One virtual controller on port 1. Transfer only the closed raw save.",
+          "scenario": "Initialize erased media, write scores, settings and one slot, then choose A to keep data on a new process launch.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "The guest accepted the signature. Each file’s first read screen on restart matched its earlier readback. All 512 bytes matched the expected layout and both cycles completed.",
+          "limits": "Scripted filesystem test only. No retail game or physical EEPROM qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7659225582"
+          ]
+        },
+        {
+          "id": "eepromfs-4k-retroarch",
+          "origin": "project",
+          "build": "f93446d8e07eb0bcaf20b50f55c3210e3a4ddc01",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "RetroArch 1.20.0, libretro rdp, GLX, BSV playback, audio off",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Automatic EEPROM, no Paks. Four RetroPads, input on port 1. Transfer only the closed frontend save.",
+          "scenario": "Initialize erased media, write scores, settings and one slot, then choose A to keep data on a new process launch.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Both cycles reached the same completion screen as SDL. The 512 EEPROM bytes matched SDL and the full frontend save was unchanged across restarts.",
+          "limits": "Compared final scanouts and saves only. No intermediate reads or timing qualified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7659225582"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "libdragon EEPROMFS Test 16k",
+      "revision": "98154dafd5ac50e74ee09a5de1035d24a53f54f0",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/DragonMinded/libdragon/tree/98154dafd5ac50e74ee09a5de1035d24a53f54f0/examples/eepromfstest",
+      "sha256": "814f3377558dc275bc292867986984230ceda79dea2d6295553e3038175e05ac",
+      "save_board": "EEPROM 16 Kibit",
+      "observations": [
+        {
+          "id": "eepromfs-16k-sdl",
+          "origin": "project",
+          "build": "c6091d1ba39c36ea0b421f8098b88376b17ffc15",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "SDL offscreen, rdp, dummy audio, no pacing, scale 1",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Automatic EEPROM, no Paks. One virtual controller on port 1. Transfer only the closed raw save.",
+          "scenario": "Initialize erased media, write scores, settings and all four slots, then choose A to keep data on a new process launch.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "The guest accepted the signature. Each file’s first read screen on restart matched its earlier readback. All 2048 bytes matched the expected layout and both cycles completed.",
+          "limits": "Scripted filesystem test only. No retail game or physical EEPROM qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7659225582"
+          ]
+        },
+        {
+          "id": "eepromfs-16k-retroarch",
+          "origin": "project",
+          "build": "f93446d8e07eb0bcaf20b50f55c3210e3a4ddc01",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "RetroArch 1.20.0, libretro rdp, GLX, BSV playback, audio off",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Automatic EEPROM, no Paks. Four RetroPads, input on port 1. Transfer only the closed frontend save.",
+          "scenario": "Initialize erased media, write scores, settings and all four slots, then choose A to keep data on a new process launch.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Both cycles reached the same completion screen as SDL. The 2048 EEPROM bytes matched SDL and the full frontend save was unchanged across restarts.",
+          "limits": "Compared final scanouts and saves only. No intermediate reads or timing qualified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7659225582"
+          ]
+        }
+      ]
+    },
+    {
       "title": "The Legend of Zelda: Ocarina of Time",
       "revision": "0",
       "region": "NTSC-U",
