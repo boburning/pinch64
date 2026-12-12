@@ -377,7 +377,10 @@ impl Machine {
     ) -> Result<Self, TestLoadError> {
         let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
         machine.cartridge_si = Some(Si::cartridge(None));
-        machine.cartridge_save = Some(ParallelSave::Flash(Box::new(Flash::new(contents))));
+        machine.cartridge_save = Some(ParallelSave::Flash(Box::new(Flash::new(
+            crate::flash::Model::Matsushita,
+            contents,
+        ))));
         Ok(machine)
     }
 
@@ -406,9 +409,10 @@ impl Machine {
                 SaveConfiguration::Sram(_) => {
                     machine.cartridge_save = Some(ParallelSave::Sram(contents));
                 }
-                SaveConfiguration::Flash => {
+                SaveConfiguration::Flash(model) => {
                     let data = contents.try_into().expect("validated FlashRAM capacity");
-                    machine.cartridge_save = Some(ParallelSave::Flash(Box::new(Flash::new(data))));
+                    machine.cartridge_save =
+                        Some(ParallelSave::Flash(Box::new(Flash::new(model, data))));
                 }
             }
         }
@@ -697,7 +701,6 @@ impl Machine {
                     hash.update(sram.as_ref());
                 }
                 Some(ParallelSave::Flash(flash)) => {
-                    hash.update([2]);
                     flash.hash_state(&mut hash);
                 }
             }

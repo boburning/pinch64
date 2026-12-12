@@ -2038,7 +2038,7 @@ decoder. The qualified wiring here follows SummerCart64.
 The normalized homebrew `ED` header with save nibble 5 selects a blank
 1-Mibit FlashRAM in the direct and authenticated cold IPL3 profiles. The
 [header convention](https://n64brew.dev/wiki/ROM_Header?oldid=5943) specifies
-the save type. The reference selects its supported byte-addressed Matsushita
+the save type. This header selects the byte-addressed Matsushita
 board with manufacturer and device IDs `0032:00f1`. The explicit
 `load_cartridge_test_program_with_flashram` entry imports caller-owned bytes
 and overrides other save declarations. The explicit EEPROM and SRAM entries
@@ -2061,24 +2061,44 @@ page. Within a burst the chip wraps to the start of that region, as in
 and the pinned [ares PI DMA strobes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L27-L45).
 PI pages of 32 KiB or less reselect at every wrap. Larger pages can
 continue reading the same region across multiple RDRAM buffer commits.
-The PI cursor advances linearly and the whole request must fit in the
-128 KiB aperture.
+For Matsushita the PI cursor advances linearly and the whole request
+must fit in the 128 KiB aperture.
+
+The [retail board table](../crates/pinch64-core/src/save_boards.rs) also
+selects Macronix MX29L1100 (`00c2:001e`). On this chip each array address
+strobe supplies a 16-bit **halfword index**. The PI cursor still advances
+in bytes. For example, a read at offset `0x48c0` starts at byte `0x9180`.
+Sequential data within one burst wraps in the same 32 KiB region as on
+Matsushita. A new PI page doubles the new index again. Reject a transfer
+before issue if any address strobe would exceed `0xffff`. ID reads, page
+numbers, the command port and the save-file bytes keep their usual units.
+
 The PI interrupt marks DMA completion. Resetting PI cancels its pending
 buffers. A flash program or erase continues on its separate deadline.
-Page-buffer writes clear bits, and page program clears bits in the selected
-page. Erase restores all bits in a selected 16-KiB sector or the complete chip.
+Matsushita page-buffer writes clear bits. Macronix buffer writes replace
+bytes. Programming either chip only clears bits in the selected page. Erase restores all bits in a selected 16-KiB sector or the complete chip.
 
-Page program, sector erase and chip erase commit status and data after
+On Matsushita, page program, sector erase and chip erase commit status and data after
 28,125, 26,250,000 and 28,125,000 nominal guest ticks, respectively.
 They use the approximate upper bounds from [N64brew Flash rev. 5773](https://n64brew.dev/wiki/Flash?oldid=5773).
-Until then the status reports busy and the caller observes previously
+The MX29L1100 uses that source's approximate 3.5 ms program and 85 ms
+erase intervals (328,125 and 7,968,750 ticks at 93.75 MHz). Both success
+bits start set on Macronix and stay set for the modeled successful operations.
+Following the [pinned command and read behavior](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/flash.cpp),
+Macronix enters explicit status mode after two consecutive D2 commands
+and ID mode on one E1. Programming and erase enter status automatically.
+The first status word retains the preceding read's final halfword in its
+upper half (zero at power-on). The lower half reports current status.
+These command quirks are comparator choices. N64brew notes that some
+devices may require repeated ID commands too.
+
+Until completion the status reports busy and the caller observes previously
 committed bytes. Snapshots retain the pending operation, deadline and
 page data. [Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/flash.cpp)
 corroborates the selected ID, bit-clearing buffer and status fields while
 applying array changes at issue. The reference publishes on completion.
-PIO addresses outside the covered modes, other chip variants such as
-the Macronix IDs on some retail boards, and physical PI I/O timing remain
-open.
+PIO addresses outside the covered modes, other chip variants, chip
+failure states and physical PI I/O timing remain open.
 
 In the cartridge profile, uncached byte and halfword accesses to supported
 MI, AI, PI, RI and SI register words use the on-chip RCP lane rules. A
@@ -2374,13 +2394,15 @@ flags, and a pending-transfer flag (one byte each). A pending transfer
 appends its direction (one byte, ROM to RDRAM = 0, SRAM to RDRAM = 1,
 RDRAM to SRAM = 2, linear FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
 unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6,
-large-page FlashRAM array read crossing a 32 KiB boundary = 7),
+large-page byte-indexed FlashRAM array read crossing a 32 KiB boundary = 7,
+halfword-indexed FlashRAM array read = 8),
 remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 guest tick and the cumulative deadline in half CPU ticks
 (BE u64 each). Direction 5 appends its current open-bus latch (BE u16).
 Direction 7 appends the initial flash region index (one byte, 0–3).
-The PI cursor and domain page size determine subsequent page selections.
+Direction 8 appends the starting halfword index (BE u16). The PI cursor
+and domain page size determine subsequent page selections.
 A pending ROM write appends `PIPW` and a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
 IS-Viewer write appends `PIIW`, a zero and the same address. Each
@@ -2427,9 +2449,11 @@ The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields, the VI fields described under
 [cartridge video interface](#cartridge-video-interface), and then the parallel save
-board type (0 absent, 1 single-window SRAM, 2 FlashRAM, 3 banked SRAM,
-4 contiguous 128 KiB SRAM). Each SRAM type appends its full storage in
-ascending window/address order. FlashRAM appends all committed 128 KiB, the page buffer,
+board type (0 absent, 1 single-window SRAM, 2 Matsushita FlashRAM, 3 banked SRAM,
+4 contiguous 128 KiB SRAM, 5 MX29L1100). Each SRAM type appends its full
+storage in ascending window/address order. Type 5 appends the first-D2
+flag, stale-status flag (one byte each) and last halfword read (BE u16).
+Both FlashRAM types then append all committed 128 KiB, the page buffer,
 mode, status, encoded erase setup and a pending flag. An erase setup is
 0 when absent, 1 for the chip or 2 plus the sector number. Pending state
 appends the deadline (BE u64) and an operation byte. Operation 0 appends
@@ -2713,9 +2737,10 @@ retail board table in `save_boards.rs`. Kirby 64 uses its region and
 revision, and five other IDs use the Japanese region code, as in the source.
 Unknown IDs keep the generic path with no save chip.
 The facts come from [pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749)
-under its ISC notice. Pinch64 attaches its one modeled Matsushita device
-(`0032:00f1`) to every listed FlashRAM board. ares records Macronix
-MX29L1100 for some of them, which is not modeled. The header record selects hardware. The cold path still
+under its ISC notice. Pinch64 selects MX29L1100 for the eight explicit
+assignments NAF, NCC, NCK, NJF, NM6, NPF, NPN and NZS. The other listed
+FlashRAM boards retain the Matsushita model where the source says Unknown.
+This mapping infers hardware from the header. The cold path still
 authenticates IPL3 and preserves the whole image identity. The guest SI
 probe uses the redistributable IPL3 fixture with the identifying header
 fields of North American Super Mario 64.

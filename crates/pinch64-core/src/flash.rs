@@ -10,7 +10,7 @@ const COMMAND: usize = 0x10000;
 const PAGE_BYTES: usize = 128;
 const SECTOR_BYTES: usize = 128 * PAGE_BYTES;
 const WRAP_BYTES: usize = 2 * SECTOR_BYTES;
-const SILICON_ID: [u8; 8] = [0x11, 0x11, 0x80, 1, 0, 0x32, 0, 0xf1];
+const MATSUSHITA_ID: [u8; 8] = [0x11, 0x11, 0x80, 1, 0, 0x32, 0, 0xf1];
 const READY: u8 = 0x80;
 const ERASE_OK: u8 = 8;
 const PROGRAM_OK: u8 = 4;
@@ -21,6 +21,27 @@ const PROGRAM_BUSY: u8 = 1;
 const SECTOR_ERASE_TICKS: u64 = 26_250_000;
 const CHIP_ERASE_TICKS: u64 = 28_125_000;
 const PROGRAM_TICKS: u64 = 28_125;
+
+// N64brew Flash rev. 5773 gives about 3.5 ms for program and 85 ms
+// for either erase on MX29L1100. Same nominal CPU tick coordinate.
+const MX_PROGRAM_TICKS: u64 = 328_125;
+const MX_ERASE_TICKS: u64 = 7_968_750;
+const MX_ID: [u8; 8] = [0x11, 0x11, 0x80, 1, 0, 0xc2, 0, 0x1e];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Model {
+    Matsushita,
+    Mx29l1100,
+}
+
+impl Model {
+    fn id(self) -> &'static [u8; 8] {
+        match self {
+            Self::Matsushita => &MATSUSHITA_ID,
+            Self::Mx29l1100 => &MX_ID,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -74,11 +95,19 @@ struct Pending {
 pub(crate) enum FlashRead {
     Linear,
     Wrapping { first_region: u8 },
+    WordIndexed { start: u16 },
 }
 
-/// Byte-addressed Matsushita FlashRAM (silicon ID 0032:00F1).
+/// FlashRAM keeps bytes in cartridge order for both chips. Only array
+/// reads interpret the strobed address in chip-specific units.
 #[derive(Clone)]
 pub(crate) struct Flash {
+    model: Model,
+    // MX29L1100 command and read history, including the stale first
+    // halfword on entry to status mode (pinned ares flash.cpp).
+    status_setup: bool,
+    stale_status: bool,
+    last_half: u16,
     contents: Box<[u8; FLASH_BYTES]>,
     page: [u8; PAGE_BYTES],
     mode: Mode,
@@ -88,12 +117,19 @@ pub(crate) struct Flash {
 }
 
 impl Flash {
-    pub(crate) fn new(contents: Box<[u8; FLASH_BYTES]>) -> Self {
+    pub(crate) fn new(model: Model, contents: Box<[u8; FLASH_BYTES]>) -> Self {
         Self {
+            model,
+            status_setup: false,
+            stale_status: false,
+            last_half: 0,
             contents,
             page: [0xff; PAGE_BYTES],
             mode: Mode::Array,
-            status: READY,
+            status: match model {
+                Model::Matsushita => READY,
+                Model::Mx29l1100 => READY | ERASE_OK | PROGRAM_OK,
+            },
             erase_setup: None,
             pending: None,
         }
@@ -108,8 +144,14 @@ impl Flash {
         (offset < FLASH_BYTES).then_some(offset)
     }
 
-    pub(crate) fn read_word(&self, address: PhysicalAddress) -> Option<u32> {
-        let offset = Self::offset(address.0)?;
+    pub(crate) fn read_word(&mut self, address: PhysicalAddress) -> Option<u32> {
+        let mut offset = Self::offset(address.0)?;
+        if matches!(self.mode, Mode::Array) && self.model == Model::Mx29l1100 {
+            if offset >= COMMAND {
+                return None;
+            }
+            offset *= 2;
+        }
         let bytes = match self.mode {
             Mode::Array if offset % WRAP_BYTES == WRAP_BYTES - 2 => {
                 // A programmed word holds the same flash burst open for both
@@ -123,14 +165,27 @@ impl Flash {
                 ]));
             }
             Mode::Array => self.contents.get(offset..offset + 4)?,
-            Mode::SiliconId if offset + 4 <= COMMAND => &SILICON_ID[..4],
+            Mode::SiliconId if offset + 4 <= COMMAND => &self.model.id()[..4],
             Mode::Status if offset + 4 <= COMMAND => {
-                return Some(u32::from_be_bytes([0, self.status, 0, self.status]));
+                let status = u16::from(self.status);
+                let upper = if std::mem::take(&mut self.stale_status) {
+                    self.last_half
+                } else {
+                    status
+                };
+                if self.model == Model::Mx29l1100 {
+                    self.last_half = status;
+                }
+                return Some(u32::from(upper) << 16 | u32::from(status));
             }
             Mode::Page => self.page.get(offset..offset + 4)?,
             _ => return None,
         };
-        Some(u32::from_be_bytes(bytes.try_into().expect("flash word")))
+        let word = u32::from_be_bytes(bytes.try_into().expect("flash word"));
+        if self.model == Model::Mx29l1100 {
+            self.last_half = word as u16;
+        }
+        Some(word)
     }
 
     pub(crate) fn write_word(
@@ -146,7 +201,13 @@ impl Flash {
             return self.command(value, time);
         }
         match self.mode {
-            Mode::Status if offset < COMMAND => self.status &= !(ERASE_OK | PROGRAM_OK),
+            Mode::Status if offset < COMMAND => match self.model {
+                Model::Matsushita => self.status &= !(ERASE_OK | PROGRAM_OK),
+                Model::Mx29l1100 if offset == 0 && value == 0 => {
+                    self.status |= ERASE_OK | PROGRAM_OK
+                }
+                Model::Mx29l1100 => {}
+            },
             Mode::Page if offset + 4 <= PAGE_BYTES => {
                 self.write_page(offset, &value.to_be_bytes());
             }
@@ -165,25 +226,45 @@ impl Flash {
             0x4b => self.erase_setup = Some(Erase::Sector((page >> 7) as u8)),
             0x78 => {
                 let Some(erase) = self.erase_setup else {
+                    self.status_setup = false;
                     return true;
                 };
-                let ticks = match erase {
-                    Erase::Chip => CHIP_ERASE_TICKS,
-                    Erase::Sector(_) => SECTOR_ERASE_TICKS,
+                let ticks = match (self.model, erase) {
+                    (Model::Mx29l1100, _) => MX_ERASE_TICKS,
+                    (Model::Matsushita, Erase::Chip) => CHIP_ERASE_TICKS,
+                    (Model::Matsushita, Erase::Sector(_)) => SECTOR_ERASE_TICKS,
                 };
                 if !self.begin(time, ticks, Operation::Erase(erase), ERASE_BUSY) {
                     return false;
                 }
                 self.erase_setup = None;
             }
-            0xa5 => return self.begin(time, PROGRAM_TICKS, Operation::Program(page), PROGRAM_BUSY),
+            0xa5 => {
+                let ticks = match self.model {
+                    Model::Mx29l1100 => MX_PROGRAM_TICKS,
+                    Model::Matsushita => PROGRAM_TICKS,
+                };
+                return self.begin(time, ticks, Operation::Program(page), PROGRAM_BUSY);
+            }
             0xb4 => self.mode = Mode::Page,
-            0xd2 => self.mode = Mode::Status,
+            // Follow ares 99a40a48: repeated D2, single E1.
+            0xd2 if self.model == Model::Mx29l1100 && !self.status_setup => {
+                self.status_setup = true;
+                return true;
+            }
+            0xd2 => self.enter_status(),
             0xe1 => self.mode = Mode::SiliconId,
             0xf0 => self.mode = Mode::Array,
             _ => return false,
         }
+        self.status_setup = false;
         true
+    }
+
+    fn enter_status(&mut self) {
+        self.mode = Mode::Status;
+        self.status_setup = false;
+        self.stale_status = self.model == Model::Mx29l1100;
     }
 
     fn begin(&mut self, time: GuestTime, ticks: u64, operation: Operation, busy: u8) -> bool {
@@ -194,7 +275,7 @@ impl Flash {
             due: GuestTime::from_ticks(due),
             operation,
         });
-        self.mode = Mode::Status;
+        self.enter_status();
         self.status = (self.status & !READY) | busy;
         true
     }
@@ -242,6 +323,14 @@ impl Flash {
     ) -> Option<FlashRead> {
         let start = Self::offset(address)?;
         match self.mode {
+            Mode::Array if self.model == Model::Mx29l1100 => {
+                // Each PI page strobes a new halfword index. The final burst
+                // can extend beyond 64 KiB in the PI cursor, but no strobe can.
+                let last_page = (start + length - 1) & !(page_bytes - 1);
+                (start.max(last_page) < COMMAND).then_some(FlashRead::WordIndexed {
+                    start: start as u16,
+                })
+            }
             Mode::Array if start + length <= FLASH_BYTES => {
                 let region = start / WRAP_BYTES;
                 if page_bytes > WRAP_BYTES && (start + length - 1) / WRAP_BYTES != region {
@@ -252,7 +341,9 @@ impl Flash {
                     Some(FlashRead::Linear)
                 }
             }
-            Mode::SiliconId if start == 0 && length == SILICON_ID.len() && page_bytes >= length => {
+            Mode::SiliconId
+                if start == 0 && length == self.model.id().len() && page_bytes >= length =>
+            {
                 Some(FlashRead::Linear)
             }
             _ => None,
@@ -260,7 +351,7 @@ impl Flash {
     }
 
     pub(crate) fn read_dma(
-        &self,
+        &mut self,
         read: FlashRead,
         address: u32,
         page_bytes: usize,
@@ -272,24 +363,51 @@ impl Flash {
                 out.copy_from_slice(&self.contents[offset..offset + out.len()]);
             }
             (Mode::Array, FlashRead::Wrapping { first_region }) => {
-                // N64brew Flash rev. 5773, Read Array Mode and PI Configuration.
-                // With large PI pages each device wrap is also a possible page
-                // boundary. Re-select only on an actual PI page crossing.
-                let initial = usize::from(first_region) * WRAP_BYTES;
-                let mut cursor = offset;
-                let mut rest = out;
-                while !rest.is_empty() {
-                    let region = initial.max(cursor & !(page_bytes - 1));
-                    let within = cursor % WRAP_BYTES;
-                    let count = rest.len().min(WRAP_BYTES - within);
-                    let source = region + within;
-                    rest[..count].copy_from_slice(&self.contents[source..source + count]);
-                    cursor += count;
-                    rest = &mut rest[count..];
-                }
+                // Only the region of the initial byte address matters here.
+                self.copy_burst(
+                    offset,
+                    usize::from(first_region) * WRAP_BYTES,
+                    1,
+                    page_bytes,
+                    out,
+                );
             }
-            (Mode::SiliconId, FlashRead::Linear) => out.copy_from_slice(&SILICON_ID),
+            (Mode::Array, FlashRead::WordIndexed { start }) => {
+                self.copy_burst(offset, usize::from(start), 2, page_bytes, out);
+            }
+            (Mode::SiliconId, FlashRead::Linear) => out.copy_from_slice(self.model.id()),
             _ => unreachable!("preflighted FlashRAM DMA source mode"),
+        }
+        if self.model == Model::Mx29l1100 {
+            self.last_half =
+                u16::from_be_bytes(out[out.len() - 2..].try_into().expect("PI halfword"));
+        }
+    }
+
+    // N64brew Flash rev. 5773, Read Array Mode and PI Configuration.
+    // PI advances in bytes. Only address strobes use the chip's scale.
+    // Within a burst, sequential halfwords wrap in the selected region.
+    fn copy_burst(
+        &self,
+        mut cursor: usize,
+        initial: usize,
+        scale: usize,
+        page_bytes: usize,
+        mut out: &mut [u8],
+    ) {
+        while !out.is_empty() {
+            let page = cursor & !(page_bytes - 1);
+            let strobe = initial.max(page);
+            let origin = scale * strobe;
+            let within = (origin + cursor - strobe) % WRAP_BYTES;
+            let source = origin - origin % WRAP_BYTES + within;
+            let count = out
+                .len()
+                .min(page + page_bytes - cursor)
+                .min(WRAP_BYTES - within);
+            out[..count].copy_from_slice(&self.contents[source..source + count]);
+            cursor += count;
+            out = &mut out[count..];
         }
     }
 
@@ -304,6 +422,10 @@ impl Flash {
     }
 
     fn write_page(&mut self, offset: usize, bytes: &[u8]) {
+        if self.model == Model::Mx29l1100 {
+            self.page[offset..offset + bytes.len()].copy_from_slice(bytes);
+            return;
+        }
         for (byte, data) in self.page[offset..offset + bytes.len()]
             .iter_mut()
             .zip(bytes)
@@ -313,6 +435,13 @@ impl Flash {
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
+        match self.model {
+            Model::Matsushita => hash.update([2]),
+            Model::Mx29l1100 => {
+                hash.update([5, u8::from(self.status_setup), u8::from(self.stale_status)]);
+                hash.update(self.last_half.to_be_bytes());
+            }
+        }
         hash.update(self.contents.as_slice());
         hash.update(self.page);
         hash.update([
@@ -342,6 +471,68 @@ mod tests {
     use super::{FLASH_BYTES, Flash, GuestTime, PhysicalAddress};
 
     #[test]
+    fn mx_strobes_halfword_indices_but_streams_contiguous_bytes() {
+        let mut contents = Box::new([0; FLASH_BYTES]);
+        contents[0x7ffc..0x8000].copy_from_slice(&[1, 2, 3, 4]);
+        contents[..4].copy_from_slice(&[5, 6, 7, 8]);
+        contents[0x8000..0x8006].copy_from_slice(&[9, 10, 11, 12, 13, 14]);
+        let mut flash = Flash::new(super::Model::Mx29l1100, contents);
+        let start = 0x0800_3ffe;
+        assert_eq!(flash.read_word(PhysicalAddress(start)), Some(0x0102_0304));
+        // The first 2 bytes end the 16 KiB PI page. The next strobe
+        // selects byte offset $8000. A large page instead keeps the
+        // original burst through the flash wrap, even across buffers.
+        for (page, expected) in [
+            (0x4000, [1, 2, 9, 10, 11, 12, 13, 14]),
+            (0x20000, [1, 2, 3, 4, 5, 6, 7, 8]),
+        ] {
+            let read = flash.plan_read_dma(start, 8, page).unwrap();
+            let mut actual = [0; 8];
+            flash.read_dma(read, start, page, &mut actual);
+            assert_eq!(actual, expected);
+        }
+        // The last addressed word is valid. Only a new strobe past it
+        // would leave the chip's 16-bit index range.
+        assert!(flash.plan_read_dma(0x0800_fffe, 8, 0x10000).is_none());
+        assert!(flash.plan_read_dma(0x0800_fffe, 8, 0x20000).is_some());
+        assert_eq!(flash.read_word(PhysicalAddress(0x0801_0000)), None);
+    }
+
+    #[test]
+    fn mx_page_rewrites_and_status_history_survive_pending_erase() {
+        let mut flash = Flash::new(super::Model::Mx29l1100, Box::new([0x36; FLASH_BYTES]));
+        let base = PhysicalAddress(0x0800_0000);
+        let cir = PhysicalAddress(0x0801_0000);
+        let now = GuestTime::from_ticks(0);
+        assert!(flash.write_word(cir, 0xb400_0000, now));
+        assert!(flash.write_word(base, 0, now));
+        flash.write_dma(base.0, &[1, 2, 3, 4]);
+        assert!(flash.write_word(cir, 0xd200_0000, now));
+        assert_eq!(flash.read_word(base), Some(0x0102_0304));
+        let mut flash = flash.clone();
+        assert!(flash.write_word(cir, 0xd200_0000, now));
+        assert_eq!(flash.read_word(base), Some(0x0304_008c));
+        assert!(flash.write_word(base, 0, now));
+        assert_eq!(flash.read_word(base), Some(0x008c_008c));
+        for setup in [0x4b00_0123, 0x3c00_0000] {
+            let mut pending = flash.clone();
+            assert!(pending.write_word(cir, setup, now));
+            assert!(pending.write_word(cir, 0x7800_0000, now));
+            pending.advance(GuestTime::from_ticks(7_968_749));
+            assert_eq!(pending.contents()[0x9180], 0x36);
+            assert_eq!(pending.read_word(base), Some(0x008c_000e));
+            let mut restored = pending.clone();
+            restored.advance(GuestTime::from_ticks(7_968_750));
+            assert_eq!(restored.contents()[0x9180], 0xff);
+            assert_eq!(
+                restored.contents()[0],
+                if setup == 0x3c00_0000 { 0xff } else { 0x36 }
+            );
+            assert_eq!(restored.read_word(base), Some(0x008c_008c));
+        }
+    }
+
+    #[test]
     fn sector_and_chip_erase_commit_at_their_distinct_deadlines() {
         let cir = PhysicalAddress(0x0801_0000);
         let status = PhysicalAddress(0x0800_0000);
@@ -350,7 +541,7 @@ mod tests {
             (0x4b00_017f, 26_250_000, 0x8000..0xc000),
             (0x3c00_0000, 28_125_000, 0..FLASH_BYTES),
         ] {
-            let mut flash = Flash::new(Box::new([0x36; FLASH_BYTES]));
+            let mut flash = Flash::new(super::Model::Matsushita, Box::new([0x36; FLASH_BYTES]));
             assert!(flash.write_word(cir, 0x7800_0000, GuestTime::from_ticks(0)));
             assert_eq!(flash.read_word(status), Some(0x3636_3636)); // erase without setup ignored
             assert!(flash.write_word(cir, setup, GuestTime::from_ticks(1)));

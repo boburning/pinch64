@@ -761,7 +761,36 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
 
 #[test]
 fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
-    // The selected byte-addressed board's page $123 starts at $9180.
+    check_flashram_cold_restart(
+        b"\0EDE\x50",
+        0x9180,
+        0x1111_8001_0032_00f1,
+        [0x0001_0001, 0x0001_0001, 0x0084_0084],
+    );
+}
+
+#[test]
+fn production_ipl3_guest_reads_programmed_mx29l1100_after_cold_restart() {
+    // ares 99a40a48677075c4b6b120ef69c656fe48fbed98 maps retail NZS to MX29L1100
+    // in mia/medium/nintendo-64.cpp. The IPL3 fixture and ELF are authored.
+    // N64brew Flash rev. 5773 describes the stale first status halfword.
+    // The pinned ares flash.cpp returns the last halfword read before A5.
+    check_flashram_cold_restart(
+        b"NZSJ\0",
+        0x48c0,
+        0x1111_8001_00c2_001e,
+        [0xcdef_000d, 0x000d_000d, 0x008c_008c],
+    );
+}
+
+fn check_flashram_cold_restart(
+    header: &[u8; 5],
+    array_pi_offset: u32,
+    silicon_id: u64,
+    [first_busy, busy, ready]: [u64; 3],
+) {
+    // N64brew Flash rev. 5773. Page $123 is stored at byte offset $9180.
+    // Its array address is $9180 on Matsushita and $48c0 on MX29L1100.
     // The guest reads through PI and programs a page only on the blank path.
     let read_page = [
         0x0000_000d, // trap if execution starts at the segment base
@@ -781,11 +810,26 @@ fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
         0x0000_9025, // s2 = final FlashRAM status if programmed
         0x0000_9825, // s3 = 1 if the guest enters the program path
         0x0000_a025, // s4 = first sampled FlashRAM status if programmed
+        0x3c0b_e100, // Silicon ID command
+        0xad2b_0000,
+        0x340b_3080, // RDRAM buffer above the record page
+        0xad0b_0000, // PI_DRAM_ADDR
+        0x3c0b_0800,
+        0xad0b_0004, // PI_CART_ADDR
+        0x340b_0007,
+        0xad0b_000c, // PI_WR_LEN copies all eight ID bytes in one burst
+        0x8d0b_0010, // poll PI_STATUS.DMA_BUSY
+        0x316b_0001,
+        0x1560_fffd,
+        0,
+        0x340b_0002,
+        0xad0b_0010, // acknowledge PI completion
+        0xddb5_3080, // ld s5, ID
         0x3c0b_f000, // read array command
         0xad2b_0000,
         0xad0c_0000, // PI_DRAM_ADDR
         0x3c0b_0800,
-        0x356b_9180,
+        0x356b_0000 | array_pi_offset,
         0xad0b_0004, // PI_CART_ADDR
         0x340b_0007,
         0xad0b_000c, // PI_WR_LEN copies the eight-byte record from FlashRAM
@@ -826,10 +870,12 @@ fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
         0,
         0x340b_0002,
         0xad0b_0010, // acknowledge PI completion
+        0x8d4b_0004, // leave $cdef as the last halfword read from the page buffer
         0x3c0b_a500,
         0x356b_0123,
         0xad2b_0000, // program page $123
-        0x8d54_0000, // s4 = busy status before polling
+        0x9d54_0000, // lwu s4, first busy status (MX29L1100 has a stale upper halfword)
+        0x8d56_0000, // s6 = busy status after the stale halfword has been read
         0x8d52_0000, // s2 = status while waiting for the program to complete
         0x324b_0001,
         0x1560_fffd,
@@ -841,7 +887,7 @@ fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
     let end = VirtualAddress(0xffff_ffff_8000_2400 + 4 * payload.len() as u64);
     payload.push(0);
     let mut rom = production_ipl3_rom(&payload);
-    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x50]);
+    rom[0x3b..0x40].copy_from_slice(header);
     let request = RunRequest {
         stop_at: Some(end),
         instruction_budget: 2_000_000,
@@ -850,14 +896,17 @@ fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
 
     let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
     let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    assert_eq!(first.observe_cpu().pc, IPL3_ENTRY);
     let first_run = first.run(request);
-    assert_eq!(first_run.exit, ExecutionExit::ReachedPc);
+    assert_eq!(first_run.exit, ExecutionExit::ReachedPc, "{first_run:?}");
     let cpu = first.observe_cpu();
+    assert_eq!(cpu.register(21), Some(silicon_id), "FlashRAM silicon ID");
     assert_eq!(cpu.register(16), Some(u64::MAX));
     assert_eq!(cpu.register(17), Some(0xffff_ffff));
-    assert_eq!(cpu.register(18), Some(0x0084_0084));
+    assert_eq!(cpu.register(18), Some(ready), "program completion status");
     assert_eq!(cpu.register(19), Some(1));
-    assert_eq!(cpu.register(20), Some(0x0001_0001));
+    assert_eq!(cpu.register(20), Some(first_busy), "first busy status read");
+    assert_eq!(cpu.register(22), Some(busy), "second busy status read");
     let record = [0x63, 0x45, 0x01, 0x23, 0x89, 0xab, 0xcd, 0xef];
     let committed = first.cartridge_flashram().unwrap();
     assert_eq!(committed[0x9180..0x9188], record);
@@ -874,8 +923,9 @@ fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
     assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
     assert_eq!(restarted.observe_cpu().time.ticks(), 0);
     let restart = restarted.run(request);
-    assert_eq!(restart.exit, ExecutionExit::ReachedPc);
+    assert_eq!(restart.exit, ExecutionExit::ReachedPc, "{restart:?}");
     let cpu = restarted.observe_cpu();
+    assert_eq!(cpu.register(21), Some(silicon_id), "FlashRAM silicon ID");
     assert_eq!(cpu.register(16), Some(0x6345_0123));
     assert_eq!(cpu.register(17), Some(0x89ab_cdef));
     assert_eq!(cpu.register(19), Some(0));
