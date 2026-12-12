@@ -366,7 +366,7 @@ ApplicationWindow {
         width: Math.min(window.width - 2 * window.inset, 580)
         modal: true
         focus: true
-        title: player.selectingSave ? qsTr("Choose the matching game for the save") : qsTr("Choose a game from the ZIP")
+        title: window.player.selectingSave ? qsTr("Choose the matching game for the save") : qsTr("Choose a game from the ZIP")
         closePolicy: Popup.CloseOnEscape
         onOpened: {
             archiveList.currentIndex = -1
@@ -466,7 +466,7 @@ ApplicationWindow {
                 }
                 PlayerButton {
                     objectName: "openArchiveGame"
-                    text: player.selectingSave ? qsTr("Import save") : qsTr("Open game")
+                    text: window.player.selectingSave ? qsTr("Import save") : qsTr("Open game")
                     primary: true
                     enabled: archiveList.currentIndex >= 0
                     DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
@@ -851,8 +851,8 @@ ApplicationWindow {
                                 id: openButton
                                 objectName: "openGameButton"
                                 primary: true
-                                text: player.pending === PlayerModel.Recovering ? qsTr("Importing save…")
-                                    : player.pending === PlayerModel.Opening ? (player.selectingSave ? qsTr("Checking game…") : qsTr("Opening game…"))
+                                text: window.player.pending === PlayerModel.Recovering ? qsTr("Importing save…")
+                                    : window.player.pending === PlayerModel.Opening ? (window.player.selectingSave ? qsTr("Checking game…") : qsTr("Opening game…"))
                                     : qsTr("Open game")
                                 enabled: window.canOpen
                                 onClicked: gamePicker.open()
