@@ -500,10 +500,13 @@ confirmation fails and check the profile before playing.
 
 If another program replaces a cartridge save or card while you play, Pinch64
 checks the existing file against its last known bytes before writing changed
-progress. A conflict keeps the game open. Pause, move the listed files to a
-safe location outside the profile, then choose **Retry save and end session**
-or resume to retry. A missing destination can be recreated. Other cards can
-still save. The file list stays out of diagnostic reports.
+progress. When you end a session or close the window, it also checks the
+cartridge save and mounted cards that had files on disk, even if the game
+has made no further changes. A conflict keeps the game open. While paused,
+move the listed files to a safe location outside the profile, then choose
+**Retry save and end session** or resume to retry. A missing destination
+can be recreated. Other cards can still save. The file list stays out of
+diagnostic reports.
 
 Use a local profile. Pinch64 coordinates its own writers with advisory locks.
 On Linux, if the SDL desktop names the same save or card, both players

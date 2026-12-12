@@ -131,6 +131,8 @@ private slots:
     void refuseUnmatchedSave();
     void restartGame();
     void endDuringCartridgeSave();
+    void closeWithExternallyEditedProgress_data();
+    void closeWithExternallyEditedProgress();
     void copyAndEndAfterFailedReturn();
     void createControllerCards();
     void refuseCartridgeSaveAsCard();
@@ -1861,6 +1863,111 @@ void Workflow::endDuringCartridgeSave()
     QTRY_VERIFY(window->isVisible() && visibleFocus(open));
     QVERIFY(save.open(QIODevice::ReadOnly));
     QCOMPARE(save.readAll(), committed);
+}
+
+void Workflow::closeWithExternallyEditedProgress_data()
+{
+    QTest::addColumn<bool>("editCard");
+    QTest::newRow("cartridge-save") << false;
+    QTest::newRow("mounted-card") << true;
+}
+
+void Workflow::closeWithExternallyEditedProgress()
+{
+    QFETCH(bool, editCard);
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("playback.raw"))));
+
+    const auto readBytes = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto writeBytes = [](const QString &path, const QByteArray &bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+    };
+    const auto fixture = QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE"));
+    const auto rom = readBytes(fixture);
+    QVERIFY(!rom.isEmpty());
+    const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256).toHex();
+    const auto savePath = profile.filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest)));
+    const auto cardPath = profile.filePath(QStringLiteral("paks/controller-1.mpk"));
+    QVERIFY(QDir().mkpath(profile.filePath(QStringLiteral("saves"))));
+    QVERIFY(QDir().mkpath(profile.filePath(QStringLiteral("paks"))));
+    QByteArray expectedSave(32 * 1024, char(0xff));
+    QByteArray expectedCard(32 * 1024, '\0');
+    QVERIFY(writeBytes(savePath, expectedSave));
+    QVERIFY(writeBytes(cardPath, expectedCard));
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    player.setRequestedPak(0, PlayerModel::ControllerPak);
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    player.openGame(QUrl::fromLocalFile(fixture));
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
+    auto *view = item(window, "gameView");
+    QVERIFY(view);
+    QTRY_VERIFY(view->hasActiveFocus());
+    // The fixture increments the SRAM word and the Pak byte once at boot.
+    expectedSave.replace(0, 4, QByteArray(4, '\0'));
+    expectedCard[0x7fe0] = 1;
+    QTRY_COMPARE(readBytes(savePath), expectedSave);
+    QTRY_COMPARE(readBytes(cardPath), expectedCard);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    const auto pausedTicks = player.guestTicks();
+    QVERIFY(!player.saveBlocked() && !player.returnFailed());
+
+    // Edit an already published file in place while the guest stays paused.
+    const auto &editedPath = editCard ? cardPath : savePath;
+    auto external = editCard ? expectedCard : expectedSave;
+    external[0x1000] = 0x61;
+    QVERIFY(writeBytes(editedPath, external));
+    QVERIFY(!window->close());
+    QTRY_VERIFY(player.returnFailed() || player.phase() == PlayerModel::Home);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(window->isVisible() && player.saveBlocked() && player.saveConflict());
+    QCOMPARE(player.guestTicks(), pausedTicks);
+    const auto problem = player.problem();
+    QVERIFY(problem.contains(QStringLiteral("Progress changed outside Pinch64.")));
+    QCOMPARE(problem.split(QLatin1Char('\n')).mid(1), QStringList{QDir::toNativeSeparators(editedPath)});
+    auto *pauseProblem = visualItem(window->contentItem(), QStringLiteral("pauseProblem"));
+    QVERIFY(pauseProblem && pauseProblem->isVisible());
+    QCOMPARE(pauseProblem->property("text").toString(), problem);
+    QCOMPARE(readBytes(savePath), editCard ? expectedSave : external);
+    QCOMPARE(readBytes(cardPath), editCard ? external : expectedCard);
+
+    const auto kept = editedPath + QStringLiteral(".external");
+    QVERIFY(QFile::rename(editedPath, kept));
+    auto *retry = item(window, "returnButton");
+    QVERIFY(retry);
+    QCOMPARE(retry->property("text").toString(), QStringLiteral("Retry save and end session"));
+    press(retry);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(!player.saveBlocked() && !player.saveConflict() && !player.returnFailed());
+    QCOMPARE(readBytes(savePath), expectedSave);
+    QCOMPARE(readBytes(cardPath), expectedCard);
+    QCOMPARE(readBytes(kept), external);
+    QVERIFY(window->isVisible());
+    QVERIFY(window->close());
+    QTRY_VERIFY(!window->isVisible());
 }
 
 void Workflow::copyAndEndAfterFailedReturn()

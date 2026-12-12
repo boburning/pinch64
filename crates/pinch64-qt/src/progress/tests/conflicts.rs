@@ -105,6 +105,8 @@ fn unchanged_media_are_neither_created_nor_replaced_on_sync() {
         boot(&game, &profile, LaunchHardware::default(), ALL_PAKS).unwrap();
     let save_path = progress.cartridge.as_ref().unwrap().path.clone();
     progress.sync(&session).unwrap();
+    progress.recheck_published();
+    progress.sync(&session).unwrap();
     assert_eq!(fs::read(&first_pak_path).unwrap(), card);
     assert_eq!(
         fs::metadata(&first_pak_path).unwrap().modified().unwrap(),
@@ -114,6 +116,13 @@ fn unchanged_media_are_neither_created_nor_replaced_on_sync() {
     for port in 2..=4 {
         assert!(!profile.join(format!("paks/controller-{port}.mpk")).exists());
     }
+
+    // A deleted, previously mounted file is different from a blank slot.
+    fs::remove_file(&first_pak_path).unwrap();
+    progress.recheck_published();
+    progress.sync(&session).unwrap();
+    assert_eq!(fs::read(&first_pak_path).unwrap(), card);
+    assert!(!save_path.exists());
 }
 
 #[test]
