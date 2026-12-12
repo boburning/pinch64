@@ -208,15 +208,17 @@ impl Gamepads {
         Some(port)
     }
 
-    /// Swap two live pads while keeping both guest-facing slots occupied.
-    pub fn swap_connected(&mut self, first: usize, second: usize) -> bool {
+    /// Move a live pad to an unused port or swap it with another live pad.
+    /// A removed pad awaiting its SDL event is not a free destination.
+    pub fn move_or_swap(&mut self, first: usize, second: usize) -> bool {
+        let (Some(Some(source)), Some(destination)) =
+            (self.ports.get(first), self.ports.get(second))
+        else {
+            return false;
+        };
         if first == second
-            || ![first, second].into_iter().all(|port| {
-                self.ports
-                    .get(port)
-                    .and_then(Option::as_ref)
-                    .is_some_and(Gamepad::connected)
-            })
+            || !source.connected()
+            || destination.as_ref().is_some_and(|pad| !pad.connected())
         {
             return false;
         }
@@ -226,10 +228,9 @@ impl Gamepads {
         }
         self.ports.swap(first, second);
         for port in [first, second] {
-            let _ = self.ports[port]
-                .as_ref()
-                .unwrap()
-                .set_player_index(port as u16);
+            if let Some(pad) = &self.ports[port] {
+                let _ = pad.set_player_index(port as u16);
+            }
         }
         true
     }
