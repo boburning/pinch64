@@ -617,6 +617,7 @@ ApplicationWindow {
 
     ProgressDialog {
         id: progressDialog
+        property Item invoker: progressButton
         player: window.player
         revealScrollItem: window.revealScrollItem
         parent: Overlay.overlay
@@ -632,7 +633,8 @@ ApplicationWindow {
             }
         }
         onClosed: {
-            window.focusRestoreTarget = window.player.saveProgramming ? returnButton : progressButton
+            window.focusRestoreTarget = invoker
+            invoker = progressButton
             window.requestFocusRestore()
         }
     }
@@ -1308,7 +1310,14 @@ ApplicationWindow {
                         text: player.pending === PlayerModel.Returning ? qsTr("Ending session…")
                             : window.player.saveProgramming ? qsTr("End session…")
                             : player.saveBlocked ? qsTr("Retry save and end session") : qsTr("End session")
-                        onClicked: window.player.saveProgramming ? progressDialog.confirmEnd(false) : window.player.endSession()
+                        onClicked: {
+                            if (window.player.saveProgramming) {
+                                progressDialog.invoker = returnButton
+                                progressDialog.confirmEnd(false)
+                            } else {
+                                window.player.endSession()
+                            }
+                        }
                     }
                 }
                 Flow {
@@ -1373,6 +1382,7 @@ ApplicationWindow {
                         Accessible.description: qsTr("End only after copying current saves. Leave profile files unchanged.")
                         onClicked: {
                             if (window.player.saveProgramming) {
+                                progressDialog.invoker = copyAndEndButton
                                 progressDialog.confirmEnd(true)
                                 return
                             }

@@ -1823,6 +1823,14 @@ void Workflow::endDuringCartridgeSave()
     QCOMPARE(player.phase(), PlayerModel::Interrupted);
     QVERIFY(window->isVisible() && warning->isVisible() && !cancel->isVisible());
 
+    auto *progress = item(window, "progressButton");
+    auto *closeProgress = item(window, "closeProgressButton");
+    QVERIFY(progress && closeProgress);
+    press(progress);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(closeProgress);
+    QTRY_VERIFY(visibleFocus(progress));
+
     press(end);
     QTRY_VERIFY(visibleFocus(cancel));
     QCOMPARE(cancel->property("text").toString(), QStringLiteral("Cancel"));
