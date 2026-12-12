@@ -121,7 +121,12 @@ The native engine uses reference execution outside its compiled regions.
 The session keeps its code across control steps and idle periods. A reset,
 state load or relaunch starts a new engine with fresh counters. The in-memory
 guest state slot holds canonical state only. Native `observe` replies and the
-exit report give the current engine's cumulative execution counts. All
+exit report give the current engine's cumulative execution counts. Subtract
+`zero_retirement_entries` from `entries` to count calls that committed guest
+instructions. A `side_exits` event can commit a prefix or return immediately.
+`changed_code` counts cached instruction mismatches. The `fallback` counters
+describe refused attempts, not guest instructions. The original `compile_failure`
+also appears in `fallback`. All
 `observe` replies report `guest_ticks` at the observed boundary.
 
 | Concern | Behaviour |

@@ -792,10 +792,13 @@ cargo test --locked -p pinch64-core --features native-cpu --lib reference::nativ
 
 Compare `pc`, `retired`, `stop_reason`, and `state_digest` across the boot
 reports. The bounded run is expected to end at the instruction budget.
-For the native compute run, require positive `execution.entries` and
+For the native compute run, require `execution.entries` to exceed
+`execution.zero_retirement_entries` and require positive
 `execution.native_retired`. Inspect `execution.reference_retired` and
 `execution.fallback` for ordinary execution outside generated code.
-Compiled bytes or an engine selection alone do not establish native execution.
+An immediate guard exit counts as an entry without any guest retirement.
+A side exit can commit a prefix even with zero complete iterations. Compiled
+bytes or an engine selection alone do not establish native execution.
 The focused fixtures also check explicit intermediate registers, memory and
 retirement counts, delayed branch continuation, timer exception state, changed
 instructions, active SP DMA, CPU-clocked RSP effects and continuation after
