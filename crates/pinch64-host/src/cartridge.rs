@@ -591,6 +591,7 @@ impl CartridgeSession {
         let mut remaining = CARTRIDGE_FIELD_BUDGET;
         // Consecutive deliveries that retired nothing, and the state the
         // latest of them left once there were two.
+        let mut retired_since_delivery = false;
         let mut unretired = 0u32;
         let mut stalled_at = None;
         let mut carried = 0;
@@ -604,10 +605,9 @@ impl CartridgeSession {
             let report = run(&mut self.machine, remaining - carried)
                 .expect("the cartridge profile has a VI");
             let retired = report.retired + std::mem::take(&mut carried);
-            // A delivery that retires nothing still counts against the
-            // request, so the request ends even if the guest never retires.
-            remaining = remaining.saturating_sub(retired.max(1));
+            remaining = remaining.saturating_sub(retired);
             if retired > 0 {
+                retired_since_delivery = true;
                 unretired = 0;
                 stalled_at = None;
             }
@@ -625,9 +625,13 @@ impl CartridgeSession {
                 | ExecutionExit::SoftwareExceptionDelivered { .. }
                 | ExecutionExit::ReservedInstructionDelivered { .. }
                 | ExecutionExit::TlbFaultDelivered { .. } => {
-                    if retired > 0 {
+                    if std::mem::take(&mut retired_since_delivery) {
                         continue;
                     }
+                    // A delivery without intervening retirement still costs
+                    // a slot. Host publication can split execution without
+                    // changing the next guest delivery's charge.
+                    remaining = remaining.saturating_sub(1);
                     // An interrupt at the start of a request, or a fault on a
                     // handler's first instruction, is ordinary. Only from the
                     // second in a row is the state compared: an unchanged
@@ -675,10 +679,9 @@ impl CartridgeSession {
                     };
                     rendered = true;
                     if progress.joined {
-                        // A serial second publication would have ended
-                        // its own run, including a charge on zero retirement.
-                        remaining = remaining.saturating_sub(progress.retired.max(1));
+                        remaining = remaining.saturating_sub(progress.retired);
                         if progress.retired > 0 {
+                            retired_since_delivery = true;
                             unretired = 0;
                             stalled_at = None;
                         }

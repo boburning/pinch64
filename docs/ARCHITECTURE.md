@@ -3022,10 +3022,12 @@ all four ports. `set_extra_accessory` sets the slots for ports 2–4 between
 requests, and a reset keeps every port's accessory, a Rumble Pak's motor
 stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
 software and coprocessor exceptions) continue inside the request. The core
-charges no time for exception entry, so the session charges each machine stop at
-least one retirement against the request, and consecutive deliveries that retire
-nothing and leave the full state digest unchanged halt with `Halt::Stalled`
-instead of looping. Any other stop halts the session with the machine's exit
+charges no time for exception entry. A delivery with no retirement
+since request start or the previous delivery spends one budget slot, so
+exception-only execution can exhaust the request. Renderer publications
+spend no guest budget. Consecutive deliveries that retire nothing and
+leave the full state digest unchanged halt with `Halt::Stalled` instead of
+looping. Any other stop halts the session with the machine's exit
 until reset or restore. `take_audio` drains guest PCM, and `save` exposes the
 committed EEPROM, SRAM or FlashRAM bytes for the adapter's single persistence
 owner, and `controller_pak` the committed Pak contents. `reset` cold-boots the

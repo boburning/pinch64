@@ -1056,6 +1056,87 @@ mod tests {
     }
 
     #[test]
+    fn deferred_publication_keeps_the_blank_field_budget() {
+        use crate::{CartridgeField, CartridgeSession};
+        use pinch64_core::ControllerState;
+
+        const FILL_RED: [u32; 2] = [0x3700_0000, 0xf801_f801];
+        const DRAW: [u32; 2] = [0x3601_c01c, 0];
+        const FIRST_COMMAND: u32 = 0xb00;
+        let list = [
+            [0x3f10_001f, 0x0010_0000], // RGBA16, width 32
+            DEPTH,
+            [0x2d00_0000, 0x0008_0080],
+            [0x2f30_0000, 0], // Fill cycle
+            FILL_RED,
+            DRAW,
+        ];
+        let store = |words: &mut Vec<u32>, offset: u32, value: u32| {
+            words.extend([
+                0x3c09_0000 | (value >> 16),
+                0x3529_0000 | (value & 0xffff),
+                0xad09_0000 | offset,
+            ]);
+        };
+        let make_rom = |nop| {
+            let mut words = vec![
+                0x4080_6000, // mtc0 zero, Status: use the kernel exception vector
+                0x3c0a_a010, // t2 is the uncached color image
+                0x3c08_a000, // t0 is uncached RDRAM
+            ];
+            for (address, instruction) in [
+                (0x180, 0x8d42_0000), // First handler instruction reads the draw.
+                (0x184, 0x2610_0001), // Loop with observable guest retirement.
+                (0x188, 0x1000_fffe),
+                (0x18c, 0),
+            ] {
+                store(&mut words, address, instruction);
+            }
+            words.push(0x3c08_a440); // VI
+            store(&mut words, 0, 0); // Blank video reaches the request budget.
+            words.push(0x3c08_a410); // DPC
+            store(&mut words, 0, FIRST_COMMAND);
+            store(&mut words, 4, FIRST_COMMAND + 8 * list.len() as u32);
+            if nop {
+                words.push(0);
+            }
+            words.push(0x0000_000c); // syscall
+            words.resize((FIRST_COMMAND as usize - 0x400) / 4, 0);
+            words.extend(list.into_iter().flatten());
+            let mut rom =
+                include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64")
+                    .to_vec();
+            rom[0x10..0x14].copy_from_slice(&(4 * words.len() as u32).to_be_bytes());
+            rom.extend(words.into_iter().flat_map(u32::to_be_bytes));
+            rom
+        };
+
+        let run = |rom, defer| {
+            let mut session = CartridgeSession::boot(rom, None).unwrap();
+            let mut renderer = Renderer::new().unwrap();
+            renderer.defer = defer;
+            assert!(session.attach_renderer(renderer));
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::NoField
+            );
+            assert_eq!(
+                session.machine().observe_cpu().register(2).unwrap() as u32,
+                0xf801_f801
+            );
+            session.machine().state_digest()
+        };
+        for nop in [true, false] {
+            let rom = make_rom(nop);
+            assert_eq!(
+                run(rom.clone(), false),
+                run(rom, true),
+                "NOP after draw: {nop}"
+            );
+        }
+    }
+
+    #[test]
     fn changed_runs_cross_block_boundaries() {
         let before = vec![0u8; 300];
         let mut after = before.clone();
