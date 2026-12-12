@@ -284,10 +284,23 @@ fn startup_json_reports_failures_before_control() {
     let image = probe(false, false);
     let existing = b"endpoint owned by another session";
     let invalid_driver = "pinch64-test-invalid-video-driver";
-    for (stage, cartridge, previous, video_driver) in [
-        ("content", b"not a cartridge".as_slice(), None, "offscreen"),
-        ("endpoint", image.as_slice(), Some(existing), "offscreen"),
-        ("video", image.as_slice(), None, invalid_driver),
+    for (stage, cartridge, previous, video_driver, renderer) in [
+        (
+            "content",
+            b"not a cartridge".as_slice(),
+            None,
+            "offscreen",
+            "software",
+        ),
+        (
+            "endpoint",
+            image.as_slice(),
+            Some(existing),
+            "offscreen",
+            "software",
+        ),
+        ("video", image.as_slice(), None, invalid_driver, "software"),
+        ("video", image.as_slice(), None, "offscreen", invalid_driver),
     ] {
         let rom = dir.join(format!("{stage}.z64"));
         let control = dir.join(format!("{stage}.control"));
@@ -298,6 +311,7 @@ fn startup_json_reports_failures_before_control() {
         let mut command = Desktop::command(&dir, stage);
         command
             .env("SDL_VIDEO_DRIVER", video_driver)
+            .env("SDL_RENDER_DRIVER", renderer)
             .args(["--startup-json", "--control"])
             .arg(&control)
             .arg(&rom);

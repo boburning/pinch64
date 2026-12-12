@@ -311,7 +311,7 @@ fn run(options: &Options) -> Result<(), String> {
         .resizable()
         .build()
         .map_err(|e| e.to_string())?;
-    let mut canvas = window.into_canvas();
+    let mut canvas = sdl3::render::create_renderer(window, None).map_err(|e| e.to_string())?;
     canvas
         .set_logical_size(VIEW.0, VIEW.1, SDL_RendererLogicalPresentation::LETTERBOX)
         .map_err(|e| e.to_string())?;
