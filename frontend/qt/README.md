@@ -151,6 +151,22 @@ before restoring gameplay focus after the chooser. The
 existing agent endpoint. See the [evidence and limits](../../docs/TESTING.md#frontend-integration-qualification)
 for the Qt controls, packaging and platform scope.
 
+For gameplay on all four ports, the player ignores a circular resting zone
+of 12 signed stick units (about 9% of travel) to suppress small pad drift.
+Beyond it, travel scales linearly to radius 85. A full cardinal reaches 85
+and a full diagonal reaches about 60 on each axis. A keyboard direction
+overrides that axis at full travel, with the same circular limit after
+combining directions. Releasing the stick to the resting zone yields zero.
+The controller chooser still detects a half tilt on the raw sample. SDL
+diagnostic inputs, recordings and libretro mapping are unchanged.
+
+The range follows [libdragon’s documented approximate reach for an OEM stick
+in good condition](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/include/joypad.h#L242-L275).
+The [SDK’s smaller recommended game input ranges](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContGetReadData.html)
+describe what games can expect to use. The circular gate and resting zone are
+player defaults. Exact gate geometry, individual device calibration and
+hardware origin reset require separate qualification.
+
 Open **Controllers…** in Pause to see all four current assignments. Tilt a
 gamepad's left stick to see which controller it drives. Select two connected
 gamepads to swap their ports. Use the same D-pad
