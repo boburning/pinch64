@@ -346,8 +346,21 @@ save and all installed Controller Paks to a local folder you choose. Cards
 can contain saves from other games. It also works when a profile write is
 blocked. A copy does not clear the error or change your active files.
 The new `Pinch64-copy-N` folder uses the original raw profile filenames.
-It includes a `complete` file after every save has been flushed and read back
-against the live bytes.
+Keep the entire folder together. After flushing every save and comparing
+the files with the live bytes, the player writes, flushes and reads back
+`complete.sha256`. Import checks the selected file against this receipt.
+A missing sibling save does not block recovery of another one.
+A card inside a `Pinch64-copy-` folder needs a completion receipt. Moving
+a card out of its folder can remove that protection because standalone
+raw cards have no receipt.
+
+The Qt player owns this ASCII format. Each line ends in LF. The first
+line is `Pinch64 copy 2`, followed by one line per file with its lowercase
+SHA-256, two spaces and the original filename. The cartridge comes first
+if present, then cards in port order. The final line is `end`. Readers reject
+unknown versions, ambiguous receipts and incomplete lines. Older builds
+require an empty `complete` file for cartridge recovery. Use a current
+build for new copies and never add a marker by hand.
 Keep earlier copies and ignore incomplete folders after a failed attempt.
 Temporary states and game images are excluded.
 
@@ -366,8 +379,9 @@ The player always opens the active file.
 Before recovery, close both players. Copy the active file and the entire
 `.previous` folder somewhere safe. Keep the original folder and file
 names. For a cartridge, use **Import cartridge save…** as described below.
-For a card, check the SHA-256 against the filename and use **Import card…**
-with **All files** to copy it into an unused slot. Restoring a card
+For a card, use **Import card…** with **All files** to copy it into an
+unused slot. The player checks the SHA-256 against the filename inside
+the `.mpk.previous` folder. Restoring a card
 affects every game on it. Keep separate copies for longer history or
 before starting a game that might format a card.
 
@@ -396,11 +410,12 @@ stays on Home. Open the game normally after a successful import. Import
 cards separately.
 
 Import checks the expected size and canonical game digest. For a completed
-copy it checks the save filename and the empty `complete` file beside it.
-For a previous generation it checks the enclosing folder name and the
-SHA-256 of the save bytes against the raw filename. Use a trusted copy.
-Renaming files and folders can misidentify a game, and completed copies
-do not include a content checksum.
+copy it checks the save filename and completion receipt. Older copies with
+an empty `complete` marker still work but cannot detect changed contents
+or a save renamed for a different game. For a previous generation the
+player checks the enclosing folder name and the SHA-256 of the save
+bytes against the raw filename. Use trusted copies. Checksums detect
+accidental changes but cannot authenticate a file or its origin.
 Import never replaces an existing save. It uses the profile save lock and
 requires hard link support just like card import. Keep the copy if storage
 confirmation fails and check the profile before playing.

@@ -369,7 +369,7 @@ QString PlayerModel::recoveryFeedback() const
 {
     switch (m_view.recovery) {
     case Imported: return tr("Cartridge save imported. Open the game to continue. Controller Paks are imported separately.");
-    case InvalidCopy: return tr("Choose the matching game and an unchanged save. Keep the .sav with its complete file or the .raw in its original .sav.previous folder.");
+    case InvalidCopy: return tr("Choose the matching game and an unchanged save. Keep the .sav with complete.sha256 or the older complete file or the .raw in its original .sav.previous folder.");
     case Occupied: return tr("This game already has a save or is in use. End other sessions and move any existing save to a safe place before importing.");
     case Storage: return tr("Couldn’t import the cartridge save. Check that the profile is writable and supports hard links.");
     case Unconfirmed: return tr("The save was created, but storage confirmation failed. Keep your copy and check the profile before playing.");
@@ -404,7 +404,7 @@ QString PlayerModel::importCard(const QUrl &source)
     case PinchCardImport::Imported:
         return tr("Copied to card %1. Choose Controller Pak on port %1 or insert the card from Pause.").arg(int(number));
     case PinchCardImport::Invalid:
-        return tr("Choose a separate 32 KiB raw Controller Pak file. Check read access to the file and profile.");
+        return tr("Choose a separate 32 KiB raw Controller Pak file. Keep recovery files unchanged in their original folders. Check read access to the file and profile.");
     case PinchCardImport::Full:
         return tr("No unused card is available. Close other sessions or use another profile.");
     case PinchCardImport::Unconfirmed:
