@@ -14,6 +14,16 @@ pub fn pace_for(elapsed: u64) -> Duration {
     Duration::from_secs_f64(elapsed as f64 / GUEST_TICKS_PER_SECOND as f64)
 }
 
+/// Result of one host scheduling decision, before any wait.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PaceDecision {
+    pub delay: Duration,
+    /// How far the request finished past its deadline, before a rebase.
+    pub late: Duration,
+    /// The lag exceeded the catch-up allowance and the schedule restarted.
+    pub rebased: bool,
+}
+
 /// Schedules one guest field per host period. A host that falls more than a
 /// few fields behind restarts the schedule rather than running a burst.
 pub struct Pacer {
@@ -48,13 +58,25 @@ impl Pacer {
     /// Advance the schedule and return the wait without blocking. This lets
     /// an adapter wait for host commands and its deadline together.
     pub fn next_delay(&mut self, period: Duration) -> Duration {
+        self.advance_at(period, Instant::now()).delay
+    }
+
+    /// Advance using the completion time on the same host clock as the
+    /// schedule. Add the returned delay to this instant to wait until the
+    /// next step without charging intervening work twice.
+    pub fn advance_at(&mut self, period: Duration, now: Instant) -> PaceDecision {
         self.period = period;
         self.next += self.period;
-        let now = Instant::now();
-        if now > self.next + self.period * Self::MAX_LAG {
+        let late = now.saturating_duration_since(self.next);
+        let rebased = late > self.period * Self::MAX_LAG;
+        if rebased {
             self.next = now;
         }
-        self.next.saturating_duration_since(now)
+        PaceDecision {
+            delay: self.next.saturating_duration_since(now),
+            late,
+            rebased,
+        }
     }
 }
 
@@ -73,5 +95,49 @@ mod tests {
     #[test]
     fn a_halted_request_still_waits() {
         assert_eq!(pace_for(0), Duration::from_secs(1) / 60);
+    }
+
+    #[test]
+    fn lag_is_measured_before_restarting_the_schedule() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut pacer = Pacer {
+            period: ms(10),
+            next: start,
+        };
+        let mut step = |period, t| pacer.advance_at(ms(period), start + ms(t));
+        assert_eq!(
+            step(10, 4),
+            PaceDecision {
+                delay: ms(6),
+                late: ms(0),
+                rebased: false
+            }
+        );
+        assert_eq!(
+            step(20, 30),
+            PaceDecision {
+                delay: ms(0),
+                late: ms(0),
+                rebased: false
+            }
+        );
+        assert_eq!(
+            step(10, 80),
+            PaceDecision {
+                delay: ms(0),
+                late: ms(40),
+                rebased: false
+            }
+        );
+        assert_eq!(
+            step(10, 91),
+            PaceDecision {
+                delay: ms(0),
+                late: ms(41),
+                rebased: true
+            }
+        );
+        assert_eq!(step(10, 93).delay, ms(8));
     }
 }

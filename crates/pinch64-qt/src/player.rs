@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use pinch64_core::{CartridgeImage, ControllerState};
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
-    CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, Pacer, Renderer, pace_for,
+    CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, PaceDecision, Pacer,
+    Renderer, pace_for,
 };
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
 use sdl3::event::Event;
@@ -147,6 +148,7 @@ pub(crate) struct View {
     save_digest: [u8; 32],
     audio_unavailable: bool,
     audio_health: AudioHealth,
+    pacing_health: PacingHealth,
     frame_changed: bool,
     expansion_requested: bool,
     expansion_active: bool,
@@ -252,9 +254,37 @@ struct Frame {
     pixels: Vec<[u8; 4]>,
 }
 
+#[derive(Default, Clone, Copy)]
+#[repr(C)]
+struct PacingHealth {
+    requests: u64,
+    late_requests: u64,
+    rebases: u64,
+    max_late_ns: u64,
+    work_ns: u64,
+    requested_wait_ns: u64,
+    elapsed_wait_ns: u64,
+}
+
+impl PacingHealth {
+    fn step(&mut self, decision: PaceDecision, work: Duration) {
+        self.requests += 1;
+        self.late_requests += u64::from(!decision.late.is_zero());
+        self.rebases += u64::from(decision.rebased);
+        self.max_late_ns = self.max_late_ns.max(decision.late.as_nanos() as u64);
+        self.work_ns += work.as_nanos() as u64;
+    }
+
+    fn wait(&mut self, requested: Duration, elapsed: Duration) {
+        self.requested_wait_ns += requested.as_nanos() as u64;
+        self.elapsed_wait_ns += elapsed.as_nanos() as u64;
+    }
+}
+
 #[derive(Default)]
 struct Output {
     audio_health: AudioHealth,
+    pacing_health: PacingHealth,
     phase: Phase,
     pending: Pending,
     problem: Problem,
@@ -636,6 +666,7 @@ impl Player {
                     save_digest: output.save_digest,
                     audio_unavailable: false,
                     audio_health: output.audio_health,
+                    pacing_health: output.pacing_health,
                     frame_changed: std::mem::take(&mut output.frame_changed),
                     expansion_requested: self.launch_hardware.expansion_pak,
                     expansion_active: output.expansion_active,
@@ -1163,7 +1194,8 @@ impl Active {
         !self.save_blocked
     }
 
-    fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Duration {
+    fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Instant {
+        let start = Instant::now();
         let input = *exchange.input.lock().unwrap();
         let ports = input.gameplay(self.presence);
         let before = self.session.machine().observe_cpu().time.ticks();
@@ -1211,11 +1243,18 @@ impl Active {
             }
             CartridgeField::NoField => {}
         }
+        // Publish the final step even if the guest halted. Keep the Qt
+        // notification outside the lock and charge it against any wait.
+        let end = Instant::now();
+        let decision = self.pacer.advance_at(pace_for(ticks - before), end);
+        output
+            .pacing_health
+            .step(decision, end.duration_since(start));
         drop(output);
         if delivered_field {
             frame_ready.notify();
         }
-        self.pacer.next_delay(pace_for(ticks - before))
+        end + decision.delay
     }
 }
 
@@ -1227,7 +1266,19 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
         let phase = exchange.output.lock().unwrap().phase;
         let action = if phase == Phase::Playing {
             // A control already waiting always takes precedence over stepping.
-            match requests.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            let start = Instant::now();
+            let wait = deadline.saturating_duration_since(start);
+            let received = requests.recv_timeout(wait);
+            if !wait.is_zero() {
+                let elapsed = start.elapsed();
+                exchange
+                    .output
+                    .lock()
+                    .unwrap()
+                    .pacing_health
+                    .wait(wait, elapsed);
+            }
+            match received {
                 Ok(action) => Some(action),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1240,8 +1291,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
         };
         let Some(action) = action else {
             if let Some(active) = &mut active {
-                let delay = active.step(exchange, frame_ready);
-                deadline = Instant::now() + delay;
+                deadline = active.step(exchange, frame_ready);
             }
             continue;
         };
@@ -1767,6 +1817,30 @@ mod tests {
                 .0
                 .is_some()
         );
+    }
+
+    #[test]
+    fn worker_health_counts_interrupted_wait_separately_from_work() {
+        let ns = Duration::from_nanos;
+        let mut totals = PacingHealth::default();
+        for (late, rebased) in [(0, false), (40, true), (9, false)] {
+            totals.step(
+                PaceDecision {
+                    delay: ns(0),
+                    late: ns(late),
+                    rebased,
+                },
+                ns(17),
+            );
+        }
+        totals.wait(ns(12), ns(4));
+        totals.wait(ns(10), ns(11));
+        assert_eq!(
+            (totals.requests, totals.late_requests, totals.rebases),
+            (3, 2, 1)
+        );
+        assert_eq!((totals.max_late_ns, totals.work_ns), (40, 51));
+        assert_eq!((totals.requested_wait_ns, totals.elapsed_wait_ns), (22, 15));
     }
 
     #[test]
