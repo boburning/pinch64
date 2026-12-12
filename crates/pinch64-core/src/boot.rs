@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{CartridgeImage, Machine, PhysicalAddress, VirtualAddress, m1::CONTROLLER_PAK_BYTES};
-use std::fmt;
+use crate::{
+    Accessory, CartridgeImage, Machine, PhysicalAddress, VirtualAddress, m1::CONTROLLER_PAK_BYTES,
+};
+use std::{fmt, sync::Arc};
 
 const CIC_6102_7101_SEED: u8 = 0x3f;
 const CIC_6102_7101_CHECKSUM: [u8; 6] = [0xa5, 0x36, 0xc0, 0xf1, 0xd8, 0x59];
@@ -160,13 +162,18 @@ impl fmt::Display for Ipl3BootError {
 impl std::error::Error for Ipl3BootError {}
 
 impl Machine {
+    /// The normalized, immutable image currently mounted in this machine.
+    pub fn cartridge_image(&self) -> Option<&Arc<CartridgeImage>> {
+        self.cartridge.as_ref()
+    }
+
     /// Authenticate the IPL3 against each supported CIC and enter it using the
     /// cartridge destination.
     ///
     /// Recognized PAL destinations select the PAL handoff. The default is NTSC,
     /// including homebrew images that explicitly permit any region.
     pub fn start_cartridge_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
-        Self::start_configured_ipl3(cartridge, None)
+        Self::start_shared_cartridge_ipl3(Arc::new(cartridge), None, None)
     }
 
     /// Authenticate a cold IPL3 launch with caller-owned committed save bytes.
@@ -178,7 +185,7 @@ impl Machine {
         cartridge: CartridgeImage,
         contents: Box<[u8]>,
     ) -> Result<Self, Ipl3BootError> {
-        Self::start_configured_ipl3(cartridge, Some(contents))
+        Self::start_shared_cartridge_ipl3(Arc::new(cartridge), Some(contents), None)
     }
 
     /// Authenticate a cold IPL3 launch with a Controller Pak in port 1.
@@ -190,13 +197,11 @@ impl Machine {
         save_contents: Option<Box<[u8]>>,
         controller_pak: Box<[u8; CONTROLLER_PAK_BYTES]>,
     ) -> Result<Self, Ipl3BootError> {
-        let mut machine = Self::start_configured_ipl3(cartridge, save_contents)?;
-        machine
-            .cartridge_si
-            .as_mut()
-            .expect("cartridge SI")
-            .attach_controller_pak(controller_pak);
-        Ok(machine)
+        Self::start_shared_cartridge_ipl3(
+            Arc::new(cartridge),
+            save_contents,
+            Some(Accessory::ControllerPak(controller_pak)),
+        )
     }
 
     /// Authenticate a cold IPL3 launch with a Rumble Pak in port 1.
@@ -208,13 +213,11 @@ impl Machine {
         cartridge: CartridgeImage,
         save_contents: Option<Box<[u8]>>,
     ) -> Result<Self, Ipl3BootError> {
-        let mut machine = Self::start_configured_ipl3(cartridge, save_contents)?;
-        machine
-            .cartridge_si
-            .as_mut()
-            .expect("cartridge SI")
-            .attach_rumble_pak();
-        Ok(machine)
+        Self::start_shared_cartridge_ipl3(
+            Arc::new(cartridge),
+            save_contents,
+            Some(Accessory::RumblePak),
+        )
     }
 
     /// Authenticate a cold IPL3 launch with a Transfer Pak in port 1,
@@ -228,19 +231,20 @@ impl Machine {
         save_contents: Option<Box<[u8]>>,
         game_boy: Option<crate::GameBoyCartridge>,
     ) -> Result<Self, Ipl3BootError> {
-        let mut machine = Self::start_configured_ipl3(cartridge, save_contents)?;
-        let time = machine.cpu.time;
-        machine
-            .cartridge_si
-            .as_mut()
-            .expect("cartridge SI")
-            .attach_transfer_pak(game_boy, time);
-        Ok(machine)
+        Self::start_shared_cartridge_ipl3(
+            Arc::new(cartridge),
+            save_contents,
+            Some(Accessory::TransferPak(game_boy)),
+        )
     }
 
-    fn start_configured_ipl3(
-        cartridge: CartridgeImage,
+    /// Authenticate and cold-boot a shared, normalized cartridge image.
+    /// Each machine starts with fresh devices. Optional committed save bytes
+    /// must match the declared save board, and the accessory goes in port 1.
+    pub fn start_shared_cartridge_ipl3(
+        cartridge: Arc<CartridgeImage>,
         save_contents: Option<Box<[u8]>>,
+        accessory: Option<Accessory>,
     ) -> Result<Self, Ipl3BootError> {
         let header = cartridge.header();
         let region_free = header.game_code[1..3] == *b"ED" && header.version & 2 != 0;
@@ -252,7 +256,17 @@ impl Machine {
         let cic = CartridgeCic::identify(&cartridge).ok_or(Ipl3BootError::ChecksumMismatch {
             actual: cartridge.ipl2_checksum(CIC_6102_7101_SEED),
         })?;
-        Self::start_authenticated_ipl3(cartridge, cic, television_type, save_contents)
+        let mut machine =
+            Self::start_authenticated_ipl3(cartridge, cic, television_type, save_contents)?;
+        let time = machine.cpu.time;
+        let si = machine.cartridge_si.as_mut().expect("cartridge SI");
+        match accessory {
+            Some(Accessory::ControllerPak(contents)) => si.attach_controller_pak(contents),
+            Some(Accessory::RumblePak) => si.attach_rumble_pak(),
+            Some(Accessory::TransferPak(game_boy)) => si.attach_transfer_pak(game_boy, time),
+            None => {}
+        }
+        Ok(machine)
     }
 
     /// Authenticate and enter the cartridge's IPL3 for a cold NTSC CIC-6102 boot.
@@ -281,7 +295,7 @@ impl Machine {
             return Err(Ipl3BootError::ChecksumMismatch { actual });
         }
         Self::start_authenticated_ipl3(
-            cartridge,
+            Arc::new(cartridge),
             CartridgeCic::Nus6102,
             television_type,
             save_contents,
@@ -290,7 +304,7 @@ impl Machine {
 
     /// Hand off to an IPL3 that `cic` has already authenticated.
     fn start_authenticated_ipl3(
-        cartridge: CartridgeImage,
+        cartridge: Arc<CartridgeImage>,
         cic: CartridgeCic,
         television_type: u64,
         save_contents: Option<Box<[u8]>>,
@@ -2098,7 +2112,7 @@ mod tests {
         for (cic, seed, _) in PUBLISHED_CICS {
             for television in [0, 1] {
                 let machine = Machine::start_authenticated_ipl3(
-                    CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+                    Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
                     cic,
                     television,
                     None,
@@ -2188,7 +2202,7 @@ mod tests {
     fn x105_probe(cic: CartridgeCic, program: &[u32], challenge: [u8; 15]) -> Machine {
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
         let mut machine = Machine::start_authenticated_ipl3(
-            CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+            Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
             cic,
             1,
             None,
@@ -2243,7 +2257,7 @@ mod tests {
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
         let start = |cic| {
             Machine::start_authenticated_ipl3(
-                CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+                Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
                 cic,
                 1,
                 None,
@@ -2294,7 +2308,7 @@ mod tests {
         program[3] = 0;
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
         let mut machine = Machine::start_authenticated_ipl3(
-            CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+            Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
             CartridgeCic::Nus6105,
             1,
             None,

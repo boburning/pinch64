@@ -45,7 +45,7 @@ enum Joybus {
     Cartridge(Box<CartridgeJoybus>),
 }
 
-/// An accessory for the Pak slot of the controller in port 2, 3 or 4.
+/// An accessory for a controller's Pak slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Accessory {
     /// A Controller Pak with these committed contents.

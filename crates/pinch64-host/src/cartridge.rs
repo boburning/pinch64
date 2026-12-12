@@ -10,6 +10,8 @@
 //! and scans out each field; without one, a guest that draws through the RDP
 //! stops with the core's explicit unsupported exit.
 
+use std::sync::Arc;
+
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
     ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError, IsViewerAttachError,
@@ -237,8 +239,6 @@ struct RendererRecovery {
 
 /// One booted cartridge and its instance-owned machine.
 pub struct CartridgeSession {
-    image: Vec<u8>,
-    cartridge_sha256: [u8; 32],
     hardware: LaunchHardware,
     machine: Machine,
     halted: Option<Halt>,
@@ -306,13 +306,8 @@ impl CartridgeSession {
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
-        let image = cartridge.bytes().to_vec();
-        // The identity covers the normalized bytes, so byte-swapped dumps match.
-        let cartridge_sha256 = cartridge.sha256();
-        let machine = Self::start(cartridge, save, hardware, accessory)?;
+        let machine = Self::start(Arc::new(cartridge), save, hardware, accessory)?;
         Ok(Self {
-            image,
-            cartridge_sha256,
             hardware,
             machine,
             halted: None,
@@ -324,25 +319,14 @@ impl CartridgeSession {
     }
 
     fn start(
-        cartridge: CartridgeImage,
+        cartridge: Arc<CartridgeImage>,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Machine, CartridgeLoadError> {
-        let mut machine = match (save, accessory) {
-            (save, Some(Accessory::ControllerPak(pak))) => {
-                Machine::start_cartridge_ipl3_with_controller_pak(cartridge, save, pak)
-            }
-            (save, Some(Accessory::RumblePak)) => {
-                Machine::start_cartridge_ipl3_with_rumble_pak(cartridge, save)
-            }
-            (save, Some(Accessory::TransferPak(game_boy))) => {
-                Machine::start_cartridge_ipl3_with_transfer_pak(cartridge, save, game_boy)
-            }
-            (Some(contents), None) => Machine::start_cartridge_ipl3_with_save(cartridge, contents),
-            (None, None) => Machine::start_cartridge_ipl3(cartridge),
-        }
-        .map_err(CartridgeLoadError::Boot)?;
+        let mut machine =
+            Machine::start_shared_cartridge_ipl3(cartridge, save, accessory.map(Into::into))
+                .map_err(CartridgeLoadError::Boot)?;
         if hardware.expansion_pak {
             machine
                 .install_expansion_pak()
@@ -471,9 +455,9 @@ impl CartridgeSession {
         save: Option<Box<[u8]>>,
         accessory: Option<Accessory>,
     ) -> Result<(), CartridgeLoadError> {
-        let cartridge = CartridgeImage::from_bytes(self.image.clone()).expect("a loaded image");
         let extras = self.extra_copies();
-        self.machine = Self::start(cartridge, save, self.hardware, accessory)?;
+        let image = Arc::clone(self.image());
+        self.machine = Self::start(image, save, self.hardware, accessory)?;
         // Ports 2–4 keep their accessories, freshly inserted as at power-on.
         for (port, accessory) in (1..).zip(extras) {
             if accessory.is_some() {
@@ -499,9 +483,13 @@ impl CartridgeSession {
         Ok(())
     }
 
+    fn image(&self) -> &Arc<CartridgeImage> {
+        self.machine.cartridge_image().expect("a booted image")
+    }
+
     /// Canonical SHA-256 of the cartridge, independent of the dump's byte order.
     pub fn cartridge_sha256(&self) -> [u8; 32] {
-        self.cartridge_sha256
+        self.image().sha256()
     }
 
     /// Hold `input` on controller port 1, leave ports 2–4 empty, and run to
@@ -737,7 +725,7 @@ impl CartridgeSession {
             .transpose()
             .ok()?;
         Some(CartridgeSnapshot {
-            cartridge_sha256: self.cartridge_sha256,
+            cartridge_sha256: self.cartridge_sha256(),
             hardware: self.hardware,
             #[cfg(feature = "rdp")]
             renderer,
@@ -768,7 +756,7 @@ impl CartridgeSession {
             Continuation,
         ) -> Result<Renderer, RenderError>,
     ) -> Result<(), RestoreError> {
-        if snapshot.cartridge_sha256 != self.cartridge_sha256 {
+        if snapshot.cartridge_sha256 != self.cartridge_sha256() {
             return Err(RestoreError::OtherCartridge);
         }
         if snapshot.hardware != self.hardware {
@@ -917,5 +905,32 @@ impl CartridgeSession {
         } else {
             self.renderer_recovery.as_mut()?.frame.take()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_image_restore_drops_old_rom_and_reset_reuses_restored_rom() {
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let (pairs, tail) = raw.as_chunks::<2>();
+        assert!(tail.is_empty());
+        let swapped: Vec<_> = pairs.iter().flat_map(|&[high, low]| [low, high]).collect();
+        let donor = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let mut target = CartridgeSession::boot(swapped, None).unwrap();
+        let old_image = Arc::downgrade(target.image());
+        let restored_image = Arc::downgrade(donor.image());
+
+        target.restore(&donor.snapshot().unwrap()).unwrap();
+        drop(donor);
+
+        assert!(old_image.upgrade().is_none());
+        target.reset();
+        assert!(Arc::ptr_eq(
+            target.image(),
+            &restored_image.upgrade().unwrap()
+        ));
     }
 }

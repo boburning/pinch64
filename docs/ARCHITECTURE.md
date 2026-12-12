@@ -2881,12 +2881,12 @@ in `cartridge_ipl3` covers both region clocks after a normal IPL3 boot.
 
 `pinch64_host::CartridgeSession` is the adapters' shared entry to normal
 cartridge play. `boot` authenticates the image and starts the guest's own IPL3
-through `Machine::start_cartridge_ipl3[_with_save]`, or with
-`boot_with_controller_pak` through `start_cartridge_ipl3_with_controller_pak`,
-which inserts a Controller Pak with the adapter's contents in port 1's
-controller; image and boot errors, including a save whose size does not match
-the declared board, are returned unchanged. Its identity is the core's
-normalized-image SHA-256, so byte-swapped dumps match. `run_field` holds one
+through `Machine::start_shared_cartridge_ipl3`. This accepts optional committed
+save bytes and a port 1 accessory. The session reports image and boot errors,
+including a save whose size differs from the declared board. The machine owns
+the normalized image. The session takes its identity from the mounted image's
+SHA-256, so byte-swapped dumps match, and reuses the mounted image on a cold
+reset. `run_field` holds one
 controller state on port 1, leaves ports 2–4 empty, and runs to the next field start with
 `Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET` (2,000,000)
 retirements, longer than any standard field, so a blank VI ends the request with
