@@ -141,6 +141,12 @@ void Workflow::titlePorts()
     const auto alternate = fixture.resolved(QUrl(QStringLiteral("alternate.z64")));
     qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
     const QList<int> defaults{0, 2, 1, 0};
+    QVERIFY(QDir(profile.path()).mkdir(QStringLiteral("paks")));
+    QFile card(profile.filePath(QStringLiteral("paks/controller-2.mpk")));
+    const QByteArray original(32768, char(0x5a));
+    QVERIFY(card.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(card.write(original), original.size());
+    card.close();
     {
         PlayerModel player(profile.path(), {});
         player.setPresence(1, PlayerModel::Empty);
@@ -195,6 +201,8 @@ void Workflow::titlePorts()
     QCOMPARE(inherited.installedPaks()[1], PlayerModel::NoPak);
     inherited.endSession();
     QTRY_COMPARE(inherited.phase(), PlayerModel::Home);
+    QVERIFY(card.open(QIODevice::ReadOnly));
+    QCOMPARE(card.readAll(), original);
 }
 
 void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
