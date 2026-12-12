@@ -1301,7 +1301,7 @@ mod tests {
                 PRIMITIVE,
                 [0x2f00_00f0, 0x000f_0144], // primitive Z, image read, coverage wrap
                 [0x2e00_0000, 0],
-                [0x3a00_0000, 0x00ff_00ff], // green, changed by the CPU each iteration
+                [0x3a00_0000, 0x00ff_00ff], // green
                 WHOLE,
             ],
             vec![
@@ -1488,7 +1488,7 @@ mod tests {
                 [0x3cff_ffff, 0xfffd_f6fb], // primitive color and alpha
                 [0x2f00_00f0, 0x000f_0034], // 1-cycle, primitive Z, compare and update
                 [0x2e00_0000, 0x4000_0000],
-                [0x3a00_0000, 0x00ff_00ff], // green, changed by the CPU each iteration
+                [0x3a00_0000, 0x00ff_00ff], // starts green; the CPU changes it each iteration
                 [0x360a_00a0, 0x0002_0020],
             ],
             vec![
@@ -1629,8 +1629,9 @@ mod tests {
         assert_eq!(deferred_digest, immediate_digest);
         assert!(
             // Texture feedback and the CPU read publish in each iteration;
-            // the fills and the Z-tested draw share one publication.
-            deferred_draws.publications < immediate_draws.publications,
+            // the fills and the Z-tested draw share one publication. A field
+            // presentation can split one iteration's batch.
+            3 * deferred_draws.publications <= 2 * immediate_draws.publications + 3 * 8,
             "{} deferred vs {} immediate publications",
             deferred_draws.publications,
             immediate_draws.publications
