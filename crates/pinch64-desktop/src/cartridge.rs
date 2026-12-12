@@ -41,7 +41,7 @@ use sdl3::render::{FRect, ScaleMode};
 use sdl3::sys::render::SDL_RendererLogicalPresentation;
 use std::borrow::Cow;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Committed bytes as last written to (or read from) their file: the
@@ -62,6 +62,123 @@ struct SaveFile<'a> {
     /// the footer, which changes as guest time passes, goes with them and
     /// at exit.
     steady: Option<usize>,
+    /// The bytes of the file being written, as this session last read or
+    /// wrote them (`None`: absent).
+    on_disk: Option<Vec<u8>>,
+    /// Where the session writes instead, once another program changed the
+    /// file.
+    diverted: Option<PathBuf>,
+    /// The session's other inputs and outputs, which a `.conflict` name
+    /// must not alias: each path, and its name as resolved at boot.
+    reserved: Vec<(PathBuf, PathBuf)>,
+}
+
+/// `path` as its directory resolves now: links and `..` in the directory
+/// are followed, the name is kept. Errors if the directory cannot be
+/// resolved.
+fn resolved_name(path: &Path) -> std::io::Result<PathBuf> {
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("the path names no file"))?;
+    Ok(std::fs::canonicalize(dir)?.join(name))
+}
+
+/// How many `.conflict` names are tried before giving up.
+const CONFLICT_NAMES: u32 = 1000;
+
+/// The first of `FILE.conflict`, `FILE.conflict-2`, … that does not exist
+/// and is none of the session's other files (`reserved`), so an earlier
+/// session's diverted save is kept and no output written later replaces it.
+/// A candidate matches a reserved file as `host::check_output_paths` would
+/// match it now, or by the name that file resolved to at boot.
+fn conflict_path(path: &Path, reserved: &[(PathBuf, PathBuf)]) -> Result<PathBuf, String> {
+    for n in 1..=CONFLICT_NAMES {
+        let candidate = match n {
+            1 => path.with_added_extension("conflict"),
+            n => path.with_added_extension(format!("conflict-{n}")),
+        };
+        let check = |e: std::io::Error| format!("cannot check {}: {e}", candidate.display());
+        match std::fs::symlink_metadata(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let named = resolved_name(&candidate).map_err(check)?;
+                let mut taken = false;
+                for (reserved, at_boot) in reserved {
+                    taken |= host::same_path_name(at_boot, &named)
+                        || host::output_aliases(reserved, &candidate)?;
+                }
+                if !taken {
+                    return Ok(candidate);
+                }
+            }
+            Err(e) => return Err(check(e)),
+            Ok(_) => {}
+        }
+    }
+    Err(format!(
+        "no free name for a conflict file beside {} ({CONFLICT_NAMES} tried)",
+        path.display()
+    ))
+}
+
+impl<'a> SaveFile<'a> {
+    /// A file that held `existing` at boot (`None`: absent), whose session
+    /// starts from `starting` when it did not exist. A Game Boy save sets
+    /// both itself: it compares the raw bytes it read but keeps them in the
+    /// form Pinch64 writes.
+    fn new(
+        what: &'static str,
+        key: &'static str,
+        option: &'static str,
+        path: Option<&'a Path>,
+        existing: Option<Vec<u8>>,
+        starting: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            what,
+            key,
+            option,
+            path,
+            persisted: existing.clone().or(starting),
+            unsaved_reported: false,
+            error: None,
+            steady: None,
+            on_disk: existing,
+            diverted: None,
+            reserved: Vec::new(),
+        }
+    }
+
+    /// The file to write: the `--save`, Controller Pak or Game Boy save file, or, once another program
+    /// changed or created that file since this session last read or wrote
+    /// it, a `.conflict` file beside it, so that file's contents are not
+    /// replaced. The `.conflict` file is checked the same way and diverted
+    /// again if it is changed.
+    fn target(&mut self, path: &'a Path) -> Result<PathBuf, String> {
+        loop {
+            let target = self.diverted.clone().unwrap_or_else(|| path.to_path_buf());
+            let current = read_existing(&target)?;
+            // A file removed by another program is simply written again.
+            if current.is_none() || current == self.on_disk {
+                return Ok(target);
+            }
+            let diverted = conflict_path(path, &self.reserved)?;
+            eprintln!(
+                "{} was changed by another program while this session used it; it is left as \
+                 it is, and the session's {} goes to {} (restart to use the changed file)",
+                target.display(),
+                self.what,
+                diverted.display()
+            );
+            self.diverted = Some(diverted);
+            self.on_disk = None;
+            // The new file holds nothing yet: the next write always goes ahead.
+            self.persisted = None;
+        }
+    }
 }
 
 /// The write time that ends a Game Boy clock footer.
@@ -92,11 +209,24 @@ impl SaveFile<'_> {
         }
         match self.path {
             Some(path) => {
-                if let Err(e) = write_state(path, current) {
+                let target = self
+                    .target(path)
+                    .inspect_err(|e| self.error = Some(e.clone()))?;
+                let written = write_state(&target, current);
+                // The file now holds these bytes, even when only the directory
+                // sync after the replacement failed.
+                if !matches!(written, Err(host::WriteStateError::BeforeReplacement(_))) {
+                    self.on_disk = Some(current.to_vec());
+                }
+                if let Err(e) = written {
                     if matches!(e, host::WriteStateError::DirectorySync(_)) {
                         self.persisted = None;
                     }
-                    let e = format!("cannot write the {} to {}: {e}", self.what, path.display());
+                    let e = format!(
+                        "cannot write the {} to {}: {e}",
+                        self.what,
+                        target.display()
+                    );
                     self.error = Some(e.clone());
                     return Err(e);
                 }
@@ -155,6 +285,7 @@ impl SaveFile<'_> {
             // As displayed: a path need not be UTF-8.
             "path": path.display().to_string(),
             "error": self.error,
+            "conflict": self.diverted.as_ref().map(|path| path.display().to_string()),
         }))
     }
 }
@@ -207,9 +338,29 @@ impl<'a> SaveFiles<'a> {
 
     /// Attempt every remaining write at exit, retaining all failures.
     fn finish(&mut self, session: &CartridgeSession) -> Vec<String> {
-        self.with_contents(session)
+        let failures = self
+            .with_contents(session)
             .filter_map(|(file, contents)| file.sync(contents.as_deref(), true).err())
-            .collect()
+            .collect();
+        // Repeated at exit, so a script that reads the file is not misled.
+        for file in std::iter::once(&self.save).chain(self.paks.iter().flatten()) {
+            if let (Some(path), Some(diverted), None) = (file.path, &file.diverted, &file.error) {
+                eprintln!(
+                    "the session's {} is in {}, not {}, which another program changed",
+                    file.what,
+                    diverted.display(),
+                    path.display()
+                );
+            }
+        }
+        failures
+    }
+
+    /// The `.conflict` files the session writes instead of its own.
+    fn diverted(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(&self.save)
+            .chain(self.paks.iter().flatten())
+            .filter_map(|file| file.diverted.as_deref())
     }
 
     fn status(&self) -> serde_json::Value {
@@ -322,7 +473,7 @@ const PORT_GAME_BOY_NAMES: [&str; gamepad::PORTS] = [
 fn read_game_boy(
     rom_path: &Path,
     save_path: Option<&Path>,
-) -> Result<(host::GameBoyCartridge, script::Pak), String> {
+) -> Result<(host::GameBoyCartridge, script::Pak, Option<Vec<u8>>), String> {
     let rom =
         std::fs::read(rom_path).map_err(|e| format!("cannot read {}: {e}", rom_path.display()))?;
     let existing = save_path.map(read_existing).transpose()?.flatten();
@@ -337,7 +488,7 @@ fn read_game_boy(
         };
         format!("cannot insert the Game Boy cartridge {source}: {e}")
     })?;
-    Ok((cartridge, start))
+    Ok((cartridge, start, existing))
 }
 
 /// A Controller Pak file: its bytes as read, `None` if it does not exist,
@@ -445,21 +596,19 @@ impl<'a> Launch<'a> {
                     let start = script::Pak::Controller(host::sha256_hex(pak.as_slice()));
                     // A missing file begins with the Pak's all-zero bytes.
                     // It is written only after the guest changes them.
-                    files[port] = Some(SaveFile {
-                        what: PORT_PAK_NAMES[port],
-                        key: PORT_PAK_KEYS[port],
-                        option: PORT_PAK_OPTIONS[port],
-                        path: Some(path),
-                        persisted: Some(existing.unwrap_or_else(|| pak.to_vec())),
-                        unsaved_reported: false,
-                        error: None,
-                        steady: None,
-                    });
+                    files[port] = Some(SaveFile::new(
+                        PORT_PAK_NAMES[port],
+                        PORT_PAK_KEYS[port],
+                        PORT_PAK_OPTIONS[port],
+                        Some(path),
+                        existing,
+                        Some(pak.to_vec()),
+                    ));
                     (Some(Accessory::ControllerPak(pak)), Some(start))
                 }
                 Some(PortPak::Rumble) => (Some(Accessory::RumblePak), Some(script::Pak::Rumble)),
                 Some(PortPak::Transfer { rom, save }) => {
-                    let (cartridge, start) = read_game_boy(rom, save)?;
+                    let (cartridge, start, existing) = read_game_boy(rom, save)?;
                     // The file as read, in the form Pinch64 writes it: a
                     // missing file is the cartridge's new save, and a file
                     // without a clock footer or with unused MBC2 bits is
@@ -468,14 +617,19 @@ impl<'a> Launch<'a> {
                     let clock = cartridge.clock_at(Default::default()).is_some();
                     game_boy[port] = true;
                     files[port] = persisted.is_some().then(|| SaveFile {
-                        what: PORT_GAME_BOY_NAMES[port],
-                        key: PORT_GAME_BOY_KEYS[port],
-                        option: PORT_GAME_BOY_SAVE_OPTIONS[port],
-                        path: save,
                         persisted,
-                        unsaved_reported: false,
-                        error: None,
+                        // The raw bytes, which another program's change is
+                        // told apart from.
+                        on_disk: existing,
                         steady: clock.then(|| host::game_boy_save::ram_len(&cartridge)),
+                        ..SaveFile::new(
+                            PORT_GAME_BOY_NAMES[port],
+                            PORT_GAME_BOY_KEYS[port],
+                            PORT_GAME_BOY_SAVE_OPTIONS[port],
+                            save,
+                            None,
+                            None,
+                        )
                     });
                     (Some(Accessory::TransferPak(Some(cartridge))), Some(start))
                 }
@@ -513,20 +667,27 @@ impl<'a> Launch<'a> {
             pak,
             ports,
         };
-        let files = SaveFiles {
-            save: SaveFile {
-                what: "save",
-                key: "save",
-                option: "--save",
-                path: options.save.as_deref(),
-                persisted: existing.or_else(|| session.save().map(<[u8]>::to_vec)),
-                unsaved_reported: false,
-                error: None,
-                steady: None,
-            },
+        let mut files = SaveFiles {
+            save: SaveFile::new(
+                "save",
+                "save",
+                "--save",
+                options.save.as_deref(),
+                existing,
+                session.save().map(<[u8]>::to_vec),
+            ),
             paks: files,
             game_boy,
         };
+        for file in std::iter::once(&mut files.save).chain(files.paks.iter_mut().flatten()) {
+            file.reserved = protected_paths
+                .iter()
+                .map(|(_, path)| {
+                    let at_boot = resolved_name(path).unwrap_or_else(|_| path.to_path_buf());
+                    (path.to_path_buf(), at_boot)
+                })
+                .collect();
+        }
         Ok(Self {
             session,
             files,
@@ -721,7 +882,10 @@ pub fn run(options: &Options) -> Result<(), String> {
             let focus = keyboard_focus.focused_window_id().is_some();
             if let Some(control) = control.as_mut() {
                 let mut screenshot = |path: &Path| -> Result<(), String> {
-                    host::check_output_paths(&protected_paths, &[("screenshot", path)])?;
+                    // A diverted save is protected like the session's other files.
+                    let mut protected = protected_paths.clone();
+                    protected.extend(files.diverted().map(|path| ("a diverted save file", path)));
+                    host::check_output_paths(&protected, &[("screenshot", path)])?;
                     draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
                     let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
                     shot.save_bmp(path)
@@ -1146,6 +1310,9 @@ mod tests {
             unsaved_reported: false,
             error: None,
             steady: Some(4),
+            on_disk: None,
+            diverted: None,
+            reserved: Vec::new(),
         };
         let written = || std::fs::read(&path).ok();
         // At a field's end only a RAM change writes.
@@ -1163,6 +1330,8 @@ mod tests {
         save.persisted = None;
         save.sync(Some(&file(1, 2, 3)), false).unwrap();
         assert_eq!(written(), Some(file(1, 2, 3)));
+        // The session's own writes are never taken for another program's.
+        assert_eq!(save.diverted, None);
         // Without a file, a clock change alone is not reported.
         save.path = None;
         save.sync(Some(&file(1, 3, 3)), true).unwrap();
@@ -1183,13 +1352,17 @@ mod tests {
             unsaved_reported: false,
             error: Some("directory sync failed".into()),
             steady: None,
+            on_disk: None,
+            diverted: None,
+            reserved: Vec::new(),
         };
         assert_eq!(
             save.status().unwrap(),
             serde_json::json!({
                 "file": "save",
                 "path": "progress.sav",
-                "error": "directory sync failed"
+                "error": "directory sync failed",
+                "conflict": null
             })
         );
     }
