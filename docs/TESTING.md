@@ -1242,7 +1242,10 @@ For compiler and native experiments, measure three useful comparisons: controlle
 variants that account for common optimizations, the fastest qualified complete
 baseline, and the resulting player workload. In particular, account for the
 current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference.rs)
-when comparing reference and IR.
+when comparing reference and IR. It covers cached self-branches and the
+cached kernel Count wait `MFC0 Count; SUBU; SLTU; BNE; NOP` when whole
+taken iterations preserve the register state before the next deadline.
+The native engine can also use this shortcut during reference fallback.
 A focused direct-stepping case or diagnostic control can isolate the mechanism
 when needed; it does not introduce a normal player-facing backend or fidelity mode.
 
