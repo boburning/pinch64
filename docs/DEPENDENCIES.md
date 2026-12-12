@@ -510,6 +510,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [Granite allocation patch](../crates/pinch64-rdp/native/host-texture-allocation.patch) ·
   [RDP word interleave](https://hcs64.com/files/RDP_COMMANDS.pdf#page=9) ·
   [Vulkan host-write ordering](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-submission-host-writes)
+- **Linux CPU shader compilation.** The [renderer patch](../crates/pinch64-rdp/native/llvmpipe-shader.patch)
+  selects upstream synchronous rasterizer specialization on Linux x86-64
+  llvmpipe with Mesa 25.0.7-2+deb13u1, LLVM 19.1.7 and 256-bit vectors.
+  The [first-output comparison](https://github.com/boburning/pinch64/issues/10#issuecomment-7647371607)
+  found a large cold start cost when Mesa compiled the generic pipeline as
+  well. A new raster state can still block on compilation. Other configurations
+  retain upstream scheduling. `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
+  asynchronous specialization and `1` requests synchronous compilation.
+  Recheck first-use stalls and mixed draws on renderer or driver updates.
+  Remove the patch when upstream handles the cold fallback cost.
 - **VI staging allocation.** The pinned scanout helper can receive an empty
   Vulkan staging handle. The
   [staged patch](../crates/pinch64-rdp/native/vi-staging-allocation.patch)
