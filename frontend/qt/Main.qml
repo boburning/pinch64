@@ -275,12 +275,16 @@ ApplicationWindow {
             const menu = keyboardDialog.visible ? keyboardDialog : controllerDialog.visible ? controllerDialog
                 : pakDialog.visible ? pakDialog : progressDialog.visible ? progressDialog : null
             if (menu) {
-                if (command === PlayerModel.TogglePause)
-                    menu.close()
-                else
+                if (command === PlayerModel.TogglePause) {
+                    if (menu === progressDialog)
+                        progressDialog.goBack()
+                    else
+                        menu.close()
+                } else {
                     window.navigateActions(command, menu === keyboardDialog ? keyboardDialog.actions()
                         : menu === controllerDialog ? controllerDialog.actions()
                         : menu === pakDialog ? pakDialog.actions() : progressDialog.actions())
+                }
                 return
             }
             if (reportDialog.visible) {
@@ -611,9 +615,11 @@ ApplicationWindow {
     ProgressDialog {
         id: progressDialog
         player: window.player
+        revealScrollItem: window.revealScrollItem
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(510, window.width - 6 * Theme.space)
+        height: Math.min(implicitHeight, window.height - 4 * Theme.space)
         onClosed: {
             window.focusRestoreTarget = progressButton
             window.requestFocusRestore()

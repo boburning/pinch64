@@ -118,6 +118,7 @@ private slots:
     void keyboardProfile();
     void playPauseAndReturn();
     void titlePorts();
+    void restartGame();
     void copyAndEndAfterFailedReturn();
     void importRecoverySave();
 
@@ -636,8 +637,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     auto *captureState = item(window, "captureStateButton");
     auto *loadState = item(window, "loadStateButton");
     auto *closeProgress = item(window, "closeProgressButton");
+    auto *restart = item(window, "restartGameButton");
     QTRY_VERIFY(visibleFocus(closeProgress));
-    QVERIFY(captureState);
+    QVERIFY(captureState && restart && !restart->isEnabled());
     player.controllerCommand(PlayerModel::NextControl);
     QTRY_VERIFY(visibleFocus(captureState));
     player.controllerCommand(PlayerModel::ActivateControl);
@@ -1198,6 +1200,134 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY_WITH_TIMEOUT(!window->isVisible(), 15000);
     QCOMPARE(player.phase(), PlayerModel::Home);
     QCOMPARE(player.pending(), PlayerModel::None);
+}
+
+void Workflow::restartGame()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("playback.raw"))));
+
+    const auto fixture = QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE"));
+    const auto source = profile.filePath(QStringLiteral("fill-input.z64"));
+    QVERIFY(QFile::copy(fixture, source));
+    QFile cartridge(source);
+    QVERIFY(cartridge.open(QIODevice::ReadOnly));
+    const auto digest = QCryptographicHash::hash(cartridge.readAll(), QCryptographicHash::Sha256).toHex();
+    cartridge.close();
+
+    const QDir saves(profile.filePath(QStringLiteral("saves")));
+    QVERIFY(QDir().mkpath(saves.path()));
+    const auto savePath = saves.filePath(QString::fromLatin1(digest) + QStringLiteral(".sav"));
+    const auto readSave = [&] {
+        QFile save(savePath);
+        return save.open(QIODevice::ReadOnly) ? save.readAll() : QByteArray{};
+    };
+    QByteArray expectedSave(32 * 1024, char(0x5a));
+    expectedSave.replace(0, 4, QByteArray::fromHex("00000029"));
+    QFile save(savePath);
+    QVERIFY(save.open(QIODevice::WriteOnly));
+    QCOMPARE(save.write(expectedSave), expectedSave.size());
+    save.close();
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
+    QVERIFY(picker && picker->setProperty("selectedFile", QUrl::fromLocalFile(source)));
+    press(item(window, "openGameButton"));
+    QTRY_VERIFY(picker->property("visible").toBool());
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    auto *view = item(window, "gameView");
+    QTRY_VERIFY(view && view->hasActiveFocus());
+    expectedSave[3] = 0x2a; // The authored guest increments the first SRAM word at boot.
+    QTRY_COMPARE_WITH_TIMEOUT(readSave(), expectedSave, 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto pausedTicks = player.guestTicks();
+    QVERIFY(pausedTicks > 0);
+
+    auto *progress = item(window, "progressButton");
+    auto *close = item(window, "closeProgressButton");
+    auto *restart = item(window, "restartGameButton");
+    auto *cancel = item(window, "cancelRestartButton");
+    auto *confirm = item(window, "confirmRestartButton");
+    QVERIFY(progress && close && restart && cancel && confirm);
+    press(progress);
+    QTRY_VERIFY(visibleFocus(close));
+    press(item(window, "captureStateButton"));
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
+
+    press(restart);
+    QTRY_VERIFY(visibleFocus(cancel));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(visibleFocus(restart));
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.guestTicks(), pausedTicks);
+    QCOMPARE(readSave(), expectedSave);
+    QVERIFY(player.hasState());
+
+    // A single poll can deliver all three commands before the warning renders.
+    player.controllerCommand(PlayerModel::ActivateControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(visibleFocus(restart));
+    QCOMPARE(player.guestTicks(), pausedTicks);
+    QCOMPARE(player.stateResult(), PlayerModel::Captured);
+
+    QVERIFY(QFile::remove(source));
+    press(restart);
+    QTRY_VERIFY(visibleFocus(cancel));
+    // A second click can land directly on the newly displayed confirmation.
+    QVERIFY(!confirm->isEnabled());
+    const auto point = confirm->mapToScene(confirm->boundingRect().center()).toPoint();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
+    QTRY_VERIFY(confirm->isEnabled());
+    QCOMPARE(player.stateResult(), PlayerModel::Captured);
+    QCOMPARE(player.guestTicks(), pausedTicks);
+    press(confirm);
+    QTRY_COMPARE_WITH_TIMEOUT(player.stateResult(), PlayerModel::Restarted, 15000);
+    QTRY_VERIFY(visibleFocus(close));
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.guestTicks(), qulonglong(0));
+    QCOMPARE(readSave(), expectedSave);
+    QVERIFY(player.hasState());
+    press(close);
+    QTRY_VERIFY(visibleFocus(progress));
+    QCOMPARE(player.guestTicks(), qulonglong(0));
+
+    press(item(window, "resumeButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    expectedSave[3] = 0x2b;
+    QTRY_COMPARE_WITH_TIMEOUT(readSave(), expectedSave, 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto restartedTicks = player.guestTicks();
+    QVERIFY(restartedTicks > 0);
+    press(progress);
+    QTRY_VERIFY(visibleFocus(close));
+    press(item(window, "loadStateButton"));
+    QTRY_COMPARE(player.stateResult(), PlayerModel::ProtectProgress);
+    QCOMPARE(player.guestTicks(), restartedTicks);
+    QCOMPARE(readSave(), expectedSave);
 }
 
 void Workflow::copyAndEndAfterFailedReturn()

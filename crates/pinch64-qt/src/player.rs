@@ -53,6 +53,7 @@ enum Pending {
     ChangingPak,
     CopyingSaves,
     Recovering,
+    Restarting,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -83,6 +84,8 @@ enum StateResult {
     Recovered,
     ProtectControllerPak,
     DifferentPaks,
+    Restarted,
+    RestartFailed,
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,6 +269,7 @@ pub(crate) enum Action {
     CancelChoice,
     Pause,
     Resume,
+    Restart,
     Return,
     CopySaves {
         parent: PathBuf,
@@ -360,6 +364,12 @@ struct Output {
 }
 
 impl Output {
+    fn retire_frame(&mut self, session: &CartridgeSession) {
+        self.guest_ticks = session.machine().observe_cpu().time.ticks();
+        self.frame = None;
+        self.frame_changed = true;
+    }
+
     // Only inspect the live bytes at stopped boundaries. The profile can
     // be behind guest progress, especially after a save failure.
     fn inspect_cards(&mut self, session: &CartridgeSession) {
@@ -741,6 +751,9 @@ impl Player {
             {
                 Pending::ChangingPak
             }
+            (Action::Restart, Phase::Paused, Pending::None) if !output.save_blocked => {
+                Pending::Restarting
+            }
             (Action::CaptureState, Phase::Paused, Pending::None) => Pending::CapturingState,
             (Action::LoadState, Phase::Paused, Pending::None) if output.has_state => {
                 Pending::LoadingState
@@ -767,7 +780,7 @@ impl Player {
             return false;
         }
         output.pending = pending;
-        if pending == Pending::LoadingState {
+        if matches!(pending, Pending::LoadingState | Pending::Restarting) {
             // The worker may retire this device before the next GUI poll.
             output.vulkan = VulkanDevice::default();
         }
@@ -1734,6 +1747,29 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.pak_result = result;
                 output.pending = Pending::None;
             }
+            Action::Restart => {
+                // Keep the mounted image, progress locks and protected temporary
+                // slot. The worker is paused and no guest input runs until Resume.
+                let active = active.as_mut().expect("restart requires a paused game");
+                active.session.reset();
+                active.mixer.clear(&exchange.audio);
+                let mut output = exchange.output.lock().unwrap();
+                output.vulkan = VulkanDevice::attached(&active.session);
+                output.retire_frame(&active.session);
+                output.save_copy = None;
+                output.pak_result = PakResult::Idle;
+                output.inspect_cards(&active.session);
+                if let Some(halt) = active.session.halted() {
+                    report_error!("restart game: {halt:?}");
+                    output.phase = Phase::Interrupted;
+                    output.problem = Problem::Renderer;
+                    output.state_result = StateResult::RestartFailed;
+                } else {
+                    output.problem = Problem::None;
+                    output.state_result = StateResult::Restarted;
+                }
+                output.pending = Pending::None;
+            }
             Action::CaptureState | Action::LoadState => {
                 if let Some(active) = &mut active {
                     let result = match action {
@@ -1756,9 +1792,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     }
                     if result == StateResult::Loaded {
                         output.save_copy = None;
-                        output.guest_ticks = active.session.machine().observe_cpu().time.ticks();
-                        output.frame = None;
-                        output.frame_changed = true;
+                        output.retire_frame(&active.session);
                     }
                     output.pending = Pending::None;
                 }
@@ -2285,6 +2319,32 @@ mod tests {
         assert!(buffer.available());
         drop(io);
         assert!(!buffer.available());
+    }
+
+    #[test]
+    fn restart_refuses_busy_running_interrupted_or_unsaved_sessions() {
+        extern "C" fn no_wake(_: *mut std::ffi::c_void) {}
+        let mut player = Player::new(FrameReady {
+            context: std::ptr::null_mut(),
+            notify: no_wake,
+        })
+        .unwrap();
+        for (phase, pending, save_blocked) in [
+            (Phase::Home, Pending::None, false),
+            (Phase::Playing, Pending::None, false),
+            (Phase::Interrupted, Pending::None, false),
+            (Phase::Paused, Pending::LoadingState, false),
+            (Phase::Paused, Pending::None, true),
+        ] {
+            *player.exchange.output.lock().unwrap() = Output {
+                phase,
+                pending,
+                save_blocked,
+                ..Output::default()
+            };
+            assert!(!player.request(Action::Restart));
+            assert!(player.exchange.output.lock().unwrap().pending == pending);
+        }
     }
 
     #[test]
