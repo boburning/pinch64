@@ -273,6 +273,7 @@ pub struct View<'a> {
     pub native: Option<&'a pinch64_core::NativeCpu>,
     /// The next field to run.
     pub field: u64,
+    pub timeline: u64,
     pub image: Option<Image>,
     /// Whether the window has keyboard focus. Without it SDL ignores gamepad
     /// input unless background events are allowed.
@@ -363,6 +364,7 @@ fn host_audio_json(audio: HostAudio) -> Value {
 
 /// One field a step ran.
 pub struct FieldRun {
+    pub timeline: u64,
     pub field: u64,
     /// `field`, `no_field` or `halted`.
     pub outcome: &'static str,
@@ -662,6 +664,7 @@ impl Control {
                 let mut reply = self.identity.clone();
                 reply["protocol"] = json!(PROTOCOL);
                 reply["field"] = json!(view.field);
+                reply["timeline"] = json!(view.timeline);
                 reply["max_step"] = json!(MAX_STEP);
                 reply["ports"] = ports_json(view.gamepads.as_deref(), &client.pads);
                 reply["focus"] = json!(view.focus);
@@ -728,7 +731,7 @@ impl Control {
                         .observe_bytes(PhysicalAddress(address), length)
                         .map(|bytes| {
                             let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-                            json!({ "address": address, "bytes": hex, "field": view.field })
+                            json!({ "address": address, "bytes": hex, "field": view.field, "timeline": view.timeline })
                         })
                         .ok_or_else(|| format!("{length} bytes at {address:#x} are not observable"))
                 }
@@ -738,12 +741,13 @@ impl Control {
                     "{}: give an absolute path; the adapter's working directory is not the client's",
                     path.display()
                 )),
-                None => Err("no image has been presented".into()),
+                None => Err("no image has been presented on this timeline".into()),
                 Some(image) => (view.screenshot)(&path).map(|()| {
                     json!({
                         "path": path,
                         "image": image.serial,
                         "image_field": image.field,
+                        "timeline": view.timeline,
                         "field": view.field,
                     })
                 }),
@@ -812,6 +816,7 @@ impl Control {
             .collect();
         step.fields.push(json!({
             "field": run.field,
+            "timeline": run.timeline,
             "outcome": run.outcome,
             "halt": run.halt,
             "image": run.image,
@@ -954,6 +959,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
     let observation = json!({
         "ok": true,
         "field": view.field,
+        "timeline": view.timeline,
         "guest_ticks": view.session.machine().observe_cpu().time.ticks(),
         "focus": view.focus,
         "halted": view.halted,
