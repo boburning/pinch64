@@ -14,8 +14,8 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp.z64: the tone guest with the RSP running an endless loop of scalar,
   DMEM and vector instructions, so it runs through every CPU stall.
 
-All five program the VI first (libdragon vi_ntsc_p, 640-wide 16-bit), so
-`pinch64 cartridge run --fields N` counts fields.
+All five program the VI (libdragon vi_ntsc_p, 640-wide 16-bit) before
+their main loop, so `pinch64 cartridge run --fields N` counts fields.
 
 Usage: roms.py OUT_DIR
 """

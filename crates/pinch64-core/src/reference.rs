@@ -606,7 +606,7 @@ impl Machine {
     /// time and a local RSP: no device is due before the deadline, Count
     /// does not reach Compare, the request's event is not passed and the RSP
     /// moves no DMA. A running RSP clocks its local instructions through the
-    /// window as #596 does for idle loops; COP0 and BREAK stop it before their
+    /// window, as `project_idle_rsp_clocks` does for idle loops; COP0 and BREAK stop it before their
     /// tick. Returns whether any ticks passed, or the exit of a local RSP
     /// fault, which keeps that RSP tick owed. The loop steps the limiting tick
     /// itself and may skip again after it.

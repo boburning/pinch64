@@ -321,8 +321,9 @@ impl Rsp {
             && !self.dma_active()
     }
 
-    /// Advance the local prefix of an idle CPU window. The caller already
-    /// bounded time and established that the CPU and devices cannot observe it.
+    /// Advance the local prefix of an idle or stalled CPU window. The caller
+    /// already bounded time and established that the CPU and devices cannot
+    /// observe it.
     pub(crate) fn run_local_clocks(
         &mut self,
         now: GuestTime,
