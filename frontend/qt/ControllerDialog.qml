@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
@@ -29,6 +30,8 @@ Dialog {
         const result = []
         for (let i = 0; i < controllerPorts.count; ++i)
             result.push(controllerPorts.itemAt(i).action)
+        for (let i = 0; i < gameChoices.count; ++i)
+            result.push(gameChoices.itemAt(i))
         result.push(closeControllerDialog)
         return result
     }
@@ -76,6 +79,13 @@ Dialog {
     function revealFocusedAssignment() {
         if (!opened)
             return
+        for (let i = 0; i < gameChoices.count; ++i) {
+            const button = gameChoices.itemAt(i)
+            if (button.activeFocus) {
+                window.revealScrollItem(portsScroll.contentItem, button)
+                return
+            }
+        }
         let marked = null
         for (let i = 0; i < controllerPorts.count; ++i) {
             const row = controllerPorts.itemAt(i)
@@ -234,6 +244,45 @@ Dialog {
                         }
                         onActiveFocusChanged: if (activeFocus) Qt.callLater(controllerDialog.revealFocusedAssignment)
                         FontMetrics { id: buttonMetrics; font: assignmentButton.font }
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Next launch of this game")
+                font.weight: Font.DemiBold
+                color: Theme.text
+                Accessible.role: Accessible.Heading
+                wrapMode: Text.Wrap
+            }
+            Label {
+                Layout.fillWidth: true
+                text: controllerDialog.player.gamePorts[0] === 4
+                    ? qsTr("Couldn’t read this game’s controller settings. Using Home setup. Check your profile folder.")
+                    : qsTr("Press to cycle through Auto, Connected, Empty and Use profile. Home changes take priority in this window.")
+                color: Theme.secondary
+                wrapMode: Text.Wrap
+            }
+            Repeater {
+                id: gameChoices
+                model: controllerDialog.player.gamePorts.length
+                PlayerButton {
+                    id: choice
+                    required property int index
+                    readonly property int mode: controllerDialog.player.gamePorts[index]
+                    readonly property var labels: [qsTr("Auto"), qsTr("Connected"), qsTr("Empty"),
+                        qsTr("Use profile"), qsTr("Unavailable")]
+                    objectName: "gamePort" + (index + 1)
+                    Layout.fillWidth: true
+                    enabled: controllerDialog.canAssign && mode < 4
+                    text: qsTr("Controller %1 · %2").arg(index + 1).arg(labels[mode])
+                    Accessible.name: qsTr("Next launch, controller %1, %2").arg(index + 1).arg(labels[mode])
+                    onActiveFocusChanged: if (activeFocus) Qt.callLater(controllerDialog.revealFocusedAssignment)
+                    onClicked: {
+                        const error = controllerDialog.player.saveGamePort(index, (mode + 1) % 4)
+                        controllerDialog.feedback = error || ((controllerDialog.player.sessionPorts & (1 << index)) !== 0
+                            ? qsTr("Saved. Reopen Pinch64 to clear this window’s choice.")
+                            : qsTr("Saved for the next launch of this game."))
                     }
                 }
             }

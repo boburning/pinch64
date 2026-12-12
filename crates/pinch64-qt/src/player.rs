@@ -8,11 +8,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use pinch64_core::{CartridgeImage, ControllerState};
+pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
     CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, PaceDecision, Pacer,
     Renderer, pace_for,
 };
+use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
 use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
@@ -157,6 +159,8 @@ pub(crate) struct View {
     expansion_active: bool,
     cartridge_save: bool,
     presence: [u32; gamepad::PORTS],
+    game_ports: [u32; gamepad::PORTS],
+    session_ports: u32,
     requested_paks: [u32; gamepad::PORTS],
     cards: [u8; gamepad::PORTS],
     installed_paks: [u32; gamepad::PORTS],
@@ -212,26 +216,6 @@ fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
     }
 }
 
-/// A guest controller is independent of the current physical input source.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub(crate) enum Presence {
-    #[default]
-    Auto,
-    Connected,
-    Empty,
-}
-
-impl Presence {
-    fn present(self, port: usize, assigned: bool) -> bool {
-        match self {
-            Self::Auto => port == 0 || assigned,
-            Self::Connected => true,
-            Self::Empty => false,
-        }
-    }
-}
-
 pub(crate) enum Action {
     Open(OpenGame),
     Select(usize),
@@ -250,6 +234,7 @@ pub(crate) struct OpenGame {
     profile: PathBuf,
     hardware: LaunchHardware,
     presence: [Presence; gamepad::PORTS],
+    session_ports: u32,
     requested_paks: [PakChoice; gamepad::PORTS],
 }
 
@@ -307,6 +292,8 @@ struct Output {
     save_digest: [u8; 32],
     expansion_active: bool,
     cartridge_save: bool,
+    active_presence: [Presence; gamepad::PORTS],
+    game_ports: Option<GamePorts>,
     cards: [u8; gamepad::PORTS],
     installed_paks: [PakChoice; gamepad::PORTS],
     rumble_motors: [bool; gamepad::PORTS],
@@ -340,7 +327,7 @@ impl InputSample {
     fn gameplay(self, presence: [Presence; gamepad::PORTS]) -> Ports {
         std::array::from_fn(|port| {
             let pad = self.gamepads[port];
-            if !presence[port].present(port, pad.is_some()) {
+            if !presence[port].present(port == 0 || pad.is_some()) {
                 return None;
             }
             let keyboard = if port == 0 {
@@ -369,6 +356,7 @@ pub(crate) struct Player {
     controller_pause_available: bool,
     moving_gamepad_sticks: u32,
     launch_hardware: LaunchHardware,
+    session_ports: u32,
     presence: [Presence; gamepad::PORTS],
     requested_paks: [PakChoice; gamepad::PORTS],
     input_active: bool,
@@ -396,6 +384,7 @@ impl Player {
             controller_pause_available: false,
             moving_gamepad_sticks: 0,
             launch_hardware: LaunchHardware::default(),
+            session_ports: 0,
             presence: [Presence::Auto; gamepad::PORTS],
             requested_paks: [PakChoice::NoPak; gamepad::PORTS],
             input_active: false,
@@ -412,6 +401,7 @@ impl Player {
         if !self.apply_setup(setup) {
             return false;
         }
+        self.session_ports = 0;
         self.saved_setup = Some(setup);
         true
     }
@@ -421,6 +411,9 @@ impl Player {
         if output.phase != Phase::Home || output.pending != Pending::None {
             return false;
         }
+        // Explicitly choosing built-in setup overrides title settings for
+        // this window. Startup clears this mask after loading the profile.
+        self.session_ports = (1 << gamepad::PORTS) - 1;
         self.launch_hardware.expansion_pak = setup.expansion;
         self.pause_on_disconnect = setup.pause_on_disconnect;
         self.presence = setup.presence.map(|v| match v {
@@ -483,6 +476,7 @@ impl Player {
             profile,
             hardware: self.launch_hardware,
             presence: self.presence,
+            session_ports: self.session_ports,
             requested_paks: self.requested_paks,
         }))
     }
@@ -531,8 +525,43 @@ impl Player {
             && output.pending == Pending::None
             && let Some(slot) = self.presence.get_mut(port)
         {
+            self.session_ports |= 1 << port;
             *slot = mode;
         }
+    }
+
+    pub(crate) fn save_game_port(
+        &mut self,
+        profile: &std::path::Path,
+        port: usize,
+        mode: Option<Presence>,
+    ) -> crate::KeyChange {
+        use crate::KeyChange;
+        use pinch64_host::WriteStateError;
+        let (digest, current) = {
+            let output = self.exchange.output.lock().unwrap();
+            if output.phase != Phase::Paused
+                || output.pending != Pending::None
+                || port >= gamepad::PORTS
+            {
+                return KeyChange::Invalid;
+            }
+            let Some(current) = output.game_ports else {
+                return KeyChange::Failed;
+            };
+            (output.save_digest, current)
+        };
+        let mut next = current;
+        next.0[port] = mode;
+        let result = match next.save(profile, digest, current) {
+            Ok(()) => KeyChange::Saved,
+            Err(WriteStateError::BeforeReplacement(_)) => return KeyChange::Failed,
+            Err(WriteStateError::DirectorySync(_)) => KeyChange::Unsynced,
+        };
+        // The GUI owns requests and the worker is paused. Leave the active
+        // topology, open progress files and temporary state unchanged.
+        self.exchange.output.lock().unwrap().game_ports = Some(next);
+        result
     }
 
     pub(crate) fn set_pak(&mut self, port: usize, requested: PakChoice) {
@@ -638,7 +667,7 @@ impl Player {
                 Pending::CopyingSaves
             }
             (Action::ChangePak(port, _, _), Phase::Paused, Pending::None)
-                if *port < gamepad::PORTS && self.presence[*port] != Presence::Empty =>
+                if *port < gamepad::PORTS && output.active_presence[*port] != Presence::Empty =>
             {
                 Pending::ChangingPak
             }
@@ -739,7 +768,7 @@ impl Player {
     }
 
     pub(crate) fn poll(&mut self, service_io: bool, receive: impl FnOnce(&View)) {
-        let (mut view, frame, phase, pending, rumble_motors) = {
+        let (mut view, frame, phase, pending, rumble_motors, presence) = {
             let mut output = self.exchange.output.lock().unwrap();
             if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
                 *output = Output {
@@ -747,6 +776,11 @@ impl Player {
                     ..Output::default()
                 };
             }
+            let presence = if output.phase == Phase::Home {
+                self.presence
+            } else {
+                output.active_presence
+            };
             let frame = output.frame.take();
             (
                 View {
@@ -767,7 +801,11 @@ impl Player {
                     expansion_requested: self.launch_hardware.expansion_pak,
                     expansion_active: output.expansion_active,
                     cartridge_save: output.cartridge_save,
-                    presence: self.presence.map(|mode| mode as u32),
+                    presence: presence.map(|mode| mode as u32),
+                    game_ports: output.game_ports.map_or([4; gamepad::PORTS], |ports| {
+                        ports.0.map(|mode| mode.map_or(3, |mode| mode as u32))
+                    }),
+                    session_ports: self.session_ports,
                     requested_paks: self.requested_paks.map(|pak| pak as u32),
                     cards: output.cards,
                     installed_paks: output.installed_paks.map(|pak| pak as u32),
@@ -792,6 +830,7 @@ impl Player {
                 output.phase,
                 output.pending,
                 output.rumble_motors,
+                presence,
             )
         };
         if phase == Phase::Home
@@ -848,9 +887,8 @@ impl Player {
                 && self.pause_on_disconnect
                 && !primary_missing
                 && self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0)
-                && self.presence[0] != Presence::Empty
-                && (1..gamepad::PORTS)
-                    .all(|port| !self.presence[port].present(port, ports[port].is_some()))
+                && presence[0] != Presence::Empty
+                && (1..gamepad::PORTS).all(|port| !presence[port].present(ports[port].is_some()))
                 && self.request(Action::Pause)
             {
                 view.pending = Pending::Pausing as u32;
@@ -1213,7 +1251,18 @@ struct Active {
 }
 
 impl Active {
-    fn open(image: CartridgeImage, request: &OpenGame) -> Result<Self, Problem> {
+    fn open(
+        image: CartridgeImage,
+        request: &OpenGame,
+    ) -> Result<(Self, Option<GamePorts>), Problem> {
+        let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
+        let presence = std::array::from_fn(|port| {
+            Presence::resolve(
+                (request.session_ports & (1 << port) != 0).then_some(request.presence[port]),
+                game_ports.and_then(|settings| settings.0[port]),
+                request.presence[port],
+            )
+        });
         let (mut session, progress) = Progress::boot(
             image,
             &request.game,
@@ -1222,7 +1271,7 @@ impl Active {
             // Retain the setup choice without locking a card for a port
             // explicitly disabled for the whole session.
             std::array::from_fn(|port| {
-                if request.presence[port] == Presence::Empty {
+                if presence[port] == Presence::Empty {
                     PakChoice::NoPak
                 } else {
                     request.requested_paks[port]
@@ -1241,16 +1290,19 @@ impl Active {
         if !session.attach_renderer(renderer) {
             return Err(Problem::Renderer);
         }
-        Ok(Self {
-            presence: request.presence,
-            session,
-            progress,
-            state: None,
-            pacer: Pacer::new(60.0),
-            save_blocked: false,
-            conflicts: 0,
-            mixer: Mixer::default(),
-        })
+        Ok((
+            Self {
+                presence,
+                session,
+                progress,
+                state: None,
+                pacer: Pacer::new(60.0),
+                save_blocked: false,
+                conflicts: 0,
+                mixer: Mixer::default(),
+            },
+            game_ports,
+        ))
     }
 
     fn capture_state(&mut self) -> StateResult {
@@ -1464,7 +1516,9 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     continue;
                 }
                 match result {
-                    Ok(session) => {
+                    Ok((session, game_ports)) => {
+                        output.active_presence = session.presence;
+                        output.game_ports = game_ports;
                         output.expansion_active = session.session.hardware().expansion_pak;
                         output.save_digest = session.session.cartridge_sha256();
                         output.cartridge_save = session.session.save().is_some();
@@ -1695,11 +1749,15 @@ mod tests {
             player.exchange.output.lock().unwrap().phase = Phase::Home;
             player.poll(true, |_| {});
             player.set_pause_on_disconnect(enabled);
-            player.set_presence(0, first);
-            player.set_presence(1, second);
             let primary = attach();
             let other = pair.then(attach);
-            player.exchange.output.lock().unwrap().phase = Phase::Playing;
+            // The worker publishes resolved ports at open. Leave Home at
+            // Auto so using its settings here would give the wrong answer.
+            {
+                let mut output = player.exchange.output.lock().unwrap();
+                output.phase = Phase::Playing;
+                output.active_presence = [first, second, Auto, Auto];
+            }
             player.set_pause_on_disconnect(!enabled);
             player.poll(true, |view| assert_eq!(view.pause_on_disconnect, enabled));
             assert!(player.gamepad_name(0).is_some());

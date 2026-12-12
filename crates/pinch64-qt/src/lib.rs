@@ -396,6 +396,25 @@ unsafe extern "C" fn pinch_stick_change(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_game_port(
+    player: &mut Player,
+    profile: Text,
+    port: usize,
+    value: u32,
+) -> KeyChange {
+    let mode = match value {
+        0 => Some(player::Presence::Auto),
+        1 => Some(player::Presence::Connected),
+        2 => Some(player::Presence::Empty),
+        3 => None,
+        _ => return KeyChange::Invalid,
+    };
+    unsafe { profile.path() }.map_or(KeyChange::Failed, |path| {
+        player.save_game_port(&path, port, mode)
+    })
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn pinch_setup_load(player: &mut Player, profile: Text) -> bool {
     unsafe { profile.path() }.is_some_and(|path| player.load_setup(&path))
 }

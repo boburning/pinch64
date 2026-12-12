@@ -362,6 +362,27 @@ void PlayerModel::setExpansionRequested(bool requested)
     }
 }
 
+QList<int> PlayerModel::gamePorts() const
+{
+    return {std::begin(m_view.gamePorts), std::end(m_view.gamePorts)};
+}
+
+QString PlayerModel::saveGamePort(int port, int mode)
+{
+    if (!m_player || port < 0 || port >= 4 || mode < 0 || mode > 3)
+        return tr("Choose a valid controller and mode.");
+    const auto result = pinch_game_port(m_player.get(), borrowed(m_profile.toUtf8()),
+        std::size_t(port), std::uint32_t(mode));
+    poll(false);
+    switch (result) {
+    case PinchKeyChange::Saved: return {};
+    case PinchKeyChange::Invalid: return tr("Pause the game before changing controllers.");
+    case PinchKeyChange::Unsynced: return tr("Setting changed. Saving couldn’t be confirmed.");
+    case PinchKeyChange::Failed: return tr("Setting unchanged. Check your profile and reopen the game.");
+    }
+    return tr("Couldn’t save this setting.");
+}
+
 QList<int> PlayerModel::presence() const
 {
     return {std::begin(m_view.presence), std::end(m_view.presence)};
@@ -634,6 +655,8 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.expansionRequested != old.expansionRequested
         || m_view.expansionActive != old.expansionActive
         || m_view.cartridgeSave != old.cartridgeSave
+        || m_view.sessionPorts != old.sessionPorts
+        || !std::equal(std::begin(m_view.gamePorts), std::end(m_view.gamePorts), std::begin(old.gamePorts))
         || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))
         || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
         || !std::equal(std::begin(m_view.cards), std::end(m_view.cards), std::begin(old.cards))
