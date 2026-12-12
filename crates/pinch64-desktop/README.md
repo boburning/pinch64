@@ -237,6 +237,51 @@ records SDL's force-feedback requests.
 
 ## Agent control
 
+### Reproduce a four-port input failure
+
+From the repository root with Python 3.11+ and the desktop build prerequisites,
+run either case after one build. No external ROM, controller, save or GPU is
+required.
+
+```sh
+cargo build --locked --release -p pinch64-desktop --bin pinch64-desktop --example four-port-probe
+python3 -B tools/desktop-control/four_ports.py
+python3 -B tools/desktop-control/four_ports.py --mismatch
+```
+
+The first case should pass (exit 0). The second should fail (exit 1) with
+one mismatch at `fields[0].polls[0].bytes`. It expects B, `[64,0,0,0]`, while
+port 1 receives A, `[128,0,0,0]`. To reproduce, build the same revision
+and run the report's `reproduce` command from the root in a POSIX shell.
+Use `--bin-dir PATH` for another Cargo output directory containing the
+desktop and its `examples` directory.
+
+The [authored controller probe](tests/support/probe.rs) uses the
+[libdragon compatibility IPL3](../pinch64-core/tests/fixtures/README.md).
+It starts the VI and repeatedly reads all four controllers in one PIF frame.
+The client holds south, Start, west and D-pad up on separate SDL virtual pads
+for one field and releases all four for the next. The [gamepad mapping](#gamepads)
+and the [Joybus button layout](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942)
+give A, Start, B and D-up (high bytes 128, 16, 64 and 8), then four neutral
+replies. The low byte and both stick bytes are zero throughout.
+
+Each run starts a cold reference session in a private temporary directory,
+unpaced with offscreen video, dummy audio, no persistent media and a separate
+control file. The JSON report uses the [case outcomes](../../cases/README.md)
+and records build and ROM hashes, backend, SDL readings, mapped input,
+per-field guest polls, last acknowledgment and cleanup. This is an adapter
+report with no PC trace, audio or video capture. It does not qualify physical
+input or presentation. Missing required protocol capabilities are
+`unsupported`. A guest field budget or the host deadline gives `timed_out`
+with different reasons. Startup or control errors give `error`. All non-pass
+outcomes exit 1. `--timeout` bounds each process in seconds (default 60).
+Cancellation between replies allows an orderly quit. An interrupted exchange
+leaves its result unknown, so the runner closes the connection without another
+request. It kills and reaps a stalled or unfinished desktop and removes its
+private directory. Check `quit_completed` separately from the exit status.
+
+### Local protocol
+
 `--cartridge --control FILE` lets an agent or a test play the session with
 virtual gamepads, without physical controllers. The adapter listens on a
 loopback TCP port and writes `{"address", "token", "pid", "protocol"}` to
