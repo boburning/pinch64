@@ -131,8 +131,8 @@ pub(crate) struct View {
     expansion_requested: bool,
     expansion_active: bool,
     cartridge_save: bool,
-    requested_pak: u32,
-    installed_pak: u32,
+    requested_paks: [u32; gamepad::PORTS],
+    installed_paks: [u32; gamepad::PORTS],
     gamepad_revision: u32,
     moving_gamepad_sticks: u32,
     missing_gamepads: u32,
@@ -156,14 +156,29 @@ pub(crate) enum PakChoice {
 }
 
 impl PakChoice {
-    fn installed(session: &CartridgeSession) -> Self {
-        if session.controller_pak().is_some() {
-            Self::Controller
-        } else if session.rumble().is_some() {
-            Self::Rumble
-        } else {
-            Self::NoPak
-        }
+    fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
+        std::array::from_fn(|port| {
+            let memory = if port == 0 {
+                session.controller_pak()
+            } else {
+                session.extra_controller_pak(port)
+            };
+            if memory.is_some() {
+                Self::Controller
+            } else if motor(session, port).is_some() {
+                Self::Rumble
+            } else {
+                Self::NoPak
+            }
+        })
+    }
+}
+
+fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
+    if port == 0 {
+        session.rumble()
+    } else {
+        session.extra_rumble(port)
     }
 }
 
@@ -182,7 +197,7 @@ pub(crate) struct OpenGame {
     game: PathBuf,
     profile: PathBuf,
     hardware: LaunchHardware,
-    requested_pak: PakChoice,
+    requested_paks: [PakChoice; gamepad::PORTS],
 }
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
@@ -208,8 +223,8 @@ struct Output {
     save_blocked: bool,
     expansion_active: bool,
     cartridge_save: bool,
-    installed_pak: PakChoice,
-    rumble_motor: bool,
+    installed_paks: [PakChoice; gamepad::PORTS],
+    rumble_motors: [bool; gamepad::PORTS],
     has_state: bool,
     state_result: StateResult,
     fields: u64,
@@ -253,7 +268,7 @@ pub(crate) struct Player {
     controller_pause_available: bool,
     moving_gamepad_sticks: u32,
     launch_hardware: LaunchHardware,
-    requested_pak: PakChoice,
+    requested_paks: [PakChoice; gamepad::PORTS],
     input_active: bool,
     window_focused: bool,
     sampled_menu: Option<ControllerMenu>,
@@ -276,7 +291,7 @@ impl Player {
             controller_pause_available: false,
             moving_gamepad_sticks: 0,
             launch_hardware: LaunchHardware::default(),
-            requested_pak: PakChoice::NoPak,
+            requested_paks: [PakChoice::NoPak; gamepad::PORTS],
             input_active: false,
             window_focused: false,
             sampled_menu: None,
@@ -289,7 +304,7 @@ impl Player {
             game,
             profile,
             hardware: self.launch_hardware,
-            requested_pak: self.requested_pak,
+            requested_paks: self.requested_paks,
         }))
     }
 
@@ -324,10 +339,13 @@ impl Player {
         }
     }
 
-    pub(crate) fn set_pak(&mut self, requested: PakChoice) {
+    pub(crate) fn set_pak(&mut self, port: usize, requested: PakChoice) {
         let output = self.exchange.output.lock().unwrap();
-        if output.phase == Phase::Home && output.pending == Pending::None {
-            self.requested_pak = requested;
+        if output.phase == Phase::Home
+            && output.pending == Pending::None
+            && let Some(slot) = self.requested_paks.get_mut(port)
+        {
+            *slot = requested;
         }
     }
 
@@ -513,7 +531,7 @@ impl Player {
     }
 
     pub(crate) fn poll(&mut self, service_io: bool, receive: impl FnOnce(&View)) {
-        let (mut view, frame, phase, pending, rumble_motor) = {
+        let (mut view, frame, phase, pending, rumble_motors) = {
             let mut output = self.exchange.output.lock().unwrap();
             if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
                 *output = Output {
@@ -536,8 +554,8 @@ impl Player {
                     expansion_requested: self.launch_hardware.expansion_pak,
                     expansion_active: output.expansion_active,
                     cartridge_save: output.cartridge_save,
-                    requested_pak: self.requested_pak as u32,
-                    installed_pak: output.installed_pak as u32,
+                    requested_paks: self.requested_paks.map(|pak| pak as u32),
+                    installed_paks: output.installed_paks.map(|pak| pak as u32),
                     gamepad_revision: 0,
                     moving_gamepad_sticks: 0,
                     missing_gamepads: 0,
@@ -555,7 +573,7 @@ impl Player {
                 frame,
                 output.phase,
                 output.pending,
-                output.rumble_motor,
+                output.rumble_motors,
             )
         };
         if phase == Phase::Home
@@ -571,7 +589,7 @@ impl Player {
         let mut menu_commands = Vec::new();
         if service_io {
             let active = playing && self.input_active;
-            let rumble_tick = (active && rumble_motor).then_some(view.guest_ticks);
+            let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
             let (menu, reserve_buttons) = self.sample_menu(phase, pending);
             let (mut ports, commands, can_pause) = self
                 .sdl
@@ -839,16 +857,20 @@ impl DesktopIo {
         commands
     }
 
-    fn update_rumble(&mut self, tick: Option<u64>) {
+    fn update_rumble(&mut self, sample: Option<(u64, [bool; gamepad::PORTS])>) {
         // Completed steps can advance without scanout. Use their guest time
         // so rumble continues with a blank VI but expires on a stalled worker.
-        if let Some(tick) = tick
-            && self.rumble_tick.replace(tick) == Some(tick)
-        {
+        let Some(pads) = &mut self.gamepads else {
             return;
-        }
-        if let Some(pads) = &mut self.gamepads {
-            pads.rumble(0, tick.is_some());
+        };
+        let Some((tick, motors)) = sample else {
+            pads.stop_rumble();
+            return;
+        };
+        if self.rumble_tick.replace(tick) != Some(tick) {
+            for (port, on) in motors.into_iter().enumerate() {
+                pads.rumble(port, on);
+            }
         }
     }
 
@@ -856,7 +878,7 @@ impl DesktopIo {
         &mut self,
         menu: Option<ControllerMenu>,
         reserve_buttons: bool,
-        rumble_tick: Option<u64>,
+        rumble_tick: Option<(u64, [bool; gamepad::PORTS])>,
         in_session: bool,
     ) -> (Ports, Vec<MenuCommand>, bool) {
         let commands = self.pump_events(menu, in_session);
@@ -900,6 +922,12 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
     pad.buttons &= !*held;
 }
 
+pub(crate) fn changed_paks(session: &CartridgeSession, state: &CartridgeSnapshot) -> bool {
+    session.controller_pak() != state.controller_pak()
+        || (1..gamepad::PORTS)
+            .any(|port| session.extra_controller_pak(port) != state.extra_controller_pak(port))
+}
+
 struct Active {
     session: CartridgeSession,
     progress: Progress,
@@ -916,7 +944,7 @@ impl Active {
             &request.game,
             &request.profile,
             request.hardware,
-            request.requested_pak,
+            request.requested_paks,
         )?;
         let renderer = if session.hardware().expansion_pak {
             Renderer::with_expansion_pak()
@@ -968,7 +996,7 @@ impl Active {
         if self.session.save() != state.save() {
             return StateResult::ProtectProgress;
         }
-        if self.session.controller_pak() != state.controller_pak() {
+        if changed_paks(&self.session, state) {
             return StateResult::ProtectControllerPak;
         }
         match self.session.restore(state) {
@@ -1023,8 +1051,10 @@ impl Active {
         };
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
-        output.rumble_motor =
-            !matches!(outcome, CartridgeField::Halted(_)) && self.session.rumble() == Some(true);
+        output.rumble_motors = std::array::from_fn(|port| {
+            !matches!(outcome, CartridgeField::Halted(_))
+                && motor(&self.session, port) == Some(true)
+        });
         output.save_blocked = self.save_blocked;
         match outcome {
             CartridgeField::Halted(halt) => {
@@ -1122,7 +1152,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     Ok(session) => {
                         output.expansion_active = session.session.hardware().expansion_pak;
                         output.cartridge_save = session.session.save().is_some();
-                        output.installed_pak = PakChoice::installed(&session.session);
+                        output.installed_paks = PakChoice::installed(&session.session);
                         active = Some(session);
                         deadline = Instant::now();
                         output.phase = Phase::Playing;
@@ -1138,7 +1168,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 if output.phase == Phase::Playing {
                     output.phase = Phase::Paused;
                 }
-                output.rumble_motor = false;
+                output.rumble_motors.fill(false);
                 output.pending = Pending::None;
             }
             Action::Resume => {
@@ -1194,7 +1224,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.phase = Phase::Paused;
                     }
                     output.problem = Problem::WriteSave;
-                    output.rumble_motor = false;
+                    output.rumble_motors.fill(false);
                     output.save_blocked = true;
                     output.pending = Pending::None;
                 }
@@ -1331,9 +1361,22 @@ mod tests {
         let neutral = Some(ControllerState::default());
         assert_eq!(io.pump(None, false, None, true).0[1], neutral);
 
+        // A virtual device records the requested motor state, not vibration.
+        let requested = |io: &DesktopIo| {
+            let pads = io.gamepads.as_ref().unwrap();
+            [0, 1].map(|port| pads.rumble_state(port).0)
+        };
+        io.update_rumble(Some((1, [false, true, false, false])));
+        assert_eq!(requested(io), [false, true]);
+        io.update_rumble(Some((2, [true, true, false, false])));
+        assert_eq!(requested(io), [true, true]);
+        io.update_rumble(None);
+        assert_eq!(requested(io), [false, false]);
+        io.update_rumble(Some((3, [false, true, false, false])));
         drop(second);
         assert_eq!(io.pump(None, false, None, true).0[1], neutral);
         assert_eq!(io.missing, 0b0010);
+        assert_eq!(requested(io), [false, false]);
 
         let returning = attach();
         let spare = attach();

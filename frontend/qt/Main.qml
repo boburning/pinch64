@@ -37,6 +37,54 @@ ApplicationWindow {
     property Item focusRestoreTarget: null
     property bool gameSetupOpen: false
 
+    component PakSelector: ColumnLayout {
+        id: selector
+        required property int port
+        required property PlayerModel player
+        property alias control: pakChoice
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        spacing: 0
+        Label {
+            id: pakLabel
+            Layout.fillWidth: true
+            color: Theme.text
+            text: qsTr("Controller %1 accessory").arg(selector.port + 1)
+            wrapMode: Text.WordWrap
+        }
+        ComboBox {
+            id: pakChoice
+            objectName: "controllerPakChoice" + (selector.port + 1)
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.topMargin: Theme.space
+            Layout.bottomMargin: Theme.space
+            Accessible.name: pakLabel.text
+            palette.button: Theme.raised
+            palette.buttonText: Theme.text
+            palette.dark: Theme.secondary
+            palette.mid: Theme.controlLine
+            palette.highlight: Theme.selection
+            palette.highlightedText: Theme.text
+            textRole: "label"
+            valueRole: "choice"
+            model: [
+                {label: qsTr("None"), choice: PlayerModel.NoPak},
+                {label: qsTr("Controller Pak"), choice: PlayerModel.ControllerPak},
+                {label: qsTr("Rumble Pak"), choice: PlayerModel.RumblePak}
+            ]
+            currentValue: selector.player.requestedPaks[selector.port]
+            onActivated: index => selector.player.setRequestedPak(selector.port, valueAt(index))
+            background: Rectangle {
+                implicitHeight: 42
+                color: pakChoice.down ? Theme.hover : Theme.raised
+                border.color: pakChoice.visualFocus ? Theme.focusRing : Theme.controlLine
+                border.width: pakChoice.visualFocus ? 2 : 1
+                radius: Theme.corner
+            }
+        }
+    }
+
     function toggleFullscreen() {
         if (fullscreen) {
             window.visibility = windowedVisibility
@@ -577,7 +625,8 @@ ApplicationWindow {
 
         function revealFocusedAction() {
             const focused = window.activeFocusItem
-            if (window.home && [openButton, gameSetupButton, expansionPak, pakChoice, homeDiagnosticButton].includes(focused))
+            if (window.home && [openButton, gameSetupButton, expansionPak, slot1.control, slot2.control,
+                                slot3.control, slot4.control, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -687,45 +736,10 @@ ApplicationWindow {
                                     wrapMode: Text.Wrap
                                 }
                             }
-                            Label {
-                                id: pakLabel
-                                Layout.fillWidth: true
-                                color: Theme.text
-                                text: qsTr("Controller 1 accessory")
-                                wrapMode: Text.WordWrap
-                            }
-                            ComboBox {
-                                id: pakChoice
-                                objectName: "controllerPakChoice"
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                Layout.topMargin: Theme.space
-                                Layout.bottomMargin: Theme.space
-                                Accessible.name: pakLabel.text
-                                palette.button: Theme.raised
-                                palette.buttonText: Theme.text
-                                palette.dark: Theme.secondary
-                                palette.mid: Theme.controlLine
-                                palette.highlight: Theme.selection
-                                palette.highlightedText: Theme.text
-                                enabled: window.canOpen
-                                textRole: "label"
-                                valueRole: "choice"
-                                model: [
-                                    {label: qsTr("None"), choice: PlayerModel.NoPak},
-                                    {label: qsTr("Controller Pak"), choice: PlayerModel.ControllerPak},
-                                    {label: qsTr("Rumble Pak"), choice: PlayerModel.RumblePak}
-                                ]
-                                currentValue: player.requestedPak
-                                onActivated: index => player.requestedPak = valueAt(index)
-                                background: Rectangle {
-                                    implicitHeight: 42
-                                    color: pakChoice.down ? Theme.hover : Theme.raised
-                                    border.color: pakChoice.visualFocus ? Theme.focusRing : Theme.controlLine
-                                    border.width: pakChoice.visualFocus ? 2 : 1
-                                    radius: Theme.corner
-                                }
-                            }
+                            PakSelector { id: slot1; port: 0; player: window.player; enabled: window.canOpen }
+                            PakSelector { id: slot2; port: 1; player: window.player; enabled: window.canOpen }
+                            PakSelector { id: slot3; port: 2; player: window.player; enabled: window.canOpen }
+                            PakSelector { id: slot4; port: 3; player: window.player; enabled: window.canOpen }
                             Label {
                                 Layout.fillWidth: true
                                 text: qsTr("Applies to games opened in this window.")
@@ -734,10 +748,8 @@ ApplicationWindow {
                             }
                             Label {
                                 Layout.fillWidth: true
-                                visible: player.requestedPak !== PlayerModel.NoPak
-                                text: player.requestedPak === PlayerModel.ControllerPak
-                                    ? qsTr("Some games use this memory card to save.")
-                                    : qsTr("Vibration needs a compatible gamepad.")
+                                visible: player.requestedPaks.some(pak => pak !== PlayerModel.NoPak)
+                                text: qsTr("Each port keeps its own memory card across games. Vibration needs a compatible gamepad.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -915,8 +927,9 @@ ApplicationWindow {
                     text: (qsTr("%1 · %2")
                         .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
                         .arg(player.cartridgeSave ? qsTr("Cartridge save") : qsTr("No cartridge save detected")))
-                        + (player.installedPak === PlayerModel.ControllerPak ? qsTr(" · Controller 1 Pak")
-                            : player.installedPak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller 1") : "")
+                        + player.installedPaks.map((pak, index) => pak === PlayerModel.ControllerPak
+                            ? qsTr(" · Controller %1 Pak").arg(index + 1)
+                            : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                     Accessible.role: Accessible.Paragraph

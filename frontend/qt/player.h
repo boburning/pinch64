@@ -34,8 +34,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool expansionRequested READ expansionRequested WRITE setExpansionRequested NOTIFY statusChanged)
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
-    Q_PROPERTY(PakChoice requestedPak READ requestedPak WRITE setRequestedPak NOTIFY statusChanged)
-    Q_PROPERTY(PakChoice installedPak READ installedPak NOTIFY statusChanged)
+    Q_PROPERTY(QList<int> requestedPaks READ requestedPaks NOTIFY statusChanged)
+    Q_PROPERTY(QList<int> installedPaks READ installedPaks NOTIFY statusChanged)
     Q_PROPERTY(QStringList gamepadNames READ gamepadNames NOTIFY gamepadsChanged)
     Q_PROPERTY(quint32 gamepadRevision READ gamepadRevision NOTIFY gamepadsChanged)
     Q_PROPERTY(quint32 missingGamepads READ missingGamepads NOTIFY gamepadsChanged)
@@ -84,9 +84,9 @@ public:
     bool expansionRequested() const { return m_view.expansionRequested; }
     bool expansionActive() const { return m_view.expansionActive; }
     bool cartridgeSave() const { return m_view.cartridgeSave; }
-    PakChoice requestedPak() const { return static_cast<PakChoice>(m_view.requestedPak); }
-    PakChoice installedPak() const { return static_cast<PakChoice>(m_view.installedPak); }
-    void setRequestedPak(PakChoice requested);
+    QList<int> requestedPaks() const;
+    QList<int> installedPaks() const;
+    Q_INVOKABLE void setRequestedPak(int port, PakChoice requested);
     QStringList gamepadNames() const;
     quint32 gamepadRevision() const { return m_view.gamepadRevision; }
     quint32 missingGamepads() const { return m_view.missingGamepads; }
