@@ -584,7 +584,7 @@ struct Launch<'a> {
 }
 
 impl<'a> Launch<'a> {
-    fn prepare(options: &'a Options) -> Result<Self, String> {
+    fn prepare(options: &'a Options, startup: &mut Startup) -> Result<Self, String> {
         let ports = port_paks(options)?;
         let mut outputs = Vec::new();
         if let Some(save) = &options.save {
@@ -601,8 +601,10 @@ impl<'a> Launch<'a> {
         }
         outputs.extend(options.diagnostic_outputs());
         let mut protected_paths = options.read_only_files();
+        startup.stage = "paths";
         host::check_output_paths(&protected_paths, &outputs)?;
         protected_paths.extend(outputs);
+        startup.stage = "content";
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let content = host::content::open(&options.program, &cancel)
             .map_err(|e| format!("cannot open {}: {e}", options.program.display()))?;
@@ -623,6 +625,7 @@ impl<'a> Launch<'a> {
                 return Err(message);
             }
         };
+        startup.stage = "media";
         let existing = options
             .save
             .as_deref()
@@ -683,6 +686,7 @@ impl<'a> Launch<'a> {
         // The host API still separates the always-connected first port from
         // ports 2–4. Keep that distinction at launch, not in file ownership.
         let [accessory, extras @ ..] = accessories;
+        startup.stage = "boot";
         let mut session = CartridgeSession::boot_image(
             image,
             existing.clone().map(Vec::into_boxed_slice),
@@ -742,7 +746,47 @@ impl<'a> Launch<'a> {
     }
 }
 
+/// The endpoint is reserved before host initialization. Only report readiness
+/// once the event loop can service it. Never include paths or endpoint data.
+struct Startup {
+    stage: &'static str,
+    pending: bool,
+}
+
+impl Startup {
+    fn report(&mut self, outcome: &str) -> Result<(), String> {
+        if !std::mem::take(&mut self.pending) {
+            return Ok(());
+        }
+        let status = serde_json::json!({
+            "format": "pinch64-desktop-startup",
+            "version": 1,
+            "outcome": outcome,
+            "stage": self.stage,
+            "requests_attempted": 0,
+        });
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{status}")
+            .and_then(|()| out.flush())
+            .map_err(|e| format!("cannot report desktop startup: {e}"))
+    }
+}
+
 pub fn run(options: &Options) -> Result<(), String> {
+    let mut startup = Startup {
+        stage: "configuration",
+        pending: options.startup_json,
+    };
+    let result = run_session(options, &mut startup);
+    if result.is_err()
+        && let Err(error) = startup.report("error")
+    {
+        diagnostic!("{error}");
+    }
+    result
+}
+
+fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     let use_native = options.engine == Some(crate::CartridgeEngine::Native);
     #[cfg(not(feature = "native-cpu"))]
     if use_native {
@@ -757,7 +801,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         cartridge_id,
         start,
         protected_paths,
-    } = Launch::prepare(options)?;
+    } = Launch::prepare(options, startup)?;
     let script = options
         .input
         .as_deref()
@@ -767,11 +811,13 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut recorder = script::Recorder::new(&cartridge_id, &start);
     // Before any other output file: a control file that exists belongs to
     // another session, and this one must refuse before it truncates anything.
+    startup.stage = "endpoint";
     let mut endpoint = options
         .control
         .as_deref()
         .map(control::Endpoint::open)
         .transpose()?;
+    startup.stage = "trace";
     let mut trace = match &options.trace {
         Some(path) => Some(std::io::BufWriter::new(
             std::fs::File::create(path)
@@ -806,6 +852,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     #[cfg(not(feature = "rdp"))]
     diagnostic!("built without the rdp feature: a guest that draws will stop");
 
+    startup.stage = "video";
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let video = sdl.video().map_err(|e| e.to_string())?;
     let window = video
@@ -817,14 +864,16 @@ pub fn run(options: &Options) -> Result<(), String> {
         .resizable()
         .build()
         .map_err(|e| e.to_string())?;
-    let mut canvas = window.into_canvas();
+    let mut canvas = sdl3::render::create_renderer(window, None).map_err(|e| e.to_string())?;
     canvas
         .set_logical_size(VIEW.0, VIEW.1, SDL_RendererLogicalPresentation::LETTERBOX)
         .map_err(|e| e.to_string())?;
     let creator = canvas.texture_creator();
     let mut texture = None;
     let mut pixels: Vec<u32> = Vec::new();
+    startup.stage = "audio";
     let mut sound = Sound::with_dump(&sdl, options.audio_dump.as_deref())?;
+    startup.stage = "control";
     let mut gamepads = open_gamepads(&sdl);
     let mut control = match &options.control {
         Some(_) => Some(control::Control::new(
@@ -848,6 +897,8 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut run = 0u64;
     let mut screenshot_taken = false;
     let mut guest_frames = 0u64;
+
+    startup.report("ready")?;
 
     // The fields run in a closure so that the save and Pak are written below
     // whichever way they end, an error exit included.

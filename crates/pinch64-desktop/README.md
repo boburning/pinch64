@@ -304,6 +304,24 @@ no `hello` within 5 seconds is closed, so a stray connection cannot hold the
 client slot. The token keeps other local processes from driving a session by
 accident. It is not a security boundary.
 
+The endpoint file can appear before SDL video initialization fails. The
+four-port runner uses `--startup-json` with `--control` and waits for one
+flushed stdout line before opening the endpoint. For example:
+
+```json
+{"format":"pinch64-desktop-startup","version":1,"outcome":"ready","stage":"control","requests_attempted":0}
+```
+
+`ready` means the paused loop can service `hello`. Check capabilities
+separately. Guest execution, presentation and audible output are untested
+at this point. An initialization error gives `outcome: "error"` and the
+stage reached, one of `configuration`, `paths`, `content`, `media` (save or Pak),
+`boot`, `endpoint`, `trace`, `video`, `audio` or `control`. The report omits
+paths and endpoint details. Human diagnostics on stderr may contain both.
+Invalid command lines exit before reporting. Keep a host deadline and treat
+a missing report as unknown readiness. Use the protocol and process exit
+status for later errors.
+
 Each pad that the client attaches is an SDL virtual gamepad in the adapter's
 own SDL instance. SDL discovers it, [Gamepads](#gamepads) assigns it the
 lowest free port and maps it, and each field polls it, as for a physical pad.

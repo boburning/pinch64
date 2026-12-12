@@ -135,36 +135,9 @@ impl Desktop {
         let rom = dir.join(format!("{name}.z64"));
         std::fs::write(&rom, image).unwrap();
         let control = dir.join(format!("{name}.control"));
-        let stderr = dir.join(format!("{name}.stderr"));
-        let stderr_output = if pipe_stderr {
-            Stdio::piped()
-        } else {
-            Stdio::from(std::fs::File::create(&stderr).unwrap())
-        };
-        let child = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
-            .env("SDL_VIDEO_DRIVER", "offscreen")
-            // A host's own gamepads stay out of the run; virtual pads have
-            // vendor and product 0, so they stay in.
-            .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
-            .env("SDL_AUDIO_DRIVER", "disk")
-            .env(
-                "SDL_AUDIO_DISK_OUTPUT_FILE",
-                dir.join(format!("{name}.raw")),
-            )
-            .args(["--scale", "1", "--cartridge", "--control"])
-            .arg(&control)
-            .args(extra)
-            .arg(&rom)
-            .stdin(Stdio::null())
-            .stderr(stderr_output)
-            .spawn()
-            .unwrap();
-        let mut desktop = Self {
-            child,
-            control,
-            info: Value::Null,
-            stderr,
-        };
+        let mut command = Self::command(dir, name);
+        command.arg("--control").arg(&control).args(extra).arg(&rom);
+        let mut desktop = Self::spawn(dir, name, &mut command, pipe_stderr);
         let started = Instant::now();
         desktop.info = loop {
             let text = std::fs::read_to_string(&desktop.control).unwrap_or_default();
@@ -178,6 +151,38 @@ impl Desktop {
             std::thread::sleep(Duration::from_millis(20));
         };
         desktop
+    }
+
+    fn command(dir: &Path, name: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"));
+        command
+            .env("SDL_VIDEO_DRIVER", "offscreen")
+            // A host's own gamepads stay out of the run; virtual pads have
+            // vendor and product 0, so they stay in.
+            .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
+            .env("SDL_AUDIO_DRIVER", "disk")
+            .env(
+                "SDL_AUDIO_DISK_OUTPUT_FILE",
+                dir.join(format!("{name}.raw")),
+            )
+            .args(["--scale", "1", "--cartridge"])
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn spawn(dir: &Path, name: &str, command: &mut Command, pipe_stderr: bool) -> Self {
+        let stderr = dir.join(format!("{name}.stderr"));
+        let stderr_output = if pipe_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::from(std::fs::File::create(&stderr).unwrap())
+        };
+        Self {
+            child: command.stderr(stderr_output).spawn().unwrap(),
+            control: dir.join(format!("{name}.control")),
+            info: Value::Null,
+            stderr,
+        }
     }
 
     fn log(&self) -> String {
@@ -213,6 +218,12 @@ impl Desktop {
     }
 
     fn wait_for_exit(&mut self, code: i32) -> String {
+        let log = self.wait_for_status(code);
+        assert!(!self.control.exists(), "the control file is removed");
+        log
+    }
+
+    fn wait_for_status(&mut self, code: i32) -> String {
         let started = Instant::now();
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
@@ -223,7 +234,6 @@ impl Desktop {
         };
         let log = self.log();
         assert_eq!(status.code(), Some(code), "{log}");
-        assert!(!self.control.exists(), "the control file is removed");
         log
     }
 }
@@ -233,6 +243,121 @@ impl Drop for Desktop {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn startup_process(dir: &Path, name: &str, command: &mut Command) -> (Desktop, PathBuf) {
+    let stdout = dir.join(format!("{name}.stdout"));
+    command.stdout(std::fs::File::create(&stdout).unwrap());
+    (Desktop::spawn(dir, name, command, false), stdout)
+}
+
+fn assert_startup_report(stdout: &str, outcome: &str, stage: &str) {
+    assert!(stdout.ends_with('\n'), "{stdout:?}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout:?}");
+    let report: Value = serde_json::from_str(stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "format": "pinch64-desktop-startup",
+            "version": 1,
+            "outcome": outcome,
+            "stage": stage,
+            "requests_attempted": 0,
+        })
+    );
+}
+
+#[test]
+fn startup_json_requires_control() {
+    let dir = out_dir("desktop-startup-usage");
+    let mut command = Desktop::command(&dir, "usage");
+    command.arg("--startup-json").arg(dir.join("game.z64"));
+    let (mut desktop, stdout) = startup_process(&dir, "usage", &mut command);
+    let log = desktop.wait_for_exit(2);
+    assert!(log.contains("--control"), "{log}");
+    assert!(std::fs::read(stdout).unwrap().is_empty());
+}
+
+#[test]
+fn startup_json_reports_failures_before_control() {
+    let dir = out_dir("desktop-startup-failures");
+    let image = probe(false, false);
+    let existing = b"endpoint owned by another session";
+    let invalid_driver = "pinch64-test-invalid-video-driver";
+    for (stage, cartridge, previous, video_driver, renderer) in [
+        (
+            "content",
+            b"not a cartridge".as_slice(),
+            None,
+            "offscreen",
+            "software",
+        ),
+        (
+            "endpoint",
+            image.as_slice(),
+            Some(existing),
+            "offscreen",
+            "software",
+        ),
+        ("video", image.as_slice(), None, invalid_driver, "software"),
+        ("video", image.as_slice(), None, "offscreen", invalid_driver),
+    ] {
+        let rom = dir.join(format!("{stage}.z64"));
+        let control = dir.join(format!("{stage}.control"));
+        std::fs::write(&rom, cartridge).unwrap();
+        if let Some(previous) = previous {
+            std::fs::write(&control, previous).unwrap();
+        }
+        let mut command = Desktop::command(&dir, stage);
+        command
+            .env("SDL_VIDEO_DRIVER", video_driver)
+            .env("SDL_RENDER_DRIVER", renderer)
+            .args(["--startup-json", "--control"])
+            .arg(&control)
+            .arg(&rom);
+        let (mut desktop, stdout) = startup_process(&dir, stage, &mut command);
+        let log = desktop.wait_for_status(1);
+        assert_startup_report(&std::fs::read_to_string(stdout).unwrap(), "error", stage);
+        if let Some(previous) = previous {
+            assert_eq!(std::fs::read(control).unwrap(), previous.as_slice());
+        } else {
+            assert!(!control.exists(), "{log}");
+        }
+        if stage == "video" {
+            assert!(log.contains("control: listening on"), "{log}");
+        }
+    }
+}
+
+#[test]
+fn startup_json_is_ready_before_hello_and_written_once() {
+    let dir = out_dir("desktop-startup-ready");
+    let rom = dir.join("game.z64");
+    let control = dir.join("game.control");
+    std::fs::write(&rom, probe(false, false)).unwrap();
+    let mut command = Desktop::command(&dir, "game");
+    command
+        .args(["--no-pacing", "--startup-json", "--control"])
+        .arg(&control)
+        .arg(&rom);
+    let (mut desktop, stdout) = startup_process(&dir, "game", &mut command);
+    let started = Instant::now();
+    let report = loop {
+        let report = std::fs::read_to_string(&stdout).unwrap();
+        if report.ends_with('\n') {
+            break report;
+        }
+        if let Some(status) = desktop.child.try_wait().unwrap() {
+            panic!("exited {status}: {}", desktop.log());
+        }
+        assert!(started.elapsed() < TIMEOUT, "no startup report");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_startup_report(&report, "ready", "control");
+    desktop.info = serde_json::from_str(&std::fs::read_to_string(&control).unwrap()).unwrap();
+    let (mut client, _) = desktop.client();
+    desktop.quit(&mut client);
+    assert_eq!(std::fs::read_to_string(stdout).unwrap(), report);
 }
 
 struct Client {
@@ -811,6 +936,7 @@ fn sessions_are_isolated() {
         .output()
         .unwrap();
     assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("already exists"), "{stderr}");
     one.quit(&mut first);
