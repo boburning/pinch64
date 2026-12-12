@@ -92,8 +92,9 @@ struct Options {
     transfer_pak: Option<PathBuf>,
     /// The save file of --transfer-pak's Game Boy cartridge: its RAM and, for
     /// an MBC3 timer, a clock footer in the layout BGB and SameBoy use. Read
-    /// at boot if it exists. A RAM change is written at the end of its field
-    /// with the clock, and a clock that counted on is written at exit.
+    /// at boot if it exists; a file of RAM alone starts the timer at day 0.
+    /// A RAM change is written at the end of its field with the clock, and a
+    /// clock that counted on or that the guest set is written at exit.
     /// Without it a changed Game Boy save is not kept.
     #[arg(long, value_name = "FILE", requires = "transfer_pak")]
     game_boy_save: Option<PathBuf>,

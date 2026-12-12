@@ -104,8 +104,9 @@ impl SaveFile<'_> {
                 self.error = None;
             }
             None if !self.unsaved_reported => {
-                // A Game Boy clock counts on by itself; only RAM is the
-                // guest's change.
+                // Only a RAM change is reported: a Game Boy clock counts on
+                // by itself, and one the guest sets, or a clock-only
+                // cartridge's, goes unreported.
                 let guest = self.steady.unwrap_or(current.len());
                 if self
                     .persisted
@@ -1157,10 +1158,17 @@ mod tests {
         assert_eq!(written(), Some(file(1, 1, 1)));
         save.sync(Some(&file(1, 2, 2)), true).unwrap();
         assert_eq!(written(), Some(file(1, 2, 2)));
-        // After a write whose outcome is unknown the next sync writes again.
+        // Without a known file (as after a failed directory sync) the next
+        // sync writes again.
         save.persisted = None;
         save.sync(Some(&file(1, 2, 3)), false).unwrap();
         assert_eq!(written(), Some(file(1, 2, 3)));
+        // Without a file, a clock change alone is not reported.
+        save.path = None;
+        save.sync(Some(&file(1, 3, 3)), true).unwrap();
+        assert!(!save.unsaved_reported);
+        save.sync(Some(&file(2, 3, 3)), false).unwrap();
+        assert!(save.unsaved_reported);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -2602,7 +2602,8 @@ and bytes, and a timer flag with any timer state) where a Rumble Pak appends
 `JRMB`. The host's `Accessory::TransferPak` mounts it in any port and a reset
 keeps it with its RAM. `pinch64_host::game_boy_save` reads and writes an
 adapter's Game Boy save file: the RAM, then for an MBC3 timer the 48-byte clock
-footer that BGB, VBA-M and SameBoy share (a 44-byte one is also read). Reading
+footer that BGB, VBA-M and SameBoy share (a 44-byte footer or RAM alone is
+also read). Reading
 ignores the footer's latched copy and write time, so wall time between sessions
 does not advance the clock and replays stay deterministic.
 `CartridgeSession::game_boy_save_file` gives a mounted cartridge's file at the

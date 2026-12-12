@@ -15,8 +15,9 @@
 //!
 //! A 44-byte footer with a 32-bit time, from older VBA versions, is also
 //! read, and so is a file of RAM alone for a cartridge with a timer, as cart
-//! readers and emulators that do not keep the clock write: its timer starts at
-//! day 0, 00:00:00, as for a missing file. The day high register holds bit 8 of the day counter in bit 0, the
+//! readers and emulators that do not keep the clock write: its timer starts
+//! at day 0, 00:00:00, as for a missing file. Either is written back in the
+//! 48-byte form. The day high register holds bit 8 of the day counter in bit 0, the
 //! halt flag in bit 6 and the day carry in bit 7.
 //!
 //! Pinch64 choices: reading ignores the latched copy (the guest latches again
