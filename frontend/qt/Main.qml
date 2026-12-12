@@ -124,7 +124,8 @@ ApplicationWindow {
 
     function restoreFocus() {
         if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible
-            || reportDialog.visible || archiveDialog.visible || controllerDialog.visible || progressDialog.visible || keyboardDialog.visible || busy)
+            || reportDialog.visible || archiveDialog.visible || controllerDialog.visible || pakDialog.visible
+            || progressDialog.visible || keyboardDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
         const target = preferred && preferred.visible && preferred.enabled ? preferred
@@ -205,6 +206,8 @@ ApplicationWindow {
             openError.scheduleAnnouncement()
         }
         function onPhaseChanged() {
+            if (pakDialog.visible && player.phase !== PlayerModel.Paused)
+                pakDialog.close()
             if (window.home && window.fullscreen)
                 window.toggleFullscreen()
             window.requestFocusRestore()
@@ -232,13 +235,15 @@ ApplicationWindow {
             }
             if (window.busy)
                 return
-            const menu = keyboardDialog.visible ? keyboardDialog : controllerDialog.visible ? controllerDialog : progressDialog.visible ? progressDialog : null
+            const menu = keyboardDialog.visible ? keyboardDialog : controllerDialog.visible ? controllerDialog
+                : pakDialog.visible ? pakDialog : progressDialog.visible ? progressDialog : null
             if (menu) {
                 if (command === PlayerModel.TogglePause)
                     menu.close()
                 else
                     window.navigateActions(command, menu === keyboardDialog ? keyboardDialog.actions()
-                        : menu === controllerDialog ? controllerDialog.actions() : progressDialog.actions())
+                        : menu === controllerDialog ? controllerDialog.actions()
+                        : menu === pakDialog ? pakDialog.actions() : progressDialog.actions())
                 return
             }
             if (reportDialog.visible) {
@@ -544,6 +549,20 @@ ApplicationWindow {
         }
     }
 
+    PakDialog {
+        id: pakDialog
+        player: window.player
+        revealScrollItem: window.revealScrollItem
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(510, window.width - 6 * Theme.space)
+        height: Math.min(implicitHeight, window.height - 4 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = paksButton
+            window.requestFocusRestore()
+        }
+    }
+
     Shortcut {
         sequences: [StandardKey.Open]
         enabled: window.canOpen
@@ -562,7 +581,8 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "F11"
-        enabled: !window.home && !reportDialog.visible && !controllerDialog.visible && !progressDialog.visible && !keyboardDialog.visible
+        enabled: !window.home && !reportDialog.visible && !controllerDialog.visible && !pakDialog.visible
+            && !progressDialog.visible && !keyboardDialog.visible
         onActivated: window.toggleFullscreen()
     }
 
@@ -899,7 +919,8 @@ ApplicationWindow {
         closePolicy: Popup.NoAutoClose
 
         function actions() {
-            return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, keyboardButton, pauseDiagnosticButton]
+            return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, paksButton,
+                keyboardButton, pauseDiagnosticButton]
         }
 
         function revealFocusedAction() {
@@ -917,7 +938,7 @@ ApplicationWindow {
 
         contentItem: ScrollView {
             id: pauseScroll
-            Keys.enabled: player.phase === PlayerModel.Paused && !window.busy
+            Keys.enabled: player.phase === PlayerModel.Paused && !window.busy && !pakDialog.visible
             Keys.onEscapePressed: (event) => {
                 event.accepted = event.modifiers === Qt.NoModifier
                 if (event.accepted && !event.isAutoRepeat)
@@ -1024,6 +1045,14 @@ ApplicationWindow {
                         enabled: !window.busy
                         text: qsTr("Controllers…")
                         onClicked: controllerDialog.open()
+                    }
+                    PlayerButton {
+                        id: paksButton
+                        objectName: "paksButton"
+                        visible: player.phase === PlayerModel.Paused
+                        enabled: !window.busy
+                        text: qsTr("Paks…")
+                        onClicked: pakDialog.open()
                     }
                     PlayerButton {
                         id: keyboardButton

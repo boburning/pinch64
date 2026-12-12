@@ -315,6 +315,27 @@ void PlayerModel::setRequestedPak(int port, PakChoice requested)
     }
 }
 
+void PlayerModel::changePak(int port, PakChoice choice)
+{
+    if (m_player && port >= 0 && port < 4)
+        request(pinch_player_change_pak(m_player.get(), std::size_t(port), static_cast<std::uint32_t>(choice)));
+}
+
+QString PlayerModel::pakFeedback() const
+{
+    enum Result : std::uint32_t { Idle, Removed, Inserted, Busy, Unavailable, SavePendingPak, Locked, Unreadable };
+    switch (m_view.pakResult) {
+    case Removed: return tr("Pak removed. Resume so the game can detect the empty slot.");
+    case Inserted: return tr("Pak inserted. Resume to use it.");
+    case Busy: return tr("The game is communicating with a controller. Resume briefly, then pause and try again.");
+    case Unavailable: return tr("This slot can’t accept that change. Remove its current Pak first.");
+    case SavePendingPak: return tr("Progress hasn’t been saved. Resolve the save problem before changing Paks.");
+    case Locked: return tr("Another game is using this card. End that session and try again.");
+    case Unreadable: return tr("This card couldn’t be opened safely. Check the card file and profile folder.");
+    default: return {};
+    }
+}
+
 void PlayerModel::pause()
 {
     request(m_player && pinch_player_pause(m_player.get()));
@@ -459,6 +480,7 @@ void PlayerModel::poll(bool serviceIo)
         || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))
         || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
         || !std::equal(std::begin(m_view.installedPaks), std::end(m_view.installedPaks), std::begin(old.installedPaks))
+        || m_view.pakResult != old.pakResult
         || m_view.hasState != old.hasState || m_view.stateResult != old.stateResult)
         emit statusChanged();
     if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)

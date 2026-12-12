@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Dialog {
+    id: pakDialog
+    required property PlayerModel player
+    required property var revealScrollItem
+    readonly property bool canChange: player.phase === PlayerModel.Paused
+        && player.pending === PlayerModel.None && !player.saveBlocked
+
+    objectName: "pakDialog"
+    title: qsTr("Paks")
+    padding: 2 * Theme.space
+    modal: true
+    focus: true
+    closePolicy: Popup.CloseOnEscape
+
+    function actions() {
+        const buttons = []
+        for (let i = 0; i < pakPorts.count; ++i) {
+            const port = pakPorts.itemAt(i)
+            if (port)
+                buttons.push(...port.buttons)
+        }
+        buttons.push(closeButton)
+        return buttons
+    }
+
+    function revealFocusedAction() {
+        if (!opened)
+            return
+        const button = actions().find(action => action !== closeButton && action.activeFocus)
+        if (button)
+            revealScrollItem(portsScroll.viewport, button)
+    }
+
+    onOpened: {
+        portsScroll.viewport.contentY = 0
+        closeButton.forceActiveFocus(Qt.TabFocusReason)
+    }
+    onCanChangeChanged: {
+        if (opened && !canChange)
+            closeButton.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    component PakAction: PlayerButton {
+        required property int port
+        required property int choice
+        enabled: pakDialog.canChange
+        Accessible.name: qsTr("%1, controller %2").arg(text).arg(port + 1)
+        onClicked: {
+            closeButton.forceActiveFocus(Qt.TabFocusReason)
+            pakDialog.player.changePak(port, choice)
+        }
+        onActiveFocusChanged: if (activeFocus) Qt.callLater(pakDialog.revealFocusedAction)
+    }
+
+    background: Rectangle {
+        color: Theme.surface
+        border.color: Theme.controlLine
+        radius: 2 * Theme.corner
+    }
+    Overlay.modal: Rectangle { color: "#9e100d15" }
+
+    contentItem: ScrollView {
+        id: portsScroll
+        readonly property Flickable viewport: contentItem as Flickable
+        clip: true
+        implicitHeight: contentHeight
+        contentWidth: availableWidth
+        contentHeight: ports.implicitHeight + 2 * ports.y
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        onAvailableHeightChanged: Qt.callLater(pakDialog.revealFocusedAction)
+        onContentHeightChanged: Qt.callLater(pakDialog.revealFocusedAction)
+
+        ColumnLayout {
+            id: ports
+            x: 4
+            y: x
+            width: portsScroll.contentWidth - 2 * x
+            spacing: 2 * Theme.space
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Changes apply to this session only. To swap Paks, remove the current Pak and resume so the game can detect its removal. Pause again to insert the new Pak.")
+                color: Theme.secondary
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.Paragraph
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: pakDialog.player.hasState
+                text: qsTr("To load a temporary state, match the Paks that were installed when it was saved.")
+                color: Theme.secondary
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.Paragraph
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: pakDialog.player.saveBlocked
+                text: qsTr("Resolve the save problem shown in the pause menu before changing Paks.")
+                color: Theme.error
+                wrapMode: Text.Wrap
+                onVisibleChanged: if (visible && pakDialog.opened) Accessible.announce(text, Accessible.Polite)
+            }
+
+            Repeater {
+                id: pakPorts
+                model: pakDialog.player.installedPaks.length
+
+                ColumnLayout {
+                    id: portSection
+                    required property int index
+                    readonly property bool empty: pakDialog.player.presence[index] === PlayerModel.Empty
+                    readonly property int installed: pakDialog.player.installedPaks[index]
+                    readonly property var buttons: [removeButton, controllerPakButton, rumblePakButton]
+                    Layout.fillWidth: true
+                    spacing: Theme.space
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Controller %1 · %2").arg(portSection.index + 1)
+                            .arg(portSection.empty ? qsTr("Empty in game")
+                                : portSection.installed === PlayerModel.ControllerPak ? qsTr("Controller Pak")
+                                : portSection.installed === PlayerModel.RumblePak ? qsTr("Rumble Pak") : qsTr("No Pak"))
+                        color: Theme.text
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.Heading
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        visible: !portSection.empty
+                        spacing: Theme.space
+
+                        PakAction {
+                            id: removeButton
+                            objectName: "removePak" + (port + 1)
+                            port: portSection.index
+                            choice: PlayerModel.NoPak
+                            visible: portSection.installed !== PlayerModel.NoPak
+                            text: qsTr("Remove Pak")
+                        }
+                        PakAction {
+                            id: controllerPakButton
+                            objectName: "insertControllerPak" + (port + 1)
+                            port: portSection.index
+                            choice: PlayerModel.ControllerPak
+                            visible: portSection.installed === PlayerModel.NoPak
+                            text: qsTr("Insert Controller Pak")
+                        }
+                        PakAction {
+                            id: rumblePakButton
+                            objectName: "insertRumblePak" + (port + 1)
+                            port: portSection.index
+                            choice: PlayerModel.RumblePak
+                            visible: portSection.installed === PlayerModel.NoPak
+                            text: qsTr("Insert Rumble Pak")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    footer: ColumnLayout {
+        spacing: Theme.space
+        Label {
+            objectName: "pakFeedback"
+            Layout.fillWidth: true
+            Layout.leftMargin: pakDialog.leftPadding
+            Layout.rightMargin: pakDialog.rightPadding
+            visible: text.length > 0
+            text: pakDialog.player.pending === PlayerModel.ChangingPak ? qsTr("Changing Pak…")
+                : pakDialog.player.pakFeedback
+            textFormat: Text.PlainText
+            color: Theme.text
+            wrapMode: Text.Wrap
+            onTextChanged: if (text.length > 0 && pakDialog.opened) Accessible.announce(text, Accessible.Polite)
+        }
+        PlayerButton {
+            id: closeButton
+            objectName: "closePakDialog"
+            Layout.alignment: Qt.AlignRight
+            Layout.rightMargin: pakDialog.rightPadding
+            Layout.bottomMargin: pakDialog.bottomPadding
+            text: qsTr("Close")
+            onClicked: pakDialog.close()
+        }
+    }
+}

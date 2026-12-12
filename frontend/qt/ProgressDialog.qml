@@ -103,6 +103,7 @@ Dialog {
                     ? qsTr("Close Game progress to see which files changed outside Pinch64.")
                     : qsTr("Game progress hasn’t been saved yet. Make the profile folder writable and resume to retry.")
                 case PlayerModel.ProtectProgress: return qsTr("Loading would replace your cartridge progress. Save a new temporary state to keep your current progress.")
+                case PlayerModel.DifferentPaks: return qsTr("Match the Paks used when saving this state before loading it.")
                 case PlayerModel.ProtectControllerPak: return qsTr("Loading would replace Controller Pak progress. Save a new temporary state to keep your current progress.")
                 case PlayerModel.LoadFailed: return qsTr("The state couldn’t load. Your current game and progress were kept.")
                 case PlayerModel.RecoverRenderer: return qsTr("Graphics stopped during loading. Recover the current game to keep playing.")
