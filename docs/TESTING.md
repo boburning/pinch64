@@ -924,7 +924,15 @@ private game assets. Publish cleared metadata and aggregate observations,
 without distributing ROMs, firmware, save files or proprietary captures. Use
 the inventory to explain compatibility. Unknown images retain generic launch.
 
-Keep the release inventory in one versioned, machine-readable source. Record
+The [compatibility inventory](compatibility.json) groups project observations
+by content revision. Version 1 uses stable observation IDs. `compared_with`
+links a rerun to its earlier observation. A null level means no level was
+established. Other nulls mark details unavailable in the public record.
+A passed objective applies only to the named scenario. Read its limits before
+drawing conclusions about playability. For example, list the observed results
+with `jq -r '.revisions[] | .title as $t | .observations[] | [$t, .id, .level, .outcome] | @tsv' docs/compatibility.json`.
+
+Keep the release inventory in this one versioned, machine-readable source. Record
 observation origin, title revision, mode, tested build/backend, scenario,
 outcome and evidence links. Link comparable observations and regressions
 without overwriting contradictory or older results. A later static or offline
