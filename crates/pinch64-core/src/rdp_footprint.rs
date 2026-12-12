@@ -43,6 +43,9 @@ pub(crate) struct ImageRegisters {
     pub(crate) texture: (u32, u32, u32),
 }
 
+/// Bytes past a load's last texel that the renderer may still read.
+const LOAD_TAIL_BYTES: u64 = 16;
+
 impl ImageRegisters {
     /// Apply a framed command's first doubleword, adding what it touches to
     /// `footprint`.
@@ -90,7 +93,10 @@ impl ImageRegisters {
                 };
                 let bits = 4u64 << size;
                 let start = (first * bits / 8) & !7;
-                let end = (end * bits).div_ceil(8).next_multiple_of(8);
+                // paraLLEl-RDP reads each line in doublewords from its own
+                // unaligned start, and an odd-address TLUT up to 6 bytes
+                // further, so allow for bytes past the last texel.
+                let end = ((end * bits).div_ceil(8) + LOAD_TAIL_BYTES).next_multiple_of(8);
                 footprint.add(Access::Read, u64::from(address) + start, end - start);
             }
             _ => {}
@@ -304,11 +310,12 @@ mod tests {
     fn load_block_spans_its_texel_count() {
         let mut footprint = RdpFootprint::new(4 * MIB);
         let mut registers = ImageRegisters::default();
-        // 16-bit, 1 texel wide, at 0x10_0000; 2048 texels = 4 KiB.
+        // 16-bit, 1 texel wide, at 0x10_0000; 2040 texels and the
+        // 16-byte tail end at the page.
         observe(
             &mut registers,
             &mut footprint,
-            &[[0x3d10_0000, 0x0010_0000], [0x3300_0000, 0x007f_f000]],
+            &[[0x3d10_0000, 0x0010_0000], [0x3300_0000, 0x007f_7000]],
         );
         assert!(footprint.blocks(&(0x10_0000..0x10_1000), Access::Write));
         assert!(!footprint.blocks(&(0x10_1000..0x10_2000), Access::Write));
@@ -316,6 +323,35 @@ mod tests {
         let mut empty = RdpFootprint::new(4 * MIB);
         registers.observe([0x3300_1000, 0x0000_0000], &mut empty);
         assert_eq!(empty, RdpFootprint::new(4 * MIB));
+    }
+
+    /// paraLLEl-RDP reads whole doublewords from a line's unaligned start, so
+    /// a load ending just before a page can read into it.
+    #[test]
+    fn loads_cover_doublewords_read_past_their_last_texel() {
+        let page = 0x2000..0x2001;
+        // 16-bit, 320 wide, at 0x1ff8: Load Tile of columns 1..=3 reads
+        // from 0x1ffa through 0x2001.
+        let mut footprint = RdpFootprint::new(4 * MIB);
+        let mut registers = ImageRegisters::default();
+        observe(
+            &mut registers,
+            &mut footprint,
+            &[[0x3d10_013f, 0x1ff8], [0x3400_4000, 0x0000_c000]],
+        );
+        assert!(footprint.blocks(&page, Access::Write));
+        // 16-bit, 1 wide, at 0x1ff8: Load Block of texel 1, and Load Tile of
+        // lines 0..=1, whose second line starts at 0x1ffa.
+        for load in [[0x3300_1000, 0x0000_1000], [0x3400_0000, 0x0000_0004]] {
+            let mut footprint = RdpFootprint::new(4 * MIB);
+            let mut registers = ImageRegisters::default();
+            observe(
+                &mut registers,
+                &mut footprint,
+                &[[0x3d10_0000, 0x1ff8], load],
+            );
+            assert!(footprint.blocks(&page, Access::Write), "{load:x?}");
+        }
     }
 
     #[test]

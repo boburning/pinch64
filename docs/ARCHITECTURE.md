@@ -2297,7 +2297,8 @@ that would stop with `RdpOutputPending` retires and completes its tick, and
 the DPC keeps a conservative 4 KiB page footprint of the pending output
 (`rdp_footprint.rs`). Draws write the color and depth images for the lines
 up to the scissor's lower bound, the bound the renderer reads back. Texture
-and TLUT loads read the bytes that paraLLEl-RDP reads for them. Further
+and TLUT loads read their texels plus 16 bytes, since paraLLEl-RDP reads
+each line in doublewords from its unaligned start. Further
 submissions join the same deferred batch and extend its footprint. Every
 guest access to RDRAM checks the footprint before it has an effect:
 instruction and data cache fills and victim writes, uncached loads and
@@ -2309,12 +2310,18 @@ same, and a submission whose footprint meets a DMA still in flight is
 published at once. An RSP access is refused through its owed-tick mechanism,
 so `run` stops with `RdpOutputPending` before the RSP step. The host publishes
 the whole batch with one sync, one enqueue, one readback and one wait at the
-first conflict, field presentation, budget exhaustion, halt or snapshot.
-Every observer therefore sees the same bytes, in the same order, as under
-immediate publication; only the host round trips move. A deferred batch is
-not a restore point. The native engine does not defer and publishes on entry.
+first conflict, field presentation, budget exhaustion or halt, so every
+request ends published. Every observer therefore sees the same bytes, in the
+same order, as under immediate publication; only the host round trips move.
 DP interrupts and DPC status already behave as complete at the store, so
-deferral changes no register or interrupt timing.
+deferral changes no register or interrupt timing. A deferred batch is not a
+restore point: session snapshots, restoration records, manual RSP runs and
+test writes refuse it. State digests taken while output is deferred are
+comparable only with each other.
+A renderer failure surfaces at the batch's publication rather than at the
+submission, so the host halts after any audio, IS-Viewer text or save writes
+the guest produced in between. The native engine does not defer and
+publishes on entry.
 
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,

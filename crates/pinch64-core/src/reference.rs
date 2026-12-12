@@ -224,6 +224,8 @@ impl Machine {
                 break exit;
             }
         };
+        // Other entry points do not check deferred output.
+        self.rdp_defer_active = false;
         IntegerIrReport {
             run: RunReport { exit, retired },
             ir_retired,

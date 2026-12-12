@@ -222,8 +222,10 @@ fn a_store_to_a_loaded_texture_waits_for_deferred_output() {
     p.submit(&TEXTURE_LOAD);
     p.store(T0, 0x3000, 1);
     let (_, texel) = p.lw(TEXTURE, 0x0ffc);
-    let (_, beyond) = p.lw(TEXTURE, 0x1000);
-    p.store(TEXTURE, 0x1000, 2);
+    // The renderer may read a few bytes past the last texel, so the next
+    // page is part of the load too.
+    let (_, beyond) = p.lw(TEXTURE, 0x2000);
+    p.store(TEXTURE, 0x2000, 2);
     let store = p.store(TEXTURE, 0x0ffc, 3);
 
     let mut deferred = p.machine(true);
@@ -233,10 +235,12 @@ fn a_store_to_a_loaded_texture_waits_for_deferred_output() {
     );
     assert_eq!(reg(&deferred, texel), 0);
     assert_eq!(reg(&deferred, beyond), 0);
-    let stored = deferred
-        .observe_bytes(PhysicalAddress(TEXTURE_IMAGE + 0x0ffc), 8)
-        .unwrap();
-    assert_eq!(stored, [0, 0, 0, 3, 0, 0, 0, 2]);
+    let stored = [0x0ffc, 0x2000].map(|offset| {
+        deferred
+            .observe_bytes(PhysicalAddress(TEXTURE_IMAGE + offset), 4)
+            .unwrap()
+    });
+    assert_eq!(stored, [[0, 0, 0, 3], [0, 0, 0, 2]]);
 }
 
 /// SP DMA that would read the color image starts only after publication.
