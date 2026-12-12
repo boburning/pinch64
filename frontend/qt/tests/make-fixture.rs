@@ -8,7 +8,9 @@
 #[path = "../../../crates/pinch64-desktop/tests/support/mod.rs"]
 mod support;
 
-use support::{count_pak, count_sram, fill_list, pak_counter_frames, pif_exchange, rom, store, vi_ntsc};
+use support::{
+    count_pak, count_sram, fill_list, pak_counter_frames, pif_exchange, rom, store, vi_ntsc,
+};
 
 const FRAMEBUFFER: u32 = 0x0010_0000;
 const EXPANDED_FRAMEBUFFER: u32 = 0x0050_0000;
@@ -17,7 +19,9 @@ const REPLY: u32 = 0xa40;
 const LIST: u32 = 0xd00;
 const PAK_FRAMES: u32 = 0xe00;
 const PAK_REPLY: u32 = 0xf00;
-const PCM: u32 = 0x2000;
+// An AI transfer ending on an 8 KiB boundary advances the next DMA by
+// another 8 KiB. Keep the repeated stereo signal inside its buffer.
+const PCM: u32 = 0x2010;
 const PCM_FRAMES: u32 = 32_768;
 
 fn kick(code: &mut Vec<u32>) {
@@ -32,6 +36,7 @@ fn branch(code: &mut [u32], index: usize, target: usize) {
 }
 
 fn main() {
+    assert_ne!((PCM + 4 * PCM_FRAMES) % 0x2000, 0);
     let mut code = count_sram(0xc00);
     let increment_pak = count_pak(0, PAK_FRAMES, PAK_REPLY);
     code.extend_from_slice(&increment_pak);
