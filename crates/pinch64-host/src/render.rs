@@ -398,9 +398,12 @@ impl Renderer {
     fn enqueue_capture(&mut self, capture: &RdpCapture) -> Result<Vec<Range<usize>>, RenderError> {
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
-        let mut boundaries = capture.submission_boundaries.iter().peekable();
+        let flushes = self.boundary_flushes(capture);
+        let mut boundaries = capture.submission_boundaries.iter().zip(flushes).peekable();
         for (index, command) in capture.commands.iter().enumerate() {
-            if boundaries.next_if(|&&boundary| boundary == index).is_some() {
+            if let Some((_, flush)) = boundaries.next_if(|&(&boundary, _)| boundary == index)
+                && flush
+            {
                 self.rdp.flush_commands().map_err(RenderError::Renderer)?;
             }
             self.targets.observe(command);
@@ -410,6 +413,47 @@ impl Renderer {
             }
         }
         Ok(self.targets.take(self.rdram.len()))
+    }
+
+    /// Whether each submission boundary of `capture` needs its own renderer
+    /// pass. paraLLEl-RDP already starts a pass whenever the color or depth
+    /// image changes, so a boundary only matters inside a pass whose images
+    /// stay the same across it. Such a pass is equivalent to separate passes
+    /// unless its in-pass framebuffer state differs from what a reload from
+    /// RDRAM gives: 8-bit color images and color/depth images that alias
+    /// without the renderer's equal-base 16-bit specialization.
+    fn boundary_flushes(&self, capture: &RdpCapture) -> Vec<bool> {
+        let rdram = self.rdram.len();
+        let mut state = self.targets.clone();
+        state.pending.clear();
+        // The rows each image configuration draws anywhere in the capture.
+        let mut rows: Vec<(PassImages, usize)> = Vec::new();
+        let mut at_boundaries = Vec::with_capacity(capture.submission_boundaries.len());
+        let mut boundaries = capture.submission_boundaries.iter().peekable();
+        for (index, command) in capture.commands.iter().enumerate() {
+            if boundaries.next_if(|&&boundary| boundary == index).is_some() {
+                at_boundaries.push(state.images);
+            }
+            state.observe(command);
+            if let (Some(images), Some((_, end))) = (state.images, state.draw_rows(command)) {
+                match rows.iter_mut().find(|(seen, _)| *seen == images) {
+                    Some((_, most)) => *most = (*most).max(end),
+                    None => rows.push((images, end)),
+                }
+            }
+        }
+        // A boundary at the end of the capture splits nothing.
+        at_boundaries.resize(capture.submission_boundaries.len(), None);
+        at_boundaries
+            .into_iter()
+            .map(|images| {
+                images.is_some_and(|images| {
+                    rows.iter()
+                        .find(|(seen, _)| *seen == images)
+                        .is_some_and(|&(_, end)| !images.merges_passes(end, rdram))
+                })
+            })
+            .collect()
     }
 
     fn publish(
@@ -623,7 +667,52 @@ fn draw_avoids_dirty_pages(
 /// and `update_deduced_height` in `rdp_renderer.cpp`). Addresses wrap at the
 /// RDRAM size. Hidden RDRAM is written for the same halfwords. Only drawing
 /// commands start a render pass.
-#[derive(Default)]
+/// The images of one paraLLEl-RDP pass, as the renderer receives them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PassImages {
+    /// Raw 24-bit color image address, width in pixels, format and pixel
+    /// size codes.
+    color: u32,
+    width: usize,
+    format: u32,
+    size: u32,
+    /// Raw 24-bit depth image address.
+    depth: u32,
+}
+
+impl PassImages {
+    /// Whether draws reaching `rows` lines in these images give the same
+    /// RDRAM in one renderer pass as in passes separated at a submission.
+    fn merges_passes(self, rows: usize, rdram: usize) -> bool {
+        // Only RGBA16 and 32-bit color decode the same memory color from
+        // pass-local state as from a reload. Odd I8 pixels, for one, decode
+        // retained red within a pass and the stored green after a reload.
+        if self.size < 2 || (self.size == 2 && self.format != 0) {
+            return false;
+        }
+        let bytes_per_pixel = if self.size == 2 { 2 } else { 4 };
+        // Equal raw bases select the renderer's alias specialization, which
+        // only converts 16-bit color.
+        if self.color == self.depth {
+            return self.size == 2;
+        }
+        // Otherwise the pass keeps separate local color and depth, so their
+        // memory must not meet, including through the RDRAM wrap.
+        let color = (self.color as usize & !(bytes_per_pixel - 1)) % rdram;
+        let depth = (self.depth as usize & !1) % rdram;
+        let color_len = self.width * rows * bytes_per_pixel;
+        let depth_len = self.width * rows * 2;
+        let meets = |start: usize, len: usize, other: usize| {
+            // Whether `other` lies in the wrapped range from `start`.
+            len >= rdram || (other + rdram - start) % rdram < len
+        };
+        color_len + depth_len < rdram
+            && !meets(color, color_len, depth)
+            && !meets(depth, depth_len, color)
+    }
+}
+
+#[derive(Clone, Default)]
 struct WriteTargets {
     /// Color image address, width in pixels and bytes per pixel.
     color: Option<(usize, usize, usize)>,
@@ -632,6 +721,10 @@ struct WriteTargets {
     /// The scissor's lower bound, in quarter lines. Upstream starts it at 0.
     scissor_ylo: usize,
     scissor_yhi: usize,
+    /// The raw depth image address and the current images, once a color
+    /// image is set.
+    raw_depth: u32,
+    images: Option<PassImages>,
     pending: Vec<Range<usize>>,
 }
 
@@ -648,41 +741,61 @@ impl WriteTargets {
                 // unaligned address starts at the pixel containing it.
                 let address = (words[1] & 0xff_ffff) as usize & !(bytes_per_pixel - 1);
                 self.color = Some((address, width, bytes_per_pixel));
+                self.images = Some(PassImages {
+                    color: words[1] & 0xff_ffff,
+                    width,
+                    format: words[0] >> 21 & 7,
+                    size: words[0] >> 19 & 3,
+                    depth: self.raw_depth,
+                });
             }
-            0x3e => self.depth = (words[1] & 0xff_fffe) as usize,
+            0x3e => {
+                self.depth = (words[1] & 0xff_fffe) as usize;
+                self.raw_depth = words[1] & 0xff_ffff;
+                if let Some(images) = &mut self.images {
+                    images.depth = self.raw_depth;
+                }
+            }
             0x2d => {
                 self.scissor_ylo = (words[0] & 0xfff) as usize;
                 self.scissor_yhi = (words[1] & 0xfff) as usize;
             }
-            // Triangles, texture rectangles and fill rectangles.
-            0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
-                if let Some((address, width, bytes_per_pixel)) = self.color {
-                    let (first_row, end_row) = if matches!(opcode, 0x08..=0x0f) {
-                        // YH and YL are signed 14-bit quarter-scanline bounds.
-                        // The renderer clips both before computing active spans.
-                        let yh = ((words[1] << 18) as i32) >> 18;
-                        let yl = ((words[0] << 18) as i32) >> 18;
-                        (
-                            (yh.max(0) as usize).max(self.scissor_ylo) / 4,
-                            (yl.max(0) as usize).min(self.scissor_yhi).div_ceil(4),
-                        )
-                    } else {
-                        // Keep the conservative scissor span for rectangles.
-                        (0, (self.scissor_yhi >> 2) + 1)
-                    };
-                    if first_row < end_row {
-                        let first = width * first_row;
-                        let end = width * end_row;
-                        self.pending.push(
-                            address + first * bytes_per_pixel..address + end * bytes_per_pixel,
-                        );
-                        self.pending
-                            .push(self.depth + first * 2..self.depth + end * 2);
-                    }
+            _ => {
+                if let (Some((address, width, bytes_per_pixel)), Some((first_row, end_row))) =
+                    (self.color, self.draw_rows(words))
+                {
+                    let first = width * first_row;
+                    let end = width * end_row;
+                    self.pending
+                        .push(address + first * bytes_per_pixel..address + end * bytes_per_pixel);
+                    self.pending
+                        .push(self.depth + first * 2..self.depth + end * 2);
                 }
             }
-            _ => {}
         }
+    }
+
+    /// The image rows a draw command may store, for triangles, texture
+    /// rectangles and fill rectangles; `None` for any other command or an
+    /// empty span.
+    fn draw_rows(&self, words: &[u32]) -> Option<(usize, usize)> {
+        let opcode = (words[0] >> 24) & 0x3f;
+        let (first_row, end_row) = match opcode {
+            0x08..=0x0f => {
+                // YH and YL are signed 14-bit quarter-scanline bounds.
+                // The renderer clips both before computing active spans.
+                let yh = ((words[1] << 18) as i32) >> 18;
+                let yl = ((words[0] << 18) as i32) >> 18;
+                (
+                    (yh.max(0) as usize).max(self.scissor_ylo) / 4,
+                    (yl.max(0) as usize).min(self.scissor_yhi).div_ceil(4),
+                )
+            }
+            // Keep the conservative scissor span for rectangles.
+            0x24 | 0x25 | 0x36 => (0, (self.scissor_yhi >> 2) + 1),
+            _ => return None,
+        };
+        (first_row < end_row).then_some((first_row, end_row))
     }
 
     /// The submission's targets, wrapped to `rdram` bytes, sorted and merged.
@@ -1053,6 +1166,138 @@ mod tests {
         // I8 stores red at even addresses and green at odd addresses. The
         // second pass reloads those actual bytes as its framebuffer colors.
         assert_eq!(bytes, [0xa0, 0x20]);
+    }
+
+    /// The color halfword at an interior pixel after a fill and a Z-tested
+    /// blue rectangle, drawn as two submissions in one capture (`Merged`),
+    /// with a pass between them (`Split`) or in one pass (`Flattened`).
+    fn fill_then_depth_tested(color: [u32; 2], depth: u32, mode: Passes) -> ([u8; 4], Vec<bool>) {
+        const BASE: usize = 0x0010_0000;
+        const INTERIOR: usize = 10 * 32 + 10;
+        let bytes_per_pixel = if color[0] >> 19 & 3 == 3 { 4 } else { 2 };
+        let first = if bytes_per_pixel == 2 {
+            [
+                color,
+                [0x3e00_0000, depth],
+                [0x2d00_0000, 0x0008_0080], // 32×32 scissor
+                [0x2f30_0000, 0],           // Fill cycle
+                [0x3700_0000, 0xfffc_fffc], // far depth when read as Z
+                [0x3607_c07c, 0],
+            ]
+        } else {
+            // Over far depth, a red draw stores a near Z. The color word holds
+            // the reloaded depth in its upper halfword.
+            [
+                color,
+                [0x3e00_0000, depth],
+                [0x2d00_0000, 0x0008_0080],
+                [0x2f00_00f0, 0x000f_0034],
+                [0x2e00_0000, 0x1000_0000],
+                [0x3a00_0000, 0xff00_00ff],
+            ]
+        };
+        let first = [&first[..], &[[0x3cff_ffff, 0xfffd_f6fb], [0x3607_c07c, 0]]].concat();
+        let second = [
+            [0x2700_0000, 0],           // SyncPipe
+            [0x3cff_ffff, 0xfffd_f6fb], // primitive color and alpha
+            [0x2f00_00f0, 0x000f_0034], // 1-cycle, primitive Z, compare and update
+            [0x2e00_0000, 0x4000_0000], // nearer primitive depth
+            [0x3a00_0000, 0x0000_ffff], // blue
+            [0x3604_0040, 0x0002_0020],
+        ];
+        let commands = |list: &[[u32; 2]]| list.iter().copied().map(Box::<[u32]>::from).collect();
+        let mut renderer = Renderer::new().unwrap();
+        renderer
+            .rdp
+            .rdram()
+            .unwrap()
+            .write(
+                BASE,
+                &[if bytes_per_pixel == 2 { 0 } else { 0xff }; 32 * 32 * 4],
+            )
+            .unwrap();
+        let mut flushes = Vec::new();
+        match mode {
+            Passes::Split => {
+                for list in [&first[..], &second[..]] {
+                    renderer
+                        .enqueue_capture(&RdpCapture {
+                            commands: commands(list),
+                            ..Default::default()
+                        })
+                        .unwrap();
+                    renderer.rdp.flush_commands().unwrap();
+                }
+            }
+            Passes::Merged | Passes::Flattened => {
+                let capture = RdpCapture {
+                    commands: commands(&[&first[..], &second[..]].concat()),
+                    submission_boundaries: if mode == Passes::Merged {
+                        vec![first.len()]
+                    } else {
+                        vec![]
+                    },
+                    incomplete: false,
+                };
+                flushes = renderer.boundary_flushes(&capture);
+                renderer.enqueue_capture(&capture).unwrap();
+            }
+        }
+        let mut bytes = [0; 4];
+        renderer
+            .rdp
+            .rdram()
+            .unwrap()
+            .read(
+                BASE + INTERIOR * bytes_per_pixel,
+                &mut bytes[..bytes_per_pixel],
+            )
+            .unwrap();
+        (bytes, flushes)
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Passes {
+        Split,
+        Merged,
+        Flattened,
+    }
+
+    const RGBA16: [u32; 2] = [0x3f10_001f, 0x0010_0000];
+    const RGBA32: [u32; 2] = [0x3f18_001f, 0x0010_0000];
+
+    #[test]
+    fn aliased_color_and_depth_keep_their_pass_boundary() {
+        // Depth that wraps onto the color image in 4 MiB, depth one byte past
+        // it, and 32-bit color sharing its base all keep separate local color
+        // and depth within one pass.
+        for (color, depth) in [
+            (RGBA16, 0x0050_0000),
+            (RGBA16, 0x0010_0001),
+            (RGBA32, 0x0010_0000),
+        ] {
+            let (split, _) = fill_then_depth_tested(color, depth, Passes::Split);
+            let (flattened, _) = fill_then_depth_tested(color, depth, Passes::Flattened);
+            let (merged, flushes) = fill_then_depth_tested(color, depth, Passes::Merged);
+            assert_ne!(
+                flattened, split,
+                "the witness {depth:#x} needs a pass boundary"
+            );
+            assert_eq!(merged, split, "depth {depth:#x}");
+            assert_eq!(flushes, [true]);
+        }
+    }
+
+    #[test]
+    fn separate_or_equal_16_bit_images_share_a_pass() {
+        // Disjoint depth, and 16-bit depth at the color base, which the
+        // renderer's alias specialization handles inside a pass.
+        for depth in [0x0020_0000, 0x0010_0000] {
+            let (split, _) = fill_then_depth_tested(RGBA16, depth, Passes::Split);
+            let (merged, flushes) = fill_then_depth_tested(RGBA16, depth, Passes::Merged);
+            assert_eq!(merged, split, "depth {depth:#x}");
+            assert_eq!(flushes, [false], "depth {depth:#x}");
+        }
     }
 
     #[test]
