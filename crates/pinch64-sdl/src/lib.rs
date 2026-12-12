@@ -4,9 +4,11 @@
 
 #![forbid(unsafe_code)]
 
+mod bindings;
 pub mod gamepad;
 pub mod input;
 pub mod keyboard;
+pub mod pad_bindings;
 mod sound;
 
 pub use sound::{HostAudio, QueuePlan, Sound};

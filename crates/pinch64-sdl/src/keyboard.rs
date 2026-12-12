@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use pinch64_host::{WriteStateError, write_owned_state};
-use std::fs::{self, File, Metadata, TryLockError};
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use crate::bindings::{SettingsFile, assign, valid_row};
+use pinch64_host::WriteStateError;
+use std::io;
+use std::path::Path;
 
 const HEADER: [u8; 7] = *b"P64KEY\x01";
 const KEY_COUNT: usize = 18;
+const SETTINGS: SettingsFile = SettingsFile {
+    name: "keyboard.bin",
+    kind: "keyboard",
+    header: HEADER,
+};
 
 /// Keyboard controls in bridge bit order. Arrows use `<`, `>`, `v` and `^`,
 /// and both Enter keys use carriage return.
@@ -21,19 +26,10 @@ impl Default for Bindings {
 
 impl Bindings {
     pub fn load(profile: &Path) -> io::Result<Self> {
-        let path = settings_path(profile)?;
-        if !check_entry(&path, Metadata::is_file)? {
-            return Ok(Self::default());
-        }
-
-        let mut file = File::open(path)?;
-        let mut header = [0; HEADER.len()];
-        let mut keys = [0; KEY_COUNT];
-        file.read_exact(&mut header)?;
-        file.read_exact(&mut keys)?;
-        let bindings = Self(keys);
-        if header != HEADER || file.read(&mut [0])? != 0 || !bindings.valid() {
-            return Err(invalid_bindings());
+        let mut bindings = Self::default();
+        SETTINGS.load(profile, &mut bindings.0)?;
+        if !bindings.valid() {
+            return Err(SETTINGS.invalid());
         }
         Ok(bindings)
     }
@@ -42,11 +38,7 @@ impl Bindings {
         if index >= KEY_COUNT || !supported(key) || !self.valid() {
             return None;
         }
-        if let Some(occupied) = self.0.iter().position(|&bound| bound == key) {
-            self.0.swap(index, occupied);
-        } else {
-            self.0[index] = key;
-        }
+        assign(&mut self.0, index, key);
         Some(self)
     }
 
@@ -54,41 +46,13 @@ impl Bindings {
     /// A directory-sync error reports that replacement already took place.
     pub fn save(self, profile: &Path, previous: Self) -> Result<(), WriteStateError> {
         if !self.valid() {
-            return Err(invalid_bindings().into());
+            return Err(SETTINGS.invalid().into());
         }
-        let path = settings_path(profile)?;
-        fs::create_dir_all(profile)?;
-        let lock_path = path.with_extension("lock");
-        check_entry(&lock_path, Metadata::is_file)?;
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)?;
-        lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
-            TryLockError::Error(error) => error,
-        })?;
-        if Self::load(profile)? != previous {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "keyboard bindings changed after they were loaded",
-            )
-            .into());
-        }
-
-        let mut bytes = [0; HEADER.len() + KEY_COUNT];
-        bytes[..HEADER.len()].copy_from_slice(&HEADER);
-        bytes[HEADER.len()..].copy_from_slice(&self.0);
-        write_owned_state(&path, &bytes)
+        SETTINGS.save(profile, &self.0, || Ok(Self::load(profile)? == previous))
     }
 
     fn valid(self) -> bool {
-        self.0
-            .iter()
-            .enumerate()
-            .all(|(index, &key)| supported(key) && !self.0[..index].contains(&key))
+        valid_row(&self.0, supported)
     }
 }
 
@@ -96,58 +60,11 @@ fn supported(key: u8) -> bool {
     matches!(key, b'A'..=b'Z' | b'0'..=b'9' | b' ' | b'\r' | b'<' | b'>' | b'v' | b'^')
 }
 
-fn invalid_bindings() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid keyboard bindings")
-}
-
-fn settings_path(profile: &Path) -> io::Result<PathBuf> {
-    if profile.as_os_str().is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "missing profile path",
-        ));
-    }
-    check_entry(profile, Metadata::is_dir)?;
-    Ok(profile.join("keyboard.bin"))
-}
-
-fn check_entry(path: &Path, expected: fn(&Metadata) -> bool) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if expected(&metadata) => Ok(true),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unexpected keyboard profile entry type",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TestProfile(PathBuf);
-
-    impl TestProfile {
-        fn new() -> Self {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path =
-                std::env::temp_dir().join(format!("pinch64-keys-{}-{stamp}", std::process::id()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TestProfile {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::bindings::TestProfile;
+    use std::fs;
 
     #[test]
     fn bind_swaps_and_rejects_unrecognized_keys() {

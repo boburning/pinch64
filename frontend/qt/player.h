@@ -22,6 +22,7 @@ class PlayerModel final : public QObject {
     QML_ELEMENT
     QML_UNCREATABLE("The application owns its player")
     Q_PROPERTY(QStringList keyLabels READ keyLabels NOTIFY keyLabelsChanged)
+    Q_PROPERTY(QString padWarning READ padWarning CONSTANT)
     Q_PROPERTY(QString keyboardWarning READ keyboardWarning CONSTANT)
     Q_PROPERTY(Phase phase READ phase NOTIFY phaseChanged)
     Q_PROPERTY(Pending pending READ pending NOTIFY pendingChanged)
@@ -75,6 +76,10 @@ public:
     ~PlayerModel() override;
     int keyBit(int key) const { return m_keyboard.bit(key); }
     QStringList keyLabels() const { return m_keyboard.labels(); }
+    QString padWarning() const { return m_padWarning; }
+    Q_INVOKABLE int padSource(int port, int action) const;
+    Q_INVOKABLE QString bindPad(int port, int action, int source);
+    Q_INVOKABLE QString resetPad(int port);
     QString keyboardWarning() const { return m_keyboard.warning(); }
     Q_INVOKABLE QString bindKey(int index, int key);
     Q_INVOKABLE QString resetKeys();
@@ -151,6 +156,8 @@ private:
 
     std::atomic_bool m_frameQueued{false};
     std::unique_ptr<PinchPlayer, decltype(&pinch_player_destroy)> m_player;
+    QString changePad(int port, bool reset, int action, int source);
+    QString m_padWarning;
     Keyboard m_keyboard;
     QString m_profile;
     QString m_brand;

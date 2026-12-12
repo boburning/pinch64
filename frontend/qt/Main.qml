@@ -125,7 +125,7 @@ ApplicationWindow {
     function restoreFocus() {
         if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || saveCopyPicker.visible
             || reportDialog.visible || archiveDialog.visible || controllerDialog.visible || pakDialog.visible
-            || progressDialog.visible || keyboardDialog.visible || busy)
+            || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
         const target = preferred && preferred.visible && preferred.enabled ? preferred
@@ -215,6 +215,8 @@ ApplicationWindow {
             copyButton.invalidFolder = false
             if (pakDialog.visible && player.phase !== PlayerModel.Paused)
                 pakDialog.close()
+            if (gamepadDialog.visible && player.phase !== PlayerModel.Paused)
+                gamepadDialog.close()
             if (window.home && window.fullscreen)
                 window.toggleFullscreen()
             window.requestFocusRestore()
@@ -242,6 +244,13 @@ ApplicationWindow {
             }
             if (window.busy)
                 return
+            if (gamepadDialog.visible) {
+                if (command === PlayerModel.TogglePause)
+                    gamepadDialog.goBack()
+                else
+                    window.navigateActions(command, gamepadDialog.actions())
+                return
+            }
             const menu = keyboardDialog.visible ? keyboardDialog : controllerDialog.visible ? controllerDialog
                 : pakDialog.visible ? pakDialog : progressDialog.visible ? progressDialog : null
             if (menu) {
@@ -560,6 +569,21 @@ ApplicationWindow {
         }
     }
 
+    GamepadDialog {
+        id: gamepadDialog
+        player: window.player
+        navigateActions: window.navigateActions
+        revealScrollItem: window.revealScrollItem
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(510, window.width - 4 * Theme.space)
+        height: Math.min(620, window.height - 4 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = gamepadButtonsButton
+            window.requestFocusRestore()
+        }
+    }
+
     ControllerDialog {
         id: controllerDialog
         player: window.player
@@ -605,7 +629,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "F11"
         enabled: !window.home && !saveCopyPicker.visible && !reportDialog.visible && !controllerDialog.visible && !pakDialog.visible
-            && !progressDialog.visible && !keyboardDialog.visible
+            && !progressDialog.visible && !keyboardDialog.visible && !gamepadDialog.visible
         onActivated: window.toggleFullscreen()
     }
 
@@ -943,7 +967,7 @@ ApplicationWindow {
 
         function actions() {
             return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, paksButton,
-                keyboardButton, copyButton, pauseDiagnosticButton]
+                keyboardButton, gamepadButtonsButton, copyButton, pauseDiagnosticButton]
         }
 
         function revealFocusedAction() {
@@ -964,7 +988,7 @@ ApplicationWindow {
 
         contentItem: ScrollView {
             id: pauseScroll
-            Keys.enabled: player.phase === PlayerModel.Paused && !window.busy && !pakDialog.visible && !saveCopyPicker.visible
+            Keys.enabled: player.phase === PlayerModel.Paused && !window.busy && !pakDialog.visible && !saveCopyPicker.visible && !gamepadDialog.visible
             Keys.onEscapePressed: (event) => {
                 event.accepted = event.modifiers === Qt.NoModifier
                 if (event.accepted && !event.isAutoRepeat)
@@ -1087,6 +1111,14 @@ ApplicationWindow {
                         visible: resumeButton.visible
                         enabled: !window.busy
                         onClicked: keyboardDialog.open()
+                    }
+                    PlayerButton {
+                        id: gamepadButtonsButton
+                        objectName: "gamepadButtonsButton"
+                        text: qsTr("Gamepad buttons…")
+                        visible: resumeButton.visible
+                        enabled: !window.busy
+                        onClicked: gamepadDialog.open()
                     }
                     PlayerButton {
                         id: copyButton
