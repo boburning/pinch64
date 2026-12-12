@@ -808,7 +808,7 @@ fn aligned_pi_dma_duration_delta_matches_console_capture() {
     // Compare durations within one cartridge page. The differences
     // share fixed polling overhead and cover one extra halfword within
     // a buffer, one across a buffer boundary, and a full additional buffer.
-    let elapsed = |length: u32, destination| {
+    let elapsed = |length: u32, destination: u32| {
         let mut start = START;
         start[9] = 0x3409_0000 | destination;
         start[14] = 0x3409_0000 | (length - 1);
