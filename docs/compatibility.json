@@ -106,6 +106,24 @@
           ]
         },
         {
+          "id": "jam-64beats-four-players",
+          "origin": "project",
+          "build": "f954f3ca957ac16876c9db8e20cd3a9007e52b9f",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased start. Automatic EEPROM, scripted controllers on all four ports, no Paks.",
+          "scenario": "For fun! Join all four players together and score in 64Beats with C-Down on two ports at a time.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Players 1 and 3 scored 62 each. Moving the second input to port 2 on a fresh boot moved its score to player 2. Unselected players scored zero.",
+          "limits": "Virtual input only. Dummy audio underruns. Physical controllers, speed, other minigames and completion unverified. See jam-restart for the progress issue.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7657885730"
+          ]
+        },
+        {
           "id": "jam-restart",
           "origin": "project",
           "build": "e7f8c4e146d0f6f28b9fe23cd238befdcf752380",
