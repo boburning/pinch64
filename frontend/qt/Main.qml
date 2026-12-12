@@ -1081,7 +1081,7 @@ ApplicationWindow {
         leftPadding: window.inset
         rightPadding: window.inset
         text: player.saveConflict ? qsTr("Progress changed outside Pinch64. Pause for recovery steps.")
-            : player.saveBlocked ? qsTr("Game progress couldn’t be written. Pinch64 will retry.")
+            : player.saveBlocked ? qsTr("Saving needs attention. Pause for recovery steps.")
             : player.audioUnavailable ? qsTr("Audio output is unavailable.")
             : player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
             : player.controllerPauseAvailable
@@ -1193,6 +1193,7 @@ ApplicationWindow {
                 }
                 Basic.Label {
                     Layout.fillWidth: true
+                    objectName: "pauseProblem"
                     visible: player.problem.length > 0
                     text: player.problem
                     textFormat: Text.PlainText

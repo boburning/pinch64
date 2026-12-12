@@ -72,6 +72,12 @@ struct PinchPakNote {
     std::uint8_t extension[4];
     std::uint8_t blocks; // Zero for unused or unavailable slots.
 };
+// Bit 0 identifies cartridge progress, bits 1–4 identify profile cards.
+struct PinchWriteStatus {
+    std::uint32_t full;
+    std::uint32_t unconfirmed;
+    std::uint32_t other;
+};
 struct PinchView {
     std::uint32_t phase;
     std::uint32_t pending;
@@ -81,6 +87,7 @@ struct PinchView {
     bool controllerPauseAvailable;
     bool saveBlocked;
     std::uint32_t conflicts;
+    PinchWriteStatus writes;
     std::uint8_t saveDigest[32];
     bool audioUnavailable;
     PinchAudioHealth audioHealth;

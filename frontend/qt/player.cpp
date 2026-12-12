@@ -252,6 +252,41 @@ bool PlayerModel::returnFailed() const
 
 QString PlayerModel::problem() const
 {
+    const auto &writes = m_view.writes;
+    const auto session = sessionProblem();
+    if (!(writes.full | writes.unconfirmed | writes.other))
+        return session;
+
+    const auto media = [](std::uint32_t mask) {
+        QStringList names;
+        if (mask & 1u)
+            names << tr("Cartridge save");
+        for (int card = 1; card <= 4; ++card) {
+            if (mask & (1u << card))
+                names << tr("Card %1").arg(card);
+        }
+        return names.join(tr(", "));
+    };
+    QStringList lines;
+    if (writes.full)
+        lines << tr("%1 — Not enough space. Free space on the profile drive.").arg(media(writes.full));
+    if (writes.unconfirmed)
+        lines << tr("%1 — File replaced, but storage confirmation failed. Keep the drive connected.")
+            .arg(media(writes.unconfirmed));
+    if (writes.other)
+        lines << tr("%1 — Save failed. Check the profile folder and drive.").arg(media(writes.other));
+    if (!session.isEmpty())
+        lines << session;
+    if (!saveConflict()) {
+        lines << (returnFailed()
+            ? tr("Retry or choose Copy saves and end to keep progress elsewhere.")
+            : tr("Use Copy saves to keep progress elsewhere."));
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString PlayerModel::sessionProblem() const
+{
     if (saveConflict()) {
         QStringList files;
         const QDir profile(m_profile);
@@ -290,7 +325,7 @@ QString PlayerModel::problem() const
         return tr("Graphics couldn’t start. Check that your graphics driver supports Vulkan, then try again.");
     case GameStopped: return tr("Pinch64 stopped running this cartridge. End this session to open another game.");
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
-    case WriteSave: return tr("Game progress couldn’t be written. Free space or reconnect the drive and retry, or choose Copy saves and end to keep progress elsewhere.");
+    case WriteSave: return {}; // Detailed storage or conflict guidance in problem().
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
     case ReadControllerPak:
@@ -634,7 +669,7 @@ QString PlayerModel::pakFeedback() const
     case Inserted: return tr("Pak inserted. Resume to use it.");
     case Busy: return tr("The game is communicating with a controller. Resume briefly, then pause and try again.");
     case Unavailable: return tr("This slot can’t accept that change. Remove its current Pak first.");
-    case SavePendingPak: return tr("Progress hasn’t been saved. Resolve the save problem before changing Paks.");
+    case SavePendingPak: return tr("Check the pause menu for save recovery steps before changing Paks.");
     case Locked: return tr("Another game is using this card. End that session and try again.");
     case Unreadable: return tr("This card couldn’t be opened safely. Check the card file and profile folder.");
     default: return {};
@@ -790,6 +825,8 @@ void PlayerModel::poll(bool serviceIo)
         emit gamepadActivityChanged();
     if (m_view.recovery != old.recovery || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || m_view.saveBlocked != old.saveBlocked || m_view.conflicts != old.conflicts
+        || m_view.writes.full != old.writes.full || m_view.writes.unconfirmed != old.writes.unconfirmed
+        || m_view.writes.other != old.writes.other
         || m_view.controllerPauseAvailable != old.controllerPauseAvailable
         || m_view.pauseOnDisconnect != old.pauseOnDisconnect
         || m_view.expansionRequested != old.expansionRequested

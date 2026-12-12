@@ -177,6 +177,7 @@ signals:
     void controllerCommand(PlayerModel::MenuCommand command);
 
 private:
+    QString sessionProblem() const;
     enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed };
     bool requestGame(const QUrl &game, const QByteArray &source);
     void poll(bool serviceIo);

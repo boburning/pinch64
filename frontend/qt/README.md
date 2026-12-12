@@ -345,6 +345,13 @@ against the live bytes.
 Keep earlier copies and ignore incomplete folders after a failed attempt.
 Temporary states and game images are excluded.
 
+When saving needs attention, pause to see which cartridge save or card
+needs help. Free space on the profile drive if it is full. If a replacement
+could not be confirmed, the new file may already be visible. Keep the drive
+connected and use **Copy saves…** on another drive to protect live progress.
+Other installed media can still save. The player retries during play and
+when ending the session.
+
 If **End session** fails to save, **Copy saves and end…** lets you keep
 current progress elsewhere. Choose a trusted local folder and confirm
 **Copy and end**. The player makes a fresh copy even if you already

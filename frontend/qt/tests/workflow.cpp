@@ -628,8 +628,15 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     auto *returnButton = item(window, "returnButton");
     QVERIFY(player.saveBlocked());
+    auto *pauseProblem = visualItem(window->contentItem(), QStringLiteral("pauseProblem"));
+    QVERIFY(pauseProblem && pauseProblem->isVisible());
+    QVERIFY(player.problem().contains(QStringLiteral("Cartridge save")));
+    QVERIFY(player.problem().contains(QStringLiteral("Check the profile folder")));
+    QVERIFY(player.problem().contains(QStringLiteral("Copy saves")));
+    QCOMPARE(pauseProblem->property("text").toString(), player.problem());
     press(returnButton);
     QTRY_VERIFY(player.returnFailed());
+    QTRY_VERIFY(player.problem().contains(QStringLiteral("Copy saves and end")));
     QCOMPARE(player.phase(), PlayerModel::Paused);
 
     auto *progressButton = item(window, "progressButton");
