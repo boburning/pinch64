@@ -499,13 +499,24 @@ impl Pi {
     ) -> Option<u32> {
         let transfer = self.pio_write?;
         // A read beyond a mounted chip still reaches the busy PI.
-        // Preserve the separate absent-board rule for ROM stores.
-        if Self::cartridge_pio_word(address)
-            || save.is_some() && Self::ignored_save_pio_word(address, save.as_deref())
-            || matches!(transfer.target, PioTarget::IgnoredSave) && Self::save_window_word(address)
-            || matches!(transfer.target, PioTarget::Sram(_))
-                && Self::sram_pio_word(address, save.as_deref())
-        {
+        // A word straddling the linear SRAM boundary remains unsupported
+        // even while busy. Flash array reads wrap inside their burst.
+        let consumes_save_latch = match save.as_deref() {
+            None => {
+                matches!(transfer.target, PioTarget::IgnoredSave) && Self::save_window_word(address)
+            }
+            Some(ParallelSave::Sram(sram)) => {
+                Self::linear_sram_open_word(address, sram.len())
+                    || matches!(transfer.target, PioTarget::Sram(_) | PioTarget::IgnoredSave)
+                        && sram_word(address, sram.len()).is_some()
+            }
+            Some(ParallelSave::Flash(flash)) => {
+                flash.array_tail_word(address)
+                    || matches!(transfer.target, PioTarget::IgnoredSave)
+                        && Self::save_window_word(address)
+            }
+        };
+        if Self::cartridge_pio_word(address) || consumes_save_latch {
             self.finish_pio_write(transfer, save, is_viewer);
             return Some(transfer.word);
         }

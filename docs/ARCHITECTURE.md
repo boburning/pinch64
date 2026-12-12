@@ -1305,7 +1305,7 @@ write, as can the existing ROM and upper cartridge read paths. Once idle,
 the window still answers with the address pattern. This follows the
 [pinned ares PI latch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp#L27-L81)
 for an absent device, with Pinch64's nominal domain timing. It allows
-[libdragon's EverDrive probe](https://github.com/DragonMinded/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/libcart/cart.c#L1069-L1076)
+[libdragon's EverDrive probe](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/libcart/cart.c#L1069-L1076)
 to run without emulating a flashcart. Stores during active DMA and
 narrow stores straddling into ROM remain unsupported.
 

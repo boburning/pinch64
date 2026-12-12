@@ -1092,3 +1092,30 @@ fn linear_sram_probe_outside_the_chip_uses_the_pi_latch_without_aliasing() {
     expected[32..36].copy_from_slice(&[0, 0, 0x12, 0x34]);
     assert_eq!(machine.cartridge_sram_bytes().unwrap(), expected);
 }
+
+#[test]
+fn a_pending_unselected_write_cannot_cover_a_partial_linear_sram_word() {
+    let cartridge = CartridgeImage::from_bytes(declared_sram_rom(&JUMP_TO_RDRAM, 0x60)).unwrap();
+    let mut machine = Machine::load_cartridge_test_program(cartridge, ENTRY).unwrap();
+    start_rdram_program(
+        &mut machine,
+        &[
+            0x3c08_a802,
+            0xad00_0020, // PI owns a store past the chip
+            0x9502_fffe, // lhu, second bus halfword outside SRAM
+        ],
+    );
+    run(&mut machine, 2);
+    let before = machine.state_digest();
+    assert_eq!(
+        request(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a801_fffe),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}
