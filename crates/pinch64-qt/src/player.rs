@@ -11,8 +11,8 @@ use pinch64_core::{CartridgeImage, ControllerState};
 pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
-    CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, PaceDecision, Pacer,
-    PakNote, PakSpace, Renderer, pace_for, pak_directory,
+    CartridgeField, CartridgeSession, CartridgeSnapshot, ExpansionPakUse, LaunchHardware,
+    PaceDecision, Pacer, PakNote, PakSpace, Renderer, pace_for, pak_directory,
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
@@ -122,6 +122,7 @@ pub(crate) enum Problem {
     ArchiveLimit,
     ArchiveNoGame,
     ArchiveChanged,
+    OptionalExpansionRenderer,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -205,8 +206,9 @@ pub(crate) struct View {
     vulkan: VulkanDevice,
     frame_changed: bool,
     pause_on_disconnect: bool,
-    expansion_requested: bool,
+    requested_memory_mib: u32,
     expansion_active: bool,
+    expansion_conflict: bool,
     cartridge_save: bool,
     presence: [u32; gamepad::PORTS],
     game_ports: [u32; gamepad::PORTS],
@@ -293,7 +295,7 @@ pub(crate) struct OpenGame {
     recovery: Option<PathBuf>,
     game: PathBuf,
     profile: PathBuf,
-    hardware: LaunchHardware,
+    expansion: Option<bool>,
     presence: [Presence; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
@@ -355,6 +357,7 @@ struct Output {
     writes: WriteStatus,
     save_digest: [u8; 32],
     expansion_active: bool,
+    expansion_conflict: bool,
     cartridge_save: bool,
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
@@ -444,7 +447,7 @@ pub(crate) struct Player {
     sdl: Option<DesktopIo>,
     controller_pause_available: bool,
     moving_gamepad_sticks: u32,
-    launch_hardware: LaunchHardware,
+    expansion: Option<bool>,
     session_ports: u32,
     session_paks: u32,
     presence: [Presence; gamepad::PORTS],
@@ -473,7 +476,7 @@ impl Player {
             sdl: None,
             controller_pause_available: false,
             moving_gamepad_sticks: 0,
-            launch_hardware: LaunchHardware::default(),
+            expansion: None,
             session_ports: 0,
             session_paks: 0,
             presence: [Presence::Auto; gamepad::PORTS],
@@ -500,7 +503,7 @@ impl Player {
         // Use the same baseline as startup (or the last successful save).
         // An unreadable setup stays protected and uses built-in defaults.
         self.use_profile(Setup {
-            expansion: self.launch_hardware.expansion_pak,
+            expansion: self.expansion,
             pause_on_disconnect: self.pause_on_disconnect,
             ..self.saved_setup.unwrap_or_default()
         })
@@ -524,7 +527,7 @@ impl Player {
         // this window. Using the profile clears both masks again.
         self.session_ports = (1 << gamepad::PORTS) - 1;
         self.session_paks = self.session_ports;
-        self.launch_hardware.expansion_pak = setup.expansion;
+        self.expansion = setup.expansion;
         self.pause_on_disconnect = setup.pause_on_disconnect;
         self.presence = setup.presence.map(|v| match v {
             1 => Presence::Connected,
@@ -554,7 +557,7 @@ impl Player {
         }
         let setup = Setup {
             pause_on_disconnect: self.pause_on_disconnect,
-            expansion: self.launch_hardware.expansion_pak,
+            expansion: self.expansion,
             presence: self.presence.map(|v| v as u8),
             paks: self.requested_paks.map(|v| v as u8),
         };
@@ -590,7 +593,7 @@ impl Player {
             recovery,
             game,
             profile,
-            hardware: self.launch_hardware,
+            expansion: self.expansion,
             presence: self.presence,
             session_ports: self.session_ports,
             session_paks: self.session_paks,
@@ -629,10 +632,10 @@ impl Player {
         }
     }
 
-    pub(crate) fn set_expansion_pak(&mut self, requested: bool) {
+    pub(crate) fn set_expansion_pak(&mut self, requested: Option<bool>) {
         let output = self.exchange.output.lock().unwrap();
         if output.phase == Phase::Home && output.pending == Pending::None {
-            self.launch_hardware.expansion_pak = requested;
+            self.expansion = requested;
         }
     }
 
@@ -951,8 +954,13 @@ impl Player {
                     vulkan: output.vulkan,
                     frame_changed: std::mem::take(&mut output.frame_changed),
                     pause_on_disconnect: self.pause_on_disconnect,
-                    expansion_requested: self.launch_hardware.expansion_pak,
+                    requested_memory_mib: match self.expansion {
+                        None => 0,
+                        Some(false) => 4,
+                        Some(true) => 8,
+                    },
                     expansion_active: output.expansion_active,
+                    expansion_conflict: output.expansion_conflict,
                     cartridge_save: output.cartridge_save,
                     presence: presence.map(|mode| mode as u32),
                     game_ports: output.game_ports.map_or([4; gamepad::PORTS], |ports| {
@@ -1458,7 +1466,14 @@ impl Active {
     fn open(
         image: CartridgeImage,
         request: &OpenGame,
-    ) -> Result<(Self, Option<GamePorts>), Problem> {
+    ) -> Result<(Self, Option<GamePorts>, ExpansionPakUse), Problem> {
+        // Resolve the selected, normalized image before opening progress.
+        // Restart and restore retain the concrete machine.
+        let usage = ExpansionPakUse::declared_by(&image);
+        let hardware = LaunchHardware {
+            expansion_pak: usage.resolve(request.expansion),
+            ..LaunchHardware::default()
+        };
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
         let presence = std::array::from_fn(|port| {
             Presence::resolve(
@@ -1471,7 +1486,7 @@ impl Active {
             image,
             &request.game,
             &request.profile,
-            request.hardware,
+            hardware,
             // Retain the setup choice without locking a card for a port
             // explicitly disabled for the whole session.
             std::array::from_fn(|port| {
@@ -1492,12 +1507,17 @@ impl Active {
         } else {
             Renderer::new()
         };
+        let failure = if hardware.expansion_pak && usage != ExpansionPakUse::Required {
+            Problem::OptionalExpansionRenderer
+        } else {
+            Problem::Renderer
+        };
         let renderer = renderer.map_err(|error| {
             report_error!("start renderer: {error}");
-            Problem::Renderer
+            failure
         })?;
         if !session.attach_renderer(renderer) {
-            return Err(Problem::Renderer);
+            return Err(failure);
         }
         Ok((
             Self {
@@ -1512,6 +1532,7 @@ impl Active {
                 mixer: Mixer::default(),
             },
             game_ports,
+            usage,
         ))
     }
 
@@ -1763,11 +1784,13 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     continue;
                 }
                 match result {
-                    Ok((session, game_ports)) => {
+                    Ok((session, game_ports, usage)) => {
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
                         output.expansion_active = session.session.hardware().expansion_pak;
+                        output.expansion_conflict =
+                            usage == ExpansionPakUse::Required && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
                         output.cartridge_save = session.session.save().is_some();
                         output.installed_paks = PakChoice::installed(&session.session);
@@ -1978,7 +2001,7 @@ mod tests {
         })
         .unwrap();
         // No successfully loaded setup. Saving defaults must stay disabled.
-        player.set_expansion_pak(true);
+        player.set_expansion_pak(Some(true));
         player.set_pause_on_disconnect(true);
         player.set_presence(2, Presence::Connected);
         player.set_pak(0, PakChoice::Rumble);
@@ -1991,7 +2014,7 @@ mod tests {
         assert_eq!(player.presence, [Presence::Auto; 4]);
         assert!(player.requested_paks == [PakChoice::NoPak; 4]);
         assert!(player.saved_setup.is_none());
-        assert!(player.pause_on_disconnect && player.launch_hardware.expansion_pak);
+        assert!(player.pause_on_disconnect && player.expansion == Some(true));
     }
 
     #[test]

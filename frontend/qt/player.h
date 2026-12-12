@@ -36,7 +36,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
     Q_PROPERTY(bool controllerPauseAvailable READ controllerPauseAvailable NOTIFY statusChanged)
     Q_PROPERTY(bool pauseOnDisconnect READ pauseOnDisconnect WRITE setPauseOnDisconnect NOTIFY statusChanged)
-    Q_PROPERTY(bool expansionRequested READ expansionRequested WRITE setExpansionRequested NOTIFY statusChanged)
+    Q_PROPERTY(int requestedMemoryMiB READ requestedMemoryMiB WRITE setRequestedMemoryMiB NOTIFY statusChanged)
+    Q_PROPERTY(bool expansionConflict READ expansionConflict NOTIFY statusChanged)
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePorts READ gamePorts NOTIFY statusChanged)
@@ -112,7 +113,8 @@ public:
     bool saveConflict() const { return m_view.conflicts != 0; }
     bool saveBlocked() const { return m_view.saveBlocked; }
     bool controllerPauseAvailable() const { return m_view.controllerPauseAvailable; }
-    bool expansionRequested() const { return m_view.expansionRequested; }
+    int requestedMemoryMiB() const { return m_view.requestedMemoryMiB; }
+    bool expansionConflict() const { return m_view.expansionConflict; }
     bool expansionActive() const { return m_view.expansionActive; }
     bool cartridgeSave() const { return m_view.cartridgeSave; }
     QList<int> gamePorts() const;
@@ -143,7 +145,7 @@ public:
     StateResult stateResult() const { return static_cast<StateResult>(m_view.stateResult); }
     bool pauseOnDisconnect() const { return m_view.pauseOnDisconnect; }
     void setPauseOnDisconnect(bool enabled);
-    void setExpansionRequested(bool requested);
+    void setRequestedMemoryMiB(int requested);
     bool audioUnavailable() const { return m_view.audioUnavailable; }
     qulonglong fields() const { return m_view.fields; }
     qulonglong guestTicks() const { return m_view.guestTicks; }
