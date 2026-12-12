@@ -61,30 +61,48 @@ struct SaveFile<'a> {
     reserved: Vec<PathBuf>,
 }
 
+/// `path` as its directory resolves now: links and `..` in the directory
+/// are followed, the name is kept. Errors if the directory cannot be
+/// resolved.
+fn resolved_name(path: &Path) -> std::io::Result<PathBuf> {
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("the path names no file"))?;
+    Ok(std::fs::canonicalize(dir)?.join(name))
+}
+
+/// How many `.conflict` names are tried before giving up.
+const CONFLICT_NAMES: u32 = 1000;
+
 /// The first of `FILE.conflict`, `FILE.conflict-2`, … that does not exist
-/// and is none of the session's other files (`reserved`), so an earlier
-/// session's diverted save is kept and no output written later replaces it.
+/// and is none of the session's other files (`reserved`, resolved at boot
+/// with [`resolved_name`]), so an earlier session's diverted save is kept and
+/// no output written later replaces it.
 fn conflict_path(path: &Path, reserved: &[PathBuf]) -> Result<PathBuf, String> {
-    let reserved: Vec<(&str, &Path)> = reserved
-        .iter()
-        .map(|path| ("another option", path.as_path()))
-        .collect();
-    for n in 1u32.. {
+    for n in 1..=CONFLICT_NAMES {
         let candidate = match n {
             1 => path.with_added_extension("conflict"),
             n => path.with_added_extension(format!("conflict-{n}")),
         };
+        let check = |e: std::io::Error| format!("cannot check {}: {e}", candidate.display());
         match std::fs::symlink_metadata(&candidate) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if host::check_output_paths(&reserved, &[("a conflict file", &candidate)]).is_ok() {
+                if !reserved.contains(&resolved_name(&candidate).map_err(check)?) {
                     return Ok(candidate);
                 }
             }
-            Err(e) => return Err(format!("cannot check {}: {e}", candidate.display())),
+            Err(e) => return Err(check(e)),
             Ok(_) => {}
         }
     }
-    unreachable!("some name is free")
+    Err(format!(
+        "no free name for a conflict file beside {} ({CONFLICT_NAMES} tried)",
+        path.display()
+    ))
 }
 
 impl<'a> SaveFile<'a> {
@@ -261,7 +279,7 @@ impl<'a> SaveFiles<'a> {
             .collect();
         // Repeated at exit, so a script that reads the file is not misled.
         for file in std::iter::once(&self.save).chain(self.paks.iter().flatten()) {
-            if let (Some(path), Some(diverted)) = (file.path, &file.diverted) {
+            if let (Some(path), Some(diverted), None) = (file.path, &file.diverted, &file.error) {
                 eprintln!(
                     "the session's {} is in {}, not {}, which another program changed",
                     file.what,
@@ -271,6 +289,13 @@ impl<'a> SaveFiles<'a> {
             }
         }
         failures
+    }
+
+    /// The `.conflict` files the session writes instead of its own.
+    fn diverted(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(&self.save)
+            .chain(self.paks.iter().flatten())
+            .filter_map(|file| file.diverted.as_deref())
     }
 
     fn status(&self) -> serde_json::Value {
@@ -478,7 +503,7 @@ impl<'a> Launch<'a> {
         for file in std::iter::once(&mut files.save).chain(files.paks.iter_mut().flatten()) {
             file.reserved = protected_paths
                 .iter()
-                .map(|(_, path)| path.to_path_buf())
+                .map(|(_, path)| resolved_name(path).unwrap_or_else(|_| path.to_path_buf()))
                 .collect();
         }
         Ok(Self {
@@ -676,6 +701,16 @@ pub fn run(options: &Options) -> Result<(), String> {
             if let Some(control) = control.as_mut() {
                 let mut screenshot = |path: &Path| -> Result<(), String> {
                     host::check_output_paths(&protected_paths, &[("screenshot", path)])?;
+                    let named = resolved_name(path).ok();
+                    if let Some(diverted) = files
+                        .diverted()
+                        .find(|diverted| named.is_some() && resolved_name(diverted).ok() == named)
+                    {
+                        return Err(format!(
+                            "{} holds the session's diverted save: choose another file",
+                            diverted.display()
+                        ));
+                    }
                     draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
                     let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
                     shot.save_bmp(path)

@@ -1375,3 +1375,32 @@ fn a_conflict_file_is_never_another_options_file() {
             .contains("start boot")
     );
 }
+
+#[test]
+fn a_failed_write_to_a_conflict_file_stays_pending_when_the_guest_reverts() {
+    // The diverted file cannot be written yet. The guest then puts back the
+    // bytes this session first wrote to the original file: the conflict
+    // file still holds nothing, so the write stays pending until it works.
+    let dir = out_dir("desktop-control-save-conflict-pending");
+    let (desktop, save, theirs) = launch_with_their_save(&dir, &[]);
+    let conflict = save.with_added_extension("conflict");
+    let blocked = conflict.with_added_extension("partial");
+    std::fs::create_dir(&blocked).unwrap();
+    let (mut client, _) = desktop.client();
+    let step = client.step(1);
+    assert_eq!(step["files"][0]["conflict"], json!(conflict), "{step}");
+    assert!(step["files"][0]["error"].is_string(), "{step}");
+    let step = client.step(60);
+    let entry = &step["files"][0];
+    assert!(
+        entry["error"].is_string(),
+        "the write is still pending: {step}"
+    );
+    assert!(!conflict.exists());
+    std::fs::remove_dir(&blocked).unwrap();
+    let step = client.step(1);
+    assert_eq!(step["files"][0]["error"], Value::Null, "{step}");
+    desktop.quit(&mut client);
+    assert_eq!(first_save_word(&conflict), 0xffff_ffff);
+    assert_eq!(std::fs::read(&save).unwrap(), theirs);
+}
