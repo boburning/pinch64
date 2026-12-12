@@ -469,7 +469,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   alignment exceeds the caller's allocation guarantee. The upstream
   mirror path still uses that caller's RDRAM. Compatible allocations
   retain upstream import selection and its diagnostic environment option.
-- **Opt-in host texture uploads.** Load Block copies one aligned,
+- **Guarded host texture uploads.** Load Block copies one aligned,
   nonwrapping 16-bit zero-stride upload into TMEM, including the DXT word
   swap. Load Tile copies aligned, nonwrapping RGBA16 uploads with at least
   two rows, overlapping source spans and packed, disjoint TMEM rows. An odd
@@ -479,10 +479,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   native scale, imported coherent RDRAM, a coherent TMEM mapping and a
   successful tracked GPU retirement since the last scanout, rebuild or
   unknown work. Other cases use Vulkan.
-  `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE` independently select
-  the two paths. Mode `1` enables the named copy and mode `2` also reports
-  its count at renderer teardown. The default `0` uses Vulkan. Review the
-  normalized upload and retirement conditions on each renderer pin update.
+  Both paths are enabled by default for Windows Vulkan device `1002:7550`
+  with the AMD proprietary driver, the configuration measured on the
+  Radeon RX 9070 XT. The existing eligibility checks apply to every copy.
+  Other device selections default to Vulkan. `PINCH64_RDP_HOST_BLOCK` and
+  `PINCH64_RDP_HOST_TILE` override their paths independently. Mode `0`
+  selects Vulkan, `1` enables the guarded copy, and `2` also reports its
+  count at renderer teardown. Review the normalized upload and retirement
+  conditions on each renderer pin update.
+  [Windows pacing evidence](https://github.com/boburning/pinch64/issues/11#issuecomment-7645789046) ·
+  [Rebuild evidence](https://github.com/boburning/pinch64/issues/9#issuecomment-7645941036) ·
   [Block patch](../crates/pinch64-rdp/native/host-texture-block.patch) ·
   [Tile patch](../crates/pinch64-rdp/native/host-tile-overlap.patch) ·
   [Granite allocation patch](../crates/pinch64-rdp/native/host-texture-allocation.patch) ·

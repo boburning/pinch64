@@ -88,6 +88,18 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 	copy_string(info.driver_info, features.vk12_props.driverInfo);
 }
 
+bool default_host_uploads(const p64_rdp_device_info &info)
+{
+#ifdef _WIN32
+	// Windows playback and rebuild have both been exercised on this Radeon device.
+	return info.vendor_id == 0x1002 && info.device_id == 0x7550 &&
+	       info.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY;
+#else
+	(void)info;
+	return false;
+#endif
+}
+
 // Volk uses a global vkGetDeviceProcAddr while loading a device table.
 // Serialize creation from loader initialization through table loading.
 std::mutex creation_lock;
@@ -124,12 +136,17 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 		if (info->import_alignment > rdram_alignment || info->import_alignment > rdram_size)
 			flags |= RDP::COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT;
 
-		rdp->count_host_blocks = host_block_mode == 2;
-		rdp->count_host_tiles = host_tile_mode == 2;
+		const bool default_uploads = default_host_uploads(*info);
+		const auto enabled = [default_uploads](unsigned mode) {
+			return mode == P64_RDP_HOST_UPLOAD_HOST || mode == P64_RDP_HOST_UPLOAD_COUNTED ||
+			       (mode == P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT && default_uploads);
+		};
+		rdp->count_host_blocks = host_block_mode == P64_RDP_HOST_UPLOAD_COUNTED;
+		rdp->count_host_tiles = host_tile_mode == P64_RDP_HOST_UPLOAD_COUNTED;
 		rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
 		                                               hidden_rdram_size, flags,
-		                                               host_block_mode != 0, rdp->count_host_blocks,
-		                                               host_tile_mode != 0, rdp->count_host_tiles));
+		                                               enabled(host_block_mode), rdp->count_host_blocks,
+		                                               enabled(host_tile_mode), rdp->count_host_tiles));
 		if (!rdp->processor->device_is_supported())
 			return P64_RDP_DEVICE_UNSUPPORTED;
 		// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and

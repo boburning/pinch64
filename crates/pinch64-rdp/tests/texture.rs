@@ -424,6 +424,13 @@ fn guarded_block_host_copy_matches_vulkan_and_preserves_other_tmem() {
         expected[128..144].copy_from_slice(&SWAPPED);
         assert_eq!(rdp.tmem().unwrap(), expected);
         assert_eq!(rdp.host_block_probe_stats().unwrap().1, 2 * copied);
+
+        // Restoring continuation closes the previous retirement interval too.
+        rdp.set_continuation(rdp.continuation().unwrap()).unwrap();
+        load_eight(&mut rdp, BLOCK, 20);
+        expected[160..176].copy_from_slice(&SWAPPED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, 2 * copied);
     }
 }
 
@@ -559,6 +566,12 @@ fn guarded_host_tile_copies_overlapping_source_rows_into_packed_tmem() {
             rdp.host_block_probe_stats().unwrap().1,
             u64::from(block_capable)
         );
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, 2 * copied);
+
+        rdp.set_continuation(rdp.continuation().unwrap()).unwrap();
+        load_rows(&mut rdp, SOURCE, 2, 416);
+        expected[416..464].copy_from_slice(&PACKED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
         assert_eq!(rdp.host_tile_probe_stats().unwrap().1, 2 * copied);
     }
 }
