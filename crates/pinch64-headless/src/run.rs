@@ -145,6 +145,7 @@ fn draw_report(draws: &pinch64_host::RdpDraws) -> serde_json::Value {
         })).collect::<Vec<_>>(),
         "unassigned": draws.unassigned,
         "omitted": draws.omitted,
+        "publications": draws.publications,
     })
 }
 

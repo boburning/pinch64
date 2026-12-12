@@ -8,7 +8,7 @@ mod game_boy_clock;
 mod joybus;
 mod transfer_pak;
 
-use crate::{GuestTime, PhysicalAddress, ri::RdramMap};
+use crate::{GuestTime, PhysicalAddress, dp::DmaSpan, rdp_footprint::Access, ri::RdramMap};
 pub use controller_pak::CONTROLLER_PAK_BYTES;
 use controller_pak::ControllerPak;
 use eeprom::Eeprom;
@@ -489,6 +489,23 @@ impl Si {
 
     pub(crate) fn register(address: PhysicalAddress) -> Option<u32> {
         (address.0 & 0xfff0_0000 == 0x0480_0000).then_some(address.0 & 0x1f)
+    }
+
+    /// RDRAM a pending PIF-to-RDRAM transfer will write.
+    pub(crate) fn rdram_span(&self) -> Option<DmaSpan> {
+        let start = self.pending.as_ref()?.rdram_destination?;
+        Some((start as u32, PIF_BYTES as u64, Access::Write))
+    }
+
+    /// RDRAM a write of `value` to `register` would transfer: an RDRAM-to-PIF
+    /// write reads it at once, a PIF-to-RDRAM read writes it later.
+    pub(crate) fn requested_span(&self, register: u32, _value: u32) -> Option<DmaSpan> {
+        let access = match register {
+            0x04 => Access::Write,
+            0x10 => Access::Read,
+            _ => return None,
+        };
+        Some((self.dram, PIF_BYTES as u64, access))
     }
 
     pub(crate) fn interrupt_pending(&self) -> bool {

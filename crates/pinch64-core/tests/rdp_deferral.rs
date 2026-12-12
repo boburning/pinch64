@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Deferred RDP output ([`Machine::set_rdp_deferral`]).
+//!
+//! The DPC model applies a submission's RDRAM effects within the submitting
+//! store. A host that defers them must still apply them before anything can
+//! tell the difference. These cases put a guest access on each side of the
+//! submission's page bound and check where `run` stops, then that deferral
+//! leaves every observation, the final RDRAM and the state digest as they
+//! are without it. The fake renderer's writes depend only on the commands,
+//! in order, as a real renderer's do.
+
+use pinch64_core::{
+    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpOutput, RdpWrite, RunReport,
+    RunRequest, VirtualAddress,
+};
+
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
+
+const T0: u32 = 8; // RDRAM (KSEG1)
+const T1: u32 = 9; // DPC registers
+const T3: u32 = 11; // scratch value
+const COLOR: u32 = 4; // the color image
+const TEXTURE: u32 = 5; // the texture image
+const SP: u32 = 6; // SP registers
+
+const COLOR_IMAGE: u32 = 0x10_0000;
+const TEXTURE_IMAGE: u32 = 0x30_0000;
+
+/// 16-bit color image, 16 pixels wide, at 1 MiB; Z at 2 MiB; scissor
+/// through line 4. Drawing touches 160 bytes of each image.
+const IMAGES: [[u32; 2]; 3] = [
+    [0x3f10_000f, COLOR_IMAGE],
+    [0x3e00_0000, 0x0020_0000],
+    [0x2d00_0000, 4 << 2],
+];
+const FILL_RECTANGLE: [u32; 2] = [0x3605_0028, 0x0000_0000];
+/// A 16-bit texture image one texel wide at 3 MiB, and a Load Block of
+/// 2048 texels: 4 KiB.
+const TEXTURE_LOAD: [[u32; 2]; 2] = [[0x3d10_0000, TEXTURE_IMAGE], [0x3300_0000, 0x007f_f000]];
+
+#[derive(Default)]
+struct Program {
+    words: Vec<u32>,
+    next_result: u32,
+    /// The next free command doubleword, from RDRAM 0x1000.
+    commands: u16,
+}
+
+impl Program {
+    fn new() -> Self {
+        let mut program = Self {
+            next_result: 16,
+            commands: 0x1000,
+            ..Self::default()
+        };
+        program.lui(T0, 0xa000);
+        program.lui(T1, 0xa410);
+        program.lui(COLOR, 0xa010);
+        program.lui(TEXTURE, 0xa030);
+        program.lui(SP, 0xa404);
+        program
+    }
+
+    fn lui(&mut self, rt: u32, imm: u16) {
+        self.words.push(0x3c00_0000 | rt << 16 | u32::from(imm));
+    }
+
+    fn li(&mut self, rt: u32, value: u32) {
+        self.lui(rt, (value >> 16) as u16);
+        self.words
+            .push(0x3400_0000 | rt << 21 | rt << 16 | (value & 0xffff));
+    }
+
+    /// Index of the next instruction.
+    fn here(&self) -> u64 {
+        self.words.len() as u64
+    }
+
+    /// Store `value`; the store is the instruction at the returned index.
+    fn store(&mut self, base: u32, offset: u16, value: u32) -> u64 {
+        self.li(T3, value);
+        let at = self.here();
+        self.words
+            .push(0xac00_0000 | base << 21 | T3 << 16 | u32::from(offset));
+        at
+    }
+
+    /// Load into the next result register; returns the load's index and register.
+    fn lw(&mut self, base: u32, offset: u16) -> (u64, u8) {
+        let rt = self.next_result;
+        self.next_result += 1;
+        let at = self.here();
+        self.words
+            .push(0x8c00_0000 | base << 21 | rt << 16 | u32::from(offset));
+        (at, rt as u8)
+    }
+
+    /// Write commands to RDRAM and submit them; returns the DPC_END store's index.
+    fn submit(&mut self, commands: &[[u32; 2]]) -> u64 {
+        let start = self.commands;
+        for [high, low] in commands {
+            self.store(T0, self.commands, *high);
+            self.store(T0, self.commands + 4, *low);
+            self.commands += 8;
+        }
+        self.store(T1, 0x00, u32::from(start));
+        self.store(T1, 0x04, u32::from(self.commands))
+    }
+
+    fn machine(&self, deferral: bool) -> Machine {
+        let mut image = vec![0; 0x1000];
+        image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        image.extend(self.words.iter().flat_map(|word| word.to_be_bytes()));
+        let mut machine =
+            Machine::load_cartridge_test_program(CartridgeImage::from_bytes(image).unwrap(), ENTRY)
+                .unwrap();
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        machine.set_rdp_deferral(deferral);
+        machine
+    }
+}
+
+/// Writes, for each fill, a word counting fills so far at the next of four
+/// words of the color image.
+#[derive(Default)]
+struct FakeRenderer {
+    fills: u32,
+}
+
+impl FakeRenderer {
+    fn complete(&mut self, machine: &mut Machine) {
+        let capture = machine.take_rdp_commands().unwrap();
+        assert!(!capture.incomplete);
+        let mut words = Vec::new();
+        for command in &capture.commands {
+            if command[0] >> 24 & 0x3f == 0x36 {
+                self.fills += 1;
+                words.push((COLOR_IMAGE + 4 * (self.fills % 4), self.fills.to_be_bytes()));
+            }
+        }
+        let writes: Vec<_> = words
+            .iter()
+            .map(|(address, bytes)| RdpWrite {
+                address: *address,
+                bytes,
+            })
+            .collect();
+        machine.complete_rdp(&writes).unwrap();
+    }
+}
+
+fn run_once(machine: &mut Machine, budget: u64) -> RunReport {
+    machine.run(RunRequest {
+        stop_at: None,
+        instruction_budget: budget,
+        event_at: None,
+    })
+}
+
+/// Run the whole program, publishing at each stop and at the end; returns
+/// the instruction index at each stop.
+fn run(machine: &mut Machine, program: &Program, renderer: &mut FakeRenderer) -> Vec<u64> {
+    let budget = program.here();
+    let mut retired = 0;
+    let mut stops = Vec::new();
+    loop {
+        let report = run_once(machine, budget - retired);
+        retired += report.retired;
+        match report.exit {
+            ExecutionExit::RdpOutputPending => {
+                stops.push(retired);
+                renderer.complete(machine);
+            }
+            ExecutionExit::BudgetExhausted => break,
+            exit => panic!("unexpected exit {exit:?} after {retired}"),
+        }
+    }
+    assert_eq!(retired, budget);
+    if machine.publish_rdp_output() {
+        renderer.complete(machine);
+    }
+    assert!(!machine.rdp_output_deferred());
+    stops
+}
+
+fn reg(machine: &Machine, register: u8) -> u32 {
+    machine.observe_cpu().register(register).unwrap() as u32
+}
+
+/// Without deferral, a draw stops `run` after its submitting store. With it,
+/// the guest runs on through an unrelated read and stops before the read of
+/// the color image, which then observes the published output.
+#[test]
+fn a_read_of_the_color_image_waits_for_deferred_output() {
+    let mut p = Program::new();
+    let mut commands = IMAGES.to_vec();
+    commands.push(FILL_RECTANGLE);
+    let end = p.submit(&commands);
+    let (_, unrelated) = p.lw(T0, 0x3000);
+    let (read, color) = p.lw(COLOR, 4);
+
+    let mut immediate = p.machine(false);
+    assert_eq!(
+        run(&mut immediate, &p, &mut FakeRenderer::default()),
+        [end + 1]
+    );
+    let mut deferred = p.machine(true);
+    assert_eq!(run(&mut deferred, &p, &mut FakeRenderer::default()), [read]);
+    for machine in [&immediate, &deferred] {
+        assert_eq!(reg(machine, unrelated), 0);
+        assert_eq!(reg(machine, color), 1);
+    }
+    assert_eq!(immediate.state_digest(), deferred.state_digest());
+}
+
+/// A texture load reads its source when submitted: guest reads of the source
+/// continue, but a store to it waits for the load to be published.
+#[test]
+fn a_store_to_a_loaded_texture_waits_for_deferred_output() {
+    let mut p = Program::new();
+    p.submit(&TEXTURE_LOAD);
+    p.store(T0, 0x3000, 1);
+    let (_, texel) = p.lw(TEXTURE, 0x0ffc);
+    // The renderer may read a few bytes past the last texel, so the next
+    // page is part of the load too.
+    let (_, beyond) = p.lw(TEXTURE, 0x2000);
+    p.store(TEXTURE, 0x2000, 2);
+    let store = p.store(TEXTURE, 0x0ffc, 3);
+
+    let mut deferred = p.machine(true);
+    assert_eq!(
+        run(&mut deferred, &p, &mut FakeRenderer::default()),
+        [store]
+    );
+    assert_eq!(reg(&deferred, texel), 0);
+    assert_eq!(reg(&deferred, beyond), 0);
+    let stored = [0x0ffc, 0x2000].map(|offset| {
+        deferred
+            .observe_bytes(PhysicalAddress(TEXTURE_IMAGE + offset), 4)
+            .unwrap()
+    });
+    assert_eq!(stored, [[0, 0, 0, 3], [0, 0, 0, 2]]);
+}
+
+/// SP DMA that would read the color image starts only after publication.
+#[test]
+fn sp_dma_over_deferred_output_waits_for_it() {
+    let mut p = Program::new();
+    let mut commands = IMAGES.to_vec();
+    commands.push(FILL_RECTANGLE);
+    p.submit(&commands);
+    p.store(SP, 0x00, 0); // SP_MEM_ADDR: DMEM 0
+    p.store(SP, 0x04, 0x20_8000); // SP_DRAM_ADDR: away from the images
+    p.store(SP, 0x08, 7); // SP_RD_LEN: one doubleword
+    p.store(SP, 0x04, COLOR_IMAGE);
+    let start = p.store(SP, 0x08, 7);
+
+    let mut deferred = p.machine(true);
+    assert_eq!(
+        run(&mut deferred, &p, &mut FakeRenderer::default()),
+        [start]
+    );
+}
+
+/// A draw submitted while SP DMA still reads its color image cannot wait:
+/// the transfer would observe it first.
+#[test]
+fn a_draw_over_dma_in_flight_is_published_at_once() {
+    let mut p = Program::new();
+    p.store(SP, 0x00, 0);
+    p.store(SP, 0x04, COLOR_IMAGE);
+    p.store(SP, 0x08, 0xff8); // SP_RD_LEN: 4 KiB, 1,024 ticks
+    let mut commands = IMAGES.to_vec();
+    commands.push(FILL_RECTANGLE);
+    let end = p.submit(&commands);
+
+    let mut deferred = p.machine(true);
+    assert_eq!(
+        run(&mut deferred, &p, &mut FakeRenderer::default()),
+        [end + 1]
+    );
+}
+
+/// Several draws batch into one publication, and the guest observes and
+/// leaves exactly what it does when each is published at once.
+#[test]
+fn deferral_preserves_every_observation() {
+    let mut p = Program::new();
+    let mut commands = IMAGES.to_vec();
+    commands.push(FILL_RECTANGLE);
+    p.submit(&commands);
+    p.store(T0, 0x3000, 5);
+    p.submit(&[FILL_RECTANGLE]);
+    p.submit(&TEXTURE_LOAD);
+    let (_, unrelated) = p.lw(T0, 0x3000);
+    let (_, first) = p.lw(COLOR, 4);
+    p.submit(&[FILL_RECTANGLE, FILL_RECTANGLE]);
+    p.store(T0, 0x3004, 6);
+    let (_, last) = p.lw(COLOR, 0xc);
+    p.submit(&[FILL_RECTANGLE]);
+    p.store(TEXTURE, 0, 7);
+
+    let mut immediate = p.machine(false);
+    let mut immediate_renderer = FakeRenderer::default();
+    assert_eq!(run(&mut immediate, &p, &mut immediate_renderer).len(), 5);
+    let mut deferred = p.machine(true);
+    let mut deferred_renderer = FakeRenderer::default();
+    assert_eq!(
+        run(&mut deferred, &p, &mut deferred_renderer).len(),
+        2,
+        "before each read of the color image; the final store misses the last draw"
+    );
+    assert_eq!(deferred_renderer.fills, immediate_renderer.fills);
+    for register in [unrelated, first, last] {
+        assert_eq!(reg(&deferred, register), reg(&immediate, register));
+    }
+    assert_eq!((reg(&deferred, first), reg(&deferred, last)), (1, 3));
+    assert_eq!(
+        deferred.observe_bytes(PhysicalAddress(0), 0x40_0000),
+        immediate.observe_bytes(PhysicalAddress(0), 0x40_0000)
+    );
+    assert_eq!(deferred.state_digest(), immediate.state_digest());
+}

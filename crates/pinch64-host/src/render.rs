@@ -101,6 +101,10 @@ pub struct Renderer {
     targets: WriteTargets,
     draws: Option<Box<crate::RdpDraws>>,
     frame: Option<Scanout>,
+    /// Let submissions stay unpublished until the guest could observe them
+    /// ([`Machine::set_rdp_deferral`]). `PINCH64_RDP_DEFER=0` publishes each
+    /// submission at once, for comparison.
+    defer: bool,
 }
 
 impl Renderer {
@@ -126,6 +130,7 @@ impl Renderer {
             targets: WriteTargets::default(),
             draws: None,
             frame: None,
+            defer: std::env::var_os("PINCH64_RDP_DEFER").is_none_or(|value| value != "0"),
         })
     }
 
@@ -209,6 +214,11 @@ impl Renderer {
 
     pub fn rdp(&self) -> &Rdp {
         &self.rdp
+    }
+
+    /// Whether this renderer lets the machine defer RDP output.
+    pub(crate) fn defers(&self) -> bool {
+        self.defer
     }
 
     pub(crate) fn frame(&self) -> Option<&Scanout> {
@@ -369,6 +379,9 @@ impl Renderer {
         }
         // Unrelated DMA pages stay recorded for the next ordinary sync.
         self.publish(machine, targets)?;
+        if let Some(draws) = &mut self.draws {
+            draws.publications += 1;
+        }
         Ok(progress)
     }
 
@@ -426,6 +439,14 @@ impl Renderer {
         }
         #[cfg(debug_assertions)]
         self.check_targets(&targets)?;
+        // The machine's own bound decides when deferred output is observed,
+        // so it must contain everything read back here.
+        debug_assert!(
+            targets.iter().all(|range| machine
+                .rdp_footprint_writes_cover(range.clone())
+                .unwrap_or(true)),
+            "the machine's RDP footprint misses write targets {targets:x?}"
+        );
         let mut writes = Vec::new();
         let mut hidden_writes = Vec::new();
         for range in &targets {
