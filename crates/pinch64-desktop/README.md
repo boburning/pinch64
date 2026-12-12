@@ -586,6 +586,15 @@ These are the desktop's own counters, read without waiting on the device.
 They show delivery to SDL, not what reached the speakers: under SDL's `dummy`
 or `disk` drivers, or without pacing, they do not qualify real-time audio.
 
+`cartridge_save_busy` in `observe`, each field of a step and the completed
+`quit` reply reports an accepted EEPROM or FlashRAM operation still in
+progress. This is separate from host file errors. To retain that write,
+step the running guest until the flag clears before quitting. Check for a
+halt and bound the wait. The flag does not cover earlier command setup or
+predict future writes. Older adapters omit it. Exit never advances guest
+time to finish a write. A true flag at exit means the unfinished operation
+was lost, even if `quit` succeeded. The adapter also warns on stderr.
+
 `files` lists each file this session writes, in order: the `--save` file
 (`"file": "save"`), then each Controller Pak or Game Boy save file by its
 controller (`controller_pak_1` to `controller_pak_4`, `game_boy_save_1` to
