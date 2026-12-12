@@ -11,6 +11,8 @@ struct slot_observation {
     uint32_t inner_target;
     uint32_t outer_target;
     uint32_t outer_next;
+    uint32_t displaced_target;
+    uint32_t displaced_next;
     uint32_t link;
     uint32_t original_link;
 };

@@ -11,6 +11,7 @@
     .globl \name
     .globl \name\()_branch
     .globl \name\()_outer
+    .globl \name\()_capture
     .ent \name
 \name:
     or     $24, $4, $0
@@ -20,6 +21,8 @@
     or     $10, $0, $0
     or     $11, $0, $0
     or     $12, $0, $0
+    or     $13, $0, $0
+    or     $14, $0, $0
     .if \link
     addiu  $4, $0, -1
     .else
@@ -36,26 +39,33 @@
     .endif
     addiu  $8, $8, 1   /* Lexically adjacent slot. */
     addiu  $9, $9, 1   /* Lexical fallthrough after that slot. */
-    j      2f
+    j      \name\()_capture
     nop
     .space 16, 0       /* Match the branch displacement in the blocked cases. */
 1:
     addiu  $10, $10, 1 /* Inner target. */
-    j      2f
+    j      \name\()_capture
     nop
 \name\()_outer:
     addiu  $11, $11, 1 /* Outer target. */
     addiu  $12, $12, 1 /* Following word. */
-    j      2f
+    j      \name\()_capture
     nop
-2:
+    .space 16, 0
+    addiu  $13, $13, 1 /* Outer target plus the encoded displacement. */
+    addiu  $14, $14, 1 /* Following word at that possible destination. */
+    j      \name\()_capture
+    nop
+\name\()_capture:
     sw     $8, 0($24)
     sw     $9, 4($24)
     sw     $10, 8($24)
     sw     $11, 12($24)
     sw     $12, 16($24)
-    sw     $31, 20($24)
-    sw     $25, 24($24)
+    sw     $13, 20($24)
+    sw     $14, 24($24)
+    sw     $31, 28($24)
+    sw     $25, 32($24)
     or     $31, $25, $0
     jr     $31
     nop

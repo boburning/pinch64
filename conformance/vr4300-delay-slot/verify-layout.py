@@ -32,6 +32,8 @@ def inspect(binary, sdk):
             stem = f"{'nested' if nested else 'ordinary'}_{op}"
             branch = symbols[f"{stem}_branch"]
             outer = symbols[f"{stem}_outer"]
+            capture = symbols[f"{stem}_capture"]
+            capture_jump = 0x08000000 | ((capture >> 2) & 0x03ffffff)
             expected = {
                 branch: branch_word,
                 branch + 4: 0x25080001,
@@ -39,6 +41,11 @@ def inspect(binary, sdk):
                 branch + 36: 0x254a0001,
                 outer: 0x256b0001,
                 outer + 4: 0x258c0001,
+                outer + 8: capture_jump,
+                outer + 32: 0x25ad0001,
+                outer + 36: 0x25ce0001,
+                outer + 40: capture_jump,
+                capture: 0xaf080000,
                 branch - (8 if nested else 4): argument,
             }
             if nested:
@@ -51,10 +58,15 @@ def inspect(binary, sdk):
                         f"{binary} {stem} at 0x{address:08x}, expected 0x{word:08x}, found {found}"
                     )
             print(binary, stem, f"branch {branch:08x} word {branch_word:08x} outer {outer:08x}")
-    rom = ROOT/f"{binary}.z64"
+    rom = ROOT / f"{binary}.z64"
     with rom.open("rb") as stream:
-        if stream.read(4) != bytes.fromhex("80371240"):
+        header = stream.read(0x34)
+        if header[:4] != bytes.fromhex("80371240"):
             raise ValueError(f"{rom.name} does not have a big-endian N64 header")
+        title = header[0x20:0x34].rstrip(b"\0 ")
+        expected_title = f"VR4300 Slot {binary.removeprefix('slot-').upper()}".encode()
+        if title != expected_title:
+            raise ValueError(f"{rom.name} has title {title!r}, expected {expected_title!r}")
         stream.seek(0)
         print(file_digest(stream, "sha256").hexdigest(), rom.name)
 
