@@ -9,6 +9,7 @@ use sdl3::event::Event;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 mod tests;
@@ -146,6 +147,9 @@ struct Playback {
 
 impl AudioCallback<i16> for Playback {
     fn callback(&mut self, stream: &mut AudioStream, requested_samples: i32) {
+        if !self.buffer.available() {
+            return;
+        }
         let mut queue = self.buffer.queue.lock().unwrap();
         let frames = &mut queue.frames;
         let requested_frames = (requested_samples.max(0) as usize) / 2;
@@ -181,54 +185,83 @@ impl Drop for PlaybackStream {
 /// owns its callback thread and migrates a default playback stream when able.
 pub(crate) struct DeviceOutput {
     stream: Option<PlaybackStream>,
+    retry_at: Instant,
     subsystem: AudioSubsystem,
     buffer: Arc<AudioBuffer>,
 }
 
 impl Drop for DeviceOutput {
     fn drop(&mut self) {
-        self.buffer.available.store(false, Ordering::Relaxed);
-        self.stream = None;
-        self.buffer.clear();
+        self.disconnect();
     }
 }
 
 impl DeviceOutput {
+    fn disconnect(&mut self) {
+        self.buffer.available.store(false, Ordering::Relaxed);
+        self.stream = None;
+        self.buffer.clear();
+    }
+
     pub(crate) fn new(subsystem: AudioSubsystem, buffer: Arc<AudioBuffer>) -> Self {
         let mut output = Self {
             stream: None,
+            retry_at: Instant::now(),
             subsystem,
             buffer,
         };
-        output.open();
+        output.open(Instant::now());
         output
     }
 
     pub(crate) fn event(&mut self, event: &Event) {
-        match *event {
-            Event::AudioDeviceAdded {
-                iscapture: false, ..
-            } if self.stream.is_none() => self.open(),
-            Event::AudioDeviceRemoved {
-                iscapture: false,
-                which,
-                ..
-            } if self
-                .stream
-                .as_ref()
-                .and_then(|stream| stream.0.device_id())
-                .is_some_and(|device| device.id().0 == which) =>
-            {
-                self.buffer.available.store(false, Ordering::Relaxed);
-                self.stream = None;
-                self.buffer.clear();
-                self.open();
-            }
-            _ => {}
+        let Event::AudioDeviceRemoved {
+            iscapture: false,
+            which,
+            ..
+        } = *event
+        else {
+            return;
+        };
+        let Some(stream) = &self.stream else { return };
+        // SDL can keep a logical default stream consuming PCM after the
+        // last physical endpoint goes away. Leave migration between live
+        // endpoints to SDL, even when another device is unplugged.
+        if stream
+            .0
+            .device_id()
+            .is_some_and(|device| device.id().0 == which)
+            || self.no_endpoints()
+        {
+            self.disconnect();
         }
     }
 
-    fn open(&mut self) {
+    fn no_endpoints(&self) -> bool {
+        self.subsystem
+            .audio_playback_device_ids()
+            .is_ok_and(|ids| ids.is_empty())
+    }
+
+    pub(crate) fn poll(&mut self, now: Instant) {
+        if self.buffer.available() {
+            return;
+        }
+        // A callback write failure marks the stream unusable. Detach it
+        // here on the owner thread, outside the buffer and SDL locks.
+        if self.stream.is_some() {
+            self.disconnect();
+        }
+        if now >= self.retry_at {
+            self.open(now);
+        }
+    }
+
+    fn open(&mut self, now: Instant) {
+        self.retry_at = now + Duration::from_secs(1);
+        if self.no_endpoints() {
+            return;
+        }
         let spec = AudioSpec {
             freq: Some(OUTPUT_RATE as i32),
             channels: Some(2),
