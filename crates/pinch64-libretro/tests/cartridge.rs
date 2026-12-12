@@ -2759,7 +2759,7 @@ fn the_transfer_pak_subsystem_refuses_what_it_cannot_load() {
     assert!(Core::load_transfer_pak(&n64, &game_boy_rom()[..0x4000]).is_none());
     // A correct Game Boy slot cannot make a partial N64 swap unit valid.
     let mut partial = n64.clone();
-    for unit in partial.chunks_exact_mut(4) {
+    for unit in partial.as_chunks_mut::<4>().0 {
         unit.reverse();
     }
     partial.pop();
