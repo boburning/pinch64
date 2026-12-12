@@ -3001,9 +3001,20 @@ next physical buffer address. Nonempty transfers must fit installed RDRAM
 after the carry. The profile covers transfers with stable configuration and
 the 16-bit PCM path. Rewriting the same 14-bit `AI_DACRATE` while the
 cartridge DMA is queued or running preserves sample phase. Cartridge
-`AI_BITRATE` writes ignore bits above the four-bit field. The covered
-setting is 15 and writing it preserves the active FIFO and phase. A new
-`AI_DACRATE` while DMA runs keeps the sample deadline in progress where the
+`AI_BITRATE` writes ignore bits above the four-bit field. The existing
+setting 15 remains accepted independently of programming order. Settings
+1–14 are covered when the current sample period fits at least 66
+[half-bit periods](https://n64brew.dev/wiki/Audio_Interface?oldid=5924#0x0450_0014_-_AI_BITRATE)
+of `AI_BITRATE + 1` video clocks each. For example,
+[libdragon at 48 kHz](https://github.com/DragonMinded/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/audio.c#L206-L223)
+uses 1,014 clocks per NTSC sample and 15 per half bit. The serial clock
+shifts the same two 16-bit words. As in the
+[ares sample path](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp#L35-L48),
+it changes neither the captured PCM nor the DMA schedule. The check is
+at write time only. No serial clock state is retained for later DAC rate
+changes. Writing zero to stop the bit clock remains unsupported.
+
+A new `AI_DACRATE` while DMA runs keeps the sample deadline in progress where the
 old rate put it, and the new period applies from that deadline on, as with
 the pinned ares comparator's already scheduled event (#377). The sample at
 the kept deadline is captured at the new rate. A hardware reload or rescale
@@ -3011,8 +3022,8 @@ on the write would place that one sample differently, by less than one old
 period (about 31,500 CPU ticks for DACRATE 16383), and keep the new period
 after it. Mupen64Plus-style models that precompute one deadline per buffer
 instead play the rest of the current buffer at the old rate. A pause after the change resumes on the same phase.
-Rate changes while paused or on a zero-length entry, other bit-clock
-settings and physical bit-clock output remain uncovered.
+Rate changes while paused or on a zero-length entry, underclocked serial
+output and physical bit-clock behavior remain uncovered.
 
 The in-memory cartridge snapshot retains active and queued DMA state, the
 clock phase, delayed carry, IRQ and any undrained capture. The fingerprint

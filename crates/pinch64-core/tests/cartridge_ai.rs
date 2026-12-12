@@ -59,11 +59,22 @@ fn put_bytes(machine: &mut Machine, start: u32, contents: impl IntoIterator<Item
 }
 
 fn load(first: u16, second: u16, second_physical: u32) -> Machine {
-    load_program(first, second_physical, program(first, second))
+    load_program(
+        first,
+        second_physical,
+        program(first, second),
+        SAMPLE_TICKS[3],
+    )
 }
 
-fn load_program(first: u16, second_physical: u32, words: [u32; SETUP_WORDS]) -> Machine {
-    let mut rom = vec![0; 0x1000 + 4 * (FIRST_STARTED + SAMPLE_TICKS[3] + 2) as usize];
+fn load_program(
+    first: u16,
+    second_physical: u32,
+    words: [u32; SETUP_WORDS],
+    last_sample_offset: u64,
+) -> Machine {
+    let last_sample_tick = FIRST_STARTED + last_sample_offset;
+    let mut rom = vec![0; 0x1000 + 4 * (last_sample_tick + 2) as usize];
     rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
     for (dst, word) in rom[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip(words) {
         *dst = word.to_be_bytes();
@@ -76,7 +87,7 @@ fn load_program(first: u16, second_physical: u32, words: [u32; SETUP_WORDS]) -> 
     ];
     // At the final sample boundary, four earlier retirements belong to
     // the interrupt handler instead of the linear ROM instruction stream.
-    let after_last_sample = FIRST_STARTED + SAMPLE_TICKS[3] - handler.len() as u64;
+    let after_last_sample = last_sample_tick - handler.len() as u64;
     let at = 0x1000 + 4 * after_last_sample as usize;
     rom[at..at + 4].copy_from_slice(&0x8d10_002cu32.to_be_bytes()); // lw s0, mirrored AI_STATUS
     let cartridge = CartridgeImage::from_bytes(rom).unwrap();
@@ -118,12 +129,27 @@ fn tick(machine: &mut Machine, target: u64) {
     );
 }
 
-fn finish(machine: &mut Machine) {
-    tick(machine, FIRST_STARTED + SAMPLE_TICKS[0] - 1);
+fn assert_queued(machine: &Machine) {
+    let cpu = machine.observe_cpu();
+    let status_bits = 0xc310_0001;
+    assert_eq!(cpu.register(15).unwrap() as u32 & status_bits, 0x0110_0000);
+    assert_eq!(cpu.register(16), Some(4));
+    assert_eq!(cpu.register(17).unwrap() as u32 & status_bits, 0x4310_0000);
+    assert_eq!(cpu.register(18).unwrap() as u32 & status_bits, 0xc310_0001);
+    assert_eq!(cpu.register(23).unwrap() as u32 & status_bits, 0x4110_0000);
+    assert_eq!(cpu.register(19), Some(8));
+    assert_eq!(cpu.register(20), Some(0));
+}
+
+fn finish(machine: &mut Machine, sample_ticks: [u64; 4], clocks_per_sample: u16) {
+    let [first, second, third, fourth] = sample_ticks.map(|offset| FIRST_STARTED + offset);
+    tick(machine, first - 1);
     assert!(machine.audio_samples().is_none());
-    tick(machine, FIRST_STARTED + SAMPLE_TICKS[0]);
+    tick(machine, first);
     assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
-    tick(machine, FIRST_STARTED + SAMPLE_TICKS[1]);
+    tick(machine, second - 1);
+    assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+    tick(machine, second);
     assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..2]);
     assert_eq!(
         run(machine, 1),
@@ -133,81 +159,134 @@ fn finish(machine: &mut Machine) {
         }
     );
     assert_eq!(machine.observe_cpu().pc, VECTOR);
-    let handler_end = FIRST_STARTED + SAMPLE_TICKS[1] + 4;
+    let handler_end = second + 4;
     tick(machine, handler_end);
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.register(21), Some(0x400));
     assert_eq!(cpu.register(22), Some(4));
     assert_eq!(cpu.pc, VirtualAddress(ENTRY.0 + 4 * (handler_end - 4)));
-    tick(machine, FIRST_STARTED + SAMPLE_TICKS[2]);
+    tick(machine, third - 1);
+    assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..2]);
+    tick(machine, third);
     assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..3]);
-    tick(machine, FIRST_STARTED + SAMPLE_TICKS[3] + 1);
-    assert_eq!(machine.observe_cpu().register(16), Some(0x0310_0000));
+    tick(machine, fourth - 1);
+    assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..3]);
+    tick(machine, fourth);
     let audio = machine.audio_samples().unwrap();
     assert_eq!(
         (audio.clock_hz, audio.clocks_per_sample),
-        (48_681_818, 1104)
+        (48_681_818, clocks_per_sample)
     );
     assert_eq!(audio.samples, FRAMES);
     assert!(!audio.incomplete);
+    tick(machine, fourth + 1);
+    assert_eq!(machine.observe_cpu().register(16), Some(0x0310_0000));
+}
+
+#[test]
+fn cartridge_ai_plays_full_width_pcm_at_the_libdragon_mixer_rate() {
+    // libdragon 98154da mixertest requests 48,000 Hz. audio_init rounds
+    // 48,681,818 / 48,000 to 1014 clocks per frame and uses 1014 / 66 = 15
+    // clocks per serial half-period (integer division). Both registers store
+    // the count minus one. The deadlines are ceil(n * 1014 * 93,750,000 /
+    // 48,681,818) after the first enable.
+    const MIXER_SAMPLE_TICKS: [u64; 4] = [1953, 3906, 5859, 7811];
+    let mut words = program(0x200, 0x300);
+    words[3] = 0x340a_03f5; // DACRATE = 1013
+    words[5] = 0x340a_000e; // BITRATE = 14
+    let mut machine = load_program(0x200, 0x300, words, MIXER_SAMPLE_TICKS[3]);
+    tick(&mut machine, SETUP_WORDS as u64);
+    assert_queued(&machine);
+    // FRAMES includes odd positive and negative samples in both buffers.
+    finish(&mut machine, MIXER_SAMPLE_TICKS, 1014);
 }
 
 #[test]
 fn cartridge_bitrate_writes_mask_the_register_field_without_restarting_dma() {
     let mut words = program(0x200, 0x300);
     words[5] = 0x340a_f00f; // high bits outside the four-bit field
-    words[20] = 0x340c_00ef;
     words[21] = 0xa10c_0037; // sb t4 into the low byte of the AI_BITRATE mirror
-    let mut machine = load_program(0x200, 0x300, words);
-    tick(&mut machine, 21); // full FIFO, about to write the mirrored register
-    let mut replay = Machine::new(VirtualAddress(0));
-    replay.restore(&machine.snapshot());
-    for candidate in [&mut machine, &mut replay] {
-        tick(candidate, SETUP_WORDS as u64);
-        finish(candidate);
-    }
-    assert_eq!(machine.state_digest(), replay.state_digest());
-
-    words[20] = 0x340c_00ee; // changes the half-bit-clock field
-    let mut unsupported = load_program(0x200, 0x300, words);
-    tick(&mut unsupported, 21);
-    let before = unsupported.state_digest();
-    assert_eq!(
-        run(&mut unsupported, 1),
-        RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a450_0037),
-                access: Access::Store,
-            },
-            retired: 0,
+    for value in [0xef, 0xee, 0xe1] {
+        // Repeat or change the serial clock while the FIFO is full.
+        words[20] = 0x340c_0000 | value;
+        let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+        tick(&mut machine, 21); // full FIFO, about to write the mirrored register
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            tick(candidate, SETUP_WORDS as u64);
+            assert_queued(candidate);
+            finish(candidate, SAMPLE_TICKS, 1104);
         }
-    );
-    assert_eq!(unsupported.state_digest(), before);
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+}
+
+#[test]
+fn cartridge_bitrate_refuses_stopped_or_too_slow_clocks_without_retiring() {
+    let mut words = program(0x200, 0x300);
+    words[21] = 0xa10c_0037; // sb t4 into the low byte of the AI_BITRATE mirror
+    // Field 14 fits exactly at DACRATE 989. One clock less is too short,
+    // and zero stops the bit clock even with ample framing time.
+    words[3] = 0x340a_03dd; // DACRATE = 989
+    words[20] = 0x340c_00ee;
+    let mut exact = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+    tick(&mut exact, SETUP_WORDS as u64);
+    assert_queued(&exact);
+
+    for (dacrate, value) in [(1103, 0xe0), (988, 0xee)] {
+        words[3] = 0x340a_0000 | dacrate;
+        words[20] = 0x340c_0000 | value;
+        let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+        tick(&mut machine, 21); // full FIFO, about to write the mirrored register
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a450_0037),
+                    access: Access::Store,
+                },
+                retired: 0,
+            },
+            "DACRATE {dacrate}, mirrored BITRATE byte {value:#x}"
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
 }
 
 #[test]
 fn portable_diagnostic_bitrate_keeps_its_precise_value_guard() {
-    let words = [0x3c08_a450u32, 0x340a_f00f, 0xad0a_0014];
-    let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
-    let mut machine = Machine::load_m1_program(
-        PhysicalAddress(0x1000),
-        VirtualAddress(0xffff_ffff_a000_1000),
-        &program,
-    )
-    .unwrap();
-    tick(&mut machine, 2);
-    let before = machine.state_digest();
-    assert_eq!(
-        run(&mut machine, 1),
-        RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a450_0014),
-                access: Access::Store,
+    for value in [0xf00f, 14] {
+        let words = [
+            0x3c08_a450u32, // lui t0, AI
+            0x340a_03f5,    // DACRATE = 1013
+            0xad0a_0010,    // sw t2, AI_DACRATE
+            0x340a_0000 | value,
+            0xad0a_0014, // sw t2, AI_BITRATE
+        ];
+        let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+        let mut machine = Machine::load_m1_program(
+            PhysicalAddress(0x1000),
+            VirtualAddress(0xffff_ffff_a000_1000),
+            &program,
+        )
+        .unwrap();
+        tick(&mut machine, 4);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a450_0014),
+                    access: Access::Store,
+                },
+                retired: 0,
             },
-            retired: 0,
-        }
-    );
-    assert_eq!(machine.state_digest(), before);
+            "BITRATE {value:#x}"
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
 }
 
 #[test]
@@ -434,19 +513,11 @@ fn ai_pi_and_sp_dma_share_the_same_buffer_on_one_retirement() {
 fn cartridge_ai_queues_pcm_and_interrupts_on_each_buffer_start_across_restore() {
     let mut machine = load(0x200, 0x300, 0x300);
     tick(&mut machine, SETUP_WORDS as u64);
-    let cpu = machine.observe_cpu();
-    let status_bits = 0xc310_0001;
-    assert_eq!(cpu.register(15).unwrap() as u32 & status_bits, 0x0110_0000);
-    assert_eq!(cpu.register(16), Some(4));
-    assert_eq!(cpu.register(17).unwrap() as u32 & status_bits, 0x4310_0000);
-    assert_eq!(cpu.register(18).unwrap() as u32 & status_bits, 0xc310_0001);
-    assert_eq!(cpu.register(23).unwrap() as u32 & status_bits, 0x4110_0000);
-    assert_eq!(cpu.register(19), Some(8));
-    assert_eq!(cpu.register(20), Some(0));
+    assert_queued(&machine);
     let mut replay = Machine::new(VirtualAddress(0));
     replay.restore(&machine.snapshot());
     for candidate in [&mut machine, &mut replay] {
-        finish(candidate);
+        finish(candidate, SAMPLE_TICKS, 1104);
     }
     assert_eq!(machine.state_digest(), replay.state_digest());
     let digest = machine.state_digest();
@@ -458,7 +529,7 @@ fn cartridge_ai_queues_pcm_and_interrupts_on_each_buffer_start_across_restore() 
 fn cartridge_ai_delayed_page_carry_selects_the_next_physical_buffer() {
     let mut machine = load(0x1ff8, 0x2400, 0x4400);
     tick(&mut machine, SETUP_WORDS as u64);
-    finish(&mut machine);
+    finish(&mut machine, SAMPLE_TICKS, 1104);
 }
 
 #[test]
