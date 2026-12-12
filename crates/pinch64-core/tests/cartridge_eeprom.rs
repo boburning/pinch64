@@ -702,6 +702,7 @@ fn check_busy_write(rx: u8) {
         .record_test_write(PhysicalAddress(REPLY + 16), 0x93)
         .unwrap();
     run(&mut machine, 11); // Packet configured, yet no cartridge exchange.
+    assert!(!machine.cartridge_save_busy());
     assert_eq!(machine.cartridge_eeprom(), Some(&initial));
     run(&mut machine, 1); // Both SI reply and EEPROM programming are pending.
     assert_eq!(
@@ -716,9 +717,11 @@ fn check_busy_write(rx: u8) {
     let mut persistent = initial;
     for _ in 0..2 {
         assert_eq!(machine.state_digest(), pending_digest);
+        assert!(machine.cartridge_save_busy());
         assert_eq!(machine.cartridge_eeprom(), Some(&initial));
         run(&mut machine, 1);
         check_status(&machine, 0);
+        assert!(machine.cartridge_save_busy());
         frame(&mut machine, &[1, 3, 0, 0xff, 0xff, 0xff]);
         run(&mut machine, 13);
         assert_eq!(
@@ -734,8 +737,10 @@ fn check_busy_write(rx: u8) {
         // bound at the reference profile's nominal 93.75 MHz coordinate.
         const DUE: u64 = 562_511;
         run(&mut machine, DUE - 1 - 39);
+        assert!(machine.cartridge_save_busy());
         assert_eq!(machine.cartridge_eeprom(), Some(&initial));
         run(&mut machine, 1);
+        assert!(!machine.cartridge_save_busy());
         assert_eq!(machine.cartridge_eeprom(), Some(&committed));
         frame(&mut machine, &[2, 8, 4, 0xff, 0, 0, 0, 0, 0, 0, 0, 0]);
         run(&mut machine, 39 + PROGRAM_WAIT_TICKS + 13 - DUE);

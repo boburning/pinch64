@@ -277,6 +277,7 @@ fn flash_page_dma_precedes_programming_and_status_survives_restore() {
     let mut program = setup();
     command(&mut program, 0xb400_0000); // Load Byte Page mode
     start_dma(&mut program, 0x300, FLASH, 128, PI_READ_LENGTH);
+    let dma_started = program.len() as u64;
     // One address and 64 halfwords at the programmed timing gives 1,566 CPU ticks.
     program.resize(program.len() + 1565, 0);
     command(&mut program, 0xa500_0123); // Program page $123
@@ -298,18 +299,25 @@ fn flash_page_dma_precedes_programming_and_status_survives_restore() {
             .record_test_write(PhysicalAddress(0x300 + index as u32), byte)
             .unwrap();
     }
-    run(&mut machine, started);
+    run(&mut machine, dma_started);
+    assert!(!machine.cartridge_save_busy());
+    run(&mut machine, started - dma_started - 1);
+    assert!(!machine.cartridge_save_busy());
+    run(&mut machine, 1);
     let pending = machine.snapshot();
     let mut digest = None;
     let mut saved = None;
     for _ in 0..2 {
+        assert!(machine.cartridge_save_busy());
         let before_completion = started + 28_123;
         run(&mut machine, before_completion - started);
+        assert!(machine.cartridge_save_busy());
         assert_eq!(
             machine.cartridge_flashram().unwrap()[0x9180..0x9188],
             [0xff; 8]
         );
         run(&mut machine, 1);
+        assert!(!machine.cartridge_save_busy());
         assert_eq!(
             machine.cartridge_flashram().unwrap()[0x9180..0x9188],
             pattern
@@ -337,6 +345,49 @@ fn flash_page_dma_precedes_programming_and_status_survives_restore() {
     assert_eq!(
         restarted.observe_bytes(PhysicalAddress(0x200), 8),
         Some(pattern.as_slice())
+    );
+}
+
+#[test]
+fn flash_erase_is_busy_from_confirmation_until_commit() {
+    let mut program = setup();
+    command(&mut program, 0x3c00_0000); // Chip erase setup
+    let erase_setup = program.len() as u64;
+    command(&mut program, 0x7800_0000); // Confirm erase
+    let erase_started = program.len() as u64;
+    program.extend([
+        0x400c_8000, // mfc0 t4, Config
+        0x398c_0001, // xori t4, t4, 1 (K0=2 to K0=3)
+        0x408c_8000, // mtc0 t4, Config
+        0x3c0c_8000, // lui t4, $8000
+        0x0180_0008, // jr t4, enter an idle loop in cached RDRAM
+        0,
+    ]);
+
+    let mut machine = load(&program, Box::new([0x36; SAVE_BYTES]));
+    let idle = [0x1000_ffff_u32.to_be_bytes(), 0_u32.to_be_bytes()]; // b .; nop
+    for (offset, byte) in idle.into_iter().flatten().enumerate() {
+        machine
+            .record_test_write(PhysicalAddress(offset as u32), byte)
+            .unwrap();
+    }
+    run(&mut machine, erase_setup);
+    assert!(!machine.cartridge_save_busy());
+    run(&mut machine, erase_started - erase_setup);
+    assert!(machine.cartridge_save_busy());
+
+    // Nominal upper bound of 300 ms at 93.75 MHz from the confirm store.
+    run(&mut machine, 28_125_000 - 2);
+    assert!(machine.cartridge_save_busy());
+    assert_eq!(machine.cartridge_flashram().unwrap()[0], 0x36);
+    run(&mut machine, 1);
+    assert!(!machine.cartridge_save_busy());
+    assert!(
+        machine
+            .cartridge_flashram()
+            .unwrap()
+            .iter()
+            .all(|&b| b == 0xff)
     );
 }
 

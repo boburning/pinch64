@@ -33,6 +33,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QStringList archiveGames READ archiveGames NOTIFY pendingChanged)
     Q_PROPERTY(bool returnFailed READ returnFailed NOTIFY statusChanged)
     Q_PROPERTY(bool saveConflict READ saveConflict NOTIFY statusChanged)
+    Q_PROPERTY(bool saveProgramming READ saveProgramming NOTIFY statusChanged)
     Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
     Q_PROPERTY(bool controllerPauseAvailable READ controllerPauseAvailable NOTIFY statusChanged)
     Q_PROPERTY(bool pauseOnDisconnect READ pauseOnDisconnect WRITE setPauseOnDisconnect NOTIFY statusChanged)
@@ -113,6 +114,7 @@ public:
     QStringList archiveGames() const { return m_archiveGames; }
     bool returnFailed() const;
     bool saveConflict() const { return m_view.conflicts != 0; }
+    bool saveProgramming() const { return m_view.saveProgramming; }
     bool saveBlocked() const { return m_view.saveBlocked; }
     bool controllerPauseAvailable() const { return m_view.controllerPauseAvailable; }
     int requestedMemoryMiB() const { return m_view.requestedMemoryMiB; }
@@ -164,6 +166,7 @@ public:
     Q_INVOKABLE void pause();
     Q_INVOKABLE void resume();
     Q_INVOKABLE void endSession();
+    Q_INVOKABLE void endDuringSave();
     Q_INVOKABLE void captureState();
     Q_INVOKABLE void loadState();
     Q_INVOKABLE bool restartGame();

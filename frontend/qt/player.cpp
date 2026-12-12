@@ -763,7 +763,12 @@ void PlayerModel::resume()
 
 void PlayerModel::endSession()
 {
-    request(m_player && pinch_player_return(m_player.get()));
+    request(m_player && pinch_player_return(m_player.get(), false));
+}
+
+void PlayerModel::endDuringSave()
+{
+    request(m_player && pinch_player_return(m_player.get(), true));
 }
 
 QStringList PlayerModel::gamepadNames() const
@@ -900,6 +905,7 @@ void PlayerModel::poll(bool serviceIo)
         emit gamepadActivityChanged();
     if (m_view.recovery != old.recovery || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || std::memcmp(m_view.saveDigest, old.saveDigest, sizeof m_view.saveDigest) != 0
+        || m_view.saveProgramming != old.saveProgramming
         || m_view.saveBlocked != old.saveBlocked || m_view.conflicts != old.conflicts
         || m_view.writes.full != old.writes.full || m_view.writes.unconfirmed != old.writes.unconfirmed
         || m_view.writes.other != old.writes.other

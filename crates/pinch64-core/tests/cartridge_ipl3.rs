@@ -891,6 +891,8 @@ fn check_flashram_cold_restart(
         0x3c0b_a500,
         0x356b_0123,
         0xad2b_0000, // program page $123
+    ];
+    let wait_for_program = [
         0x9d54_0000, // lwu s4, first busy status (MX29L1100 has a stale upper halfword)
         0x8d56_0000, // s6 = busy status after the stale halfword has been read
         0x8d52_0000, // s2 = status while waiting for the program to complete
@@ -899,8 +901,13 @@ fn check_flashram_cold_restart(
         0,
     ];
     let mut payload = read_page.to_vec();
-    payload.extend([0x160e_0000 | (program_page.len() as u32 + 1), 0]); // bne s0, t6, end
+    payload.extend([
+        0x160e_0000 | ((program_page.len() + wait_for_program.len()) as u32 + 1),
+        0,
+    ]); // bne s0, t6, end
     payload.extend(program_page);
+    let programming = VirtualAddress(0xffff_ffff_8000_2400 + 4 * payload.len() as u64);
+    payload.extend(wait_for_program);
     let end = VirtualAddress(0xffff_ffff_8000_2400 + 4 * payload.len() as u64);
     payload.push(0);
     let mut rom = production_ipl3_rom(&payload);
@@ -914,8 +921,27 @@ fn check_flashram_cold_restart(
     let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
     let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
     assert_eq!(first.observe_cpu().pc, IPL3_ENTRY);
+    assert!(!first.cartridge_save_busy());
+    let before_commit = first.run(RunRequest {
+        stop_at: Some(programming),
+        ..request
+    });
+    assert_eq!(
+        before_commit.exit,
+        ExecutionExit::ReachedPc,
+        "{before_commit:?}"
+    );
+    assert!(first.cartridge_save_busy());
+    assert!(
+        first
+            .cartridge_flashram()
+            .unwrap()
+            .iter()
+            .all(|&b| b == 0xff)
+    );
     let first_run = first.run(request);
     assert_eq!(first_run.exit, ExecutionExit::ReachedPc, "{first_run:?}");
+    assert!(!first.cartridge_save_busy());
     let cpu = first.observe_cpu();
     assert_eq!(cpu.register(21), Some(silicon_id), "FlashRAM silicon ID");
     assert_eq!(cpu.register(16), Some(u64::MAX));
@@ -951,7 +977,8 @@ fn check_flashram_cold_restart(
         Some(record.as_slice())
     );
     assert_eq!(restarted.cartridge_flashram(), Some(committed));
-    assert!(restart.retired < first_run.retired);
+    assert!(!restarted.cartridge_save_busy());
+    assert!(restart.retired < before_commit.retired + first_run.retired);
 }
 
 #[test]
@@ -1082,6 +1109,7 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
     };
     let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
     let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    assert!(!first.cartridge_save_busy());
     assert!(first.set_controller(ControllerState {
         buttons: 0x8129,
         x: -93,
@@ -1098,6 +1126,7 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
         "{before_commit:?}"
     );
     assert_eq!(first.observe_cpu().register(18), Some(0x80));
+    assert!(first.cartridge_save_busy());
     assert!(first.last_controller_sample().is_some());
     assert!(
         first
@@ -1119,6 +1148,7 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
     assert!(replay.set_controller(ControllerState::default()));
     let first_run = first.run(request);
     assert_eq!(first_run.exit, ExecutionExit::ReachedPc, "{first_run:?}");
+    assert!(!first.cartridge_save_busy());
     assert_eq!(replay.run(request), first_run);
     assert_eq!(first.state_digest(), replay.state_digest());
     let cpu = first.observe_cpu();
@@ -1156,6 +1186,7 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
         Some(RECORD.as_slice())
     );
     assert_eq!(restarted.cartridge_eeprom_bytes(), Some(committed));
+    assert!(!restarted.cartridge_save_busy());
     assert!(restart.retired < before_commit.retired + first_run.retired);
 }
 

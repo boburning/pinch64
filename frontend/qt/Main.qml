@@ -204,7 +204,7 @@ ApplicationWindow {
         if (home) {
             closeAfterReturn = false
             close()
-        } else if (player.returnFailed) {
+        } else if (player.returnFailed || player.saveProgramming) {
             closeAfterReturn = false
         } else {
             player.endSession()
@@ -623,8 +623,16 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(510, window.width - 6 * Theme.space)
         height: Math.min(implicitHeight, window.height - 4 * Theme.space)
+        onEndConfirmed: copy => {
+            if (copy) {
+                saveCopyPicker.endAfterCopy = true
+                saveCopyPicker.open()
+            } else {
+                window.player.endDuringSave()
+            }
+        }
         onClosed: {
-            window.focusRestoreTarget = progressButton
+            window.focusRestoreTarget = window.player.saveProgramming ? returnButton : progressButton
             window.requestFocusRestore()
         }
     }
@@ -1247,13 +1255,26 @@ ApplicationWindow {
                 }
                 Basic.Label {
                     Layout.fillWidth: true
+                    id: pauseProblem
                     objectName: "pauseProblem"
-                    visible: player.problem.length > 0
-                    text: player.problem
+                    visible: window.player.problem.length > 0
+                    text: window.player.problem
                     textFormat: Text.PlainText
                     color: Theme.error
                     wrapMode: Text.Wrap
-                    onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                    onTextChanged: if (visible) Accessible.announce(pauseProblem.text, Accessible.Polite)
+                }
+                Basic.Label {
+                    Layout.fillWidth: true
+                    objectName: "saveProgrammingWarning"
+                    visible: window.player.saveProgramming
+                    text: window.player.phase === PlayerModel.Paused
+                        ? qsTr("The cartridge is still saving. Resume the game to let saving finish.")
+                        : qsTr("The game stopped during a cartridge save. Ending will lose the unfinished write.")
+                    color: Theme.error
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
+                    onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
                 }
                 PlayerButton {
                     id: resumeButton
@@ -1285,8 +1306,9 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         enabled: !window.busy
                         text: player.pending === PlayerModel.Returning ? qsTr("Ending session…")
+                            : window.player.saveProgramming ? qsTr("End session…")
                             : player.saveBlocked ? qsTr("Retry save and end session") : qsTr("End session")
-                        onClicked: player.endSession()
+                        onClicked: window.player.saveProgramming ? progressDialog.confirmEnd(false) : window.player.endSession()
                     }
                 }
                 Flow {
@@ -1350,6 +1372,10 @@ ApplicationWindow {
                         text: qsTr("Copy saves and end…")
                         Accessible.description: qsTr("End only after copying current saves. Leave profile files unchanged.")
                         onClicked: {
+                            if (window.player.saveProgramming) {
+                                progressDialog.confirmEnd(true)
+                                return
+                            }
                             saveCopyPicker.endAfterCopy = true
                             saveCopyPicker.open()
                         }
