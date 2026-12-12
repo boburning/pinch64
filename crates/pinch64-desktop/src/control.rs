@@ -240,7 +240,10 @@ enum Command {
         fields: u64,
     },
     StepAt(StepRequest),
-    Observe,
+    Observe {
+        #[serde(default)]
+        state_digest: bool,
+    },
     ReadMemory {
         address: u32,
         length: usize,
@@ -864,6 +867,7 @@ impl Control {
                 reply["step_at"] = json!(true);
                 reply["max_step"] = json!(MAX_STEP);
                 reply["checkpoints"] = json!(true);
+                reply["state_digest"] = json!(true);
                 reply["controller_polls"] = json!(true);
                 reply["quit_completion"] = json!(true);
                 reply["engine"] = json!(view.engine());
@@ -987,8 +991,11 @@ impl Control {
                     Err("checkpoint unavailable at this renderer boundary".into())
                 }
             }
-            Command::Observe => {
+            Command::Observe { state_digest } => {
                 let mut reply = observe(view, &client.pads);
+                if state_digest {
+                    reply["state_digest"] = json!(hex(&view.session.machine().state_digest()));
+                }
                 reply["session"] = json!(self.session);
                 reply["last_step"] = json!(self.last_step);
                 reply["last_reset"] = json!(self.last_reset);
@@ -1004,8 +1011,7 @@ impl Control {
                         .machine()
                         .observe_bytes(PhysicalAddress(address), length)
                         .map(|bytes| {
-                            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-                            json!({ "address": address, "bytes": hex, "field": view.field, "timeline": view.timeline })
+                            json!({ "address": address, "bytes": hex(bytes), "field": view.field, "timeline": view.timeline })
                         })
                         .ok_or_else(|| format!("{length} bytes at {address:#x} are not observable"))
                 }
@@ -1262,6 +1268,10 @@ fn ports_json(gamepads: Option<&Gamepads>, pads: &[Pad]) -> Value {
         })
         .collect();
     json!(ports)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn observe(view: &View<'_>, pads: &[Pad]) -> Value {

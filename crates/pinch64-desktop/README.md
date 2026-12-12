@@ -364,6 +364,18 @@ within the same session and timeline. After replacement the window goes black,
 and screenshots are refused until a new image is presented. Field numbers,
 image serials and cumulative audio counters continue across timelines.
 
+When `hello.state_digest` is true, `{"op":"observe","state_digest":true}`
+also returns `state_digest`, the core's canonical machine SHA-256 in
+lowercase hex. At the boundary after a field, compare it with the second
+column of that field's `--trace` row. The response names the **next**
+field. Omit the flag or set it to false to skip hashing guest memory and
+omit the result. Older builds may ignore the flag.
+
+Use matching builds, content, initial media, renderer and device. Compare
+corresponding guest boundaries across a restore using the receipt and guest
+ticks, since the field counter keeps advancing. A matching digest alone
+does not establish renderer continuation, delivered PCM or durable files.
+
 **Check the backend before stepping**
 
 Read `engine` and `renderer` in `hello` or `observe` before sending input.
@@ -465,6 +477,7 @@ Keep copies of saves and Paks you want to retain.
 `hello.checkpoints` advertises the commands. One in-memory control slot
 survives reconnects and resets until replaced or the process exits.
 F5 and F7 use a separate slot. Check the renderer and halt status separately.
+The comparison below requires `hello.state_digest` and unchanged input.
 A successful capture from a session without a renderer does not establish
 rendered continuation.
 
@@ -479,11 +492,15 @@ def boundary(s, request):
 capture = boundary(s, 11)
 saved = s.call("checkpoint", **capture)["checkpoint"]
 first = s.step(4)
+expected = s.call("observe", state_digest=True)
 load = boundary(s, 12)
 assert load["revision"] == saved["revision"]
 restored = s.call("restore", **load)["restore"]
 assert restored["guest_ticks"] == saved["guest_ticks"]
 again = s.step(4)
+actual = s.call("observe", state_digest=True)
+assert actual["guest_ticks"] == expected["guest_ticks"]
+assert actual["state_digest"] == expected["state_digest"]
 ```
 
 Both operations require the current session, timeline, next field and

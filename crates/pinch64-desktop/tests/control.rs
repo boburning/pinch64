@@ -1324,17 +1324,26 @@ fn poll_receipts_follow_each_field_and_clear_on_restore_and_reset() {
 fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() {
     let dir = out_dir("desktop-control-checkpoints");
     let pcm = dir.join("guest.pcm");
+    let trace = dir.join("guest.trace");
     let desktop = Desktop::launch(
         &dir,
         "audio",
         &audio_probe_with(|i| (i << 16) | (0x2000 + i)),
-        &["--audio-dump", pcm.to_str().unwrap()],
+        &[
+            "--audio-dump",
+            pcm.to_str().unwrap(),
+            "--trace",
+            trace.to_str().unwrap(),
+        ],
     );
     let (mut client, hello) = desktop.client();
     let session = &hello["session"];
     assert_eq!(hello["checkpoints"], true);
+    assert_eq!(hello["state_digest"], true);
     let observe = json!({ "op": "observe" });
+    let observe_digest = json!({ "op": "observe", "state_digest": true });
     let initial = client.ok(observe.clone());
+    assert!(initial.get("state_digest").is_none());
     assert_eq!(initial.get("checkpoint"), Some(&Value::Null));
     assert_eq!(initial.get("last_restore"), Some(&Value::Null));
     client.error(slot_request("restore", &initial, 0, 40));
@@ -1353,7 +1362,16 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
 
     // Replace the boot checkpoint midway through the AI transfer.
     client.step(1);
-    let split = client.ok(observe.clone());
+    let split = client.ok(observe_digest.clone());
+    let split_digest = split["state_digest"].as_str().unwrap();
+    assert_eq!(split_digest.len(), 64);
+    assert!(
+        split_digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    let without_digest = client.ok(json!({ "op": "observe", "state_digest": false }));
+    assert!(without_digest.get("state_digest").is_none());
     assert!(split["guest_ticks"].as_u64().unwrap() > 0, "{split}");
     let played = split["audio"]["guest"]["total_frames"].as_u64().unwrap() as u32;
     assert!((1..AUDIO_FRAMES).contains(&played));
@@ -1366,7 +1384,8 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
     assert_eq!(client.ok(second)["checkpoint"], second_receipt);
 
     let uninterrupted = client.step(4);
-    let before = client.ok(observe.clone());
+    let before = client.ok(observe_digest.clone());
+    assert_ne!(before["state_digest"], split_digest);
     assert_eq!(before["field"], 5);
     assert_eq!(before["audio"]["guest"]["total_frames"], AUDIO_FRAMES);
     assert_eq!(before["checkpoint"], second_receipt);
@@ -1385,7 +1404,7 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
             client.error(request);
         }
     }
-    let unchanged = client.ok(observe.clone());
+    let unchanged = client.ok(observe_digest.clone());
     for key in [
         "field",
         "timeline",
@@ -1395,6 +1414,7 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
         "image_field",
         "checkpoint",
         "last_restore",
+        "state_digest",
     ] {
         assert_eq!(unchanged[key], before[key], "{key}: {unchanged}");
     }
@@ -1414,7 +1434,8 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
     assert_eq!(reconnected["field"], 5);
     client.error(restore);
     client.error(slot_request("checkpoint", &before, 2, 45));
-    let paused = client.ok(observe.clone());
+    let paused = client.ok(observe_digest.clone());
+    assert_eq!(paused["state_digest"], split_digest);
     assert_eq!(paused["last_restore"], receipt);
     assert_eq!(paused["checkpoint"], second_receipt);
     for key in ["field", "timeline", "guest_ticks", "halted"] {
@@ -1444,7 +1465,8 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
         assert_eq!(restored["outcome"], original["outcome"]);
         assert_eq!(restored["audio"], original["audio"]);
     }
-    let continued = client.ok(observe);
+    let continued = client.ok(observe_digest);
+    assert_eq!(continued["state_digest"], before["state_digest"]);
     assert_eq!(continued["field"], 9);
     assert_eq!(continued["guest_ticks"], before["guest_ticks"]);
     assert_eq!(continued["audio"]["guest"]["total_frames"], total);
@@ -1454,6 +1476,12 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
         assert_eq!(fresh["timeline"], 1);
     }
     desktop.quit(&mut client);
+    let traced = std::fs::read_to_string(trace).unwrap();
+    let first_field = traced.lines().next().unwrap();
+    assert_eq!(
+        first_field.split_ascii_whitespace().nth(1),
+        Some(split_digest)
+    );
 
     // The ROM submits an ascending stereo ramp once. After restoring,
     // the dump must repeat only the suffix from the in-flight AI transfer.
