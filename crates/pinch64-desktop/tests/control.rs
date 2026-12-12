@@ -646,6 +646,147 @@ fn a_client_that_disconnects_leaves_no_pads_or_held_input() {
     );
 }
 
+fn step_at_request(state: &Value, request: u64, fields: u64) -> Value {
+    json!({
+        "op": "step_at", "session": state["session"], "timeline": state["timeline"],
+        "field": state["field"], "request": request, "fields": fields,
+    })
+}
+
+#[test]
+fn guarded_steps_keep_their_receipts_and_request_order_across_reconnect_and_reset() {
+    let dir = out_dir("desktop-control-step-at");
+    let desktop = Desktop::launch(&dir, "step-at", &probe(false, false), &[]);
+    let (mut client, hello) = desktop.client();
+    let observe = json!({ "op": "observe" });
+    let session = &hello["session"];
+    assert_eq!(hello["step_at"], true);
+    assert_eq!(
+        client.ok(observe.clone()).get("last_step"),
+        Some(&Value::Null)
+    );
+
+    let step = client.ok(step_at_request(&hello, 0, 2));
+    assert_eq!(step["stop"], "fields");
+    assert_eq!(step["ran"], 2);
+    assert_eq!(step["next_field"], 2);
+    assert_eq!(step["fields"].as_array().unwrap().len(), 2);
+    for field in 0..2 {
+        assert_eq!(step["fields"][field]["field"], field);
+        assert_eq!(step["fields"][field]["timeline"], 0);
+    }
+    assert!(step["files"].is_array());
+    let first_receipt = json!({
+        "session": session, "timeline": 0, "field": 0, "request": 0,
+        "fields": 2, "ran": 2, "next_field": 2, "stop": "fields",
+    });
+    assert_eq!(step["step"], first_receipt);
+    let after_first = client.ok(observe.clone());
+    assert_eq!(after_first["last_step"], first_receipt);
+
+    // Wait for the reply to become readable, then abandon it and reconnect.
+    let lost = step_at_request(&after_first, 42, 1);
+    writeln!(client.writer, "{lost}").unwrap();
+    assert_eq!(client.writer.peek(&mut [0]).unwrap(), 1);
+    client.writer.shutdown(std::net::Shutdown::Write).unwrap();
+    std::io::copy(&mut client.reader, &mut std::io::sink()).unwrap();
+    drop(client);
+
+    let (mut client, reconnected) = desktop.client();
+    assert_eq!(&reconnected["session"], session);
+    assert_eq!(reconnected["field"], 3);
+    let receipt = json!({
+        "session": session, "timeline": 0, "field": 2, "request": 42,
+        "fields": 1, "ran": 1, "next_field": 3, "stop": "fields",
+    });
+    let after_lost = client.ok(observe.clone());
+    assert_eq!(after_lost["last_step"], receipt);
+    client.error(lost);
+    client.error(step_at_request(&after_lost, 42, 1));
+    client.error(step_at_request(&after_lost, 41, 1));
+
+    let legacy = client.step(1);
+    assert!(legacy.get("step").is_none());
+    let before_reset = client.ok(observe.clone());
+    assert_eq!(before_reset["field"], 4);
+    assert_eq!(before_reset["last_step"], receipt);
+    client.ok(json!({ "op": "reset", "session": session, "timeline": 0, "request": 42 }));
+    let current = client.ok(observe.clone());
+    assert_eq!(current["timeline"], 1);
+    assert_eq!(current["last_step"], receipt);
+    client.error(step_at_request(&current, 42, 1));
+
+    let valid = step_at_request(&current, u64::MAX, 1);
+    for key in ["session", "timeline", "field", "request", "fields"] {
+        let mut invalid = valid.clone();
+        invalid.as_object_mut().unwrap().remove(key);
+        client.error(invalid);
+    }
+    for (key, wrong) in [
+        ("session", json!("different-session")),
+        ("timeline", before_reset["timeline"].clone()),
+        ("field", after_lost["field"].clone()),
+        ("request", json!(-1)),
+        ("fields", json!(0)),
+        ("fields", json!(601)),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[key] = wrong;
+        client.error(invalid);
+    }
+    let unchanged = client.ok(observe);
+    for key in ["field", "timeline", "guest_ticks", "last_step"] {
+        assert_eq!(unchanged[key], current[key], "{key}: {unchanged}");
+    }
+    let step = client.ok(step_at_request(&current, 43, 1));
+    assert_eq!(
+        step["step"],
+        json!({
+            "session": session, "timeline": 1, "field": 4, "request": 43,
+            "fields": 1, "ran": 1, "next_field": 5, "stop": "fields",
+        })
+    );
+    desktop.quit(&mut client);
+}
+
+#[test]
+fn a_disconnected_guarded_step_records_its_completed_prefix() {
+    let dir = out_dir("desktop-control-step-at-disconnect");
+    let desktop = Desktop::launch_paced(&dir, "step-at", &probe(false, false), &[]);
+    let (mut first, hello) = desktop.client();
+    first.step(1);
+    let observe = json!({ "op": "observe" });
+    let before = first.ok(observe.clone());
+    let request = step_at_request(&before, 7, 600);
+    writeln!(first.writer, "{request}").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    first.writer.shutdown(std::net::Shutdown::Write).unwrap();
+    let cancelled = first.reply();
+    assert_eq!(cancelled["ok"], false, "{cancelled}");
+    assert_eq!(cancelled["error"], "the step was cancelled: disconnected");
+    drop(first);
+
+    let (mut second, reconnected) = desktop.client();
+    let next_field = reconnected["field"].as_u64().unwrap();
+    assert!(
+        (2..601).contains(&next_field),
+        "cancelled mid-step: {reconnected}"
+    );
+    let paused = second.ok(observe);
+    assert_eq!(
+        paused["last_step"],
+        json!({
+            "session": hello["session"], "timeline": 0, "field": 1, "request": 7,
+            "fields": 600, "ran": next_field - 1, "next_field": next_field, "stop": "cancelled",
+        })
+    );
+    second.error(step_at_request(&paused, 7, 1));
+    let resumed = second.ok(step_at_request(&paused, 8, 1));
+    assert_eq!(resumed["fields"][0]["field"], next_field);
+    assert_eq!(resumed["next_field"], next_field + 1);
+    desktop.quit(&mut second);
+}
+
 #[test]
 fn sessions_are_isolated() {
     let dir = out_dir("desktop-control-isolated");
