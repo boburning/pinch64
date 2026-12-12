@@ -239,15 +239,70 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
 }
 
 #[test]
+fn vi_memory_follows_each_field_origin_without_a_renderer() {
+    const NEXT_ORIGIN: u32 = FB + 0x15;
+    let mut code = vec![0x3c08_a010]; // lui t0, uncached FB
+    code.extend(store(0, 0x0102_03ff));
+    code.extend(store(0x14, 0xffa0_b0c0));
+    code.extend(video());
+    code.extend(store(0x0c, 0x100)); // VI_V_INTR
+    // V_START is 37, so the first active line starts at VI_CURRENT = 36.
+    // Switch origins one line later, in time for the second field.
+    code.extend([
+        0x240a_0026, // addiu t2, zero, 38
+        0x8d09_0010, // poll: lw t1, VI_CURRENT(t0)
+        0x152a_fffe, // bne t1, t2, poll
+        0,
+    ]);
+    code.extend(store(0x04, NEXT_ORIGIN));
+    code.extend(IDLE);
+
+    let scratch = Scratch::new("vi-memory");
+    let rom = scratch.file("switch-origin.z64", &image(&code, &[]));
+    let (output, mut observed) = run_json(&rom, &["--fields", "2", "--vi-memory", "0x3"]);
+    assert!(output.status.success(), "{observed}");
+    assert_eq!(observed["renderer"], Value::Null);
+    let fields = observed["fields"].as_array_mut().unwrap();
+    assert_eq!(fields.len(), 2);
+    // The second origin points one byte into the second word.
+    for (field, (origin, bytes)) in fields
+        .iter_mut()
+        .zip([(FB, [1, 2, 3]), (NEXT_ORIGIN, [0xa0, 0xb0, 0xc0])])
+    {
+        assert_eq!(field["outcome"], "field");
+        let vi_memory = field.as_object_mut().unwrap().remove("vi_memory").unwrap();
+        let origin = format!("0x{origin:08X}");
+        assert_eq!(
+            vi_memory,
+            serde_json::json!({
+                "physical": origin.as_str(),
+                "length": 3,
+                "sha256": sha256_hex(&bytes),
+                "registers": [
+                    "0x00003302", origin.as_str(), "0x00000280", "0x00000100",
+                    "0x00000024", "0x03E52239", "0x0000020D", "0x00000C15",
+                    "0x0C150C15", "0x006C02EC", "0x002501FF", "0x000E0204",
+                    "0x00000400", "0x00000400",
+                ],
+            })
+        );
+    }
+    let (output, baseline) = run_json(&rom, &["--fields", "2"]);
+    assert!(output.status.success(), "{baseline}");
+    assert_eq!(observed, baseline);
+}
+
+#[test]
 fn rdp_work_without_a_renderer_halts_and_fails() {
     let scratch = Scratch::new("halt");
     let rom = scratch.file("rect.z64", &rectangle_image());
-    let (output, json) = run_json(&rom, &["--fields", "3"]);
+    let (output, json) = run_json(&rom, &["--fields", "3", "--vi-memory", "4"]);
     assert_eq!(output.status.code(), Some(1));
     // The DPC_END store is unsupported without a renderer, before any field.
     let fields = json["fields"].as_array().unwrap();
     assert_eq!(fields.len(), 1);
     assert_eq!(fields[0]["outcome"], "halted");
+    assert!(fields[0].get("vi_memory").is_none());
     assert_eq!(json["halt"]["kind"], "unsupported_address");
     assert_eq!(json["halt"]["detail"], "Store at 0xFFFFFFFFA4100004");
     // The IPL3 enters the payload at KSEG0 0x8000_0400. `submit` follows the
@@ -290,6 +345,11 @@ fn a_blank_vi_reports_no_field_in_text() {
         format!("Memory 0x00000400+0x8 {}", sha256_hex(&idle))
     );
     assert!(lines[6].starts_with("State digest "));
+
+    let (output, json) = run_json(&rom, &["--fields", "1", "--vi-memory", "4"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(json["fields"][0]["outcome"], "no_field");
+    assert!(json["fields"][0].get("vi_memory").is_none());
 }
 
 /// 64 stereo frames: left counts up from 0, right is its negation scaled.
@@ -449,6 +509,18 @@ fn bad_arguments_are_rejected() {
         let output = pinch64(&["cartridge", "run", "--fields", "1", "--memory", range, rom]);
         assert_eq!(output.status.code(), Some(2), "{range}");
     }
+    for length in ["0", "0x0", "no", "0x+10", "0x100000000"] {
+        let output = pinch64(&[
+            "cartridge",
+            "run",
+            "--fields",
+            "1",
+            "--vi-memory",
+            length,
+            rom,
+        ]);
+        assert_eq!(output.status.code(), Some(2), "{length}");
+    }
     let output = pinch64(&["cartridge", "run", "--fields", "0", rom]);
     assert_eq!(output.status.code(), Some(2));
     let output = pinch64(&[
@@ -485,6 +557,15 @@ fn bad_arguments_are_rejected() {
     );
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["memory"][0]["sha256"], Value::Null);
+    // Reading 8 MiB from a nonzero origin crosses the end of RDRAM.
+    let (output, json) = run_json(Path::new(rom), &["--fields", "1", "--vi-memory", "8388608"]);
+    assert_eq!(output.status.code(), Some(1));
+    let field = &json["fields"][0];
+    assert_eq!(field["outcome"], "field");
+    assert_eq!(field["vi_memory"]["physical"], "0x00100000");
+    assert_eq!(field["vi_memory"]["length"], 8_388_608);
+    assert_eq!(field["vi_memory"]["sha256"], Value::Null);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not observable"));
     #[cfg(not(feature = "rdp"))]
     {
         let output = pinch64(&["cartridge", "run", "--fields", "1", "--render", rom]);
@@ -551,6 +632,8 @@ mod rendered {
             FRAMEBUFFER,
             "--memory",
             "0x300000:4",
+            "--vi-memory",
+            "307200",
         ];
         let (reference, expected) = run_json(&rom, &args);
         let (native, mut actual) =
@@ -598,6 +681,8 @@ mod rendered {
                 "--render",
                 "--memory",
                 FRAMEBUFFER,
+                "--vi-memory",
+                "307200",
                 "--scanout",
                 &picture_arg,
             ],
@@ -608,10 +693,8 @@ mod rendered {
         assert_eq!(json["halt"], Value::Null);
         assert_eq!(json["scanout_written"], true);
         // The renderer's RDRAM effects are guest memory.
-        assert_eq!(
-            json["memory"][0]["sha256"],
-            sha256_hex(&expected_framebuffer(true)).as_str()
-        );
+        let expected_digest = sha256_hex(&expected_framebuffer(true));
+        assert_eq!(json["memory"][0]["sha256"], expected_digest);
 
         let fields = json["fields"].as_array().unwrap();
         assert_eq!(fields.len(), 3);
@@ -619,6 +702,9 @@ mod rendered {
             assert_eq!(field["outcome"], "field");
             assert_eq!(field["scanout"]["width"], WIDTH);
             assert_eq!(field["scanout"]["height"], HEIGHT);
+            assert_eq!(field["vi_memory"]["physical"], "0x00100000");
+            assert_eq!(field["vi_memory"]["length"], 307_200);
+            assert_eq!(field["vi_memory"]["sha256"], expected_digest);
         }
         // The guest draws once before it programs the VI, so every field
         // shows the same picture.
@@ -675,7 +761,15 @@ mod rendered {
         // A second process reports the same digests.
         let (_, again) = run_json(
             &rom,
-            &["--fields", "3", "--render", "--memory", FRAMEBUFFER],
+            &[
+                "--fields",
+                "3",
+                "--render",
+                "--memory",
+                FRAMEBUFFER,
+                "--vi-memory",
+                "307200",
+            ],
         );
         assert_eq!(again["fields"], json["fields"]);
         assert_eq!(again["memory"], json["memory"]);
