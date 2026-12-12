@@ -728,14 +728,59 @@ impl Cop1 {
         let result = if format.is_nan(left) || format.is_nan(right) {
             Status::INVALID_OP.and(format.default_nan())
         } else if single {
-            format
-                .rounded_binary::<Single, IeeeFloat<ExtendedSingle>>(left, right, round, operation)
+            if matches!(operation, BinaryOperation::Multiply)
+                && round == Round::NearestTiesToEven
+                && let Some(result) = Self::mul_single_nearest_normal(left as u32, right as u32)
+            {
+                result
+            } else {
+                format.rounded_binary::<Single, IeeeFloat<ExtendedSingle>>(
+                    left, right, round, operation,
+                )
+            }
         } else {
             format
                 .rounded_binary::<Double, IeeeFloat<ExtendedDouble>>(left, right, round, operation)
         };
 
         self.write_computation_result(destination, &format, round, result)
+    }
+
+    /// Multiply normal binary32 operands using an exact 48-bit significand
+    /// product. The exponent margin leaves room for normalization and rounding.
+    fn mul_single_nearest_normal(left: u32, right: u32) -> Option<StatusAnd<u64>> {
+        const FRACTION_BITS: u32 = 23;
+        const HIDDEN_BIT: u32 = 1 << FRACTION_BITS;
+        const FRACTION_MASK: u32 = HIDDEN_BIT - 1;
+        let left_exp = ((left >> FRACTION_BITS) & 0xff) as i32;
+        let right_exp = ((right >> FRACTION_BITS) & 0xff) as i32;
+        let exponent = left_exp + right_exp - 127;
+        if !(1..=254).contains(&left_exp)
+            || !(1..=254).contains(&right_exp)
+            || !(2..=251).contains(&exponent)
+        {
+            return None;
+        }
+
+        let left_significand = u64::from(HIDDEN_BIT | (left & FRACTION_MASK));
+        let right_significand = u64::from(HIDDEN_BIT | (right & FRACTION_MASK));
+        let product = left_significand * right_significand;
+        let normalize = u32::from(product >= 1 << 47);
+        let shift = FRACTION_BITS + normalize;
+        let retained = (product >> shift) as u32;
+        let midpoint = 1 << (shift - 1);
+        let discarded = product & ((1 << shift) - 1);
+        let round_up = discarded > midpoint || (discarded == midpoint && retained & 1 != 0);
+        let significand = retained + u32::from(round_up);
+        let rounded_exponent = exponent as u32 + normalize + (significand >> 24);
+        let sign = (left ^ right) & 0x8000_0000;
+        let result = sign | (rounded_exponent << FRACTION_BITS) | (significand & FRACTION_MASK);
+        let status = if discarded == 0 {
+            Status::OK
+        } else {
+            Status::INEXACT
+        };
+        Some(status.and(u64::from(result)))
     }
 
     fn write_computation_result(

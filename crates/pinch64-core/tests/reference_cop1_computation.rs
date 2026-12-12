@@ -1062,6 +1062,16 @@ fn mul_div_set_the_guest_flags_for_signed_zero_and_all_range_boundaries() {
     // Adjacent-normal and power-of-two inputs make these products and
     // divisions independently reproducible against pinned SoftFloat.
     let cases = [
+        // The exact tie lies between +1 and +2 ULPs above 1.5, with a
+        // negative sign. Nearest-even selects the second neighbor.
+        (
+            0x4602_0082,
+            [0xbf80_0001, 0x3fc0_0000],
+            0,
+            0xbfc0_0002,
+            0x1004,
+        ),
+        (0x4602_0082, [0x3fc0_0000, 0x3fc0_0000], 0, 0x4010_0000, 0),
         (
             0x4602_0082,
             [0x0080_0000, 0x3f00_0000],
@@ -1167,9 +1177,10 @@ fn mul_div_set_the_guest_flags_for_signed_zero_and_all_range_boundaries() {
 #[test]
 fn mul_div_exceptions_preserve_the_operand_aliased_as_destination() {
     for (instruction, operands, control, cause) in [
+        (0x4602_0082, [0x3f80_0001, 0x3fc0_0000], 0x80, 0x1000), // Inexact enabled
         (0x4602_0083, [0x3f80_0000, 0x8000_0000], 0x400, 0x8000), // divide-by-zero enabled
-        (0x4602_0082, [0x7f80_0000, 0], 0x800, 0x1_0000),         // Invalid enabled
-        (0x4602_0082, [0x0080_0000, 0x3f7f_ffff], 0, 0x2_0000),   // tiny, FS clear
+        (0x4602_0082, [0x7f80_0000, 0], 0x800, 0x1_0000),        // Invalid enabled
+        (0x4602_0082, [0x0080_0000, 0x3f7f_ffff], 0, 0x2_0000),  // tiny, FS clear
         (
             0x4622_0082,
             [0x0010_0000_0000_0000, 0x0010_0000_0000_0000],
