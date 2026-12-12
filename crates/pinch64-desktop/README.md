@@ -328,6 +328,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
+| `step_at` | Advance only from a specified session, timeline and field. Keep a receipt across reconnects. |
 | `{"op":"reset","session":S,"timeline":T,"request":N}` | Cold boot on the specified timeline. Returns a `reset` receipt. See below. |
 | `checkpoint` | Replace the control session's in-memory checkpoint at the specified boundary. See below. |
 | `restore` | Load the specified checkpoint and start a new timeline. See below. |
@@ -366,6 +367,44 @@ is a CPU implementation. This identifies the guest renderer separately
 from SDL window presentation. Check again after a timeline change. A live
 device alone does not establish a new image or a running guest. Older
 adapters without these fields provide no backend observation.
+
+**Advance once across reconnects**
+
+When `hello.step_at` is true, use `step_at` for input or save work that
+must not run twice. With the Python client connected as `s`:
+
+```python
+state = s.call("observe")
+last = state["last_step"]
+batch = dict(session=state["session"], timeline=state["timeline"],
+             field=state["field"], request=0 if last is None else last["request"] + 1,
+             fields=2)
+reply = s.call("step_at", **batch)
+assert reply["step"] == s.call("observe")["last_step"]
+```
+
+Keep the entire batch before sending it. All five keys are required.
+`fields` has the same 1–600 bound as `step`. The session, timeline and next
+field must still match. Use an unsigned 64-bit `request` greater than
+every previous accepted `step_at` in this session, including before a
+reset or restore. This sequence is independent of reply IDs and other
+commands. A refusal leaves the receipt and sequence untouched.
+
+The ordinary step reply gains a compact `step` receipt containing those
+five keys plus `ran`, `next_field` and `stop`. A keyboard reset or load
+that replaces the timeline stops the batch with `timeline_changed` before
+any field runs on the replacement. The receipt identifies the starting
+timeline. Disconnecting cancels any remaining requests, recording
+`cancelled` and the executed prefix, possibly zero. Counts include halted
+and no-field requests. Inspect field outcomes separately.
+
+If the reply is lost, reconnect and check `observe` in the same session.
+`last_step` starts null and retains only the most recent accepted guarded
+batch once it ends. Compare the full batch identity. An identical retry
+cannot advance again, even if no fields ran. A later receipt can displace
+the evidence. Ordinary `step` has no retry protection and leaves this
+receipt alone. Never assume pads survived reconnect, or infer frame
+presentation, durable writes or a lost process's outcome from the count.
 
 **Reset and reconnect**
 

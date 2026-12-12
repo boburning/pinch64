@@ -239,6 +239,7 @@ enum Command {
     Step {
         fields: u64,
     },
+    StepAt(StepRequest),
     Observe,
     ReadMemory {
         address: u32,
@@ -526,10 +527,48 @@ enum Waiting {
     },
 }
 
+#[derive(Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct StepRequest {
+    session: String,
+    timeline: u64,
+    field: u64,
+    request: u64,
+    fields: u64,
+}
+
+#[derive(serde::Serialize)]
+struct StepReceipt {
+    #[serde(flatten)]
+    start: StepRequest,
+    stop: String,
+    ran: u64,
+    next_field: u64,
+}
+
 struct Step {
+    guard: Option<StepRequest>,
     id: Value,
     remaining: u64,
     fields: Vec<Value>,
+}
+
+impl Step {
+    // Publish the compact receipt before attempting to send the potentially
+    // large field list. Disconnect and failed sends must not lose progress.
+    fn record(&mut self, last: &mut Option<StepReceipt>, stop: &str) -> bool {
+        let Some(start) = self.guard.take() else {
+            return false;
+        };
+        let ran = self.fields.len() as u64;
+        *last = Some(StepReceipt {
+            next_field: start.field + ran,
+            start,
+            ran,
+            stop: stop.to_owned(),
+        });
+        true
+    }
 }
 
 struct Client {
@@ -558,6 +597,7 @@ pub struct Control {
     joysticks: JoystickSubsystem,
     identity: Value,
     session: String,
+    last_step: Option<StepReceipt>,
     last_reset: Option<Value>,
     last_restore: Option<Value>,
     // Independent of F5/F7. Keep the renderer and machine snapshot off
@@ -653,6 +693,7 @@ impl Control {
             identity,
             // A public run identifier, independent of the endpoint token.
             session: token(),
+            last_step: None,
             last_reset: None,
             last_restore: None,
             slot: None,
@@ -692,7 +733,22 @@ impl Control {
             let reply = client.resolve(waiting, view.gamepads.as_deref());
             client.send(reply);
         }
-        if client.step.is_some() {
+        if let Some(step) = &client.step {
+            // A keyboard reset or load can intervene on any event pump,
+            // including the one immediately after accepting the command.
+            if step
+                .guard
+                .as_ref()
+                .is_some_and(|start| start.timeline != view.timeline)
+            {
+                client.finish_step(
+                    "timeline_changed",
+                    view.field,
+                    (view.files)(),
+                    &mut self.last_step,
+                );
+                return Next::Pump;
+            }
             return Next::Run;
         }
         let next = loop {
@@ -803,6 +859,7 @@ impl Control {
                 reply["session"] = json!(self.session);
                 reply["field"] = json!(view.field);
                 reply["timeline"] = json!(view.timeline);
+                reply["step_at"] = json!(true);
                 reply["max_step"] = json!(MAX_STEP);
                 reply["checkpoints"] = json!(true);
                 reply["controller_polls"] = json!(true);
@@ -852,16 +909,25 @@ impl Control {
                 }
                 Ok(json!({}))
             }
-            Command::Step { fields } => {
-                if !(1..=MAX_STEP).contains(&fields) {
-                    Err(format!("fields is {fields}; a step runs 1 to {MAX_STEP}"))
+            Command::Step { fields } => client.start_step(&id, fields, None),
+            Command::StepAt(start) => {
+                if start.session != self.session {
+                    Err("step_at names a different session".into())
+                } else if start.timeline != view.timeline || start.field != view.field {
+                    Err(format!(
+                        "expected current timeline {} and field {}",
+                        view.timeline, view.field
+                    ))
+                } else if self
+                    .last_step
+                    .as_ref()
+                    .is_some_and(|last| start.request <= last.start.request)
+                {
+                    Err("step_at needs a newer request number".into())
+                } else if start.field.checked_add(start.fields).is_none() {
+                    Err("step_at field range overflows".into())
                 } else {
-                    client.step = Some(Step {
-                        id: id.clone(),
-                        remaining: fields,
-                        fields: Vec::new(),
-                    });
-                    Ok(Value::Null)
+                    client.start_step(&id, start.fields, Some(start))
                 }
             }
             Command::Reset {
@@ -922,6 +988,7 @@ impl Control {
             Command::Observe => {
                 let mut reply = observe(view, &client.pads);
                 reply["session"] = json!(self.session);
+                reply["last_step"] = json!(self.last_step);
                 reply["last_reset"] = json!(self.last_reset);
                 reply["checkpoint"] = json!(self.checkpoint);
                 reply["last_restore"] = json!(self.last_restore);
@@ -1093,7 +1160,7 @@ impl Control {
             None
         };
         if let Some(stop) = stop {
-            client.finish_step(stop, run.field + 1, files);
+            client.finish_step(stop, run.field + 1, files, &mut self.last_step);
         }
     }
 
@@ -1108,7 +1175,7 @@ impl Control {
         gamepads: Option<&mut Gamepads>,
     ) {
         if let Some(client) = self.client.as_mut() {
-            client.finish_step(stop, next_field, files);
+            client.finish_step(stop, next_field, files, &mut self.last_step);
         }
         self.disconnect(gamepads, stop);
     }
@@ -1116,7 +1183,8 @@ impl Control {
     /// Release, stop and detach the client's pads and return the connection.
     fn disconnect(&mut self, gamepads: Option<&mut Gamepads>, why: &str) -> Option<Client> {
         let mut client = self.client.take()?;
-        if let Some(step) = client.step.take() {
+        if let Some(mut step) = client.step.take() {
+            step.record(&mut self.last_step, "cancelled");
             client.send(failure(step.id, format!("the step was cancelled: {why}")));
         }
         if let Some(Waiting::Attach { id, .. } | Waiting::Detach { id, .. }) = client.waiting.take()
@@ -1441,12 +1509,37 @@ impl Client {
         }
     }
 
-    fn finish_step(&mut self, stop: &str, next_field: u64, files: Value) {
-        let Some(step) = self.step.take() else {
+    fn start_step(
+        &mut self,
+        id: &Value,
+        fields: u64,
+        guard: Option<StepRequest>,
+    ) -> Result<Value, String> {
+        if !(1..=MAX_STEP).contains(&fields) {
+            return Err(format!("fields is {fields}; a step runs 1 to {MAX_STEP}"));
+        }
+        self.step = Some(Step {
+            guard,
+            id: id.clone(),
+            remaining: fields,
+            fields: Vec::new(),
+        });
+        Ok(Value::Null)
+    }
+
+    fn finish_step(
+        &mut self,
+        stop: &str,
+        next_field: u64,
+        files: Value,
+        last: &mut Option<StepReceipt>,
+    ) {
+        let Some(mut step) = self.step.take() else {
             return;
         };
         let ran = step.fields.len();
-        self.send(json!({
+        let guarded = step.record(last, stop);
+        let mut reply = json!({
             "id": step.id,
             "ok": true,
             "stop": stop,
@@ -1454,7 +1547,11 @@ impl Client {
             "next_field": next_field,
             "fields": step.fields,
             "files": files,
-        }));
+        });
+        if guarded {
+            reply["step"] = json!(last);
+        }
+        self.send(reply);
     }
 }
 
