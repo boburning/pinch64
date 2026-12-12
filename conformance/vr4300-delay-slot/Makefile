@@ -2,6 +2,7 @@
 
 .DEFAULT_GOAL := all
 BUILD_DIR := build
+N64_ROM_ELFCOMPRESS := 1
 
 ifndef N64_INST
 $(error Set N64_INST to the installed libdragon SDK directory)

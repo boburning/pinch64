@@ -7,7 +7,7 @@ original hardware before using them to qualify a CPU change.
 
 ## Build
 
-Use the installed libdragon SDK and Python 3.11 or later. The tested SDK uses
+Use the installed libdragon SDK and Python 3.9 or later. The tested SDK uses
 [libdragon 98154daf] and mips64-elf GCC 16.2.0. Build from this directory with
 `N64_INST` set to the SDK directory.
 
@@ -18,6 +18,8 @@ python3 -B verify-layout.py "$N64_INST"
 
 The verifier checks the exact `0x10800008` BEQ and `0x04910008` BGEZAL words,
 their positions in the outer jump delay slots and the marked destinations.
+It repacks each inspected ELF with libdragon's tools and checks the bytes at
+the ELF address used by the ROM loader.
 The build produces `slot-beq.z64` and `slot-bgezal.z64`. The probe source is
 GPL-3.0-or-later. The SDK and boot support retain the libdragon project's terms.
 

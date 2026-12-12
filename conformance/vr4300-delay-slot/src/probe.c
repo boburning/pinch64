@@ -65,16 +65,18 @@ int run_probe(struct slot_case ordinary, struct slot_case nested, int expect_lin
     }
 
     printf("Ordinary control passed\nRunning nested branch\n");
+    disable_interrupts();
     register_VI_handler(count_field);
+    enable_interrupts();
     console_render();
     uint32_t after_render = fields;
     /* Let the VI present the queued READY screen before the nested case. */
     while (fields - after_render < 2) {}
-    unregister_VI_handler(count_field);
     fprintf(stderr, "P64-SLOT READY\n");
 
     struct slot_observation result = {0};
     disable_interrupts();
+    unregister_VI_handler(count_field);
     nested.run(&result);
     enable_interrupts();
     print_observation(nested, result);

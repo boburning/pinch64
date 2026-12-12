@@ -2,16 +2,42 @@
 
 """Check the exact nested and ordinary control words in both linked ROM inputs."""
 from argparse import ArgumentParser
-from hashlib import file_digest
+from hashlib import sha256
 from pathlib import Path
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
 
 
 def output(tool, *args):
     return subprocess.check_output([tool, *args], text=True)
+
+
+def verify_rom(binary, sdk, elf):
+    rom = ROOT / f"{binary}.z64"
+    data = rom.read_bytes()
+    if data[:4] != bytes.fromhex("80371240"):
+        raise ValueError(f"{rom.name} does not have a big-endian N64 header")
+    title = data[0x20:0x34].rstrip(b"\0 ")
+    expected_title = f"VR4300 Slot {binary.removeprefix('slot-').upper()}".encode()
+    if title != expected_title:
+        raise ValueError(f"{rom.name} has title {title!r}, expected {expected_title!r}")
+
+    # The libdragon IPL3 loads the first aligned ELF it finds after its header.
+    elf_offsets = range(0x1000, len(data), 0x100)
+    offset = next((n for n in elf_offsets if data[n:n + 4] == b"\x7fELF"), None)
+    if offset is None:
+        raise ValueError(f"{rom.name} does not contain an aligned ELF")
+    with TemporaryDirectory() as directory:
+        packed = Path(directory) / elf.name
+        output(sdk / "bin/mips64-elf-strip", "-s", "-o", packed, elf)
+        output(sdk / "bin/n64elfcompress", "-c", "1", "-o", directory, packed)
+        expected = packed.read_bytes()
+    if data[offset:offset + len(expected)] != expected:
+        raise ValueError(f"{rom.name} does not contain the checked ELF payload")
+    print(sha256(data).hexdigest(), rom.name)
 
 
 def inspect(binary, sdk):
@@ -58,17 +84,7 @@ def inspect(binary, sdk):
                         f"{binary} {stem} at 0x{address:08x}, expected 0x{word:08x}, found {found}"
                     )
             print(binary, stem, f"branch {branch:08x} word {branch_word:08x} outer {outer:08x}")
-    rom = ROOT / f"{binary}.z64"
-    with rom.open("rb") as stream:
-        header = stream.read(0x34)
-        if header[:4] != bytes.fromhex("80371240"):
-            raise ValueError(f"{rom.name} does not have a big-endian N64 header")
-        title = header[0x20:0x34].rstrip(b"\0 ")
-        expected_title = f"VR4300 Slot {binary.removeprefix('slot-').upper()}".encode()
-        if title != expected_title:
-            raise ValueError(f"{rom.name} has title {title!r}, expected {expected_title!r}")
-        stream.seek(0)
-        print(file_digest(stream, "sha256").hexdigest(), rom.name)
+    verify_rom(binary, sdk, elf)
 
 
 if __name__ == "__main__":
