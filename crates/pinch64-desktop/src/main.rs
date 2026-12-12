@@ -269,6 +269,12 @@ fn run(options: &Options) -> Result<(), String> {
         .as_deref()
         .map(|path| load_script(path, &program_id, &start))
         .transpose()?;
+    if script
+        .as_ref()
+        .is_some_and(script::Script::disconnects_primary)
+    {
+        return Err("an empty controller 1 requires --cartridge".to_owned());
+    }
     if script.as_ref().is_some_and(script::Script::has_ports) {
         diagnostic!(
             "the diagnostic reads controller 1 only: the script's lines for controllers 2-4 are ignored"
@@ -371,15 +377,14 @@ fn run(options: &Options) -> Result<(), String> {
             .as_ref()
             .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
         // The diagnostic program reads port 1 only, and records only it.
-        let (state, _) = gamepad::field_input(
-            script
-                .as_ref()
-                .map(|script| (script.state_at(fields), [None; gamepad::PORTS - 1])),
+        let state = gamepad::field_input(
+            script.as_ref().map(|script| script.ports_at(fields)),
             input::controller(|key| held.is_scancode_pressed(key)),
             pads,
-        );
+        )[0]
+        .expect("the diagnostic requires controller 1");
         if replayable {
-            recorder.record(fields, state, [None; gamepad::PORTS - 1]);
+            recorder.record(fields, [Some(state), None, None, None]);
         }
         if let FieldOutcome::Halted(exit) = session.run_field(state)
             && !reported.halt

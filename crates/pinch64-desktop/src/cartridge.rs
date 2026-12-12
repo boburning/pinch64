@@ -1012,25 +1012,23 @@ pub fn run(options: &Options) -> Result<(), String> {
                 .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
             let held = pump.keyboard_state();
             let keyboard = input::controller(|key| held.is_scancode_pressed(key));
-            let (state, others) = gamepad::field_input(
-                script
-                    .as_ref()
-                    .map(|script| (script.state_at(run), script.ports_at(run))),
+            let ports = gamepad::field_input(
+                script.as_ref().map(|script| script.ports_at(run)),
                 keyboard,
                 pads,
             );
             if replayable {
-                recorder.record(run, state, others);
+                recorder.record(run, ports);
             }
             let before = session.machine().observe_cpu().time.ticks();
             #[cfg(feature = "native-cpu")]
             let outcome = if let Some(engine) = native.as_mut() {
-                session.run_native_field_with_controllers(state, others, engine)
+                session.run_native_field_with_ports(ports, engine)
             } else {
-                session.run_field_with_controllers(state, others)
+                session.run_field_with_ports(ports)
             };
             #[cfg(not(feature = "native-cpu"))]
-            let outcome = session.run_field_with_controllers(state, others);
+            let outcome = session.run_field_with_ports(ports);
             let started = matches!(outcome, CartridgeField::Field);
             for (port, reported) in reported_no_pad_rumble.iter_mut().enumerate() {
                 let rumble = match port {
@@ -1166,7 +1164,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                         timeline: output.generation,
                         outcome: outcome_name,
                         halt: field_halt,
-                        ports: (state, others),
+                        ports,
                         image: output
                             .image
                             .filter(|image| started && image.field == run - 1)

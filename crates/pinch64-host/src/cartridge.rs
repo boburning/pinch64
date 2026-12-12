@@ -571,13 +571,11 @@ impl CartridgeSession {
 
     /// Run the ordinary cartridge field with a caller-owned native CPU engine.
     #[cfg(feature = "native-cpu")]
-    pub fn run_native_field_with_controllers(
+    pub fn run_native_field_with_ports(
         &mut self,
-        input: ControllerState,
-        others: [Option<ControllerState>; 3],
+        ports: [Option<ControllerState>; 4],
         engine: &mut pinch64_core::NativeCpu,
     ) -> CartridgeField {
-        let ports = [Some(input), others[0], others[1], others[2]];
         self.run_field_with_cpu::<false>(ports, |machine, budget| {
             machine.run_native_to_vi_field(budget, engine)
         })
