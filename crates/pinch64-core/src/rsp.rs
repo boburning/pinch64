@@ -231,7 +231,9 @@ impl Rsp {
         match address {
             Self::SP_STATUS => Some(u32::from(self.status())),
             Self::SP_SEMAPHORE => Some(self.read_semaphore()),
-            Self::SP_PC if self.halted => Some(u32::from(self.pc)),
+            // Running reads complete with unspecified data. Use the modeled
+            // PC as a deterministic sample without disturbing execution.
+            Self::SP_PC => Some(u32::from(self.pc)),
             _ => self
                 .dma
                 .read(address.0.wrapping_sub(Self::SP_REGISTER_BASE)),
