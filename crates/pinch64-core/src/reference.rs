@@ -436,19 +436,30 @@ impl Machine {
 
     /// Advances timers, devices and DMA to `time` after the instruction there,
     /// or through a stall tick, which retires nothing and leaves Random.
-    #[inline]
+    #[inline(always)]
     fn advance_tick(&mut self, time: crate::GuestTime, retirement: bool) {
         if let Some(cop0) = self.cop0.as_mut() {
             cop0.advance(time, retirement);
-        }
-        if let Some(devices) = self.devices.as_mut() {
-            devices.advance(time, &mut self.ram);
         }
         if time.ticks() < self.device_deadline {
             debug_assert!(
                 !self.any_device_due(time),
                 "a device became due before its scheduled deadline at {time:?}"
             );
+            // Keep the device service frame off ordinary cartridge ticks.
+            if self.devices.is_none() && !self.rsp.as_ref().is_some_and(|rsp| rsp.dma_active()) {
+                return;
+            }
+        }
+        self.advance_devices(time);
+    }
+
+    #[inline(never)]
+    fn advance_devices(&mut self, time: crate::GuestTime) {
+        if let Some(devices) = self.devices.as_mut() {
+            devices.advance(time, &mut self.ram);
+        }
+        if time.ticks() < self.device_deadline {
             if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
                 let layout = self
                     .ri
@@ -460,11 +471,6 @@ impl Machine {
             }
             return;
         }
-        self.advance_due_devices(time);
-    }
-
-    #[inline(never)]
-    fn advance_due_devices(&mut self, time: crate::GuestTime) {
         // Most ticks change no device. Each `due` check is exact, so skipping
         // an advance that is not due, and the RI decode only those need,
         // leaves guest behavior unchanged.
