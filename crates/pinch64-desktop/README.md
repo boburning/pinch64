@@ -254,6 +254,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
+| `{"op":"reset","session":S,"timeline":T,"request":N}` | Cold boot on the specified timeline. Returns a `reset` receipt. See below. |
 | `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), each of the client's pads' `requested` and `sdl` state, `audio` (see below) and `files` (see below). |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
 | `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
@@ -267,6 +268,35 @@ within the same session and timeline. After replacement the window goes black,
 `image`, `image_field` and the last guest audio field and data become null,
 and screenshots are refused until a new image is presented. Field numbers,
 image serials and cumulative audio counters continue across timelines.
+
+**Reset and reconnect**
+
+`hello` and `observe` include a public `session` identifier that stays the
+same across connections to this run. To restart the same cartridge as with
+F1, send the session and timeline you observed and a caller-chosen unsigned
+64-bit request number. For example, with the Python client connected as `s`:
+
+```python
+state = s.call("observe")
+restart = dict(session=state["session"], timeline=state["timeline"], request=42)
+receipt = s.call("reset", **restart)["reset"]
+assert receipt["halted"] is None
+```
+
+A different session or stale timeline is refused without changing the guest.
+The adapter processes reset between steps. It keeps committed save bytes,
+Paks, the state slot and connected pad state, stops replay recording and
+tracing as for F1, and remains paused. The reply reports an applied reset.
+Check `halted` before continuing because the new renderer can fail to start.
+
+`observe.last_reset` is null until a control reset completes. It retains the
+most recent control reset receipt across reconnects, including `session`,
+`request`, the new `timeline`, the next `field`, `guest_ticks` and `halted`
+at that boundary. Keyboard commands do not replace the receipt. After an
+uncertain reply, compare session, request and expected successor timeline.
+Retry only the original arguments. They can apply at most once. A newer
+receipt can leave the older result unknown. Recheck the current timeline
+before attributing later observations to that reset.
 
 A pad `STATE` names the held buttons by position and gives axes in SDL's
 gamepad ranges. Anything not named is released or centered:
