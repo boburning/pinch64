@@ -424,6 +424,7 @@ unsafe extern "C" {
     fn retro_deinit();
     fn retro_set_controller_port_device(port: c_uint, device: c_uint);
     fn retro_load_game(game: *const GameInfo) -> bool;
+    fn retro_load_game_special(kind: c_uint, info: *const GameInfo, count: usize) -> bool;
     fn retro_unload_game();
     fn retro_run();
     fn retro_reset();
@@ -448,6 +449,45 @@ struct AvInfo {
     sample_rate: f64,
 }
 
+/// `struct retro_subsystem_memory_info` from libretro.h.
+#[repr(C)]
+struct SubsystemMemory {
+    extension: *const c_char,
+    kind: c_uint,
+}
+
+/// `struct retro_subsystem_rom_info` from libretro.h.
+#[repr(C)]
+struct SubsystemRom {
+    desc: *const c_char,
+    valid_extensions: *const c_char,
+    need_fullpath: bool,
+    block_extract: bool,
+    required: bool,
+    memory: *const SubsystemMemory,
+    num_memory: c_uint,
+}
+
+/// `struct retro_subsystem_info` from libretro.h.
+#[repr(C)]
+struct SubsystemInfo {
+    desc: *const c_char,
+    ident: *const c_char,
+    roms: *const SubsystemRom,
+    num_roms: c_uint,
+    id: c_uint,
+}
+
+/// A declared ROM: description, extensions, whether required, and its
+/// memories' extensions and types.
+type DeclaredRom = (String, String, bool, Vec<(String, c_uint)>);
+
+/// What the core declared with `SET_SUBSYSTEM_INFO`: each subsystem's
+/// description, identifier, id and ROMs.
+type DeclaredSubsystem = (String, String, c_uint, Vec<DeclaredRom>);
+
+static SUBSYSTEMS: Mutex<Vec<DeclaredSubsystem>> = Mutex::new(Vec::new());
+
 /// The sample rate of every `SET_SYSTEM_AV_INFO` the core sent.
 static ANNOUNCED_RATES: Mutex<Vec<f64>> = Mutex::new(Vec::new());
 
@@ -470,6 +510,7 @@ const ENVIRONMENT_SET_VARIABLES: c_uint = 16;
 const ENVIRONMENT_GET_RUMBLE_INTERFACE: c_uint = 23;
 const RUMBLE_STRONG: c_uint = 0;
 const ENVIRONMENT_SET_CONTROLLER_INFO: c_uint = 35;
+const ENVIRONMENT_SET_SUBSYSTEM_INFO: c_uint = 34;
 const DEVICE_NONE: c_uint = 0;
 const DEVICE_JOYPAD: c_uint = 1;
 const DEVICE_ANALOG: c_uint = 5;
@@ -671,6 +712,44 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *data.cast::<Option<unsafe extern "C" fn(c_uint, c_uint, u16) -> bool>>() =
                     Some(set_rumble_state);
             }
+            true
+        }
+        ENVIRONMENT_SET_SUBSYSTEM_INFO => {
+            let mut info = data.cast::<SubsystemInfo>();
+            let text = |pointer| {
+                // SAFETY: the core's strings are NUL-terminated and static.
+                unsafe { std::ffi::CStr::from_ptr(pointer) }
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let mut declared = Vec::new();
+            // SAFETY: the core passes an array of `retro_subsystem_info`
+            // ending in a null `desc`, with `num_roms` ROMs each holding
+            // `num_memory` memories, all static.
+            unsafe {
+                while !(*info).desc.is_null() {
+                    let roms = std::slice::from_raw_parts((*info).roms, (*info).num_roms as usize);
+                    let roms = roms
+                        .iter()
+                        .map(|rom| {
+                            let memory =
+                                std::slice::from_raw_parts(rom.memory, rom.num_memory as usize);
+                            (
+                                text(rom.desc),
+                                text(rom.valid_extensions),
+                                rom.required,
+                                memory
+                                    .iter()
+                                    .map(|memory| (text(memory.extension), memory.kind))
+                                    .collect(),
+                            )
+                        })
+                        .collect();
+                    declared.push((text((*info).desc), text((*info).ident), (*info).id, roms));
+                    info = info.add(1);
+                }
+            }
+            *SUBSYSTEMS.lock().unwrap() = declared;
             true
         }
         ENVIRONMENT_SET_SYSTEM_AV_INFO => {
@@ -1971,4 +2050,255 @@ fn audio_after_a_guest_gap_starts_afresh() {
         replay[8..].iter().all(|frame| frame[0] == 0x1000),
         "{replay:?}"
     );
+}
+
+// The Transfer Pak subsystem.
+
+const SUBSYSTEM_TRANSFER_PAK: c_uint = 1;
+const MEMORY_GAME_BOY_SAVE: c_uint = 0x100;
+const GB_RAM_BYTES: usize = 0x2000;
+const GB_FRAMES: u32 = 0x1000;
+
+// libdragon `joybus_accessory_calculate_addr_checksum`.
+fn checksummed(address: u16) -> [u8; 2] {
+    const XOR: [u16; 16] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x1f, 0x0b, 0x16, 0x19, 0x07, 0x0e, 0x1c, 0x0d, 0x1a,
+        0x01,
+    ];
+    let checksum = (5..16)
+        .filter(|bit| address >> bit & 1 != 0)
+        .fold(0, |checksum, bit| checksum ^ XOR[bit]);
+    (address | checksum & 0x1f).to_be_bytes()
+}
+
+fn tpak_write(address: u16, fill: u8) -> Vec<u32> {
+    let mut packet = [fill; 37];
+    let [high, low] = checksummed(address);
+    packet[..5].copy_from_slice(&[35, 1, 3, high, low]);
+    pif_frame(0, &packet, 1)
+}
+
+/// A guest that adds one to the first byte of its Game Boy cartridge's RAM
+/// through controller 1's Transfer Pak, after powering it, selecting bank 0,
+/// entering access mode, enabling the MBC's RAM and selecting bank 2 (window
+/// 0xE000 is Game Boy 0xA000), then idles.
+fn game_boy_counter() -> Vec<u8> {
+    let frame = |index: u32| GB_FRAMES + 0x40 * index;
+    let write = frame(7);
+    let mut code = Vec::new();
+    for index in 0..7 {
+        code.extend(pif_exchange(frame(index)));
+    }
+    code.extend([
+        0x3c0d_a000,                   // t5 = uncached RDRAM
+        0x91ae_0000 | (PIF_REPLY + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                   // addiu t6, t6, 1
+        0xa1ae_0000 | (write + 5),     // sb t6, into the write frame
+    ]);
+    code.extend(pif_exchange(write));
+    code.extend([0x1000_ffff, 0]); // idle
+    assert!(0x400 + 4 * code.len() as u32 <= PIF_REPLY);
+    code.resize(((GB_FRAMES - 0x400) / 4) as usize, 0);
+    code.extend(pif_frame(0, &[1, 3, 0], 3));
+    code.extend(tpak_write(0x8000, 0x84)); // power
+    code.extend(tpak_write(0xa000, 0)); // bank 0
+    code.extend(tpak_write(0xb000, 1)); // access mode
+    code.extend(tpak_write(0xc000, 0x0a)); // Game Boy 0x0000: RAM enable
+    code.extend(tpak_write(0xa000, 2)); // bank 2
+    let [high, low] = checksummed(0xe000);
+    code.extend(pif_frame(0, &[3, 33, 2, high, low], 33));
+    code.extend(tpak_write(0xe000, 0));
+    // An SRAM board too, so the first run also cold-boots for the N64 save.
+    compatibility_rom(code, true)
+}
+
+/// A 32 KiB Game Boy image: MBC3 with a timer, 8 KiB of RAM and a battery.
+fn game_boy_rom() -> Vec<u8> {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0x10;
+    rom[0x149] = 2;
+    rom
+}
+
+/// A clock footer in the shared BGB/SameBoy layout, without its write time.
+fn clock_registers(registers: [u8; 5]) -> Vec<u8> {
+    [registers, registers]
+        .concat()
+        .into_iter()
+        .flat_map(|register| u32::from(register).to_le_bytes())
+        .collect()
+}
+
+impl Core {
+    /// Load the Transfer Pak subsystem with these N64 and Game Boy images.
+    fn load_transfer_pak(n64: &[u8], game_boy: &[u8]) -> Option<Self> {
+        let turn = INSTANCE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *HELD.lock().unwrap() = [0; 4];
+        *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
+        *EXPANSION_OPTION.lock().unwrap() = None;
+        *PAK_OPTION.lock().unwrap() = [None; 4];
+        SUBSYSTEMS.lock().unwrap().clear();
+        // SAFETY: the callbacks keep libretro's signatures.
+        unsafe {
+            retro_set_environment(Some(environment));
+            retro_set_video_refresh(Some(video));
+            retro_set_audio_sample_batch(Some(audio));
+            retro_set_input_poll(Some(poll));
+            retro_set_input_state(Some(input));
+            retro_init();
+        }
+        let info = [n64, game_boy].map(|content| GameInfo {
+            path: std::ptr::null(),
+            data: content.as_ptr().cast(),
+            size: content.len(),
+            meta: std::ptr::null(),
+        });
+        // SAFETY: the core is initialized; `info` and its data outlive the call.
+        let loaded = unsafe { retro_load_game_special(SUBSYSTEM_TRANSFER_PAK, info.as_ptr(), 2) };
+        if !loaded {
+            // SAFETY: as above.
+            unsafe { retro_deinit() };
+            return None;
+        }
+        Some(Self { _turn: turn })
+    }
+
+    /// The Game Boy save memory, as a frontend reads and loads it.
+    fn game_boy_save(&mut self) -> &mut [u8] {
+        // SAFETY: as for `save_ram`.
+        unsafe {
+            let size = retro_get_memory_size(MEMORY_GAME_BOY_SAVE);
+            let data = retro_get_memory_data(MEMORY_GAME_BOY_SAVE);
+            assert!(!data.is_null() && size != 0);
+            std::slice::from_raw_parts_mut(data.cast::<u8>(), size)
+        }
+    }
+}
+
+#[test]
+fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
+    let mut core = Core::load_transfer_pak(&game_boy_counter(), &game_boy_rom()).unwrap();
+    assert_eq!(
+        *SUBSYSTEMS.lock().unwrap(),
+        [(
+            "N64 Transfer Pak".to_owned(),
+            "transferpak".to_owned(),
+            SUBSYSTEM_TRANSFER_PAK,
+            vec![
+                (
+                    "N64 Cartridge".to_owned(),
+                    "n64|v64|z64".to_owned(),
+                    true,
+                    vec![("srm".to_owned(), MEMORY_SAVE_RAM)],
+                ),
+                (
+                    "Game Boy Cartridge".to_owned(),
+                    "gb|gbc".to_owned(),
+                    true,
+                    vec![("sav".to_owned(), MEMORY_GAME_BOY_SAVE)],
+                ),
+            ],
+        )]
+    );
+    // The N64 cartridge keeps its usual save memory.
+    assert_eq!(core.save_ram().len(), SAVE_MEMORY_BYTES);
+    let save = core.game_boy_save();
+    assert_eq!(save.len(), GB_RAM_BYTES + 48);
+    assert!(save[..GB_RAM_BYTES + 40].iter().all(|&byte| byte == 0));
+    // The frontend loads its file: a count of 5, and a clock halted on day
+    // 0x105 at 03:02:01.
+    let registers = [1, 2, 3, 5, 0x41];
+    save[0] = 5;
+    save[GB_RAM_BYTES..GB_RAM_BYTES + 40].copy_from_slice(&clock_registers(registers));
+    save[GB_RAM_BYTES + 40..].fill(0);
+    // And an N64 save, which the same first run applies.
+    core.set_first_word(41);
+    core.run(RUNS);
+    let save = core.game_boy_save();
+    assert_eq!(save[0], 6);
+    assert_eq!(
+        save[GB_RAM_BYTES..GB_RAM_BYTES + 40],
+        clock_registers(registers)
+    );
+    assert_ne!(
+        save[GB_RAM_BYTES + 40..],
+        [0; 8],
+        "a run sets the write time"
+    );
+    assert_eq!(core.first_word(), 41, "the guest leaves the N64 save");
+    // A console reset keeps the Game Boy cartridge and its RAM, whatever
+    // controller 1's Pak option says.
+    *PAK_OPTION.lock().unwrap() = [Some(c"rumble"), None, None, None];
+    core.reset();
+    // Later tests expect the default options.
+    *PAK_OPTION.lock().unwrap() = [None; 4];
+    core.run(RUNS);
+    assert_eq!(core.game_boy_save()[0], 7);
+}
+
+#[test]
+fn reset_before_run_mounts_both_frontend_saves_and_keeps_the_transfer_pak() {
+    let mut core = Core::load_transfer_pak(&game_boy_counter(), &game_boy_rom()).unwrap();
+    core.set_first_word(73);
+    let registers = [11, 22, 3, 14, 0x40]; // Halted clock.
+    let save = core.game_boy_save();
+    save[0] = 17;
+    save[GB_RAM_BYTES..GB_RAM_BYTES + 40].copy_from_slice(&clock_registers(registers));
+    let address = save.as_ptr();
+    let original = save.to_vec();
+    core.reset();
+    assert_eq!(core.game_boy_save(), original);
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 73);
+    let save = core.game_boy_save();
+    assert_eq!(save.as_ptr(), address);
+    assert_eq!(save[0], 18);
+    assert_eq!(&save[1..GB_RAM_BYTES + 40], &original[1..GB_RAM_BYTES + 40]);
+}
+
+#[test]
+fn a_file_of_ram_alone_starts_the_clock_at_day_0() {
+    let mut core = Core::load_transfer_pak(&game_boy_counter(), &game_boy_rom()).unwrap();
+    // RetroArch copies a shorter file into the start of the memory: the
+    // footer keeps the new cartridge's clock.
+    let save = core.game_boy_save();
+    save[..GB_RAM_BYTES].fill(9);
+    core.run(RUNS);
+    let save = core.game_boy_save();
+    assert_eq!(save[0], 10);
+    // The guest writes the rest of its 32-byte block as zeros.
+    assert!(save[1..32].iter().all(|&byte| byte == 0));
+    assert!(save[32..GB_RAM_BYTES].iter().all(|&byte| byte == 9));
+    assert_eq!(
+        save[GB_RAM_BYTES..GB_RAM_BYTES + 40],
+        clock_registers([0; 5])
+    );
+}
+
+#[test]
+fn a_save_without_a_clock_is_all_ram() {
+    // MBC1 with 8 KiB of RAM and a battery: the file is the RAM alone, and
+    // its last bytes are as much the save as its first.
+    let mut rom = game_boy_rom();
+    rom[0x147] = 0x03;
+    let mut core = Core::load_transfer_pak(&game_boy_counter(), &rom).unwrap();
+    let save = core.game_boy_save();
+    assert_eq!(save.len(), GB_RAM_BYTES);
+    save[GB_RAM_BYTES - 1] = 0x77;
+    core.run(RUNS);
+    let save = core.game_boy_save();
+    // The guest counts at Game Boy 0xA000 with MBC1's RAM enabled.
+    assert_eq!(save[0], 1);
+    assert_eq!(save[GB_RAM_BYTES - 1], 0x77);
+}
+
+#[test]
+fn the_transfer_pak_subsystem_refuses_what_it_cannot_load() {
+    let n64 = game_boy_counter();
+    // A Game Boy image shorter than its header declares.
+    assert!(Core::load_transfer_pak(&n64, &game_boy_rom()[..0x4000]).is_none());
+    // A direct-load program cannot hold a Transfer Pak.
+    assert!(Core::load_transfer_pak(&[0; 64], &game_boy_rom()).is_none());
 }

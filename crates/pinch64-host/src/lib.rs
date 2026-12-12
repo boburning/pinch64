@@ -20,6 +20,7 @@ mod audio;
 mod cartridge;
 #[cfg(feature = "archive-content")]
 pub mod content;
+pub mod game_boy_save;
 mod input;
 mod pacing;
 mod ports;
@@ -43,7 +44,8 @@ pub use ports::PortPresence;
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
 pub use storage::{
-    WriteStateError, check_output_paths, create_owned_state, write_owned_state, write_state,
+    WriteStateError, check_output_paths, create_owned_state, output_aliases, same_path_name,
+    write_owned_state, write_state,
 };
 
 use pinch64_core::{

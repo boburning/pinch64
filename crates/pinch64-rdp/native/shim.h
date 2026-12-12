@@ -25,6 +25,14 @@ enum p64_rdp_status
 	P64_RDP_INVALID_ARGUMENT = 6
 };
 
+enum p64_rdp_host_upload_mode
+{
+	P64_RDP_HOST_UPLOAD_VULKAN = 0,
+	P64_RDP_HOST_UPLOAD_HOST = 1,
+	P64_RDP_HOST_UPLOAD_COUNTED = 2,
+	P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT = 3
+};
+
 struct p64_rdp_device_info
 {
 	uint32_t api_version;

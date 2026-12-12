@@ -6,13 +6,19 @@
 //! - entry points are called from one thread, in the documented order;
 //! - callback pointers stay valid until replaced or until `retro_deinit`;
 //! - `retro_get_system_info`/`retro_get_system_av_info` receive writable structs;
-//! - `retro_load_game` content data is readable for `size` bytes during the call;
+//! - `retro_load_game` content data is readable for `size` bytes during the
+//!   call, and so is each of `retro_load_game_special`'s `count` entries;
+//!   a non-null content path is a NUL-terminated string readable during the
+//!   call;
 //! - `retro_serialize`/`retro_unserialize` buffers are valid for `size` bytes;
 //! - the frontend accesses `RETRO_MEMORY_SAVE_RAM` only between entry points
 //!   or from its own threads while no `retro_run` is running (RetroArch's
 //!   autosave locks around `retro_run`), and not after unload. Rust code reaches
 //!   that memory only through its raw pointer, under the frontend lock
-//!   ([`SaveMemory`]), and writes it only in `retro_load_game` and `retro_run`.
+//!   ([`SaveMemory`]), and writes it only in `retro_load_game`,
+//!   `retro_load_game_special` and `retro_run`.
+//!   The Transfer Pak subsystem's Game Boy save memory
+//!   ([`GAME_BOY_SAVE_MEMORY`]) follows the same rules.
 //!
 //! Frontends re-enter the core from inside callbacks: RetroArch 1.18 calls
 //! `retro_set_environment` and `retro_get_system_av_info` from inside
@@ -30,13 +36,13 @@
 mod pacing;
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use pinch64_core::{AudioBatch, VideoError, VideoFrame};
 
 use crate::retro::{self, RetroPad};
-use crate::save::{self, SaveMemory};
+use crate::save::{self, FrontendMemory, SaveMemory};
 use crate::sys;
 use pinch64_host::{
     self as host, Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, FieldOutcome,
@@ -97,6 +103,115 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 1] = [
     ),
 ];
 
+/// `retro_load_game_special`'s game type for the Transfer Pak subsystem.
+const TRANSFER_PAK_SUBSYSTEM: c_uint = 1;
+/// The Game Boy save of the Transfer Pak subsystem's cartridge, which the
+/// frontend persists as `<Game Boy ROM name>.sav` (see
+/// [`host::game_boy_save`]): its RAM and, for an MBC3 timer, the 48-byte clock
+/// footer that BGB, VBA-M and SameBoy share. Subsystem memory types start at
+/// 0x100 (libretro.h).
+const GAME_BOY_SAVE_MEMORY: c_uint = 0x100;
+
+/// `RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO` data, which the frontend keeps.
+struct SubsystemInfo([sys::retro_subsystem_info; 2]);
+// SAFETY: every pointer is to immutable static data.
+unsafe impl Sync for SubsystemInfo {}
+
+struct SubsystemRoms([sys::retro_subsystem_rom_info; 2]);
+// SAFETY: as above.
+unsafe impl Sync for SubsystemRoms {}
+
+struct SubsystemMemory([sys::retro_subsystem_memory_info; 1]);
+// SAFETY: as above.
+unsafe impl Sync for SubsystemMemory {}
+
+/// The N64 cartridge's save memory keeps its usual `.srm` file.
+static N64_SAVE: SubsystemMemory = SubsystemMemory([sys::retro_subsystem_memory_info {
+    extension: c"srm".as_ptr(),
+    type_: sys::RETRO_MEMORY_SAVE_RAM,
+}]);
+
+static GAME_BOY_SAVE: SubsystemMemory = SubsystemMemory([sys::retro_subsystem_memory_info {
+    extension: c"sav".as_ptr(),
+    type_: GAME_BOY_SAVE_MEMORY,
+}]);
+
+static TRANSFER_PAK_ROMS: SubsystemRoms = SubsystemRoms([
+    sys::retro_subsystem_rom_info {
+        desc: c"N64 Cartridge".as_ptr(),
+        valid_extensions: c"n64|v64|z64".as_ptr(),
+        need_fullpath: false,
+        block_extract: false,
+        required: true,
+        memory: N64_SAVE.0.as_ptr(),
+        num_memory: 1,
+    },
+    sys::retro_subsystem_rom_info {
+        desc: c"Game Boy Cartridge".as_ptr(),
+        valid_extensions: c"gb|gbc".as_ptr(),
+        need_fullpath: false,
+        block_extract: false,
+        required: true,
+        memory: GAME_BOY_SAVE.0.as_ptr(),
+        num_memory: 1,
+    },
+]);
+
+static SUBSYSTEMS: SubsystemInfo = SubsystemInfo([
+    sys::retro_subsystem_info {
+        desc: c"N64 Transfer Pak".as_ptr(),
+        ident: c"transferpak".as_ptr(),
+        roms: TRANSFER_PAK_ROMS.0.as_ptr(),
+        num_roms: TRANSFER_PAK_ROMS.0.len() as c_uint,
+        id: TRANSFER_PAK_SUBSYSTEM,
+    },
+    sys::retro_subsystem_info {
+        desc: core::ptr::null(),
+        ident: core::ptr::null(),
+        roms: core::ptr::null(),
+        num_roms: 0,
+        id: 0,
+    },
+]);
+
+/// The Transfer Pak subsystem's Game Boy cartridge in controller 1 and its
+/// save memory, which the frontend writes the loaded file into after
+/// `retro_load_game_special` and persists.
+struct GameBoyMemory {
+    rom: Arc<[u8]>,
+    /// The save file's bytes; empty for a cartridge that keeps no save. Its
+    /// address and size stay fixed until unload.
+    memory: FrontendMemory,
+}
+
+impl GameBoyMemory {
+    /// The cartridge with what save memory holds. A frontend's file shorter
+    /// than the memory (RAM alone, or a 44-byte clock footer) leaves the
+    /// rest as the new cartridge's, a clock at day 0.
+    ///
+    /// The memory always has the full file's length, and reading masks the
+    /// clock registers to their widths, so mounting does not fail; if it
+    /// did, the cartridge would start new and its next publish would replace
+    /// the loaded save.
+    fn mount(&self) -> host::GameBoyCartridge {
+        let file = (!self.memory.is_empty()).then(|| self.memory.read(0..self.memory.len()));
+        host::game_boy_save::mount(self.rom.clone(), file.as_deref()).unwrap_or_else(|error| {
+            warn_text(&format!(
+                "Pinch64: the Game Boy save was not loaded ({error}); the cartridge starts new\n"
+            ));
+            host::game_boy_save::mount(self.rom.clone(), None)
+                .expect("the cartridge mounted at load")
+        })
+    }
+}
+
+/// Unix seconds now, for a Game Boy clock footer's write time.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 /// Read the frontend-owned value before another callback can invalidate it.
 fn option<T>(
     environment: sys::retro_environment_t,
@@ -122,12 +237,16 @@ fn option<T>(
     }
 }
 
-/// What a controller's Pak slot holds, as its core option chooses.
+/// What a controller's Pak slot holds, as its core option chooses, or for
+/// controller 1 under the Transfer Pak subsystem, its Transfer Pak.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PakChoice {
     Memory,
     Rumble,
     Empty,
+    /// The Transfer Pak with the subsystem's Game Boy cartridge. No option
+    /// chooses it.
+    Transfer,
 }
 
 impl PakChoice {
@@ -251,6 +370,8 @@ struct Cartridge {
     vibrating: [bool; PORTS],
     /// Converts guest PCM to [`CARTRIDGE_SAMPLE_RATE`] (see [`Self::audio`]).
     resampler: host::Resampler,
+    /// Under the Transfer Pak subsystem, controller 1's Game Boy cartridge.
+    game_boy: Option<GameBoyMemory>,
 }
 
 // SAFETY: with `pinch64-host`'s `rdp` feature, `CartridgeSession` can hold a
@@ -265,13 +386,17 @@ struct Cartridge {
 // thread (module contract), so no such log is expected. A cold boot creates a
 // new device on its calling thread. Dropping the renderer idles and joins its
 // own threads from any thread. The rest of a `Cartridge` is `Send`
-// (`SaveMemory` states why).
+// (`FrontendMemory` states why).
 unsafe impl Send for Cartridge {}
 
 impl Cartridge {
     /// A booted session with controller 1's accessory for `pak[0]`; the other
     /// controllers' accessories are inserted here, before anything runs.
-    fn new(session: CartridgeSession, pak: [PakChoice; PORTS]) -> Self {
+    fn new(
+        session: CartridgeSession,
+        pak: [PakChoice; PORTS],
+        game_boy: Option<GameBoyMemory>,
+    ) -> Self {
         let mut save_memory = SaveMemory::new(save::Layout::of(session.machine()));
         // Erased boards read all ones, as `SaveMemory::new` starts; publishing
         // keeps save memory equal to the core's blank board whatever it holds.
@@ -291,6 +416,7 @@ impl Cartridge {
             pak,
             vibrating: [false; PORTS],
             resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
+            game_boy,
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
@@ -333,6 +459,10 @@ impl Cartridge {
             PakChoice::Memory => Some(Accessory::ControllerPak(self.save_memory.pak(port))),
             PakChoice::Rumble => Some(Accessory::RumblePak),
             PakChoice::Empty => None,
+            PakChoice::Transfer => self
+                .game_boy
+                .as_ref()
+                .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
         }
     }
 
@@ -351,7 +481,11 @@ impl Cartridge {
     /// Cold-boot again with the committed save, as `retro_reset` does, with
     /// `choices` in the controllers' Pak slots. A slot whose choice is
     /// unchanged keeps its accessory and contents.
-    fn reset(&mut self, choices: [PakChoice; PORTS]) {
+    fn reset(&mut self, mut choices: [PakChoice; PORTS]) {
+        // The subsystem's Transfer Pak stays in controller 1.
+        if self.game_boy.is_some() {
+            choices[0] = PakChoice::Transfer;
+        }
         // The new boot's audio starts from silence, not the old timeline's tail.
         self.resampler.reset();
         if !self.started {
@@ -383,8 +517,17 @@ impl Cartridge {
         let choices = reset.unwrap_or(self.pak);
         let board = self.save_memory.board();
         let first = self.accessory(0, choices[0]);
-        let changed_pak = matches!(&first, Some(Accessory::ControllerPak(bytes))
-            if self.session.controller_pak() != Some(bytes.as_ref()));
+        // Compare mounted media, excluding file-only metadata such as the
+        // Game Boy clock footer's write time. No guest clock has run yet.
+        let changed_pak = match &first {
+            Some(Accessory::ControllerPak(bytes)) => {
+                self.session.controller_pak() != Some(bytes.as_ref())
+            }
+            Some(Accessory::TransferPak(game)) => {
+                self.session.transfer_pak() != Some(game.as_ref())
+            }
+            _ => false,
+        };
         if reset.is_some() || self.session.save() != board.as_deref() || changed_pak {
             self.session
                 .reset_with_media(board.map(Vec::into_boxed_slice), first)
@@ -415,6 +558,13 @@ impl Cartridge {
             if let Some(pak) = self.session.extra_controller_pak(port) {
                 self.save_memory.publish_pak(port, pak);
             }
+        }
+        if let Some(game_boy) = &mut self.game_boy
+            && let Some(file) = self.session.game_boy_save_file(0, unix_now())
+        {
+            // The same ROM's save file always has the same length.
+            debug_assert_eq!(file.len(), game_boy.memory.len());
+            game_boy.memory.write(0, &file);
         }
     }
 
@@ -738,6 +888,10 @@ pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_
         environment(
             sys::RETRO_ENVIRONMENT_SET_CONTROLLER_INFO,
             CONTROLLER_INFO.0.as_ptr().cast_mut().cast(),
+        );
+        environment(
+            sys::RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO,
+            SUBSYSTEMS.0.as_ptr().cast_mut().cast(),
         );
     }
 }
@@ -1301,6 +1455,16 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     }
     // SAFETY: as above.
     let program = unsafe { core::slice::from_raw_parts(game.data.cast::<u8>(), game.size) };
+    // SAFETY: a non-null path is a NUL-terminated string readable during this
+    // call (module contract).
+    let path = (!game.path.is_null()).then(|| unsafe { CStr::from_ptr(game.path) });
+    load(program, path, None)
+}
+
+/// Load `program`, a cartridge image or a direct-load program, with
+/// `game_boy` in controller 1's Transfer Pak for the subsystem, which needs
+/// a cartridge.
+fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) -> bool {
     let Some(environment) = callbacks().environment else {
         return false;
     };
@@ -1335,10 +1499,10 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
         )
     };
     callbacks().rumble = rumble.set_rumble_state.filter(|_| offered);
-    let choice = PakChoice::all(Some(environment));
-    // SAFETY: a non-null path is a NUL-terminated string readable during this
-    // call (module contract).
-    let path = (!game.path.is_null()).then(|| unsafe { CStr::from_ptr(game.path) });
+    let mut choice = PakChoice::all(Some(environment));
+    if game_boy.is_some() {
+        choice[0] = PakChoice::Transfer;
+    }
     let content = if is_cartridge(path, program) {
         // A Controller Pak is new and unformatted until the frontend loads
         // a save file (`save` module).
@@ -1348,6 +1512,10 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             ))),
             PakChoice::Rumble => Some(Accessory::RumblePak),
             PakChoice::Empty => None,
+            // A new cartridge until the frontend loads its save.
+            PakChoice::Transfer => game_boy
+                .as_ref()
+                .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
         };
         CartridgeSession::boot_with_accessory(
             program.to_vec(),
@@ -1365,9 +1533,11 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             if let Some(report) = attach_renderer(&mut session) {
                 warn_text(&report);
             }
-            Content::Cartridge(Box::new(Cartridge::new(session, choice)))
+            Content::Cartridge(Box::new(Cartridge::new(session, choice, game_boy)))
         })
         .map_err(|error| format!("the cartridge was not loaded: {error}"))
+    } else if game_boy.is_some() {
+        Err("the Transfer Pak needs an N64 cartridge image".to_owned())
     } else {
         Session::load(program)
             .map(|session| Content::Program(Box::new(session)))
@@ -1483,11 +1653,47 @@ fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> boo
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_load_game_special(
-    _kind: c_uint,
-    _info: *const sys::retro_game_info,
-    _count: usize,
+    kind: c_uint,
+    info: *const sys::retro_game_info,
+    count: usize,
 ) -> bool {
-    false
+    if kind != TRANSFER_PAK_SUBSYSTEM || count != TRANSFER_PAK_ROMS.0.len() || info.is_null() {
+        return false;
+    }
+    // SAFETY: `info` holds `count` readable entries during this call, each
+    // `data` readable for `size` bytes and each non-null path NUL-terminated
+    // (module contract).
+    let [n64, game_boy] = (unsafe { core::slice::from_raw_parts(info, count) }) else {
+        return false;
+    };
+    if n64.data.is_null() || game_boy.data.is_null() {
+        return false;
+    }
+    // SAFETY: as above.
+    let (program, rom, path) = unsafe {
+        (
+            core::slice::from_raw_parts(n64.data.cast::<u8>(), n64.size),
+            core::slice::from_raw_parts(game_boy.data.cast::<u8>(), game_boy.size),
+            (!n64.path.is_null()).then(|| CStr::from_ptr(n64.path)),
+        )
+    };
+    let rom: Arc<[u8]> = rom.into();
+    let blank = match host::game_boy_save::mount(rom.clone(), None) {
+        Ok(blank) => blank,
+        Err(error) => {
+            warn_text(&format!(
+                "Pinch64: the Game Boy cartridge was not loaded: {error}\n"
+            ));
+            return false;
+        }
+    };
+    // A new save until the frontend loads its file into this memory.
+    let memory = FrontendMemory::new(
+        host::game_boy_save::file(&blank, Default::default(), unix_now())
+            .unwrap_or_default()
+            .into_boxed_slice(),
+    );
+    load(program, path, Some(GameBoyMemory { rom, memory }))
 }
 
 #[unsafe(no_mangle)]
@@ -1515,8 +1721,9 @@ pub unsafe extern "C" fn retro_get_region() -> c_uint {
     }
 }
 
-/// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, which the frontend
-/// persists; no other memory is exposed. The address stays fixed until the
+/// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, and under the
+/// Transfer Pak subsystem the Game Boy save as [`GAME_BOY_SAVE_MEMORY`], which
+/// the frontend persists; no other memory is exposed. The address stays fixed until the
 /// content is unloaded (see [`SaveMemory`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
@@ -1524,6 +1731,13 @@ pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
         Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SAVE_RAM => {
             cartridge.save_memory.as_ptr().cast()
         }
+        Some(Content::Cartridge(cartridge)) if id == GAME_BOY_SAVE_MEMORY => cartridge
+            .game_boy
+            .as_mut()
+            .filter(|game_boy| !game_boy.memory.is_empty())
+            .map_or(core::ptr::null_mut(), |game_boy| {
+                game_boy.memory.as_ptr().cast()
+            }),
         _ => core::ptr::null_mut(),
     }
 }
@@ -1534,6 +1748,10 @@ pub unsafe extern "C" fn retro_get_memory_size(id: c_uint) -> usize {
         Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SAVE_RAM => {
             cartridge.save_memory.len()
         }
+        Some(Content::Cartridge(cartridge)) if id == GAME_BOY_SAVE_MEMORY => cartridge
+            .game_boy
+            .as_ref()
+            .map_or(0, |game_boy| game_boy.memory.len()),
         _ => 0,
     }
 }

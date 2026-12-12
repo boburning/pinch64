@@ -87,6 +87,7 @@ struct PinchView {
     bool hasState;
     std::uint32_t stateResult;
     std::uint32_t pakResult;
+    std::uint32_t recovery;
     std::uint32_t copyNumber;
     bool copyFailed;
     std::uint64_t fields;
@@ -97,7 +98,7 @@ struct PinchView {
 };
 PinchPlayer *pinch_player_create(void *context, void (*frameReady)(void *));
 void pinch_player_destroy(PinchPlayer *);
-bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile);
+bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile, PinchText recovery);
 bool pinch_player_select_game(PinchPlayer *, std::size_t row);
 bool pinch_player_cancel_open(PinchPlayer *);
 void pinch_player_archive_labels(const PinchPlayer *, void *context, void (*receive)(void *, PinchText));

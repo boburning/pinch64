@@ -259,6 +259,27 @@ pub struct Rdp {
     device: DeviceInfo,
 }
 
+// Matches p64_rdp_host_upload_mode in the native shim.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HostUploadMode {
+    Vulkan = 0,
+    Host = 1,
+    CountedHost = 2,
+    DeviceDefault = 3,
+}
+
+impl HostUploadMode {
+    fn from_override(value: Result<&str, &std::env::VarError>) -> Self {
+        match value {
+            Err(std::env::VarError::NotPresent) => Self::DeviceDefault,
+            Ok("1") => Self::Host,
+            Ok("2") => Self::CountedHost,
+            _ => Self::Vulkan,
+        }
+    }
+}
+
 impl Rdp {
     /// Creates a renderer with zeroed RDRAM of `rdram_bytes`
     /// ([`RDRAM_BASE_BYTES`] or [`RDRAM_EXPANDED_BYTES`]).
@@ -267,11 +288,7 @@ impl Rdp {
     }
 
     fn with_rdram_alignment(rdram_bytes: usize, alignment: usize) -> Result<Self, RdpError> {
-        let mode = |name| match std::env::var(name).as_deref() {
-            Ok("1") => 1,
-            Ok("2") => 2,
-            _ => 0,
-        };
+        let mode = |name| HostUploadMode::from_override(std::env::var(name).as_deref());
         Self::with_host_upload_modes(
             rdram_bytes,
             alignment,
@@ -283,20 +300,32 @@ impl Rdp {
     /// Select the Vulkan or counted host Block path for a directed regression.
     #[doc(hidden)]
     pub fn new_for_host_block_probe(rdram_bytes: usize, enabled: bool) -> Result<Self, RdpError> {
-        Self::with_host_upload_modes(rdram_bytes, RDRAM_ALIGNMENT, if enabled { 2 } else { 0 }, 0)
+        use HostUploadMode::{CountedHost, Vulkan};
+        Self::with_host_upload_modes(
+            rdram_bytes,
+            RDRAM_ALIGNMENT,
+            if enabled { CountedHost } else { Vulkan },
+            Vulkan,
+        )
     }
 
     /// Keep counted host Block enabled and select the ordinary or counted Tile path.
     #[doc(hidden)]
     pub fn new_for_host_tile_probe(rdram_bytes: usize, enabled: bool) -> Result<Self, RdpError> {
-        Self::with_host_upload_modes(rdram_bytes, RDRAM_ALIGNMENT, 2, if enabled { 2 } else { 0 })
+        use HostUploadMode::{CountedHost, Vulkan};
+        Self::with_host_upload_modes(
+            rdram_bytes,
+            RDRAM_ALIGNMENT,
+            CountedHost,
+            if enabled { CountedHost } else { Vulkan },
+        )
     }
 
     fn with_host_upload_modes(
         rdram_bytes: usize,
         alignment: usize,
-        host_block_mode: u32,
-        host_tile_mode: u32,
+        host_block_mode: HostUploadMode,
+        host_tile_mode: HostUploadMode,
     ) -> Result<Self, RdpError> {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
             return Err(RdpError::InvalidArgument);
@@ -312,8 +341,8 @@ impl Rdp {
                 rdram_bytes,
                 rdram.layout.align(),
                 rdram_bytes / HIDDEN_DIVISOR,
-                host_block_mode,
-                host_tile_mode,
+                host_block_mode as u32,
+                host_tile_mode as u32,
                 &mut raw,
                 &mut info,
             )
@@ -689,6 +718,58 @@ impl From<ffi::DeviceInfo> for DeviceInfo {
             rdram_imported: info.rdram_imported != 0,
             import_alignment: info.import_alignment,
         }
+    }
+}
+
+#[cfg(test)]
+mod host_upload_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_absent_override_uses_the_device_default() {
+        for (value, expected) in [
+            (
+                Err(&std::env::VarError::NotPresent),
+                HostUploadMode::DeviceDefault,
+            ),
+            (Ok("0"), HostUploadMode::Vulkan),
+            (Ok("1"), HostUploadMode::Host),
+            (Ok("2"), HostUploadMode::CountedHost),
+            (Ok("3"), HostUploadMode::Vulkan),
+        ] {
+            assert_eq!(HostUploadMode::from_override(value), expected);
+        }
+    }
+
+    #[test]
+    fn default_host_uploads_follow_the_selected_vulkan_device() {
+        let capabilities = |mode| {
+            let rdp =
+                Rdp::with_host_upload_modes(RDRAM_BASE_BYTES, RDRAM_ALIGNMENT, mode, mode).unwrap();
+            (
+                rdp.device().clone(),
+                [
+                    rdp.host_block_probe_stats().unwrap().0,
+                    rdp.host_tile_probe_stats().unwrap().0,
+                ],
+            )
+        };
+        let (device, explicit) = capabilities(HostUploadMode::Host);
+        let (default_device, default) = capabilities(HostUploadMode::DeviceDefault);
+        assert_eq!(default_device, device);
+        let qualified = cfg!(windows)
+            && (device.vendor_id, device.device_id, device.driver_id) == (0x1002, 0x7550, 1)
+            && device.driver_version == 0x8001a0
+            && device.device_name == "AMD Radeon RX 9070 XT"
+            && device.driver_info == "26.11.2 (LLPC)";
+        eprintln!("{}: explicit {explicit:?}, default {default:?}", device);
+        if std::env::var_os("PINCH64_RDP_HOST_TILE_TEST_REQUIRE_CAPABLE").is_some() {
+            assert!(
+                explicit[1],
+                "expected to exercise a host Tile copy on this device"
+            );
+        }
+        assert_eq!(default, if qualified { explicit } else { [false; 2] });
     }
 }
 

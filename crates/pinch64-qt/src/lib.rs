@@ -83,11 +83,23 @@ unsafe extern "C" fn pinch_player_destroy(player: *mut Player) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn pinch_player_open(player: &mut Player, path: Text, profile: Text) -> bool {
+unsafe extern "C" fn pinch_player_open(
+    player: &mut Player,
+    path: Text,
+    profile: Text,
+    recovery: Text,
+) -> bool {
     let (Some(path), Some(profile)) = (unsafe { path.path() }, unsafe { profile.path() }) else {
         return false;
     };
-    player.open(path, profile)
+    let source = if recovery.size == 0 {
+        None
+    } else if let Some(source) = unsafe { recovery.path() } {
+        Some(source)
+    } else {
+        return false;
+    };
+    player.open(path, profile, source)
 }
 
 #[unsafe(no_mangle)]

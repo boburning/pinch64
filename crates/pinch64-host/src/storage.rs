@@ -35,6 +35,25 @@ pub fn check_output_paths(
     Ok(())
 }
 
+/// Whether the output `output`, which need not exist, names the same file
+/// as `existing`, by the rules of [`check_output_paths`]. An `existing` path
+/// that can no longer be identified matches nothing; an `output` that cannot
+/// be identified is an error.
+pub fn output_aliases(existing: &Path, output: &Path) -> Result<bool, String> {
+    let (resolved, file) = path_identity(output, true)?;
+    let Ok((earlier, handle)) = path_identity(existing, false) else {
+        return Ok(false);
+    };
+    Ok(equal_paths(&earlier, &resolved)
+        || file.as_ref().is_some_and(|f| Some(f) == handle.as_ref()))
+}
+
+/// Whether two resolved paths name the same file by name alone: exactly, or
+/// on Windows by its ordinary case and suffix aliases.
+pub fn same_path_name(a: &Path, b: &Path) -> bool {
+    equal_paths(a, b)
+}
+
 fn path_identity(
     path: &Path,
     output: bool,
@@ -285,6 +304,30 @@ mod tests {
             assert!(check_output_paths(&[("source", &state)], &[("export", &link)]).is_err());
             assert_eq!(fs::read(&state).unwrap(), b"original");
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn output_aliases_matches_like_check_output_paths_and_ignores_lost_inputs() {
+        let dir = std::env::temp_dir().join(format!("pinch64-aliases-{}", std::process::id()));
+        let sub = dir.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let new = dir.join("new");
+        assert!(output_aliases(&new, &sub.join("../new")).unwrap());
+        assert!(!output_aliases(&new, &sub.join("new")).unwrap());
+        #[cfg(unix)]
+        {
+            let held = dir.join("held");
+            fs::write(&held, b"held").unwrap();
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&held, &link).unwrap();
+            assert!(output_aliases(&held, &link).unwrap());
+        }
+        // An input whose directory is gone matches nothing, without error.
+        let lost = sub.join("lost");
+        fs::remove_dir_all(&sub).unwrap();
+        fs::write(&sub, b"a file now").unwrap();
+        assert!(!output_aliases(&lost, &dir.join("other")).unwrap());
         fs::remove_dir_all(&dir).unwrap();
     }
 
