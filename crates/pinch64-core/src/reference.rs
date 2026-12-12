@@ -27,6 +27,8 @@ use std::ops::Range;
 
 #[cfg(test)]
 mod active_idle_tests;
+#[cfg(test)]
+mod interrupt_cache_tests;
 #[cfg(feature = "native-cpu")]
 pub(crate) mod native;
 #[cfg(feature = "rdp-output-window")]
@@ -169,7 +171,11 @@ impl Machine {
                 .cop0
                 .as_ref()
                 .is_none_or(Cop0::rcp_interrupt_observable)
-                && self.rcp_interrupt_requested();
+                && if INTEGER_IR || NATIVE {
+                    self.rcp_interrupt_requested()
+                } else {
+                    self.reference_rcp_interrupt_requested()
+                };
             if let Some(cop0) = self.cop0.as_mut()
                 && cop0.interrupt_ready(rcp_interrupt)
             {
@@ -551,6 +557,7 @@ impl Machine {
             rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout());
         }
         self.device_deadline = self.next_device_deadline();
+        self.scheduled_device_interrupts = None;
     }
 
     /// The earliest tick at which SI, AI, VI or PI can be due while no CPU
@@ -874,6 +881,7 @@ impl Machine {
     /// the next tick recomputes the device deadline.
     fn reschedule_devices(&mut self) {
         self.device_deadline = 0;
+        self.scheduled_device_interrupts = None;
     }
 
     /// Debug check of the device deadline: whether any skipped advance is due.
@@ -1048,7 +1056,7 @@ impl Machine {
         Ok(InstructionFlow::Sequential)
     }
 
-    fn mi_interrupt_sources(&self) -> u8 {
+    fn immediate_mi_interrupt_sources(&self) -> u8 {
         let mut sources = 0;
         if self
             .rsp
@@ -1057,6 +1065,18 @@ impl Machine {
         {
             sources |= MipsInterface::SP_INTERRUPT;
         }
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(crate::dp::Dpc::interrupt_pending)
+        {
+            sources |= MipsInterface::DP_INTERRUPT;
+        }
+        sources
+    }
+
+    fn scheduled_mi_interrupt_sources(&self) -> u8 {
+        let mut sources = 0;
         if self
             .pi
             .as_ref()
@@ -1085,20 +1105,33 @@ impl Machine {
         {
             sources |= MipsInterface::VI_INTERRUPT;
         }
-        if self
-            .dp
-            .as_ref()
-            .is_some_and(crate::dp::Dpc::interrupt_pending)
-        {
-            sources |= MipsInterface::DP_INTERRUPT;
-        }
         sources
+    }
+
+    fn mi_interrupt_sources(&self) -> u8 {
+        self.immediate_mi_interrupt_sources() | self.scheduled_mi_interrupt_sources()
     }
 
     fn rcp_interrupt_requested(&self) -> bool {
         self.mi
             .as_ref()
             .is_some_and(|mi| mi.interrupt_requested(self.mi_interrupt_sources()))
+    }
+
+    fn reference_rcp_interrupt_requested(&mut self) -> bool {
+        let Some(mi) = self.mi.as_ref() else {
+            return false;
+        };
+        let scheduled = match self.scheduled_device_interrupts {
+            Some(sources) => sources,
+            None => {
+                let sources = self.scheduled_mi_interrupt_sources();
+                self.scheduled_device_interrupts = Some(sources);
+                sources
+            }
+        };
+        debug_assert_eq!(scheduled, self.scheduled_mi_interrupt_sources());
+        mi.interrupt_requested(scheduled | self.immediate_mi_interrupt_sources())
     }
 
     fn mi_repeat_active(&self) -> bool {
