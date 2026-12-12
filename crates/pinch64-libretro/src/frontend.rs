@@ -354,8 +354,35 @@ enum Content {
     Cartridge(Box<Cartridge>),
 }
 
+/// Changing AV timing can restart frontend drivers. Wait for a complete
+/// VI pattern at a stable rate and offer it only once, even on refusal.
+#[derive(Default)]
+struct Cadence {
+    candidate: Option<f64>,
+    fields: u8,
+}
+
+impl Cadence {
+    fn observe(&mut self, rate: Option<(u32, u32)>) -> Option<f64> {
+        let fps = rate
+            .map(|(fields, clocks)| f64::from(fields) / f64::from(clocks))
+            .filter(|fps| (45.0..=65.0).contains(fps));
+        if self.candidate != fps {
+            self.candidate = fps;
+            self.fields = 0;
+        }
+        let fps = fps?;
+        self.fields = self.fields.saturating_add(1);
+        // The common progressive NTSC mode differs from the initial M1
+        // estimate by one clock per field. Avoid restarting the drivers for
+        // less than one field of drift in 1,000 seconds.
+        (self.fields == 10 && (fps - announced_fps()).abs() >= 0.001).then_some(fps)
+    }
+}
+
 /// A booted cartridge and the save memory the frontend persists.
 struct Cartridge {
+    cadence: Cadence,
     session: CartridgeSession,
     /// `RETRO_MEMORY_SAVE_RAM` (see [`save`]): the frontend writes the save
     /// file it loaded into it after `retro_load_game`, and it holds the
@@ -410,6 +437,7 @@ impl Cartridge {
             save_memory.publish_pak(port, &blank);
         }
         let mut cartridge = Self {
+            cadence: Cadence::default(),
             session,
             save_memory,
             started: false,
@@ -486,6 +514,7 @@ impl Cartridge {
         if self.game_boy.is_some() {
             choices[0] = PakChoice::Transfer;
         }
+        self.cadence = Cadence::default();
         // The new boot's audio starts from silence, not the old timeline's tail.
         self.resampler.reset();
         if !self.started {
@@ -660,6 +689,17 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
 
 /// Keep region queries and every AV announcement on the same boot profile.
 static ANNOUNCED_PAL: AtomicBool = AtomicBool::new(false);
+
+/// Zero until a sustained cartridge cadence is negotiated.
+static ANNOUNCED_FPS: AtomicU64 = AtomicU64::new(0);
+
+fn announced_fps() -> f64 {
+    match ANNOUNCED_FPS.load(Ordering::Relaxed) {
+        0 if ANNOUNCED_PAL.load(Ordering::Relaxed) => 50.0,
+        0 => host::field_rate(),
+        bits => f64::from_bits(bits),
+    }
+}
 
 /// Audio rate announced to the frontend, packed as
 /// `clock_hz << 16 | clocks_per_sample`: a direct-load program's guest rate
@@ -947,6 +987,7 @@ pub unsafe extern "C" fn retro_deinit() {
 
 /// Drop the content; a stop for each controller it left vibrating.
 fn unload(state: &mut Frontend) -> [Option<bool>; PORTS] {
+    ANNOUNCED_FPS.store(0, Ordering::Relaxed);
     ANNOUNCED_PAL.store(false, Ordering::Relaxed);
     let vibrating = match state.content.take() {
         Some(Content::Cartridge(cartridge)) => cartridge.vibrating,
@@ -997,13 +1038,7 @@ fn av_info() -> sys::retro_system_av_info {
             aspect_ratio: 4.0 / 3.0,
         },
         timing: sys::retro_system_timing {
-            // Nominal PAL cadence, as in Mupen64Plus-Next 8623e490
-            // (vi_expected_refresh_rate_from_tv_standard).
-            fps: if ANNOUNCED_PAL.load(Ordering::Relaxed) {
-                50.0
-            } else {
-                host::field_rate()
-            },
+            fps: announced_fps(),
             sample_rate: audio_rate.map_or(PROVISIONAL_SAMPLE_RATE, |(clock, per_sample)| {
                 f64::from(clock) / f64::from(per_sample)
             }),
@@ -1083,9 +1118,10 @@ pub unsafe extern "C" fn retro_run() {
         current = *callbacks();
     }
     let outputs = requested_outputs(current.environment);
-    let callbacks = *callbacks();
+    let mut callbacks = *callbacks();
     let ports = read_pads(callbacks.input_poll, callbacks.input_state)
         .map(|pad| pad.map(retro::controller));
+    let mut cadence = None;
     let (audio, audio_gap, halted, fresh, rumble) = {
         let mut guard = frontend();
         let state = &mut *guard;
@@ -1124,6 +1160,11 @@ pub unsafe extern "C" fn retro_run() {
                     ports.map(|port| port.map(|pad| host::gameplay_input(pad, Default::default())));
                 let outcome = cartridge.session.run_field_with_ports(ports);
                 let started = matches!(outcome, CartridgeField::Field);
+                cadence = cartridge.cadence.observe(if started {
+                    cartridge.session.machine().cartridge_field_rate()
+                } else {
+                    None
+                });
                 cartridge.publish_save();
                 rumble = cartridge.rumble_change(matches!(outcome, CartridgeField::Halted(_)));
                 let halt = match outcome {
@@ -1156,6 +1197,20 @@ pub unsafe extern "C" fn retro_run() {
             callbacks.log,
             c"Pinch64: guest audio capture was incomplete; delivering the captured samples\n",
         );
+    }
+    if let Some(fps) = cadence {
+        // As for audio and geometry, reentrant AV queries see the proposal.
+        let old = ANNOUNCED_FPS.swap(fps.to_bits(), Ordering::Relaxed);
+        let accepted = announce_av(callbacks.environment, announced_rate(), announced_max());
+        // Driver reinitialization may have replaced the callbacks.
+        callbacks = *self::callbacks();
+        if !accepted {
+            ANNOUNCED_FPS.store(old, Ordering::Relaxed);
+            warn(
+                callbacks.log,
+                c"Pinch64: frontend declined the VI field rate change; retaining previous timing\n",
+            );
+        }
     }
     if let Some(batch) = audio {
         let deliver = callbacks.audio_batch.filter(|_| outputs & AUDIO != 0);
@@ -1611,6 +1666,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) ->
                 ),
                 Content::Program(_) => (false, None),
             };
+            ANNOUNCED_FPS.store(0, Ordering::Relaxed);
             ANNOUNCED_PAL.store(pal, Ordering::Relaxed);
             state.content = Some(content);
             state.reported_audio_gap = false;

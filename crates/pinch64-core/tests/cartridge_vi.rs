@@ -381,6 +381,10 @@ fn interlaced_fields_alternate_parity_and_length() {
         );
         let field = index as u32 & 1;
         assert_eq!(machine.video_registers().unwrap()[4], 34 | field);
+        assert_eq!(
+            machine.cartridge_field_rate(),
+            Some((10 * 48_681_818, 5 * (813_721 + 810_627)))
+        );
     }
 }
 
@@ -540,6 +544,10 @@ fn line_1_follows_the_five_step_leap_pattern() {
                 at: GuestTime::from_ticks(ticks(clocks + line_1 + 16 * 3094))
             },
             "field {field}"
+        );
+        assert_eq!(
+            machine.cartridge_field_rate(),
+            Some((10 * 48_681_818, 10 * 813_721 + 2 * 11))
         );
         clocks += line_1 + 262 * 3094;
     }

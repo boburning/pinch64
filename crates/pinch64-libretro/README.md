@@ -11,7 +11,7 @@ This crate only translates between the core and libretro callbacks:
 | libretro | Adapter behaviour |
 | --- | --- |
 | Content | Content whose path ends in `.z64`, `.v64` or `.n64`, or whose first word is the cartridge header's PI timing word `0x80371240` in one of those three byte orders, is a cartridge image; anything else (`.bin`) is a diagnostic program. |
-| Cartridges | `pinch64-host`'s cartridge session: the core authenticates the image and runs the guest's own IPL3, and each `retro_run` runs to the next VI field start. An image or boot the core refuses is refused with its reason logged. A guest that stops is logged once, with the reason, and stays stopped until `retro_reset`, which cold-boots the image keeping the committed save. Video comes from the interim paraLLEl-RDP renderer with `--features rdp` (see Video); a reset keeps it attached with fresh RDP state. The boot VI clock selects the announced region and nominal field rate. PAL uses 50 Hz and NTSC keeps the direct-load cadence. States are not offered: `retro_serialize_size` is 0, and a state load is refused and logged. |
+| Cartridges | `pinch64-host`'s cartridge session: the core authenticates the image and runs the guest's own IPL3, and each `retro_run` runs to the next VI field start. An image or boot the core refuses is refused with its reason logged. A guest that stops is logged once, with the reason, and stays stopped until `retro_reset`, which cold-boots the image keeping the committed save. Video comes from the interim paraLLEl-RDP renderer with `--features rdp` (see Video); a reset keeps it attached with fresh RDP state. The boot VI clock selects the announced region and nominal field rate. PAL uses 50 Hz and NTSC starts at the direct-load cadence. See [Field timing](#field-timing). States are not offered: `retro_serialize_size` is 0, and a state load is refused and logged. |
 | Expansion Pak | Enable `pinch64_expansion_pak` for games that need 8 MiB of RDRAM. Close and reload the game to apply a change. Reset keeps the memory selected at load. Disabled, missing or unknown values use the 4 MiB default. This choice leaves the frontend save layout unchanged. |
 | Controller Pak | By default controller 1 holds a Controller Pak, as in Mupen64Plus-Next, and controllers 2–4 hold none. Controller *n*'s Controller Pak is stored in the save file's *n*th Pak region. The first `retro_run` or `retro_reset` cold-boots with the Paks the frontend loaded, as for the save board, and every run publishes the committed contents back. A new Pak (no file loaded) is all zeros: unformatted. Mupen64Plus-Next formats new Paks, but this adapter does not invent file-system contents, and most games that use a Pak offer to initialize it. A file another core formatted keeps its formatted Paks. With a Rumble Pak or no Pak (see Core options) a controller's Pak region is not written after load: it starts as a new Pak and keeps what the frontend loaded, so choosing the Controller Pak again at a reset boots with it. |
 | Core options | `pinch64_pak1` to `pinch64_pak4` ("Controller *n* Pak (applies at reset)"): `memory`, `rumble` or `none`, declared with `RETRO_ENVIRONMENT_SET_VARIABLES` in `retro_set_environment`. Controller 1 defaults to `memory` and the others to `none`; an unknown value is the default. They are read at load and at each `retro_reset`, where a changed choice cold-boots with the new accessory, as changing the Pak with the console off would; a change during play waits for the reset. An unchanged slot keeps its accessory and contents across the reset. A Pak in an empty port (None) stays in its slot for when a controller returns. Hotplug is not modelled. |
@@ -57,7 +57,7 @@ state files wrap this core's buffer in a `RASTATE` `MEM ` block.
 
 `tests/cartridge.rs` drives cartridge content through the C entry points with
 authored images booted by libdragon's compatibility IPL3:
-- a PAL boot reports PAL and 50 Hz through reset with the same 48 kHz audio.
+- a PAL boot initially reports PAL and 50 Hz with 48 kHz audio.
   Unload and NTSC reload restore NTSC timing. The nominal PAL rate follows
   [Mupen64Plus-Next](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490/mupen64plus-core/src/device/rcp/vi/vi_controller.c#L48-L59).
   Guest VI registers still determine field boundaries.
@@ -78,10 +78,26 @@ authored images booted by libdragon's compatibility IPL3:
   Vulkan device it is drawn red into the software frame, the frame passed after
   reset is still red (fresh or retained), and it offers no states.
 
-Not provided: cartridge video without `--features rdp`, cartridge states, dynamic VI timing changes, memory maps other
+Not provided: cartridge video without `--features rdp`, cartridge states, memory maps other
 than save memory, cheats, special content, core options other than the controller and Expansion Pak choices, `RETRO_HW_CONTEXT_VULKAN` rendering or
 Vulkan negotiation (the `rdp` video is interim, #33), and frontend-independent pacing. The
 frontend owns pacing, presentation, audio buffering and state files.
+
+## Field timing
+
+After ten consecutive field starts with the same modeled rate between 45
+and 65 Hz inclusive, the core offers a change of at least 0.001 Hz through
+`RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`. This avoids restarting frontend
+drivers for transient modes or the one-clock difference between nominal and
+progressive NTSC fields. The estimate averages both interlace parities and
+all five VI leap steps. Blank or unfinished requests break the streak.
+
+The frontend still controls pacing. A refusal retains the previous rate and
+is logged once for that stable mode when logging is available. Reset restarts
+observation with the last accepted rate. A new load starts with the boot
+profile. Neither the region nor the 48 kHz cartridge output rate changes
+with VI programming. Rapid, irregular and out-of-range timings keep the
+last announced rate.
 
 ## Save file layout
 
