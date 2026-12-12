@@ -6,7 +6,7 @@ Each round builds the ROM with the tests that stopped Pinch64 so far listed
 in NEMU64_SKIP_TESTS (see skip.patch), runs it until the ROM prints its
 summary, and on a halt or a missing summary records the test that was
 running as blocked. The walk ends when the summary appears. It writes
-baseline.json (per-test results), output.txt (the final IS-Viewer text) and
+baseline.json (per-test results), output.txt (the latest IS-Viewer text) and
 skips.json (the stops so far).
 
 Usage: walk.py NEMU_DIR PINCH64_BIN OUT_DIR [--fields N] [--no-render] [--resume]
@@ -20,8 +20,10 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 
 REPOSITORY = "https://github.com/thelemmy/nemu64-test"
 REVISION = "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c"
@@ -29,11 +31,72 @@ SUMMARY = "Finished in"
 ROM = "target/mips-nintendo64-none/release/n64-systemtest.z64"
 
 
+def stop_command(process):
+    # Do not wait for inherited stdout/stderr handles after a timeout.
+    # Cargo can still have a compiler or ROM packer running in its group.
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    elif process.poll() is None:
+        try:
+            subprocess.run(
+                ["taskkill.exe", "/T", "/F", "/PID", str(process.pid)],
+                capture_output=True, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if process.poll() is None:
+            process.kill()
+    process.wait(timeout=5)
+
+
+def run_command(command, *, phase, timeout, **kwargs):
+    # A descendant can retain a pipe after the leader exits. Regular
+    # scratch files let the parent read a bounded tail without waiting
+    # for EOF, including on Windows where communicate uses reader threads.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        try:
+            process = subprocess.Popen(
+                command, start_new_session=os.name == "posix",
+                stdout=stdout, stderr=stderr, **kwargs,
+            )
+        except OSError as error:
+            sys.exit(f"{phase}: cannot start command: {error}")
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_command(process)
+            tails = []
+            for stream in (stdout, stderr):
+                stream.seek(max(0, stream.tell() - 2048))
+                tails.append(stream.read(2048).decode(errors="replace"))
+            sys.exit(f"{phase}: host timeout after {timeout}s\n"
+                     f"stdout tail: {tails[0]}\nstderr tail: {tails[1]}")
+        except BaseException:
+            stop_command(process)
+            raise
+        stdout.seek(0)
+        stderr.seek(0)
+        return subprocess.CompletedProcess(
+            command, process.returncode, stdout.read().decode(errors="replace"),
+            stderr.read().decode(errors="replace"),
+        )
+
+
+def positive_seconds(value):
+    seconds = int(value)
+    if seconds < 1:
+        raise argparse.ArgumentTypeError("expected positive seconds")
+    return seconds
+
+
 def run_rom(args, skips):
     env = dict(os.environ, NEMU64_SKIP_TESTS="\n".join(skips))
-    build = subprocess.run(
-        ["cargo", "run", "--release", "-q"],
-        cwd=args.nemu_dir, env=env, capture_output=True, text=True,
+    build = run_command(
+        ["cargo", "run", "--locked", "--release", "-q"],
+        cwd=args.nemu_dir, env=env, phase="building the ROM", timeout=args.build_timeout,
     )
     if build.returncode != 0:
         sys.exit(f"building the ROM failed:\n{build.stderr}")
@@ -44,12 +107,35 @@ def run_rom(args, skips):
     ]
     if args.render:
         command.append("--render")
-    process = subprocess.run(command, capture_output=True, text=True)
-    if not process.stdout.strip():
-        sys.exit(f"pinch64 printed no report: {process.stderr.strip()}")
-    report = json.loads(process.stdout)
-    if report["is_viewer"]["dropped"]:
-        sys.exit(f"the IS-Viewer dropped {report['is_viewer']['dropped']} bytes")
+    process = run_command(command, phase="running Pinch64", timeout=args.run_timeout)
+    try:
+        report = json.loads(process.stdout)
+        viewer = report["is_viewer"]
+        output = viewer["output"]
+        if not isinstance(output, str) or not isinstance(report["fields"], list):
+            raise ValueError("invalid output or fields")
+        found = viewer["output_found"]
+        halt = report["halt"]
+        dropped = viewer["dropped"]
+        if not isinstance(found, bool) or not isinstance(dropped, int):
+            raise ValueError("invalid IS-Viewer status")
+        if halt is not None and not isinstance(halt["kind"], str):
+            raise ValueError("invalid halt")
+    except (ValueError, KeyError, TypeError) as error:
+        sys.exit(f"invalid Pinch64 report (exit {process.returncode}): {error}\n"
+                 f"{process.stdout[-2048:]}\n{process.stderr[-2048:]}")
+    with open(os.path.join(args.out_dir, "output.txt"), "w", encoding="utf-8") as file:
+        file.write(output)
+    if dropped:
+        sys.exit(f"the IS-Viewer dropped {dropped} bytes")
+    # --until-output returns 1 for a missing summary. A process failure
+    # or renderer failure must never turn into a guest test skip.
+    if process.returncode != (0 if found else 1):
+        sys.exit(f"unexpected Pinch64 exit {process.returncode}: {process.stderr[-2048:]}")
+    if halt is not None and halt["kind"] in ("render", "other"):
+        sys.exit(f"host execution failed: {halt}")
+    if not found and halt is None and len(report["fields"]) != args.fields:
+        sys.exit("Pinch64 stopped before the guest field budget without a halt")
     return command[1:], report
 
 
@@ -153,6 +239,8 @@ def main():
     parser.add_argument("nemu_dir")
     parser.add_argument("pinch64")
     parser.add_argument("out_dir")
+    parser.add_argument("--build-timeout", type=positive_seconds, default=600)
+    parser.add_argument("--run-timeout", type=positive_seconds, default=300)
     parser.add_argument("--fields", type=int, default=6000)
     parser.add_argument("--no-render", dest="render", action="store_false")
     parser.add_argument(
@@ -161,10 +249,16 @@ def main():
     )
     args = parser.parse_args()
 
-    revision = subprocess.run(
+    if args.fields <= 0:
+        parser.error("--fields must be positive")
+
+    revision = run_command(
         ["git", "rev-parse", "HEAD"], cwd=args.nemu_dir,
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
+        phase="checking ROM revision", timeout=30,
+    )
+    if revision.returncode:
+        sys.exit(f"cannot check ROM revision: {revision.stderr}")
+    revision = revision.stdout.strip()
     if revision != REVISION:
         sys.exit(f"{args.nemu_dir} is at {revision}, not the pinned {REVISION}")
 
@@ -185,19 +279,21 @@ def main():
             f"{len(started)} tests started or skipped, halt {report['halt']}",
             flush=True,
         )
+        for action, name in started:
+            if action == "Running" and name in skips:
+                sys.exit(f"no progress: the ROM ran an already skipped test: {name}")
         if report["is_viewer"]["output_found"]:
             break
         # A stop after a skipped test, or before any test, is outside every
         # test, so charging it to an earlier test would be wrong.
         if not started or started[-1][0] != "Running":
             sys.exit("the stop cannot be attributed to a test")
-        skips[started[-1][1]] = describe(report, args.fields)
+        reason = describe(report, args.fields)
+        print(f"blocked {started[-1][1]}: {reason}", flush=True)
+        skips[started[-1][1]] = reason
         with open(skips_path, "w") as file:
             json.dump(skips, file, indent=1)
 
-    # Keep the evidence even if parsing it stops the walk.
-    with open(os.path.join(args.out_dir, "output.txt"), "w") as file:
-        file.write(output)
     tests = results(output, skips)
     summary = re.search(r"^Finished in .*$", output, re.M)[0]
     patch = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skip.patch")
