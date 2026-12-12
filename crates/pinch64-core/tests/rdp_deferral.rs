@@ -332,7 +332,8 @@ fn a_load_of_deferred_draw_output_waits_for_it() {
     let mut commands = IMAGES.to_vec();
     commands.push(FILL_RECTANGLE);
     p.submit(&commands);
-    // Texels 4..=7 of an image declared 8 bytes before the color image.
+    // Texels 1..=7 of an image declared 8 bytes before the color image, so
+    // texels 4..=7 lie in the drawn page.
     let load = p.submit(&[[0x3d10_001f, COLOR_IMAGE - 8], [0x3400_4000, 0x0001_c000]]);
     p.submit(&TEXTURE_LOAD);
 

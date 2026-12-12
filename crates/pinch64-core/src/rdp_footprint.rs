@@ -194,9 +194,10 @@ impl RdpFootprint {
     }
 
     /// Whether `later` commands, in a separate submission, read pages these
-    /// commands write or write pages they read. The renderer checks such
-    /// feedback only against declared image bases, so the two must not share
-    /// a publication.
+    /// commands write, or write pages they read. The renderer checks a read
+    /// of earlier output only against declared image bases, so the two must
+    /// not share a publication. The reverse direction is ordered by the
+    /// renderer today and is split only as a margin.
     pub(crate) fn feeds(&self, later: &Self) -> bool {
         let meets = |a: &[u64], b: &[u64]| a.iter().zip(b).any(|(a, b)| a & b != 0);
         meets(&self.write, &later.read) || meets(&self.read, &later.write)
@@ -391,7 +392,7 @@ mod tests {
                 [0x3601_c01c, 0],
             ],
         );
-        // Four texels from 0x10_2000, declared at an earlier base.
+        // Texels 1..=7 from 0x10_1ffa, declared at an earlier base.
         let mut load = RdpFootprint::new(4 * MIB);
         observe(
             &mut registers,
@@ -405,8 +406,8 @@ mod tests {
             &mut elsewhere,
             &[[0x3d10_001f, 0x0030_0000], [0x3400_0000, 0x0000_c000]],
         );
-        assert!(!draw.feeds(&elsewhere), "draws after draws are ordered");
-        assert!(!draw.feeds(&draw.clone()));
+        assert!(!draw.feeds(&elsewhere));
+        assert!(!draw.feeds(&draw.clone()), "draws after draws are ordered");
         draw.extend(&elsewhere);
         assert!(draw.blocks(&(0x30_0000..0x30_0001), Access::Write));
     }

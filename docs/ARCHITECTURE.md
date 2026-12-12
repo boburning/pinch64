@@ -2300,9 +2300,11 @@ up to the scissor's lower bound, the bound the renderer reads back. Texture
 and TLUT loads read their texels plus 16 bytes, since paraLLEl-RDP reads
 each line in doublewords from its unaligned start. Further
 submissions join the same deferred batch and extend its footprint, unless
-they read pages the batch writes or write pages it reads: paraLLEl-RDP
-checks such feedback only against declared image bases, so that DPC write
-is refused, the batch is published, and the write retries in a new batch. Every
+they read pages the batch writes: paraLLEl-RDP checks such feedback only
+against declared image bases, so that DPC write is refused, the batch is
+published, and the write retries after publication. Writes to pages the
+batch reads are split the same way as a margin. Feedback within one DPC
+write is unchanged and behaves as under immediate publication. Every
 guest access to RDRAM checks the footprint before it has an effect:
 instruction and data cache fills and victim writes, uncached loads and
 stores, cache operations, DPC command fetches, and RDRAM and RI register
