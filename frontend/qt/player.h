@@ -39,6 +39,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
     Q_PROPERTY(QList<int> presence READ presence NOTIFY statusChanged)
     Q_PROPERTY(QList<int> requestedPaks READ requestedPaks NOTIFY statusChanged)
+    Q_PROPERTY(QList<int> cards READ cards NOTIFY statusChanged)
     Q_PROPERTY(QList<int> installedPaks READ installedPaks NOTIFY statusChanged)
     Q_PROPERTY(QStringList gamepadNames READ gamepadNames NOTIFY gamepadsChanged)
     Q_PROPERTY(quint32 gamepadRevision READ gamepadRevision NOTIFY gamepadsChanged)
@@ -103,11 +104,12 @@ public:
     QList<int> presence() const;
     Q_INVOKABLE void setPresence(int port, Presence mode);
     QList<int> requestedPaks() const;
+    QList<int> cards() const;
     QList<int> installedPaks() const;
     QString copyFeedback() const;
     Q_INVOKABLE bool copySaves(const QUrl &folder);
     QString pakFeedback() const;
-    Q_INVOKABLE void changePak(int port, PakChoice choice);
+    Q_INVOKABLE void changePak(int port, PakChoice choice, int card);
     Q_INVOKABLE void setRequestedPak(int port, PakChoice requested);
     QStringList gamepadNames() const;
     quint32 gamepadRevision() const { return m_view.gamepadRevision; }

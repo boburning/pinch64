@@ -238,10 +238,13 @@ panel shows when the card is attached.
 
 To change a Pak during play, open **Paks…** in Pause. Remove the current
 Pak, resume so the game can see the empty slot, then pause again to insert
-the next one. If the game is communicating with the controller, resume
+the next one. Choose any free card by number. For example, removing card 1
+from controller 1 lets you insert it on controller 4. Saves and copies still
+use `controller-1.mpk`. On launch each Controller Pak uses the card with
+the same number as its port. If the game is communicating with the controller, resume
 briefly before trying again. Changes last only for this session. Game setup
 still controls the next launch. Resolve save errors before changing Paks.
-A temporary state needs the same Pak types and unchanged card bytes to load.
+A temporary state needs the same cards and Pak types on the same ports, with unchanged bytes to load.
 
 In Pause, **Copy saves…** writes a separate copy of the current cartridge
 save and all installed Controller Paks to a local folder you choose. Cards
