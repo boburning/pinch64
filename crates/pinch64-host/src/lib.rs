@@ -52,8 +52,8 @@ pub use render::{RenderError, Renderer};
 #[cfg(target_os = "linux")]
 pub use storage::lock_save_target;
 pub use storage::{
-    WriteStateError, check_output_paths, create_owned_state, output_aliases, same_path_name,
-    write_owned_save, write_owned_state, write_state,
+    WriteStateError, check_output_paths, create_owned_state, output_aliases, previous_save_name,
+    same_path_name, write_owned_save, write_owned_state, write_state,
 };
 
 use pinch64_core::{

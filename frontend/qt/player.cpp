@@ -369,7 +369,7 @@ QString PlayerModel::recoveryFeedback() const
 {
     switch (m_view.recovery) {
     case Imported: return tr("Cartridge save imported. Open the game to continue. Controller Paks are imported separately.");
-    case InvalidCopy: return tr("Choose the matching game and its original .sav file from a completed copy. Keep its filename and the complete file together.");
+    case InvalidCopy: return tr("Choose the matching game and an unchanged save. Keep the .sav with its complete file or the .raw in its original .sav.previous folder.");
     case Occupied: return tr("This game already has a save or is in use. End other sessions and move any existing save to a safe place before importing.");
     case Storage: return tr("Couldn’t import the cartridge save. Check that the profile is writable and supports hard links.");
     case Unconfirmed: return tr("The save was created, but storage confirmation failed. Keep your copy and check the profile before playing.");

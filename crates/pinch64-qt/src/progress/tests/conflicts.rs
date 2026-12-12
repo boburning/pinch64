@@ -311,3 +311,47 @@ fn a_redirected_history_directory_cannot_publish_or_prune() {
     assert_eq!(fs::read(path).unwrap(), first);
     assert_eq!(fs::read_dir(elsewhere).unwrap().count(), 0);
 }
+
+#[test]
+fn previous_cartridge_import_checks_game_digest_and_contents_before_cold_boot() {
+    let scratch = scratch("previous-import");
+    let game = scratch.0.join("game.z64");
+    let profile = scratch.0.join("clean");
+    fs::write(&game, cartridge_bytes(0x30)).unwrap();
+    let image = open_image(&game);
+    let paths = SavePaths::cartridge(&profile, &image);
+    let previous = scratch
+        .0
+        .join(paths.data.file_name().unwrap())
+        .with_added_extension("previous");
+    fs::create_dir(&previous).unwrap();
+    let expected = [0x51; 32 * 1024];
+    let source = previous.join(format!(
+        "pinch64-{}.raw",
+        pinch64_host::sha256_hex(&expected)
+    ));
+    let recover = |file: &Path| recover_cartridge(&profile, &game, &image, file);
+    let invalid = Err(RecoveryError::Invalid);
+    fs::write(&source, [0x52; 32 * 1024]).unwrap();
+    assert_eq!(recover(&source), invalid);
+    fs::write(&source, expected).unwrap();
+    let other = scratch.0.join("another.sav.previous");
+    fs::create_dir(&other).unwrap();
+    let wrong_game = other.join(source.file_name().unwrap());
+    fs::copy(&source, &wrong_game).unwrap();
+    assert_eq!(recover(&wrong_game), invalid);
+    let truncated = &expected[..1024];
+    let short = previous.join(format!(
+        "pinch64-{}.raw",
+        pinch64_host::sha256_hex(truncated)
+    ));
+    fs::write(&short, truncated).unwrap();
+    assert_eq!(recover(&short), invalid);
+    assert!(!profile.exists());
+
+    recover(&source).unwrap();
+    assert_eq!(recover(&source), Err(RecoveryError::Occupied));
+    let (session, _) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+    assert_eq!(session.save(), Some(expected.as_slice()));
+    assert_eq!(fs::read(source).unwrap(), expected);
+}

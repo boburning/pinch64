@@ -324,8 +324,8 @@ ApplicationWindow {
     FileDialog {
         id: recoveryPicker
         objectName: "recoveryPicker"
-        title: qsTr("Choose the .sav file from a completed save copy")
-        nameFilters: [qsTr("Cartridge saves (*.sav)")]
+        title: qsTr("Choose a copied .sav or a previous .raw cartridge save")
+        nameFilters: [qsTr("Cartridge saves (*.sav *.raw)")]
         onAccepted: recoveryGamePicker.open()
         onRejected: {
             window.focusRestoreTarget = importSaveButton
@@ -964,7 +964,7 @@ ApplicationWindow {
                                     id: importSaveButton
                                     objectName: "importSaveButton"
                                     text: qsTr("Import cartridge save…")
-                                    Accessible.description: qsTr("Choose a completed save copy, then the matching game. Existing saves are kept.")
+                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. Existing saves are kept.")
                                     enabled: window.canOpen
                                     onClicked: {
                                         window.setupFeedback = ""
