@@ -586,6 +586,7 @@ static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(Non
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
 static OFFER_RUMBLE: Mutex<bool> = Mutex::new(false);
+static REFUSE_RUMBLE: Mutex<Option<(c_uint, c_uint, u16)>> = Mutex::new(None);
 static RUMBLE: Mutex<Vec<(c_uint, c_uint, u16)>> = Mutex::new(Vec::new());
 
 unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u16) -> bool {
@@ -597,7 +598,10 @@ unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u1
     // hold no lock across this call.
     // SAFETY: a frontend may call this entry point from inside a callback.
     unsafe { retro_set_environment(Some(environment)) };
-    true
+    *REFUSE_RUMBLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        != Some((port, effect, strength))
 }
 
 /// The rumble calls so far.
@@ -894,6 +898,7 @@ impl Core {
         AUDIO.lock().unwrap().clear();
         AUDIO_BATCHES.lock().unwrap().clear();
         take_av_announcements();
+        *REFUSE_RUMBLE.lock().unwrap() = None;
         RUMBLE.lock().unwrap().clear();
         DECLARED.lock().unwrap().clear();
         PORT_TYPES.lock().unwrap().clear();
@@ -1463,6 +1468,49 @@ fn a_rumble_pak_vibrates_controller_1_while_the_guest_runs_its_motor() {
     // Dropping the core unloads again, which is allowed with nothing loaded.
     let _core = returns(core, retro_unload_game);
     assert_eq!(rumble_calls(), [ON, OFF, ON, OFF, ON, OFF]);
+}
+
+#[test]
+fn a_refused_start_does_not_flood_an_unsupported_controller() {
+    let core = load_with_pak(Some(c"rumble"), &rumbler());
+    *REFUSE_RUMBLE.lock().unwrap() = Some(ON);
+    core.0.run(RUNS * 2);
+    let core = returns(core, retro_reset);
+    assert_eq!(rumble_calls(), [ON]);
+    *REFUSE_RUMBLE.lock().unwrap() = None;
+    core.0.run(RUNS);
+    let _core = returns(core, retro_deinit);
+    assert_eq!(rumble_calls(), [ON, ON, OFF]);
+}
+
+#[test]
+fn retry_refused_rumble_stop_on_the_next_run() {
+    let core = load_with_paks([None, Some(c"rumble"), None, None], &rumbler_2());
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON_2]);
+    *REFUSE_RUMBLE.lock().unwrap() = Some(OFF_2);
+    // SAFETY: content is loaded. Unplug controller 2 before the next run.
+    unsafe { retro_set_controller_port_device(1, DEVICE_NONE) };
+    let core = returns(core, retro_run);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2]);
+    *REFUSE_RUMBLE.lock().unwrap() = None;
+    let core = returns(core, retro_run);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2]);
+    core.0.run(RUNS);
+    let _core = returns(core, retro_unload_game);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2]);
+}
+
+#[test]
+fn retry_refused_rumble_stop_at_unload_after_reset() {
+    let core = load_with_pak(Some(c"rumble"), &rumbler());
+    core.0.run(RUNS);
+    *REFUSE_RUMBLE.lock().unwrap() = Some(OFF);
+    let core = returns(core, retro_reset);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    *REFUSE_RUMBLE.lock().unwrap() = None;
+    let _core = returns(core, retro_unload_game);
+    assert_eq!(rumble_calls(), [ON, OFF, OFF]);
 }
 
 #[test]
