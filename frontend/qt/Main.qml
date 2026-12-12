@@ -32,6 +32,8 @@ ApplicationWindow {
     readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
     readonly property bool pauseCovered: saveCopyPicker.visible || reportDialog.visible || controllerDialog.visible
         || pakDialog.visible || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible
+    readonly property bool primaryMissing: (player.missingGamepads & 1) !== 0
+    readonly property string reconnectHint: qsTr("To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad.")
     readonly property bool fullscreen: visibility === Window.FullScreen
     readonly property real inset: width < 640 ? 2 * Theme.space : 4 * Theme.space
     property int windowedVisibility: Window.Windowed
@@ -1075,13 +1077,14 @@ ApplicationWindow {
     }
 
     footer: Label {
-        visible: !window.home && !window.paused && !window.fullscreen
+        visible: !window.home && !window.paused && (!window.fullscreen || window.primaryMissing)
         topPadding: 5
         bottomPadding: 5
         leftPadding: window.inset
         rightPadding: window.inset
         text: player.saveConflict ? qsTr("Progress changed outside Pinch64. Pause for recovery steps.")
             : player.saveBlocked ? qsTr("Saving needs attention. Pause for recovery steps.")
+            : window.primaryMissing ? window.reconnectHint + " " + qsTr("Press Esc for Controllers.")
             : player.audioUnavailable ? qsTr("Audio output is unavailable.")
             : player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
             : player.controllerPauseAvailable
@@ -1184,9 +1187,8 @@ ApplicationWindow {
                 }
                 Label {
                     Layout.fillWidth: true
-                    visible: window.player.phase === PlayerModel.Paused && window.player.pauseOnDisconnect
-                        && window.player.presence[0] !== PlayerModel.Empty && (window.player.missingGamepads & 1) !== 0
-                    text: qsTr("Gamepad 1 disconnected. Open Controllers to reconnect or resume with the keyboard.")
+                    visible: window.primaryMissing
+                    text: window.reconnectHint + " " + qsTr("You can also open Controllers.")
                     color: Theme.text
                     wrapMode: Text.WordWrap
                     Accessible.role: Accessible.Paragraph

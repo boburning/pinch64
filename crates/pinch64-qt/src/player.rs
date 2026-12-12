@@ -1116,6 +1116,8 @@ struct UnassignedPad {
     id: JoystickId,
     pad: Gamepad,
     confirm_held: bool,
+    // Only a Back press observed while seat 1 is missing can start a claim.
+    primary_armed: bool,
 }
 
 fn guest_button(button: Button) -> Option<u16> {
@@ -1185,8 +1187,17 @@ impl DesktopIo {
         if !in_session {
             self.end_controller_session();
         }
+        let allow_primary = self.missing & 1 != 0
+            && self.reconnect_port.is_none()
+            && matches!(menu, Some(ControllerMenu::Game | ControllerMenu::Pause));
+        if !allow_primary {
+            for candidate in &mut self.unassigned {
+                candidate.primary_armed = false;
+            }
+        }
         let mut commands = Vec::new();
         let mut menu_acted = false;
+        let mut recovered_primary = false;
         for event in self.events.poll_iter() {
             if let Some(audio) = &mut self.audio {
                 audio.event(&event);
@@ -1205,6 +1216,7 @@ impl DesktopIo {
                             self.unassigned.push(UnassignedPad {
                                 id: which,
                                 confirm_held: pad.button(Button::South),
+                                primary_armed: false,
                                 pad,
                             });
                         }
@@ -1212,18 +1224,40 @@ impl DesktopIo {
                     }
                     Event::GamepadButtonDown {
                         which,
+                        button: Button::Back,
+                        ..
+                    } if allow_primary
+                        && !recovered_primary
+                        && let Some(candidate) =
+                            self.unassigned.iter_mut().find(|pad| pad.id == which) =>
+                    {
+                        candidate.primary_armed = true;
+                    }
+                    Event::GamepadButtonDown {
+                        which,
                         button: Button::South,
                         ..
-                    } if menu == Some(ControllerMenu::Pause)
-                        // An earlier menu command can close or cancel the chooser.
-                        && !menu_acted
-                        && let Some(port) = self.reconnect_port
+                    } if !menu_acted
                         && let Some(index) = self.unassigned.iter().position(|candidate| {
                             candidate.id == which && !candidate.confirm_held
                         }) =>
                     {
+                        let port = match (self.reconnect_port, menu) {
+                            (Some(port), Some(ControllerMenu::Pause)) => port,
+                            (None, _) if allow_primary && self.unassigned[index].primary_armed => 0,
+                            _ => continue,
+                        };
                         let pad = self.unassigned.remove(index).pad;
                         if gamepads.attach(port, pad).is_ok() {
+                            // Ignore commands queued before the new primary
+                            // had a chance to see its assignment.
+                            recovered_primary = port == 0;
+                            if recovered_primary {
+                                for candidate in &mut self.unassigned {
+                                    candidate.primary_armed = false;
+                                }
+                            }
+                            menu_acted = true;
                             self.missing &= !(1 << port);
                             self.reconnect_port = None;
                             self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
@@ -1231,7 +1265,7 @@ impl DesktopIo {
                         }
                     }
                     Event::GamepadButtonDown { which, button, .. }
-                        if gamepads.port_of(which) == Some(0) =>
+                        if !recovered_primary && gamepads.port_of(which) == Some(0) =>
                     {
                         if let Some(menu) = menu {
                             let command = menu_command(menu, button);
@@ -1247,13 +1281,16 @@ impl DesktopIo {
                         {
                             self.menu_buttons_held[port] &= !bit;
                         }
-                        if button == Button::South
-                            && let Some(candidate) = self
-                                .unassigned
-                                .iter_mut()
-                                .find(|candidate| candidate.id == which)
+                        if let Some(candidate) = self
+                            .unassigned
+                            .iter_mut()
+                            .find(|candidate| candidate.id == which)
                         {
-                            candidate.confirm_held = false;
+                            match button {
+                                Button::South => candidate.confirm_held = false,
+                                Button::Back => candidate.primary_armed = false,
+                                _ => {}
+                            }
                         }
                     }
                     Event::GamepadRemoved { which, .. } => {
@@ -2197,6 +2234,88 @@ mod tests {
         assert_eq!(io.pump(None, false, None, false).0, [None; gamepad::PORTS]);
     }
 
+    fn check_primary_reconnect(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        io.pump(None, false, None, false);
+        let joysticks = io.sdl.joystick().unwrap();
+        let attach = || {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        .name("Pinch64 primary recovery")
+                        .joystick_type(JoystickType::Gamepad)
+                        .with_buttons([Button::South, Button::Back]),
+                )
+                .unwrap()
+        };
+        const SOUTH: u32 = 0;
+        const BACK: u32 = 1;
+        let first = attach();
+        let second = attach();
+        let game = Some(ControllerMenu::Game);
+        io.pump(game, false, None, true);
+        drop((first, second));
+        io.pump(game, false, None, true);
+        assert_eq!(io.missing, 3);
+
+        // Identical pads return in reverse order. Arrival and presses on
+        // different devices cannot identify either player.
+        let b = attach();
+        let a = attach();
+        io.pump(game, false, None, true);
+        let primary = joysticks.open(a.id()).unwrap();
+        let secondary = joysticks.open(b.id()).unwrap();
+        primary.set_virtual_button(BACK, true).unwrap();
+        secondary.set_virtual_button(SOUTH, true).unwrap();
+        io.pump(game, false, None, true);
+        assert_eq!(io.missing, 3);
+        io.pump(None, false, None, true);
+        primary.set_virtual_button(SOUTH, true).unwrap();
+        io.pump(game, false, None, true);
+        assert_eq!(io.missing, 3, "focus loss cancels a partial gesture");
+        primary.set_virtual_button(SOUTH, false).unwrap();
+        primary.set_virtual_button(BACK, false).unwrap();
+        secondary.set_virtual_button(SOUTH, false).unwrap();
+        io.pump(game, false, None, true);
+
+        primary.set_virtual_button(BACK, true).unwrap();
+        io.pump(game, false, None, true);
+        primary.set_virtual_button(SOUTH, true).unwrap();
+        let (ports, commands, _) = io.pump(game, false, None, true);
+        assert!(commands.is_empty());
+        assert_eq!(io.missing, 2);
+        assert_eq!(io.gamepads.as_ref().unwrap().port_of(a.id()), Some(0));
+        assert_eq!(ports[..2], [Some(ControllerState::default()); 2]);
+        assert_eq!(io.pump(game, false, None, true).0, ports);
+        primary.set_virtual_button(SOUTH, false).unwrap();
+        primary.set_virtual_button(BACK, false).unwrap();
+        io.pump(game, false, None, true);
+        primary.set_virtual_button(SOUTH, true).unwrap();
+        assert_eq!(
+            io.pump(game, false, None, true).0[0].unwrap().buttons,
+            0x8000
+        );
+        primary.set_virtual_button(BACK, true).unwrap();
+        assert_eq!(
+            io.pump(game, false, None, true).1,
+            [MenuCommand::TogglePause]
+        );
+
+        drop(primary);
+        drop(a);
+        let pause = Some(ControllerMenu::Pause);
+        io.pump(pause, true, None, true);
+        assert_eq!(io.missing, 3);
+        io.arm_reconnect(1);
+        secondary.set_virtual_button(BACK, true).unwrap();
+        io.pump(pause, true, None, true);
+        secondary.set_virtual_button(SOUTH, true).unwrap();
+        io.pump(pause, true, None, true);
+        assert_eq!(io.gamepads.as_ref().unwrap().port_of(b.id()), Some(1));
+        assert_eq!(io.missing, 1);
+    }
+
     fn check_reconnect(io: &mut DesktopIo) {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
 
@@ -2421,6 +2540,8 @@ mod tests {
         let buffer = Arc::new(AudioBuffer::default());
         let mut io = check_disconnect_pause(DesktopIo::new().unwrap());
         check_gameplay_stick_range(&mut io);
+        check_primary_reconnect(&mut io);
+        io.pump(None, false, None, false);
         check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));
         assert!(!buffer.available());

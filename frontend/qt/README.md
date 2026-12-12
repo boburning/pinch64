@@ -233,6 +233,13 @@ describe what games can expect to use. The circular gate and resting zone are
 player defaults. Exact gate geometry, individual device calibration and
 hardware origin reset require separate qualification.
 
+If gamepad 1 disconnects, you can recover it without a keyboard. With the
+game or Pause in focus, hold Back on the unassigned gamepad and press
+the bottom face button. Release both before continuing. This identifies
+the pad for port 1 even if another player reconnected first. A seat you
+explicitly chose under **Reconnect** takes priority. For other seats or
+a pad without Back, use **Controllers…** in Pause.
+
 Open **Controllers…** in Pause to see all four current assignments. Tilt a
 gamepad's left stick to see which controller it drives. Choose **Select**
 on a gamepad, then **Move here** on an unused Auto or Connected port.
