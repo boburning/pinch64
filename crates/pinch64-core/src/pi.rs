@@ -315,6 +315,8 @@ pub(crate) struct Pi {
     error: bool,
     pending: Option<Dma>,
     pio_write: Option<PioWrite>,
+    /// Last external PI data, independent of the address and IO_BUSY.
+    bus_latch: u32,
 }
 
 impl Default for Pi {
@@ -328,6 +330,7 @@ impl Default for Pi {
             error: false,
             pending: None,
             pio_write: None,
+            bus_latch: 0,
         }
     }
 }
@@ -504,9 +507,10 @@ impl Pi {
         self.pio_write = None;
     }
 
-    pub(crate) fn advance_pio_cursor(&mut self, address: PhysicalAddress) {
+    pub(crate) fn latch_pio(&mut self, address: PhysicalAddress, word: u32) {
         if self.dma_idle() && self.pio_write.is_none() {
             self.cart = (address.0 + 4) & !1;
+            self.bus_latch = word;
         }
     }
 
@@ -515,10 +519,11 @@ impl Pi {
             return None;
         }
         let span = sram_word(address, sram.len())?;
-        self.advance_pio_cursor(address);
         let mut word = [0; 4];
         span.read(sram, &mut word);
-        Some(u32::from_be_bytes(word))
+        let word = u32::from_be_bytes(word);
+        self.latch_pio(address, word);
+        Some(word)
     }
 
     fn offset(physical: PhysicalAddress) -> Option<u32> {
@@ -547,6 +552,7 @@ impl Pi {
                     | (u32::from(self.error) << 2)
                     | (u32::from(self.interrupt) << 3),
             ),
+            0x34 | 0x38 => Some(self.bus_latch),
             offset @ 0x14..=0x30 => Some(u32::from(self.domains[((offset - 0x14) / 4) as usize])),
             _ => None,
         }
@@ -577,7 +583,7 @@ impl Pi {
                 return false;
             }
             if self.pio_write.is_none() {
-                self.advance_pio_cursor(physical);
+                self.latch_pio(physical, word);
                 self.pio_write = Some(PioWrite {
                     target,
                     word,
@@ -803,7 +809,7 @@ impl Pi {
             DmaKind::RdramToSram | DmaKind::RdramToFlash | DmaKind::RdramToOpenBus
         );
         let written = range.clone().filter(|_| to_rdram);
-        let ram_bytes = if matches!(transfer.kind, DmaKind::RdramToSram | DmaKind::RdramToFlash) {
+        let ram_bytes = if !to_rdram {
             let bytes = &mut buffer[..length];
             if let Some(range) = range {
                 layout.copy_read(ram, range, bytes);
@@ -812,16 +818,24 @@ impl Pi {
         } else {
             range.map_or(&mut buffer[..length], |range| &mut ram[range])
         };
-        match (transfer.kind, save) {
+        // DMA strobes halfwords. The last strobe can be past the bytes
+        // published to RDRAM, even for a buffer that publishes nothing.
+        let last_half = |bytes: &[u8]| {
+            let end = bytes.len();
+            u16::from_be_bytes([bytes[end - 2], bytes[end - 1]])
+        };
+        let last = match (transfer.kind, save) {
             (DmaKind::RomToRdram, _) => {
                 let fetched = transfer.buffer.fetched as usize;
                 if let Some(bytes) = cartridge.read_bytes(PhysicalAddress(self.cart), fetched) {
                     ram_bytes.copy_from_slice(&bytes[..length]);
+                    last_half(bytes)
                 } else {
                     let pgs = self.domains[Self::domain_start(self.cart) + 2];
                     let bytes = rom_straddle(cartridge, self.cart, fetched, pgs)
                         .expect("validated PI ROM source");
                     ram_bytes.copy_from_slice(&bytes[..length]);
+                    last_half(&bytes)
                 }
             }
             (DmaKind::SramToRdram | DmaKind::RdramToSram, Some(ParallelSave::Sram(sram))) => {
@@ -830,15 +844,23 @@ impl Pi {
                     sram_span(self.cart, length, sram.len(), 0).expect("validated PI SRAM range");
                 if transfer.kind == DmaKind::SramToRdram {
                     span.read(sram, ram_bytes);
+                    let mut half = [0; 2];
+                    sram_span(self.cart + transfer.buffer.fetched - 2, 2, sram.len(), 0)
+                        .expect("validated PI SRAM tail")
+                        .read(sram, &mut half);
+                    u16::from_be_bytes(half)
                 } else {
                     span.write(sram, ram_bytes);
+                    last_half(ram_bytes)
                 }
             }
             (DmaKind::FlashToRdram(read), Some(ParallelSave::Flash(flash))) => {
                 flash.read_dma(read, self.cart, 1 << (self.domains[6] + 2), ram_bytes);
+                last_half(ram_bytes)
             }
             (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                 flash.write_dma(self.cart, ram_bytes);
+                last_half(ram_bytes)
             }
             (DmaKind::OpenBusToRdram, _) => {
                 let pgs = self.domains[Self::domain_start(self.cart) + 2];
@@ -859,10 +881,12 @@ impl Pi {
                 // The PI can fetch halfwords that its RDRAM buffer discards.
                 let last_fetched = self.cart + transfer.buffer.fetched - 2;
                 transfer.open_bus_latch = latched_address(last_fetched);
+                transfer.open_bus_latch
             }
-            (DmaKind::RdramToOpenBus, _) => {} // No selected device receives the bytes.
+            (DmaKind::RdramToOpenBus, _) => last_half(ram_bytes),
             _ => unreachable!("pending PI transfer retains its selected cartridge device"),
-        }
+        };
+        self.bus_latch = u32::from(last) * 0x0001_0001;
         if let Some(range) = written {
             crate::hidden_rdram::bytewise(hidden, ram, range);
         }
@@ -889,6 +913,10 @@ impl Pi {
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
+        if self.bus_latch != 0 {
+            hash.update(b"PIBL");
+            hash.update(self.bus_latch.to_be_bytes());
+        }
         hash.update(self.domains);
         hash.update(self.dram.to_be_bytes());
         hash.update(self.cart.to_be_bytes());
@@ -939,6 +967,18 @@ impl Pi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_fingerprint_distinguishes_data_at_the_same_cursor() {
+        let digest = |word| {
+            let mut pi = Pi::default();
+            pi.latch_pio(PhysicalAddress(0x1000_0000), word);
+            let mut hash = Sha256::new();
+            pi.hash_state(&mut hash);
+            hash.finalize()
+        };
+        assert_ne!(digest(0x1234_5678), digest(0x1234_5679));
+    }
 
     #[test]
     fn pending_flash_selection_is_part_of_the_pi_fingerprint() {

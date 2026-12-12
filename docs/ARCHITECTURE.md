@@ -1271,6 +1271,22 @@ next address. The ROM test profile's instruction fetches and data reads
 during DMA leave the DMA cursor alone. See
 [N64brew PI_CART_ADDR rev. 5761](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761#0x0460_0004_-_PI_CART_ADDR).
 
+PI register offsets `0x34` and `0x38` read the same external data latch,
+including through the usual PI mirrors and CPU word lanes. The latch starts
+at zero and survives snapshots. The idle data accesses that advance
+`PI_CART_ADDR` latch the bus word. Instruction fetches and ROM reads
+during DMA leave it alone in this profile. Reading the register itself
+does not complete a pending write. Each DMA buffer commit replaces both
+halves with the last external halfword transferred, including any tail
+discarded before RDRAM publication. The reference does not expose
+intermediate strobes within a buffer.
+[Libdragon's entropy sampler](https://github.com/DragonMinded/libdragon/blob/c1ef929df3b36ad598b41a5c66578404c63cb3a8/src/entropy.c#L55-L73)
+uses the first offset. The values follow pinned ares
+[register decoding](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/io.cpp#L73-L81),
+[bus operations](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp#L27-L81)
+and [DMA](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L1-L53).
+These offsets lack a direct hardware capture here.
+
 The cartridge profile has no 64DD. Its register window
 `0x05000000–0x05ffffff` and IPL window `0x06000000–0x07ffffff` expose
 the PI open bus. The save window `0x08000000–0x0fffffff` also exposes
@@ -1542,6 +1558,17 @@ register line is never dirtied or written back. See the
 [pinned Nemu register readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdram/rdram_regs.rs),
 [pinned ares register reads](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp)
 and [RDRAM RasInterval fields](https://n64brew.dev/wiki/RDRAM?oldid=5944#0x06_-_RasInterval).
+
+The directed Row register at offset `0x200` is separate from the
+DeviceType mirrors. With the chip bus active and MI Upper and Repeat
+clear, an uncached CPU word read returns zero. This uses the initial
+Row value from the [ares chip model](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/io.cpp#L1-L16).
+The [NEC register table](https://datasheet.datasheetarchive.com/originals/library/Datasheet-048/DSA0080865.pdf#page=9)
+assigns index 128 to the currently sensed rows. The reference does not
+track physical row activation or provide hardware entropy. Row stores,
+other offsets in Row space, narrow loads and cache fills there remain
+unsupported. Libdragon samples both `0xA3F00200` and `0xA3F00600`
+alongside the PI data latch.
 
 MI_MODE command bits 12
 and 13 clear and set Upper, with set taking precedence. MI_MODE read

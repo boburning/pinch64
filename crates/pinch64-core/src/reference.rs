@@ -2284,7 +2284,7 @@ impl Machine {
             && let Some(ParallelSave::Flash(flash)) = self.cartridge_save.as_mut()
             && flash.write_word(physical, value, self.cpu.time)
         {
-            pi.advance_pio_cursor(physical);
+            pi.latch_pio(physical, value);
             return Ok(());
         }
         if let Some(mi) = self.mi.as_mut()
@@ -2448,10 +2448,11 @@ impl Machine {
         {
             return None;
         }
-        pi.advance_pio_cursor(physical);
         // With no selected device the address latch supplies both halfwords.
         let latched = u32::from(physical.0 as u16);
-        Some((latched << 16) | latched)
+        let word = (latched << 16) | latched;
+        pi.latch_pio(physical, word);
+        Some(word)
     }
 
     fn write_doubleword(
@@ -2484,7 +2485,7 @@ impl Machine {
         }
         if let Some(word) = self.cartridge.as_ref()?.read_word(address) {
             if let Some(pi) = self.pi.as_mut() {
-                pi.advance_pio_cursor(address);
+                pi.latch_pio(address, word);
             }
             return Some(word);
         }
@@ -2495,14 +2496,14 @@ impl Machine {
                 .as_ref()
                 .and_then(|viewer| viewer.read_word(address))
         {
-            pi.advance_pio_cursor(address);
+            pi.latch_pio(address, word);
             return Some(word);
         }
         match self.cartridge_save.as_mut()? {
             ParallelSave::Sram(sram) => pi.read_sram_word(address, sram),
             ParallelSave::Flash(flash) if pi.dma_idle() => {
                 let word = flash.read_word(address)?;
-                pi.advance_pio_cursor(address);
+                pi.latch_pio(address, word);
                 Some(word)
             }
             ParallelSave::Flash(_) => None,

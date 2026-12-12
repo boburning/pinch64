@@ -1074,3 +1074,34 @@ fn misaligned_rom_halfword_delivers_an_address_error_before_pi_access() {
         VirtualAddress(0xffff_ffff_8000_0180)
     );
 }
+
+#[test]
+fn pi_data_latch_keeps_the_full_pio_word_through_restore() {
+    let program = [
+        0x3c08_a460, // t0 = PI
+        0x3c09_b000, // t1 = ROM
+        0x8d20_0000, // read the ROM header, discarding the CPU result
+        0x9d02_0034, // lwu v0, PI bus latch
+        0x9103_0037, // lbu v1, low byte
+        0x9d04_0078, // second latch address in the next mirror
+        0x3c0a_7123,
+        0x354a_4567,
+        0xad2a_0000, // an accepted ROM store latches but does not change ROM
+        0x8d05_0034,
+        0x8d06_0010, // reading the latch register did not end IO_BUSY
+    ];
+    let mut machine = pio_program(&program);
+    assert_eq!(run(&mut machine, 3).retired, 3);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        assert_eq!(run(candidate, 8).retired, 8);
+        let cpu = candidate.observe_cpu();
+        assert_eq!(cpu.register(2), Some(0x8037_1240));
+        assert_eq!(cpu.register(3), Some(0x40));
+        assert_eq!(cpu.register(4), Some(0x8037_1240));
+        assert_eq!(cpu.register(5), Some(0x7123_4567));
+        assert_eq!(cpu.register(6), Some(2));
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}

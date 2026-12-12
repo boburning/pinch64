@@ -644,6 +644,60 @@ fn cpu_loads_of_any_width_read_the_chip_register_file() {
 }
 
 #[test]
+fn uncached_word_loads_read_row_separately_from_device_type() {
+    // NEC uPD488170L Table 4-1 assigns Row to register 128. Libdragon's
+    // entropy sampler reads it at both device selectors 0 and 1. The Row
+    // readback uses pinned ares's zero-initialized value.
+    let readback = [
+        0x3412_0001, // ori s2, zero, 1: nonzero Row destination
+        0x3414_0002, // ori s4, zero, 2: nonzero Row destination
+        0x8dd1_0000, // lw s1, 0(t6): DeviceType, select 0
+        0x8dd2_0200, // lw s2, $200(t6): Row, select 0
+        0x8dd3_0400, // lw s3, $400(t6): DeviceType, select 1
+        0x8dd4_0600, // lw s4, $600(t6): Row, select 1
+    ];
+    let adjacent = [0x8dc2_0208]; // lw v0, $208(t6): an unmodeled upper offset
+    let mut machine = load(
+        &[
+            DELAY_SETUP.as_slice(),
+            &TWO_CHIP_SETUP,
+            &readback,
+            &adjacent,
+        ]
+        .concat(),
+    );
+    let retired = (DELAY_SETUP.len() + TWO_CHIP_SETUP.len() + readback.len()) as u64;
+    assert_eq!(
+        run(&mut machine, retired),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired,
+        }
+    );
+    let cpu = machine.observe_cpu();
+    for (reg, value) in [
+        (17, 0xffff_ffff_b419_0010),
+        (18, 0),
+        (19, 0xffff_ffff_b419_0010),
+        (20, 0),
+    ] {
+        assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+    }
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a3f0_0208),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
 fn chip_register_stores_outside_the_programmed_words_stop_before_effects() {
     const LOAD_LINE: u32 = 0x8c79_0000; // lw t9, 0(v1): cached register line
     const SET_UPPER: [u32; 2] = [0x240d_2000, 0xad2d_0000]; // MI Upper on
@@ -651,6 +705,7 @@ fn chip_register_stores_outside_the_programmed_words_stop_before_effects() {
         (&[][..], 0xac60_0000, 0xffff_ffff_83f0_0000), // cached sw: no register write-back
         (&[][..], 0xadc0_0010, 0xffff_ffff_a3f0_0010), // RefInterval is unmodeled
         (&[][..], 0xadc0_0008, 0xffff_ffff_a3f0_0008), // Delay changes only by broadcast
+        (&[][..], 0xadcd_0200, 0xffff_ffff_a3f0_0200), // Row store is unmodeled
         // A resident register line cannot be dirtied once Upper changes
         // the decoded block read.
         (

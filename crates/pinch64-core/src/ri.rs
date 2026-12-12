@@ -488,6 +488,19 @@ impl RdramInterface {
     }
 
     pub(crate) fn read_chip_word(&self, physical: PhysicalAddress, upper: bool) -> Option<u32> {
+        // The current model has no open rows. Keep the reset value at
+        // the directed Row word, distinct from DeviceType at offset 0.
+        if !upper
+            && self.chip_bus_active()
+            && in_register_aperture(physical)
+            && physical.0 & 0x0008_03ff == 0x200
+        {
+            return Some(0);
+        }
+        self.read_register_word(physical, upper)
+    }
+
+    fn read_register_word(&self, physical: PhysicalAddress, upper: bool) -> Option<u32> {
         let register = self.chip_register(physical)?;
         if physical.0 & 0x0008_0000 != 0 {
             return None; // Broadcast space is write-only.
@@ -506,7 +519,7 @@ impl RdramInterface {
     }
 
     /// Bytes of the chip register aperture as CPU loads and data-cache line
-    /// fills see them: each bus word is a [`Self::read_chip_word`].
+    /// fills see them: each bus word is a [`Self::read_register_word`].
     pub(crate) fn read_chip_bytes(
         &self,
         physical: PhysicalAddress,
@@ -519,7 +532,7 @@ impl RdramInterface {
         };
         let mut word_address = start;
         while word_address < end {
-            let Some(word) = self.read_chip_word(PhysicalAddress(word_address), upper) else {
+            let Some(word) = self.read_register_word(PhysicalAddress(word_address), upper) else {
                 return false;
             };
             for (lane, byte) in word.to_be_bytes().into_iter().enumerate() {
