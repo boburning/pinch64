@@ -153,9 +153,11 @@ nonblocking advisory lock before comparing bytes and hold it through
 publication. An existing file is locked by inode and checked against its
 current name. A first write locks the containing directory and rechecks
 absence, so simultaneous first writes in that directory can briefly contend.
-A busy destination follows the same field retry and final error path as a
-failed write. Keep the session running until pending writes clear. Check the
-reported conflict path before restarting. Reverting to a previous guest
+A busy destination or a replacement such as a named pipe follows the same
+field retry and final error path as a failed write. A different file length
+already establishes a conflict. The session reads at most one byte beyond
+the expected length when checking a replacement. Keep the session running
+until pending writes clear. Check the reported conflict path before restarting. Reverting to a previous guest
 value after a failed write still requires a fresh check of the destination.
 Keep directories and links stable. Reserve staging names (`FILE.partial`
 and `.pinch64-*.partial`) for the writer across all sessions.

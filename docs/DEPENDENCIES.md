@@ -187,6 +187,10 @@ the boundary expands enough that generated bindings would remove manual code.
   [same-file](https://github.com/BurntSushi/same-file) 1.0.6 crate (MIT or Apache-2.0)
   to compare existing diagnostic files by identity, including hard links.
   This adds a direct host edge and does not change the selected version.
+- **Linux save publication.** `pinch64-host` uses the already locked
+  [libc](https://github.com/rust-lang/libc) crate (MIT or Apache-2.0)
+  without default features for the target's `O_NONBLOCK` value. The standard
+  library opens and locks the file. This adds no package or native library.
 - **Opt-in CPU compilation.** `pinch64-native` uses Cranelift's module for
   allocation, linking, finalization and executable-memory release. Pinch64
   owns the generated function's signature and borrowed register/cache inputs.

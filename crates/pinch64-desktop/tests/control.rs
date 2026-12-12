@@ -1394,6 +1394,48 @@ fn a_restore_leaves_pending_save_progress_available_for_retry() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_save_replaced_with_a_fifo_is_left_in_place_until_retry() {
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+
+    let dir = out_dir("desktop-control-save-fifo");
+    let save = dir.join("saving.sav");
+    let original = [0xff; 32 * 1024];
+    std::fs::write(&save, original).unwrap();
+    let desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(false),
+        &["--save", save.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+
+    std::fs::remove_file(&save).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&save)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let pipe = std::fs::symlink_metadata(&save).unwrap();
+    let step = client.step(1);
+    assert!(step["files"][0]["error"].is_string(), "{step}");
+    assert_eq!(step["files"][0]["conflict"], Value::Null, "{step}");
+    let after = std::fs::symlink_metadata(&save).unwrap();
+    assert!(after.file_type().is_fifo());
+    assert_eq!((after.dev(), after.ino()), (pipe.dev(), pipe.ino()));
+
+    std::fs::remove_file(&save).unwrap();
+    std::fs::write(&save, original).unwrap();
+    let step = client.step(1);
+    assert_eq!(step["files"][0]["error"], Value::Null, "{step}");
+    assert_eq!(step["files"][0]["conflict"], Value::Null, "{step}");
+    assert_eq!(first_save_word(&save), SAVED);
+    desktop.quit(&mut client);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
     let dir = out_dir("desktop-control-contested");
     let other = dir.join("media");

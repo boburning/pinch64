@@ -40,7 +40,7 @@ use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{FRect, ScaleMode};
 use sdl3::sys::render::SDL_RendererLogicalPresentation;
 use std::borrow::Cow;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -175,12 +175,22 @@ impl<'a> SaveFile<'a> {
                     target.display()
                 )
             })?;
-            let current = read_existing(&target)?;
+            // Compare the same inode we locked. A directory lock means
+            // the file was absent at the first-publication check.
+            #[cfg(target_os = "linux")]
+            let current = compare_save(&lock, self.on_disk.as_deref());
+            #[cfg(not(target_os = "linux"))]
+            let current = match std::fs::File::open(&target) {
+                Ok(file) => compare_save(&file, self.on_disk.as_deref()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SaveComparison::Missing),
+                Err(e) => Err(e),
+            };
+            let current = current.map_err(|e| format!("cannot read {}: {e}", target.display()))?;
             // A file removed by another program is simply written again.
-            if current.is_none() || current == self.on_disk {
+            if current != SaveComparison::Changed {
                 return Ok(SaveTarget {
                     path: target,
-                    matches_baseline: current == self.on_disk,
+                    matches_baseline: current == SaveComparison::Same || self.on_disk.is_none(),
                     #[cfg(target_os = "linux")]
                     _lock: lock,
                 });
@@ -1307,6 +1317,40 @@ fn motor_on(rumble: Option<bool>, outcome: &CartridgeField) -> bool {
     rumble == Some(true) && !matches!(outcome, CartridgeField::Halted(_))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SaveComparison {
+    Missing,
+    Same,
+    Changed,
+}
+
+fn compare_save(file: &std::fs::File, baseline: Option<&[u8]>) -> std::io::Result<SaveComparison> {
+    let metadata = file.metadata()?;
+    #[cfg(target_os = "linux")]
+    if metadata.is_dir() {
+        return Ok(SaveComparison::Missing);
+    }
+    if !metadata.is_file() {
+        return Err(std::io::Error::other("expected a regular save file"));
+    }
+    let Some(bytes) = baseline else {
+        return Ok(SaveComparison::Changed);
+    };
+    if metadata.len() != bytes.len() as u64 {
+        return Ok(SaveComparison::Changed);
+    }
+    // Even if an external writer grows the file after the size check,
+    // only one byte beyond our own media is needed to detect a mismatch.
+    let mut current = Vec::new();
+    file.take(bytes.len() as u64 + 1)
+        .read_to_end(&mut current)?;
+    Ok(if current == bytes {
+        SaveComparison::Same
+    } else {
+        SaveComparison::Changed
+    })
+}
+
 /// The bytes of `path`, or `None` if it does not exist.
 fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match std::fs::read(path) {
@@ -1450,6 +1494,20 @@ mod tests {
         );
         assert_eq!(session.machine().state_digest(), before);
         assert!(slot.is_some());
+    }
+
+    #[test]
+    fn a_longer_replacement_is_a_conflict_without_reading_its_contents() {
+        use std::io::Seek as _;
+
+        // Use a small existing file. The position catches an unbounded read
+        // without requiring a large allocation or an address space limit.
+        let mut file = std::fs::File::open("Cargo.toml").unwrap();
+        assert_eq!(
+            compare_save(&file, Some(&[0xff; 4])).unwrap(),
+            SaveComparison::Changed
+        );
+        assert_eq!(file.stream_position().unwrap(), 0);
     }
 
     #[test]

@@ -19,6 +19,10 @@ crc32fast = { version = "1.5.6", optional = true }
 # consumers do not build the C++ renderer.
 pinch64-rdp = { path = "../pinch64-rdp", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Platform O_NONBLOCK for opening save destinations before locking.
+libc = { version = "0.2", default-features = false }
+
 [features]
 archive-content = ["dep:zip", "dep:flate2", "dep:crc32fast"]
 native-cpu = ["pinch64-core/native-cpu"]
