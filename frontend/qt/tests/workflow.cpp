@@ -650,6 +650,32 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         QCOMPARE(reopened.presence(), QList<int>({0, 0, 0, 0}));
         QCOMPARE(reopened.requestedPaks(), QList<int>({0, 0, 0, 0}));
     }
+    QByteArray importedBytes(32 * 1024, char(0));
+    importedBytes[0x500] = 0x35;
+    QFile importSource(profile.filePath(QStringLiteral("backup.mpk")));
+    QVERIFY(importSource.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(importSource.write(importedBytes), importedBytes.size());
+    importSource.close();
+    const auto importUrl = QUrl::fromLocalFile(importSource.fileName());
+    auto *importPicker = window->findChild<QObject *>(QStringLiteral("cardPicker"));
+    auto *importButton = item(window, "importCardButton");
+    QVERIFY(importButton && importPicker);
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(importButton));
+    for (bool accept : {false, true}) {
+        QVERIFY(importPicker->setProperty("selectedFile", importUrl));
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(importPicker->property("visible").toBool());
+        QVERIFY(!open->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(importPicker, accept ? "accept" : "reject"));
+        if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+            window->requestActivate();
+        QTRY_VERIFY(visibleFocus(importButton));
+        QCOMPARE(QFile::exists(profile.filePath(QStringLiteral("paks/controller-1.mpk"))), accept);
+    }
+    QTRY_VERIFY(window->property("setupFeedback").toString().contains(QStringLiteral("card 1")));
+    QCOMPARE(player.requestedPaks(), configured);
     PlayerModel retained(profile.path(), {});
     QVERIFY(retained.expansionRequested());
     QCOMPARE(retained.requestedPaks(), configured);
@@ -668,7 +694,10 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         QFile pak(profile.filePath(QStringLiteral("paks/controller-1.mpk")));
         return pak.open(QIODevice::ReadOnly) ? pak.readAll() : QByteArray{};
     };
-    QByteArray expectedPak(32 * 1024, '\0');
+    QByteArray expectedPak = importedBytes;
+    QVERIFY(importSource.open(QIODevice::ReadOnly));
+    QCOMPARE(importSource.readAll(), importedBytes);
+    importSource.close();
     expectedPak[0x7fe0] = 1;
     QTRY_COMPARE(readPak(), expectedPak);
     // A blue frame requires the guest to observe expanded memory and the

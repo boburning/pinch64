@@ -40,7 +40,9 @@ pub use pinch64_core::{
 pub use pinch64_core::{PakChange, PakChangeError};
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
-pub use storage::{WriteStateError, check_output_paths, write_owned_state, write_state};
+pub use storage::{
+    WriteStateError, check_output_paths, create_owned_state, write_owned_state, write_state,
+};
 
 use pinch64_core::{
     AudioBatch, ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, SnapshotError,
