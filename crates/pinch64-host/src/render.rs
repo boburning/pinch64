@@ -31,6 +31,11 @@ use pinch64_rdp::{
     ViRegister,
 };
 
+// Long fields can require thousands of separate GPU readbacks (#773).
+// Reuse the two native contexts well before the reported allocation limit,
+// without splitting a capture or making ordinary fields rotate per submission.
+const PUBLICATIONS_PER_CONTEXT: usize = 256;
+
 /// VI registers in address order, as `Machine::video_registers` reports them.
 const VI_REGISTERS: [ViRegister; 14] = [
     ViRegister::Control,
@@ -102,6 +107,8 @@ pub struct Renderer {
     targets: WriteTargets,
     draws: Option<Box<crate::RdpDraws>>,
     frame: Option<Scanout>,
+    /// Host resource lifetime only. Independent of optional draw diagnostics.
+    publications_in_context: usize,
     /// Let submissions stay unpublished until the guest could observe them
     /// ([`Machine::set_rdp_deferral`]). `PINCH64_RDP_DEFER=0` publishes each
     /// submission at once, for comparison.
@@ -131,6 +138,7 @@ impl Renderer {
             targets: WriteTargets::default(),
             draws: None,
             frame: None,
+            publications_in_context: 0,
             defer: std::env::var_os("PINCH64_RDP_DEFER").is_none_or(|value| value != "0"),
         })
     }
@@ -355,6 +363,12 @@ impl Renderer {
         machine: &mut Machine,
         draw_budget: Option<u64>,
     ) -> Result<RdpDrawProgress, RenderError> {
+        // The previous publication retired its GPU work and released all
+        // mappings. Rotate before taking more commands so a failure leaves
+        // the new submission pending. This never advances the VI.
+        if self.publications_in_context == PUBLICATIONS_PER_CONTEXT {
+            self.rotate_frame_context()?;
+        }
         let capture = Self::take_capture(machine)?;
         let load_only = draw_budget.is_some() && capture.loads_only();
         let budget = draw_budget.filter(|&budget| {
@@ -380,6 +394,7 @@ impl Renderer {
         }
         // Unrelated DMA pages stay recorded for the next ordinary sync.
         self.publish(machine, targets)?;
+        self.publications_in_context += 1;
         if let Some(draws) = &mut self.draws {
             draws.publications += 1;
         }
@@ -582,11 +597,13 @@ impl Renderer {
         Ok(())
     }
 
-    /// Recycle native resources after a request that published RDP work without a field.
-    pub(crate) fn finish_without_field(&mut self) -> Result<(), RenderError> {
+    /// Recycle native resources between publications without scanning out.
+    pub(crate) fn rotate_frame_context(&mut self) -> Result<(), RenderError> {
         self.rdp
             .rotate_frame_context()
-            .map_err(RenderError::Renderer)
+            .map_err(RenderError::Renderer)?;
+        self.publications_in_context = 0;
+        Ok(())
     }
 
     /// Scan out the field that just started.
@@ -601,6 +618,7 @@ impl Renderer {
                 .map_err(RenderError::Renderer)?;
         }
         self.frame = Some(self.rdp.scanout().map_err(RenderError::Renderer)?);
+        self.publications_in_context = 0;
         Ok(())
     }
 }
@@ -1127,6 +1145,64 @@ mod tests {
             let mut value = [0xff];
             renderer.rdp.read_hidden_rdram(address, &mut value).unwrap();
             assert_eq!(value, [expected]);
+        }
+    }
+
+    #[test]
+    fn recycling_between_publications_keeps_draw_state_without_scanning_out() {
+        use pinch64_core::{CartridgeImage, ExecutionExit, PhysicalAddress, RdpOutput, RunRequest};
+
+        // Two lists in one field. Only the first sets the target and fill mode.
+        let mut words = vec![0x3c08_a410u32]; // DPC
+        for (start, end) in [(0x500, 0x528), (0x528, 0x538)] {
+            words.extend([
+                0x3409_0000 | start,
+                0xad09_0000,
+                0x3409_0000 | end,
+                0xad09_0004,
+            ]);
+        }
+        words.resize((0x500 - 0x400) / 4, 0);
+        words.extend(
+            [
+                RGBA16,
+                SCISSOR,
+                [0x2f30_0000, 0],
+                [0x3700_0000, 0xf801_f801], // red
+                WHOLE,
+                [0x3700_0000, 0x07c1_07c1], // green
+                INTERIOR,
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        let mut rom =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        rom[0x10..0x14].copy_from_slice(&(4 * words.len() as u32).to_be_bytes());
+        rom.extend(words.into_iter().flat_map(u32::to_be_bytes));
+        let mut machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+
+        let mut renderer = Renderer::new().unwrap();
+        // Reach the real recycle boundary without a long GPU stress run in CI.
+        renderer.publications_in_context = PUBLICATIONS_PER_CONTEXT - 1;
+        for (expected, count) in [(0xf801_f801, PUBLICATIONS_PER_CONTEXT), (0x07c1_07c1, 1)] {
+            let report = machine.run(RunRequest {
+                stop_at: None,
+                event_at: None,
+                instruction_budget: 2_000_000,
+            });
+            assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+            renderer.complete(&mut machine, None).unwrap();
+            assert_eq!(renderer.publications_in_context, count);
+            assert!(renderer.frame.is_none());
+            let interior = PhysicalAddress(0x0010_0000 + 2 * (10 * 32 + 10));
+            assert_eq!(machine.observe_word(interior), Some(expected));
+            assert_eq!(
+                machine.observe_word(PhysicalAddress(0x0010_0000)),
+                Some(0xf801_f801)
+            );
         }
     }
 
