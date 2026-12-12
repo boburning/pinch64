@@ -210,7 +210,9 @@ pub(crate) struct View {
     cartridge_save: bool,
     presence: [u32; gamepad::PORTS],
     game_ports: [u32; gamepad::PORTS],
+    game_paks: [u32; gamepad::PORTS],
     session_ports: u32,
+    session_paks: u32,
     requested_paks: [u32; gamepad::PORTS],
     cards: [u8; gamepad::PORTS],
     free_pages: [u8; gamepad::PORTS],
@@ -241,6 +243,11 @@ pub(crate) enum PakChoice {
     NoPak,
     Controller,
     Rumble,
+}
+
+pub(crate) enum GameChoice {
+    Connection(Option<Presence>),
+    Pak(Option<PakChoice>),
 }
 
 impl PakChoice {
@@ -289,6 +296,7 @@ pub(crate) struct OpenGame {
     hardware: LaunchHardware,
     presence: [Presence; gamepad::PORTS],
     session_ports: u32,
+    session_paks: u32,
     requested_paks: [PakChoice; gamepad::PORTS],
 }
 
@@ -438,6 +446,7 @@ pub(crate) struct Player {
     moving_gamepad_sticks: u32,
     launch_hardware: LaunchHardware,
     session_ports: u32,
+    session_paks: u32,
     presence: [Presence; gamepad::PORTS],
     requested_paks: [PakChoice; gamepad::PORTS],
     input_active: bool,
@@ -466,6 +475,7 @@ impl Player {
             moving_gamepad_sticks: 0,
             launch_hardware: LaunchHardware::default(),
             session_ports: 0,
+            session_paks: 0,
             presence: [Presence::Auto; gamepad::PORTS],
             requested_paks: [PakChoice::NoPak; gamepad::PORTS],
             input_active: false,
@@ -483,6 +493,7 @@ impl Player {
             return false;
         }
         self.session_ports = 0;
+        self.session_paks = 0;
         self.saved_setup = Some(setup);
         true
     }
@@ -493,8 +504,9 @@ impl Player {
             return false;
         }
         // Explicitly choosing built-in setup overrides title settings for
-        // this window. Startup clears this mask after loading the profile.
+        // this window. Startup clears both masks after loading the profile.
         self.session_ports = (1 << gamepad::PORTS) - 1;
+        self.session_paks = self.session_ports;
         self.launch_hardware.expansion_pak = setup.expansion;
         self.pause_on_disconnect = setup.pause_on_disconnect;
         self.presence = setup.presence.map(|v| match v {
@@ -564,6 +576,7 @@ impl Player {
             hardware: self.launch_hardware,
             presence: self.presence,
             session_ports: self.session_ports,
+            session_paks: self.session_paks,
             requested_paks: self.requested_paks,
         }))
     }
@@ -621,7 +634,7 @@ impl Player {
         &mut self,
         profile: &std::path::Path,
         port: usize,
-        mode: Option<Presence>,
+        choice: GameChoice,
     ) -> crate::KeyChange {
         use crate::KeyChange;
         use pinch64_host::WriteStateError;
@@ -639,7 +652,10 @@ impl Player {
             (output.save_digest, current)
         };
         let mut next = current;
-        next.0[port] = mode;
+        match choice {
+            GameChoice::Connection(mode) => next.presence[port] = mode,
+            GameChoice::Pak(pak) => next.paks[port] = pak.map(|choice| choice as u8),
+        }
         let result = match next.save(profile, digest, current) {
             Ok(()) => KeyChange::Saved,
             Err(WriteStateError::BeforeReplacement(_)) => return KeyChange::Failed,
@@ -658,6 +674,7 @@ impl Player {
             && let Some(slot) = self.requested_paks.get_mut(port)
         {
             *slot = requested;
+            self.session_paks |= 1 << port;
         }
     }
 
@@ -914,9 +931,15 @@ impl Player {
                     cartridge_save: output.cartridge_save,
                     presence: presence.map(|mode| mode as u32),
                     game_ports: output.game_ports.map_or([4; gamepad::PORTS], |ports| {
-                        ports.0.map(|mode| mode.map_or(3, |mode| mode as u32))
+                        ports
+                            .presence
+                            .map(|mode| mode.map_or(3, |mode| mode as u32))
+                    }),
+                    game_paks: output.game_ports.map_or([4; gamepad::PORTS], |ports| {
+                        ports.paks.map(|pak| pak.map_or(3, u32::from))
                     }),
                     session_ports: self.session_ports,
+                    session_paks: self.session_paks,
                     requested_paks: self.requested_paks.map(|pak| pak as u32),
                     cards: output.cards,
                     free_pages: output.space.map(|space| match space {
@@ -1378,7 +1401,7 @@ impl Active {
         let presence = std::array::from_fn(|port| {
             Presence::resolve(
                 (request.session_ports & (1 << port) != 0).then_some(request.presence[port]),
-                game_ports.and_then(|settings| settings.0[port]),
+                game_ports.and_then(|settings| settings.presence[port]),
                 request.presence[port],
             )
         });
@@ -1392,8 +1415,13 @@ impl Active {
             std::array::from_fn(|port| {
                 if presence[port] == Presence::Empty {
                     PakChoice::NoPak
-                } else {
+                } else if request.session_paks & (1 << port) != 0 {
                     request.requested_paks[port]
+                } else {
+                    game_ports
+                        .and_then(|settings| settings.paks[port])
+                        .and_then(|code| crate::pak_choice(u32::from(code)))
+                        .unwrap_or(request.requested_paks[port])
                 }
             }),
         )?;
