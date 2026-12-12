@@ -916,18 +916,40 @@ fn a_read_takes_the_lengths_now_at_each_prepared_offset() {
 }
 
 #[test]
+fn a_counted_line_reset_uses_the_live_tx_flag_before_reading_rx() {
+    // Pinned SM5 joybusCopySendCount returns before joybusCopyRecvCount.
+    // Port 1's apparent receive would overlap the next packet if decoded.
+    // The other prepared offsets still run, including the connected port 2.
+    let mut machine = machine(2);
+    assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
+    let configured = every_port(&IDENTIFY, 3);
+    let mut rewrite = configured;
+    rewrite[1..7].copy_from_slice(&[0x41, 0xff, 1, 0xa1, 0xa2, 0xa3]);
+    rewrite[63] = 0;
+    rewrite_after_configure(&mut machine, configured, rewrite);
+    run(&mut machine, 3);
+    let mut expected = rewrite;
+    expected[11..14].copy_from_slice(&[5, 0, 2]);
+    expected[16] = 0x83;
+    expected[23] = 0x83;
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(&expected[..])
+    );
+    assert_eq!(machine.last_controller_sample(), None);
+}
+
+#[test]
 fn a_rewrite_the_model_does_not_cover_stops_before_the_read() {
-    // A receive with no command byte, a TX reset flag, and a packet that
-    // now overlaps the next prepared one are left unqualified.
+    // A receive with no command byte and a packet that now overlaps
+    // the next prepared one are left unqualified.
     let configured = every_port(&IDENTIFY, 3);
     let start = rx(0, 3, 3) - 3;
     let mut receive_only = configured;
     receive_only[start..start + 2].copy_from_slice(&[0, 3]);
-    let mut reset_flag = configured;
-    reset_flag[start] = 0x41;
     let mut overlapping = configured;
     overlapping[start + 1] = 9; // Reaches into port 2's packet.
-    for mut rewrite in [receive_only, reset_flag, overlapping] {
+    for mut rewrite in [receive_only, overlapping] {
         rewrite[63] = 0;
         let mut machine = machine(2);
         rewrite_after_configure(&mut machine, configured, rewrite);
