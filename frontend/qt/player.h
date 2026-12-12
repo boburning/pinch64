@@ -44,6 +44,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(int reconnectPort READ reconnectPort NOTIFY reconnectPortChanged)
     Q_PROPERTY(quint32 movingGamepadSticks READ movingGamepadSticks NOTIFY gamepadActivityChanged)
     Q_PROPERTY(bool hasState READ hasState NOTIFY statusChanged)
+    Q_PROPERTY(QString pakFeedback READ pakFeedback NOTIFY statusChanged)
     Q_PROPERTY(StateResult stateResult READ stateResult NOTIFY statusChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
     Q_PROPERTY(qulonglong fields READ fields NOTIFY progressChanged)
@@ -59,14 +60,14 @@ public:
     Q_ENUM(PakChoice)
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)
-    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing };
+    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing, ChangingPak };
     Q_ENUM(Pending)
     enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl };
     Q_ENUM(MenuCommand)
     enum ReportSave { ReportSaved, ReportNeedsJson, ReportAlreadyExists, ReportWriteError };
     Q_ENUM(ReportSave)
     enum StateResult { Idle, Captured, Loaded, CaptureUnavailable, SavePending, ProtectProgress, LoadFailed,
-                       RecoverRenderer, Recovered, ProtectControllerPak };
+                       RecoverRenderer, Recovered, ProtectControllerPak, DifferentPaks };
     Q_ENUM(StateResult)
 
     PlayerModel(QString profile, QString brand);
@@ -93,6 +94,8 @@ public:
     Q_INVOKABLE void setPresence(int port, Presence mode);
     QList<int> requestedPaks() const;
     QList<int> installedPaks() const;
+    QString pakFeedback() const;
+    Q_INVOKABLE void changePak(int port, PakChoice choice);
     Q_INVOKABLE void setRequestedPak(int port, PakChoice requested);
     QStringList gamepadNames() const;
     quint32 gamepadRevision() const { return m_view.gamepadRevision; }

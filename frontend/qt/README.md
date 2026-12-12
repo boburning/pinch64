@@ -208,6 +208,13 @@ profile. The player requires regular files for cartridge saves, cards and
 their locks, so a link cannot redirect a write to other progress. The progress
 panel shows when the card is attached.
 
+To change a Pak during play, open **Paks…** in Pause. Remove the current
+Pak, resume so the game can see the empty slot, then pause again to insert
+the next one. If the game is communicating with the controller, resume
+briefly before trying again. Changes last only for this session. Game setup
+still controls the next launch. Resolve save errors before changing Paks.
+A temporary state needs the same Pak types and unchanged card bytes to load.
+
 If another program replaces a cartridge save or card while you play, Pinch64
 checks the existing file against its last known bytes before writing changed
 progress. A conflict keeps the game open. Pause, move the listed files to a

@@ -124,15 +124,25 @@ extern "C" fn pinch_player_presence(player: &mut Player, port: usize, mode: u32)
     player.set_presence(port, mode);
 }
 
+fn pak_choice(requested: u32) -> Option<player::PakChoice> {
+    match requested {
+        0 => Some(player::PakChoice::NoPak),
+        1 => Some(player::PakChoice::Controller),
+        2 => Some(player::PakChoice::Rumble),
+        _ => None,
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn pinch_player_pak(player: &mut Player, port: usize, requested: u32) {
-    let requested = match requested {
-        0 => player::PakChoice::NoPak,
-        1 => player::PakChoice::Controller,
-        2 => player::PakChoice::Rumble,
-        _ => return,
-    };
-    player.set_pak(port, requested);
+    if let Some(choice) = pak_choice(requested) {
+        player.set_pak(port, choice);
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_change_pak(player: &mut Player, port: usize, requested: u32) -> bool {
+    pak_choice(requested).is_some_and(|choice| player.request(Action::ChangePak(port, choice)))
 }
 
 #[unsafe(no_mangle)]

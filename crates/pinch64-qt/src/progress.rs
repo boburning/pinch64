@@ -2,18 +2,20 @@
 
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::{
-    Accessory, CartridgeSession, LaunchHardware, WriteStateError, check_output_paths,
-    write_owned_state,
+    Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, WriteStateError,
+    check_output_paths, write_owned_state,
 };
 use pinch64_sdl::gamepad::PORTS;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use crate::player::{PakChoice, Problem};
+use crate::player::{PakChoice, PakResult, Problem};
 
 /// Own the ordinary cartridge save and each mounted Controller Pak.
 pub(crate) struct Progress {
+    image_path: PathBuf,
+    profile: PathBuf,
     cartridge: Option<SaveFile>,
     controller_paks: [Option<SaveFile>; PORTS],
 }
@@ -69,28 +71,11 @@ impl Progress {
                 .collect();
             SavePaths::new(profile.join("saves").join(format!("{stem}.sav")))
         });
+        let image_path = cartridge.to_owned();
         let pak_paths: [_; PORTS] = std::array::from_fn(|port| {
-            (paks[port] == PakChoice::Controller).then(|| {
-                SavePaths::new(
-                    profile
-                        .join("paks")
-                        .join(format!("controller-{}.mpk", port + 1)),
-                )
-            })
+            (paks[port] == PakChoice::Controller).then(|| SavePaths::pak(profile, port))
         });
-        let mut outputs = Vec::new();
-        if let Some(paths) = &save_paths {
-            outputs.push(("cartridge save", paths.data.as_path()));
-            outputs.push(("cartridge save lock", paths.lock.as_path()));
-        }
-        for paths in pak_paths.iter().flatten() {
-            outputs.push(("Controller Pak", paths.data.as_path()));
-            outputs.push(("Controller Pak lock", paths.lock.as_path()));
-        }
-        check_output_paths(&[("cartridge image", cartridge)], &outputs).map_err(|error| {
-            eprintln!("protect progress paths: {error}");
-            Problem::ReadSave
-        })?;
+        Self::check_paths(cartridge, save_paths.as_ref(), &pak_paths)?;
         if let Some(paths) = &save_paths {
             paths
                 .validate()
@@ -159,10 +144,109 @@ impl Progress {
         Ok((
             session,
             Self {
+                image_path,
+                profile: profile.to_owned(),
                 cartridge,
                 controller_paks,
             },
         ))
+    }
+
+    fn check_paths(
+        cartridge: &Path,
+        save_paths: Option<&SavePaths>,
+        pak_paths: &[Option<SavePaths>; PORTS],
+    ) -> Result<(), Problem> {
+        let mut outputs = Vec::new();
+        if let Some(paths) = save_paths {
+            outputs.push(("cartridge save", paths.data.as_path()));
+            outputs.push(("cartridge save lock", paths.lock.as_path()));
+        }
+        for paths in pak_paths.iter().flatten() {
+            outputs.push(("Controller Pak", paths.data.as_path()));
+            outputs.push(("Controller Pak lock", paths.lock.as_path()));
+        }
+        check_output_paths(&[("cartridge image", cartridge)], &outputs).map_err(|error| {
+            eprintln!("protect progress paths: {error}");
+            Problem::ReadSave
+        })
+    }
+
+    /// Stage the incoming lock and bytes before touching SI. A refused change
+    /// drops only the staged lock. An outgoing file stays locked until removal.
+    pub(crate) fn change_pak(
+        &mut self,
+        session: &mut CartridgeSession,
+        port: usize,
+        choice: PakChoice,
+    ) -> PakResult {
+        let Some(current) = self.controller_paks.get_mut(port) else {
+            return PakResult::Unavailable;
+        };
+        let mut incoming = None;
+        let change = match choice {
+            PakChoice::NoPak => {
+                if let Some(file) = current {
+                    let bytes = controller_pak(session, port);
+                    if file.retry_sync || bytes.is_none() || bytes != file.committed.as_deref() {
+                        return PakResult::SavePending;
+                    }
+                    // The guest and cache can still agree after an external
+                    // edit. Recheck the actual card before dropping its owner.
+                    if file.published && !file.matches_disk(CONTROLLER_PAK_BYTES) {
+                        file.retry_sync = true;
+                        return PakResult::SavePending;
+                    }
+                }
+                PakChange::Remove
+            }
+            PakChoice::Rumble => PakChange::InsertRumble,
+            PakChoice::Controller => {
+                if current.is_some() {
+                    return PakResult::Unavailable;
+                }
+                let save = self
+                    .cartridge
+                    .as_ref()
+                    .map(|file| SavePaths::new(file.path.clone()));
+                let mut paths = self
+                    .controller_paks
+                    .each_ref()
+                    .map(|file| file.as_ref().map(|file| SavePaths::new(file.path.clone())));
+                paths[port] = Some(SavePaths::pak(&self.profile, port));
+                if Self::check_paths(&self.image_path, save.as_ref(), &paths).is_err() {
+                    return PakResult::Unreadable;
+                }
+                let mut file =
+                    match SaveFile::open(paths[port].take().unwrap(), CONTROLLER_PAK_BYTES) {
+                        Ok(file) => file,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            return PakResult::Locked;
+                        }
+                        Err(_) => return PakResult::Unreadable,
+                    };
+                if file.committed.is_none() {
+                    file.committed = Some(Box::new([0; CONTROLLER_PAK_BYTES]));
+                }
+                let bytes = incoming.insert(file).committed.as_deref().unwrap();
+                let Ok(card) = bytes.try_into() else {
+                    return PakResult::Unreadable;
+                };
+                PakChange::InsertController(card)
+            }
+        };
+        match session.change_pak(port, change) {
+            Ok(_) => {
+                self.controller_paks[port] = incoming;
+                if choice == PakChoice::NoPak {
+                    PakResult::Removed
+                } else {
+                    PakResult::Inserted
+                }
+            }
+            Err(PakChangeError::Busy) => PakResult::Busy,
+            Err(_) => PakResult::Unavailable,
+        }
     }
 
     pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), SyncFailure> {
@@ -201,6 +285,14 @@ fn controller_pak(session: &CartridgeSession, port: usize) -> Option<&[u8]> {
 }
 
 impl SavePaths {
+    fn pak(profile: &Path, port: usize) -> Self {
+        Self::new(
+            profile
+                .join("paks")
+                .join(format!("controller-{}.mpk", port + 1)),
+        )
+    }
+
     fn new(data: PathBuf) -> Self {
         let lock = data.with_extension("lock");
         Self { data, lock }
@@ -250,6 +342,12 @@ impl SaveFile {
             committed,
             _lock: lock,
         })
+    }
+
+    fn matches_disk(&self, limit: usize) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
+            && read_file(&self.path, limit)
+                .is_ok_and(|bytes| Some(bytes.as_slice()) == self.committed.as_deref())
     }
 
     fn sync(&mut self, bytes: Option<&[u8]>) -> Result<(), FileFailure> {
@@ -531,6 +629,65 @@ mod tests {
             assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
             assert_eq!(fs::read(&unrelated).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn paused_changes_preserve_unsaved_media_and_transfer_the_lock_only_on_success() {
+        use PakChoice::{Controller, NoPak, Rumble};
+        use PakResult::{Inserted, Locked, Removed, SavePending, Unavailable, Unreadable};
+        let scratch = scratch("live-pak");
+        let game = scratch.0.join("game.z64");
+        fs::write(&game, cartridge_bytes(0)).unwrap();
+        let profile = scratch.0.join("profile");
+        let path = profile.join("paks/controller-4.mpk");
+        let open = || boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        let (mut session, mut owner) = open();
+        let (mut second, mut other) = open();
+
+        assert_eq!(owner.change_pak(&mut session, 3, Controller), Inserted);
+        assert_eq!(other.change_pak(&mut second, 3, Controller), Locked);
+        assert!(second.extra_controller_pak(3).is_none());
+        assert!(!path.exists());
+
+        let bytes = [0x45; CONTROLLER_PAK_BYTES];
+        assert!(session.set_extra_accessory(3, Some(Accessory::ControllerPak(Box::new(bytes)))));
+        fs::create_dir(&path).unwrap();
+        assert!(owner.sync(&session).is_err());
+        assert_eq!(owner.change_pak(&mut session, 3, NoPak), SavePending);
+        assert_eq!(owner.change_pak(&mut session, 3, Rumble), Unavailable);
+        assert_eq!(session.extra_controller_pak(3), Some(&bytes));
+        fs::remove_dir(&path).unwrap();
+        assert_eq!(other.change_pak(&mut second, 3, Controller), Locked);
+        owner.sync(&session).unwrap();
+        let foreign = [0x77; CONTROLLER_PAK_BYTES];
+        fs::write(&path, foreign).unwrap();
+        assert_eq!(owner.change_pak(&mut session, 3, NoPak), SavePending);
+        assert_eq!(owner.sync(&session).unwrap_err().conflicts, 1 << 4);
+        assert_eq!(other.change_pak(&mut second, 3, Controller), Locked);
+        assert_eq!(session.extra_controller_pak(3), Some(&bytes));
+        let aside = profile.join("external.mpk");
+        fs::rename(&path, &aside).unwrap();
+        owner.sync(&session).unwrap();
+        assert_eq!(fs::read(&aside).unwrap(), foreign);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(owner.change_pak(&mut session, 3, NoPak), SavePending);
+        owner.sync(&session).unwrap();
+        assert_eq!(owner.change_pak(&mut session, 3, NoPak), Removed);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+
+        assert_eq!(owner.change_pak(&mut session, 3, Rumble), Inserted);
+        assert_eq!(owner.change_pak(&mut session, 3, Controller), Unavailable);
+        assert_eq!(session.extra_rumble(3), Some(false));
+        assert_eq!(other.change_pak(&mut second, 3, Controller), Inserted);
+        assert_eq!(second.extra_controller_pak(3), Some(&bytes));
+        assert_eq!(other.change_pak(&mut second, 3, NoPak), Removed);
+        fs::write(&path, b"malformed").unwrap();
+        assert_eq!(other.change_pak(&mut second, 3, Controller), Unreadable);
+        assert_eq!(fs::read(&path).unwrap(), b"malformed");
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&game, &path).unwrap();
+        assert_eq!(other.change_pak(&mut second, 3, Controller), Unreadable);
+        assert!(second.extra_controller_pak(3).is_none());
     }
 
     #[test]

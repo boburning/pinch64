@@ -45,6 +45,7 @@ enum Pending {
     CapturingState,
     LoadingState,
     Choosing,
+    ChangingPak,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -61,6 +62,21 @@ enum StateResult {
     RecoverRenderer,
     Recovered,
     ProtectControllerPak,
+    DifferentPaks,
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum PakResult {
+    #[default]
+    Idle,
+    Removed,
+    Inserted,
+    Busy,
+    Unavailable,
+    SavePending,
+    Locked,
+    Unreadable,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -143,6 +159,7 @@ pub(crate) struct View {
     reconnect_port: u32,
     has_state: bool,
     state_result: u32,
+    pak_result: u32,
     fields: u64,
     guest_ticks: u64,
     width: u32,
@@ -203,6 +220,7 @@ pub(crate) enum Action {
     Pause,
     Resume,
     Return,
+    ChangePak(usize, PakChoice),
     CaptureState,
     LoadState,
 }
@@ -245,6 +263,7 @@ struct Output {
     rumble_motors: [bool; gamepad::PORTS],
     has_state: bool,
     state_result: StateResult,
+    pak_result: PakResult,
     fields: u64,
     guest_ticks: u64,
     frame: Option<Frame>,
@@ -474,6 +493,11 @@ impl Player {
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 Pending::None,
             ) => Pending::Returning,
+            (Action::ChangePak(port, _), Phase::Paused, Pending::None)
+                if *port < gamepad::PORTS && self.presence[*port] != Presence::Empty =>
+            {
+                Pending::ChangingPak
+            }
             (Action::CaptureState, Phase::Paused, Pending::None) => Pending::CapturingState,
             (Action::LoadState, Phase::Paused, Pending::None) if output.has_state => {
                 Pending::LoadingState
@@ -606,6 +630,7 @@ impl Player {
                     reconnect_port: 0,
                     has_state: output.has_state,
                     state_result: output.state_result as u32,
+                    pak_result: output.pak_result as u32,
                     fields: output.fields,
                     guest_ticks: output.guest_ticks,
                     width: frame.as_ref().map_or(0, |frame| frame.width),
@@ -976,7 +1001,7 @@ struct Active {
     presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
     progress: Progress,
-    state: Option<CartridgeSnapshot>,
+    state: Option<(CartridgeSnapshot, [PakChoice; gamepad::PORTS])>,
     pacer: Pacer,
     save_blocked: bool,
     conflicts: u32,
@@ -1028,7 +1053,7 @@ impl Active {
         let Some(state) = self.session.snapshot() else {
             return StateResult::CaptureUnavailable;
         };
-        self.state = Some(state);
+        self.state = Some((state, PakChoice::installed(&self.session)));
         StateResult::Captured
     }
 
@@ -1043,7 +1068,7 @@ impl Active {
                 }
             };
         }
-        let Some(state) = &self.state else {
+        let Some((state, paks)) = &self.state else {
             return StateResult::LoadFailed;
         };
         if self.save_blocked {
@@ -1051,6 +1076,9 @@ impl Active {
         }
         if self.session.save() != state.save() {
             return StateResult::ProtectProgress;
+        }
+        if *paks != PakChoice::installed(&self.session) {
+            return StateResult::DifferentPaks;
         }
         if changed_paks(&self.session, state) {
             return StateResult::ProtectControllerPak;
@@ -1240,6 +1268,28 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.phase = Phase::Playing;
                 output.problem = Problem::None;
                 output.state_result = StateResult::Idle;
+                output.pak_result = PakResult::Idle;
+                output.pending = Pending::None;
+            }
+            Action::ChangePak(port, choice) => {
+                let active = active.as_mut().expect("paused game");
+                let mut result = if active.save_blocked {
+                    PakResult::SavePending
+                } else {
+                    active
+                        .progress
+                        .change_pak(&mut active.session, port, choice)
+                };
+                if result == PakResult::SavePending && !active.save_blocked && active.sync_save() {
+                    result = active
+                        .progress
+                        .change_pak(&mut active.session, port, choice);
+                }
+                let mut output = exchange.output.lock().unwrap();
+                output.save_blocked = active.save_blocked;
+                output.conflicts = active.conflicts;
+                output.installed_paks = PakChoice::installed(&active.session);
+                output.pak_result = result;
                 output.pending = Pending::None;
             }
             Action::CaptureState | Action::LoadState => {
