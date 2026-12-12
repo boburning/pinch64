@@ -104,6 +104,29 @@ by default. The headless diagnostic, libretro core and Android shell keep their
 existing delivery contracts. No native compression library or process is needed.
 See the [loading contract](ARCHITECTURE.md#local-cartridge-content-preparation).
 
+### Opt-in 7-Zip decoder evaluation
+
+`pinch64-host/sevenz-content` selects exact `sevenz-turbo` 0.31.3
+(Apache-2.0) with default features disabled. It reuses the existing
+read-only content preparation and member identity checks. The candidate
+admits bounded single-coder LZMA2 data blocks with complete CRC coverage.
+It separately caps encoded metadata buffers, the decoder memory estimate,
+source reads, and actual decoded work including solid prefixes. The decoder
+estimate excludes separately bounded metadata and host allocation overhead.
+For encoded metadata the decoder verifies declared CRCs. This version has
+no public option to require a decoded metadata CRC.
+[Exact decoder release](https://github.com/scryer-media/sevenz-turbo/releases/tag/v0.31.3) ·
+[Decoder limits](https://github.com/scryer-media/sevenz-turbo/blob/e2ae45e0c59fe12cd7639ebdafe0e569b67e1fe7/docs/security.md)
+
+The resolved reader uses `lzma-turbo` 0.12.2 (Apache-2.0) with `std`,
+`asm`, `crc` and `filters`, and `crc-turbo` 1.11.2
+((MIT OR Apache-2.0) AND Zlib). The LZMA assembly follows the LZMA SDK.
+The opt-in feature provides an evaluation path for the standalone
+content owner. Apply the native
+[compressed cartridge qualification](TESTING.md#compressed-cartridge-qualification)
+before enabling it in product adapters.
+[LZMA decoder release and provenance](https://github.com/scryer-media/lzma-turbo/releases/tag/v0.12.2)
+
 ### Native Qt player
 
 The player uses the public Qt 6.12 SDK, starting at 6.12.1, for Qt Base

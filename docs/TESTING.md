@@ -1459,6 +1459,13 @@ each codec is insufficient evidence. Repeat comparable cold launch and cancellat
 measurements. Android document providers and real libretro frontends qualify delivery
 and progress ownership in their existing M4-05/M4-06 scopes.
 
+Run the opt-in shared-loader cases with `cargo test --locked -p pinch64-host
+--features sevenz-content --lib content`. Repeat with `archive-content`
+to exercise the existing ZIP-only configuration. The authored 7-Zip cases
+exercise the original file handle, member ordinal, raw hash and canonical
+cartridge identity. Native qualification also exercises normally compressed
+LZMA2 archives to cover the selected decoder backend.
+
 ## Product boundary qualification
 
 Apply these checks to the affected path in the existing package. Use authored

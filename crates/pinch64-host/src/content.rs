@@ -21,6 +21,9 @@ use zip::unstable::format::blocks::Zip32CentralDirectoryEnd;
 use zip::unstable::read::{ZipIterable, ZipIterableFiles};
 use zip::{CompressionMethod, HasZipMetadata};
 
+#[cfg(feature = "sevenz-content")]
+mod sevenz;
+
 const ROM_LIMIT: u64 = CARTRIDGE_ROM_MAX_BYTES as u64;
 // Enough for two aperture-sized images plus headers or incompressible DEFLATE overhead.
 const ARCHIVE_LIMIT: u64 = 2 * ROM_LIMIT + 8 * 1024 * 1024;
@@ -40,6 +43,14 @@ pub struct ArchiveChoices {
     source: File,
     len: u64,
     members: Vec<Member>,
+    #[cfg(feature = "sevenz-content")]
+    format: ArchiveFormat,
+}
+
+#[cfg(feature = "sevenz-content")]
+enum ArchiveFormat {
+    Zip,
+    Sevenz,
 }
 
 struct Member {
@@ -53,7 +64,7 @@ pub enum Error {
     Read(io::Error),
     Image(CartridgeImageError),
     Boot(Ipl3BootError),
-    Archive(ZipError),
+    Archive(ArchiveError),
     Unsupported(&'static str),
     Limit(&'static str),
     NoGame,
@@ -62,13 +73,41 @@ pub enum Error {
     Cancelled,
 }
 
+#[cfg(not(feature = "sevenz-content"))]
+pub type ArchiveError = ZipError;
+
+#[cfg(feature = "sevenz-content")]
+#[derive(Debug)]
+pub enum ArchiveError {
+    Zip(ZipError),
+    Sevenz(sevenz_turbo::Error),
+    NoSevenzGame,
+}
+
+impl Error {
+    fn zip(err: ZipError) -> Self {
+        #[cfg(feature = "sevenz-content")]
+        let err = ArchiveError::Zip(err);
+        Self::Archive(err)
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Read(err) => write!(f, "read game: {err}"),
             Self::Image(err) => write!(f, "recognize cartridge: {err}"),
             Self::Boot(err) => write!(f, "authenticate cartridge: {err}"),
+            #[cfg(not(feature = "sevenz-content"))]
             Self::Archive(err) => write!(f, "read ZIP: {err}"),
+            #[cfg(feature = "sevenz-content")]
+            Self::Archive(ArchiveError::Zip(err)) => write!(f, "read ZIP: {err}"),
+            #[cfg(feature = "sevenz-content")]
+            Self::Archive(ArchiveError::Sevenz(err)) => write!(f, "read 7-Zip: {err}"),
+            #[cfg(feature = "sevenz-content")]
+            Self::Archive(ArchiveError::NoSevenzGame) => {
+                f.write_str("the 7-Zip archive has no supported cartridge images")
+            }
             Self::Unsupported(reason) | Self::Limit(reason) => f.write_str(reason),
             Self::NoGame => f.write_str("the ZIP has no supported cartridge images"),
             Self::Changed => f.write_str("the archive changed while opening; open it again"),
@@ -83,11 +122,7 @@ impl std::error::Error for Error {}
 impl From<io::Error> for Error {
     fn from(err: io::Error) -> Self {
         if let Some(stop) = err.get_ref().and_then(|err| err.downcast_ref::<Stop>()) {
-            return match stop {
-                Stop::Cancelled => Self::Cancelled,
-                Stop::TimedOut => Self::Limit("opening the game exceeded the time limit"),
-                Stop::Input => Self::Limit("archive exceeded the input read limit"),
-            };
+            return stop.into();
         }
         Self::Read(err)
     }
@@ -97,7 +132,7 @@ impl From<ZipError> for Error {
     fn from(err: ZipError) -> Self {
         match err {
             ZipError::Io(err) if err.get_ref().is_some_and(|err| err.is::<Stop>()) => err.into(),
-            other => Self::Archive(other),
+            other => Self::zip(other),
         }
     }
 }
@@ -107,6 +142,20 @@ enum Stop {
     Cancelled,
     TimedOut,
     Input,
+    #[cfg(feature = "sevenz-content")]
+    Expansion,
+}
+
+impl From<&Stop> for Error {
+    fn from(stop: &Stop) -> Self {
+        match stop {
+            Stop::Cancelled => Self::Cancelled,
+            Stop::TimedOut => Self::Limit("opening the game exceeded the time limit"),
+            Stop::Input => Self::Limit("archive exceeded the input read limit"),
+            #[cfg(feature = "sevenz-content")]
+            Stop::Expansion => Self::Limit("7-Zip archive exceeded the decoded work limit"),
+        }
+    }
 }
 
 impl fmt::Display for Stop {
@@ -176,23 +225,27 @@ impl Read for Source<'_> {
     }
 }
 
-impl Seek for Source<'_> {
-    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        self.control.check()?;
-        let absolute = match position {
+impl Source<'_> {
+    fn seek_offset(&self, position: SeekFrom) -> io::Result<u64> {
+        match position {
             SeekFrom::Start(offset) => Some(offset),
             SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
             SeekFrom::End(offset) => self.len.checked_add_signed(offset),
         }
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "archive offset out of range")
-        })?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "archive offset out of range"))
+    }
+}
+
+impl Seek for Source<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.control.check()?;
+        let absolute = self.seek_offset(position)?;
         self.position = self.file.seek(SeekFrom::Start(absolute))?;
         Ok(self.position)
     }
 }
 
-/// Open raw dumps by signature or inspect a ZIP in central-directory order.
+/// Open raw dumps by signature or inspect a supported archive in file order.
 /// All reads are local. Only a prepared canonical image can enter a session.
 pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
     let control = Control::new(cancel);
@@ -212,6 +265,9 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         b"PK\x03\x04" | b"PK\x05\x06" => {}
         b"PK\x07\x08" => return Err(Error::Unsupported("split ZIP archives are unsupported")),
         b"7z\xbc\xaf" if magic[4..] == [0x27, 0x1c] => {
+            #[cfg(feature = "sevenz-content")]
+            return sevenz::open(source, len, control);
+            #[cfg(not(feature = "sevenz-content"))]
             return Err(Error::Unsupported("7-Zip games are not supported yet"));
         }
         [0x1f, 0x8b, ..] => return Err(Error::Unsupported("GZIP games are unsupported")),
@@ -298,6 +354,8 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         source,
         len,
         members,
+        #[cfg(feature = "sevenz-content")]
+        format: ArchiveFormat::Zip,
     };
     match choices.members.len() {
         0 => Err(Error::NoGame),
@@ -319,6 +377,10 @@ impl ArchiveChoices {
         let member = self.members.get(row).ok_or(Error::UnknownSelection)?;
         if self.source.metadata()?.len() != self.len {
             return Err(Error::Changed);
+        }
+        #[cfg(feature = "sevenz-content")]
+        if matches!(self.format, ArchiveFormat::Sevenz) {
+            return sevenz::select(&mut self.source, self.len, member, control);
         }
         let (mut archive, directory) = zip(&mut self.source, self.len, control)?;
         let entries = archive.files()?;
@@ -676,11 +738,11 @@ fn zip_read(err: io::Error) -> Error {
     if err.get_ref().is_some_and(|err| err.is::<Stop>()) {
         return err.into();
     }
-    Error::Archive(ZipError::Io(err))
+    Error::zip(ZipError::Io(err))
 }
 
 fn invalid_zip(reason: &'static str) -> Error {
-    Error::Archive(ZipError::InvalidArchive(reason.into()))
+    Error::zip(ZipError::InvalidArchive(reason.into()))
 }
 
 fn member_label(name: &str) -> String {

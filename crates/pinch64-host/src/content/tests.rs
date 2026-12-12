@@ -10,10 +10,10 @@ use zip::write::SimpleFileOptions;
 const FIXTURE: &[u8] =
     include_bytes!("../../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "pinch64-content-{}-{}",
@@ -24,7 +24,7 @@ impl Scratch {
         Self(path)
     }
 
-    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+    pub(super) fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         fs::write(&path, bytes).unwrap();
         path
@@ -47,7 +47,7 @@ fn archive(method: CompressionMethod, members: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
-fn game() -> Vec<u8> {
+pub(super) fn game() -> Vec<u8> {
     let mut bytes = FIXTURE.to_vec();
     bytes[0x3c..0x40].copy_from_slice(b"EDE\x30");
     bytes[0x10..0x14].copy_from_slice(&8u32.to_be_bytes());
@@ -55,7 +55,7 @@ fn game() -> Vec<u8> {
     bytes
 }
 
-fn ready(path: &Path) -> CartridgeImage {
+pub(super) fn ready(path: &Path) -> CartridgeImage {
     match open(path, &AtomicBool::new(false)).unwrap() {
         Content::Ready(image) => image,
         Content::Choose(_) => panic!("a single game should be selected automatically"),
@@ -181,6 +181,7 @@ fn fails_closed_for_corrupt_or_unsupported_archives_and_bounds_file_size() {
         )),
         Err(Error::NoGame)
     ));
+    #[cfg(not(feature = "sevenz-content"))]
     assert!(matches!(
         load(b"7z\xbc\xaf\x27\x1c"),
         Err(Error::Unsupported(_))
