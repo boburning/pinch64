@@ -46,13 +46,17 @@ fn load_t3(program: &mut Vec<u32>, value: u32) {
 }
 
 fn setup() -> Vec<u32> {
+    setup_with_pi_page_size(15)
+}
+
+fn setup_with_pi_page_size(pgs: u32) -> Vec<u32> {
     // N64brew Flash rev 5773, PI Domain 2 timing for the save device.
     let mut program = vec![
         0x3c08_a800, // lui t0, $a800 (FlashRAM)
         0x3c09_a801, // lui t1, $a801 (command register)
         0x3c0a_a460, // lui t2, $a460 (PI)
     ];
-    for (offset, value) in [(0x24, 5), (0x28, 12), (0x2c, 15), (0x30, 2)] {
+    for (offset, value) in [(0x24, 5), (0x28, 12), (0x2c, pgs), (0x30, 2)] {
         program.extend([
             0x340b_0000 | value,  // ori t3, zero, domain value
             0xad4b_0000 | offset, // sw t3, domain register
@@ -337,11 +341,118 @@ fn flash_page_dma_precedes_programming_and_status_survives_restore() {
 }
 
 #[test]
-fn flash_array_dma_with_a_wrapping_burst_stops_before_start() {
-    // 128 KiB PI pages do not split this transfer at the flash's 32 KiB
-    // boundary. Wrapped hardware bursts are outside this selected mode.
+fn flash_array_dma_wrap_survives_rdram_buffer_commit_and_restore() {
+    // N64brew Flash rev 5773, Read Array Mode and PI Configuration. With
+    // 64 or 128 KiB PI pages, this burst wraps to the start of the first
+    // 32 KiB flash region and continues through two RDRAM buffers.
+    let prefix = [0x12, 0x34, 0x56, 0x78];
+    let tail = [0x81, 0x92, 0xa3, 0xb4, 0xc5, 0xd6, 0xe7, 0xf8];
+    let mut expected = [0x5a; 136];
+    expected[..4].copy_from_slice(&prefix);
+    expected[128..].copy_from_slice(&tail);
+    for pgs in [14, 15] {
+        let mut program = setup_with_pi_page_size(pgs);
+        start_dma(&mut program, 0x200, FLASH + 0x7ffc, 136, PI_WRITE_LENGTH);
+        let started = program.len() as u64;
+        // One 20-clock address strobe and 64 or 68 16-clock halfwords,
+        // respectively, give deadlines of 1,566 and 1,662 CPU ticks.
+        let before_first = started + 1564;
+        let before_completion = started + 1660;
+        program.resize(before_first as usize + 1, 0);
+        program.push(0x8d50_0010); // lw s0, PI_STATUS after first commit
+        program.resize(before_completion as usize + 1, 0);
+        program.extend([
+            0x8d51_0010, // lw s1, PI_STATUS after completion
+            0x8d52_0004, // lw s2, PI_CART_ADDR
+            0x8d53_0000, // lw s3, PI_DRAM_ADDR
+            0x3c0c_a430, // lui t4, $a430 (MI)
+            0x8d94_0008, // lw s4, MI_INTR(t4)
+        ]);
+
+        let mut contents = Box::new([0xff; SAVE_BYTES]);
+        contents[0x7ffc..0x8000].copy_from_slice(&prefix);
+        contents[..124].fill(0x5a);
+        contents[124..132].copy_from_slice(&tail);
+        let mut machine = load(&program, contents);
+        let destination = PhysicalAddress(0x200);
+        run(&mut machine, before_first);
+        assert_eq!(machine.observe_bytes(destination, 136), Some(&[0; 136][..]));
+        run(&mut machine, 2);
+        let mut partial = [0; 136];
+        partial[..128].copy_from_slice(&expected[..128]);
+        assert_eq!(machine.observe_bytes(destination, 136), Some(&partial[..]));
+        assert_eq!(machine.observe_cpu().register(16), Some(1));
+
+        let mut restored = Machine::new(VirtualAddress(0));
+        restored.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut restored] {
+            run(candidate, before_completion - before_first - 2);
+            assert_eq!(
+                candidate.observe_bytes(destination, 136),
+                Some(&partial[..])
+            );
+            run(candidate, 1);
+            assert_eq!(
+                candidate.observe_bytes(destination, 136),
+                Some(&expected[..])
+            );
+            run(candidate, program.len() as u64 - before_completion - 1);
+            let cpu = candidate.observe_cpu();
+            for (register, value) in [(17, 8), (18, 0x0800_8084), (19, 0x288), (20, 0x10)] {
+                assert_eq!(
+                    cpu.register(register),
+                    Some(value),
+                    "PGS {pgs}, r{register}"
+                );
+            }
+        }
+        assert_eq!(machine.state_digest(), restored.state_digest());
+    }
+}
+
+#[test]
+fn flash_array_dma_relatches_at_the_configured_pi_page_boundary() {
+    let prefix = [0x12, 0x34, 0x56, 0x78];
+    let second_region = [0x21, 0x43, 0x65, 0x87];
+    let third_region = [0x98, 0xba, 0xdc, 0xfe];
+    // PGS 13 strobes a new address at 32 KiB and PGS 14 at 64 KiB.
+    // PGS 15 keeps the burst open at 64 KiB, wrapping into the second region.
+    for (pgs, start, suffix, ticks) in [
+        (13, 0x7ffc, second_region, 156),
+        (14, 0xfffc, third_region, 156),
+        (15, 0xfffc, second_region, 126),
+    ] {
+        let mut program = setup_with_pi_page_size(pgs);
+        start_dma(&mut program, 0x200, FLASH + start, 8, PI_WRITE_LENGTH);
+        program.resize(program.len() + ticks - 1, 0);
+        program.extend([
+            0x8d50_0010, // lw s0, PI_STATUS
+            0x8d51_0004, // lw s1, PI_CART_ADDR
+        ]);
+
+        let mut contents = Box::new([0xff; SAVE_BYTES]);
+        contents[0x7ffc..0x8000].copy_from_slice(&prefix);
+        contents[0x8000..0x8004].copy_from_slice(&second_region);
+        contents[0xfffc..0x1_0000].copy_from_slice(&prefix);
+        contents[0x1_0000..0x1_0004].copy_from_slice(&third_region);
+        let mut machine = load(&program, contents);
+        run(&mut machine, program.len() as u64);
+        let expected = [prefix, suffix].concat();
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x200), 8),
+            Some(expected.as_slice()),
+            "PGS {pgs}"
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(16), Some(8), "PGS {pgs}");
+        assert_eq!(cpu.register(17), Some(u64::from(FLASH + start + 8)));
+    }
+}
+
+#[test]
+fn flash_array_dma_cannot_leave_the_flash_aperture() {
     let mut program = setup();
-    start_dma(&mut program, 0x200, FLASH + 0x7ffc, 8, PI_WRITE_LENGTH);
+    start_dma(&mut program, 0x200, FLASH + 0x1_fffc, 8, PI_WRITE_LENGTH);
     let mut machine = load(&program, Box::new([0x36; SAVE_BYTES]));
     run(&mut machine, program.len() as u64 - 1);
     let before = machine.state_digest();

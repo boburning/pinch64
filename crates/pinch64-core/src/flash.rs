@@ -68,6 +68,14 @@ struct Pending {
     operation: Operation,
 }
 
+/// PI page strobes select the 32 KiB region. A buffer boundary alone
+/// doesn't start a new burst, so the initial selection survives in the DMA.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum FlashRead {
+    Linear,
+    Wrapping { first_region: u8 },
+}
+
 /// Byte-addressed Matsushita FlashRAM (silicon ID 0032:00F1).
 #[derive(Clone)]
 pub(crate) struct Flash {
@@ -226,28 +234,61 @@ impl Flash {
         self.pending = None;
     }
 
-    pub(crate) fn can_read_dma(&self, address: u32, length: usize, page_bytes: usize) -> bool {
-        let Some(start) = Self::offset(address) else {
-            return false;
-        };
+    pub(crate) fn plan_read_dma(
+        &self,
+        address: u32,
+        length: usize,
+        page_bytes: usize,
+    ) -> Option<FlashRead> {
+        let start = Self::offset(address)?;
         match self.mode {
-            Mode::Array => {
-                let end = start + length;
-                end <= FLASH_BYTES
-                    && (page_bytes <= WRAP_BYTES || start / WRAP_BYTES == (end - 1) / WRAP_BYTES)
+            Mode::Array if start + length <= FLASH_BYTES => {
+                let region = start / WRAP_BYTES;
+                if page_bytes > WRAP_BYTES && (start + length - 1) / WRAP_BYTES != region {
+                    Some(FlashRead::Wrapping {
+                        first_region: region as u8,
+                    })
+                } else {
+                    Some(FlashRead::Linear)
+                }
             }
-            Mode::SiliconId => start == 0 && length == SILICON_ID.len() && page_bytes >= length,
-            _ => false,
+            Mode::SiliconId if start == 0 && length == SILICON_ID.len() && page_bytes >= length => {
+                Some(FlashRead::Linear)
+            }
+            _ => None,
         }
     }
 
-    pub(crate) fn read_dma(&self, address: u32, length: usize) -> &[u8] {
-        match self.mode {
-            Mode::Array => {
-                let offset = Self::offset(address).expect("preflighted FlashRAM array address");
-                &self.contents[offset..offset + length]
+    pub(crate) fn read_dma(
+        &self,
+        read: FlashRead,
+        address: u32,
+        page_bytes: usize,
+        out: &mut [u8],
+    ) {
+        let offset = Self::offset(address).expect("preflighted FlashRAM address");
+        match (self.mode, read) {
+            (Mode::Array, FlashRead::Linear) => {
+                out.copy_from_slice(&self.contents[offset..offset + out.len()]);
             }
-            Mode::SiliconId => &SILICON_ID,
+            (Mode::Array, FlashRead::Wrapping { first_region }) => {
+                // N64brew Flash rev. 5773, Read Array Mode and PI Configuration.
+                // With large PI pages each device wrap is also a possible page
+                // boundary. Re-select only on an actual PI page crossing.
+                let initial = usize::from(first_region) * WRAP_BYTES;
+                let mut cursor = offset;
+                let mut rest = out;
+                while !rest.is_empty() {
+                    let region = initial.max(cursor & !(page_bytes - 1));
+                    let within = cursor % WRAP_BYTES;
+                    let count = rest.len().min(WRAP_BYTES - within);
+                    let source = region + within;
+                    rest[..count].copy_from_slice(&self.contents[source..source + count]);
+                    cursor += count;
+                    rest = &mut rest[count..];
+                }
+            }
+            (Mode::SiliconId, FlashRead::Linear) => out.copy_from_slice(&SILICON_ID),
             _ => unreachable!("preflighted FlashRAM DMA source mode"),
         }
     }
