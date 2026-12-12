@@ -405,9 +405,10 @@ without a pad. A connected neutral pad (`0x0000 0 0`) and an empty port
 (`null`) are different to the guest.
 
 When `hello` reports `"quit_completion": true`, the `quit` reply comes after
-the exit writes, trace flush, audio drain or dump finalization, recording
-write, pad release and control file cleanup attempt. It includes final
-`files` even on failure. If a write or audio finalization fails, the reply
+the exit writes, trace and audio dump flushes, recording write, pad release
+and control file cleanup attempt. Playback drain is best effort and skipped
+on unbounded quit. The reply includes final `files` even on failure.
+If a write or flush fails, the reply
 has `"ok": false` and an `error` describing the failures. The run has ended
 and the Python scenario client exits with an error. Allow time for storage
 in the client timeout. A lost reply leaves the outcome unknown. Supervisors
