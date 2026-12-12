@@ -1456,6 +1456,160 @@ mod tests {
         }
     }
 
+    /// A guest that draws every iteration in several submissions: color and
+    /// depth fills, a Z-tested rectangle, a texture copied from what it drew
+    /// and a full sync. The CPU then reads the image and changes the next
+    /// fill color, so batching meets texture feedback, CPU reads and DPC
+    /// list rewrites.
+    fn multi_submission_rom() -> Vec<u8> {
+        const FB: u32 = 0x0010_0000;
+        const Z: u32 = 0x0012_0000;
+        const LISTS: u32 = 0x1000;
+        let color_image = |address| [0x3f10_003f, address]; // RGBA16, width 64
+        let lists: [Vec<[u32; 2]>; 4] = [
+            vec![
+                [0x2700_0000, 0],           // SyncPipe
+                [0x2d00_0000, 0x0010_0100], // 64×64 scissor
+                [0x2f30_0000, 0],           // Fill cycle
+                color_image(Z),
+                [0x3700_0000, 0xfffc_fffc],
+                [0x360f_c0fc, 0],
+                color_image(FB),
+                [0x3e00_0000, Z],
+                [0x3700_0000, 0x0843_0843], // changed by the CPU each iteration
+                [0x360f_c0fc, 0],
+            ],
+            vec![
+                [0x2700_0000, 0],
+                [0x3cff_ffff, 0xfffd_f6fb], // primitive color and alpha
+                [0x2f00_00f0, 0x000f_0034], // 1-cycle, primitive Z, compare and update
+                [0x2e00_0000, 0x4000_0000],
+                [0x3a00_0000, 0x00ff_00ff],
+                [0x360a_00a0, 0x0002_0020],
+            ],
+            vec![
+                [0x2700_0000, 0],
+                [0x2600_0000, 0],           // SyncLoad
+                [0x3d10_003f, FB - 0x800],  // RGBA16, width 64, 16 rows before the image
+                [0x3510_0800, 0],           // tile 0, four-word lines
+                [0x340b_00f0, 0x000e_c12c], // fill-colored texels 44..=59 of image rows 44..=59
+                [0x2f20_0000, 0],           // Copy cycle
+                [0x2404_0100, 0x0000_00c0], // to columns 0..16 of rows 48..64
+                [0x0580_0780, 0x1000_0400],
+            ],
+            vec![[0x2900_0000, 0]], // SyncFull
+        ];
+        let mut code = Vec::new();
+        let store = |code: &mut Vec<u32>, offset: u32, value: u32| {
+            code.extend([
+                0x3c09_0000 | (value >> 16),    // lui t1
+                0x3529_0000 | (value & 0xffff), // ori t1, t1
+                0xad09_0000 | offset,           // sw t1, offset(t0)
+            ]);
+        };
+        code.push(0x3c08_a440); // lui t0, VI
+        for (offset, value) in [
+            (0x04, FB),
+            (0x08, 64),
+            (0x14, 0x03e5_2239),
+            (0x18, 0x0000_020d),
+            (0x1c, 0x0000_0c15),
+            (0x20, 0x0c15_0c15),
+            (0x24, 0x006c_02ec),
+            (0x28, 0x0025_01ff),
+            (0x2c, 0x000e_0204),
+            (0x30, 0x100),
+            (0x34, 0x400),
+            (0x00, 0x3302),
+        ] {
+            store(&mut code, offset, value);
+        }
+        let fill_color = LISTS + 8 * 8 + 4;
+        let looped = code.len();
+        code.push(0x3c08_a410); // lui t0, DPC
+        let mut address = LISTS;
+        for list in &lists {
+            store(&mut code, 0x00, address);
+            address += 8 * list.len() as u32;
+            store(&mut code, 0x04, address);
+            address = address.next_multiple_of(0x100);
+        }
+        code.extend([
+            0x3c0a_a010,              // lui t2, uncached FB
+            0x8d42_1908,              // lw v0, copied texels at (4, 50)
+            0x3c0b_a000,              // lui t3, uncached RDRAM
+            0x8d6c_0000 | fill_color, // lw t4, the fill color
+            0x258c_0842,              // addiu t4, t4, 0x0842
+            0xad6c_0000 | fill_color, // sw t4, the fill color
+        ]);
+        // Pace the iterations to a few per field, as a game would.
+        code.extend([
+            0x240d_2000, // addiu t5, zero, 0x2000
+            0x25ad_ffff, // addiu t5, t5, -1
+            0x15a0_fffe, // bnez t5, back
+            0,
+        ]);
+        let back = looped as i32 - code.len() as i32 - 1;
+        code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]); // b loop
+        let mut payload = code;
+        let mut address = LISTS;
+        for list in &lists {
+            payload.resize((address as usize - 0x400) / 4, 0);
+            payload.extend(list.iter().flatten());
+            address = (address + 8 * list.len() as u32).next_multiple_of(0x100);
+        }
+        let mut rom =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        rom[0x10..0x14].copy_from_slice(&(4 * payload.len() as u32).to_be_bytes());
+        rom.extend(payload.into_iter().flat_map(u32::to_be_bytes));
+        rom
+    }
+
+    #[test]
+    fn deferred_publication_renders_the_same_fields_with_fewer_publications() {
+        use crate::{CartridgeField, CartridgeSession};
+        use pinch64_core::ControllerState;
+
+        let rom = multi_submission_rom();
+        let run = |defer| {
+            let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
+            let mut renderer = Renderer::new().unwrap();
+            renderer.defer = defer;
+            renderer.enable_draw_counts();
+            assert!(session.attach_renderer(renderer));
+            let mut fields = Vec::new();
+            for _ in 0..8 {
+                let field = session.run_field(ControllerState::default());
+                let frame = session.take_frame();
+                fields.push((field, session.machine().observe_cpu().time, frame));
+            }
+            let digest = session.machine().state_digest();
+            let draws = session.take_rdp_draws().unwrap();
+            (fields, digest, draws)
+        };
+        let (immediate, immediate_digest, immediate_draws) = run(false);
+        let (deferred, deferred_digest, deferred_draws) = run(true);
+        let presented: Vec<_> = immediate
+            .iter()
+            .filter_map(|(field, _, frame)| (*field == CartridgeField::Field).then_some(frame))
+            .collect();
+        assert!(presented.len() >= 4, "the guest presents fields");
+        assert!(
+            presented.windows(2).any(|pair| pair[0] != pair[1]),
+            "the image changes between fields"
+        );
+        assert_eq!(deferred, immediate);
+        assert_eq!(deferred_digest, immediate_digest);
+        assert!(
+            // Texture feedback and the CPU read still publish in each
+            // iteration; only the Z-tested draw can join a batch.
+            deferred_draws.publications < immediate_draws.publications,
+            "{} deferred vs {} immediate publications",
+            deferred_draws.publications,
+            immediate_draws.publications
+        );
+    }
+
     #[test]
     fn changed_runs_cross_block_boundaries() {
         let before = vec![0u8; 300];
