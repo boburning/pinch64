@@ -92,6 +92,40 @@ def positive_seconds(value):
     return seconds
 
 
+def validate_stop(report, budget):
+    """Check the v2 evidence used to attribute a missing summary."""
+    if (report["format"] != "pinch64-cartridge-run" or report["version"] != 2
+            or report["requested_fields"] != budget):
+        raise ValueError("unexpected report format or field budget")
+    viewer = report["is_viewer"]
+    if viewer["output_found"] != (SUMMARY in viewer["output"]):
+        raise ValueError("inconsistent summary marker")
+    fields, halt = report["fields"], report["halt"]
+    if not 1 <= len(fields) <= budget:
+        raise ValueError("invalid request count")
+    for index, field in enumerate(fields, 1):
+        halted = index == len(fields) and halt is not None
+        valid = ("halted",) if halted else ("field", "no_field")
+        if field["index"] != index or field["outcome"] not in valid:
+            raise ValueError("inconsistent field sequence or halt")
+    if halt is None:
+        if not viewer["output_found"] and len(fields) != budget:
+            raise ValueError("stopped before the guest field budget without a halt")
+        return
+    if halt["kind"] in ("render", "other"):
+        raise ValueError(f"host execution failed: {halt}")
+    if not (halt["kind"] in {
+        "unsupported_instruction", "rsp_unsupported_instruction",
+        "unsupported_address", "address_error", "tlb_shutdown",
+    } or re.fullmatch(r"stalled_[a-z0-9_]+_delivered", halt["kind"])):
+        raise ValueError(f"unexpected halt: {halt}")
+    if (not re.fullmatch(r"0x[0-9A-Fa-f]{16}", halt["pc"])
+            or halt["detail"] is not None and not isinstance(halt["detail"], str)
+            or type(halt["ticks"]) is not int or halt["ticks"] < 0
+            or halt["ticks"] != fields[-1]["ticks"]):
+        raise ValueError("invalid halt details")
+
+
 def run_rom(args, skips):
     env = dict(os.environ, NEMU64_SKIP_TESTS="\n".join(skips))
     build = run_command(
@@ -115,12 +149,9 @@ def run_rom(args, skips):
         if not isinstance(output, str) or not isinstance(report["fields"], list):
             raise ValueError("invalid output or fields")
         found = viewer["output_found"]
-        halt = report["halt"]
         dropped = viewer["dropped"]
         if not isinstance(found, bool) or not isinstance(dropped, int):
             raise ValueError("invalid IS-Viewer status")
-        if halt is not None and not isinstance(halt["kind"], str):
-            raise ValueError("invalid halt")
     except (ValueError, KeyError, TypeError) as error:
         sys.exit(f"invalid Pinch64 report (exit {process.returncode}): {error}\n"
                  f"{process.stdout[-2048:]}\n{process.stderr[-2048:]}")
@@ -132,10 +163,10 @@ def run_rom(args, skips):
     # or renderer failure must never turn into a guest test skip.
     if process.returncode != (0 if found else 1):
         sys.exit(f"unexpected Pinch64 exit {process.returncode}: {process.stderr[-2048:]}")
-    if halt is not None and halt["kind"] in ("render", "other"):
-        sys.exit(f"host execution failed: {halt}")
-    if not found and halt is None and len(report["fields"]) != args.fields:
-        sys.exit("Pinch64 stopped before the guest field budget without a halt")
+    try:
+        validate_stop(report, args.fields)
+    except (KeyError, TypeError, ValueError) as error:
+        sys.exit(f"invalid Pinch64 report: {error}")
     return command[1:], report
 
 

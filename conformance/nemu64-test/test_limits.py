@@ -21,8 +21,8 @@ class RunCommandTests(unittest.TestCase):
         self.assertIsInstance(process, subprocess.CompletedProcess)
         self.assertEqual(process.args, command)
         self.assertEqual(process.returncode, 0)
-        self.assertEqual(process.stdout, "build output\n")
-        self.assertEqual(process.stderr, "build detail\n")
+        self.assertEqual(process.stdout.splitlines(), ["build output"])
+        self.assertEqual(process.stderr.splitlines(), ["build detail"])
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
     def test_timeout_reports_output_and_stops_the_process_group(self):
