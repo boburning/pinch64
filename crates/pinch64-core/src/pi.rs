@@ -472,8 +472,13 @@ impl Pi {
         match save {
             None => Self::save_window_word(address),
             Some(ParallelSave::Flash(flash)) => flash.array_tail_word(address),
-            Some(ParallelSave::Sram(_)) => false,
+            Some(ParallelSave::Sram(sram)) => Self::linear_sram_open_word(address, sram.len()),
         }
+    }
+
+    fn linear_sram_open_word(address: PhysicalAddress, capacity: usize) -> bool {
+        capacity == LINEAR_SRAM_BYTES
+            && (SRAM_BASE + LINEAR_SRAM_BYTES as u32..=SAVE_WINDOW_END - 4).contains(&address.0)
     }
 
     fn save_window_word(address: PhysicalAddress) -> bool {
@@ -493,7 +498,10 @@ impl Pi {
         is_viewer: Option<&mut IsViewer>,
     ) -> Option<u32> {
         let transfer = self.pio_write?;
+        // A read beyond a mounted chip still reaches the busy PI.
+        // Preserve the separate absent-board rule for ROM stores.
         if Self::cartridge_pio_word(address)
+            || save.is_some() && Self::ignored_save_pio_word(address, save.as_deref())
             || matches!(transfer.target, PioTarget::IgnoredSave) && Self::save_window_word(address)
             || matches!(transfer.target, PioTarget::Sram(_))
                 && Self::sram_pio_word(address, save.as_deref())
@@ -534,9 +542,20 @@ impl Pi {
         }
     }
 
+    pub(crate) fn read_open_word(&mut self, address: PhysicalAddress) -> u32 {
+        // With no selected device the address latch supplies both halfwords.
+        let latched = u32::from(address.0 as u16);
+        let word = (latched << 16) | latched;
+        self.latch_pio(address, word);
+        word
+    }
+
     pub(crate) fn read_sram_word(&mut self, address: PhysicalAddress, sram: &[u8]) -> Option<u32> {
         if !self.dma_idle() || self.pio_write.is_some() {
             return None;
+        }
+        if Self::linear_sram_open_word(address, sram.len()) {
+            return Some(self.read_open_word(address));
         }
         let span = sram_word(address, sram.len())?;
         let mut word = [0; 4];

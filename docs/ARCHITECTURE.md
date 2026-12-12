@@ -2094,7 +2094,14 @@ and [address decoder](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7
 Domain 2 DMA can cross internal 32 KiB boundaries within this aperture.
 The committed bytes and cold save import use ascending address order.
 The pinned ares cartridge loader agrees on capacity and uses a banked
-decoder. The qualified wiring here follows SummerCart64.
+decoder. The qualified wiring here follows SummerCart64. Its decoder
+selects neither SRAM port at `0x08020000–0x0fffffff`. An idle programmed
+read wholly in that range therefore returns the open-bus address pattern.
+Programmed stores there use the PI latch without changing SRAM. A read
+there can consume a pending PI store, including a write to actual SRAM
+which still commits at its original address. A read of SRAM can likewise
+consume a pending store to the unselected range. DMA and programmed
+words crossing the end of the chip remain outside this extension.
 
 The normalized homebrew `ED` header with save nibble 5 selects a blank
 1-Mibit FlashRAM in the direct and authenticated cold IPL3 profiles. The
@@ -2118,7 +2125,9 @@ In Matsushita Read Array mode, a complete programmed PI word starting at
 `0x08020000–0x0ffffffc` reads zero when idle. A store here uses the same
 Domain 2 latch and deadline as an empty save window. While pending it
 blocks writes to the chip, including commands, and a save-window data
-read can consume the latch early. The store leaves media unchanged.
+read can consume the latch early. A read beyond the array also consumes
+an earlier ROM or IS-Viewer write. The out-of-array store leaves media
+unchanged.
 This follows [ares array indexing, data and writes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/flash.cpp#L54-L157).
 The [SDK chip spacing](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/src/flash/flashchange.c#L4-L7)
 supports the 128 KiB boundary. Physical out-of-range data is unverified.
@@ -2523,8 +2532,8 @@ Direction 7 appends the initial flash region index (one byte, 0–3).
 Direction 8 appends the starting halfword index (BE u16). The PI cursor
 and domain page size determine subsequent page selections.
 A pending ROM write appends `PIPW` and a zero. A pending ignored save
-write (empty window or beyond the Matsushita array) appends `PIEW` and
-a zero. A pending SRAM write appends
+write (empty window, beyond linear SRAM or beyond the Matsushita array)
+appends `PIEW` and a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
 IS-Viewer write appends `PIIW`, a zero and the same address. Each
 appends the latched word (BE u32), its start retirement and its duration

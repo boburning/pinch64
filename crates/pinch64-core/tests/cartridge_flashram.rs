@@ -599,6 +599,11 @@ fn flash_array_probe_beyond_the_chip_drives_zero_after_the_pi_write() {
         0x8d47_0010,
         0x9d90_002c,
         0x8d51_0004,
+        0x3c0f_b000, // ROM
+        0xaded_0000, // ROM write owns PI
+        0x9d93_002c, // tail read must consume the ROM latch
+        0x8d54_0010, // PI_STATUS
+        0x8d55_0004, // PI_CART_ADDR
         0xad2e_0000, // now accepted
         0x9d12_0000, // ID
         0x9d93_002c, // unmodeled ID alias must still stop
@@ -630,6 +635,9 @@ fn flash_array_probe_beyond_the_chip_drives_zero_after_the_pi_write() {
             (16, 0),
             (17, 0x0804_0030),
             (18, 0x1111_8001),
+            (19, 0x1234),
+            (20, 0),
+            (21, 0x1000_0004),
         ] {
             assert_eq!(cpu.register(register), Some(value), "register {register}");
         }
