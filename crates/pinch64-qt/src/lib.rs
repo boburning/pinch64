@@ -339,3 +339,18 @@ unsafe extern "C" fn pinch_pad_change(
     player.pad_bindings = next;
     result
 }
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_setup_load(player: &mut Player, profile: Text) -> bool {
+    unsafe { profile.path() }.is_some_and(|path| player.load_setup(&path))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_setup_save(player: &mut Player, profile: Text) -> KeyChange {
+    unsafe { profile.path() }.map_or(KeyChange::Failed, |path| player.save_setup(&path))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_setup_reset(player: &mut Player) -> bool {
+    player.apply_setup(Default::default())
+}

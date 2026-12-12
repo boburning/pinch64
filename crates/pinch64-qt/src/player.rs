@@ -13,6 +13,7 @@ use pinch64_host::{
     CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, PaceDecision, Pacer,
     Renderer, pace_for,
 };
+use pinch64_sdl::setup::Setup;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
 use sdl3::event::Event;
 use sdl3::gamepad::{Button, Gamepad};
@@ -343,6 +344,7 @@ impl InputSample {
 /// save owner are constructed, used and dropped on the worker thread.
 pub(crate) struct Player {
     pub(crate) pad_bindings: PadBindings,
+    saved_setup: Option<Setup>,
     exchange: Arc<Exchange>,
     requests: Option<Sender<Action>>,
     worker: Option<JoinHandle<()>>,
@@ -369,6 +371,7 @@ impl Player {
         Ok(Self {
             exchange,
             pad_bindings: PadBindings::default(),
+            saved_setup: None,
             requests: Some(send),
             worker: Some(worker),
             sdl: None,
@@ -382,6 +385,63 @@ impl Player {
             sampled_menu: None,
             reserve_menu_buttons: false,
         })
+    }
+
+    pub(crate) fn load_setup(&mut self, path: &std::path::Path) -> bool {
+        let Ok(setup) = Setup::load(path) else {
+            return false;
+        };
+        if !self.apply_setup(setup) {
+            return false;
+        }
+        self.saved_setup = Some(setup);
+        true
+    }
+
+    pub(crate) fn apply_setup(&mut self, setup: Setup) -> bool {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase != Phase::Home || output.pending != Pending::None {
+            return false;
+        }
+        self.launch_hardware.expansion_pak = setup.expansion;
+        self.presence = setup.presence.map(|v| match v {
+            1 => Presence::Connected,
+            2 => Presence::Empty,
+            _ => Presence::Auto,
+        });
+        self.requested_paks = setup.paks.map(|v| match v {
+            1 => PakChoice::Controller,
+            2 => PakChoice::Rumble,
+            _ => PakChoice::NoPak,
+        });
+        true
+    }
+
+    pub(crate) fn save_setup(&mut self, path: &std::path::Path) -> crate::KeyChange {
+        use crate::KeyChange;
+        use pinch64_host::WriteStateError;
+
+        let Some(previous) = self.saved_setup else {
+            return KeyChange::Failed;
+        };
+        {
+            let output = self.exchange.output.lock().unwrap();
+            if output.phase != Phase::Home || output.pending != Pending::None {
+                return KeyChange::Invalid;
+            }
+        }
+        let setup = Setup {
+            expansion: self.launch_hardware.expansion_pak,
+            presence: self.presence.map(|v| v as u8),
+            paks: self.requested_paks.map(|v| v as u8),
+        };
+        let result = match setup.save(path, &previous) {
+            Ok(()) => KeyChange::Saved,
+            Err(WriteStateError::BeforeReplacement(_)) => return KeyChange::Failed,
+            Err(WriteStateError::DirectorySync(_)) => KeyChange::Unsynced,
+        };
+        self.saved_setup = Some(setup);
+        result
     }
 
     pub(crate) fn can_edit_pad(&self) -> bool {

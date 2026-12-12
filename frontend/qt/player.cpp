@@ -59,6 +59,11 @@ PlayerModel::PlayerModel(QString profile, QString brand)
 {
     if (m_player && !pinch_pad_load(m_player.get(), borrowed(m_profile.toUtf8())))
         m_padWarning = tr("Pinch64 used default buttons at startup. Check gamepads.bin in the profile folder.");
+    if (m_player) {
+        if (!pinch_setup_load(m_player.get(), borrowed(m_profile.toUtf8())))
+            m_setupWarning = tr("Using built-in game setup. Check setup.bin in the profile folder and restart before saving defaults.");
+        poll(false);
+    }
     m_poll.setInterval(8);
     m_poll.setTimerType(Qt::PreciseTimer);
     connect(&m_poll, &QTimer::timeout, this, [this] { poll(true); });
@@ -286,6 +291,25 @@ void PlayerModel::selectGame(int row)
 void PlayerModel::cancelOpen()
 {
     request(m_player && pinch_player_cancel_open(m_player.get()));
+}
+
+QString PlayerModel::saveSetup()
+{
+    if (m_player) {
+        switch (pinch_setup_save(m_player.get(), borrowed(m_profile.toUtf8()))) {
+        case PinchKeyChange::Saved: return tr("Saved as defaults for this profile.");
+        case PinchKeyChange::Invalid: return tr("End the session before saving defaults.");
+        case PinchKeyChange::Unsynced: return tr("Defaults changed, but saving couldn’t be confirmed. Try again.");
+        case PinchKeyChange::Failed: break;
+        }
+    }
+    return tr("Couldn’t save defaults. Check the profile folder and restart if another window changed them.");
+}
+
+void PlayerModel::resetSetup()
+{
+    if (m_player && pinch_setup_reset(m_player.get()))
+        poll(false);
 }
 
 void PlayerModel::setExpansionRequested(bool requested)
