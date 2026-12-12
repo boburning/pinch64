@@ -22,6 +22,8 @@ Dialog {
     property int selectedPort: -1
     property int selectedAction: -1
     property bool confirmingReset: false
+    property int deadZone: 12
+    property int fullTravel: 127
     property var currentSources: []
     property string feedback: ""
     readonly property bool choosingPort: selectedPort < 0
@@ -30,7 +32,7 @@ Dialog {
     readonly property bool canEdit: player.phase === PlayerModel.Paused && player.pending === PlayerModel.None
 
     objectName: "gamepadDialog"
-    title: qsTr("Gamepad buttons")
+    title: qsTr("Gamepad controls")
     padding: 2 * Theme.space
     modal: true
     focus: true
@@ -50,7 +52,7 @@ Dialog {
     }
 
     function actions() {
-        const buttons = []
+        const buttons = [deadButton, travelButton, resetStickButton]
         for (let i = 0; i < choices.count; ++i) {
             const button = choices.itemAt(i)
             if (button)
@@ -75,6 +77,18 @@ Dialog {
             backButton.forceActiveFocus(Qt.TabFocusReason)
     }
 
+    function refreshStick() {
+        deadZone = player.stickValue(selectedPort, false)
+        fullTravel = player.stickValue(selectedPort, true)
+    }
+
+    function changeStick(dead: int, full: int) {
+        feedback = player.changeStick(selectedPort, dead, full)
+            || qsTr("Stick settings saved for controller %1.").arg(selectedPort + 1)
+        refreshStick()
+        Qt.callLater(revealFocusedChoice)
+    }
+
     function refreshSources() {
         currentSources = actionNames.map((name, action) => player.padSource(selectedPort, action))
     }
@@ -84,8 +98,9 @@ Dialog {
             return
         if (choosingPort) {
             selectedPort = index
+            refreshStick()
             refreshSources()
-            Qt.callLater(focusChoice, 0)
+            deadButton.forceActiveFocus(Qt.TabFocusReason)
         } else if (choosingAction) {
             selectedAction = index
             Qt.callLater(focusChoice, currentSources[index])
@@ -188,14 +203,43 @@ Dialog {
 
                 Label {
                     Layout.fillWidth: true
-                    text: editor.choosingPort ? qsTr("Gamepad bindings are saved per controller seat.")
+                    text: editor.choosingPort ? qsTr("Stick settings and buttons are saved per controller seat.")
                         : editor.confirmingReset ? qsTr("Restore all gamepad buttons for this controller to their defaults?")
                         : editor.choosingSource ? qsTr("Choose a gamepad control for N64 %1. Choosing one in use swaps the bindings.")
                             .arg(editor.actionNames[editor.selectedAction])
-                        : qsTr("Choose an N64 button to change its gamepad binding.")
+                        : qsTr("Increase the dead zone for drift. Reduce the travel needed for full tilt if your stick falls short.")
                     color: Theme.secondary
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.Paragraph
+                }
+                MenuButton {
+                    id: deadButton
+                    objectName: "stickDeadZone"
+                    Layout.fillWidth: true
+                    visible: editor.choosingAction
+                    enabled: editor.canEdit
+                    text: qsTr("Left stick dead zone · %1%").arg(Math.round(editor.deadZone * 100 / 127))
+                    Accessible.description: qsTr("Press to cycle through 0%, 9% and 19%.")
+                    onClicked: editor.changeStick(editor.deadZone === 24 ? 0 : editor.deadZone + 12, editor.fullTravel)
+                }
+                MenuButton {
+                    id: travelButton
+                    objectName: "stickFullTravel"
+                    Layout.fillWidth: true
+                    visible: editor.choosingAction
+                    enabled: editor.canEdit
+                    text: qsTr("Full tilt at %1% travel").arg(Math.round(editor.fullTravel * 100 / 127))
+                    Accessible.description: qsTr("Press to cycle through 100%, 87% and 75%.")
+                    onClicked: editor.changeStick(editor.deadZone, editor.fullTravel === 95 ? 127 : editor.fullTravel - 16)
+                }
+                MenuButton {
+                    id: resetStickButton
+                    objectName: "resetStick"
+                    Layout.fillWidth: true
+                    visible: editor.choosingAction
+                    enabled: editor.canEdit
+                    text: qsTr("Restore default stick settings")
+                    onClicked: editor.changeStick(12, 127)
                 }
                 Repeater {
                     id: choices

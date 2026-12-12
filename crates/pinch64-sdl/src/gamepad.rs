@@ -81,9 +81,6 @@ pub fn combine(keyboard: ControllerState, pad: Option<ControllerState>) -> Contr
     }
 }
 
-/// Shared cartridge input policy. Keep raw diagnostic samples separate.
-pub use pinch64_host::gameplay_input as gameplay;
-
 /// How long one vibration request lasts; each field renews it while the
 /// motor runs. Because it expires, SDL stops the pad when it is closed, on an
 /// error exit too. SDL enforces the expiry only when the adapter pumps
@@ -358,7 +355,8 @@ mod tests {
     #[test]
     fn gameplay_rescales_radially_and_limits_combined_directions() {
         let sample = |x, y, key_x, key_y| {
-            let state = gameplay(
+            let state = crate::stick_settings::Settings::default().gameplay(
+                0,
                 ControllerState {
                     x,
                     y,

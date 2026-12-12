@@ -84,6 +84,8 @@ public:
     Q_INVOKABLE QString importCard(const QUrl &source);
     Q_INVOKABLE void resetSetup();
     QString padWarning() const { return m_padWarning; }
+    Q_INVOKABLE int stickValue(int port, bool full) const;
+    Q_INVOKABLE QString changeStick(int port, int dead, int full);
     Q_INVOKABLE int padSource(int port, int action) const;
     Q_INVOKABLE QString bindPad(int port, int action, int source);
     Q_INVOKABLE QString resetPad(int port);

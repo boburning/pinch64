@@ -352,6 +352,50 @@ unsafe extern "C" fn pinch_pad_change(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_stick_load(player: &mut Player, profile: Text) -> bool {
+    let loaded = unsafe { profile.path() }
+        .and_then(|path| pinch64_sdl::stick_settings::Settings::load(&path).ok());
+    player.set_sticks(loaded.unwrap_or_default());
+    loaded.is_some()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_stick_value(player: &Player, port: usize, full: bool) -> i32 {
+    player
+        .sticks()
+        .get(port)
+        .map_or(-1, |values| i32::from(values[usize::from(full)]))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_stick_change(
+    player: &mut Player,
+    profile: Text,
+    port: usize,
+    dead: u8,
+    full: u8,
+) -> KeyChange {
+    use pinch64_host::WriteStateError;
+    if !player.can_edit_pad() {
+        return KeyChange::Invalid;
+    }
+    let Some(path) = (unsafe { profile.path() }) else {
+        return KeyChange::Failed;
+    };
+    let current = player.sticks();
+    let Some(next) = current.with(port, dead, full) else {
+        return KeyChange::Invalid;
+    };
+    let result = match next.save(&path, current) {
+        Ok(()) => KeyChange::Saved,
+        Err(WriteStateError::BeforeReplacement(_)) => return KeyChange::Failed,
+        Err(WriteStateError::DirectorySync(_)) => KeyChange::Unsynced,
+    };
+    player.set_sticks(next);
+    result
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn pinch_setup_load(player: &mut Player, profile: Text) -> bool {
     unsafe { profile.path() }.is_some_and(|path| player.load_setup(&path))
 }

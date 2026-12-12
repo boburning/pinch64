@@ -176,7 +176,7 @@ before restoring gameplay focus after the chooser. The
 existing agent endpoint. See the [evidence and limits](../../docs/TESTING.md#frontend-integration-qualification)
 for the Qt controls, packaging and platform scope.
 
-For gameplay on all four ports, the player ignores a circular resting zone
+By default on all four ports, the player ignores a circular resting zone
 of 12 signed stick units (about 9% of travel) to suppress small pad drift.
 Beyond it, travel scales linearly to radius 85. A full cardinal reaches 85
 and a full diagonal reaches about 60 on each axis. A keyboard direction
@@ -201,7 +201,21 @@ and bottom face button as the Pause menu, or use the keyboard or pointer.
 If a device connects or disconnects during selection, choose again. Keyboard
 input stays on controller port 1. Swaps apply to the current connections.
 
-In Pause, open **Gamepad buttons…** to set the digital controls for each
+In Pause, open **Gamepad controls…** and choose a controller. Press the
+dead zone button to cycle through 0%, 9% (default) and 19%. Increase it
+if the character moves at rest. If the stick cannot reach full tilt,
+reduce the travel threshold from 100% to 87% or 75%. These rounded
+percentages correspond to radii 0/12/24 and 127/111/95 in signed stick
+units. The guest maximum stays at 85. Restore default stick settings
+leaves button choices intact.
+
+The profile stores these choices separately in `sticks.bin` with the
+six bytes `P64STK`, version byte 1 and four dead zone / full travel
+byte pairs in port order. Invalid or unknown records use defaults with
+a warning and remain untouched. Close the player and move the file aside
+to start over. Each edit checks for external changes before replacement.
+
+In Pause, open **Gamepad controls…** to set the digital controls for each
 port. Choose an action and a physical input. Assigning an input already
 in use swaps the two actions. The four right-stick directions, triggers,
 face buttons, D-pad, shoulders and Start are available. The left stick
