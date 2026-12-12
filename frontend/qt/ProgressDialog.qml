@@ -58,6 +58,12 @@ Dialog {
         restartRefused = false
         restoreFocusTo = captureButton
         player.captureState()
+        // The first poll can already see completion, with no pendingChanged.
+        if (!busy && restoreFocusTo) {
+            restoreFocusTo = null
+            const target = captureButton.enabled ? captureButton : closeButton
+            target.forceActiveFocus(Qt.TabFocusReason)
+        }
     }
 
     function cancelConfirmation() {
