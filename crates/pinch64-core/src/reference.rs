@@ -436,6 +436,7 @@ impl Machine {
 
     /// Advances timers, devices and DMA to `time` after the instruction there,
     /// or through a stall tick, which retires nothing and leaves Random.
+    #[inline]
     fn advance_tick(&mut self, time: crate::GuestTime, retirement: bool) {
         if let Some(cop0) = self.cop0.as_mut() {
             cop0.advance(time, retirement);
@@ -459,6 +460,11 @@ impl Machine {
             }
             return;
         }
+        self.advance_due_devices(time);
+    }
+
+    #[inline(never)]
+    fn advance_due_devices(&mut self, time: crate::GuestTime) {
         // Most ticks change no device. Each `due` check is exact, so skipping
         // an advance that is not due, and the RI decode only those need,
         // leaves guest behavior unchanged.
