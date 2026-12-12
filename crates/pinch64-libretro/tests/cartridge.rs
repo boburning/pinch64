@@ -273,9 +273,13 @@ fn build_on(parts: Parts, channel: usize) -> Vec<u8> {
         code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
         code.extend((0..AUDIO_FRAMES).map(|n| 0x1000_0000 | n << 8));
     }
+    compatibility_rom(code, parts.count || parts.ports)
+}
+
+fn compatibility_rom(code: Vec<u32>, sram: bool) -> Vec<u8> {
     let mut rom = COMPAT_IPL3.to_vec();
     rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
-    if parts.count || parts.ports {
+    if sram {
         // Libdragon's header extension: 32 KiB SRAM.
         rom[0x3c..0x40].copy_from_slice(b"EDE\x30");
     }
@@ -361,6 +365,44 @@ fn counter() -> Vec<u8> {
         audio: false,
         replay: false,
     })
+}
+
+/// Count boots in SRAM and record the detected RAM size and two RAM words.
+/// The base console has no chip at 7 MiB, so the write is dropped and the
+/// read returns zero (`production_ipl3_discovers_and_maps_the_expansion_pak`).
+fn expansion_probe() -> Vec<u8> {
+    let mut code = vec![0x3c08_a460]; // lui t0, PI
+    code.extend(store(0x00, BUFFER));
+    code.extend(store(0x04, 0x0800_0000)); // SRAM base
+    code.extend(store(0x0c, 3)); // PI_WR_LEN reads the boot count
+    code.extend(pi_wait());
+    code.extend([
+        0x3c08_a000,                // lui t0, uncached RDRAM
+        0x8d0a_0000 | BUFFER,       // lw t2, boot count
+        0x254a_0001,                // addiu t2, t2, 1
+        0xad0a_0000 | BUFFER,       // sw t2, boot count
+        0x8d0a_0318,                // lw t2, RAM size written by compat IPL3
+        0xad0a_0000 | (BUFFER + 4), // sw t2, result word 2
+        0x3c08_a030,                // lui t0, uncached 3 MiB
+    ]);
+    code.extend(store(0, 0x1357_9bdf));
+    code.push(0x3c08_a070); // lui t0, uncached 7 MiB
+    code.extend(store(0, 0x2468_ace0));
+    code.extend([
+        0x8d0d_0000,                 // lw t5, upper word
+        0x3c08_a030,                 // lui t0, uncached 3 MiB
+        0x8d0e_0000,                 // lw t6, lower word, which must be distinct
+        0x3c08_a000,                 // lui t0, uncached RDRAM
+        0xad0e_0000 | (BUFFER + 8),  // sw t6, result word 3
+        0xad0d_0000 | (BUFFER + 12), // sw t5, result word 4
+        0x3c08_a460,                 // lui t0, PI
+    ]);
+    code.extend(store(0x00, BUFFER));
+    code.extend(store(0x04, 0x0800_0000));
+    code.extend(store(0x08, 15)); // PI_RD_LEN writes the four result words to SRAM
+    code.extend(pi_wait());
+    code.extend([0x1000_ffff, 0]); // idle
+    compatibility_rom(code, true)
 }
 
 // The libretro side. The core keeps one instance in process globals, as
@@ -475,6 +517,8 @@ struct Variable {
 
 /// The values this frontend gives the core's Pak options, by port, if any.
 static PAK_OPTION: Mutex<[Option<&'static std::ffi::CStr>; 4]> = Mutex::new([None; 4]);
+/// The value this frontend gives the core's Expansion Pak option, if any.
+static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -557,16 +601,21 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             let variable = unsafe { &mut *data.cast::<Variable>() };
             // SAFETY: as above.
             let key = unsafe { std::ffi::CStr::from_ptr(variable.key) };
-            let port = [
-                c"pinch64_pak1",
-                c"pinch64_pak2",
-                c"pinch64_pak3",
-                c"pinch64_pak4",
-            ]
-            .iter()
-            .position(|&known| known == key)
-            .unwrap_or_else(|| panic!("an unknown option {key:?}"));
-            let Some(value) = PAK_OPTION.lock().unwrap()[port] else {
+            let value = if key == c"pinch64_expansion_pak" {
+                *EXPANSION_OPTION.lock().unwrap()
+            } else {
+                let port = [
+                    c"pinch64_pak1",
+                    c"pinch64_pak2",
+                    c"pinch64_pak3",
+                    c"pinch64_pak4",
+                ]
+                .iter()
+                .position(|&known| known == key)
+                .unwrap_or_else(|| panic!("an unknown option {key:?}"));
+                PAK_OPTION.lock().unwrap()[port]
+            };
+            let Some(value) = value else {
                 return false;
             };
             variable.value = value.as_ptr();
@@ -697,8 +746,9 @@ impl Core {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Nothing is held unless `configure` holds it.
+        // No buttons are held and the Expansion Pak option is absent by default.
         *HELD.lock().unwrap() = [0; 4];
+        *EXPANSION_OPTION.lock().unwrap() = None;
         configure();
         FRAMES.lock().unwrap().clear();
         AUDIO.lock().unwrap().clear();
@@ -822,6 +872,56 @@ fn a_save_the_frontend_loads_is_the_one_the_guest_reads() {
     assert_eq!(core.first_word(), 7);
     // The frontend keeps the address it was given.
     assert_eq!(core.address(), address);
+}
+
+#[test]
+fn expansion_pak_is_selected_at_load_and_kept_at_reset() {
+    let rom = expansion_probe();
+    let mut file: Vec<u8> = (0..SAVE_MEMORY_BYTES).map(|i| (i % 251) as u8).collect();
+    file[SRAM.start..][..4].copy_from_slice(&17u32.to_le_bytes());
+    let check_boot = |core: &mut Core, boots: u32, ram: u32, upper: u32| {
+        core.run(RUNS);
+        let save = core.save_ram();
+        let expected: Vec<_> = [boots, ram, 0x1357_9bdf, upper]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert_eq!(&save[SRAM.start..][..16], expected.as_slice());
+        assert_eq!(&save[..SRAM.start], &file[..SRAM.start]);
+        assert_eq!(&save[SRAM.start + 16..], &file[SRAM.start + 16..]);
+    };
+
+    let mut core = Core::load(&rom).unwrap();
+    core.save_ram().copy_from_slice(&file);
+    // Changing the option after load cannot affect the first run, which
+    // boots with the frontend's save, or a subsequent reset.
+    *EXPANSION_OPTION.lock().unwrap() = Some(c"enabled");
+    let address = core.address();
+    check_boot(&mut core, 18, 0x0040_0000, 0);
+    core.reset();
+    check_boot(&mut core, 19, 0x0040_0000, 0);
+    assert_eq!(core.address(), address);
+    drop(core);
+
+    let mut core = Core::load_with(&rom, || {
+        *EXPANSION_OPTION.lock().unwrap() = Some(c"enabled")
+    })
+    .unwrap();
+    core.save_ram().copy_from_slice(&file);
+    let address = core.address();
+    check_boot(&mut core, 18, 0x0080_0000, 0x2468_ace0);
+    *EXPANSION_OPTION.lock().unwrap() = Some(c"disabled");
+    core.reset();
+    check_boot(&mut core, 19, 0x0080_0000, 0x2468_ace0);
+    assert_eq!(core.address(), address);
+    drop(core);
+
+    for value in [c"disabled", c"unknown"] {
+        let mut core =
+            Core::load_with(&rom, || *EXPANSION_OPTION.lock().unwrap() = Some(value)).unwrap();
+        core.save_ram().copy_from_slice(&file);
+        check_boot(&mut core, 18, 0x0040_0000, 0);
+    }
 }
 
 #[test]
@@ -1142,7 +1242,7 @@ const ON: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, u16::MAX);
 const OFF: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, 0);
 
 #[test]
-fn each_controller_has_a_pak_option_and_only_controller_1_a_pak_by_default() {
+fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
     let _core = Core::load(&pak_counter()).unwrap();
     let declared = DECLARED.lock().unwrap().clone();
     assert_eq!(
@@ -1163,6 +1263,10 @@ fn each_controller_has_a_pak_option_and_only_controller_1_a_pak_by_default() {
             (
                 "pinch64_pak4".to_owned(),
                 "Controller 4 Pak (applies at reset); none|memory|rumble".to_owned()
+            ),
+            (
+                "pinch64_expansion_pak".to_owned(),
+                "Expansion Pak (reload game); disabled|enabled".to_owned()
             ),
         ]
     );

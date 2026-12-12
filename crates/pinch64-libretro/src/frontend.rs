@@ -64,11 +64,13 @@ const NO_CALLBACKS: Callbacks = Callbacks {
     rumble: None,
 };
 
-/// The core options choosing what each controller's Pak slot holds, with
+const EXPANSION_PAK: &CStr = c"pinch64_expansion_pak";
+
+/// The core options for controller Paks and console memory, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Controller 1 has a Controller Pak
 /// by default and the others none, as in Mupen64Plus-Next.
-const PAK_OPTIONS: [(&CStr, &CStr); PORTS] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 1] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (applies at reset); memory|rumble|none",
@@ -85,7 +87,36 @@ const PAK_OPTIONS: [(&CStr, &CStr); PORTS] = [
         c"pinch64_pak4",
         c"Controller 4 Pak (applies at reset); none|memory|rumble",
     ),
+    (
+        EXPANSION_PAK,
+        c"Expansion Pak (reload game); disabled|enabled",
+    ),
 ];
+
+/// Read the frontend-owned value before another callback can invalidate it.
+fn option<T>(
+    environment: sys::retro_environment_t,
+    key: &CStr,
+    parse: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    let environment = environment?;
+    let mut variable = sys::retro_variable {
+        key: key.as_ptr(),
+        value: core::ptr::null(),
+    };
+    // SAFETY: the key lives through the call. A successful non-null reply
+    // points to a NUL-terminated value valid until the next environment call.
+    unsafe {
+        if !environment(
+            sys::RETRO_ENVIRONMENT_GET_VARIABLE,
+            (&raw mut variable).cast(),
+        ) || variable.value.is_null()
+        {
+            return None;
+        }
+        Some(parse(CStr::from_ptr(variable.value).to_bytes()))
+    }
+}
 
 /// What a controller's Pak slot holds, as its core option chooses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,31 +136,13 @@ impl PakChoice {
     /// when it offers no value.
     fn current(environment: sys::retro_environment_t, port: usize) -> Self {
         let default = if port == 0 { Self::Memory } else { Self::Empty };
-        let Some(environment) = environment else {
-            return default;
-        };
-        let mut variable = sys::retro_variable {
-            key: PAK_OPTIONS[port].0.as_ptr(),
-            value: core::ptr::null(),
-        };
-        // SAFETY: frontend callback with a valid `retro_variable` whose key
-        // outlives the call. A non-null value is a NUL-terminated string the
-        // frontend keeps until its next environment call; it is read here only.
-        unsafe {
-            if !environment(
-                sys::RETRO_ENVIRONMENT_GET_VARIABLE,
-                (&raw mut variable).cast(),
-            ) || variable.value.is_null()
-            {
-                return default;
-            }
-            match CStr::from_ptr(variable.value).to_bytes() {
-                b"memory" => Self::Memory,
-                b"rumble" => Self::Rumble,
-                b"none" => Self::Empty,
-                _ => default,
-            }
-        }
+        option(environment, OPTIONS[port].0, |value| match value {
+            b"memory" => Self::Memory,
+            b"rumble" => Self::Rumble,
+            b"none" => Self::Empty,
+            _ => default,
+        })
+        .unwrap_or(default)
     }
 }
 
@@ -698,8 +711,8 @@ pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_
         return;
     };
     // The options, then the null terminator.
-    let mut variables: [sys::retro_variable; PORTS + 1] = std::array::from_fn(|i| {
-        PAK_OPTIONS.get(i).map_or(
+    let mut variables: [sys::retro_variable; OPTIONS.len() + 1] = std::array::from_fn(|i| {
+        OPTIONS.get(i).map_or(
             sys::retro_variable {
                 key: core::ptr::null(),
                 value: core::ptr::null(),
@@ -1326,7 +1339,13 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
         CartridgeSession::boot_with_accessory(
             program.to_vec(),
             None,
-            LaunchHardware::default(),
+            LaunchHardware {
+                expansion_pak: option(Some(environment), EXPANSION_PAK, |value| {
+                    value == b"enabled"
+                })
+                .unwrap_or(false),
+                ..LaunchHardware::default()
+            },
             accessory,
         )
         .map(|mut session| {
