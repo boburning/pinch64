@@ -49,6 +49,9 @@ Dialog {
 
     function askToConfirm(source: Item) {
         restartRefused = false
+        // A load or capture may have finished in this same input batch.
+        // Its queued focus restoration no longer owns the next action.
+        restoreFocusTo = null
         confirmationGuard.restart()
         confirmationSource = source
         cancelProgress.forceActiveFocus(Qt.TabFocusReason)
@@ -59,11 +62,7 @@ Dialog {
         restoreFocusTo = captureButton
         player.captureState()
         // The first poll can already see completion, with no pendingChanged.
-        if (!busy && restoreFocusTo) {
-            restoreFocusTo = null
-            const target = captureButton.enabled ? captureButton : closeButton
-            target.forceActiveFocus(Qt.TabFocusReason)
-        }
+        restoreActionFocus()
     }
 
     function cancelConfirmation() {
@@ -94,17 +93,19 @@ Dialog {
             cancelConfirmation()
     }
 
+    function restoreActionFocus() {
+        if (!opened || busy || confirming || !restoreFocusTo)
+            return
+        const target = restoreFocusTo.enabled ? restoreFocusTo : closeButton
+        restoreFocusTo = null
+        target.forceActiveFocus(Qt.TabFocusReason)
+    }
+
     Connections {
         target: progressDialog.player
         function onPendingChanged() {
-            if (!progressDialog.busy && progressDialog.opened && progressDialog.restoreFocusTo) {
-                const target = progressDialog.restoreFocusTo
-                progressDialog.restoreFocusTo = null
-                Qt.callLater(() => {
-                    if (progressDialog.opened && !progressDialog.confirming)
-                        (target.enabled ? target : closeButton).forceActiveFocus(Qt.TabFocusReason)
-                })
-            }
+            if (!progressDialog.busy && progressDialog.restoreFocusTo)
+                Qt.callLater(progressDialog.restoreActionFocus)
         }
     }
 
@@ -201,6 +202,7 @@ Dialog {
                         progressDialog.restartRefused = false
                         progressDialog.restoreFocusTo = loadButton
                         progressDialog.player.loadState()
+                        progressDialog.restoreActionFocus()
                     }
                 }
                 ProgressButton {

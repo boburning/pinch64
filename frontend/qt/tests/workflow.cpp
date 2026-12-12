@@ -961,16 +961,24 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto pakProtectedTicks = player.guestTicks();
     press(progressButton);
     QTRY_VERIFY(visibleFocus(closeProgress));
+    // A new action can arrive in the same poll as the failed load, before
+    // the event loop runs its deferred focus restoration.
+    const auto afterLoad = connect(&player, &PlayerModel::statusChanged, window, [&] {
+        if (player.stateResult() == PlayerModel::ProtectControllerPak && player.pending() == PlayerModel::None) {
+            press(captureState);
+            QVERIFY(visibleFocus(cancelProgress));
+            QTest::keyClick(window, Qt::Key_Escape);
+            QVERIFY(visibleFocus(captureState));
+        }
+    });
     press(loadState);
     QTRY_COMPARE(player.stateResult(), PlayerModel::ProtectControllerPak);
+    disconnect(afterLoad);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(window->activeFocusItem(), captureState);
+    QVERIFY(visibleFocus(captureState));
     QCOMPARE(player.guestTicks(), pakProtectedTicks);
     QCOMPARE(readPak(), expectedPak);
-
-    press(captureState);
-    QTRY_VERIFY(visibleFocus(cancelProgress));
-    QTest::keyClick(window, Qt::Key_Escape);
-    QTRY_VERIFY(visibleFocus(captureState));
-    QCOMPARE(player.stateResult(), PlayerModel::ProtectControllerPak);
     QCOMPARE(player.pending(), PlayerModel::None);
 
     // One poll can queue both activations and the move toward Confirm.
