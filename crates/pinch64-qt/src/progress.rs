@@ -174,10 +174,9 @@ pub(crate) fn recover_cartridge(
     }));
     let lock_path = ("cartridge save lock", paths.lock.as_path());
     let recovery_files = [("recovery save", source), ("completion receipt", &receipt)];
+    check_output_paths(&protected, &[lock_path]).map_err(|_| RecoveryError::Storage)?;
     protected.push(lock_path);
     check_output_paths(&protected, &recovery_files).map_err(|_| RecoveryError::Invalid)?;
-    protected.pop();
-    check_output_paths(&protected, &[lock_path]).map_err(|_| RecoveryError::Storage)?;
 
     let bytes = read_file(source, capacity).map_err(|_| RecoveryError::Invalid)?;
     if bytes.len() != capacity {
@@ -690,10 +689,7 @@ mod tests {
         hardware: LaunchHardware,
         paks: [PakChoice; PORTS],
     ) -> Result<(CartridgeSession, Progress), Problem> {
-        let Ok(Content::Ready(image)) = content::open(game, &AtomicBool::new(false)) else {
-            panic!("expected a launchable fixture");
-        };
-        Progress::boot(image, game, profile, hardware, paks)
+        Progress::boot(open_image(game), game, profile, hardware, paks)
     }
 
     fn cartridge_bytes(save: u8) -> Vec<u8> {
@@ -703,6 +699,13 @@ mod tests {
         bytes[0x10..0x14].copy_from_slice(&8u32.to_be_bytes());
         bytes.extend_from_slice(&0x1000_ffff_0000_0000u64.to_be_bytes());
         bytes
+    }
+
+    fn open_image(game: &Path) -> CartridgeImage {
+        let Ok(Content::Ready(image)) = content::open(game, &AtomicBool::new(false)) else {
+            panic!("expected a launchable fixture");
+        };
+        image
     }
 
     struct Scratch(PathBuf);
@@ -856,6 +859,190 @@ mod tests {
         assert_eq!(fs::read(&first.data).unwrap(), b"preserve this card");
         assert_eq!(fs::read(&second.lock).unwrap(), b"preserve this card");
         assert!(!second.data.exists());
+    }
+
+    #[test]
+    fn recovered_cartridge_cold_loads_from_a_completed_copy_through_a_dump_alias() {
+        let scratch = scratch("recover-cartridge");
+        let original = scratch.0.join("original");
+        let profile = scratch.0.join("profile");
+        let game = scratch.0.join("game.z64");
+        let alternate = scratch.0.join("alternate.v64");
+        let mut rom = cartridge_bytes(0x30);
+        fs::write(&game, &rom).unwrap();
+        for pair in rom.as_chunks_mut::<2>().0 {
+            pair.reverse();
+        }
+        fs::write(&alternate, rom).unwrap();
+
+        let image = open_image(&game);
+        let ordinary = SavePaths::cartridge(&original, &image).data;
+        let mut expected = [0x6d; 32 * 1024];
+        expected[..4].copy_from_slice(&[0xb7, 0x2c, 0x8a, 0x31]);
+        expected[0x7fff] = 0x49;
+        fs::create_dir_all(ordinary.parent().unwrap()).unwrap();
+        fs::write(&ordinary, expected).unwrap();
+        let (session, owner) = boot(&game, &original, LaunchHardware::default(), NO_PAKS).unwrap();
+        assert_eq!(owner.copy_saves(&session, &scratch.0).unwrap(), 1);
+        let copy = scratch.0.join("Pinch64-copy-1");
+        let source = copy.join(ordinary.file_name().unwrap());
+        drop((session, owner));
+
+        let image = open_image(&alternate);
+        recover_cartridge(&profile, &alternate, &image, &source).unwrap();
+        let (session, _) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        assert_eq!(session.save(), Some(expected.as_slice()));
+        assert_eq!(fs::read(&ordinary).unwrap(), expected);
+        assert_eq!(fs::read(&source).unwrap(), expected);
+        assert!(fs::read(copy.join("complete")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cartridge_recovery_validates_identity_receipt_and_size_before_creating_profile() {
+        let scratch = scratch("recover-invalid");
+        let profile = scratch.0.join("profile");
+        let game = scratch.0.join("game.z64");
+        fs::write(&game, cartridge_bytes(0x30)).unwrap();
+        let image = open_image(&game);
+        let paths = SavePaths::cartridge(&profile, &image);
+        let copy = scratch.0.join("Pinch64-copy-1");
+        fs::create_dir(&copy).unwrap();
+        let receipt = copy.join("complete");
+        let source = copy.join(paths.data.file_name().unwrap());
+        let expected = [0x43; 32 * 1024];
+        fs::write(&source, expected).unwrap();
+
+        let recover = |source: &Path| recover_cartridge(&profile, &game, &image, source);
+        let invalid = Err(RecoveryError::Invalid);
+        assert_eq!(recover(&source), invalid);
+        fs::write(&receipt, b"incomplete").unwrap();
+        assert_eq!(recover(&source), invalid);
+        fs::write(&receipt, []).unwrap();
+        assert_eq!(recover(Path::new(source.file_name().unwrap())), invalid);
+
+        let other_image = scratch.0.join("other.z64");
+        let mut other_rom = cartridge_bytes(0x30);
+        other_rom[0x20] ^= 1;
+        fs::write(&other_image, other_rom).unwrap();
+        assert_eq!(
+            recover_cartridge(&profile, &other_image, &open_image(&other_image), &source),
+            invalid
+        );
+        let no_save = scratch.0.join("no-save.z64");
+        fs::write(&no_save, cartridge_bytes(0)).unwrap();
+        assert_eq!(
+            recover_cartridge(&profile, &no_save, &open_image(&no_save), &source),
+            invalid
+        );
+        assert_eq!(fs::read(&source).unwrap(), expected);
+        for length in [expected.len() - 1, expected.len() + 1] {
+            let wrong_size = vec![0x72; length];
+            fs::write(&source, &wrong_size).unwrap();
+            assert_eq!(recover(&source), invalid);
+            assert_eq!(fs::read(&source).unwrap(), wrong_size);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let moved = copy.join("moved");
+            fs::rename(&source, &moved).unwrap();
+            fs::write(&moved, expected).unwrap();
+            symlink(&moved, &source).unwrap();
+            assert_eq!(recover(&source), invalid);
+            fs::remove_file(&source).unwrap();
+            fs::rename(&moved, &source).unwrap();
+            fs::rename(&receipt, &moved).unwrap();
+            symlink(&moved, &receipt).unwrap();
+            assert_eq!(recover(&source), invalid);
+        }
+        assert!(!profile.exists());
+    }
+
+    #[test]
+    fn cartridge_recovery_refuses_an_active_owner_and_any_existing_destination() {
+        let scratch = scratch("recover-occupied");
+        let profile = scratch.0.join("profile");
+        let game = scratch.0.join("game.z64");
+        fs::write(&game, cartridge_bytes(0x30)).unwrap();
+        let image = open_image(&game);
+        let paths = SavePaths::cartridge(&profile, &image);
+        let copy = scratch.0.join("Pinch64-copy-1");
+        fs::create_dir(&copy).unwrap();
+        let source = copy.join(paths.data.file_name().unwrap());
+        let expected = [0x63; 32 * 1024];
+        fs::write(&source, expected).unwrap();
+        fs::write(copy.join("complete"), []).unwrap();
+        let recover = || recover_cartridge(&profile, &game, &image, &source);
+        let occupied = Err(RecoveryError::Occupied);
+
+        let (_, owner) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        assert_eq!(recover(), occupied);
+        assert!(!paths.data.exists());
+        drop(owner);
+        fs::write(&paths.data, b"preserve malformed progress").unwrap();
+        assert_eq!(recover(), occupied);
+        assert_eq!(
+            fs::read(&paths.data).unwrap(),
+            b"preserve malformed progress"
+        );
+        fs::remove_file(&paths.data).unwrap();
+        #[cfg(unix)]
+        {
+            let missing = scratch.0.join("missing.sav");
+            std::os::unix::fs::symlink(&missing, &paths.data).unwrap();
+            assert_eq!(recover(), occupied);
+            assert_eq!(fs::read_link(&paths.data).unwrap(), missing);
+            fs::remove_file(&paths.data).unwrap();
+        }
+        fs::create_dir_all(paths.data.with_added_extension("partial")).unwrap();
+        assert_eq!(recover(), Err(RecoveryError::Storage));
+        assert!(!paths.data.exists());
+        assert_eq!(fs::read(&source).unwrap(), expected);
+    }
+
+    #[test]
+    fn cartridge_recovery_refuses_hard_links_to_protected_files() {
+        let scratch = scratch("recover-alias");
+        let profile = scratch.0.join("profile");
+        let game = scratch.0.join("game.z64");
+        let mut rom = cartridge_bytes(0x30);
+        // A valid ROM can have the same size as its save board.
+        rom.resize(32 * 1024, 0);
+        fs::write(&game, &rom).unwrap();
+        let image = open_image(&game);
+        let paths = SavePaths::cartridge(&profile, &image);
+        let copy = scratch.0.join("Pinch64-copy-1");
+        fs::create_dir(&copy).unwrap();
+        let source = copy.join(paths.data.file_name().unwrap());
+        let receipt = copy.join("complete");
+        fs::write(&receipt, []).unwrap();
+        let recover = || recover_cartridge(&profile, &game, &image, &source);
+        let invalid = Err(RecoveryError::Invalid);
+
+        fs::hard_link(&game, &source).unwrap();
+        assert_eq!(recover(), invalid);
+        assert!(!profile.exists());
+        assert_eq!(fs::read(&game).unwrap(), rom);
+        assert_eq!(fs::read(&source).unwrap(), rom);
+        fs::remove_file(&source).unwrap();
+
+        let expected = [0x93; 32 * 1024];
+        fs::write(&source, expected).unwrap();
+        let card = SavePaths::pak(&profile, 0);
+        fs::create_dir_all(card.data.parent().unwrap()).unwrap();
+        fs::hard_link(&source, &card.data).unwrap();
+        assert_eq!(recover(), invalid);
+        assert!(!paths.lock.exists());
+        assert_eq!(fs::read(&card.data).unwrap(), expected);
+        fs::remove_file(&card.data).unwrap();
+
+        fs::create_dir_all(paths.lock.parent().unwrap()).unwrap();
+        fs::hard_link(&receipt, &paths.lock).unwrap();
+        assert_eq!(recover(), invalid);
+        assert!(!paths.data.exists());
+        assert_eq!(fs::read(&source).unwrap(), expected);
+        assert!(fs::read(&receipt).unwrap().is_empty());
     }
 
     #[test]

@@ -83,6 +83,7 @@ private slots:
     void playPauseAndReturn();
     void titlePorts();
     void copyAndEndAfterFailedReturn();
+    void importRecoverySave();
 
 private:
     void exercise(const QTemporaryDir &profile, const QString &pcm);
@@ -1300,6 +1301,140 @@ void Workflow::copyAndEndAfterFailedReturn()
     QCOMPARE(receipt.size(), 0);
     QCOMPARE(readBytes(savePath), foreignSave);
     QCOMPARE(readBytes(cardPath), foreignCard);
+    QCOMPARE(readBytes(fixture.toLocalFile()), rom);
+}
+
+void Workflow::importRecoverySave()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QTemporaryDir recovery;
+    QVERIFY(profile.isValid() && recovery.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("playback.raw"))));
+
+    const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    const auto alternate = fixture.resolved(QUrl(QStringLiteral("alternate.z64")));
+    const auto archive = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE")));
+    const auto readBytes = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto rom = readBytes(fixture.toLocalFile());
+    QVERIFY(!rom.isEmpty());
+    const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256).toHex();
+    const auto saveName = QString::fromLatin1(digest) + QStringLiteral(".sav");
+    const QDir saves(profile.filePath(QStringLiteral("saves")));
+    const auto savePath = saves.filePath(saveName);
+    const QDir copy(recovery.filePath(QStringLiteral("Pinch64-copy-1")));
+    QVERIFY(QDir().mkpath(copy.path()));
+    QFile source(copy.filePath(saveName));
+    QByteArray original(32 * 1024, char(0x5a));
+    original.replace(0, 4, QByteArray::fromHex("0000002a"));
+    QVERIFY(source.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(source.write(original), original.size());
+    source.close();
+    QFile receipt(copy.filePath(QStringLiteral("complete")));
+    QVERIFY(receipt.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    receipt.close();
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *open = item(window, "openGameButton");
+    auto *setup = item(window, "gameSetupButton");
+    auto *importSave = item(window, "importSaveButton");
+    auto *notice = item(window, "recoveryNotice");
+    auto *sourcePicker = window->findChild<QObject *>(QStringLiteral("recoveryPicker"));
+    auto *recoveryGamePicker = window->findChild<QObject *>(QStringLiteral("recoveryGamePicker"));
+    auto *chooser = window->findChild<QObject *>(QStringLiteral("archiveDialog"));
+    auto *archiveGames = item(window, "archiveGames");
+    QVERIFY(open && setup && importSave && notice && sourcePicker && recoveryGamePicker && chooser && archiveGames);
+    press(setup);
+    QTRY_VERIFY(importSave->isVisible());
+
+    const auto reactivateOffscreen = [&] {
+        if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+            window->requestActivate();
+    };
+    const auto selectRecoveryGame = [&](const QUrl &game) {
+        QVERIFY(sourcePicker->setProperty("selectedFile", QUrl::fromLocalFile(source.fileName())));
+        QVERIFY(recoveryGamePicker->setProperty("selectedFile", game));
+        press(importSave);
+        QTRY_VERIFY(sourcePicker->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(sourcePicker, "accept"));
+        QTRY_VERIFY(recoveryGamePicker->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(recoveryGamePicker, "accept"));
+        reactivateOffscreen();
+    };
+
+    selectRecoveryGame(archive);
+    QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
+    QTRY_VERIFY(chooser->property("visible").toBool() && archiveGames->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(!chooser->property("visible").toBool());
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(player.recoveryFeedback().isEmpty());
+    QVERIFY(!notice->isVisible());
+    QTRY_VERIFY(visibleFocus(open));
+    QVERIFY(!QFile::exists(savePath));
+
+    selectRecoveryGame(alternate);
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Choose the matching")));
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(saves.entryList({QStringLiteral("*.sav")}, QDir::Files).isEmpty());
+
+    selectRecoveryGame(archive);
+    QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
+    QTRY_VERIFY(chooser->property("visible").toBool() && archiveGames->hasActiveFocus());
+    QCOMPARE(player.archiveGames(), (QStringList{QStringLiteral("alternate.z64"), QStringLiteral("fill-input.z64")}));
+    QTest::keyClick(window, Qt::Key_Down);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(archiveGames->property("currentIndex").toInt(), 1);
+    press(item(window, "openArchiveGame"));
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QTRY_VERIFY(notice->isVisible());
+    QCOMPARE(notice->property("text").toString(), player.recoveryFeedback());
+    QCOMPARE(readBytes(savePath), original);
+    QCOMPARE(readBytes(source.fileName()), original);
+
+    auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
+    QVERIFY(picker && picker->setProperty("selectedFile", fixture));
+    press(open);
+    QTRY_VERIFY(picker->property("visible").toBool());
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    reactivateOffscreen();
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    auto advanced = original;
+    advanced[3] = 0x2b; // The authored guest increments its first SRAM word at boot.
+    QTRY_COMPARE(readBytes(savePath), advanced);
+    auto *view = item(window, "gameView");
+    QVERIFY(view);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(item(window, "returnButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QTRY_VERIFY(importSave->isVisible());
+
+    selectRecoveryGame(fixture);
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("This game already")));
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(readBytes(savePath), advanced);
+    QCOMPARE(readBytes(source.fileName()), original);
+    QVERIFY(receipt.exists());
+    QCOMPARE(receipt.size(), 0);
     QCOMPARE(readBytes(fixture.toLocalFile()), rom);
 }
 
