@@ -4,7 +4,7 @@
 
 use std::{num::NonZeroU32, ops::Range};
 
-use pinch64_native::{CompiledLoop, LoopExit, Operation, SideExit};
+use pinch64_native::{CompiledLoop, ExitSlot, LoopExit, Operation, SideExit};
 
 use super::{DecodedLoop, PrefixExit, ReadWord, RegionData, lower_expression, lower_operand};
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, HiLoOperation, IntegerOp, Operand};
@@ -175,7 +175,7 @@ pub(super) fn decode(
                         operation: operations.len(),
                         condition: lower_expression(condition),
                         take_when_true,
-                        execute_slot: true,
+                        slot: ExitSlot::Always,
                     },
                     PrefixExit {
                         retired: index as u8 + 4, // call, its slot, prefix, branch and slot
@@ -198,7 +198,7 @@ pub(super) fn decode(
                         operation: operations.len(),
                         condition: lower_expression(Expression::Binary(Binary::Equal, left, right)),
                         take_when_true: true,
-                        execute_slot: false,
+                        slot: ExitSlot::ContinueOnly,
                     },
                     PrefixExit {
                         retired: index as u8 + 2,

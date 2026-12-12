@@ -2,7 +2,7 @@
 
 use std::{num::NonZeroU32, time::Instant};
 
-use pinch64_native::{CompiledLoop, Loop, LoopExit, Operation, SideExit};
+use pinch64_native::{CompiledLoop, ExitSlot, Loop, LoopExit, Operation, SideExit};
 
 use super::OperatingMode;
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
@@ -437,10 +437,9 @@ fn decode_loop(
         .map(|word| IntegerOp::lower(*word, Some(cop0)))
         .collect::<Option<Vec<_>>>()?;
     let mut side_exits = Vec::new();
-    // Compile the fallthrough of a likely branch at the loop head. On
-    // taken, leave the branch itself (and its slot) to ordinary execution.
-    // The no-op anchors a guard even if the next instruction is a branch.
-    // Limit this path to paired likely branches with measured workload coverage.
+    // A taken likely head can commit a pure register slot on exit.
+    // Other slots replay from the branch. On fallthrough the slot is
+    // annulled, so neither path changes the loop's data guards.
     if likely {
         if body.len() < 2 {
             return None;
@@ -450,25 +449,31 @@ fn decode_loop(
             take_when_true,
             likely: true,
             link: false,
-            ..
+            displacement,
         }) = operations.remove(0)
         else {
             return None;
+        };
+        let (slot, retired, target) = if matches!(operations[0].0, Action::Write { .. }) {
+            let target = (start.0 + 4).wrapping_add_signed(i64::from(displacement) * 4);
+            (ExitSlot::ExitOnly, 2, VirtualAddress(target))
+        } else {
+            operations[0] = IntegerOp::lower(0, Some(cop0))?;
+            (ExitSlot::ContinueOnly, 0, start)
         };
         side_exits.push((
             SideExit {
                 operation: 0,
                 condition: lower_expression(condition),
                 take_when_true,
-                execute_slot: false,
+                slot,
             },
             PrefixExit {
-                retired: 0,
+                retired,
                 reads: 0,
-                target: start,
+                target,
             },
         ));
-        operations[0] = IntegerOp::lower(0, Some(cop0))?;
     }
     if let Some(index) = operations
         .iter()
@@ -498,7 +503,7 @@ fn decode_loop(
             operation: index,
             condition: lower_expression(condition),
             take_when_true,
-            execute_slot: true,
+            slot: ExitSlot::Always,
         };
         let prefix = PrefixExit {
             retired: index as u8 + 2,
@@ -519,7 +524,8 @@ fn decode_loop(
     let mut reads = 0;
     let mut writes = 0;
     let mut arithmetic = false;
-    for op in &operations {
+    // The first operation in a paired likely loop is exit-only or a no-op.
+    for op in &operations[usize::from(likely)..] {
         let (base, displacement) = match op.0 {
             Action::Write { output, .. } => {
                 arithmetic |= output != 0;
@@ -611,7 +617,7 @@ fn decode_loop(
                 operation: operations.len() - 1,
                 condition: lower_expression(condition),
                 take_when_true: !take_when_true,
-                execute_slot: false,
+                slot: ExitSlot::ContinueOnly,
             },
             PrefixExit {
                 retired: words.len() as u8 - 2,
@@ -628,7 +634,7 @@ fn decode_loop(
         (condition, take_when_true)
     };
     for (exit, prefix) in &mut side_exits {
-        let executed = exit.operation + usize::from(exit.execute_slot);
+        let executed = exit.operation + usize::from(exit.slot != ExitSlot::ContinueOnly);
         prefix.reads = operations[..executed]
             .iter()
             .filter(|op| matches!(op, Operation::LoadWord { .. }))

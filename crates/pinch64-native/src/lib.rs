@@ -84,14 +84,21 @@ pub struct Loop<'a> {
     pub side_exits: &'a [SideExit],
 }
 
+/// Which path executes the operation at a side exit. The condition
+/// is always evaluated before the operation.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum ExitSlot {
+    Always,
+    ContinueOnly,
+    ExitOnly,
+}
+
 #[derive(Clone, Copy)]
 pub struct SideExit {
     pub operation: usize,
     pub condition: Expression,
     pub take_when_true: bool,
-    /// A branch commits its slot even when exiting. A fault guard exits
-    /// before its operation.
-    pub execute_slot: bool,
+    pub slot: ExitSlot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,21 +269,24 @@ impl CompiledLoop {
                     exit.condition,
                     exit.take_when_true,
                 );
-                if exit.execute_slot {
+                if exit.slot == ExitSlot::Always {
                     emit_operation(&mut builder, &variables, data, operation);
                 }
                 let resume = builder.create_block();
                 let iterations = builder.use_var(count);
                 let side = builder.ins().iconst(types::I32, exit_index as i64 + 2);
-                builder.ins().brif(
-                    taken,
-                    exit_block,
-                    &[iterations.into(), side.into()],
-                    resume,
-                    &[],
-                );
+                let result = [iterations.into(), side.into()];
+                if exit.slot == ExitSlot::ExitOnly {
+                    let slot = builder.create_block();
+                    builder.ins().brif(taken, slot, &[], resume, &[]);
+                    builder.switch_to_block(slot);
+                    emit_operation(&mut builder, &variables, data, operation);
+                    builder.ins().jump(exit_block, &result);
+                } else {
+                    builder.ins().brif(taken, exit_block, &result, resume, &[]);
+                }
                 builder.switch_to_block(resume);
-                if !exit.execute_slot {
+                if exit.slot == ExitSlot::ContinueOnly {
                     emit_operation(&mut builder, &variables, data, operation);
                 }
             } else {
