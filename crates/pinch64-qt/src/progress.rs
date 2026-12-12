@@ -35,6 +35,7 @@ struct SavePaths {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ImportError {
     Invalid,
+    Cartridge,
     Full,
     Storage,
     Unconfirmed(u8),
@@ -118,10 +119,11 @@ pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportErr
         return Err(ImportError::Invalid);
     }
     let bytes = read_file(source, CONTROLLER_PAK_BYTES).map_err(|_| ImportError::Invalid)?;
-    if bytes.len() != CONTROLLER_PAK_BYTES || receipt::check_card(source, &bytes).is_none() {
+    if bytes.len() != CONTROLLER_PAK_BYTES {
         return Err(ImportError::Invalid);
     }
 
+    receipt::check_card(source, &bytes)?;
     install_card(profile, Some(source), &bytes)
 }
 
@@ -916,6 +918,54 @@ mod tests {
         fs::remove_file(receipt).unwrap();
         fs::write(copy.join("complete"), []).unwrap();
         assert_eq!(import(), Ok(2));
+    }
+
+    #[test]
+    fn card_import_refuses_cartridge_progress_with_the_same_capacity() {
+        let scratch = scratch("card-or-sram");
+        let profile = scratch.0.join("profile");
+        let bytes = [0x43; CONTROLLER_PAK_BYTES];
+        let active = scratch.0.join(format!("{}.sav", "ab".repeat(32)));
+        let history = active.with_added_extension("previous");
+        fs::create_dir(&history).unwrap();
+        let retained = history.join(pinch64_host::previous_save_name(&bytes));
+        for file in [&retained, &active] {
+            fs::write(file, bytes).unwrap();
+            assert_eq!(import_card(&profile, file), Err(ImportError::Cartridge));
+            assert_eq!(fs::read(file).unwrap(), bytes);
+            assert!(!profile.exists());
+        }
+        let raw = scratch.0.join("my-card.sav");
+        fs::write(&raw, bytes).unwrap();
+        assert_eq!(import_card(&profile, &raw), Ok(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn card_import_checks_the_recovery_folder_behind_an_alias() {
+        use std::os::unix::fs::symlink;
+        let scratch = scratch("aliased-card");
+        let profile = scratch.0.join("profile");
+        let bytes = [0x73; CONTROLLER_PAK_BYTES];
+        for (index, (folder, name)) in [
+            ("Pinch64-copy-1", "controller-1.mpk".to_owned()),
+            (
+                "controller-2.mpk.previous",
+                pinch64_host::previous_save_name(&bytes),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let directory = scratch.0.join(folder);
+            fs::create_dir(&directory).unwrap();
+            let alias = scratch.0.join(format!("shortcut-{index}"));
+            symlink(&directory, &alias).unwrap();
+            let source = alias.join(name);
+            fs::write(&source, [0x77; CONTROLLER_PAK_BYTES]).unwrap();
+            assert_eq!(import_card(&profile, &source), Err(ImportError::Invalid));
+            assert!(!profile.exists());
+        }
     }
 
     #[test]

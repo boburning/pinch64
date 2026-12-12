@@ -132,6 +132,7 @@ private slots:
     void restartGame();
     void copyAndEndAfterFailedReturn();
     void createControllerCards();
+    void refuseCartridgeSaveAsCard();
     void importRecoverySave();
 
 private:
@@ -2031,6 +2032,51 @@ void Workflow::createControllerCards()
     QCOMPARE(player.requestedPaks(), requested);
     QCOMPARE(player.sessionPaks(), overrides);
     QCOMPARE(player.cards(), assigned);
+}
+
+void Workflow::refuseCartridgeSaveAsCard()
+{
+    QTemporaryDir profile;
+    QTemporaryDir sources;
+    QVERIFY(profile.isValid() && sources.isValid());
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+
+    const QByteArray sram(32 * 1024, char(0x51));
+    const auto saveName = QString(64, QLatin1Char('a')) + QStringLiteral(".sav");
+    const auto digest = QCryptographicHash::hash(sram, QCryptographicHash::Sha256).toHex();
+    const auto previous = sources.filePath(saveName + QStringLiteral(".previous"));
+    QVERIFY(QDir().mkpath(previous));
+    const auto rawName = QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(digest));
+    const auto readBytes = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const QDir paks(profile.filePath(QStringLiteral("paks")));
+    for (const auto &path : {QDir(previous).filePath(rawName), sources.filePath(saveName)}) {
+        QFile source(path);
+        QVERIFY(source.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(source.write(sram), sram.size());
+        source.close();
+
+        const auto message = player.importCard(QUrl::fromLocalFile(path));
+        QVERIFY2(message.contains(QStringLiteral("Import cartridge save")), qPrintable(message));
+        QCOMPARE(readBytes(path), sram);
+        QVERIFY(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files).isEmpty());
+    }
+
+    PlayerModel sourcePlayer(sources.path(), {});
+    QVERIFY(sourcePlayer.ready());
+    QVERIFY(sourcePlayer.createCard().startsWith(QStringLiteral("Created card 1.")));
+    const auto rawCard = sources.filePath(QStringLiteral("standalone.raw"));
+    const auto formattedCard = sources.filePath(QStringLiteral("paks/controller-1.mpk"));
+    QVERIFY(QFile::copy(formattedCard, rawCard));
+    const auto card = readBytes(rawCard);
+    QCOMPARE(card.size(), 32 * 1024);
+    const auto message = player.importCard(QUrl::fromLocalFile(rawCard));
+    QVERIFY2(message.startsWith(QStringLiteral("Copied to card 1.")), qPrintable(message));
+    QCOMPARE(readBytes(paks.filePath(QStringLiteral("controller-1.mpk"))), card);
+    QCOMPARE(readBytes(rawCard), card);
 }
 
 void Workflow::importRecoverySave()

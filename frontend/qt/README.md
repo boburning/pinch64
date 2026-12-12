@@ -401,6 +401,11 @@ source such as a card from a completed recovery copy. The player copies
 the bytes exactly, including unformatted or damaged data. It does not
 validate individual notes or convert combined save files. The source and
 existing cards stay untouched. The message identifies the new card.
+A 32 KiB cartridge save can be the same size as a card. The player
+refuses files named `<game SHA-256>.sav` and files in a
+`<game SHA-256>.sav.previous` folder as cards. Use **Import cartridge save…**
+for a cartridge recovery copy. Keep original names and folders so the
+player can identify the media and check recovery copies.
 Select it from Pause or choose Controller Pak on its matching port.
 Import needs hard link support in the profile directory. On Unix the
 player also checks directory synchronization after publishing the card.
