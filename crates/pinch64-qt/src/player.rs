@@ -223,7 +223,10 @@ pub(crate) enum Action {
     Pause,
     Resume,
     Return,
-    CopySaves(PathBuf),
+    CopySaves {
+        parent: PathBuf,
+        end_after_copy: bool,
+    },
     ChangePak(usize, PakChoice, usize),
     CaptureState,
     LoadState,
@@ -659,9 +662,14 @@ impl Player {
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 Pending::None,
             ) => Pending::Returning,
-            (Action::CopySaves(_), Phase::Paused | Phase::Interrupted, Pending::None)
-                if output.cartridge_save
-                    || output.installed_paks.contains(&PakChoice::Controller) =>
+            (
+                Action::CopySaves { end_after_copy, .. },
+                Phase::Paused | Phase::Interrupted,
+                Pending::None,
+            ) if (!end_after_copy
+                || (output.problem == Problem::WriteSave && output.save_blocked))
+                && (output.cartridge_save
+                    || output.installed_paks.contains(&PakChoice::Controller)) =>
             {
                 output.save_copy = None;
                 Pending::CopyingSaves
@@ -1559,12 +1567,25 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.save_copy = None;
                 output.pending = Pending::None;
             }
-            Action::CopySaves(parent) => {
-                let active = active.as_ref().expect("open game");
-                let result = active
+            Action::CopySaves {
+                parent,
+                end_after_copy,
+            } => {
+                let game = active.as_ref().expect("open game");
+                let result = game
                     .progress
-                    .copy_saves(&active.session, &parent)
+                    .copy_saves(&game.session, &parent)
                     .map_err(|error| eprintln!("copy game progress: {error}"));
+                // Only this request's fresh, complete copy can release the
+                // stopped session. Never retry or acknowledge a profile write.
+                if end_after_copy && result.is_ok() {
+                    drop(active.take());
+                    *exchange.output.lock().unwrap() = Output {
+                        save_copy: Some(result),
+                        ..Output::default()
+                    };
+                    continue;
+                }
                 let mut output = exchange.output.lock().unwrap();
                 output.save_copy = Some(result);
                 output.pending = Pending::None;

@@ -308,9 +308,18 @@ save and all installed Controller Paks to a local folder you choose. Cards
 can contain saves from other games. It also works when a profile write is
 blocked. A copy does not clear the error or change your active files.
 The new `Pinch64-copy-N` folder uses the original raw profile filenames.
-It includes a `complete` file after every save has been written and flushed.
+It includes a `complete` file after every save has been flushed and read back
+against the live bytes.
 Keep earlier copies and ignore incomplete folders after a failed attempt.
 Temporary states and game images are excluded.
+
+If **End session** fails to save, **Copy saves and end…** lets you keep
+current progress elsewhere. Choose a trusted local folder and confirm
+**Copy and end**. The player makes a fresh copy even if you already
+exported one. Cancellation or failure leaves the session open. Success
+ends the session without retrying the profile write. Home shows the new
+folder number. Keep that folder safe. Opening the game again still uses
+the profile files. This action does not preserve temporary states.
 
 If another program replaces a cartridge save or card while you play, Pinch64
 checks the existing file against its last known bytes before writing changed

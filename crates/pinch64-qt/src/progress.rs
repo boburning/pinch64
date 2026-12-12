@@ -371,11 +371,21 @@ impl Progress {
             }
             // Never reuse an incomplete copy. The receipt is created only
             // after every file has been flushed, including the last card.
-            for (file, bytes) in media {
+            for &(file, bytes) in &media {
                 let name = file.path.file_name().expect("profile media name");
                 let mut output = File::create_new(folder.join(name))?;
                 output.write_all(bytes)?;
                 output.sync_all()?;
+            }
+            // The caller may release the only live copy on success. Verify
+            // all files together before publishing the completion receipt.
+            for (file, bytes) in media {
+                let path = folder.join(file.path.file_name().expect("profile media name"));
+                if !fs::symlink_metadata(&path)?.is_file()
+                    || read_file(&path, bytes.len())? != bytes
+                {
+                    return Err(io::Error::other("save copy did not verify"));
+                }
             }
             #[cfg(unix)]
             File::open(&folder)?.sync_all()?;

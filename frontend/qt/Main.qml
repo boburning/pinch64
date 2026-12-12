@@ -449,15 +449,17 @@ ApplicationWindow {
     FolderDialog {
         id: saveCopyPicker
         objectName: "saveCopyPicker"
-        title: qsTr("Choose where to copy the cartridge save and all installed memory cards")
-        acceptLabel: qsTr("Copy saves")
+        property bool endAfterCopy: false
+        title: endAfterCopy ? qsTr("Copy current saves here and end without retrying profile saves")
+            : qsTr("Choose where to copy the cartridge save and all installed memory cards")
+        acceptLabel: endAfterCopy ? qsTr("Copy and end") : qsTr("Copy saves")
         onAccepted: {
-            window.focusRestoreTarget = copyButton
-            copyButton.invalidFolder = !window.player.copySaves(selectedFolder)
+            window.focusRestoreTarget = endAfterCopy ? copyAndEndButton : copyButton
+            copyButton.invalidFolder = !window.player.copySaves(selectedFolder, endAfterCopy)
             window.requestFocusRestore()
         }
         onRejected: {
-            window.focusRestoreTarget = copyButton
+            window.focusRestoreTarget = endAfterCopy ? copyAndEndButton : copyButton
             window.requestFocusRestore()
         }
     }
@@ -746,6 +748,8 @@ ApplicationWindow {
 
         function revealFocusedAction() {
             const focused = window.activeFocusItem
+            if (window.home && focused === openButton && recoveryNotice.visible)
+                window.revealScrollItem(homeView, recoveryNotice)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
                                 slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, importCardButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
@@ -789,6 +793,16 @@ ApplicationWindow {
                             font.letterSpacing: -0.7
                             wrapMode: Text.WordWrap
                             Accessible.role: Accessible.Heading
+                        }
+                        Label {
+                            id: recoveryNotice
+                            objectName: "recoveryNotice"
+                            Layout.fillWidth: true
+                            visible: window.home && !window.busy && text.length > 0
+                            text: window.home ? window.player.copyFeedback : ""
+                            color: Theme.text
+                            wrapMode: Text.Wrap
+                            onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
                         }
                         Label {
                             Layout.fillWidth: true
@@ -1048,13 +1062,13 @@ ApplicationWindow {
 
         function actions() {
             return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, paksButton,
-                keyboardButton, gamepadButtonsButton, copyButton, pauseDiagnosticButton]
+                keyboardButton, gamepadButtonsButton, copyButton, copyAndEndButton, pauseDiagnosticButton]
         }
 
         function revealFocusedAction() {
             const focused = window.activeFocusItem
             if (opened && actions().includes(focused)) {
-                if (focused === copyButton && copyFeedback.visible)
+                if ((focused === copyButton || focused === copyAndEndButton) && copyFeedback.visible)
                     window.revealScrollItem(pauseScroll.contentItem, copyFeedback)
                 window.revealScrollItem(pauseScroll.contentItem, focused)
             }
@@ -1219,7 +1233,22 @@ ApplicationWindow {
                         visible: window.player.cartridgeSave || window.player.installedPaks.includes(PlayerModel.ControllerPak)
                         text: window.player.pending === PlayerModel.CopyingSaves ? qsTr("Copying saves…") : qsTr("Copy saves…")
                         enabled: !window.busy && !saveCopyPicker.visible
-                        onClicked: saveCopyPicker.open()
+                        onClicked: {
+                            saveCopyPicker.endAfterCopy = false
+                            saveCopyPicker.open()
+                        }
+                    }
+                    PlayerButton {
+                        id: copyAndEndButton
+                        objectName: "copyAndEndButton"
+                        visible: copyButton.visible && window.player.returnFailed && window.player.saveBlocked
+                        enabled: !window.busy && !saveCopyPicker.visible
+                        text: qsTr("Copy saves and end…")
+                        Accessible.description: qsTr("End only after copying current saves. Leave profile files unchanged.")
+                        onClicked: {
+                            saveCopyPicker.endAfterCopy = true
+                            saveCopyPicker.open()
+                        }
                     }
                     PlayerButton {
                         id: pauseDiagnosticButton

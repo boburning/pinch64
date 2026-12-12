@@ -104,7 +104,7 @@ void pinch_player_archive_labels(const PinchPlayer *, void *context, void (*rece
 void pinch_player_pause_on_disconnect(PinchPlayer *, bool enabled);
 void pinch_player_expansion_pak(PinchPlayer *, bool requested);
 void pinch_player_presence(PinchPlayer *, std::size_t port, std::uint32_t mode);
-bool pinch_player_copy_saves(PinchPlayer *, PinchText folder);
+bool pinch_player_copy_saves(PinchPlayer *, PinchText folder, bool endAfterCopy);
 bool pinch_player_change_pak(PinchPlayer *, std::size_t port, std::uint32_t requested, std::size_t card);
 void pinch_player_pak(PinchPlayer *, std::size_t port, std::uint32_t requested);
 bool pinch_player_gamepad_name(const PinchPlayer *, std::size_t port, void *context, void (*receive)(void *, PinchText));
