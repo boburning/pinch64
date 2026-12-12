@@ -17,7 +17,6 @@
 #include <memory>
 #include <mutex>
 #include <new>
-#include <vector>
 
 struct p64_rdp
 {
@@ -384,12 +383,37 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		std::vector<RDP::RGBA> colors;
 		unsigned w = 0, h = 0;
+		int status = P64_RDP_OK;
 		// Scanout and frame rotation can submit work, including on an error path.
 		rdp->processor_work_pending = true;
 		rdp->processor->invalidate_host_block_retirement();
-		rdp->processor->scanout_sync(colors, w, h);
+		{
+			// Release the staging buffer and fence before rotating the frame context.
+			RDP::VIScanoutBuffer scanout;
+			rdp->processor->scanout_async_buffer(scanout);
+			if (scanout.width && scanout.height)
+			{
+				if (!scanout.buffer || !scanout.fence || !scanout.fence->wait_timeout(UINT64_MAX))
+					return P64_RDP_INTERNAL_ERROR;
+				w = scanout.width;
+				h = scanout.height;
+				static_assert(sizeof(RDP::RGBA) == sizeof(uint32_t));
+				if (!out_rgba || size_t(w) > capacity / sizeof(RDP::RGBA) / h)
+					status = P64_RDP_INVALID_ARGUMENT;
+				else
+				{
+					const size_t bytes = size_t(w) * h * sizeof(RDP::RGBA);
+					if (bytes > scanout.buffer->get_create_info().size)
+						return P64_RDP_INTERNAL_ERROR;
+					const auto *pixels = rdp->device.map_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+					if (!pixels)
+						return P64_RDP_INTERNAL_ERROR;
+					std::memcpy(out_rgba, pixels, bytes);
+					rdp->device.unmap_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+				}
+			}
+		}
 		// Each scanout ends a Granite frame context. Apart from Device::wait_idle, which
 		// runs only at destruction, Granite recycles command pools and staging memory and
 		// destroys released buffers, images and fences only when a frame context rotates.
@@ -399,12 +423,7 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 		rdp->processor->invalidate_host_block_retirement();
 		*width = w;
 		*height = h;
-		size_t bytes = size_t(w) * h * sizeof(RDP::RGBA);
-		if (bytes > capacity || (bytes != 0 && !out_rgba) || colors.size() != size_t(w) * h)
-			return P64_RDP_INVALID_ARGUMENT;
-		if (bytes)
-			std::memcpy(out_rgba, colors.data(), bytes);
-		return P64_RDP_OK;
+		return status;
 	}
 	catch (const std::bad_alloc &)
 	{
