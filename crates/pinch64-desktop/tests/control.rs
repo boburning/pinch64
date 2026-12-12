@@ -1087,6 +1087,55 @@ fn first_save_word(save: &Path) -> u32 {
     u32::from_be_bytes(std::fs::read(save).unwrap()[..4].try_into().unwrap())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
+    let dir = out_dir("desktop-control-contested");
+    let other = dir.join("media");
+    std::fs::create_dir(&other).unwrap();
+    let save = other.join("game.sav");
+    let link = dir.join("linked.sav");
+    std::fs::write(&save, [0xff; 32 * 1024]).unwrap();
+    std::os::unix::fs::symlink(&save, &link).unwrap();
+    let desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(false),
+        &["--save", link.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+
+    // Another writer holds the destination inode across its final
+    // comparison and replacement. The control session must remain responsive.
+    let writer = std::fs::File::open(&save).unwrap();
+    writer.try_lock().unwrap();
+    let step = client.step(1);
+    assert!(step["files"][0]["error"].is_string(), "{step}");
+    assert_eq!(step["files"][0]["conflict"], Value::Null);
+    assert_eq!(std::fs::read(&save).unwrap(), [0xff; 32 * 1024]);
+    let theirs = [0x53; 32 * 1024];
+    std::fs::write(&save, theirs).unwrap();
+    drop(writer);
+
+    // Diversion must acquire the new directory, too.
+    let second = std::fs::File::open(&dir).unwrap();
+    second.try_lock().unwrap();
+    let conflict = link.with_added_extension("conflict");
+    let step = client.step(1);
+    assert!(step["files"][0]["error"].is_string(), "{step}");
+    assert_eq!(step["files"][0]["conflict"], conflict.to_str().unwrap());
+    assert!(!conflict.exists());
+    drop(second);
+    let step = client.step(1);
+    assert_eq!(step["files"][0]["error"], Value::Null);
+    desktop.quit(&mut client);
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(save).unwrap(), theirs);
+    let mut ours = [0xff; 32 * 1024];
+    ours[..4].copy_from_slice(&SAVED.to_be_bytes());
+    assert_eq!(std::fs::read(conflict).unwrap(), ours);
+}
+
 #[test]
 fn a_failed_save_write_is_reported_to_the_client_until_it_succeeds() {
     let dir = out_dir("desktop-control-save-failure");
