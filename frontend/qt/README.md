@@ -207,6 +207,15 @@ layout stores ordinary save bytes under `saves/<canonical-image-sha256>.sav`.
 This early layout is subject to M4-03's protection and compatibility work
 before public release.
 
+Open stops before mounting cards if the selected image has an existing
+save but no detected cartridge save hardware, or if its save has the wrong
+length. The message identifies the file, including for a game inside a ZIP.
+Close other sessions and keep the original file. Try the build that wrote it
+with a copy of the profile. To start fresh, move the file somewhere safe
+outside the profile first. If the game has detected save hardware, you can
+also import a matching backup into the empty location before opening it.
+The raw format cannot distinguish different boards with the same capacity.
+
 The current graphics path starts the existing Vulkan renderer on the session
 worker. The synchronized CPU scanout moves into a latest-frame handoff. Qt
 copies those bytes into its own image memory and uploads the image into the

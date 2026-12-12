@@ -1033,8 +1033,9 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             visible: !window.busy && player.problem.length > 0
                             text: player.problem
+                            textFormat: Text.PlainText
                             color: Theme.error
-                            wrapMode: Text.WordWrap
+                            wrapMode: Text.Wrap
                             onVisibleChanged: if (visible) scheduleAnnouncement()
                             function scheduleAnnouncement() {
                                 announcementPending = true

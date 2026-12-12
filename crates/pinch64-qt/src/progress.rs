@@ -261,7 +261,21 @@ impl Progress {
         paks: [PakChoice; PORTS],
     ) -> Result<(CartridgeSession, Self), Problem> {
         let capacity = image.save_capacity();
-        let save_paths = capacity.map(|_| SavePaths::cartridge(profile, &image));
+        let paths = SavePaths::cartridge(profile, &image);
+        // A board correction can leave progress for these exact bytes without
+        // a device to mount it on. Never start a separate history on the Paks.
+        let save_paths = if capacity.is_some() {
+            Some(paths)
+        } else {
+            match fs::symlink_metadata(&paths.data) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Ok(metadata) if metadata.is_file() => {
+                    Self::check_paths(cartridge, Some(&paths), &Default::default())?;
+                    return Err(Problem::UnmatchedSave);
+                }
+                _ => return Err(Problem::ReadSave),
+            }
+        };
         let image_path = cartridge.to_owned();
         let pak_paths: [_; PORTS] = std::array::from_fn(|port| {
             (paks[port] == PakChoice::Controller).then(|| SavePaths::pak(profile, port))
@@ -279,8 +293,16 @@ impl Progress {
         let mut cartridge = save_paths
             .zip(capacity)
             .map(|(paths, capacity)| {
-                SaveFile::open(paths, capacity)
-                    .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))
+                let file = SaveFile::open(paths, capacity)
+                    .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
+                if file
+                    .committed
+                    .as_ref()
+                    .is_some_and(|bytes| bytes.len() != capacity)
+                {
+                    return Err(Problem::SaveSize);
+                }
+                Ok(file)
             })
             .transpose()?;
         let mut controller_paks: [_; PORTS] = Default::default();
@@ -310,7 +332,7 @@ impl Progress {
                         pinch64_core::Ipl3BootError::SaveSizeMismatch { .. }
                     )
                 ) {
-                    Problem::ReadSave
+                    Problem::SaveSize
                 } else {
                     Problem::Boot
                 }
@@ -617,7 +639,9 @@ impl SavePaths {
 impl SaveFile {
     fn open(paths: SavePaths, capacity: usize) -> io::Result<Self> {
         let lock = paths.open_lock()?;
-        let committed = match read_file(&paths.data, capacity) {
+        // Keep one byte of overflow so callers can distinguish a length
+        // mismatch from a storage error before mounting the media.
+        let committed = match read_prefix(&paths.data, capacity + 1) {
             Ok(bytes) => Some(bytes.into_boxed_slice()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
@@ -704,16 +728,21 @@ fn controller_pak_open_problem(error: io::Error) -> Problem {
     )
 }
 
-fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+fn read_prefix(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected a regular file",
         ));
     }
-    let mut file = File::open(path)?.take((limit + 1) as u64);
+    let mut file = File::open(path)?.take(limit as u64);
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let bytes = read_prefix(path, limit + 1)?;
     if bytes.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1192,6 +1221,31 @@ mod tests {
     }
 
     #[test]
+    fn unmatched_save_stops_only_the_exact_image_before_opening_cards() {
+        let scratch = scratch("unmatched");
+        let profile = scratch.0.join("profile");
+        let game = scratch.0.join("game.z64");
+        let mut bytes = cartridge_bytes(0);
+        fs::write(&game, &bytes).unwrap();
+        let paths = SavePaths::cartridge(&profile, &open_image(&game));
+        fs::create_dir_all(profile.join("saves")).unwrap();
+        fs::write(&paths.data, b"keep").unwrap();
+        assert!(matches!(
+            boot(&game, &profile, LaunchHardware::default(), ALL_PAKS),
+            Err(Problem::UnmatchedSave)
+        ));
+        assert!(!paths.lock.exists());
+        assert!(!profile.join("paks").exists());
+
+        // Same filename, same header, different program.
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&game, bytes).unwrap();
+        let (_, progress) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        assert!(progress.cartridge.is_none());
+        assert_eq!(fs::read(&paths.data).unwrap(), b"keep");
+    }
+
+    #[test]
     fn alternate_dump_orders_share_one_locked_save_and_reject_wrong_size() {
         let scratch = scratch("progress");
         let profile = scratch.0.join("player");
@@ -1221,12 +1275,16 @@ mod tests {
         drop(owned);
 
         // A malformed existing file must survive an unsuccessful boot.
-        fs::write(&save, b"original").unwrap();
-        assert!(matches!(
-            boot(&v64, &profile, expanded, NO_PAKS),
-            Err(Problem::ReadSave)
-        ));
-        assert_eq!(fs::read(&save).unwrap(), b"original");
+        for length in [0, 32767, 32769, 1 << 20] {
+            let original = vec![0x5a; length];
+            fs::write(&save, &original).unwrap();
+            assert!(matches!(
+                boot(&v64, &profile, expanded, ALL_PAKS),
+                Err(Problem::SaveSize)
+            ));
+            assert_eq!(fs::read(&save).unwrap(), original);
+            assert!(!profile.join("paks").exists());
+        }
 
         // An exact-size independently supplied image is restored via the
         // alias, through the same session and save board.

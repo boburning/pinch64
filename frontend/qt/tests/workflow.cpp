@@ -16,6 +16,7 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QSet>
+#include <QSignalSpy>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
@@ -125,6 +126,8 @@ private slots:
     void playPauseAndReturn();
     void declaredExpansionPak();
     void titlePorts();
+    void refuseUnmatchedSave_data();
+    void refuseUnmatchedSave();
     void restartGame();
     void copyAndEndAfterFailedReturn();
     void importRecoverySave();
@@ -398,6 +401,105 @@ void Workflow::titlePorts()
     QTRY_COMPARE(inherited.phase(), PlayerModel::Home);
     QVERIFY(card.open(QIODevice::ReadOnly));
     QCOMPARE(card.readAll(), original);
+}
+
+void Workflow::refuseUnmatchedSave_data()
+{
+    QTest::addColumn<bool>("cartridgeSave");
+    QTest::addColumn<QString>("reason");
+    QTest::newRow("no-save-board") << false << QStringLiteral("no cartridge save hardware");
+    QTest::newRow("wrong-size") << true << QStringLiteral("wrong size");
+}
+
+void Workflow::refuseUnmatchedSave()
+{
+    QFETCH(bool, cartridgeSave);
+    QFETCH(QString, reason);
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+
+    QFile fixture(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    auto rom = fixture.readAll();
+    fixture.close();
+    QCOMPARE(rom.mid(0x3c, 4), QByteArray("EDE\x30"));
+    if (!cartridgeSave)
+        rom[0x3f] = '\0'; // Declare no save board in the libdragon header.
+    const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256).toHex();
+    const QDir saves(profile.filePath(QStringLiteral("saves")));
+    QVERIFY(QDir().mkpath(saves.path()));
+    const auto savePath = saves.filePath(QString::fromLatin1(digest) + QStringLiteral(".sav"));
+    const auto keptPath = profile.filePath(QStringLiteral("original.sav"));
+    const QByteArray original(cartridgeSave ? 32 * 1024 - 1 : 32 * 1024, char(0x5a));
+    QFile save(savePath);
+    QVERIFY(save.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(save.write(original), original.size());
+    save.close();
+
+    const auto game = QUrl::fromLocalFile(cartridgeSave
+        ? QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE"))
+        : profile.filePath(QStringLiteral("no-save.v64")));
+    if (!cartridgeSave) {
+        // The swapped image must still find the save under its canonical hash.
+        QCOMPARE(rom.size() % 2, 0);
+        auto *bytes = rom.data();
+        for (qsizetype i = 0; i < rom.size(); i += 2)
+            std::swap(bytes[i], bytes[i + 1]);
+        QFile swapped(game.toLocalFile());
+        QVERIFY(swapped.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(swapped.write(rom), rom.size());
+    }
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto *openError = item(window, "openError");
+    QVERIFY(openError);
+
+    QSignalSpy phaseChanges(&player, &PlayerModel::phaseChanged);
+    for (const bool reopening : {false, true}) {
+        player.openGame(game);
+        if (cartridgeSave) {
+            QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
+            QCOMPARE(player.archiveGames().value(1), QStringLiteral("fill-input.z64"));
+            player.selectGame(1);
+        }
+        if (reopening) {
+            QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+            QCOMPARE(player.cartridgeSave(), cartridgeSave);
+            QVERIFY(player.problem().isEmpty());
+            player.endSession();
+            QTRY_COMPARE(player.phase(), PlayerModel::Home);
+            continue;
+        }
+
+        QTRY_VERIFY2(player.problem().contains(reason), qPrintable(player.problem()));
+        QVERIFY(player.problem().split(QLatin1Char('\n')).contains(QDir::toNativeSeparators(savePath)));
+        QCOMPARE(player.pending(), PlayerModel::None);
+        QCOMPARE(player.phase(), PlayerModel::Home);
+        QVERIFY(phaseChanges.isEmpty());
+        QTRY_VERIFY(openError->isVisible());
+        QCOMPARE(openError->property("text").toString(), player.problem());
+        QVERIFY(save.open(QIODevice::ReadOnly));
+        QCOMPARE(save.readAll(), original);
+        save.close();
+        QVERIFY(QFile::rename(savePath, keptPath));
+    }
+    QFile kept(keptPath);
+    QVERIFY(kept.open(QIODevice::ReadOnly));
+    QCOMPARE(kept.readAll(), original);
+    if (!cartridgeSave)
+        QVERIFY(!QFile::exists(savePath));
 }
 
 void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
