@@ -128,7 +128,7 @@ struct SaveTarget {
     path: PathBuf,
     matches_baseline: bool,
     #[cfg(target_os = "linux")]
-    _lock: std::fs::File,
+    _lock: host::SaveLock,
 }
 
 impl<'a> SaveFile<'a> {
@@ -178,7 +178,7 @@ impl<'a> SaveFile<'a> {
             // Compare the same inode we locked. A directory lock means
             // the file was absent at the first-publication check.
             #[cfg(target_os = "linux")]
-            let current = compare_save(&lock, self.on_disk.as_deref());
+            let current = compare_save(lock.file(), self.on_disk.as_deref());
             #[cfg(not(target_os = "linux"))]
             let current = match std::fs::File::open(&target) {
                 Ok(file) => compare_save(&file, self.on_disk.as_deref()),
