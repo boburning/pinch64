@@ -39,11 +39,12 @@
           "scenario": "Cold boot to first rendered output.",
           "level": "Boots",
           "outcome": "passed",
-          "result": "The game ran its entropy sampler and produced scanout from request 2. The 22-request report matched the opt-in native run apart from execution statistics.",
+          "result": "The game ran its entropy sampler and returned an empty field on request 2. The first 640 × 240 scanout arrived on request 15. The 22-request report matched the opt-in native run apart from execution statistics.",
           "limits": "The native run retired only 48 generated instructions. Physical Row and PI latch values remain unverified.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7655650618",
-            "https://github.com/boburning/pinch64/pull/733#issuecomment-7655592684"
+            "https://github.com/boburning/pinch64/pull/733#issuecomment-7655592684",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7655772194"
           ],
           "compared_with": "jam-boot-4m-before"
         },
@@ -77,11 +78,12 @@
           "scenario": "Cold boot to first rendered output.",
           "level": "Boots",
           "outcome": "passed",
-          "result": "The game ran its entropy sampler and produced scanout from request 2. The 22-request report matched the opt-in native run apart from execution statistics.",
+          "result": "The game ran its entropy sampler and returned an empty field on request 2. The first 640 × 240 scanout arrived on request 15. The 22-request report matched the opt-in native run apart from execution statistics.",
           "limits": "The native run retired only 48 generated instructions. Physical Row and PI latch values remain unverified.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7655650618",
-            "https://github.com/boburning/pinch64/pull/733#issuecomment-7655592684"
+            "https://github.com/boburning/pinch64/pull/733#issuecomment-7655592684",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7655772194"
           ],
           "compared_with": "jam-boot-8m-before"
         },
