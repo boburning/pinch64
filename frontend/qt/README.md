@@ -161,7 +161,9 @@ and a full diagonal reaches about 60 on each axis. A keyboard direction
 overrides that axis at full travel, with the same circular limit after
 combining directions. Releasing the stick to the resting zone yields zero.
 The controller chooser still detects a half tilt on the raw sample. SDL
-diagnostic inputs, recordings and libretro mapping are unchanged.
+diagnostic inputs, recordings and direct-load libretro diagnostics retain
+their original values. Libretro cartridge gameplay uses the same radial
+limits after the frontend processes RetroPad input.
 
 The range follows [libdragon’s documented approximate reach for an OEM stick
 in good condition](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/include/joypad.h#L242-L275).

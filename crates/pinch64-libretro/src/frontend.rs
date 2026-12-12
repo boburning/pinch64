@@ -935,6 +935,10 @@ pub unsafe extern "C" fn retro_run() {
             }
             Some(Content::Cartridge(cartridge)) => {
                 cartridge.start();
+                // RetroPad already combines the frontend's input devices.
+                // Direct-load diagnostic programs retain raw signed bytes.
+                let ports =
+                    ports.map(|port| port.map(|pad| host::gameplay_input(pad, Default::default())));
                 let outcome = cartridge.session.run_field_with_ports(ports);
                 let started = matches!(outcome, CartridgeField::Field);
                 cartridge.publish_save();

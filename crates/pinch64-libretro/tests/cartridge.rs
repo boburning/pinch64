@@ -472,6 +472,10 @@ const RUMBLE_STRONG: c_uint = 0;
 const ENVIRONMENT_SET_CONTROLLER_INFO: c_uint = 35;
 const DEVICE_NONE: c_uint = 0;
 const DEVICE_JOYPAD: c_uint = 1;
+const DEVICE_ANALOG: c_uint = 5;
+const ANALOG_LEFT: c_uint = 0;
+const ANALOG_X: c_uint = 0;
+const ANALOG_Y: c_uint = 1;
 const REGION_NTSC: c_uint = 0;
 const REGION_PAL: c_uint = 1;
 const JOYPAD_B: c_uint = 0;
@@ -708,15 +712,23 @@ unsafe extern "C" fn audio(data: *const i16, frames: usize) -> usize {
 
 unsafe extern "C" fn poll() {}
 
-/// The joypad buttons held on each port, as `RETRO_DEVICE_ID_JOYPAD_*` bits,
-/// and the ports the core has read.
+/// The joypad buttons held on each port, as `RETRO_DEVICE_ID_JOYPAD_*` bits.
 static HELD: Mutex<[u16; 4]> = Mutex::new([0; 4]);
+/// The left stick X and Y values of each RetroPad.
+static LEFT_STICKS: Mutex<[[i16; 2]; 4]> = Mutex::new([[0; 2]; 4]);
+/// The ports the core has read.
 static READ_PORTS: Mutex<[bool; 4]> = Mutex::new([false; 4]);
 
-unsafe extern "C" fn input(port: c_uint, device: c_uint, _index: c_uint, id: c_uint) -> i16 {
+unsafe extern "C" fn input(port: c_uint, device: c_uint, index: c_uint, id: c_uint) -> i16 {
     let port = port as usize;
     READ_PORTS.lock().unwrap()[port] = true;
-    i16::from(device == DEVICE_JOYPAD && HELD.lock().unwrap()[port] & 1 << id != 0)
+    match (device, index, id) {
+        (DEVICE_JOYPAD, 0, id) => i16::from(HELD.lock().unwrap()[port] & 1 << id != 0),
+        (DEVICE_ANALOG, ANALOG_LEFT, axis @ (ANALOG_X | ANALOG_Y)) => {
+            LEFT_STICKS.lock().unwrap()[port][axis as usize]
+        }
+        _ => 0,
+    }
 }
 
 /// One loaded content, unloaded and deinitialized on drop.
@@ -746,8 +758,9 @@ impl Core {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // No buttons are held and the Expansion Pak option is absent by default.
+        // Start with idle pads and no Expansion Pak option override.
         *HELD.lock().unwrap() = [0; 4];
+        *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
         *EXPANSION_OPTION.lock().unwrap() = None;
         configure();
         FRAMES.lock().unwrap().clear();
@@ -1694,6 +1707,34 @@ fn each_connected_port_reads_its_own_frontend_pad() {
             0xff, 1, 4, 1, 0x10, 0, 0, 0, // port 2
             0xff, 1, 0x84, 1, 0xff, 0xff, 0xff, 0xff, // port 3: none, buffer kept
             0xff, 1, 4, 1, 0, 0x20, 0, 0, // port 4: L
+        ]
+    );
+}
+
+#[test]
+fn cartridge_polls_see_shaped_sticks_on_all_four_ports() {
+    let mut core = Core::load_with(&port_poller(), || {
+        *LEFT_STICKS.lock().unwrap() = [
+            [i16::MAX, i16::MIN],
+            [i16::MIN, 0],
+            [2048, -1024],
+            [0, i16::MAX],
+        ];
+    })
+    .unwrap();
+    core.run(RUNS);
+
+    // The Qt player policy in frontend/qt/README.md specifies an 85-unit
+    // circular gate (about 60 on each diagonal axis) and a 9% resting zone.
+    // The guest saves the actual Joybus replies: buttons, then signed X/Y
+    // bytes with positive Y pointing up, opposite to the RetroPad Y axis.
+    assert_eq!(
+        polled(&mut core),
+        [
+            0xff, 1, 4, 1, 0, 0, 60, 60, // port 1: full up-right
+            0xff, 1, 4, 1, 0, 0, 0xab, 0, // port 2: X = -85
+            0xff, 1, 4, 1, 0, 0, 0, 0, // port 3: resting zone
+            0xff, 1, 4, 1, 0, 0, 0, 0xab, // port 4: Y = -85
         ]
     );
 }
