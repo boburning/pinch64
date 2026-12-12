@@ -1273,14 +1273,21 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
             }
             Action::ChangePak(port, choice) => {
                 let active = active.as_mut().expect("paused game");
-                let result = if active.save_blocked {
+                let mut result = if active.save_blocked {
                     PakResult::SavePending
                 } else {
                     active
                         .progress
                         .change_pak(&mut active.session, port, choice)
                 };
+                if result == PakResult::SavePending && !active.save_blocked && active.sync_save() {
+                    result = active
+                        .progress
+                        .change_pak(&mut active.session, port, choice);
+                }
                 let mut output = exchange.output.lock().unwrap();
+                output.save_blocked = active.save_blocked;
+                output.conflicts = active.conflicts;
                 output.installed_paks = PakChoice::installed(&active.session);
                 output.pak_result = result;
                 output.pending = Pending::None;

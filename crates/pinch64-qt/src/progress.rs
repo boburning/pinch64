@@ -180,7 +180,7 @@ impl Progress {
         port: usize,
         choice: PakChoice,
     ) -> PakResult {
-        let Some(current) = self.controller_paks.get(port) else {
+        let Some(current) = self.controller_paks.get_mut(port) else {
             return PakResult::Unavailable;
         };
         let mut incoming = None;
@@ -189,6 +189,12 @@ impl Progress {
                 if let Some(file) = current {
                     let bytes = controller_pak(session, port);
                     if file.retry_sync || bytes.is_none() || bytes != file.committed.as_deref() {
+                        return PakResult::SavePending;
+                    }
+                    // The guest and cache can still agree after an external
+                    // edit. Recheck the actual card before dropping its owner.
+                    if file.published && !file.matches_disk(CONTROLLER_PAK_BYTES) {
+                        file.retry_sync = true;
                         return PakResult::SavePending;
                     }
                 }
@@ -336,6 +342,12 @@ impl SaveFile {
             committed,
             _lock: lock,
         })
+    }
+
+    fn matches_disk(&self, limit: usize) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
+            && read_file(&self.path, limit)
+                .is_ok_and(|bytes| Some(bytes.as_slice()) == self.committed.as_deref())
     }
 
     fn sync(&mut self, bytes: Option<&[u8]>) -> Result<(), FileFailure> {
@@ -646,6 +658,19 @@ mod tests {
         assert_eq!(session.extra_controller_pak(3), Some(&bytes));
         fs::remove_dir(&path).unwrap();
         assert_eq!(other.change_pak(&mut second, 3, Controller), Locked);
+        owner.sync(&session).unwrap();
+        let foreign = [0x77; CONTROLLER_PAK_BYTES];
+        fs::write(&path, foreign).unwrap();
+        assert_eq!(owner.change_pak(&mut session, 3, NoPak), SavePending);
+        assert_eq!(owner.sync(&session).unwrap_err().conflicts, 1 << 4);
+        assert_eq!(other.change_pak(&mut second, 3, Controller), Locked);
+        assert_eq!(session.extra_controller_pak(3), Some(&bytes));
+        let aside = profile.join("external.mpk");
+        fs::rename(&path, &aside).unwrap();
+        owner.sync(&session).unwrap();
+        assert_eq!(fs::read(&aside).unwrap(), foreign);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(owner.change_pak(&mut session, 3, NoPak), SavePending);
         owner.sync(&session).unwrap();
         assert_eq!(owner.change_pak(&mut session, 3, NoPak), Removed);
         assert_eq!(fs::read(&path).unwrap(), bytes);
