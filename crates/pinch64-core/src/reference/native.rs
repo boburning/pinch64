@@ -17,6 +17,9 @@ mod leaf;
 #[derive(Default)]
 pub struct NativeCpu {
     regions: [Option<CachedRegion>; REGION_SLOTS],
+    // Keep one displaced compiled region across collisions with loops
+    // that cannot compile. Both entries require the same live guards.
+    displaced: Option<CachedRegion>,
     stats: NativeCpuStats,
 }
 
@@ -179,18 +182,20 @@ impl Machine {
             return None;
         }
         let words = &words[..elapsed as usize];
+        let same_loop = |cached: &CachedRegion| cached.start == start && cached.end == end;
+        if !region_slot.as_ref().is_some_and(same_loop)
+            && engine.displaced.as_ref().is_some_and(same_loop)
+        {
+            std::mem::swap(region_slot, &mut engine.displaced);
+        }
         if let Some(cached) = region_slot.as_ref()
-            && cached.start == start
-            && cached.end == end
+            && same_loop(cached)
             && *cached.words != *words
         {
             engine.stats.changed_code += 1;
             *region_slot = None;
         }
-        if region_slot
-            .as_ref()
-            .is_none_or(|cached| cached.start != start || cached.end != end)
-        {
+        if !region_slot.as_ref().is_some_and(same_loop) {
             let decoded = if let Some((entry, _)) = leaf {
                 let (caller, leaf) = words.split_at(caller_len as usize);
                 leaf::decode(caller, start, leaf, entry, cop0)
@@ -200,6 +205,11 @@ impl Machine {
             let plan = decoded.map_or(Plan::Unsupported, |region| {
                 region.compile(&mut engine.stats)
             });
+            if let Some(old) = region_slot.take()
+                && matches!(old.plan, Plan::Ready(_))
+            {
+                engine.displaced = Some(old);
+            }
             *region_slot = Some(CachedRegion {
                 start,
                 end,
