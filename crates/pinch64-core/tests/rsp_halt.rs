@@ -59,6 +59,59 @@ fn run_rsp(machine: &mut Machine, budget: u64, exit: RspExit, retired: u64) {
 }
 
 #[test]
+fn running_pc_reads_sample_the_model_without_consuming_the_branch_slot() {
+    let words = [
+        0x1000_0002, // beq zero, zero, target
+        0x2401_0042, // addiu r1, zero, 0x42 in the slot
+        0x2401_0011, // skipped
+        0xac01_0000, // target: store r1 to DMEM
+        0x0000_000d, // break
+    ];
+    let cpu = [
+        0x8d4c_0000, // lw t4, SP_PC
+        0x954d_0022, // lhu t5, low half of mirrored SP_PC
+        0x8d2e_0010, // lw t6, SP_STATUS
+        0x8d4f_0000, // lw t7, SP_PC at branch target
+        0x8d50_0000, // lw s0, SP_PC after break
+        0x8d11_0000, // lw s1, DMEM
+    ];
+    let (mut machine, initial) = fixture(&words, &cpu);
+    run_cpu(&mut machine, initial);
+    run_rsp(&mut machine, 1, RspExit::BudgetExhausted, 1);
+    let before = machine.snapshot();
+    let mut expected = None;
+    for ir in [false, true] {
+        machine.restore(&before);
+        let read = |m: &mut Machine, n| {
+            if ir {
+                let report = m.run_integer_ir(RunRequest {
+                    stop_at: None,
+                    instruction_budget: n,
+                    event_at: None,
+                });
+                assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+                assert_eq!(report.ir_retired, n);
+            } else {
+                run_cpu(m, n as usize);
+            }
+        };
+        read(&mut machine, 3);
+        run_rsp(&mut machine, 1, RspExit::BudgetExhausted, 1);
+        read(&mut machine, 1);
+        run_rsp(&mut machine, 2, RspExit::Break, 2);
+        read(&mut machine, 2);
+        let cpu = machine.observe_cpu();
+        // Active samples are the deterministic model choice. Only the
+        // halted PC is a reliable hardware resume address.
+        for (reg, value) in [(12, 4), (13, 4), (14, 0), (15, 12), (16, 20), (17, 0x42)] {
+            assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+        }
+        let digest = machine.state_digest();
+        assert_eq!(*expected.get_or_insert(digest), digest);
+    }
+}
+
+#[test]
 fn self_halt_retires_once_at_the_budget_edge_and_resumes_at_the_saved_pc() {
     let words = [
         0x2401_0002, // addiu r1, zero, SET_HALT

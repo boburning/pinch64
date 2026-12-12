@@ -1648,9 +1648,17 @@ IMEM BIST and doubleword reads remain uncovered. See [Memory Map rev. 5763](http
 and the pinned ares [apertures](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/bus.hpp)
 and [register selectors](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp).
 
-The RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
-cover PC replacement while halted, set/clear HALT, clear BROKE, and the
-eight signal flags. The RSP reads the same status through MFC0 and can
+The RSP starts halted. While halted, SP_PC reads return the resume PC
+and writes replace it. While running, CPU reads still complete.
+[N64brew](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#SP_PC)
+reports unreliable data in this case. Pinch64 uses the current modeled
+instruction offset as a deterministic sample, including the slot address
+during a pending branch. This choice does not establish a hardware value
+or pipeline phase. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp#L167-L185)
+randomizes the running value. Active SP_PC writes remain unsupported.
+
+SP_STATUS covers set/clear HALT, clear BROKE, and the eight signal flags.
+The RSP reads the same status through MFC0 and can
 issue the same covered commands through MTC0. SP_STATUS writes ignore
 bits 31:25 on both paths. Bit 24 remains the set command for signal 7.
 A paired set and clear leaves the corresponding flag or interrupt unchanged.
