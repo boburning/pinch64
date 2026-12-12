@@ -80,6 +80,33 @@ struct Options {
         value_parser = clap::value_parser!(u8).range(2..=4)
     )]
     port_rumble_pak: Vec<u8>,
+    /// Insert a Transfer Pak in controller 1 holding the Game Boy or Game Boy
+    /// Color cartridge of this ROM image (ROM-only, MBC1, MBC2, MBC3 with or
+    /// without its timer, or MBC5).
+    #[arg(
+        long,
+        value_name = "GB_ROM",
+        requires = "cartridge",
+        conflicts_with_all = ["controller_pak", "rumble_pak"]
+    )]
+    transfer_pak: Option<PathBuf>,
+    /// The save file of --transfer-pak's Game Boy cartridge: its RAM and, for
+    /// an MBC3 timer, a clock footer in the layout BGB and SameBoy use. Read
+    /// at boot if it exists. A RAM change is written at the end of its field
+    /// with the clock, and a clock that counted on is written at exit.
+    /// Without it a changed Game Boy save is not kept.
+    #[arg(long, value_name = "FILE", requires = "transfer_pak")]
+    game_boy_save: Option<PathBuf>,
+    /// Insert a Transfer Pak in controller PORT (2 to 4) holding the Game
+    /// Boy cartridge of GB_ROM, as --transfer-pak does for controller 1.
+    /// Repeat for more controllers.
+    #[arg(long, value_name = "PORT=GB_ROM", requires = "cartridge", value_parser = port_file)]
+    port_transfer_pak: Vec<(usize, PathBuf)>,
+    /// The save file of the Game Boy cartridge in controller PORT's Transfer
+    /// Pak, as --game-boy-save is for controller 1. Repeat for more
+    /// controllers.
+    #[arg(long, value_name = "PORT=FILE", requires = "port_transfer_pak", value_parser = port_file)]
+    port_game_boy_save: Vec<(usize, PathBuf)>,
     /// Window size as a multiple of 320x240.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=8))]
     scale: u32,
@@ -176,11 +203,19 @@ impl Options {
     fn read_only_files(&self) -> Vec<(&'static str, &Path)> {
         [
             Some(("program", self.program.as_path())),
+            self.transfer_pak
+                .as_deref()
+                .map(|path| ("--transfer-pak", path)),
             self.input.as_deref().map(|path| ("--input", path)),
             self.restore.as_deref().map(|path| ("--restore", path)),
         ]
         .into_iter()
         .flatten()
+        .chain(
+            self.port_transfer_pak
+                .iter()
+                .map(|(_, path)| ("--port-transfer-pak", path.as_path())),
+        )
         .collect()
     }
 

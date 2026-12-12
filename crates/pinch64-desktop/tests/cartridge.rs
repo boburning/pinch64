@@ -1566,3 +1566,284 @@ fn trace_cannot_truncate_a_cartridge_through_an_alias() {
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--trace"));
 }
+
+/// Transfer Pak frames for controller 1, after a status request: power on,
+/// bank 0, access mode, the MBC's RAM enable, bank 2 (Game Boy 0x8000), then
+/// a read and a write of the block at window 0xE000 (Game Boy 0xA000, the
+/// first bytes of cartridge RAM).
+const GB_FRAMES: u32 = 0x1000;
+const GB_REPLY: u32 = 0x1400;
+const GB_RAM_BYTES: usize = 0x2000;
+const GB_CLOCK_BYTES: usize = 48;
+
+// libdragon `joybus_accessory_calculate_addr_checksum`.
+fn checksummed(address: u16) -> [u8; 2] {
+    const XOR: [u16; 16] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x1f, 0x0b, 0x16, 0x19, 0x07, 0x0e, 0x1c, 0x0d, 0x1a,
+        0x01,
+    ];
+    let checksum = (5..16)
+        .filter(|bit| address >> bit & 1 != 0)
+        .fold(0, |checksum, bit| checksum ^ XOR[bit]);
+    (address | checksum & 0x1f).to_be_bytes()
+}
+
+fn tpak_write(address: u16, fill: u8) -> Vec<u32> {
+    let mut packet = [fill; 37];
+    let [high, low] = checksummed(address);
+    packet[..5].copy_from_slice(&[35, 1, 3, high, low]);
+    pif_frame(0, &packet, 1)
+}
+
+/// A guest that adds one to the first byte of its Game Boy cartridge's RAM
+/// through controller 1's Transfer Pak, then idles.
+fn game_boy_counter() -> Vec<u8> {
+    let frame = |index: u32| GB_FRAMES + 0x40 * index;
+    let (read, write) = (frame(6), frame(7));
+    let mut code = Vec::new();
+    for index in 0..6 {
+        code.extend(pif_exchange(frame(index), GB_REPLY));
+    }
+    code.extend(pif_exchange(read, GB_REPLY));
+    code.extend([
+        0x3c0d_a000,                  // t5 = uncached RDRAM
+        0x91ae_0000 | (GB_REPLY + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                  // addiu t6, t6, 1
+        0xa1ae_0000 | (write + 5),    // sb t6, into the write frame
+    ]);
+    code.extend(pif_exchange(write, GB_REPLY));
+    code.extend(vi_ntsc(FB));
+    code.extend([0x1000_ffff, 0]); // idle
+    assert!(0x400 + 4 * code.len() as u32 <= GB_FRAMES);
+    code.resize(((GB_FRAMES - 0x400) / 4) as usize, 0);
+    code.extend(pif_frame(0, &[1, 3, 0], 3));
+    code.extend(tpak_write(0x8000, 0x84)); // power
+    code.extend(tpak_write(0xa000, 0)); // bank 0
+    code.extend(tpak_write(0xb000, 1)); // access mode
+    code.extend(tpak_write(0xc000, 0x0a)); // Game Boy 0x0000: RAM enable
+    code.extend(tpak_write(0xa000, 2)); // bank 2
+    let [high, low] = checksummed(0xe000);
+    code.extend(pif_frame(0, &[3, 33, 2, high, low], 33));
+    code.extend(tpak_write(0xe000, 0));
+    code.resize(((GB_REPLY + 0x40 - 0x400) / 4) as usize, 0);
+    rom(code)
+}
+
+/// A 32 KiB Game Boy image: MBC3 with a timer, 8 KiB of RAM and a battery.
+fn game_boy_rom() -> Vec<u8> {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0x10;
+    rom[0x149] = 2;
+    rom
+}
+
+/// A clock footer in the shared BGB/SameBoy layout.
+fn clock_footer(registers: [u8; 5], written_at: u64) -> Vec<u8> {
+    let mut footer: Vec<u8> = [registers, registers]
+        .concat()
+        .into_iter()
+        .flat_map(|register| u32::from(register).to_le_bytes())
+        .collect();
+    footer.extend(written_at.to_le_bytes());
+    footer
+}
+
+#[test]
+fn a_transfer_pak_keeps_its_game_boy_save_and_clock() {
+    let dir = out_dir("desktop-cartridge-transfer-pak");
+    let (rom, game_boy) = (dir.join("tpak.z64"), dir.join("cart.gb"));
+    std::fs::write(&rom, game_boy_counter()).unwrap();
+    std::fs::write(&game_boy, game_boy_rom()).unwrap();
+    let save = dir.join("cart.sav");
+    let record = dir.join("tpak.record");
+    let run = |extra: &[&std::ffi::OsStr], success: bool| {
+        let args = [
+            &[
+                "--cartridge".as_ref(),
+                "--transfer-pak".as_ref(),
+                game_boy.as_os_str(),
+                "--game-boy-save".as_ref(),
+                save.as_os_str(),
+            ][..],
+            extra,
+            &[rom.as_os_str()],
+        ]
+        .concat();
+        expect(&dir, &args, success)
+    };
+    // A missing save is a new cartridge RAM, which the guest counts in; the
+    // file gets the RAM and a clock that has not reached a second.
+    run(&["--record".as_ref(), record.as_os_str()], true);
+    let bytes = std::fs::read(&save).unwrap();
+    assert_eq!(bytes.len(), GB_RAM_BYTES + GB_CLOCK_BYTES);
+    assert_eq!(bytes[0], 1);
+    assert!(bytes[1..GB_RAM_BYTES].iter().all(|&byte| byte == 0));
+    assert!(
+        bytes[GB_RAM_BYTES..GB_RAM_BYTES + 40]
+            .iter()
+            .all(|&byte| byte == 0)
+    );
+    assert_ne!(&bytes[GB_RAM_BYTES + 40..], &[0; 8]);
+    let gb_rom = pinch64_host::sha256_hex(&game_boy_rom());
+    let recording = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(
+        recording.lines().nth(1),
+        Some(format!("start boot transfer {gb_rom}").as_str())
+    );
+    // A saved clock comes back as it was: halted on day 0x123 at 04:05:06.
+    let mut bytes = bytes[..GB_RAM_BYTES].to_vec();
+    let registers = [6, 5, 4, 0x23, 0x41];
+    bytes.extend(clock_footer(registers, 1));
+    std::fs::write(&save, &bytes).unwrap();
+    let start = pinch64_host::sha256_hex(&bytes);
+    run(&["--record".as_ref(), record.as_os_str()], true);
+    let after = std::fs::read(&save).unwrap();
+    assert_eq!(after[0], 2);
+    assert_eq!(
+        after[GB_RAM_BYTES..GB_RAM_BYTES + 40],
+        clock_footer(registers, 0)[..40]
+    );
+    let recording = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(
+        recording.lines().nth(1),
+        Some(format!("start boot transfer {gb_rom} gbsave {start}").as_str())
+    );
+    // That recording replays only with the same Game Boy save.
+    let stderr = expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--input".as_ref(),
+            record.as_os_str(),
+            "--transfer-pak".as_ref(),
+            game_boy.as_os_str(),
+            "--game-boy-save".as_ref(),
+            save.as_os_str(),
+            rom.as_os_str(),
+        ],
+        false,
+    );
+    assert!(stderr.contains("declares `start boot transfer"), "{stderr}");
+    // Without --game-boy-save the change is reported and not kept.
+    let stderr = expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--transfer-pak".as_ref(),
+            game_boy.as_os_str(),
+            rom.as_os_str(),
+        ],
+        true,
+    );
+    assert!(
+        stderr.contains(
+            "the guest changed its Game Boy save; without --game-boy-save it is not kept"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(&save).unwrap(), after);
+}
+
+#[test]
+fn transfer_paks_in_other_controllers_keep_their_own_files() {
+    let dir = out_dir("desktop-cartridge-port-transfer-pak");
+    let (rom, game_boy) = (dir.join("tpak.z64"), dir.join("cart.gb"));
+    std::fs::write(&rom, game_boy_counter()).unwrap();
+    std::fs::write(&game_boy, game_boy_rom()).unwrap();
+    let mut cartridge = std::ffi::OsString::from("3=");
+    cartridge.push(&game_boy);
+    let unused = dir.join("three.sav");
+    let mut third = std::ffi::OsString::from("3=");
+    third.push(&unused);
+    // Controller 3's cartridge is never addressed: its new save, whose clock
+    // has not counted a second, is not written.
+    expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--port-transfer-pak".as_ref(),
+            cartridge.as_os_str(),
+            "--port-game-boy-save".as_ref(),
+            third.as_os_str(),
+            rom.as_os_str(),
+        ],
+        true,
+    );
+    assert!(!unused.exists());
+    let short = dir.join("short.gb");
+    std::fs::write(&short, &game_boy_rom()[..0x4000]).unwrap();
+    let wrong = dir.join("wrong.sav");
+    std::fs::write(&wrong, [0; GB_RAM_BYTES + 1]).unwrap();
+    let mut second = std::ffi::OsString::from("2=");
+    second.push(&unused);
+    for (extra, error) in [
+        (
+            vec![
+                "--port-transfer-pak".as_ref(),
+                cartridge.as_os_str(),
+                "--port-game-boy-save".as_ref(),
+                second.as_os_str(),
+            ],
+            "--port-game-boy-save 2 needs --port-transfer-pak 2",
+        ),
+        (
+            vec![
+                "--port-transfer-pak".as_ref(),
+                cartridge.as_os_str(),
+                "--port-game-boy-save".as_ref(),
+                third.as_os_str(),
+                "--port-game-boy-save".as_ref(),
+                third.as_os_str(),
+            ],
+            "controller 3 is given more than one Game Boy save",
+        ),
+        (
+            vec![
+                "--port-transfer-pak".as_ref(),
+                cartridge.as_os_str(),
+                "--port-rumble-pak".as_ref(),
+                "3".as_ref(),
+            ],
+            "controller 3 is given more than one Pak",
+        ),
+        (
+            vec!["--transfer-pak".as_ref(), short.as_os_str()],
+            "cannot insert the Game Boy cartridge",
+        ),
+        (
+            vec![
+                "--transfer-pak".as_ref(),
+                game_boy.as_os_str(),
+                "--game-boy-save".as_ref(),
+                wrong.as_os_str(),
+            ],
+            "8192 bytes of RAM and a 48- or 44-byte clock, not 8193 bytes",
+        ),
+        (
+            vec![
+                "--transfer-pak".as_ref(),
+                game_boy.as_os_str(),
+                "--game-boy-save".as_ref(),
+                game_boy.as_os_str(),
+            ],
+            "--transfer-pak and --game-boy-save both name",
+        ),
+        (
+            vec![
+                "--transfer-pak".as_ref(),
+                game_boy.as_os_str(),
+                "--rumble-pak".as_ref(),
+            ],
+            "cannot be used with",
+        ),
+    ] {
+        let args = [&["--cartridge".as_ref()][..], &extra, &[rom.as_os_str()]].concat();
+        let stderr = expect(&dir, &args, false);
+        assert!(stderr.contains(error), "{stderr}");
+    }
+    assert_eq!(
+        std::fs::read(&wrong).unwrap(),
+        vec![0; GB_RAM_BYTES + 1],
+        "a refused save is kept"
+    );
+}

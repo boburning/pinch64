@@ -20,6 +20,7 @@ mod audio;
 mod cartridge;
 #[cfg(feature = "archive-content")]
 pub mod content;
+pub mod game_boy_save;
 mod input;
 mod pacing;
 #[cfg(feature = "rdp")]
