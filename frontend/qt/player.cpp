@@ -281,15 +281,42 @@ QString PlayerModel::problem() const
 
 void PlayerModel::openGame(const QUrl &file)
 {
+    requestGame(file, {});
+}
+
+bool PlayerModel::recoverSave(const QUrl &game, const QUrl &source)
+{
+    if (!source.isLocalFile() || !source.host().isEmpty()
+        || !game.isLocalFile() || !game.host().isEmpty())
+        return false;
+    const auto path = source.toLocalFile().toUtf8();
+    return !path.isEmpty() && requestGame(game, path);
+}
+
+bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source)
+{
     if (!m_player || !file.isLocalFile())
-        return;
+        return false;
     const auto path = file.toLocalFile().toUtf8();
     const auto profile = m_profile.toUtf8();
-    if (pinch_player_open(m_player.get(), borrowed(path), borrowed(profile))) {
-        m_gameName = file.fileName();
-        emit openRequested();
-        emit statusChanged();
-        request(true);
+    if (!pinch_player_open(m_player.get(), borrowed(path), borrowed(profile), borrowed(source)))
+        return false;
+    m_gameName = file.fileName();
+    emit openRequested();
+    emit statusChanged();
+    request(true);
+    return true;
+}
+
+QString PlayerModel::recoveryFeedback() const
+{
+    switch (m_view.recovery) {
+    case Imported: return tr("Cartridge save imported. Open the game to continue. Controller Paks are imported separately.");
+    case InvalidCopy: return tr("Choose the matching game and its original .sav file from a completed copy. Keep its filename and the complete file together.");
+    case Occupied: return tr("This game already has a save or is in use. End other sessions and move any existing save to a safe place before importing.");
+    case Storage: return tr("Couldn’t import the cartridge save. Check that the profile is writable and supports hard links.");
+    case Unconfirmed: return tr("The save was created, but storage confirmation failed. Keep your copy and check the profile before playing.");
+    default: return {};
     }
 }
 
@@ -654,7 +681,7 @@ void PlayerModel::poll(bool serviceIo)
         emit reconnectPortChanged();
     if (m_view.movingGamepadSticks != old.movingGamepadSticks)
         emit gamepadActivityChanged();
-    if (m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
+    if (m_view.recovery != old.recovery || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || m_view.saveBlocked != old.saveBlocked || m_view.conflicts != old.conflicts
         || m_view.controllerPauseAvailable != old.controllerPauseAvailable
         || m_view.pauseOnDisconnect != old.pauseOnDisconnect

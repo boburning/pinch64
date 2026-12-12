@@ -52,6 +52,20 @@ enum Pending {
     Choosing,
     ChangingPak,
     CopyingSaves,
+    Recovering,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+enum Recovery {
+    #[default]
+    None,
+    Selecting,
+    Imported,
+    Invalid,
+    Occupied,
+    Storage,
+    Unconfirmed,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -171,6 +185,7 @@ pub(crate) struct View {
     has_state: bool,
     state_result: u32,
     pak_result: u32,
+    recovery: u32,
     copy_number: u32,
     copy_failed: bool,
     fields: u64,
@@ -233,6 +248,7 @@ pub(crate) enum Action {
 }
 
 pub(crate) struct OpenGame {
+    recovery: Option<PathBuf>,
     game: PathBuf,
     profile: PathBuf,
     hardware: LaunchHardware,
@@ -303,6 +319,7 @@ struct Output {
     has_state: bool,
     state_result: StateResult,
     pak_result: PakResult,
+    recovery: Recovery,
     save_copy: Option<Result<u32, ()>>,
     fields: u64,
     guest_ticks: u64,
@@ -473,8 +490,14 @@ impl Player {
         output.phase == Phase::Paused && output.pending == Pending::None
     }
 
-    pub(crate) fn open(&mut self, game: PathBuf, profile: PathBuf) -> bool {
+    pub(crate) fn open(
+        &mut self,
+        game: PathBuf,
+        profile: PathBuf,
+        recovery: Option<PathBuf>,
+    ) -> bool {
         self.request(Action::Open(OpenGame {
+            recovery,
             game,
             profile,
             hardware: self.launch_hardware,
@@ -690,7 +713,15 @@ impl Player {
             }
             _ => return false,
         };
-        let prepare_audio = matches!(&action, Action::Open(_) | Action::Select(_));
+        if let Action::Open(request) = &action {
+            output.recovery = if request.recovery.is_some() {
+                Recovery::Selecting
+            } else {
+                Recovery::None
+            };
+        }
+        let prepare_audio = output.recovery != Recovery::Selecting
+            && matches!(&action, Action::Open(_) | Action::Select(_));
         let entering_game = matches!(&action, Action::Resume | Action::Select(_));
         if self.requests.as_ref().unwrap().send(action).is_err() {
             output.problem = Problem::Worker;
@@ -824,6 +855,7 @@ impl Player {
                     has_state: output.has_state,
                     state_result: output.state_result as u32,
                     pak_result: output.pak_result as u32,
+                    recovery: output.recovery as u32,
                     copy_number: output.save_copy.and_then(Result::ok).unwrap_or(0),
                     copy_failed: matches!(output.save_copy, Some(Err(()))),
                     fields: output.fields,
@@ -1488,6 +1520,9 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                                 let mut output = exchange.output.lock().unwrap();
                                 *output = Output::default();
                                 if !exchange.cancel_open.load(Ordering::Relaxed) {
+                                    if request.recovery.is_some() {
+                                        output.recovery = Recovery::Selecting;
+                                    }
                                     output.pending = Pending::Choosing;
                                     output.archive_labels =
                                         archive.labels().map(str::to_owned).collect();
@@ -1512,6 +1547,34 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     }
                     _ => unreachable!(),
                 };
+                if let Ok((request, image)) = &prepared
+                    && let Some(source) = &request.recovery
+                {
+                    // Serialize the last cancellable point with cancel_open.
+                    // Once committed to importing, never hide the outcome.
+                    {
+                        let mut output = exchange.output.lock().unwrap();
+                        if exchange.cancel_open.load(Ordering::Relaxed) {
+                            *output = Output::default();
+                            continue;
+                        }
+                        output.pending = Pending::Recovering;
+                    }
+                    use crate::progress::{RecoveryError, recover_cartridge};
+                    let recovery =
+                        match recover_cartridge(&request.profile, &request.game, image, source) {
+                            Ok(()) => Recovery::Imported,
+                            Err(RecoveryError::Invalid) => Recovery::Invalid,
+                            Err(RecoveryError::Occupied) => Recovery::Occupied,
+                            Err(RecoveryError::Storage) => Recovery::Storage,
+                            Err(RecoveryError::Unconfirmed) => Recovery::Unconfirmed,
+                        };
+                    *exchange.output.lock().unwrap() = Output {
+                        recovery,
+                        ..Output::default()
+                    };
+                    continue;
+                }
                 let result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);

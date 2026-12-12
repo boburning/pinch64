@@ -38,6 +38,14 @@ pub(crate) enum ImportError {
     Unconfirmed(u8),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RecoveryError {
+    Invalid,
+    Occupied,
+    Storage,
+    Unconfirmed,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SyncFailure {
     // Bit 0 is the cartridge, bits 1–4 are the profile card numbers.
@@ -127,6 +135,74 @@ pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportErr
     Err(ImportError::Full)
 }
 
+/// Recover the selected game's cartridge save from a completed copy.
+pub(crate) fn recover_cartridge(
+    profile: &Path,
+    game: &Path,
+    image: &CartridgeImage,
+    source: &Path,
+) -> Result<(), RecoveryError> {
+    let capacity = image.save_capacity().ok_or(RecoveryError::Invalid)?;
+    let paths = SavePaths::cartridge(profile, image);
+    if !source.is_absolute() || source.file_name() != paths.data.file_name() {
+        return Err(RecoveryError::Invalid);
+    }
+    let receipt = source.with_file_name("complete");
+    for (path, size) in [(source, capacity), (receipt.as_path(), 0)] {
+        if !fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == size as u64)
+        {
+            return Err(RecoveryError::Invalid);
+        }
+    }
+
+    match fs::symlink_metadata(&paths.data) {
+        Ok(_) => return Err(RecoveryError::Occupied),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(RecoveryError::Storage),
+    }
+
+    let cards: [_; PORTS] = std::array::from_fn(|card| SavePaths::pak(profile, card));
+    let mut protected = vec![("cartridge image", game)];
+    protected.extend(cards.iter().flat_map(|paths| {
+        [
+            ("Controller Pak", paths.data.as_path()),
+            ("Controller Pak lock", paths.lock.as_path()),
+        ]
+        .into_iter()
+        .filter(|(_, path)| fs::metadata(path).is_ok_and(|metadata| metadata.is_file()))
+    }));
+    let lock_path = ("cartridge save lock", paths.lock.as_path());
+    let recovery_files = [("recovery save", source), ("completion receipt", &receipt)];
+    protected.push(lock_path);
+    check_output_paths(&protected, &recovery_files).map_err(|_| RecoveryError::Invalid)?;
+    protected.pop();
+    check_output_paths(&protected, &[lock_path]).map_err(|_| RecoveryError::Storage)?;
+
+    let bytes = read_file(source, capacity).map_err(|_| RecoveryError::Invalid)?;
+    if bytes.len() != capacity {
+        return Err(RecoveryError::Invalid);
+    }
+    let _lock = paths.open_lock().map_err(|error| {
+        if error.kind() == io::ErrorKind::WouldBlock || fs::symlink_metadata(&paths.data).is_ok() {
+            RecoveryError::Occupied
+        } else {
+            RecoveryError::Storage
+        }
+    })?;
+    match create_owned_state(&paths.data, &bytes) {
+        Ok(()) => Ok(()),
+        Err(WriteStateError::DirectorySync(_)) => Err(RecoveryError::Unconfirmed),
+        Err(WriteStateError::BeforeReplacement(error))
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&paths.data).is_ok() =>
+        {
+            Err(RecoveryError::Occupied)
+        }
+        Err(WriteStateError::BeforeReplacement(_)) => Err(RecoveryError::Storage),
+    }
+}
+
 impl Progress {
     pub(crate) fn boot(
         image: CartridgeImage,
@@ -136,14 +212,7 @@ impl Progress {
         paks: [PakChoice; PORTS],
     ) -> Result<(CartridgeSession, Self), Problem> {
         let capacity = image.save_capacity();
-        let save_paths = capacity.map(|_| {
-            let stem: String = image
-                .sha256()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            SavePaths::new(profile.join("saves").join(format!("{stem}.sav")))
-        });
+        let save_paths = capacity.map(|_| SavePaths::cartridge(profile, &image));
         let image_path = cartridge.to_owned();
         let pak_paths: [_; PORTS] = std::array::from_fn(|port| {
             (paks[port] == PakChoice::Controller).then(|| SavePaths::pak(profile, port))
@@ -436,6 +505,15 @@ fn controller_pak(session: &CartridgeSession, port: usize) -> Option<&[u8]> {
 }
 
 impl SavePaths {
+    fn cartridge(profile: &Path, image: &CartridgeImage) -> Self {
+        let stem: String = image
+            .sha256()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Self::new(profile.join("saves").join(format!("{stem}.sav")))
+    }
+
     fn pak(profile: &Path, card: usize) -> Self {
         Self::new(
             profile
