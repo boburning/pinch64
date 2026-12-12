@@ -619,14 +619,13 @@ refreshes the file and explains the change.
 
 M5-01 and M2-07 own the runner reliability follow-up identified in the
 [December 9 audit](audits/2026-12-09-roadmap.md#qualification-and-agent-workflow).
-Bound build and emulator subprocesses with explicit host deadlines and owned
-process cleanup; reject a repeated blocking test when the skip set made no
-progress. Retain the last useful output and distinguish host timeout, harness
-failure and guest-budget exhaustion. Recurring reports should identify the tested
-Pinch64 source/binary, fixture/patch/skip inputs and actual host/backend/device
-scope in the existing evidence record. A historical baseline must retain its
-original identity. These are pending acceptance requirements, not a claim that
-the current walker implements them or a new per-PR conformance job.
+The walker bounds build and emulator processes, rejects a repeated skipped
+test, and keeps the latest readable ROM output. See the runner guide for
+host timeout controls and process cleanup scope. Keep host failures separate
+from guest stops and field budget exhaustion. Recurring reports still need
+the tested Pinch64 source and binary, fixture, patch and skips, and actual
+host, backend and device scope. Retain the original identity of historical
+baselines. CI runs parser and runner tests without the full ROM walk.
 
 ## Decompilation-assisted diagnostics
 
