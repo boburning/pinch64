@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `--cartridge`: boot a cartridge image through `pinch64-host`'s cartridge
-//! session and own its save and Controller Pak files.
+//! session and own its save, Controller Pak and Game Boy save files.
 //!
 //! The session runs the guest's own IPL3 and one VI field per request. This
 //! module only supplies input, pacing by guest time, audio, the window and
@@ -17,8 +17,12 @@
 //! SHA-256, so it replays on any dump byte order, and its start by the save
 //! and Controller Pak files read at boot: `start boot`, then `save SHA256` and
 //! `pak SHA256` for each that was read (a new all-zero Pak included), or
-//! `rumble` for a Rumble Pak, then `port P pak SHA256` or `port P rumble` for
-//! controllers 2–4 (`--port-controller-pak`, `--port-rumble-pak`).
+//! `rumble` for a Rumble Pak, or `transfer SHA256 [gbsave SHA256]` for a
+//! Transfer Pak's Game Boy ROM and save, then the same after `port P` for
+//! controllers 2–4 (`--port-controller-pak`, `--port-rumble-pak`,
+//! `--port-transfer-pak`). A Game Boy save file follows
+//! [`host::game_boy_save`]: a RAM change is written at the end of its field,
+//! and a clock that counted on at exit.
 //!
 //! With a Rumble Pak, that controller's gamepad vibrates while the guest runs
 //! the motor, and stops when the guest halts, a key resets or loads a state,
@@ -35,32 +39,54 @@ use sdl3::keyboard::Scancode;
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{FRect, ScaleMode};
 use sdl3::sys::render::SDL_RendererLogicalPresentation;
+use std::borrow::Cow;
 use std::io::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
 /// Committed bytes as last written to (or read from) their file: the
-/// cartridge save or the Controller Pak.
+/// cartridge save, a Controller Pak or a Game Boy save.
 struct SaveFile<'a> {
     what: &'static str,
     /// The file's name in control replies.
     key: &'static str,
+    /// The option that names the file.
+    option: &'static str,
     path: Option<&'a Path>,
     persisted: Option<Vec<u8>>,
     unsaved_reported: bool,
     /// The last write's error, until a write succeeds; reported once.
     error: Option<String>,
+    /// For a Game Boy save with a clock, the RAM bytes before the clock
+    /// footer: a field's end writes the file only when they change, and
+    /// the footer, which changes as guest time passes, goes with them and
+    /// at exit.
+    steady: Option<usize>,
 }
+
+/// The write time that ends a Game Boy clock footer.
+const GAME_BOY_WRITE_TIME_BYTES: usize = 8;
 
 impl SaveFile<'_> {
     /// Write `current`, the session's committed bytes, if they changed.
-    /// Without a file (only the save can have none) a change is reported once
-    /// and kept only in memory.
-    fn sync(&mut self, current: Option<&[u8]>) -> Result<(), String> {
+    /// Without a file (the save and a Game Boy save can have none) a change
+    /// is reported once and kept only in memory; a Game Boy clock that only
+    /// counted on is not reported.
+    fn sync(&mut self, current: Option<&[u8]>, at_exit: bool) -> Result<(), String> {
         let Some(current) = current else {
             return Ok(());
         };
-        if self.persisted.as_deref() == Some(current) {
+        let compared = match self.steady {
+            Some(steady) if !at_exit => steady,
+            // The footer ends with its write time, which alone is no change.
+            Some(_) => current.len().saturating_sub(GAME_BOY_WRITE_TIME_BYTES),
+            None => current.len(),
+        };
+        let persisted = self
+            .persisted
+            .as_deref()
+            .and_then(|bytes| bytes.get(..compared));
+        if persisted == current.get(..compared) {
             self.error = None;
             return Ok(());
         }
@@ -78,8 +104,22 @@ impl SaveFile<'_> {
                 self.error = None;
             }
             None if !self.unsaved_reported => {
-                self.unsaved_reported = true;
-                eprintln!("the guest changed its save; without --save it is not kept");
+                // Only a RAM change is reported: a Game Boy clock counts on
+                // by itself, and one the guest sets, or a clock-only
+                // cartridge's, goes unreported.
+                let guest = self.steady.unwrap_or(current.len());
+                if self
+                    .persisted
+                    .as_deref()
+                    .and_then(|bytes| bytes.get(..guest))
+                    != current.get(..guest)
+                {
+                    self.unsaved_reported = true;
+                    eprintln!(
+                        "the guest changed its {}; without {} it is not kept",
+                        self.what, self.option
+                    );
+                }
             }
             None => {}
         }
@@ -94,7 +134,7 @@ impl SaveFile<'_> {
     /// at exit still fails the session if it cannot be made.
     fn sync_field(&mut self, current: Option<&[u8]>) {
         let failing = self.error.is_some();
-        match self.sync(current) {
+        match self.sync(current, false) {
             Ok(()) if failing => eprintln!("the {} is up to date again", self.what),
             Ok(()) => {}
             Err(e) if !failing => {
@@ -120,42 +160,55 @@ impl SaveFile<'_> {
 }
 
 /// The session's persistent outputs. Every operation visits the save first,
-/// then Controller Paks in port order, including when an earlier write fails.
+/// then Controller Pak and Game Boy save files in port order, including when
+/// an earlier write fails.
 struct SaveFiles<'a> {
     save: SaveFile<'a>,
     paks: [Option<SaveFile<'a>>; gamepad::PORTS],
+    /// Whether each port's file is a Game Boy save rather than a Controller
+    /// Pak.
+    game_boy: [bool; gamepad::PORTS],
 }
 
 impl<'a> SaveFiles<'a> {
     fn with_contents<'s>(
         &mut self,
         session: &'s CartridgeSession,
-    ) -> impl Iterator<Item = (&mut SaveFile<'a>, Option<&'s [u8]>)> {
-        std::iter::once((&mut self.save, session.save())).chain(
+    ) -> impl Iterator<Item = (&mut SaveFile<'a>, Option<Cow<'s, [u8]>>)> {
+        let game_boy = self.game_boy;
+        // Every Game Boy clock footer of one pass carries the same time.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        std::iter::once((&mut self.save, session.save().map(Cow::Borrowed))).chain(
             self.paks
                 .iter_mut()
                 .enumerate()
                 .filter_map(move |(port, file)| {
-                    let contents = match port {
-                        0 => session.controller_pak(),
-                        _ => session.extra_controller_pak(port),
+                    let contents = if game_boy[port] {
+                        session.game_boy_save_file(port, now).map(Cow::Owned)
+                    } else {
+                        match port {
+                            0 => session.controller_pak(),
+                            _ => session.extra_controller_pak(port),
+                        }
+                        .map(|pak| Cow::Borrowed(pak.as_slice()))
                     };
-                    file.as_mut()
-                        .map(|file| (file, contents.map(|pak| pak.as_slice())))
+                    file.as_mut().map(|file| (file, contents))
                 }),
         )
     }
 
     fn sync_field(&mut self, session: &CartridgeSession) {
         for (file, contents) in self.with_contents(session) {
-            file.sync_field(contents);
+            file.sync_field(contents.as_deref());
         }
     }
 
     /// Attempt every remaining write at exit, retaining all failures.
     fn finish(&mut self, session: &CartridgeSession) -> Vec<String> {
         self.with_contents(session)
-            .filter_map(|(file, contents)| file.sync(contents).err())
+            .filter_map(|(file, contents)| file.sync(contents.as_deref(), true).err())
             .collect()
     }
 
@@ -172,6 +225,11 @@ impl<'a> SaveFiles<'a> {
 enum PortPak<'a> {
     Controller(&'a Path),
     Rumble,
+    /// A Transfer Pak with this Game Boy ROM and, if given, save file.
+    Transfer {
+        rom: &'a Path,
+        save: Option<&'a Path>,
+    },
 }
 
 /// Normalize the port-1 flags and repeated port flags into controller order.
@@ -180,7 +238,13 @@ fn port_paks(options: &Options) -> Result<[Option<PortPak<'_>>; gamepad::PORTS],
     paks[0] = match options.controller_pak.as_deref() {
         Some(path) => Some(PortPak::Controller(path)),
         None if options.rumble_pak => Some(PortPak::Rumble),
-        None => None,
+        None => options
+            .transfer_pak
+            .as_deref()
+            .map(|rom| PortPak::Transfer {
+                rom,
+                save: options.game_boy_save.as_deref(),
+            }),
     };
     let named = options
         .port_controller_pak
@@ -191,10 +255,33 @@ fn port_paks(options: &Options) -> Result<[Option<PortPak<'_>>; gamepad::PORTS],
                 .port_rumble_pak
                 .iter()
                 .map(|&port| (usize::from(port), PortPak::Rumble)),
+        )
+        .chain(
+            options
+                .port_transfer_pak
+                .iter()
+                .map(|(port, rom)| (*port, PortPak::Transfer { rom, save: None })),
         );
     for (port, pak) in named {
         if paks[port - 1].replace(pak).is_some() {
             return Err(format!("controller {port} is given more than one Pak"));
+        }
+    }
+    for (port, path) in &options.port_game_boy_save {
+        match &mut paks[port - 1] {
+            Some(PortPak::Transfer {
+                save: save @ None, ..
+            }) => *save = Some(path),
+            Some(PortPak::Transfer { .. }) => {
+                return Err(format!(
+                    "controller {port} is given more than one Game Boy save"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "--port-game-boy-save {port} needs --port-transfer-pak {port}"
+                ));
+            }
         }
     }
     Ok(paks)
@@ -206,6 +293,52 @@ const PORT_PAK_OPTIONS: [&str; gamepad::PORTS] = [
     "--port-controller-pak 3",
     "--port-controller-pak 4",
 ];
+
+const PORT_GAME_BOY_SAVE_OPTIONS: [&str; gamepad::PORTS] = [
+    "--game-boy-save",
+    "--port-game-boy-save 2",
+    "--port-game-boy-save 3",
+    "--port-game-boy-save 4",
+];
+
+/// Game Boy save files in control replies, in port order.
+const PORT_GAME_BOY_KEYS: [&str; gamepad::PORTS] = [
+    "game_boy_save_1",
+    "game_boy_save_2",
+    "game_boy_save_3",
+    "game_boy_save_4",
+];
+
+/// Names of Game Boy save files in reports, in port order.
+const PORT_GAME_BOY_NAMES: [&str; gamepad::PORTS] = [
+    "Game Boy save",
+    "Game Boy save of controller 2",
+    "Game Boy save of controller 3",
+    "Game Boy save of controller 4",
+];
+
+/// A Transfer Pak's cartridge from its ROM and save files, and its
+/// start-line identity.
+fn read_game_boy(
+    rom_path: &Path,
+    save_path: Option<&Path>,
+) -> Result<(host::GameBoyCartridge, script::Pak), String> {
+    let rom =
+        std::fs::read(rom_path).map_err(|e| format!("cannot read {}: {e}", rom_path.display()))?;
+    let existing = save_path.map(read_existing).transpose()?.flatten();
+    let start = script::Pak::Transfer {
+        rom: host::sha256_hex(&rom),
+        save: existing.as_deref().map(host::sha256_hex),
+    };
+    let cartridge = host::game_boy_save::mount(rom.into(), existing.as_deref()).map_err(|e| {
+        let source = match (save_path, &existing) {
+            (Some(path), Some(_)) => format!("{} with {}", rom_path.display(), path.display()),
+            _ => rom_path.display().to_string(),
+        };
+        format!("cannot insert the Game Boy cartridge {source}: {e}")
+    })?;
+    Ok((cartridge, start))
+}
 
 /// A Controller Pak file: its bytes as read, `None` if it does not exist,
 /// and the Pak they make, a new all-zero one for a missing file.
@@ -263,8 +396,12 @@ impl<'a> Launch<'a> {
             outputs.push(("--save", save.as_path()));
         }
         for (index, pak) in ports.iter().enumerate() {
-            if let Some(PortPak::Controller(path)) = pak {
-                outputs.push((PORT_PAK_OPTIONS[index], *path));
+            match pak {
+                Some(PortPak::Controller(path)) => outputs.push((PORT_PAK_OPTIONS[index], *path)),
+                Some(PortPak::Transfer {
+                    save: Some(path), ..
+                }) => outputs.push((PORT_GAME_BOY_SAVE_OPTIONS[index], *path)),
+                _ => {}
             }
         }
         outputs.extend(options.diagnostic_outputs());
@@ -300,6 +437,7 @@ impl<'a> Launch<'a> {
         let mut files: [Option<SaveFile<'a>>; gamepad::PORTS] = Default::default();
         let mut accessories: [Option<Accessory>; gamepad::PORTS] = Default::default();
         let mut starts: [Option<script::Pak>; gamepad::PORTS] = Default::default();
+        let mut game_boy = [false; gamepad::PORTS];
         for (port, pak) in ports.into_iter().enumerate() {
             (accessories[port], starts[port]) = match pak {
                 Some(PortPak::Controller(path)) => {
@@ -310,14 +448,37 @@ impl<'a> Launch<'a> {
                     files[port] = Some(SaveFile {
                         what: PORT_PAK_NAMES[port],
                         key: PORT_PAK_KEYS[port],
+                        option: PORT_PAK_OPTIONS[port],
                         path: Some(path),
                         persisted: Some(existing.unwrap_or_else(|| pak.to_vec())),
                         unsaved_reported: false,
                         error: None,
+                        steady: None,
                     });
                     (Some(Accessory::ControllerPak(pak)), Some(start))
                 }
                 Some(PortPak::Rumble) => (Some(Accessory::RumblePak), Some(script::Pak::Rumble)),
+                Some(PortPak::Transfer { rom, save }) => {
+                    let (cartridge, start) = read_game_boy(rom, save)?;
+                    // The file as read, in the form Pinch64 writes it: a
+                    // missing file is the cartridge's new save, and a file
+                    // without a clock footer or with unused MBC2 bits is
+                    // rewritten only once its RAM or clock changes.
+                    let persisted = host::game_boy_save::file(&cartridge, Default::default(), 0);
+                    let clock = cartridge.clock_at(Default::default()).is_some();
+                    game_boy[port] = true;
+                    files[port] = persisted.is_some().then(|| SaveFile {
+                        what: PORT_GAME_BOY_NAMES[port],
+                        key: PORT_GAME_BOY_KEYS[port],
+                        option: PORT_GAME_BOY_SAVE_OPTIONS[port],
+                        path: save,
+                        persisted,
+                        unsaved_reported: false,
+                        error: None,
+                        steady: clock.then(|| host::game_boy_save::ram_len(&cartridge)),
+                    });
+                    (Some(Accessory::TransferPak(Some(cartridge))), Some(start))
+                }
                 None => (None, None),
             };
         }
@@ -356,12 +517,15 @@ impl<'a> Launch<'a> {
             save: SaveFile {
                 what: "save",
                 key: "save",
+                option: "--save",
                 path: options.save.as_deref(),
                 persisted: existing.or_else(|| session.save().map(<[u8]>::to_vec)),
                 unsaved_reported: false,
                 error: None,
+                steady: None,
             },
             paks: files,
+            game_boy,
         };
         Ok(Self {
             session,
@@ -961,14 +1125,64 @@ mod tests {
     }
 
     #[test]
+    fn a_game_boy_clock_alone_is_written_at_exit_and_not_for_its_write_time() {
+        let dir = std::env::temp_dir().join(format!("pinch64-gb-sync-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cart.sav");
+        // Four RAM bytes, a clock (the two copies of five registers, here
+        // shortened to 40 arbitrary bytes) and an 8-byte write time.
+        let file = |ram: u8, clock: u8, time: u8| {
+            let mut bytes = vec![ram; 4];
+            bytes.extend([clock; 40]);
+            bytes.extend([time; GAME_BOY_WRITE_TIME_BYTES]);
+            bytes
+        };
+        let mut save = SaveFile {
+            what: "Game Boy save",
+            key: "game_boy_save_1",
+            option: "--game-boy-save",
+            path: Some(&path),
+            persisted: Some(file(0, 0, 0)),
+            unsaved_reported: false,
+            error: None,
+            steady: Some(4),
+        };
+        let written = || std::fs::read(&path).ok();
+        // At a field's end only a RAM change writes.
+        save.sync(Some(&file(0, 1, 1)), false).unwrap();
+        assert_eq!(written(), None);
+        save.sync(Some(&file(1, 1, 1)), false).unwrap();
+        assert_eq!(written(), Some(file(1, 1, 1)));
+        // At exit a new write time alone is no change, and a clock is.
+        save.sync(Some(&file(1, 1, 2)), true).unwrap();
+        assert_eq!(written(), Some(file(1, 1, 1)));
+        save.sync(Some(&file(1, 2, 2)), true).unwrap();
+        assert_eq!(written(), Some(file(1, 2, 2)));
+        // Without a known file (as after a failed directory sync) the next
+        // sync writes again.
+        save.persisted = None;
+        save.sync(Some(&file(1, 2, 3)), false).unwrap();
+        assert_eq!(written(), Some(file(1, 2, 3)));
+        // Without a file, a clock change alone is not reported.
+        save.path = None;
+        save.sync(Some(&file(1, 3, 3)), true).unwrap();
+        assert!(!save.unsaved_reported);
+        save.sync(Some(&file(2, 3, 3)), false).unwrap();
+        assert!(save.unsaved_reported);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_unconfirmed_replacement_stays_in_the_control_report() {
         let save = SaveFile {
             what: "save",
             key: "save",
+            option: "--save",
             path: Some(Path::new("progress.sav")),
             persisted: None,
             unsaved_reported: false,
             error: Some("directory sync failed".into()),
+            steady: None,
         };
         assert_eq!(
             save.status().unwrap(),

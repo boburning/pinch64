@@ -17,13 +17,15 @@
 //! Two optional lines, before the first change, say what the sequence applies
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
 //! `start fresh`, `start state SHA256 FIELD` or
-//! `start boot [save SHA256] [pak SHA256 | rumble] [port P pak SHA256 | port P
-//! rumble]...` the starting point (a fresh direct load at field 0, a state file
-//! restored before field `FIELD`, or a cartridge cold-booted at field 0 with
-//! these save contents, if named, and in controller 1 a Controller Pak with
-//! these contents, a Rumble Pak, or no accessory; the `port` parts do the same
-//! for controllers 2–4, in increasing port order, and a port not named has no
-//! accessory). Direct-load and cartridge
+//! `start boot [save SHA256] [PAK] [port P PAK]...` the starting point (a fresh
+//! direct load at field 0, a state file restored before field `FIELD`, or a
+//! cartridge cold-booted at field 0 with these save contents, if named, and in
+//! controller 1 the accessory `PAK` or none; the `port` parts do the same for
+//! controllers 2–4, in increasing port order, and a port not named has no
+//! accessory). `PAK` is `pak SHA256` for a Controller Pak with these contents,
+//! `rumble` for a Rumble Pak, or `transfer SHA256 [gbsave SHA256]` for a
+//! Transfer Pak holding the Game Boy ROM of the first SHA-256 and, if named,
+//! the Game Boy save file of the second. Direct-load and cartridge
 //! starts never match, so neither mode replays the other's recordings.
 //! An optional last line `end FIELD` says that the sequence covers only the
 //! fields before `FIELD`; a replay stops there instead of holding the last
@@ -57,6 +59,9 @@ pub enum Pak {
     Controller(String),
     /// A Rumble Pak, which holds no data.
     Rumble,
+    /// A Transfer Pak with the Game Boy ROM of SHA-256 `rom` and the save
+    /// file of SHA-256 `save`, or a new save.
+    Transfer { rom: String, save: Option<String> },
 }
 
 impl Start {
@@ -82,6 +87,13 @@ impl std::fmt::Display for Start {
                 let write_pak = |f: &mut std::fmt::Formatter<'_>, pak: &Pak| match pak {
                     Pak::Controller(sha256) => write!(f, " pak {sha256}"),
                     Pak::Rumble => write!(f, " rumble"),
+                    Pak::Transfer { rom, save } => {
+                        write!(f, " transfer {rom}")?;
+                        match save {
+                            Some(save) => write!(f, " gbsave {save}"),
+                            None => Ok(()),
+                        }
+                    }
                 };
                 if let Some(first) = pak {
                     write_pak(f, first)?;
@@ -191,6 +203,20 @@ impl Script {
                                     (Some(Pak::Controller(sha256(id).ok_or_else(bad)?)), 2)
                                 }
                                 ["rumble", ..] => (Some(Pak::Rumble), 1),
+                                ["transfer", rom, "gbsave", save, ..] => (
+                                    Some(Pak::Transfer {
+                                        rom: sha256(rom).ok_or_else(bad)?,
+                                        save: Some(sha256(save).ok_or_else(bad)?),
+                                    }),
+                                    4,
+                                ),
+                                ["transfer", rom, ..] => (
+                                    Some(Pak::Transfer {
+                                        rom: sha256(rom).ok_or_else(bad)?,
+                                        save: None,
+                                    }),
+                                    2,
+                                ),
                                 _ => (None, 0),
                             })
                         };
@@ -563,11 +589,21 @@ mod tests {
         assert!(fresh.check(&program, &blank).is_err());
         // Each named part round-trips, in its fixed order.
         let controller = Pak::Controller(state.clone());
+        let transfer = Pak::Transfer {
+            rom: program.clone(),
+            save: None,
+        };
+        let saved_transfer = Pak::Transfer {
+            rom: program.clone(),
+            save: Some(state.clone()),
+        };
         for (save, pak) in [
             (None, Some(&controller)),
             (Some(&state), Some(&Pak::Controller(program.clone()))),
             (None, Some(&Pak::Rumble)),
             (Some(&state), Some(&Pak::Rumble)),
+            (None, Some(&transfer)),
+            (Some(&state), Some(&saved_transfer)),
         ] {
             let start = Start::Boot {
                 save: save.cloned(),
@@ -632,6 +668,68 @@ mod tests {
             &format!("start state {state} 3\nend 2", state = "cd".repeat(32)),
         ] {
             assert!(Script::parse(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_boot_start_names_transfer_paks_by_rom_and_game_boy_save() {
+        let (a, b) = ("ab".repeat(32), "cd".repeat(32));
+        let start = Start::Boot {
+            save: None,
+            pak: Some(Pak::Transfer {
+                rom: a.clone(),
+                save: Some(b.clone()),
+            }),
+            ports: [
+                None,
+                Some(Pak::Transfer {
+                    rom: b.clone(),
+                    save: None,
+                }),
+                Some(Pak::Rumble),
+            ],
+        };
+        let text = format!("start boot transfer {a} gbsave {b} port 3 transfer {b} port 4 rumble");
+        assert_eq!(start.to_string(), text);
+        let script = Script::parse(&format!("{text}\n0 0x0 0 0\n")).unwrap();
+        assert_eq!(script.check(&a, &start), Ok(()));
+        // Another ROM, another or no Game Boy save, or a Controller Pak with
+        // the ROM's digest never stands for it.
+        for pak in [
+            Pak::Transfer {
+                rom: b.clone(),
+                save: Some(b.clone()),
+            },
+            Pak::Transfer {
+                rom: a.clone(),
+                save: None,
+            },
+            Pak::Transfer {
+                rom: a.clone(),
+                save: Some(a.clone()),
+            },
+            Pak::Controller(a.clone()),
+        ] {
+            let Start::Boot { save, ports, .. } = start.clone() else {
+                unreachable!()
+            };
+            let other = Start::Boot {
+                save,
+                pak: Some(pak),
+                ports,
+            };
+            assert!(script.check(&a, &other).is_err(), "{other}");
+        }
+        for text in [
+            "start boot transfer".to_owned(),
+            "start boot transfer x".to_owned(),
+            format!("start boot transfer {a} gbsave"),
+            format!("start boot transfer {a} gbsave x"),
+            format!("start boot gbsave {a}"),
+            format!("start boot transfer {a} save {b}"),
+            format!("start boot port 2 transfer {a} gbsave {b} gbsave {b}"),
+        ] {
+            assert!(Script::parse(&text).is_err(), "{text:?}");
         }
     }
 
