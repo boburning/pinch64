@@ -113,6 +113,7 @@ Dialog {
             Qt.callLater(focusChoice, action)
         } else {
             const port = selectedPort
+            feedback = ""
             selectedPort = -1
             Qt.callLater(focusChoice, port)
         }

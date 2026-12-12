@@ -1485,6 +1485,9 @@ mod tests {
             joysticks
                 .attach_virtual_joystick(
                     VirtualJoystickDescription::new()
+                        // SDL caches a mapping by virtual device identity.
+                        // The reconnect fixture uses a different button layout.
+                        .name("Pinch64 extended test pad")
                         .joystick_type(JoystickType::Gamepad)
                         .with_buttons([Button::South, Button::East, Button::North, Button::DPadUp])
                         .with_axes([Axis::LeftX, Axis::LeftY, Axis::TriggerRight]),
