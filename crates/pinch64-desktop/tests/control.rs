@@ -62,6 +62,8 @@ fn native_control_runs_generated_code_in_the_rendered_session() {
         assert_eq!(initial["engine"], engine);
         if engine == "native" {
             assert_eq!(initial["execution"]["native_retired"], 0);
+            assert_eq!(initial["execution"]["zero_retirement_entries"], 0);
+            assert_eq!(initial["execution"]["changed_code"], 0);
         } else {
             assert!(initial.get("execution").is_none());
         }
@@ -80,6 +82,13 @@ fn native_control_runs_generated_code_in_the_rendered_session() {
         assert_eq!(color["bytes"], "f801");
         if engine == "native" {
             let coverage = &result["execution"];
+            assert_eq!(coverage["zero_retirement_entries"], 0);
+            assert_eq!(coverage["fallback"]["compile_failure"], 0);
+            assert_eq!(
+                coverage["compile_failure"],
+                coverage["fallback"]["compile_failure"]
+            );
+            assert!(coverage["fallback"]["unsupported_region"].is_u64());
             assert!(coverage["entries"].as_u64().unwrap() > 0, "{coverage}");
             assert!(
                 coverage["native_retired"].as_u64().unwrap() > 0,

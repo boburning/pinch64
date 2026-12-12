@@ -460,6 +460,13 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
         assert_eq!(ir.run_integer_ir(request).run, expected, "{label}");
         let stats = native.stats();
         assert_eq!(stats.entries, entries, "{label}: {stats:?}");
+        // Each route has one productive entry. Immediate replay adds
+        // one empty entry, then retires just a prefix on the next call.
+        assert_eq!(
+            stats.zero_retirement_entries,
+            entries - 1,
+            "{label}: {stats:?}"
+        );
         assert_eq!(stats.retired, native_retired, "{label}: {stats:?}");
         assert_eq!(stats.reads, reads, "{label}: {stats:?}");
         assert_eq!(stats.side_exits, entries, "{label}: {stats:?}");

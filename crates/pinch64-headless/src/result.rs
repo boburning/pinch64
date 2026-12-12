@@ -926,6 +926,7 @@ pub(crate) fn native_execution(stats: pinch64_core::NativeCpuStats) -> serde_jso
     serde_json::json!({
         "engine": "native",
         "entries": stats.entries,
+        "zero_retirement_entries": stats.zero_retirement_entries,
         "iterations": stats.iterations,
         "side_exits": stats.side_exits,
         "native_retired": stats.retired,
@@ -951,6 +952,20 @@ pub(crate) fn native_execution(stats: pinch64_core::NativeCpuStats) -> serde_jso
 mod tests {
     use super::*;
     use pinch64_core::{Access, GuestTime};
+
+    #[cfg(feature = "native-cpu")]
+    #[test]
+    fn native_entries_include_guards_that_exit_without_guest_work() {
+        let report = native_execution(pinch64_core::NativeCpuStats {
+            entries: 7,
+            zero_retirement_entries: 2,
+            side_exits: 5,
+            ..Default::default()
+        });
+        assert_eq!(report["entries"], 7);
+        assert_eq!(report["zero_retirement_entries"], 2);
+        assert_eq!(report["side_exits"], 5);
+    }
 
     #[cfg(feature = "native-cpu")]
     #[test]

@@ -1352,11 +1352,22 @@ pub(crate) fn native_execution(engine: &pinch64_core::NativeCpu) -> Value {
     json!({
         "engine": "native",
         "entries": stats.entries,
+        "zero_retirement_entries": stats.zero_retirement_entries,
         "native_retired": stats.retired,
         "reference_retired": stats.reference_retired,
         "compiled_regions": stats.compiled_regions,
         "compilation_ns": stats.compilation_ns as u64,
+        "side_exits": stats.side_exits,
+        // Keep the original top-level counter for existing control clients.
         "compile_failure": stats.compile_failure,
+        "changed_code": stats.changed_code,
+        "fallback": {
+            "unsupported_region": stats.unsupported_region,
+            "instruction_view": stats.instruction_view,
+            "data_guard": stats.data_guard,
+            "observation_boundary": stats.observation_boundary,
+            "compile_failure": stats.compile_failure,
+        },
     })
 }
 

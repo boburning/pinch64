@@ -26,7 +26,10 @@ pub struct NativeCpu {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NativeCpuStats {
+    /// Calls into generated code, including guards that immediately exit.
     pub entries: u64,
+    /// Entries that return without committing any guest instruction.
+    pub zero_retirement_entries: u64,
     pub iterations: u64,
     pub side_exits: u64,
     pub retired: u64,
@@ -358,6 +361,7 @@ impl Machine {
         self.cpu.time = GuestTime::from_ticks(now.ticks() + count + stalls);
         self.stall_accrued = 0;
         engine.stats.entries += 1;
+        engine.stats.zero_retirement_entries += u64::from(count == 0);
         engine.stats.iterations += iterations;
         engine.stats.retired += count;
         Some(count)
