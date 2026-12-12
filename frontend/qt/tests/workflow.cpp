@@ -683,7 +683,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(readPak(), expectedPak);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
-    const auto beforeRemoval = player.guestTicks();
+    const auto beforeConflict = player.guestTicks();
     press(progressButton);
     QTRY_VERIFY(visibleFocus(closeProgress));
     press(captureState);
@@ -704,6 +704,28 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         QTRY_COMPARE(player.installedPaks().first(), expected);
         QTRY_VERIFY(visibleFocus(closePaks));
     };
+    // The card was clean when paused, but a different writer has replaced it.
+    QFile card(profile.filePath(QStringLiteral("paks/controller-1.mpk")));
+    const QByteArray foreignCard(32 * 1024, char(0x54));
+    QVERIFY(card.open(QIODevice::WriteOnly));
+    QCOMPARE(card.write(foreignCard), foreignCard.size());
+    card.close();
+    choosePak(1, QStringLiteral("removePak1"), PlayerModel::ControllerPak);
+    QTRY_VERIFY(player.saveConflict());
+    QCOMPARE(player.guestTicks(), beforeConflict);
+    QCOMPARE(readPak(), foreignCard);
+    press(closePaks);
+    QTRY_VERIFY(visibleFocus(paks));
+    QVERIFY(QFile::rename(card.fileName(), profile.filePath(QStringLiteral("external.mpk"))));
+    press(resume);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_VERIFY(!player.saveBlocked());
+    QTRY_COMPARE(readPak(), expectedPak);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto beforeRemoval = player.guestTicks();
+    press(paks);
+    QTRY_VERIFY(visibleFocus(closePaks));
     choosePak(1, QStringLiteral("removePak1"), PlayerModel::NoPak);
     QCOMPARE(player.guestTicks(), beforeRemoval);
     QCOMPARE(readPak(), expectedPak);

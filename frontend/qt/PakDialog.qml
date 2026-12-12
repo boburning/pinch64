@@ -21,7 +21,7 @@ Dialog {
     function actions() {
         const buttons = []
         for (let i = 0; i < pakPorts.count; ++i) {
-            const port = pakPorts.itemAt(i)
+            const port = pakPorts.itemAt(i) as PortSection
             if (port)
                 buttons.push(...port.buttons)
         }
@@ -56,6 +56,58 @@ Dialog {
             pakDialog.player.changePak(port, choice)
         }
         onActiveFocusChanged: if (activeFocus) Qt.callLater(pakDialog.revealFocusedAction)
+    }
+
+    component PortSection: ColumnLayout {
+        id: portSection
+        required property int index
+        readonly property bool empty: pakDialog.player.presence[index] === PlayerModel.Empty
+        readonly property int installed: pakDialog.player.installedPaks[index]
+        readonly property var buttons: [removeButton, controllerPakButton, rumblePakButton]
+        Layout.fillWidth: true
+        spacing: Theme.space
+
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("Controller %1 · %2").arg(portSection.index + 1)
+                .arg(portSection.empty ? qsTr("Empty in game")
+                    : portSection.installed === PlayerModel.ControllerPak ? qsTr("Controller Pak")
+                    : portSection.installed === PlayerModel.RumblePak ? qsTr("Rumble Pak") : qsTr("No Pak"))
+            color: Theme.text
+            font.weight: Font.DemiBold
+            wrapMode: Text.Wrap
+            Accessible.role: Accessible.Heading
+        }
+        Flow {
+            Layout.fillWidth: true
+            visible: !portSection.empty
+            spacing: Theme.space
+
+            PakAction {
+                id: removeButton
+                objectName: "removePak" + (port + 1)
+                port: portSection.index
+                choice: PlayerModel.NoPak
+                visible: portSection.installed !== PlayerModel.NoPak
+                text: qsTr("Remove Pak")
+            }
+            PakAction {
+                id: controllerPakButton
+                objectName: "insertControllerPak" + (port + 1)
+                port: portSection.index
+                choice: PlayerModel.ControllerPak
+                visible: portSection.installed === PlayerModel.NoPak
+                text: qsTr("Insert Controller Pak")
+            }
+            PakAction {
+                id: rumblePakButton
+                objectName: "insertRumblePak" + (port + 1)
+                port: portSection.index
+                choice: PlayerModel.RumblePak
+                visible: portSection.installed === PlayerModel.NoPak
+                text: qsTr("Insert Rumble Pak")
+            }
+        }
     }
 
     background: Rectangle {
@@ -111,57 +163,7 @@ Dialog {
                 id: pakPorts
                 model: pakDialog.player.installedPaks.length
 
-                ColumnLayout {
-                    id: portSection
-                    required property int index
-                    readonly property bool empty: pakDialog.player.presence[index] === PlayerModel.Empty
-                    readonly property int installed: pakDialog.player.installedPaks[index]
-                    readonly property var buttons: [removeButton, controllerPakButton, rumblePakButton]
-                    Layout.fillWidth: true
-                    spacing: Theme.space
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Controller %1 · %2").arg(portSection.index + 1)
-                            .arg(portSection.empty ? qsTr("Empty in game")
-                                : portSection.installed === PlayerModel.ControllerPak ? qsTr("Controller Pak")
-                                : portSection.installed === PlayerModel.RumblePak ? qsTr("Rumble Pak") : qsTr("No Pak"))
-                        color: Theme.text
-                        font.weight: Font.DemiBold
-                        wrapMode: Text.Wrap
-                        Accessible.role: Accessible.Heading
-                    }
-                    Flow {
-                        Layout.fillWidth: true
-                        visible: !portSection.empty
-                        spacing: Theme.space
-
-                        PakAction {
-                            id: removeButton
-                            objectName: "removePak" + (port + 1)
-                            port: portSection.index
-                            choice: PlayerModel.NoPak
-                            visible: portSection.installed !== PlayerModel.NoPak
-                            text: qsTr("Remove Pak")
-                        }
-                        PakAction {
-                            id: controllerPakButton
-                            objectName: "insertControllerPak" + (port + 1)
-                            port: portSection.index
-                            choice: PlayerModel.ControllerPak
-                            visible: portSection.installed === PlayerModel.NoPak
-                            text: qsTr("Insert Controller Pak")
-                        }
-                        PakAction {
-                            id: rumblePakButton
-                            objectName: "insertRumblePak" + (port + 1)
-                            port: portSection.index
-                            choice: PlayerModel.RumblePak
-                            visible: portSection.installed === PlayerModel.NoPak
-                            text: qsTr("Insert Rumble Pak")
-                        }
-                    }
-                }
+                PortSection {}
             }
         }
     }
