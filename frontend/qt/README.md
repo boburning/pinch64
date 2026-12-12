@@ -382,6 +382,12 @@ or resume to retry. A missing destination can be recreated. Other cards can
 still save. The file list stays out of diagnostic reports.
 
 Use a local profile. Pinch64 coordinates its own writers with advisory locks.
+On Linux, if the SDL desktop names the same save or card, both players
+lock the destination during comparison and publication. A first write or
+import briefly locks the directory. If another writer is busy, leave the
+game open for retry. Wait for both players to stop writing before moving
+files. Keep profile directories and links stable and leave lock and staging
+names to the players.
 An external edit during the check and replacement can still race the writer.
 Keep cloud sync and external save editors idle during play.
 

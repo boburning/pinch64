@@ -146,3 +146,88 @@ fn returning_to_the_original_guest_bytes_does_not_clear_a_conflict() {
     assert_eq!(fs::read(path).unwrap(), original);
     assert_eq!(fs::read(aside).unwrap(), external);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_publication_keeps_a_reverted_profile_save_pending() {
+    let scratch = scratch("desktop-save");
+    let paths = SavePaths::pak(&scratch.0, 0);
+    let path = paths.data.clone();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = [0x18; CONTROLLER_PAK_BYTES];
+    fs::write(&path, original).unwrap();
+    let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
+
+    let desktop = File::open(&path).unwrap();
+    desktop.try_lock().unwrap();
+    assert!(matches!(
+        card.sync(Some(&[0x19; CONTROLLER_PAK_BYTES])),
+        Err(FileFailure::Write(WriteStateError::BeforeReplacement(error)))
+            if error.kind() == io::ErrorKind::WouldBlock
+    ));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let winner = [0x20; CONTROLLER_PAK_BYTES];
+    pinch64_host::write_state(&path, &winner).unwrap();
+    drop(desktop);
+    assert!(matches!(
+        card.sync(Some(&original)),
+        Err(FileFailure::Conflict)
+    ));
+    let moved = scratch.0.join("moved.mpk");
+    fs::rename(&path, &moved).unwrap();
+    card.sync(Some(&original)).unwrap();
+    assert_eq!(fs::read(moved).unwrap(), winner);
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_first_publication_excludes_card_import_and_autosave() {
+    let scratch = scratch("desktop-first-save");
+    let profile = &scratch.0;
+    let source = profile.join("source.mpk");
+    let bytes = [0x42; CONTROLLER_PAK_BYTES];
+    fs::write(&source, bytes).unwrap();
+    let paths = SavePaths::pak(profile, 0);
+    let path = paths.data.clone();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let desktop = File::open(path.parent().unwrap()).unwrap();
+    desktop.try_lock().unwrap();
+    assert_eq!(import_card(profile, &source), Err(ImportError::Storage));
+    let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
+    assert!(matches!(
+        card.sync(Some(&bytes)),
+        Err(FileFailure::Write(WriteStateError::BeforeReplacement(error)))
+            if error.kind() == io::ErrorKind::WouldBlock
+    ));
+    assert!(!path.exists());
+    drop(desktop);
+    card.sync(Some(&bytes)).unwrap();
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn failed_comparison_cannot_hide_a_replacement_when_the_guest_reverts() {
+    let scratch = scratch("failed-comparison");
+    let paths = SavePaths::pak(&scratch.0, 0);
+    let path = paths.data.clone();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = [0xaa; CONTROLLER_PAK_BYTES];
+    fs::write(&path, original).unwrap();
+    let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
+
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        card.sync(Some(&[0xbb; CONTROLLER_PAK_BYTES])),
+        Err(FileFailure::Write(WriteStateError::BeforeReplacement(_)))
+    ));
+    fs::remove_dir(&path).unwrap();
+    let other = [0xcc; CONTROLLER_PAK_BYTES];
+    fs::write(&path, other).unwrap();
+    assert!(matches!(
+        card.sync(Some(&original)),
+        Err(FileFailure::Conflict)
+    ));
+    assert_eq!(fs::read(path).unwrap(), other);
+}

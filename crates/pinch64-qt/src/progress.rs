@@ -617,37 +617,43 @@ impl SaveFile {
                 .is_ok_and(|bytes| Some(bytes.as_slice()) == self.committed.as_deref())
     }
 
+    fn destination(&self) -> io::Result<Option<fs::Metadata>> {
+        match fs::symlink_metadata(&self.path) {
+            Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular progress file",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn sync(&mut self, bytes: Option<&[u8]>) -> Result<(), FileFailure> {
         let Some(bytes) =
             bytes.filter(|bytes| self.retry_sync || Some(*bytes) != self.committed.as_deref())
         else {
             return Ok(());
         };
-        // The profile lock coordinates Pinch64 instances. Also detect changes
-        // made between our writes by editors which do not take that lock.
-        // Moving the foreign version aside leaves a free destination for retry.
-        match fs::symlink_metadata(&self.path) {
-            Ok(metadata) if metadata.is_file() => {
-                if !self.published
-                    || metadata.len() != bytes.len() as u64
-                    || Some(read_file(&self.path, bytes.len())?.as_slice())
-                        != self.committed.as_deref()
-                {
-                    // A later guest field can revert to the old baseline before
-                    // retry. Keep checking until the conflict is resolved.
-                    self.retry_sync = true;
-                    return Err(FileFailure::Conflict);
-                }
-            }
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "expected a regular progress file",
-                )
-                .into());
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        // Any failure, including opening or comparing the destination, must
+        // survive a guest revert until the pending bytes have been confirmed.
+        self.retry_sync = true;
+        // The lifetime profile lock excludes other Qt sessions. The SDL
+        // desktop can name this same save explicitly. Coordinate with it
+        // before comparing bytes, without opening a substituted profile link.
+        #[cfg(target_os = "linux")]
+        let _publication = {
+            self.destination()?;
+            pinch64_host::lock_save_target(&self.path)?
+        };
+        // The destination may have changed before we acquired the lock.
+        if let Some(metadata) = self.destination()?
+            && (!self.published
+                || metadata.len() != bytes.len() as u64
+                || Some(read_file(&self.path, bytes.len())?.as_slice())
+                    != self.committed.as_deref())
+        {
+            return Err(FileFailure::Conflict);
         }
         let result = write_owned_state(&self.path, bytes);
         // Directory sync can fail *after* publication. Compare against the
