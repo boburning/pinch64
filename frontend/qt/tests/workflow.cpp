@@ -1196,9 +1196,9 @@ void Workflow::copyAndEndAfterFailedReturn()
             window->requestActivate();
     };
 
+    QVERIFY(picker->setProperty("selectedFile", fixture));
     press(open);
     QTRY_VERIFY(picker->property("visible").toBool());
-    QVERIFY(picker->setProperty("selectedFile", fixture));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     reactivateOffscreen();
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);

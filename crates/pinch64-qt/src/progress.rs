@@ -185,7 +185,7 @@ impl Progress {
         let ordinary = cartridge.as_ref().and_then(|file| file.committed.clone());
         let mut session = CartridgeSession::boot_image(image, ordinary, hardware, accessory)
             .map_err(|error| {
-                eprintln!("boot game: {error}");
+                report_error!("boot game: {error}");
                 if matches!(
                     error,
                     pinch64_host::CartridgeLoadError::Boot(
@@ -249,7 +249,7 @@ impl Progress {
             outputs.push(("Controller Pak lock", paths.lock.as_path()));
         }
         check_output_paths(&[("cartridge image", cartridge)], &outputs).map_err(|error| {
-            eprintln!("protect progress paths: {error}");
+            report_error!("protect progress paths: {error}");
             Problem::ReadSave
         })
     }
@@ -554,7 +554,7 @@ fn open_problem(error: io::Error, unreadable: Problem, busy: Problem) -> Problem
     if error.kind() == io::ErrorKind::WouldBlock {
         busy
     } else {
-        eprintln!("open progress storage: {error}");
+        report_error!("open progress storage: {error}");
         unreadable
     }
 }

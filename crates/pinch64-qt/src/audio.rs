@@ -341,7 +341,7 @@ impl DeviceOutput {
                 stream.0.resume()?;
                 Ok(stream)
             })
-            .inspect_err(|error| eprintln!("open playback: {error}"))
+            .inspect_err(|error| report_error!("open playback: {error}"))
             .ok();
         self.buffer
             .available
