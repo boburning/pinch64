@@ -1,0 +1,42 @@
+--- a/video_interface.cpp
++++ b/video_interface.cpp
+@@ -1351,31 +1351,31 @@
+ 		divot_image = std::move(aa_image);
+ 
+ 	// Scale pass
+-	bool is_final_pass = !downscale_steps || scaling_factor <= 1;
+-	bool serrate = (regs.status & VI_CONTROL_SERRATE_BIT) != 0;
++	// Native interlaced fields still need the final deinterlace pass
++	// when there is no downscale pass.
++	const bool downscale = downscale_steps && scaling_factor > 1;
++	const bool deinterlace = (regs.status & VI_CONTROL_SERRATE_BIT) && options.upscale_deinterlacing;
+ 
+ 	auto scale_image = scale_stage(*cmd, divot_image.get(),
+ 	                               regs, lines,
+ 	                               scaling_factor, degenerate, options,
+-	                               is_final_pass);
++	                               !downscale && !deinterlace);
+ 
+ 	auto src_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+ 
+-	if (!is_final_pass && scale_image)
++	if (downscale && scale_image)
+ 	{
+ 		cmd->image_barrier(*scale_image, src_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+ 		                   layout_to_stage(src_layout), layout_to_access(src_layout),
+ 		                   VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+ 
+-		is_final_pass = !serrate || !options.upscale_deinterlacing;
+-
+ 		scale_image = downscale_stage(*cmd, *scale_image, scaling_factor, downscale_steps,
+-									  options, is_final_pass);
++									  options, !deinterlace);
+ 
+ 		src_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+ 	}
+ 
+-	if (!is_final_pass && scale_image)
++	if (deinterlace && scale_image)
+ 	{
+ 		cmd->image_barrier(*scale_image, src_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+ 		                   layout_to_stage(src_layout), layout_to_access(src_layout),
