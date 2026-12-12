@@ -16,17 +16,36 @@ pub enum PakSpace {
     },
 }
 
+/// Raw directory fields for a note in a standard one-bank Controller Pak.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct PakNote {
+    /// Four-byte game code in on-card byte order.
+    pub game: [u8; 4],
+    /// Name in the Controller Pak character set.
+    pub name: [u8; 16],
+    /// Extension in the Controller Pak character set.
+    pub extension: [u8; 4],
+    /// Number of 256-byte blocks in the note, or zero for an empty slot.
+    pub blocks: u8,
+}
+
 const FIRST_DATA: usize = 5;
 const PAGES: usize = 128;
 const END: u16 = 1;
 const FREE: u16 = 3;
 
 /// Inspect the standard one-bank Controller Pak layout without mounting or
-/// repairing it. See docs/PERIPHERALS.md (NUS-004) and libdragon mempak.c
-/// at 98154dafd5ac50e74ee09a5de1035d24a53f54f0 for the on-card format.
-pub fn pak_space(card: &[u8; CONTROLLER_PAK_BYTES]) -> PakSpace {
+/// repairing it. The notes are in physical slot order. Every slot is empty
+/// when the image is blank or the allocation cannot be validated.
+///
+/// See docs/PERIPHERALS.md (NUS-004), libdragon src/joybus/mempak.c at
+/// 98154dafd5ac50e74ee09a5de1035d24a53f54f0 and libreultra src/io/controller.h
+/// at 1aca5c13ca041cef86f8dc194b727361dad9c09b for the on-card format.
+pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 16]) {
+    let empty_notes = [PakNote::default(); 16];
     if card.iter().all(|byte| *byte == 0) {
-        return PakSpace::Blank;
+        return (PakSpace::Blank, empty_notes);
     }
     let id = &card[0x20..0x40];
     let sum = id[..28].as_chunks::<2>().0.iter().fold(0u16, |sum, &pair| {
@@ -41,7 +60,7 @@ pub fn pak_space(card: &[u8; CONTROLLER_PAK_BYTES]) -> PakSpace {
             .iter()
             .any(|&offset| &card[offset..offset + 32] != id)
     {
-        return PakSpace::Unknown;
+        return (PakSpace::Unknown, empty_notes);
     }
 
     let table = &card[0x100..0x200];
@@ -51,7 +70,7 @@ pub fn pak_space(card: &[u8; CONTROLLER_PAK_BYTES]) -> PakSpace {
         .iter()
         .fold(0u8, |sum, pair| sum.wrapping_add(pair[1]));
     if table[1] != checksum || table != &card[0x200..0x300] {
-        return PakSpace::Unknown;
+        return (PakSpace::Unknown, empty_notes);
     }
 
     // Each data page must be either free or reachable from exactly one
@@ -59,42 +78,51 @@ pub fn pak_space(card: &[u8; CONTROLLER_PAK_BYTES]) -> PakSpace {
     let next = |page: usize| u16::from_be_bytes([table[2 * page], table[2 * page + 1]]);
     let mut used = [false; PAGES];
     let mut free_notes = 0;
-    for note in card[0x300..0x500].as_chunks::<32>().0 {
+    let mut notes = empty_notes;
+    let entries = card[0x300..0x500].as_chunks::<32>().0;
+    for (note, entry) in notes.iter_mut().zip(entries) {
         // libreultra osPfsDeleteFile clears the directory fields but
         // leaves reserved byte 9 alone (libdragon sets it to 3).
-        if note[..9] == [0; 9] && note[10..] == [0; 22] {
+        if entry[..9] == [0; 9] && entry[10..] == [0; 22] {
             free_notes += 1;
             continue;
         }
-        if note[..4] == [0; 4] || note[4..6] == [0; 2] || note[8] != 2 {
-            return PakSpace::Unknown;
+        if entry[..4] == [0; 4] || entry[4..6] == [0; 2] || entry[8] != 2 {
+            return (PakSpace::Unknown, empty_notes);
         }
-        let mut page = usize::from(u16::from_be_bytes([note[6], note[7]]));
+        let mut page = usize::from(u16::from_be_bytes([entry[6], entry[7]]));
         loop {
             if !(FIRST_DATA..PAGES).contains(&page) || used[page] {
-                return PakSpace::Unknown;
+                return (PakSpace::Unknown, empty_notes);
             }
             used[page] = true;
+            note.blocks += 1;
             match next(page) {
                 END => break,
                 other => page = usize::from(other),
             }
         }
+        note.game.copy_from_slice(&entry[..4]);
+        note.name.copy_from_slice(&entry[0x10..]);
+        note.extension.copy_from_slice(&entry[0x0c..0x10]);
     }
 
     let mut free_pages = 0;
     for (page, &allocated) in used.iter().enumerate().skip(FIRST_DATA) {
         if !allocated {
             if next(page) != FREE {
-                return PakSpace::Unknown;
+                return (PakSpace::Unknown, empty_notes);
             }
             free_pages += 1;
         }
     }
-    PakSpace::Formatted {
-        free_pages,
-        free_notes,
-    }
+    (
+        PakSpace::Formatted {
+            free_pages,
+            free_notes,
+        },
+        notes,
+    )
 }
 
 #[cfg(test)]

@@ -4,6 +4,10 @@ use super::*;
 
 type Card = [u8; CONTROLLER_PAK_BYTES];
 
+fn pak_space(card: &Card) -> PakSpace {
+    pak_directory(card).0
+}
+
 const ID_OFFSETS: [usize; 4] = [0x20, 0x60, 0x80, 0xc0];
 // A synthetic serial word (0x1234), device word 1 and bank/version word 0x01ff.
 // Their sum is 0x1434, with inverse checksum 0xfff2 - 0x1434 = 0xebbe.
@@ -52,44 +56,96 @@ fn link(card: &mut Card, page: u8, target: u8) {
 #[test]
 fn distinguishes_blank_formatted_and_unrecognized_images() {
     let mut raw = [0; CONTROLLER_PAK_BYTES];
-    assert_eq!(pak_space(&raw), PakSpace::Blank);
+    let empty = [PakNote::default(); 16];
+    assert_eq!(pak_directory(&raw), (PakSpace::Blank, empty));
     raw[CONTROLLER_PAK_BYTES - 1] = 1;
-    assert_eq!(pak_space(&raw), PakSpace::Unknown);
+    assert_eq!(pak_directory(&raw), (PakSpace::Unknown, empty));
     assert_eq!(
-        pak_space(&empty_formatted()),
-        PakSpace::Formatted {
-            free_pages: 123,
-            free_notes: 16,
-        }
+        pak_directory(&empty_formatted()),
+        (
+            PakSpace::Formatted {
+                free_pages: 123,
+                free_notes: 16,
+            },
+            empty,
+        )
     );
 }
 
 #[test]
-fn counts_fragmented_chains_and_a_full_card() {
+fn reads_raw_note_fields_and_counts_fragmented_chains_in_slot_order() {
     let mut card = empty_formatted();
     note(&mut card, 2, &[127, 8, 91]);
     note(&mut card, 13, &[42, 5]);
+    // Slot 2 uses the __OSDir offsets from libreultra's pinned controller.h.
+    // Give reserved bytes and all bytes of the extension distinct values.
+    card[0x340..0x360].copy_from_slice(&[
+        0x01, 0x4b, 0x80, 0x45, 0x50, 0x36, 0, 127, 2, 3, 0x55, 0xaa, 0x10, 0x00, 0x4e, 0xee, 0x1a,
+        0x29, 0x00, 0x42, 0xff, 0x0f, 0x55, 0x44, 0x9f, 0x20, 0x11, 0x00, 0x22, 0x33, 0x00, 0xf0,
+    ]);
     card.copy_within(0x100..0x200, 0x200);
+    let mut expected = [PakNote::default(); 16];
+    expected[2] = PakNote {
+        game: [0x01, 0x4b, 0x80, 0x45],
+        name: [
+            0x1a, 0x29, 0x00, 0x42, 0xff, 0x0f, 0x55, 0x44, 0x9f, 0x20, 0x11, 0x00, 0x22, 0x33,
+            0x00, 0xf0,
+        ],
+        extension: [0x10, 0x00, 0x4e, 0xee],
+        blocks: 3,
+    };
+    expected[13] = PakNote {
+        game: *b"NPQE",
+        name: [0x29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        extension: [0; 4],
+        blocks: 2,
+    };
     assert_eq!(
-        pak_space(&card),
-        PakSpace::Formatted {
-            free_pages: 118,
-            free_notes: 14,
-        }
+        pak_directory(&card),
+        (
+            PakSpace::Formatted {
+                free_pages: 118,
+                free_notes: 14,
+            },
+            expected,
+        )
     );
+}
 
-    let remaining: Vec<_> = (5..128)
-        .filter(|page| ![5, 8, 42, 91, 127].contains(page))
-        .collect();
-    note(&mut card, 15, &remaining);
+#[test]
+fn counts_the_last_slot_and_all_123_blocks() {
+    let mut card = empty_formatted();
+    let pages: Vec<_> = (5..128).collect();
+    note(&mut card, 15, &pages);
     card.copy_within(0x100..0x200, 0x200);
+    let (space, notes) = pak_directory(&card);
     assert_eq!(
-        pak_space(&card),
+        space,
         PakSpace::Formatted {
             free_pages: 0,
-            free_notes: 13,
+            free_notes: 15,
         }
     );
+    assert_eq!(notes[15].blocks, 123);
+    assert_eq!(notes[..15], [PakNote::default(); 15]);
+}
+
+#[test]
+fn withholds_valid_notes_if_a_later_entry_or_page_is_invalid() {
+    let mut card = empty_formatted();
+    note(&mut card, 0, &[5]);
+    note(&mut card, 15, &[6]);
+    card.copy_within(0x100..0x200, 0x200);
+    let empty = [PakNote::default(); 16];
+    assert_eq!(pak_directory(&card).1[0].blocks, 1);
+
+    entry(&mut card, 15)[8] = 0;
+    assert_eq!(pak_directory(&card), (PakSpace::Unknown, empty));
+
+    entry(&mut card, 15)[8] = 2;
+    link(&mut card, 127, 1);
+    card.copy_within(0x100..0x200, 0x200);
+    assert_eq!(pak_directory(&card), (PakSpace::Unknown, empty));
 }
 
 #[test]

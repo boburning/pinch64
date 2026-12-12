@@ -883,6 +883,21 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     PlayerModel retained(profile.path(), {});
     QVERIFY(retained.expansionRequested());
     QCOMPARE(retained.requestedPaks(), configured);
+    // Two one-block notes in slots 1 and 16, plus 121 free blocks.
+    QByteArray shared(32 * 1024, '\0');
+    for (int offset : {0x20, 0x60, 0x80, 0xc0})
+        shared.replace(offset + 24, 8, QByteArray::fromHex("000101000101fef1"));
+    for (int table : {0x100, 0x200}) {
+        shared[table + 1] = 109; // (121 * 3 + 2) mod 256
+        for (int page = 5; page < 128; ++page)
+            shared[table + 2 * page + 1] = page < 7 ? 1 : 3;
+    }
+    shared.replace(0x300, 19, QByteArray::fromHex("4e50514550360005020300001a000000291a24"));
+    shared.replace(0x4e0, 17, QByteArray::fromHex("0000004545350006020300000000000019"));
+    QFile sharedFile(profile.filePath(QStringLiteral("paks/controller-4.mpk")));
+    QVERIFY(sharedFile.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(sharedFile.write(shared), shared.size());
+    sharedFile.close();
     QVERIFY(window->setProperty("font", originalFont));
     window->resize(640, 440);
     player.openGame(fixture);
@@ -1072,6 +1087,24 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         QCOMPARE(accessible->role(), QAccessible::Paragraph);
         QCOMPARE(accessible->text(QAccessible::Name), label->property("text").toString());
     }
+    auto *note = visualItem(window->contentItem(), QStringLiteral("cardNote4"));
+    auto *nextNote = visualItem(window->contentItem(), QStringLiteral("nextNote4"));
+    QVERIFY(note && note->isVisible() && nextNote && nextNote->isVisible());
+    const auto first = QStringLiteral("Note 1 of 2 · PAK.A · Game NPQE · Blocks: 1");
+    QCOMPARE(note->property("text").toString(), first);
+    player.controllerCommand(PlayerModel::PreviousControl);
+    QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("removePak4"));
+    player.controllerCommand(PlayerModel::PreviousControl);
+    QTRY_VERIFY(visibleFocus(nextNote));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_COMPARE(note->property("text").toString(), QStringLiteral("Note 2 of 2 · 9 · Game 00000045 · Blocks: 1"));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_COMPARE(note->property("text").toString(), first);
+    QCOMPARE(player.guestTicks(), beforeConflict);
+    QVERIFY(sharedFile.open(QIODevice::ReadOnly));
+    QCOMPARE(sharedFile.readAll(), shared);
+    sharedFile.close();
+    closePaks->forceActiveFocus();
     const auto choosePak = [&](int steps, QString name, int expected) {
         for (int i = 0; i < steps; ++i)
             player.controllerCommand(PlayerModel::NextControl);

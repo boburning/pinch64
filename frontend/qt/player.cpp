@@ -23,6 +23,7 @@
 #include <QTemporaryFile>
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -510,6 +511,51 @@ QList<int> PlayerModel::cards() const
     return {std::begin(m_view.cards), std::end(m_view.cards)};
 }
 
+// Latin subset of the Controller Pak alphabet (libdragon mempak.c,
+// 98154dafd5ac50e74ee09a5de1035d24a53f54f0). Never treat card data as markup.
+template<std::size_t N>
+static QString noteText(const std::uint8_t (&bytes)[N])
+{
+    static constexpr char alphabet[] = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!\"#`*+,-./:=?@";
+    QString text;
+    for (const auto byte : bytes) {
+        if (!byte)
+            break;
+        if (byte >= 0x0f && byte <= 0x41)
+            text += QLatin1Char(alphabet[byte - 0x0f]);
+        else
+            text += QChar::ReplacementCharacter;
+    }
+    return text.trimmed();
+}
+
+QVariantList PlayerModel::cardNotes() const
+{
+    QVariantList cards;
+    for (std::size_t port = 0; port < std::size(m_view.notes); ++port) {
+        QStringList notes;
+        if (m_view.installedPaks[port] == ControllerPak) {
+            for (const auto &note : m_view.notes[port]) {
+                if (!note.blocks)
+                    continue;
+                auto name = noteText(note.name);
+                if (name.isEmpty())
+                    name = tr("Untitled");
+                const auto extension = noteText(note.extension);
+                if (!extension.isEmpty())
+                    name += QLatin1Char('.') + extension;
+                const QByteArray code(reinterpret_cast<const char *>(note.game), sizeof(note.game));
+                const auto game = std::all_of(code.cbegin(), code.cend(), [](char c) {
+                    return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+                }) ? QString::fromLatin1(code) : QString::fromLatin1(code.toHex().toUpper());
+                notes.append(tr("%1 · Game %2 · Blocks: %3").arg(name, game).arg(note.blocks));
+            }
+        }
+        cards.append(QVariant::fromValue(notes));
+    }
+    return cards;
+}
+
 QStringList PlayerModel::cardSpace() const
 {
     QStringList space;
@@ -755,6 +801,7 @@ void PlayerModel::poll(bool serviceIo)
         || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
         || !std::equal(std::begin(m_view.cards), std::end(m_view.cards), std::begin(old.cards))
         || !std::equal(std::begin(m_view.freePages), std::end(m_view.freePages), std::begin(old.freePages))
+        || std::memcmp(m_view.notes, old.notes, sizeof(m_view.notes)) != 0
         || !std::equal(std::begin(m_view.freeNotes), std::end(m_view.freeNotes), std::begin(old.freeNotes))
         || !std::equal(std::begin(m_view.installedPaks), std::end(m_view.installedPaks), std::begin(old.installedPaks))
         || m_view.copyNumber != old.copyNumber || m_view.copyFailed != old.copyFailed
