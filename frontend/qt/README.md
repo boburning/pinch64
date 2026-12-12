@@ -357,12 +357,13 @@ Only complete files matching their digest are recovery candidates. A copy
 identical to the active file may come from an interrupted replacement.
 The player always opens the active file.
 
-To recover, close both players. Copy the active file and the entire
-`.previous` folder somewhere safe before changing anything. Check the
-chosen copy's SHA-256 against its name. Move the active file aside and
-copy the selected raw bytes back under that exact active filename.
-Restoring a card rolls back every game on it. Keep separate copies for
-longer history or before starting a game that might format a card.
+Before recovery, close both players. Copy the active file and the entire
+`.previous` folder somewhere safe. Keep the original folder and file
+names. For a cartridge, use **Import cartridge save…** as described below.
+For a card, check the SHA-256 against the filename and use **Import card…**
+with **All files** to copy it into an unused slot. Restoring a card
+affects every game on it. Keep separate copies for longer history or
+before starting a game that might format a card.
 
 When saving needs attention, pause to see which cartridge save or card
 needs help. Free space on the profile drive if it is full. If a replacement
@@ -382,13 +383,18 @@ the profile files. This action does not preserve temporary states.
 To bring a cartridge save back, end all sessions using the game. Keep a
 backup of any existing profile save and move it out of the profile first.
 On Home, choose **Game setup → Import cartridge save…**. Select the original
-`.sav` from a completed copy, then select its matching game. For a ZIP with
-several games, choose the exact entry. The player stays on Home. Open the
-game normally after a successful import. Import cards separately.
+`.sav` from a completed copy or the `.raw` in the saved
+`<canonical-image-sha256>.sav.previous` folder. Then select the matching
+game. For a ZIP with several games, choose the exact entry. The player
+stays on Home. Open the game normally after a successful import. Import
+cards separately.
 
-Import checks the canonical game digest in the filename, the expected
-save size and the empty `complete` file beside the save. Use a trusted,
-unchanged copy. These checks cannot detect edits to the raw save bytes.
+Import checks the expected size and canonical game digest. For a completed
+copy it checks the save filename and the empty `complete` file beside it.
+For a previous generation it checks the enclosing folder name and the
+SHA-256 of the save bytes against the raw filename. Use a trusted copy.
+Renaming files and folders can misidentify a game, and completed copies
+do not include a content checksum.
 Import never replaces an existing save. It uses the profile save lock and
 requires hard link support just like card import. Keep the copy if storage
 confirmation fails and check the profile before playing.

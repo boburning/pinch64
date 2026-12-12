@@ -166,7 +166,7 @@ pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportErr
     Err(ImportError::Full)
 }
 
-/// Recover the selected game's cartridge save from a completed copy.
+/// Recover the selected game's cartridge save from a completed copy or retained generation.
 pub(crate) fn recover_cartridge(
     profile: &Path,
     game: &Path,
@@ -175,17 +175,32 @@ pub(crate) fn recover_cartridge(
 ) -> Result<(), RecoveryError> {
     let capacity = image.save_capacity().ok_or(RecoveryError::Invalid)?;
     let paths = SavePaths::cartridge(profile, image);
-    if !source.is_absolute() || source.file_name() != paths.data.file_name() {
+    if !source.is_absolute()
+        || !fs::symlink_metadata(source)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == capacity as u64)
+    {
         return Err(RecoveryError::Invalid);
     }
-    let receipt = source.with_file_name("complete");
-    for (path, size) in [(source, capacity), (receipt.as_path(), 0)] {
-        if !fs::symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == size as u64)
+
+    // An export identifies the game by filename and needs a receipt. A
+    // retained generation identifies it by the enclosing directory instead.
+    let receipt = if source.file_name() == paths.data.file_name() {
+        let receipt = source.with_file_name("complete");
+        if !fs::symlink_metadata(&receipt)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0)
         {
             return Err(RecoveryError::Invalid);
         }
-    }
+        Some(receipt)
+    } else {
+        let directory = source.parent().ok_or(RecoveryError::Invalid)?;
+        if directory.file_name() != paths.data.with_added_extension("previous").file_name()
+            || !fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Err(RecoveryError::Invalid);
+        }
+        None
+    };
 
     match fs::symlink_metadata(&paths.data) {
         Ok(_) => return Err(RecoveryError::Occupied),
@@ -204,13 +219,19 @@ pub(crate) fn recover_cartridge(
         .filter(|(_, path)| fs::metadata(path).is_ok_and(|metadata| metadata.is_file()))
     }));
     let lock_path = ("cartridge save lock", paths.lock.as_path());
-    let recovery_files = [("recovery save", source), ("completion receipt", &receipt)];
+    let mut recovery_files = vec![("recovery save", source)];
+    if let Some(receipt) = &receipt {
+        recovery_files.push(("completion receipt", receipt));
+    }
     check_output_paths(&protected, &[lock_path]).map_err(|_| RecoveryError::Storage)?;
     protected.push(lock_path);
     check_output_paths(&protected, &recovery_files).map_err(|_| RecoveryError::Invalid)?;
 
     let bytes = read_file(source, capacity).map_err(|_| RecoveryError::Invalid)?;
-    if bytes.len() != capacity {
+    if bytes.len() != capacity
+        || (receipt.is_none()
+            && source != source.with_file_name(pinch64_host::previous_save_name(&bytes)))
+    {
         return Err(RecoveryError::Invalid);
     }
     let _lock = paths.open_lock().map_err(|error| {

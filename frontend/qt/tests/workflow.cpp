@@ -1720,6 +1720,21 @@ void Workflow::importRecoverySave()
     QCOMPARE(readBytes(source.fileName()), original);
     QVERIFY(receipt.exists());
     QCOMPARE(receipt.size(), 0);
+
+    // Use the generation created by the guest above. Keep the advanced
+    // version separately and import through the same two picker actions.
+    const QDir history(savePath + QStringLiteral(".previous"));
+    const auto copies = history.entryList({QStringLiteral("*.raw")}, QDir::Files);
+    QCOMPARE(copies.size(), 1);
+    source.setFileName(history.filePath(copies.first()));
+    QCOMPARE(readBytes(source.fileName()), original);
+    const auto kept = recovery.filePath(QStringLiteral("kept.sav"));
+    QVERIFY(QFile::rename(savePath, kept));
+    selectRecoveryGame(fixture);
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
+    QCOMPARE(readBytes(savePath), original);
+    QCOMPARE(readBytes(kept), advanced);
+    QCOMPARE(readBytes(source.fileName()), original);
     QCOMPARE(readBytes(fixture.toLocalFile()), rom);
 }
 

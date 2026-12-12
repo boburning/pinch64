@@ -261,7 +261,8 @@ pub fn write_owned_save(
     Ok(())
 }
 
-fn generation_name(bytes: &[u8]) -> String {
+/// Filename for the raw previous generation of a profile save.
+pub fn previous_save_name(bytes: &[u8]) -> String {
     format!("pinch64-{}.raw", crate::sha256_hex(bytes))
 }
 
@@ -284,7 +285,7 @@ fn retain_previous(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
                 && fs::symlink_metadata(&directory)?.is_dir() => {}
         Err(error) => return Err(error),
     }
-    let copy = directory.join(generation_name(bytes));
+    let copy = directory.join(previous_save_name(bytes));
     match fs::symlink_metadata(&copy) {
         Ok(metadata)
             if metadata.is_file()
@@ -328,7 +329,7 @@ fn prune_previous(retained: &Path, size: usize) {
             && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size as u64)
             && let Ok(bytes) = read_generation(&path, size)
             && bytes.len() == size
-            && path == retained.with_file_name(generation_name(&bytes))
+            && path == retained.with_file_name(previous_save_name(&bytes))
         {
             let _ = fs::remove_file(path);
         }
