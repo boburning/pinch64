@@ -932,6 +932,7 @@ pub(crate) fn native_execution(stats: pinch64_core::NativeCpuStats) -> serde_jso
         "reference_retired": stats.reference_retired,
         "word_reads": stats.reads,
         "word_writes": stats.writes,
+        "doubleword_writes": stats.doubleword_writes,
         "compiled_regions": stats.compiled_regions,
         "compiled_bytes": stats.compiled_bytes,
         "compilation_ns": stats.compilation_ns as u64,
@@ -950,6 +951,18 @@ pub(crate) fn native_execution(stats: pinch64_core::NativeCpuStats) -> serde_jso
 mod tests {
     use super::*;
     use pinch64_core::{Access, GuestTime};
+
+    #[cfg(feature = "native-cpu")]
+    #[test]
+    fn native_store_counts_keep_access_widths_separate() {
+        let report = native_execution(pinch64_core::NativeCpuStats {
+            writes: 3,
+            doubleword_writes: 7,
+            ..Default::default()
+        });
+        assert_eq!(report["word_writes"], 3);
+        assert_eq!(report["doubleword_writes"], 7);
+    }
 
     #[test]
     fn rsp_unsupported_exit_has_its_own_pc_and_opcode() {

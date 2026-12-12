@@ -10,6 +10,7 @@ use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, d
 
 const MAX_INSTRUCTIONS: usize = 24;
 const REGION_SLOTS: usize = 32;
+mod fill;
 mod leaf;
 
 /// Process-local generated code for the opt-in CPU diagnostic. No entry points
@@ -32,6 +33,7 @@ pub struct NativeCpuStats {
     pub reference_retired: u64,
     pub reads: u64,
     pub writes: u64,
+    pub doubleword_writes: u64,
     pub compiled_regions: u64,
     pub compiled_bytes: u64,
     pub compilation_ns: u128,
@@ -75,6 +77,7 @@ struct Region {
 enum RegionData {
     None,
     Line(CacheLine),
+    Fill(fill::Fill),
     ReadOnly(Box<[ReadWord]>),
 }
 
@@ -119,9 +122,8 @@ impl Machine {
         let deadline = request
             .event_at
             .map_or(deadline, |at| deadline.min(at.ticks()));
-        let available = deadline
-            .saturating_sub(now.ticks().saturating_add(1))
-            .min(request.instruction_budget - retired);
+        let ticks = deadline.saturating_sub(now.ticks().saturating_add(1));
+        let available = ticks.min(request.instruction_budget - retired);
         if available < caller_len
             || self.devices.is_some()
             || self
@@ -230,7 +232,36 @@ impl Machine {
         };
         let limit = NonZeroU32::new((available / elapsed).min(u64::from(u32::MAX)) as u32)
             .expect("at least one iteration fits");
+        let mut stalls = 0;
         let (iterations, exit) = match &region.data {
+            RegionData::Fill(fill) => {
+                // The SD precedes the branch, so every admitted iteration
+                // pays the entire interlock before reaching its next edge.
+                let cost = if self.cpu_stall.is_some() {
+                    u64::from(crate::cpu_stall::UNCACHED_ACCESS)
+                } else {
+                    0
+                };
+                let bound = (ticks / (elapsed + cost)).min(u64::from(limit.get())) as u32;
+                if bound == 0 {
+                    engine.stats.observation_boundary += 1;
+                    return None;
+                }
+                let Some((start, count)) = fill.destination(self, bound) else {
+                    engine.stats.data_guard += 1;
+                    return None;
+                };
+                let (iterations, exit) = region.code.run(
+                    &mut self.cpu.gpr,
+                    &mut [0; dcache::LINE_BYTES],
+                    0,
+                    NonZeroU32::new(count).expect("an aligned doubleword fits"),
+                );
+                fill.commit(self, start, iterations);
+                engine.stats.doubleword_writes += u64::from(iterations);
+                stalls = cost * u64::from(iterations);
+                (iterations, exit)
+            }
             RegionData::Line(data) => {
                 let address = VirtualAddress(
                     self.cpu.gpr[data.base].wrapping_add_signed(i64::from(data.displacement)),
@@ -299,13 +330,13 @@ impl Machine {
                 prefix.target
             }
         };
-        // Every retired fetch and access was a cache hit. No other behavior
-        // could observe this span, and the next due tick still uses step().
+        // Random advances only on retirement. Guest time also includes
+        // stalls. The next due tick still uses step().
         self.cop0
             .as_mut()
             .expect("kernel profile")
             .advance_without_timer(now, count);
-        self.cpu.time = GuestTime::from_ticks(now.ticks() + count);
+        self.cpu.time = GuestTime::from_ticks(now.ticks() + count + stalls);
         self.stall_accrued = 0;
         engine.stats.entries += 1;
         engine.stats.iterations += iterations;
@@ -419,6 +450,11 @@ fn decode_loop(
     } else {
         None
     };
+    let fill = if side_exit.is_none() {
+        fill::Fill::extract(&mut operations)
+    } else {
+        None
+    };
     let mut registers_written = 0u32;
     let mut base_register = None;
     let mut min_displacement = i16::MAX;
@@ -464,7 +500,9 @@ fn decode_loop(
     if !arithmetic {
         return None;
     }
-    let data = if let Some(base) = base_register {
+    let data = if let Some(fill) = fill {
+        RegionData::Fill(fill)
+    } else if let Some(base) = base_register {
         let width = i32::from(max_displacement) - i32::from(min_displacement) + 4;
         if side_exit.is_some()
             || registers_written & (1 << base) != 0
