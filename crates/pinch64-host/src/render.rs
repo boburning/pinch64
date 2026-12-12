@@ -1339,13 +1339,14 @@ mod tests {
     }
 
     #[test]
-    fn separate_16_bit_images_share_a_pass() {
-        for ([first, second], fill) in [
-            (fill_then_depth_tested(RGBA16, 0x0020_0000), [0, 0]),
-            (coverage_then_decal(0x0020_0000), [0, 1]),
+    fn separate_rgba_images_share_a_pass() {
+        for ([first, second], fill, bytes) in [
+            (fill_then_depth_tested(RGBA16, 0x0020_0000), [0, 0], 2),
+            (coverage_then_decal(0x0020_0000), [0, 1], 2),
+            (fill_then_depth_tested(RGBA32, 0x0020_0000), [0xff, 0xff], 4),
         ] {
-            let (split, _) = replay(fill, &first, &second, 2, Passes::Split);
-            let (merged, flushes) = replay(fill, &first, &second, 2, Passes::Merged);
+            let (split, _) = replay(fill, &first, &second, bytes, Passes::Split);
+            let (merged, flushes) = replay(fill, &first, &second, bytes, Passes::Merged);
             assert_eq!(merged, split);
             assert_eq!(flushes, [false]);
         }

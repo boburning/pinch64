@@ -804,6 +804,13 @@ impl Dpc {
                 }
                 incoming
             });
+        // The host shares a renderer pass across submissions on the strength
+        // of this check, so deferred output must never meet an RDRAM-effecting
+        // write without it: every path without deferral publishes first.
+        debug_assert!(
+            !(deferred && rdram_access && footprint.is_none()),
+            "an RDRAM-effecting DPC write joined deferred output without a feedback check"
+        );
         // Feedback between deferred and incoming commands needs the
         // publication boundary immediate output has between them.
         if deferred
