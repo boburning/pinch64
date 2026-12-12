@@ -498,6 +498,106 @@ fn a_rate_change_within_a_request_keeps_both_rates_audio() {
 }
 
 #[test]
+fn startup_failures_report_the_stage_before_any_field_request() {
+    let scratch = Scratch::new("startup");
+    let rom = scratch.file("counter.z64", &sram_counter_image());
+    let missing = scratch.0.join("missing");
+    let truncated = scratch.file("truncated.z64", &[0x80, 0x37, 0x12, 0x40]);
+    let bad_input = scratch.file("bad.script", b"0 nonsense\n");
+    let save_out = scratch.file("export.sav", b"keep this export");
+    let scanout = scratch.0.join("absent.ppm");
+    let save_out_arg = save_out.to_str().unwrap();
+    let missing_arg = missing.to_str().unwrap();
+    let bad_input_arg = bad_input.to_str().unwrap();
+
+    let cases: &[(&str, &str, &Path, &[&str], &str)] = &[
+        (
+            "output_paths",
+            "error",
+            &rom,
+            &["--save", save_out_arg],
+            "--save and --save-out both name",
+        ),
+        (
+            "read_image",
+            "error",
+            &missing,
+            &[],
+            "cannot read cartridge image",
+        ),
+        (
+            "read_save",
+            "error",
+            &rom,
+            &["--save", missing_arg],
+            "cannot read save file",
+        ),
+        (
+            "boot",
+            "error",
+            &truncated,
+            &[],
+            "incomplete cartridge header or IPL3",
+        ),
+        (
+            "input",
+            "error",
+            &rom,
+            &["--input", bad_input_arg],
+            "expected `FIELD 0xBUTTONS X Y`",
+        ),
+        #[cfg(not(feature = "rdp"))]
+        ("renderer", "unsupported", &rom, &[], "--features rdp"),
+    ];
+    for &(stage, outcome, image, extra, diagnostic) in cases {
+        let mut args = vec![
+            "--fields",
+            "1",
+            "--save-out",
+            save_out_arg,
+            "--render",
+            "--scanout",
+            scanout.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let (output, json) = run_json(image, &args);
+        assert_eq!(output.status.code(), Some(1), "{stage}");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "format": "pinch64-cartridge-startup",
+                "version": 1,
+                "outcome": outcome,
+                "stage": stage,
+                "requests_attempted": 0,
+            }),
+            "{stage}"
+        );
+        let mut text_args = vec!["cartridge", "run"];
+        text_args.extend(args);
+        text_args.push(image.to_str().unwrap());
+        let text = pinch64(&text_args);
+        assert_eq!(text.status.code(), Some(1), "{stage}");
+        assert!(text.stdout.is_empty(), "{stage}");
+        assert_eq!(output.stderr, text.stderr, "{stage}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(diagnostic), "{stage}: {stderr}");
+        if stage != "renderer" {
+            assert!(
+                stderr.contains(scratch.0.to_str().unwrap()),
+                "{stage}: {stderr}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(&save_out).unwrap(),
+            b"keep this export",
+            "{stage}"
+        );
+        assert!(!scanout.exists(), "{stage}");
+    }
+}
+
+#[test]
 fn bad_arguments_are_rejected() {
     let scratch = Scratch::new("args");
     let rom = scratch.file("green.z64", &green_image());
@@ -528,6 +628,10 @@ fn bad_arguments_are_rejected() {
     }
     let output = pinch64(&["cartridge", "run", "--fields", "0", rom]);
     assert_eq!(output.status.code(), Some(2));
+    let json = pinch64(&["cartridge", "run", "--format", "json", "--fields", "0", rom]);
+    assert_eq!(json.status.code(), Some(2));
+    assert!(json.stdout.is_empty());
+    assert_eq!(json.stderr, output.stderr);
     let output = pinch64(&[
         "cartridge",
         "run",

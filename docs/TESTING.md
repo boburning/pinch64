@@ -554,10 +554,24 @@ no completed field when `--vi-memory` was requested,
 a `--scanout` file that was not written, because no field was scanned out
 or the write failed (`scanout_written` is `false`), or a `--save-out` file that
 was not written, because the image has no save board or the write failed
-(`save_written` is `false`); the reason is also written to stderr. An error
-before any field request, such as an unreadable image, no usable Vulkan device,
-or a `--save` file the board refuses, also exits 1 but prints no report. `--render` in a
-build without the `rdp` feature is such an error. Usage errors exit 2.
+(`save_written` is `false`); the reason is also written to stderr.
+
+A failure before the first request also exits 1. Text mode writes only to
+stderr. With `--format json`, stdout contains a separate startup result.
+For example, when the build lacks the requested renderer, the result is
+
+```json
+{"format":"pinch64-cartridge-startup","version":1,"outcome":"unsupported","stage":"renderer","requests_attempted":0}
+```
+
+Check `format` before interpreting a report. Startup stages are
+`output_paths` (destination checks), `read_image`, `read_save`, `boot`
+(including image or save rejection), `input` (script loading or validation)
+and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
+Other startup failures, including Vulkan initialization failures, give
+`error`. Details on stderr can include local paths. A halt during the first
+request still produces the ordinary run report. Usage errors exit 2 before
+either report is available.
 
 `--expansion-pak` and `--is-viewer` choose the session's launch hardware, as
 for `cartridge boot`. The Expansion Pak raises the renderer's guest RDRAM
