@@ -1929,10 +1929,19 @@ boundary. A buffer is bounded by 128 bytes and the current 2 KiB RDRAM row.
 CPU cache contents are independent of these writes. The nominal bus cost
 uses one address setup of `14 + LAT + 1` RCP clocks at the first address and
 each new `2^(PGS+2)`-byte cartridge page, and `PWD + RLS + 2` clocks per
-halfword. The cumulative deadline uses three half CPU ticks per RCP clock
-and retires each buffer at the first whole tick at or past the deadline.
-This models cartridge bus timing with guest ticks as the time coordinate.
-RDRAM service time and arbitration remain unqualified.
+halfword. ROM DMA also estimates service for each destination buffer. It
+charges four RCP clocks once at launch, six for a writeback burst and six
+when a later burst opens a 2 KiB row. A burst writes its published bytes at
+a nominal 350 MiB/s, rounded down to half CPU ticks.
+This is the destination-service estimate from [ares #2139](https://github.com/ares-emulator/ares/pull/2139)
+applied to Pinch64's existing cartridge page and buffer boundaries. Short
+[console captures](https://github.com/rasky/n64_pi_dma_test/tree/fea460b063f6f3069c67ff8c6c200455f2224db0/data)
+check the scale of the service cost. Masked-write timing, exact timing across
+longer transfers, simultaneous RDRAM arbitration and destination service
+timing for other PI transfer kinds remain unqualified.
+
+The cumulative deadline uses three half CPU ticks per RCP clock and commits
+each buffer at the first whole tick at or past the deadline.
 
 PI_STATUS reports DMA busy until the last write and then raises the local
 completion flag. Idle readback gives the advanced cartridge address, the
@@ -2577,9 +2586,16 @@ represented in the cartridge SI state.
 
 The one-byte PIF line-reset escape `fd` occupies the selected channel and
 advances to the next one. It has no reply header or data. The prepared
-layout records it through SI transfer and restore. The reference models
-the frame and RD64B completion. Wire pulse duration, device-specific
-reset effects, the TX bit-6 form, and send-only transfers remain uncovered.
+layout records it through SI transfer and restore. TX bit 6 requests the
+same line reset in a counted packet when bit 7 is clear. Configure advances
+by both low-six-bit lengths and keeps the packet offset. RD64B tests the
+live TX flags at that offset before reading the receive count. A counted
+reset leaves the RX flags and reply bytes intact, sends no command and
+does not sample input. Clearing bit 6 allows a later read to use the same
+offset without configuring again. See the SM5 [channel transfer](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L641-L658)
+and [send-count check](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L734-L755).
+The reference models the frame and RD64B completion. Wire pulse duration,
+device-specific reset effects and send-only transfers remain uncovered.
 See the [pinned SM5 parser](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L768-L830)
 and [pinned ares channel preparation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L98-L106).
 [Nintendo osContReset](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContReset.html) ·
@@ -2723,7 +2739,7 @@ parse. Each read takes the TX and RX lengths again from the bytes now at
 those offsets. Bytes elsewhere in PIF RAM, including at channels the
 parse skipped, do not change what runs. At a prepared offset:
 
-- TX bit 7 skips the channel at execution.
+- TX bit 7 skips the channel at execution. Otherwise bit 6 resets the line.
 - A `00 00` header sends and receives nothing and leaves PIF RAM as
   written. A rewrite of all zeros therefore reads back unchanged and
   samples no input.
@@ -2732,7 +2748,6 @@ parse skipped, do not change what runs. At a prepared offset:
 
 The modeled RD64B stops before effects on the shapes left unqualified:
 
-- a TX reset flag (bit 6);
 - a receive length with no transmitted command;
 - a packet that would reach the control byte or wrap past PIF RAM;
 - a packet that overlaps another prepared one.

@@ -369,7 +369,7 @@ QString PlayerModel::recoveryFeedback() const
 {
     switch (m_view.recovery) {
     case Imported: return tr("Cartridge save imported. Open the game to continue. Controller Paks are imported separately.");
-    case InvalidCopy: return tr("Choose the matching game and an unchanged save. Keep the .sav with its complete file or the .raw in its original .sav.previous folder.");
+    case InvalidCopy: return tr("Choose the matching game and an unchanged save. Keep the .sav with complete.sha256 or the older complete file or the .raw in its original .sav.previous folder.");
     case Occupied: return tr("This game already has a save or is in use. End other sessions and move any existing save to a safe place before importing.");
     case Storage: return tr("Couldn’t import the cartridge save. Check that the profile is writable and supports hard links.");
     case Unconfirmed: return tr("The save was created, but storage confirmation failed. Keep your copy and check the profile before playing.");
@@ -404,7 +404,7 @@ QString PlayerModel::importCard(const QUrl &source)
     case PinchCardImport::Imported:
         return tr("Copied to card %1. Choose Controller Pak on port %1 or insert the card from Pause.").arg(int(number));
     case PinchCardImport::Invalid:
-        return tr("Choose a separate 32 KiB raw Controller Pak file. Check read access to the file and profile.");
+        return tr("Choose a separate 32 KiB raw Controller Pak file. Keep recovery files unchanged in their original folders. Check read access to the file and profile.");
     case PinchCardImport::Full:
         return tr("No unused card is available. Close other sessions or use another profile.");
     case PinchCardImport::Unconfirmed:
@@ -455,12 +455,17 @@ QList<int> PlayerModel::gamePorts() const
     return {std::begin(m_view.gamePorts), std::end(m_view.gamePorts)};
 }
 
-QString PlayerModel::saveGamePort(int port, int mode)
+QList<int> PlayerModel::gamePaks() const
+{
+    return {std::begin(m_view.gamePaks), std::end(m_view.gamePaks)};
+}
+
+QString PlayerModel::saveGamePort(int port, int mode, bool pak)
 {
     if (!m_player || port < 0 || port >= 4 || mode < 0 || mode > 3)
         return tr("Choose a valid controller and mode.");
     const auto result = pinch_game_port(m_player.get(), borrowed(m_profile.toUtf8()),
-        std::size_t(port), std::uint32_t(mode));
+        std::size_t(port), std::uint32_t(mode), pak);
     poll(false);
     switch (result) {
     case PinchKeyChange::Saved: return {};
@@ -833,6 +838,8 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.expansionActive != old.expansionActive
         || m_view.cartridgeSave != old.cartridgeSave
         || m_view.sessionPorts != old.sessionPorts
+        || m_view.sessionPaks != old.sessionPaks
+        || !std::equal(std::begin(m_view.gamePaks), std::end(m_view.gamePaks), std::begin(old.gamePaks))
         || !std::equal(std::begin(m_view.gamePorts), std::end(m_view.gamePorts), std::begin(old.gamePorts))
         || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))
         || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))

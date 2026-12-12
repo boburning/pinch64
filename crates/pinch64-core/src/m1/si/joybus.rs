@@ -8,7 +8,7 @@ const CHANNELS: usize = 5;
 pub(super) const EEPROM_CHANNEL: usize = CHANNELS - 1;
 /// Controller ports 1–4 use Joybus channels 0–3.
 pub(super) const PORTS: usize = EEPROM_CHANNEL;
-pub(super) const TX_SKIP: u8 = 0x80;
+const TX_SKIP: u8 = 0x80;
 pub(super) const RX_TIMEOUT: u8 = 0x40;
 pub(super) const RESET_INFO: u8 = 0xff;
 /// Real-time clock status, block read and block write. Only a cartridge
@@ -70,8 +70,10 @@ pub(super) fn packets(
             // reaches the end of PIF RAM. Earlier channels stay prepared.
             break;
         }
-        if tx_header & TX_SKIP == 0 {
-            if tx == 0 || tx_header & TX_RESET != 0 {
+        // Both flags keep the counted window for later header edits.
+        // Neither sends a command unless the flag is cleared before RD64B.
+        if tx_header & (TX_SKIP | TX_RESET) == 0 {
+            if tx == 0 {
                 return None;
             }
             let command = *bytes.get(start + 2)?;
@@ -120,9 +122,9 @@ fn supported(
 /// The SM5 PIF keeps each channel's start offset and skip or reset status
 /// from the configure. At each read it takes the TX and RX lengths again
 /// from the bytes now at that offset. A `00 00` header sends and receives
-/// nothing. Pinch64 models the TX skip flag, the idle header and complete
-/// supported packets that do not overlap. It returns `None` for a TX
-/// reset flag, a receive without a command, or a packet that would reach
+/// nothing. Pinch64 models TX skip and line reset, the idle header and
+/// complete supported packets that do not overlap. It returns `None`
+/// for a receive without a command or a packet that would reach
 /// the control byte or wrap past PIF RAM.
 pub(super) fn prepared_packets(
     frame: &[u8; PIF_BYTES],
@@ -144,7 +146,10 @@ pub(super) fn prepared_packets(
             continue;
         }
         if tx_header & TX_RESET != 0 {
-            return None;
+            // SM5 joybusCopySendCount resets the line before copying the
+            // receive count or clearing its flags. Only this read resets.
+            *current = Channel::LineReset;
+            continue;
         }
         let tx = tx_header & LENGTH;
         let rx = *bytes.get(start + 1)? & LENGTH;

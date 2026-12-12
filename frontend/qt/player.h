@@ -40,6 +40,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePorts READ gamePorts NOTIFY statusChanged)
+    Q_PROPERTY(QList<int> gamePaks READ gamePaks NOTIFY statusChanged)
+    Q_PROPERTY(quint32 sessionPaks READ sessionPaks NOTIFY statusChanged)
     Q_PROPERTY(quint32 sessionPorts READ sessionPorts NOTIFY statusChanged)
     Q_PROPERTY(QList<int> presence READ presence NOTIFY statusChanged)
     Q_PROPERTY(QList<int> requestedPaks READ requestedPaks NOTIFY statusChanged)
@@ -113,8 +115,10 @@ public:
     bool expansionActive() const { return m_view.expansionActive; }
     bool cartridgeSave() const { return m_view.cartridgeSave; }
     QList<int> gamePorts() const;
+    QList<int> gamePaks() const;
+    quint32 sessionPaks() const { return m_view.sessionPaks; }
     quint32 sessionPorts() const { return m_view.sessionPorts; }
-    Q_INVOKABLE QString saveGamePort(int port, int mode);
+    Q_INVOKABLE QString saveGamePort(int port, int mode, bool pak = false);
     QList<int> presence() const;
     Q_INVOKABLE void setPresence(int port, Presence mode);
     QList<int> requestedPaks() const;

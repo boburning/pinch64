@@ -24,8 +24,8 @@
 
 use crate::gamepad::{self, Gamepads};
 use pinch64_core::{AudioBatch, ControllerState, PhysicalAddress};
-use pinch64_host::CartridgeSession;
-use pinch64_sdl::HostAudio;
+use pinch64_host::{CartridgeSession, CartridgeSnapshot};
+use pinch64_sdl::{HostAudio, diagnostic};
 use sdl3::JoystickSubsystem;
 use sdl3::gamepad::{Axis, Button};
 use sdl3::joystick::{
@@ -234,6 +234,8 @@ enum Command {
         timeline: u64,
         request: u64,
     },
+    Checkpoint(CheckpointRequest),
+    Restore(CheckpointRequest),
     Step {
         fields: u64,
     },
@@ -267,17 +269,28 @@ impl Quit {
     }
 }
 
-/// A validated cold restart awaiting the adapter's normal reset path.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointRequest {
+    session: String,
+    timeline: u64,
+    field: u64,
+    revision: u64,
+    request: u64,
+}
+
+/// A validated timeline replacement awaiting the adapter's normal path.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Reset {
+pub struct Transition {
     id: Value,
     request: u64,
+    pub restore: bool,
 }
 
 /// What the adapter does next.
 pub enum Next {
     /// Replace the timeline before serving any more requests.
-    Reset(Reset),
+    Transition(Transition),
     /// Run one field of the current step.
     Run,
     /// Pump SDL events, then serve again: a request waits for them.
@@ -301,6 +314,7 @@ pub struct Image {
 pub struct View<'a> {
     pub gamepads: Option<&'a mut Gamepads>,
     pub session: &'a CartridgeSession,
+    pub pending_write: bool,
     #[cfg(feature = "native-cpu")]
     pub native: Option<&'a pinch64_core::NativeCpu>,
     /// The next field to run.
@@ -317,6 +331,49 @@ pub struct View<'a> {
     pub files: &'a dyn Fn() -> Value,
     /// Save the presented image as BMP.
     pub screenshot: &'a mut dyn FnMut(&Path) -> Result<(), String>,
+}
+
+impl View<'_> {
+    fn engine(&self) -> &'static str {
+        #[cfg(feature = "native-cpu")]
+        if self.native.is_some() {
+            return "native";
+        }
+        "reference"
+    }
+}
+
+/// Read the current attachment on each request. A reset can replace the
+/// device and a failed rebuild can leave only a retained presentation frame.
+#[cfg(feature = "rdp")]
+fn renderer_status(session: &CartridgeSession) -> Value {
+    let Some(device) = session.renderer_device() else {
+        let status = if session.renderer_recovery_pending() {
+            "recovery_pending"
+        } else {
+            "unavailable"
+        };
+        return json!({ "status": status });
+    };
+    json!({
+        "status": "attached",
+        "backend": "parallel-rdp-vulkan",
+        "rdram_imported": device.rdram_imported,
+        "device": {
+            "name": device.device_name,
+            "api_version": device.api_version,
+            "vendor_id": device.vendor_id,
+            "device_id": device.device_id,
+            "device_type": device.device_type,
+            "driver_id": device.driver_id,
+            "driver_version": device.driver_version,
+        },
+    })
+}
+
+#[cfg(not(feature = "rdp"))]
+fn renderer_status(_: &CartridgeSession) -> Value {
+    json!({ "status": "not_built" })
 }
 
 /// Audio as `observe` reports it, by stage.
@@ -472,6 +529,12 @@ pub struct Control {
     identity: Value,
     session: String,
     last_reset: Option<Value>,
+    last_restore: Option<Value>,
+    // Independent of F5/F7. Keep the renderer and machine snapshot off
+    // the adapter loop's stack and expose only its capture receipt.
+    slot: Option<Box<CartridgeSnapshot>>,
+    revision: u64,
+    checkpoint: Option<Value>,
     client: Option<Client>,
 }
 
@@ -532,7 +595,7 @@ impl Endpoint {
                 let _ = std::fs::remove_file(file);
                 format!("cannot write {}: {e}", file.display())
             })?;
-        eprintln!("control: listening on {address} (see {})", file.display());
+        diagnostic!("control: listening on {address} (see {})", file.display());
         Ok(Self {
             listener,
             file: file.to_path_buf(),
@@ -561,6 +624,10 @@ impl Control {
             // A public run identifier, independent of the endpoint token.
             session: token(),
             last_reset: None,
+            last_restore: None,
+            slot: None,
+            revision: 0,
+            checkpoint: None,
             client: None,
         }
     }
@@ -573,7 +640,7 @@ impl Control {
         if let Some(client) = self.client.as_mut()
             && !client.read()
         {
-            eprintln!("control: the client disconnected");
+            diagnostic!("control: the client disconnected");
             self.disconnect(view.gamepads.as_deref_mut(), "disconnected");
             // Its pads leave SDL at the next event pump.
             return Next::Pump;
@@ -632,7 +699,7 @@ impl Control {
                 Ok((stream, _)) => stream,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return,
                 Err(e) => {
-                    eprintln!("control: cannot accept a client: {e}");
+                    diagnostic!("control: cannot accept a client: {e}");
                     return;
                 }
             };
@@ -656,7 +723,7 @@ impl Control {
                 ));
                 continue;
             }
-            eprintln!("control: a client connected");
+            diagnostic!("control: a client connected");
             self.client = Some(client);
         }
     }
@@ -691,6 +758,7 @@ impl Control {
             self.disconnect(view.gamepads.as_deref_mut(), "no hello");
             return Next::Pump;
         }
+        let restoring = matches!(command, Command::Restore(_));
         let result = match command {
             Command::Hello { .. } if client.hello => Err("`hello` was already accepted".into()),
             Command::Hello { token } => {
@@ -706,7 +774,10 @@ impl Control {
                 reply["field"] = json!(view.field);
                 reply["timeline"] = json!(view.timeline);
                 reply["max_step"] = json!(MAX_STEP);
+                reply["checkpoints"] = json!(true);
                 reply["quit_completion"] = json!(true);
+                reply["engine"] = json!(view.engine());
+                reply["renderer"] = renderer_status(view.session);
                 reply["ports"] = ports_json(view.gamepads.as_deref(), &client.pads);
                 reply["focus"] = json!(view.focus);
                 Ok(reply)
@@ -772,13 +843,57 @@ impl Control {
                 } else if timeline != view.timeline {
                     Err(format!("reset needs current timeline {}", view.timeline))
                 } else {
-                    return Next::Reset(Reset { id, request });
+                    return Next::Transition(Transition {
+                        id,
+                        request,
+                        restore: false,
+                    });
+                }
+            }
+            Command::Checkpoint(boundary) | Command::Restore(boundary) => {
+                if boundary.session != self.session {
+                    Err("checkpoint names a different session".into())
+                } else if boundary.timeline != view.timeline {
+                    Err(format!("expected current timeline {}", view.timeline))
+                } else if boundary.field != view.field {
+                    Err(format!("expected current field {}", view.field))
+                } else if boundary.revision != self.revision {
+                    Err(format!(
+                        "expected current checkpoint revision {}",
+                        self.revision
+                    ))
+                } else if restoring {
+                    if self.slot.is_none() {
+                        Err("no checkpoint in this session".into())
+                    } else if view.pending_write {
+                        Err("restore refused while a save write is pending".into())
+                    } else {
+                        return Next::Transition(Transition {
+                            id,
+                            request: boundary.request,
+                            restore: true,
+                        });
+                    }
+                } else if let Some(snapshot) = view.session.snapshot() {
+                    self.slot = Some(Box::new(snapshot));
+                    self.revision += 1;
+                    self.checkpoint = Some(json!({
+                        "session": self.session, "request": boundary.request,
+                        "timeline": view.timeline, "field": view.field,
+                        "revision": self.revision,
+                        "guest_ticks": view.session.machine().observe_cpu().time.ticks(),
+                    }));
+                    Ok(json!({ "checkpoint": self.checkpoint }))
+                } else {
+                    Err("checkpoint unavailable at this renderer boundary".into())
                 }
             }
             Command::Observe => {
                 let mut reply = observe(view, &client.pads);
                 reply["session"] = json!(self.session);
                 reply["last_reset"] = json!(self.last_reset);
+                reply["checkpoint"] = json!(self.checkpoint);
+                reply["last_restore"] = json!(self.last_restore);
                 Ok(reply)
             }
             Command::ReadMemory { address, length } => {
@@ -834,24 +949,47 @@ impl Control {
         Next::Idle
     }
 
+    pub fn checkpoint(&self) -> &CartridgeSnapshot {
+        self.slot.as_deref().expect("validated restore")
+    }
+
     /// Keep the receipt even if the client goes away before reading it.
-    pub fn reset_completed(
+    pub fn transition_completed(
         &mut self,
-        reset: Reset,
+        action: Transition,
         session: &CartridgeSession,
         field: u64,
         timeline: u64,
+        applied: bool,
     ) {
-        self.last_reset = Some(json!({
+        if !applied {
+            if let Some(client) = self.client.as_mut() {
+                client.send(failure(
+                    action.id,
+                    "checkpoint restore failed. Check renderer and halt status before retrying"
+                        .into(),
+                ));
+            }
+            return;
+        }
+        let mut receipt = json!({
             "session": self.session,
-            "request": reset.request,
+            "request": action.request,
             "field": field,
             "timeline": timeline,
             "guest_ticks": session.machine().observe_cpu().time.ticks(),
             "halted": session.halted().map(|halt| format!("{halt:?}")),
-        }));
+        });
+        let name = if action.restore {
+            receipt["revision"] = json!(self.revision);
+            self.last_restore = Some(receipt.clone());
+            "restore"
+        } else {
+            self.last_reset = Some(receipt.clone());
+            "reset"
+        };
         if let Some(client) = self.client.as_mut() {
-            client.send(json!({ "id": reset.id, "ok": true, "reset": self.last_reset }));
+            client.send(json!({ "id": action.id, "ok": true, (name): receipt }));
         }
     }
 
@@ -971,7 +1109,7 @@ impl Control {
         let count = client.pads.len();
         client.pads.clear();
         if count > 0 {
-            eprintln!("control: detached {count} virtual pad(s) ({why})");
+            diagnostic!("control: detached {count} virtual pad(s) ({why})");
         }
         Some(client)
     }
@@ -1050,6 +1188,8 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
         "field": view.field,
         "timeline": view.timeline,
         "guest_ticks": view.session.machine().observe_cpu().time.ticks(),
+        "engine": view.engine(),
+        "renderer": renderer_status(view.session),
         "focus": view.focus,
         "halted": view.halted,
         "image": view.image.map(|image| image.serial),

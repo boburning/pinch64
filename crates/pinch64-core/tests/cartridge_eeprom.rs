@@ -1222,11 +1222,21 @@ fn a_direct_edit_runs_the_lengths_now_at_the_prepared_offset() {
 
 #[test]
 fn joybus_tx_skip_preserves_reply_bytes_and_can_be_cleared_without_reparsing() {
+    check_tx_flag(0x80);
+}
+
+#[test]
+fn joybus_counted_reset_keeps_the_window_without_polling_or_writing_eeprom() {
+    // The reset flag acts on the line before the PIF can send a command.
+    check_tx_flag(0x40);
+}
+
+fn check_tx_flag(flag: u8) {
     // PIF-NUS rev 5759 masks the TX count during preparation and checks bit
-    // 7 at RD64B execution. Pinned ares checks it before resetting RX flags.
+    // 7 at RD64B execution. SM5 then checks bit 6 before clearing RX flags.
     let enable_poll = [
         0x3c0b_bfc0, // lui t3, $bfc0
-        0x3c0c_01c4, // lui t4, $01c4, clear skip but keep both length bytes
+        0x3c0c_01c4, // lui t4, $01c4, clear flag but keep both length bytes
         0x358c_0133, // ori t4, t4, $0133, poll command and response marker
         0xad6c_07c0, // sw t4, PIF_RAM, edit prepared TX header
         0,           // wait for WR4B completion
@@ -1236,11 +1246,11 @@ fn joybus_tx_skip_preserves_reply_bytes_and_can_be_cleared_without_reparsing() {
     let mut machine =
         Machine::load_cartridge_test_program_with_eeprom(cartridge(&program), ENTRY, save).unwrap();
     let mut frame = [0xff; 64];
-    frame[..7].copy_from_slice(&[0x81, 0xc4, 1, 0x33, 0x44, 0x55, 0x66]); // skipped poll
-    frame[7..9].copy_from_slice(&[0x80, 0xc0]); // skip consumes an empty packet and channel
+    frame[..7].copy_from_slice(&[flag | 1, 0xc4, 1, 0x33, 0x44, 0x55, 0x66]);
+    frame[7..9].copy_from_slice(&[flag, 0xc0]); // an empty packet still occupies a channel
     frame[9..15].copy_from_slice(&[1, 3, 0, 0x3c, 0x4d, 0x5e]); // missing port 3
     frame[15] = 0; // skip port 4
-    frame[16..29].copy_from_slice(&[0x8a, 0xc1, 5, 0x23, 1, 2, 3, 4, 5, 6, 7, 8, 0xde]);
+    frame[16..29].copy_from_slice(&[flag | 10, 0xc1, 5, 0x23, 1, 2, 3, 4, 5, 6, 7, 8, 0xde]);
     frame[29] = 0xfe;
     frame[63] = 1;
     write_frame(&mut machine, frame);
@@ -1294,29 +1304,18 @@ fn joybus_abandons_a_header_without_room_for_its_rx_length() {
 }
 
 #[test]
-fn joybus_rejects_the_unsupported_counted_reset() {
+fn counted_reset_does_not_require_a_supported_command() {
     let mut reset = [0xff; 64];
-    reset[..6].copy_from_slice(&[0x41, 3, 0, 0, 0, 0]);
+    reset[..7].copy_from_slice(&[0x41, 3, 0x7d, 0, 0, 0, 0xfe]);
     reset[63] = 1;
     let mut machine = Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
     write_frame(&mut machine, reset);
-    run(&mut machine, 5);
-    let before = machine.state_digest();
+    run(&mut machine, 13);
+    reset[63] = 0;
     assert_eq!(
-        machine.run(RunRequest {
-            instruction_budget: 1,
-            stop_at: None,
-            event_at: None
-        }),
-        RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a480_0010),
-                access: Access::Store,
-            },
-            retired: 0,
-        }
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(&reset[..])
     );
-    assert_eq!(machine.state_digest(), before);
 }
 
 #[test]

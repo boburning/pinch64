@@ -57,6 +57,12 @@ qsizetype nonzeroAudioBytes(const QString &path)
     return std::count_if(bytes.cbegin(), bytes.cend(), [](char byte) { return byte != 0; });
 }
 
+QByteArray receiptEntry(const QByteArray &bytes, const QString &name)
+{
+    return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()
+        + "  " + name.toLatin1() + '\n';
+}
+
 void press(QQuickItem *button)
 {
     QVERIFY(button && button->isVisible() && button->isEnabled());
@@ -193,6 +199,7 @@ void Workflow::titlePorts()
         player.setPresence(2, PlayerModel::Connected);
         player.setRequestedPak(1, PlayerModel::ControllerPak);
         player.saveSetup();
+        QVERIFY(!player.saveGamePort(2, PlayerModel::RumblePak, true).isEmpty());
         QVERIFY(!player.saveGamePort(1, PlayerModel::Auto).isEmpty());
         player.openGame(fixture);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
@@ -201,6 +208,8 @@ void Workflow::titlePorts()
         player.pause();
         QTRY_COMPARE(player.phase(), PlayerModel::Paused);
         QVERIFY(player.saveGamePort(1, PlayerModel::Auto).isEmpty());
+        QVERIFY(player.saveGamePort(2, PlayerModel::RumblePak, true).isEmpty());
+        QCOMPARE(player.installedPaks()[2], PlayerModel::NoPak);
         QCOMPARE(player.presence(), defaults);
         QCOMPARE(player.installedPaks()[1], PlayerModel::NoPak);
         player.endSession();
@@ -213,10 +222,16 @@ void Workflow::titlePorts()
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
         QCOMPARE(player.presence(), defaults);
         QCOMPARE(player.gamePorts()[1], 3);
+        QCOMPARE(player.gamePaks()[2], 3);
+        QCOMPARE(player.installedPaks()[2], PlayerModel::NoPak);
         player.endSession();
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
-        player.openGame(fixture);
+        player.openGame(QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE"))));
+        QTRY_COMPARE(player.archiveGames().size(), 2);
+        player.selectGame(1);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+        QCOMPARE(player.gamePaks()[2], PlayerModel::RumblePak);
+        QCOMPARE(player.installedPaks()[2], PlayerModel::RumblePak);
         const QList<int> resolved{0, 0, 1, 0};
         QCOMPARE(player.presence(), resolved);
         QCOMPARE(player.installedPaks()[1], PlayerModel::ControllerPak);
@@ -224,13 +239,17 @@ void Workflow::titlePorts()
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
         QCOMPARE(player.presence(), defaults);
         player.setPresence(1, PlayerModel::Connected);
+        player.setRequestedPak(2, PlayerModel::NoPak);
         player.openGame(fixture);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
         QCOMPARE(player.presence()[1], PlayerModel::Connected);
         QCOMPARE(player.gamePorts()[1], PlayerModel::Auto);
+        QCOMPARE(player.gamePaks()[2], PlayerModel::RumblePak);
+        QCOMPARE(player.installedPaks()[2], PlayerModel::NoPak);
         player.pause();
         QTRY_COMPARE(player.phase(), PlayerModel::Paused);
         QVERIFY(player.saveGamePort(1, 3).isEmpty());
+        QVERIFY(player.saveGamePort(2, 3, true).isEmpty());
         player.endSession();
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
     }
@@ -238,6 +257,8 @@ void Workflow::titlePorts()
     inherited.openGame(fixture);
     QTRY_COMPARE_WITH_TIMEOUT(inherited.phase(), PlayerModel::Playing, 15000);
     QCOMPARE(inherited.presence(), defaults);
+    QCOMPARE(inherited.gamePaks()[2], 3);
+    QCOMPARE(inherited.installedPaks()[2], PlayerModel::NoPak);
     QCOMPARE(inherited.installedPaks()[1], PlayerModel::NoPak);
     inherited.endSession();
     QTRY_COMPARE(inherited.phase(), PlayerModel::Home);
@@ -479,7 +500,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     auto *closeControllers = item(window, "closeControllerDialog");
     QTRY_VERIFY(closeControllers && visibleFocus(closeControllers));
     // Skip any physical assignment controls before the next-launch choices.
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 8; ++i)
         player.controllerCommand(PlayerModel::PreviousControl);
     QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("gamePort1"));
     QTRY_VERIFY(visibleFocus(window->activeFocusItem()));
@@ -499,6 +520,15 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.gamePorts().first(), PlayerModel::Connected);
     QCOMPARE(player.presence().first(), PlayerModel::Auto);
     QVERIFY(player.saveGamePort(0, 3).isEmpty());
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("gamePak1"));
+    QTRY_VERIFY(visibleFocus(window->activeFocusItem()));
+    QTest::keyClick(window, Qt::Key_Space);
+    QCOMPARE(player.gamePaks().first(), PlayerModel::NoPak);
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QCOMPARE(player.gamePaks().first(), PlayerModel::ControllerPak);
+    QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
+    QVERIFY(player.saveGamePort(0, 3, true).isEmpty());
     const auto assignments = player.gamepadRevision();
     QVERIFY(!player.swapGamepads(0, 0, assignments));
     QCOMPARE(player.gamepadRevision(), assignments);
@@ -1158,11 +1188,26 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(copyButton));
     QTRY_VERIFY(player.copyFeedback().contains(QStringLiteral("Pinch64-copy-1")));
     const QDir copyDir(QDir(destination).filePath(QStringLiteral("Pinch64-copy-1")));
-    QVERIFY(copyDir.exists(QStringLiteral("complete")));
-    QFile recovered(copyDir.filePath(QStringLiteral("controller-1.mpk")));
-    QVERIFY(recovered.open(QIODevice::ReadOnly));
-    QCOMPARE(recovered.readAll(), expectedPak);
-    QVERIFY(copyDir.exists(QString::fromLatin1(digest) + QStringLiteral(".sav")));
+    const auto saveName = QString::fromLatin1(digest) + QStringLiteral(".sav");
+    committed[3] = 3; // This boot advanced the cartridge save once more.
+    const auto verifyCopy = [&](const QString &name, const QByteArray &bytes) {
+        QFile recovered(copyDir.filePath(name));
+        QVERIFY(recovered.open(QIODevice::ReadOnly));
+        QCOMPARE(recovered.readAll(), bytes);
+    };
+    const auto card1 = QStringLiteral("controller-1.mpk");
+    const auto card2 = QStringLiteral("controller-2.mpk");
+    const auto card4 = QStringLiteral("controller-4.mpk");
+    const QByteArray blank(32 * 1024, '\0');
+    verifyCopy(saveName, committed);
+    verifyCopy(card1, expectedPak);
+    verifyCopy(card2, blank);
+    verifyCopy(card4, shared);
+    QFile receipt(copyDir.filePath(QStringLiteral("complete.sha256")));
+    QVERIFY(receipt.open(QIODevice::ReadOnly));
+    QCOMPARE(receipt.readAll(), QByteArray("Pinch64 copy 2\n") + receiptEntry(committed, saveName)
+        + receiptEntry(expectedPak, card1) + receiptEntry(blank, card2) + receiptEntry(shared, card4) + "end\n");
+    QVERIFY(!copyDir.exists(QStringLiteral("complete")));
     QVERIFY(player.saveConflict());
     QCOMPARE(readPak(), foreignCard);
     QCOMPARE(player.guestTicks(), beforeConflict);
@@ -1269,6 +1314,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(controllers);
     QTRY_VERIFY(visibleFocus(closeControllers));
     QCOMPARE(player.gamePorts().first(), 4);
+    QCOMPARE(player.gamePaks().first(), 4);
+    QVERIFY(!player.saveGamePort(0, PlayerModel::ControllerPak, true).isEmpty());
     QTRY_VERIFY(controllerFeedback->isVisible() && feedbackInView());
     QVERIFY(!player.saveGamePort(0, PlayerModel::Empty).isEmpty());
     QVERIFY(damaged.open(QIODevice::ReadOnly));
@@ -1581,9 +1628,9 @@ void Workflow::copyAndEndAfterFailedReturn()
     const QDir copy(recovery.filePath(QStringLiteral("Pinch64-copy-1")));
     QCOMPARE(readBytes(copy.filePath(saveName)), expectedSave);
     QCOMPARE(readBytes(copy.filePath(cardName)), expectedCard);
-    QFile receipt(copy.filePath(QStringLiteral("complete")));
-    QVERIFY(receipt.open(QIODevice::ReadOnly));
-    QCOMPARE(receipt.size(), 0);
+    QCOMPARE(readBytes(copy.filePath(QStringLiteral("complete.sha256"))), QByteArray("Pinch64 copy 2\n")
+        + receiptEntry(expectedSave, saveName) + receiptEntry(expectedCard, cardName) + "end\n");
+    QVERIFY(!copy.exists(QStringLiteral("complete")));
     QCOMPARE(readBytes(savePath), foreignSave);
     QCOMPARE(readBytes(cardPath), foreignCard);
     QCOMPARE(readBytes(fixture.toLocalFile()), rom);
@@ -1620,8 +1667,10 @@ void Workflow::importRecoverySave()
     QVERIFY(source.open(QIODevice::WriteOnly | QIODevice::NewOnly));
     QCOMPARE(source.write(original), original.size());
     source.close();
-    QFile receipt(copy.filePath(QStringLiteral("complete")));
+    QFile receipt(copy.filePath(QStringLiteral("complete.sha256")));
+    const auto expectedReceipt = QByteArray("Pinch64 copy 2\n") + receiptEntry(original, saveName) + "end\n";
     QVERIFY(receipt.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(receipt.write(expectedReceipt), expectedReceipt.size());
     receipt.close();
 
     PlayerModel player(profile.path(), {});
@@ -1662,6 +1711,11 @@ void Workflow::importRecoverySave()
         reactivateOffscreen();
     };
 
+    selectRecoveryGame(alternate);
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Choose the matching")));
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(saves.entryList({QStringLiteral("*.sav")}, QDir::Files).isEmpty());
+
     selectRecoveryGame(archive);
     QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
     QTRY_VERIFY(chooser->property("visible").toBool() && archiveGames->hasActiveFocus());
@@ -1674,10 +1728,23 @@ void Workflow::importRecoverySave()
     QTRY_VERIFY(visibleFocus(open));
     QVERIFY(!QFile::exists(savePath));
 
-    selectRecoveryGame(alternate);
+    // An edited save still has the matching name and size.
+    auto corrupted = original;
+    corrupted[4] = 0x35;
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    QCOMPARE(source.write(corrupted), original.size());
+    source.close();
+    selectRecoveryGame(fixture);
     QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Choose the matching")));
     QCOMPARE(player.phase(), PlayerModel::Home);
+    QTRY_VERIFY(notice->isVisible());
+    QCOMPARE(notice->property("text").toString(), player.recoveryFeedback());
     QVERIFY(saves.entryList({QStringLiteral("*.sav")}, QDir::Files).isEmpty());
+    QCOMPARE(readBytes(source.fileName()), corrupted);
+    QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    QCOMPARE(source.write(original), original.size());
+    source.close();
 
     selectRecoveryGame(archive);
     QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
@@ -1718,8 +1785,7 @@ void Workflow::importRecoverySave()
     QCOMPARE(player.phase(), PlayerModel::Home);
     QCOMPARE(readBytes(savePath), advanced);
     QCOMPARE(readBytes(source.fileName()), original);
-    QVERIFY(receipt.exists());
-    QCOMPARE(receipt.size(), 0);
+    QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
 
     // Use the generation created by the guest above. Keep the advanced
     // version separately and import through the same two picker actions.
@@ -1735,6 +1801,19 @@ void Workflow::importRecoverySave()
     QCOMPARE(readBytes(savePath), original);
     QCOMPARE(readBytes(kept), advanced);
     QCOMPARE(readBytes(source.fileName()), original);
+
+    // Older copies have only an empty completion marker.
+    QVERIFY(QFile::remove(savePath));
+    QVERIFY(receipt.remove());
+    QFile legacyMarker(copy.filePath(QStringLiteral("complete")));
+    QVERIFY(legacyMarker.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    legacyMarker.close();
+    source.setFileName(copy.filePath(saveName));
+    selectRecoveryGame(fixture);
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
+    QTRY_COMPARE(readBytes(savePath), original);
+    QCOMPARE(readBytes(source.fileName()), original);
+    QCOMPARE(legacyMarker.size(), 0);
     QCOMPARE(readBytes(fixture.toLocalFile()), rom);
 }
 

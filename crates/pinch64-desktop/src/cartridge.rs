@@ -33,7 +33,7 @@ use pinch64_host::{
     self as host, Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession,
     CartridgeSnapshot, LaunchHardware, Pacer, pace_for, write_state,
 };
-use pinch64_sdl::{Sound, gamepad, input};
+use pinch64_sdl::{Sound, diagnostic, gamepad, input};
 use sdl3::event::Event;
 use sdl3::keyboard::Scancode;
 use sdl3::pixels::{Color, PixelFormat};
@@ -186,7 +186,7 @@ impl<'a> SaveFile<'a> {
                 });
             }
             let diverted = conflict_path(path, &self.reserved)?;
-            eprintln!(
+            diagnostic!(
                 "{} was changed by another program while this session used it; it is left as \
                  it is, and the session's {} goes to {} (restart to use the changed file)",
                 target.display(),
@@ -272,9 +272,10 @@ impl SaveFile<'_> {
                     != current.get(..guest)
                 {
                     self.unsaved_reported = true;
-                    eprintln!(
+                    diagnostic!(
                         "the guest changed its {}; without {} it is not kept",
-                        self.what, self.option
+                        self.what,
+                        self.option
                     );
                 }
             }
@@ -292,10 +293,10 @@ impl SaveFile<'_> {
     fn sync_field(&mut self, current: Option<&[u8]>) {
         let failing = self.error.is_some();
         match self.sync(current, false) {
-            Ok(()) if failing => eprintln!("the {} is up to date again", self.what),
+            Ok(()) if failing => diagnostic!("the {} is up to date again", self.what),
             Ok(()) => {}
             Err(e) if !failing => {
-                eprintln!("{e}; the session continues and retries at each field");
+                diagnostic!("{e}; the session continues and retries at each field");
             }
             Err(_) => {}
         }
@@ -372,7 +373,7 @@ impl<'a> SaveFiles<'a> {
         // Repeated at exit, so a script that reads the file is not misled.
         for file in std::iter::once(&self.save).chain(self.paks.iter().flatten()) {
             if let (Some(path), Some(diverted), None) = (file.path, &file.diverted, &file.error) {
-                eprintln!(
+                diagnostic!(
                     "the session's {} is in {}, not {}, which another program changed",
                     file.what,
                     diverted.display(),
@@ -776,7 +777,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     if let Some(path) = &options.save
         && session.save().is_none()
     {
-        eprintln!(
+        diagnostic!(
             "{} has no recognized save board; {} is not used",
             options.program.display(),
             path.display()
@@ -790,16 +791,16 @@ pub fn run(options: &Options) -> Result<(), String> {
                 "a fresh session has not used the RDP"
             );
         }
-        Err(e) => eprintln!("no RDP renderer ({e}); a guest that draws will stop"),
+        Err(e) => diagnostic!("no RDP renderer ({e}); a guest that draws will stop"),
     }
     #[cfg(not(feature = "rdp"))]
-    eprintln!("built without the rdp feature: a guest that draws will stop");
+    diagnostic!("built without the rdp feature: a guest that draws will stop");
 
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let video = sdl.video().map_err(|e| e.to_string())?;
     let audio = sdl
         .audio()
-        .inspect_err(|e| eprintln!("no audio output ({e}); continuing without sound"))
+        .inspect_err(|e| diagnostic!("no audio output ({e}); continuing without sound"))
         .ok();
     let window = video
         .window(
@@ -844,13 +845,17 @@ pub fn run(options: &Options) -> Result<(), String> {
     // The fields run in a closure so that the save and Pak are written below
     // whichever way they end, an error exit included.
     let looped = (|| -> Result<(), String> {
-        let mut pending_reset = None;
+        let mut pending: Option<control::Transition> = None;
         'fields: loop {
             loop {
-                // A validated control reset is next in order. Do not pump
-                // another keyboard transition before applying it.
-                let key = if pending_reset.is_some() {
-                    Scancode::F1
+                // Apply the validated request before pumping another keyboard event.
+                let outcome = if let Some(action) = &pending {
+                    if action.restore {
+                        let checkpoint = control.as_ref().expect("control restore").checkpoint();
+                        load_checkpoint(&mut session, checkpoint)
+                    } else {
+                        command(Scancode::F1, &mut session, &mut slot, files.pending_write())
+                    }
                 } else {
                     let Some(event) = pump.poll_event() else {
                         break;
@@ -859,7 +864,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                         gamepads.event(&event);
                     }
                     sound.event(&event);
-                    match event {
+                    let key = match event {
                         Event::Quit { .. }
                         | Event::KeyDown {
                             scancode: Some(Scancode::Escape),
@@ -871,9 +876,10 @@ pub fn run(options: &Options) -> Result<(), String> {
                             ..
                         } => key,
                         _ => continue,
-                    }
+                    };
+                    command(key, &mut session, &mut slot, files.pending_write())
                 };
-                match command(key, &mut session, &mut slot, files.pending_write()) {
+                match outcome {
                     CommandOutcome::Unchanged => {}
                     #[cfg(feature = "rdp")]
                     CommandOutcome::RendererInterrupted => {
@@ -887,7 +893,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                             replayable = false;
                             recorded_until = Some(run);
                             if options.record.is_some() || trace.is_some() {
-                                eprintln!(
+                                diagnostic!(
                                     "renderer reconstruction before field {run}. Replay capture stops here."
                                 );
                             }
@@ -914,20 +920,26 @@ pub fn run(options: &Options) -> Result<(), String> {
                         {
                             replayable = false;
                             recorded_until = Some(run);
-                            eprintln!("{note} before field {run}");
+                            diagnostic!("{note} before field {run}");
                         }
                     }
                 }
-                if let Some(reset) = pending_reset.take() {
+                if let Some(action) = pending.take() {
                     control
                         .as_mut()
-                        .expect("reset came from control")
-                        .reset_completed(reset, &session, run, output.generation);
+                        .expect("transition came from control")
+                        .transition_completed(
+                            action,
+                            &session,
+                            run,
+                            output.generation,
+                            outcome == CommandOutcome::TimelineChanged,
+                        );
                 }
             }
             // An empty recording: it ends where this run starts.
             if script_end.is_some_and(|end| run >= end) {
-                eprintln!("the input script ends before field {run}: no field was run");
+                diagnostic!("the input script ends before field {run}: no field was run");
                 ended = true;
                 break;
             }
@@ -946,6 +958,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 let next = control.serve(&mut control::View {
                     gamepads: gamepads.as_mut(),
                     session: &session,
+                    pending_write: files.pending_write().is_some(),
                     #[cfg(feature = "native-cpu")]
                     native: native.as_ref(),
                     field: run,
@@ -966,8 +979,8 @@ pub fn run(options: &Options) -> Result<(), String> {
                 });
                 match next {
                     control::Next::Run => {}
-                    control::Next::Reset(reset) => {
-                        pending_reset = Some(reset);
+                    control::Next::Transition(action) => {
+                        pending = Some(action);
                         continue 'fields;
                     }
                     control::Next::Pump => continue 'fields,
@@ -1019,7 +1032,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                     .as_mut()
                     .is_some_and(|gamepads| gamepads.rumble(port, motor));
                 if motor && !felt && !std::mem::replace(reported, true) {
-                    eprintln!(
+                    diagnostic!(
                         "the Rumble Pak motor runs, but controller {} has no gamepad to vibrate",
                         port + 1
                     );
@@ -1034,12 +1047,12 @@ pub fn run(options: &Options) -> Result<(), String> {
                 CartridgeField::Field => {}
                 CartridgeField::NoField if !reported.video => {
                     reported.video = true;
-                    eprintln!("the guest VI is blank: no field started this request");
+                    diagnostic!("the guest VI is blank: no field started this request");
                 }
                 CartridgeField::NoField => {}
                 CartridgeField::Halted(halt) if !reported.halt => {
                     reported.halt = true;
-                    eprintln!("guest stopped: {halt:?} (F1 resets)");
+                    diagnostic!("guest stopped: {halt:?} (F1 resets)");
                 }
                 CartridgeField::Halted(_) => {}
             }
@@ -1050,7 +1063,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             for batch in &batches {
                 if batch.incomplete && !reported.audio_gap {
                     reported.audio_gap = true;
-                    eprintln!("guest audio capture was incomplete: delivering what was captured");
+                    diagnostic!("guest audio capture was incomplete: delivering what was captured");
                 }
                 sound.play(audio.as_ref(), batch)?;
             }
@@ -1105,7 +1118,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             // ends; either way the screenshot is of the last request run.
             let at_end = script_end.is_some_and(|end| run >= end);
             if at_end && !options.frames.is_some_and(|limit| run >= limit) {
-                eprintln!("the input script ends before field {run}");
+                diagnostic!("the input script ends before field {run}");
             }
             ended |= at_end;
             let last = at_end || options.frames.is_some_and(|limit| run >= limit);
@@ -1190,7 +1203,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     }
     #[cfg(feature = "native-cpu")]
     if let Some(engine) = native.as_ref() {
-        eprintln!("Native CPU {}", control::native_execution(engine));
+        diagnostic!("Native CPU {}", control::native_execution(engine));
     }
     if let Some(request) = quit {
         drop(control);
@@ -1205,7 +1218,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         } else {
             "no screenshot was taken: the run ended before --frames fields or the end of a replayed recording"
         };
-        eprintln!("{note}");
+        diagnostic!("{note}");
     }
     Ok(())
 }
@@ -1214,7 +1227,7 @@ pub fn run(options: &Options) -> Result<(), String> {
 fn last_failure(mut failures: Vec<String>) -> String {
     let returned = failures.pop().expect("at least one failure");
     for e in failures {
-        eprintln!("{e}");
+        diagnostic!("{e}");
     }
     returned
 }
@@ -1313,7 +1326,7 @@ fn command(
         Scancode::F5 => {
             match session.snapshot() {
                 Some(snapshot) => *slot = Some(snapshot),
-                None => eprintln!("no state while an RDP submission awaits the renderer"),
+                None => diagnostic!("no state while an RDP submission awaits the renderer"),
             }
             CommandOutcome::Unchanged
         }
@@ -1323,12 +1336,12 @@ fn command(
             #[cfg(feature = "rdp")]
             match session.recover_renderer() {
                 Ok(true) => {
-                    eprintln!("renderer recovered. Press F7 again to load the saved state.");
+                    diagnostic!("renderer recovered. Press F7 again to load the saved state.");
                     return CommandOutcome::RendererInterrupted;
                 }
                 Ok(false) => {}
                 Err(error) => {
-                    eprintln!("could not recover the current renderer: {error}");
+                    diagnostic!("could not recover the current renderer: {error}");
                     return CommandOutcome::Unchanged;
                 }
             }
@@ -1338,28 +1351,32 @@ fn command(
             // Renderer recovery above keeps the live media. Loading an
             // older state would discard the bytes awaiting field retry.
             if let Some(error) = pending_write {
-                eprintln!(
+                diagnostic!(
                     "state not loaded while a write is pending: {error}. \
                      Resolve the error and let the session retry before pressing F7 again."
                 );
                 return CommandOutcome::Unchanged;
             }
-            match session.restore(snapshot) {
-                Ok(()) => CommandOutcome::TimelineChanged,
-                Err(error) => {
-                    eprintln!("could not load the saved state: {error}");
-                    #[cfg(feature = "rdp")]
-                    if matches!(error, host::RestoreError::Renderer { .. }) {
-                        if session.renderer_recovery_pending() {
-                            eprintln!("press F7 to rebuild the current session's renderer");
-                        }
-                        return CommandOutcome::RendererInterrupted;
-                    }
-                    CommandOutcome::Unchanged
-                }
-            }
+            load_checkpoint(session, snapshot)
         }
         _ => CommandOutcome::Unchanged,
+    }
+}
+
+fn load_checkpoint(session: &mut CartridgeSession, snapshot: &CartridgeSnapshot) -> CommandOutcome {
+    match session.restore(snapshot) {
+        Ok(()) => CommandOutcome::TimelineChanged,
+        Err(error) => {
+            diagnostic!("could not load the saved state: {error}");
+            #[cfg(feature = "rdp")]
+            if matches!(error, host::RestoreError::Renderer { .. }) {
+                if session.renderer_recovery_pending() {
+                    diagnostic!("press F7 to rebuild the current session's renderer");
+                }
+                return CommandOutcome::RendererInterrupted;
+            }
+            CommandOutcome::Unchanged
+        }
     }
 }
 

@@ -259,28 +259,35 @@ Dialog {
             Label {
                 Layout.fillWidth: true
                 visible: !controllerDialog.unavailable
-                text: qsTr("Press to cycle through Auto, Connected, Empty and Use profile. Home changes take priority in this window.")
+                text: qsTr("Choose a connection and Pak for each controller. Empty ports use no Pak. Home changes take priority in this window.")
                 color: Theme.secondary
                 wrapMode: Text.Wrap
             }
             Repeater {
                 id: gameChoices
-                model: controllerDialog.player.gamePorts.length
+                model: 2 * controllerDialog.player.gamePorts.length
                 PlayerButton {
                     id: choice
                     required property int index
-                    readonly property int mode: controllerDialog.player.gamePorts[index]
-                    readonly property var labels: [qsTr("Auto"), qsTr("Connected"), qsTr("Empty"),
-                        qsTr("Use profile"), qsTr("Unavailable")]
-                    objectName: "gamePort" + (index + 1)
+                    readonly property int port: Math.floor(index / 2)
+                    readonly property bool pak: index % 2 === 1
+                    readonly property int mode: pak ? controllerDialog.player.gamePaks[port]
+                        : controllerDialog.player.gamePorts[port]
+                    readonly property var labels: pak
+                        ? [qsTr("No Pak"), qsTr("Controller Pak"), qsTr("Rumble Pak"), qsTr("Use profile"), qsTr("Unavailable")]
+                        : [qsTr("Auto"), qsTr("Connected"), qsTr("Empty"), qsTr("Use profile"), qsTr("Unavailable")]
+                    objectName: (pak ? "gamePak" : "gamePort") + (port + 1)
                     Layout.fillWidth: true
                     enabled: controllerDialog.canAssign && mode < 4
-                    text: qsTr("Controller %1 · %2").arg(index + 1).arg(labels[mode])
-                    Accessible.name: qsTr("Next launch, controller %1, %2").arg(index + 1).arg(labels[mode])
+                    text: pak ? qsTr("Pak %1 · %2").arg(port + 1).arg(labels[mode])
+                        : qsTr("Controller %1 · %2").arg(port + 1).arg(labels[mode])
+                    Accessible.name: pak ? qsTr("Next launch, controller %1 accessory, %2").arg(port + 1).arg(labels[mode])
+                        : qsTr("Next launch, controller %1, %2").arg(port + 1).arg(labels[mode])
                     onActiveFocusChanged: if (activeFocus) Qt.callLater(controllerDialog.revealFocusedAssignment)
                     onClicked: {
-                        const error = controllerDialog.player.saveGamePort(index, (mode + 1) % 4)
-                        controllerDialog.feedback = error || ((controllerDialog.player.sessionPorts & (1 << index)) !== 0
+                        const error = controllerDialog.player.saveGamePort(port, (mode + 1) % 4, pak)
+                        const overrides = pak ? controllerDialog.player.sessionPaks : controllerDialog.player.sessionPorts
+                        controllerDialog.feedback = error || ((overrides & (1 << port)) !== 0
                             ? qsTr("Saved. Reopen Pinch64 to clear this window’s choice.")
                             : qsTr("Saved for the next launch of this game."))
                     }

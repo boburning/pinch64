@@ -201,6 +201,22 @@ impl DmaBuffer {
         (dram + self.published).next_multiple_of(8)
     }
 
+    fn rom_writeback_half_ticks(self, dram: u32, first: bool) -> u64 {
+        // The PI fills a buffer from the cartridge, then writes it to RDRAM.
+        // Use ares #2139's setup and burst estimate at each buffer boundary.
+        // Masked-write timing and contention remain provisional.
+        const HALF_CPU_TICKS_PER_SECOND: u64 = 187_500_000;
+        const WRITEBACK_BYTES_PER_SECOND: u64 = 350 * 1024 * 1024;
+        let initial_setup = 4 * u64::from(first);
+        if self.published == 0 {
+            return initial_setup * 3;
+        }
+        let row_open = 6 * u64::from(!first && dram.is_multiple_of(RDRAM_ROW_BYTES));
+        let burst_setup = 6;
+        (initial_setup + row_open + burst_setup) * 3
+            + u64::from(self.published) * HALF_CPU_TICKS_PER_SECOND / WRITEBACK_BYTES_PER_SECOND
+    }
+
     fn destination_end(self, dram: u32, length: u32) -> u32 {
         let capacity = next_buffer_capacity(dram);
         let mut cursor = self.next_dram(dram);
@@ -255,8 +271,11 @@ struct Dma {
 }
 
 impl Dma {
-    fn schedule_buffer(&mut self, cart: u32, domain: &[u8; 8], first: bool) {
+    fn schedule_buffer(&mut self, dram: u32, cart: u32, domain: &[u8; 8], first: bool) {
         self.half_ticks += Pi::transfer_half_ticks(domain, cart, self.buffer.fetched, first);
+        if matches!(self.kind, DmaKind::RomToRdram) {
+            self.half_ticks += self.buffer.rom_writeback_half_ticks(dram, first);
+        }
     }
 }
 
@@ -691,7 +710,7 @@ impl Pi {
                     half_ticks: 0,
                     open_bus_latch: self.cart as u16,
                 };
-                transfer.schedule_buffer(self.cart, &self.domains, true);
+                transfer.schedule_buffer(self.dram, self.cart, &self.domains, true);
                 self.pending = Some(transfer);
             }
             0x10 => {
@@ -864,7 +883,7 @@ impl Pi {
             self.pending = None;
         } else {
             transfer.buffer = DmaBuffer::plan(transfer.remaining, self.dram, capacity, false);
-            transfer.schedule_buffer(self.cart, &self.domains, false);
+            transfer.schedule_buffer(self.dram, self.cart, &self.domains, false);
             self.pending = Some(transfer);
         }
     }
