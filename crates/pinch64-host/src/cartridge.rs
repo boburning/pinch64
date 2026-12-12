@@ -915,10 +915,9 @@ mod tests {
     #[test]
     fn same_image_restore_drops_old_rom_and_reset_reuses_restored_rom() {
         let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
-        let swapped: Vec<_> = raw
-            .chunks_exact(2)
-            .flat_map(|pair| [pair[1], pair[0]])
-            .collect();
+        let (pairs, tail) = raw.as_chunks::<2>();
+        assert!(tail.is_empty());
+        let swapped: Vec<_> = pairs.iter().flat_map(|&[high, low]| [low, high]).collect();
         let donor = CartridgeSession::boot(raw.to_vec(), None).unwrap();
         let mut target = CartridgeSession::boot(swapped, None).unwrap();
         let old_image = Arc::downgrade(target.image());
