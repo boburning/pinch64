@@ -53,6 +53,7 @@ fn main() {
         "native/host-texture-allocation.patch",
         "native/empty-render-pass-attachments.patch",
         "native/instance-table.patch",
+        "native/checked-readback.patch",
     ];
 
     let staging = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this"));

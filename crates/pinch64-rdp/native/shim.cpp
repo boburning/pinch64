@@ -407,7 +407,8 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 					const size_t bytes = size_t(w) * h * sizeof(RDP::RGBA);
 					if (bytes > scanout.buffer->get_create_info().size)
 						return P64_RDP_INTERNAL_ERROR;
-					const auto *pixels = rdp->device.map_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+					const auto *pixels = rdp->device.map_host_buffer(
+					    *scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT | Vulkan::MEMORY_ACCESS_FAIL_ON_INVALIDATE_ERROR_BIT);
 					if (!pixels)
 						return P64_RDP_INTERNAL_ERROR;
 					std::memcpy(out_rgba, pixels, bytes);
