@@ -45,8 +45,8 @@ use crate::retro::{self, RetroPad};
 use crate::save::{self, FrontendMemory, SaveMemory};
 use crate::sys;
 use pinch64_host::{
-    self as host, Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, FieldOutcome,
-    LaunchHardware, Session,
+    self as host, Accessory, CartridgeField, CartridgeSession, FieldOutcome, LaunchHardware,
+    Session,
 };
 
 #[derive(Clone, Copy)]
@@ -471,6 +471,12 @@ struct Cartridge {
 // (`FrontendMemory` states why).
 unsafe impl Send for Cartridge {}
 
+// Each player gets a distinct serial. Fixed defaults keep fresh boots
+// reproducible across peers. The frontend can replace every byte at load.
+fn fresh_card(port: usize) -> host::ControllerPak {
+    host::new_controller_pak((port + 1) as u64)
+}
+
 impl Cartridge {
     /// A booted session with controller 1's accessory for `pak[0]`; the other
     /// controllers' accessories are inserted here, before anything runs.
@@ -487,9 +493,8 @@ impl Cartridge {
         }
         // Every Pak region holds a new Pak whatever the slot holds now, so a
         // later choice of a Controller Pak starts from one.
-        let blank = Box::new([0; CONTROLLER_PAK_BYTES]);
         for port in 0..PORTS {
-            save_memory.publish_pak(port, &blank);
+            save_memory.publish_pak(port, &fresh_card(port));
         }
         let mut cartridge = Self {
             cadence: Cadence::default(),
@@ -1888,12 +1893,9 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     }
     let missing_expansion;
     let content = if cartridge {
-        // A Controller Pak is new and unformatted until the frontend loads
-        // a save file (`save` module).
+        // Match the initial save RAM so a new card needs no second boot.
         let accessory = match choice[0] {
-            PakChoice::Memory => Some(Accessory::ControllerPak(Box::new(
-                [0; CONTROLLER_PAK_BYTES],
-            ))),
+            PakChoice::Memory => Some(Accessory::ControllerPak(fresh_card(0))),
             PakChoice::Rumble => Some(Accessory::RumblePak),
             PakChoice::Empty => None,
             // A new cartridge until the frontend loads its save.
