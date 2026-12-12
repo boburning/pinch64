@@ -1,0 +1,174 @@
+{
+  "version": 1,
+  "revisions": [
+    {
+      "title": "N64brew Game Jam 2024",
+      "revision": "1.2.1",
+      "region": "NTSC",
+      "image": "https://github.com/n64brew/N64brew-GameJam2024/releases/tag/1.2.1",
+      "sha256": "6856206289fbfc9a79cae73c19f51fec9e383de550e058556e26dead925cfae1",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "jam-boot-4m-before",
+          "origin": "project",
+          "build": "703de509c328bb4cdd0e64681191600594e6be05",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased EEPROM, neutral port 1, other ports empty, no Paks.",
+          "scenario": "Cold boot to first rendered output.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "Game startup reached the entropy routine. Request 2 halted at PC FFFFFFFF8003D0BC loading A3F00200 after 12932284 ticks.",
+          "limits": "No presentation or interactive evidence.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7655650618"
+          ]
+        },
+        {
+          "id": "jam-boot-4m-after",
+          "origin": "project",
+          "build": "e7f8c4e146d0f6f28b9fe23cd238befdcf752380",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased EEPROM, neutral port 1, other ports empty, no Paks.",
+          "scenario": "Cold boot to first rendered output.",
+          "level": "Boots",
+          "outcome": "passed",
+          "result": "The game ran its entropy sampler and produced scanout from request 2. The 22-request report matched the opt-in native run apart from execution statistics.",
+          "limits": "The native run retired only 48 generated instructions. Physical Row and PI latch values remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7655650618",
+            "https://github.com/boburning/pinch64/pull/733#issuecomment-7655592684"
+          ],
+          "compared_with": "jam-boot-4m-before"
+        },
+        {
+          "id": "jam-boot-8m-before",
+          "origin": "project",
+          "build": "703de509c328bb4cdd0e64681191600594e6be05",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Erased EEPROM, neutral port 1, other ports empty, no Paks. Expansion Pak selected.",
+          "scenario": "Cold boot to first rendered output.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "Game startup reached the entropy routine. Request 2 halted at PC FFFFFFFF8003D0BC loading A3F00200 after 16367299 ticks.",
+          "limits": "No presentation or interactive evidence.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7655650618"
+          ]
+        },
+        {
+          "id": "jam-boot-8m-after",
+          "origin": "project",
+          "build": "e7f8c4e146d0f6f28b9fe23cd238befdcf752380",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Erased EEPROM, neutral port 1, other ports empty, no Paks. Expansion Pak selected.",
+          "scenario": "Cold boot to first rendered output.",
+          "level": "Boots",
+          "outcome": "passed",
+          "result": "The game ran its entropy sampler and produced scanout from request 2. The 22-request report matched the opt-in native run apart from execution statistics.",
+          "limits": "The native run retired only 48 generated instructions. Physical Row and PI latch values remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7655650618",
+            "https://github.com/boburning/pinch64/pull/733#issuecomment-7655592684"
+          ],
+          "compared_with": "jam-boot-8m-before"
+        },
+        {
+          "id": "jam-64beats",
+          "origin": "project",
+          "build": "e7f8c4e146d0f6f28b9fe23cd238befdcf752380",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased start. Automatic EEPROM, virtual controller on port 1, other ports empty, no Paks.",
+          "scenario": "For fun!, one player, Medium, default blacklist. Enter 64Beats and score on the first right note.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Scored 179 after C-Right. The 1889-request replay matched the stepped run in field trace, final pixels and save file.",
+          "limits": "Guest PCM observed with dummy sink underruns. Audible quality, speed, other minigames and multiplayer unverified. See jam-restart for the progress issue.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7655731259"
+          ]
+        },
+        {
+          "id": "jam-restart",
+          "origin": "project",
+          "build": "e7f8c4e146d0f6f28b9fe23cd238befdcf752380",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Closed EEPROM copy from jam-64beats. Automatic EEPROM, virtual controller on port 1, other ports empty, no Paks.",
+          "scenario": "Restart in a separate process after clean exit and reach the title without recovery.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "At request 970 the game showed a crash recovery prompt. The configuration signature was present but the crash flag remained erased. The save copy was unchanged.",
+          "limits": "No recovery choice tested. Physical behavior unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7655731259"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "The Legend of Zelda: Ocarina of Time",
+      "revision": "0",
+      "region": "NTSC-U",
+      "image": "Privately held retail cartridge image",
+      "sha256": null,
+      "save_board": "SRAM 32 KiB",
+      "observations": [
+        {
+          "id": "oot-room",
+          "origin": "project",
+          "build": "fc1ebf6860e065d44643a34bba8322dc7926ff5c",
+          "host": "Windows x64 MSVC, Radeon RX 9070 XT Vulkan, imported RDRAM",
+          "adapter": "SDL offscreen, dummy audio",
+          "cpu": null,
+          "rdram_mib": 4,
+          "setup": "Blank SRAM, controller input. Pak configuration unreported.",
+          "scenario": "Create a file, enter the first room, move, save and reopen in a separate process.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Two 120-request movement runs from one checkpoint matched final pixels, guest ticks and audio and controller reports. Neutral left the player still. Reopening the save copy reached the room within 1900 requests and preserved the file.",
+          "limits": "No audible output or sustained speed qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7652644998"
+          ]
+        },
+        {
+          "id": "oot-forest",
+          "origin": "project",
+          "build": "fc1ebf6860e065d44643a34bba8322dc7926ff5c",
+          "host": "Windows x64 MSVC, Radeon RX 9070 XT Vulkan, imported RDRAM",
+          "adapter": "SDL D3D11, WASAPI",
+          "cpu": null,
+          "rdram_mib": 4,
+          "setup": "Copy of an ordinary in-game save. Native resolution, default rendering and normal pacing. Pak configuration unreported.",
+          "scenario": "Leave the room, advance the greeting, descend the ladder and walk through the forest.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The controller replay matched the traced route over 5225 requests in final image and guest audio count (2776611 stereo frames). The save copy stayed unchanged.",
+          "limits": "The outdoor segment ran at 0.428 times real time with 396 underruns in 1200 requests. Playable speed and completion remain open.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7653112252",
+            "https://github.com/boburning/pinch64/issues/10#issuecomment-7653098630"
+          ]
+        }
+      ]
+    }
+  ]
+}
