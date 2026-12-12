@@ -2308,7 +2308,9 @@ the output pending and stops before the access, which retries after
 completion. A DMA start (SP, PI, SI or AI) whose RDRAM span conflicts does the
 same, and a submission whose footprint meets a DMA still in flight is
 published at once. An RSP access is refused through its owed-tick mechanism,
-so `run` stops with `RdpOutputPending` before the RSP step. The host publishes
+so `run` stops with `RdpOutputPending` before the RSP step. That owed tick
+then runs before the engine reports a request boundary its tick already
+reached, as the move does under immediate publication. The host publishes
 the whole batch with one sync, one enqueue, one readback and one wait at the
 first conflict, field presentation, budget exhaustion or halt, so every
 request ends published. Every observer therefore sees the same bytes, in the

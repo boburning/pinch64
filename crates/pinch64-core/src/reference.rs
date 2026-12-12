@@ -110,7 +110,13 @@ impl Machine {
                 }
                 continue;
             }
-            if let Some(exit) = request.boundary(&self.cpu, retired) {
+            // A move refused only for publication belongs to the tick that
+            // reached the boundary, as it does without deferral.
+            let publication_owed = self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::publication_owed);
+            if !publication_owed && let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;
             }
             if self
@@ -122,8 +128,9 @@ impl Machine {
                 if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
                     break self.rsp_exit(exit);
                 }
-                // The retry may submit RDP work before another CPU instruction.
-                if self.rdp_output_pending() {
+                // The retry may submit RDP work before another CPU instruction,
+                // and a boundary it owed comes next.
+                if publication_owed || self.rdp_output_pending() {
                     continue;
                 }
             }

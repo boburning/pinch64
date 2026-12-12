@@ -107,6 +107,9 @@ pub(crate) struct Rsp {
     interrupt_pending: bool,
     signals: u8,
     semaphore: bool,
+    /// The pending tick's move was refused only to publish deferred RDP
+    /// output. Transient: it is retried before the guest can observe it.
+    publication_owed: bool,
 }
 
 impl Default for Rsp {
@@ -128,6 +131,7 @@ impl Default for Rsp {
             interrupt_pending: false,
             signals: 0,
             semaphore: false,
+            publication_owed: false,
         }
     }
 }
@@ -315,6 +319,19 @@ impl Rsp {
         )
     }
 
+    /// Record that the pending tick waits only for deferred RDP output to
+    /// be published, so it belongs to the tick that already ran.
+    pub(crate) fn owe_publication(&mut self) {
+        self.publication_owed = self.cpu_clock_tick_pending();
+    }
+
+    /// Whether the pending tick waits only for an RDP publication. Unlike
+    /// an unsupported instruction, it then runs before the tick reports a
+    /// request boundary.
+    pub(crate) fn publication_owed(&self) -> bool {
+        self.publication_owed
+    }
+
     // Keep IMEM fetch out of the CPU loop when the RSP is inactive.
     #[inline(never)]
     pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
@@ -327,6 +344,7 @@ impl Rsp {
         dpc: &mut dyn DpcPort,
     ) -> Result<(), ExecutionExit> {
         // An interlock or a taken branch's idle cycle uses this tick.
+        self.publication_owed = false;
         let Some(mut issued) = self.pipeline.prepare(word, self.taken_slot) else {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,

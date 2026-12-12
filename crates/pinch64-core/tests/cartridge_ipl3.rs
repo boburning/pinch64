@@ -1662,6 +1662,107 @@ fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
     assert_eq!(rendered.state_digest(), reference.state_digest());
 }
 
+/// An RSP move refused because it would read deferred RDP output runs again
+/// before its tick reports a request boundary it has already reached, as the
+/// move itself does when output is published at once.
+#[test]
+fn a_refused_rsp_move_precedes_a_reached_boundary() {
+    let (deferred, refused) = refused_move_boundary(true, None);
+    let (immediate, at) = refused_move_boundary(false, Some(refused));
+    assert_eq!(at, refused);
+    assert_eq!(deferred.observe_cpu().time, refused);
+    assert_eq!(deferred.state_digest(), immediate.state_digest());
+}
+
+/// Boot a guest that draws into page 0x10_0000 and then has the CPU-clocked
+/// RSP start an SP DMA reading that page. Without `boundary`, run until the
+/// first publication stop and return its time. Then run to `boundary` (or to
+/// that time), publishing at each stop, and expect the request to end there.
+fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machine, GuestTime) {
+    const T1: u32 = 9; // SP IMEM
+    const T2: u32 = 10; // SP registers
+    const T3: u32 = 11; // SP_PC
+    const T4: u32 = 12; // scratch
+    const T6: u32 = 14; // DPC registers
+    const T8: u32 = 24; // RDRAM, uncached
+    let mut payload = vec![
+        0x0000_000d, // trap before the ELF entry
+        0x3c00_0000 | T1 << 16 | 0xa400,
+        0x3c00_0000 | T2 << 16 | 0xa404,
+        0x3c00_0000 | T3 << 16 | 0xa408,
+        0x3c00_0000 | T6 << 16 | 0xa410,
+        0x3c00_0000 | T8 << 16 | 0xa000,
+    ];
+    let mut store = |base: u32, offset: u32, value: u32| {
+        payload.extend([
+            0x3c00_0000 | T4 << 16 | value >> 16,
+            0x3400_0000 | T4 << 21 | T4 << 16 | (value & 0xffff),
+            0xac00_0000 | base << 21 | T4 << 16 | offset,
+        ]);
+    };
+    store(T1, 0x1000, 0x4080_1000); // mtc0 zero, SP_RD_LEN
+    store(T1, 0x1004, 0x0000_000d); // break
+    store(T3, 0, 0); // SP_PC
+    store(T2, 0, 0); // SP_MEM_ADDR
+    store(T2, 4, 0x10_0000); // SP_DRAM_ADDR: the drawn pixels
+    let commands = [
+        0x3f10_000f,
+        0x0010_0000, // 16-bit color image, 16 wide, at 1 MiB
+        0x3e00_0000,
+        0x0020_0000, // Z at 2 MiB
+        0x2d00_0000,
+        0x0000_0010, // scissor through line 4
+        0x2f30_0000,
+        0x0000_0000, // fill mode
+        0x3700_0000,
+        0xf801_f801, // fill color
+        0x3605_0028,
+        0x0000_0000, // fill rectangle
+    ];
+    for (index, word) in commands.into_iter().enumerate() {
+        store(T8, 0x1000 + 4 * index as u32, word);
+    }
+    store(T6, 0, 0x1000); // DPC_START
+    store(T6, 4, 0x1000 + 4 * commands.len() as u32); // DPC_END
+    store(T2, 0x10, 5); // CLR_HALT | CLR_BROKE
+    payload.extend([
+        0x1000_ffff, // idle: beq zero, zero, idle
+        0,
+    ]);
+    let mut machine = Machine::start_cartridge_ipl3(
+        CartridgeImage::from_bytes(production_ipl3_rom(&payload)).unwrap(),
+    )
+    .unwrap();
+    assert!(machine.set_rdp_output(RdpOutput::Host));
+    machine.set_rdp_deferral(deferral);
+    let publish = |machine: &mut Machine| {
+        assert!(!machine.take_rdp_commands().unwrap().incomplete);
+        machine.complete_rdp(&[]).unwrap();
+    };
+    let request = |event_at| RunRequest {
+        stop_at: None,
+        instruction_budget: 20_000_000,
+        event_at,
+    };
+    let boundary = boundary.unwrap_or_else(|| {
+        let report = machine.run(request(None));
+        assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+        assert!(
+            !machine.rdp_output_deferred(),
+            "the move made deferred output pending"
+        );
+        publish(&mut machine);
+        machine.observe_cpu().time
+    });
+    loop {
+        match machine.run(request(Some(boundary))).exit {
+            ExecutionExit::RdpOutputPending => publish(&mut machine),
+            ExecutionExit::EventDue { at } => break (machine, at),
+            exit => panic!("unexpected exit {exit:?}"),
+        }
+    }
+}
+
 #[test]
 fn field_start_survives_a_same_tick_rsp_submission() {
     check_field_submission(Machine::run_to_field);

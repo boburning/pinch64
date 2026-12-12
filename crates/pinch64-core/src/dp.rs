@@ -1406,6 +1406,9 @@ impl crate::Machine {
     /// stops for publication instead, with the move still owed.
     pub(crate) fn rsp_exit(&mut self, exit: crate::ExecutionExit) -> crate::ExecutionExit {
         if self.dp.as_mut().is_some_and(Dpc::take_publish_request) {
+            if let Some(rsp) = self.rsp.as_mut() {
+                rsp.owe_publication();
+            }
             crate::ExecutionExit::RdpOutputPending
         } else {
             exit
