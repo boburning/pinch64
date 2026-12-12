@@ -605,9 +605,13 @@ row above); `error` then describes writes to, or checks of, that file. `error`
 is the message of the file's last failed write or pre-write check, or `null`
 when no write is pending: the file being written (the `.conflict` file after a
 diversion) holds the guest's committed bytes, or the guest has not changed them
-since boot (a new file is written only at the first change). It is updated at
-each field boundary and at exit, so after F7 loads a state it can be stale until
-the next field. A failed write is retried at the end of each later field, so
+since boot (a new file is written only at the first change). After F7
+loads a state, status can be stale until the next field.
+When the session exits, it rechecks each file it wrote,
+including diverted files, even if the guest has made no further changes.
+An external edit after the last field can therefore change the final
+`conflict` path. A missing output is written again. Files only read at boot
+are left alone. A failed write is retried at the end of each later field, so
 `error` clears when one succeeds or when the guest puts back the bytes the file
 holds. A file the session does not write, such as the save without `--save` or
 for an image with no save board, is not listed. The step reply's own `files` is
