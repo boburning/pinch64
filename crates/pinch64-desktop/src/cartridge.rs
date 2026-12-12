@@ -808,10 +808,6 @@ pub fn run(options: &Options) -> Result<(), String> {
 
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let video = sdl.video().map_err(|e| e.to_string())?;
-    let audio = sdl
-        .audio()
-        .inspect_err(|e| diagnostic!("no audio output ({e}); continuing without sound"))
-        .ok();
     let window = video
         .window(
             "Pinch64 (cartridge)",
@@ -828,7 +824,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     let creator = canvas.texture_creator();
     let mut texture = None;
     let mut pixels: Vec<u32> = Vec::new();
-    let mut sound = Sound::with_dump(audio.as_ref(), options.audio_dump.as_deref())?;
+    let mut sound = Sound::with_dump(&sdl, options.audio_dump.as_deref())?;
     let mut gamepads = open_gamepads(&sdl);
     let mut control = match &options.control {
         Some(_) => Some(control::Control::new(
@@ -1083,7 +1079,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                     reported.audio_gap = true;
                     diagnostic!("guest audio capture was incomplete: delivering what was captured");
                 }
-                sound.play(audio.as_ref(), batch)?;
+                sound.play(&sdl, batch)?;
             }
             if batches.is_empty() {
                 sound.guest_silent();
