@@ -489,6 +489,73 @@ fn native_loop_stops_before_a_delay_slot_and_restores_without_generated_code() {
 }
 
 #[test]
+fn native_loop_survives_an_unsupported_cache_collision_and_revalidates_code() {
+    const COLLIDING_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 128);
+    let mut payload = [0; 43];
+    payload[8..11].copy_from_slice(&[
+        0x256b_0003, // addiu t3, t3, 3
+        0x1520_fffe, // bne t1, zero, loop
+        0x2529_ffff, // addiu t1, t1, -1 (branch slot)
+    ]);
+    payload[40..43].copy_from_slice(&[
+        0x216b_0005, // addi t3, t3, 5 (checked arithmetic falls back)
+        0x1520_fffe, // bne t1, zero, colliding loop
+        0x2529_ffff, // addiu t1, t1, -1 (branch slot)
+    ]);
+    let mut machine = boot_payload(&payload);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+
+    // The heads are 32 words apart and collide in the original region cache.
+    for (pc, replacement, word, compiled_regions) in [
+        (LOOP_PC, None, 15, 1),
+        (COLLIDING_PC, None, 25, 1),
+        (LOOP_PC, None, 15, 1),
+        (COLLIDING_PC, None, 25, 1),
+        (LOOP_PC, Some(11), 55, 2),
+    ] {
+        for state in [&mut machine, &mut reference] {
+            if let Some(immediate) = replacement {
+                state
+                    .record_test_write(PhysicalAddress(0x423), immediate)
+                    .unwrap();
+                state
+                    .icache
+                    .as_mut()
+                    .unwrap()
+                    .hit_invalidate(LOOP_PC, PhysicalAddress(0x420));
+            }
+            state.cpu.pc = pc;
+            state.cpu.gpr[9] = 4;
+            state.cpu.gpr[11] = 0;
+        }
+        let finish = VirtualAddress(pc.0 + 12);
+        let request = RunRequest {
+            stop_at: Some(finish),
+            ..budget(40)
+        };
+        let expected = RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 15, // five iterations, including the final untaken branch and slot
+        };
+        let before = native.stats();
+        assert_eq!(machine.run_native(request, &mut native), expected);
+        assert_eq!(reference.run(request), expected);
+        check_prefix(&machine, finish, u64::MAX, word);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        let stats = native.stats();
+        assert_eq!(stats.entries > before.entries, pc == LOOP_PC, "{stats:?}");
+        assert_eq!(stats.retired > before.retired, pc == LOOP_PC, "{stats:?}");
+        assert_eq!(
+            stats.unsupported_region > before.unsupported_region,
+            pc == COLLIDING_PC,
+            "{stats:?}"
+        );
+        assert_eq!(stats.compiled_regions, compiled_regions, "{stats:?}");
+    }
+}
+
+#[test]
 fn native_loop_observes_instruction_replacement_only_after_cache_invalidation() {
     let mut machine = boot_loop();
     let mut reference = copy(&machine);
