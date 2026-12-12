@@ -1877,6 +1877,34 @@ fn control_reports_flash_erase_progress_through_quit() {
     assert!(log.contains("unfinished cartridge save"), "{log}");
     assert_eq!(std::fs::read(&save).unwrap(), seed);
 
+    // An independent output failure must still report the lost operation.
+    let record = dir.join("missing").join("inputs");
+    let mut desktop = Desktop::launch(
+        &dir,
+        "failed-recording",
+        &image,
+        &[
+            "--save",
+            save.to_str().unwrap(),
+            "--record",
+            record.to_str().unwrap(),
+        ],
+    );
+    let (mut client, _) = desktop.client();
+    client.step(1);
+    let quit = client.call(json!({ "op": "quit" }));
+    assert_eq!(quit["ok"], false, "{quit}");
+    assert!(
+        quit["error"]
+            .as_str()
+            .unwrap()
+            .contains(record.to_str().unwrap())
+    );
+    assert_eq!(quit["cartridge_save_busy"], true, "{quit}");
+    assert_eq!(quit["files"], files);
+    desktop.wait_for_exit(1);
+    assert_eq!(std::fs::read(&save).unwrap(), seed);
+
     let mut desktop = Desktop::launch(&dir, "completed", &image, &options);
     let (mut client, _) = desktop.client();
     let step = client.step(30); // The 300 ms erase fits within 30 NTSC fields.

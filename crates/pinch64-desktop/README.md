@@ -630,7 +630,10 @@ and control file cleanup attempt. Playback drain is best effort and skipped
 on unbounded quit. The reply includes final `files` even on failure.
 If a write or flush fails, the reply
 has `"ok": false` and an `error` describing the failures. The run has ended
-and the Python scenario client exits with an error. Allow time for storage
+and the Python scenario client prints that completed reply before exiting
+with an error. In Python, catch `ControlError` and check `error.reply` for
+the matching failure reply. It is `None` without a matched response.
+Allow time for storage
 in the client timeout. A lost reply leaves the outcome unknown. Supervisors
 should still wait for the process and check its exit status. Older adapters
 without this flag acknowledge only receipt of `quit`.
