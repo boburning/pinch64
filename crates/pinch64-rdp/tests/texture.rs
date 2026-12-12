@@ -630,8 +630,8 @@ fn guarded_host_tlut_replicates_the_exact_upper_half_and_refuses_other_shapes() 
         // Nintendo Programming Manual §12.4 defines a complete 256-entry
         // palette as four copies of each 16-bit entry in TMEM's upper 2 KiB.
         let write_word = |output: &mut [u8], offset: usize, entry: u16| {
-            for lane in output[offset..offset + 8].chunks_exact_mut(2) {
-                lane.copy_from_slice(&entry.to_be_bytes());
+            for lane in output[offset..offset + 8].as_chunks_mut::<2>().0 {
+                *lane = entry.to_be_bytes();
             }
         };
         let full_palette = |output: &mut [u8], first_entry: usize| {
