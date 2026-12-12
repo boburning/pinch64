@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::rsp::{NoLocalDpc, Rsp};
-use crate::{ExecutionExit, GuestTime, PhysicalAddress};
+use crate::{
+    ExecutionExit, GuestTime, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+};
 use sha2::{Digest, Sha256};
 
 const VNOP: u32 = 0x4a00_0037;
@@ -253,4 +255,170 @@ fn local_vector_run_commits_partial_pipeline_history_after_a_paid_wait() {
         assert_eq!(candidate, raw);
         assert_eq!(candidate.is_idle(), issued >= 3);
     }
+}
+
+const CPU_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a000_0000);
+// VMUDH v3 takes 7 * -3 and -4 * 5 from the first two lanes.
+const VMUDH_LANES: [u32; 2] = [0xffff_ffeb, 0xffff_ffec];
+
+fn direct_cpu_clock_machine(rsp_words: &[u32]) -> Machine {
+    // Eight consecutive ADDIU r8, r8, 1 instructions from uncached RDRAM.
+    // Each observed clock retires one CPU instruction without an idle window.
+    let program = 0x2508_0001_u32.to_be_bytes().repeat(8);
+    let mut machine =
+        Machine::load_kernel_test_program(PhysicalAddress(0), CPU_ENTRY, &program).unwrap();
+    machine.cpu.time = GuestTime::from_ticks(30);
+    let mut rsp = load(rsp_words);
+    operands(&mut rsp);
+    machine.rsp = Some(rsp);
+    machine
+}
+
+fn run_direct_cpu(machine: &mut Machine, budget: u64) -> RunReport {
+    machine.run(RunRequest {
+        stop_at: None,
+        instruction_budget: budget,
+        event_at: None,
+    })
+}
+
+fn assert_direct_cpu(machine: &Machine, tick: u64, pc_offset: u64) {
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time.ticks(), tick);
+    assert_eq!(cpu.pc, VirtualAddress(CPU_ENTRY.0 + pc_offset));
+    assert_eq!(cpu.register(8), Some(pc_offset / 4));
+}
+
+#[test]
+fn direct_cpu_clock_uses_imem_dma_before_vector_issue() {
+    const SOURCE: u32 = 0x2000;
+    const IMEM: PhysicalAddress = PhysicalAddress(0x0400_1000);
+    const NEXT_IMEM: PhysicalAddress = PhysicalAddress(0x0400_1004);
+    let mut machine = direct_cpu_clock_machine(&[VNOP, BREAK]);
+    for (index, byte) in [VMUDH, VSAW_MID]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .enumerate()
+    {
+        machine
+            .record_test_write(PhysicalAddress(SOURCE + index as u32), byte)
+            .unwrap();
+    }
+    let rsp = machine.rsp.as_mut().unwrap();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0000), 0x1000));
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0004), SOURCE));
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0008), 7));
+    assert!(rsp.dma_active());
+
+    let one_retirement = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 1,
+    };
+    assert_eq!(run_direct_cpu(&mut machine, 1), one_retirement);
+    assert_direct_cpu(&machine, 31, 4);
+    let rsp = machine.rsp.as_ref().unwrap();
+    assert!(rsp.dma_active());
+    assert_eq!(rsp.read_local_word(IMEM), Some(VNOP));
+    assert_eq!(rsp.read_local_word(NEXT_IMEM), Some(BREAK));
+    assert_eq!(rsp.pc, 0);
+    assert_eq!(lanes(rsp, 3), [0, 0]);
+
+    // The first DMA beat and the first RSP issue are both due at CPU tick 32.
+    assert_eq!(run_direct_cpu(&mut machine, 1), one_retirement);
+    assert_direct_cpu(&machine, 32, 8);
+    let rsp = machine.rsp.as_ref().unwrap();
+    assert!(!rsp.dma_active());
+    assert_eq!(rsp.read_local_word(IMEM), Some(VMUDH));
+    assert_eq!(rsp.read_local_word(NEXT_IMEM), Some(VSAW_MID));
+    assert_eq!(rsp.pc, 4);
+    assert_eq!(lanes(rsp, 3), VMUDH_LANES);
+    assert_eq!(lanes(rsp, 4), [0, 0]);
+}
+
+#[test]
+fn direct_cpu_clock_preserves_vector_slot_and_owed_retry() {
+    let mut machine = direct_cpu_clock_machine(&[
+        0x1000_0002, // beq r0, r0, 12
+        VMUDH,       // taken branch slot
+        0x2404_0063, // skipped addiu
+        UNKNOWN,
+        BREAK,
+    ]);
+    let two_retirements = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 2,
+    };
+    let one_retirement = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 1,
+    };
+    assert_eq!(run_direct_cpu(&mut machine, 2), two_retirements);
+    assert_direct_cpu(&machine, 32, 8);
+    let rsp = machine.rsp.as_ref().unwrap();
+    assert_eq!((rsp.pc, rsp.resume_pc), (4, Some(12)));
+    assert!(rsp.taken_slot);
+    assert_eq!(lanes(rsp, 3), [0, 0]);
+
+    assert_eq!(run_direct_cpu(&mut machine, 1), one_retirement);
+    assert_direct_cpu(&machine, 33, 12);
+    let rsp = machine.rsp.as_ref().unwrap();
+    assert_eq!((rsp.pc, rsp.resume_pc), (12, None));
+    assert!(!rsp.taken_slot);
+    assert_eq!(lanes(rsp, 3), VMUDH_LANES);
+
+    assert_eq!(run_direct_cpu(&mut machine, 2), two_retirements);
+    assert_direct_cpu(&machine, 35, 20);
+    let rsp = machine.rsp.as_ref().unwrap();
+    assert_eq!(rsp.pc, 12); // The taken-slot bubble consumes the RSP clock.
+    assert_eq!(rsp.registers[4], 0);
+    assert!(!rsp.cpu_clock_tick_pending());
+
+    let fault = ExecutionExit::RspUnsupportedInstruction {
+        pc: 12,
+        word: UNKNOWN,
+    };
+    assert_eq!(
+        run_direct_cpu(&mut machine, 1),
+        RunReport {
+            exit: fault,
+            retired: 1,
+        }
+    );
+    assert_direct_cpu(&machine, 36, 24);
+    let rsp = machine.rsp.as_ref().unwrap();
+    assert_eq!(rsp.pc, 12);
+    assert!(rsp.cpu_clock_tick_pending());
+    assert_eq!(lanes(rsp, 4), [0, 0]);
+
+    let mut restored = Machine::new(CPU_ENTRY);
+    restored.restore(&machine.snapshot());
+    let fault_state = machine.state_digest();
+    for candidate in [&mut machine, &mut restored] {
+        assert_eq!(candidate.state_digest(), fault_state);
+        assert_eq!(
+            run_direct_cpu(candidate, 1),
+            RunReport {
+                exit: fault,
+                retired: 0,
+            }
+        );
+        assert_direct_cpu(candidate, 36, 24);
+        assert_eq!(candidate.state_digest(), fault_state);
+        let rsp = candidate.rsp.as_mut().unwrap();
+        assert_eq!(rsp.pc, 12);
+        assert!(rsp.cpu_clock_tick_pending());
+        assert!(rsp.write_local_word(PhysicalAddress(0x0402_100c), VSAW_MID));
+
+        assert_eq!(run_direct_cpu(candidate, 1), one_retirement);
+        assert_direct_cpu(candidate, 37, 28);
+        let rsp = candidate.rsp.as_ref().unwrap();
+        // The repaired instruction issues at the owed clock. Tick 37 is not
+        // due for the RSP, so the following BREAK has yet to issue.
+        assert_eq!((rsp.pc, rsp.resume_pc), (16, None));
+        assert!(!rsp.cpu_clock_tick_pending());
+        assert!(!rsp.halted);
+        assert_eq!(lanes(rsp, 3), VMUDH_LANES);
+        assert_eq!(lanes(rsp, 4), VMUDH_LANES);
+    }
+    assert_eq!(restored.state_digest(), machine.state_digest());
 }

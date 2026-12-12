@@ -533,6 +533,23 @@ impl Rsp {
                 if !self.vector.execute(word) {
                     return Err(unsupported);
                 }
+                // A ready vector compute has no scalar operands. Commit
+                // its empty issue directly when no branch or halt is due.
+                if matches!(
+                    self.clock,
+                    ExecutionClock::CpuRetirement {
+                        tick_pending: false
+                    }
+                ) && !self.halted
+                    && !self.single_step
+                    && self.resume_pc.is_none()
+                    && !self.taken_slot
+                    && self.pipeline.empty_issues_ready()
+                {
+                    self.pc = slot_pc;
+                    self.pipeline.commit_empty_issues(1);
+                    return Ok(false);
+                }
             }
             0x12 if word & 0x7f == 0 => {
                 let vector = ((word >> 11) & 31) as usize;
