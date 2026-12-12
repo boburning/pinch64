@@ -161,7 +161,7 @@ fn selection_rejects_byte_order_changes_even_when_the_canonical_game_is_identica
     let scratch = Scratch::new();
     let original = game();
     let mut swapped = original.clone();
-    for word in swapped.chunks_exact_mut(2) {
+    for word in swapped.as_chunks_mut::<2>().0 {
         word.reverse();
     }
     let cancelled = AtomicBool::new(false);
