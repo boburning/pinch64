@@ -498,6 +498,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   caller can retire the renderer. Optional upstream dump and debug reads
   remain unchecked. Remove the patches when the export propagates these
   failures to the host without blocking teardown.
+- **Host write publication.** The [flush patch](../crates/pinch64-rdp/native/host-flush.patch)
+  returns the result of `vkFlushMappedMemoryRanges` through Granite and the
+  command processor for imported RDRAM and hidden RDRAM host access.
+  The shim keeps guest commands blocked after a failed flush. Retire the
+  renderer because host writes may already have changed the mapped bytes.
+  Other internal upload paths still ignore the status. Remove the patch when
+  the pinned export reports host publication errors to both callers.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
@@ -622,7 +629,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
 - **Creation flags.** The shim sets `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT`
   and `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT` so hidden RDRAM and TMEM can
   be read, and hidden RDRAM written. Each moves its buffer from
-  `BufferDomain::Device` to coherent host memory. Rasterization and depth/blend read TMEM from that buffer, so on a
+  `BufferDomain::Device` to host-visible memory, preferring coherent memory. Rasterization and depth/blend read TMEM from that buffer, so on a
   discrete GPU this may cost performance; it is unmeasured, and lavapipe cannot
   show it (its device memory is host-mappable even without the flag, so the
   fixtures pass either way). Whether the product path keeps these flags, or

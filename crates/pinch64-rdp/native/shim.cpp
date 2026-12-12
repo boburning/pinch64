@@ -131,7 +131,8 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 		{
 			if (rdp->processor->begin_read_rdram(true) != rdram)
 				return P64_RDP_INTERNAL_ERROR;
-			rdp->processor->end_write_rdram();
+			if (!rdp->processor->end_write_rdram())
+				return P64_RDP_INTERNAL_ERROR;
 		}
 		rdp->processor->set_host_block_imported(info->rdram_imported != 0);
 		rdp->hidden_rdram_size = hidden_rdram_size;
@@ -243,8 +244,8 @@ extern "C" int p64_rdp_end_host_access(p64_rdp *rdp)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		if (rdp->processor->uses_imported_rdram())
-			rdp->processor->end_write_rdram();
+		if (rdp->processor->uses_imported_rdram() && !rdp->processor->end_write_rdram())
+			return P64_RDP_INTERNAL_ERROR;
 		rdp->host_access = false;
 		return P64_RDP_OK;
 	}
@@ -291,9 +292,13 @@ extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uin
 		auto *hidden = static_cast<uint8_t *>(rdp->processor->begin_read_hidden_rdram(true));
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
+		// Keep further commands blocked if the host bytes cannot be published.
+		rdp->host_access = true;
 		if (size)
 			std::memcpy(hidden + offset, in, size);
-		rdp->processor->end_write_hidden_rdram();
+		if (!rdp->processor->end_write_hidden_rdram())
+			return P64_RDP_INTERNAL_ERROR;
+		rdp->host_access = false;
 		return P64_RDP_OK;
 	}
 	catch (...)

@@ -61,7 +61,8 @@ int p64_rdp_flush_commands(p64_rdp *rdp);
 // Waits until every enqueued command has completed and its RDRAM writes are
 // visible in the host buffer, then permits host reads and writes of RDRAM.
 int p64_rdp_begin_host_access(p64_rdp *rdp);
-// Publishes host RDRAM writes before further commands.
+// Publishes host RDRAM writes before further commands. Retire the renderer
+// if this fails. Host access stays active to block later commands.
 int p64_rdp_end_host_access(p64_rdp *rdp);
 
 // Copies `size` values of hidden RDRAM from value `offset` (one byte of
@@ -70,6 +71,7 @@ int p64_rdp_end_host_access(p64_rdp *rdp);
 int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *out, size_t size);
 // Replaces `size` values of hidden RDRAM from value `offset`, in the same
 // representation, after a full wait. The range must lie within hidden RDRAM.
+// A failed flush leaves the renderer closed to commands until destruction.
 int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uint8_t *in, size_t size);
 
 // Copies the 4 KiB TMEM in upstream's representation after a full wait.

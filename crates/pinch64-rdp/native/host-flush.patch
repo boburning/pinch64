@@ -1,0 +1,109 @@
+--- a/vulkan/memory_allocator.cpp
++++ b/vulkan/memory_allocator.cpp
+@@ -507,12 +507,12 @@
+ 	return alloc.host_base + base_offset;
+ }
+ 
+-void DeviceAllocator::unmap_memory(const DeviceAllocation &alloc, MemoryAccessFlags flags,
++bool DeviceAllocator::unmap_memory(const DeviceAllocation &alloc, MemoryAccessFlags flags,
+                                    VkDeviceSize offset, VkDeviceSize length)
+ {
+ 	// This will only happen if the memory type is device local only, which we cannot possibly map.
+ 	if (!alloc.host_base)
+-		return;
++		return false;
+ 
+ 	if ((flags & MEMORY_ACCESS_WRITE_BIT) &&
+ 	    !(mem_props.memoryTypes[alloc.memory_type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+@@ -527,8 +527,9 @@
+ 		const VkMappedMemoryRange range = {
+ 			VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, alloc.base, offset, size,
+ 		};
+-		table->vkFlushMappedMemoryRanges(device->get_device(), 1, &range);
+-	}
++		return table->vkFlushMappedMemoryRanges(device->get_device(), 1, &range) == VK_SUCCESS;
++	}
++	return true;
+ }
+ 
+ void DeviceAllocator::get_memory_budget_nolock(HeapBudget *heap_budgets)
+--- a/vulkan/memory_allocator.hpp
++++ b/vulkan/memory_allocator.hpp
+@@ -268,7 +268,7 @@
+ 
+ 	void garbage_collect();
+ 	void *map_memory(const DeviceAllocation &alloc, MemoryAccessFlags flags, VkDeviceSize offset, VkDeviceSize length);
+-	void unmap_memory(const DeviceAllocation &alloc, MemoryAccessFlags flags, VkDeviceSize offset, VkDeviceSize length);
++	bool unmap_memory(const DeviceAllocation &alloc, MemoryAccessFlags flags, VkDeviceSize offset, VkDeviceSize length);
+ 
+ 	void get_memory_budget(HeapBudget *heaps);
+ 
+--- a/vulkan/device.hpp
++++ b/vulkan/device.hpp
+@@ -319,7 +319,7 @@
+ 
+ 	// Map and unmap buffer objects.
+ 	void *map_host_buffer(const Buffer &buffer, MemoryAccessFlags access);
+-	void unmap_host_buffer(const Buffer &buffer, MemoryAccessFlags access);
++	bool unmap_host_buffer(const Buffer &buffer, MemoryAccessFlags access);
+ 	void *map_host_buffer(const Buffer &buffer, MemoryAccessFlags access, VkDeviceSize offset, VkDeviceSize length);
+ 	void unmap_host_buffer(const Buffer &buffer, MemoryAccessFlags access, VkDeviceSize offset, VkDeviceSize length);
+ 
+--- a/vulkan/device.cpp
++++ b/vulkan/device.cpp
+@@ -349,9 +349,9 @@
+ 	return host;
+ }
+ 
+-void Device::unmap_host_buffer(const Buffer &buffer, MemoryAccessFlags access)
+-{
+-	managers.memory.unmap_memory(buffer.get_allocation(), access, 0, buffer.get_create_info().size);
++bool Device::unmap_host_buffer(const Buffer &buffer, MemoryAccessFlags access)
++{
++	return managers.memory.unmap_memory(buffer.get_allocation(), access, 0, buffer.get_create_info().size);
+ }
+ 
+ void *Device::map_host_buffer(const Buffer &buffer, MemoryAccessFlags access, VkDeviceSize offset, VkDeviceSize length)
+--- a/parallel-rdp/rdp_device.hpp
++++ b/parallel-rdp/rdp_device.hpp
+@@ -172,9 +172,9 @@
+ 	void *begin_read_rdram(bool check_invalidation = false);
+ 	bool uses_imported_rdram() const { return is_host_coherent; }
+ 	bool mirror_read_failed() const { return renderer.mirror_read_failed(); }
+-	void end_write_rdram();
++	bool end_write_rdram();
+ 	void *begin_read_hidden_rdram(bool check_invalidation = false);
+-	void end_write_hidden_rdram();
++	bool end_write_hidden_rdram();
+ 	size_t get_rdram_size() const;
+ 	size_t get_hidden_rdram_size() const;
+ 	void *get_tmem();
+--- a/parallel-rdp/rdp_device.cpp
++++ b/parallel-rdp/rdp_device.cpp
+@@ -1009,10 +1009,9 @@
+ 		return nullptr;
+ }
+ 
+-void CommandProcessor::end_write_rdram()
+-{
+-	if (rdram)
+-		device.unmap_host_buffer(*rdram, MEMORY_ACCESS_WRITE_BIT);
++bool CommandProcessor::end_write_rdram()
++{
++	return rdram && device.unmap_host_buffer(*rdram, MEMORY_ACCESS_WRITE_BIT);
+ }
+ 
+ void *CommandProcessor::begin_read_hidden_rdram(bool check_invalidation)
+@@ -1023,9 +1022,9 @@
+ 	return device.map_host_buffer(*hidden_rdram, access);
+ }
+ 
+-void CommandProcessor::end_write_hidden_rdram()
+-{
+-	device.unmap_host_buffer(*hidden_rdram, MEMORY_ACCESS_WRITE_BIT);
++bool CommandProcessor::end_write_hidden_rdram()
++{
++	return device.unmap_host_buffer(*hidden_rdram, MEMORY_ACCESS_WRITE_BIT);
+ }
+ 
+ size_t CommandProcessor::get_rdram_size() const
