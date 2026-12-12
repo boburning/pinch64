@@ -3,7 +3,7 @@
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::{
     Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, WriteStateError,
-    check_output_paths, create_owned_state, write_owned_state,
+    check_output_paths, create_owned_state, write_owned_save,
 };
 use pinch64_sdl::gamepad::PORTS;
 use std::fs::{self, File, TryLockError};
@@ -655,7 +655,7 @@ impl SaveFile {
         {
             return Err(FileFailure::Conflict);
         }
-        let result = write_owned_state(&self.path, bytes);
+        let result = write_owned_save(&self.path, bytes, self.committed.as_deref());
         // Directory sync can fail *after* publication. Compare against the
         // replacement on retry, even if the guest has since reverted its bytes.
         if !matches!(result, Err(WriteStateError::BeforeReplacement(_))) {

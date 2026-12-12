@@ -53,7 +53,7 @@ pub use render::{RenderError, Renderer};
 pub use storage::lock_save_target;
 pub use storage::{
     WriteStateError, check_output_paths, create_owned_state, output_aliases, same_path_name,
-    write_owned_state, write_state,
+    write_owned_save, write_owned_state, write_state,
 };
 
 use pinch64_core::{

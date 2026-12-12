@@ -231,3 +231,83 @@ fn failed_comparison_cannot_hide_a_replacement_when_the_guest_reverts() {
     ));
     assert_eq!(fs::read(path).unwrap(), other);
 }
+
+#[test]
+fn replacing_a_card_retains_the_preceding_raw_generation_across_reopen() {
+    let scratch = scratch("previous-card");
+    let paths = SavePaths::pak(&scratch.0, 0);
+    let path = paths.data.clone();
+    let history = path.with_added_extension("previous");
+    let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
+    let first = [0x61; CONTROLLER_PAK_BYTES];
+    let second = [0x72; CONTROLLER_PAK_BYTES];
+    let third = [0x83; CONTROLLER_PAK_BYTES];
+    card.sync(Some(&first)).unwrap();
+    assert!(!history.exists());
+    card.sync(Some(&second)).unwrap();
+    drop(card);
+    let previous = || {
+        let mut files = fs::read_dir(&history).unwrap();
+        let bytes = fs::read(files.next().unwrap().unwrap().path()).unwrap();
+        assert!(files.next().is_none());
+        bytes
+    };
+    assert_eq!(previous(), first);
+    let mut card = SaveFile::open(SavePaths::pak(&scratch.0, 0), CONTROLLER_PAK_BYTES).unwrap();
+    let stage = path.with_added_extension("partial");
+    fs::create_dir(&stage).unwrap();
+    assert!(card.sync(Some(&third)).is_err());
+    assert_eq!(previous(), first);
+    assert_eq!(fs::read(&path).unwrap(), second);
+    fs::remove_dir(stage).unwrap();
+    card.sync(Some(&third)).unwrap();
+    assert_eq!(previous(), second);
+    assert_eq!(fs::read(&path).unwrap(), third);
+}
+
+#[test]
+fn occupied_recovery_names_block_replacement_and_unrelated_files_survive_rotation() {
+    let scratch = scratch("occupied-history");
+    let paths = SavePaths::pak(&scratch.0, 0);
+    let path = paths.data.clone();
+    let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
+    let first = [1; CONTROLLER_PAK_BYTES];
+    let next = [2; CONTROLLER_PAK_BYTES];
+    card.sync(Some(&first)).unwrap();
+    let history = path.with_added_extension("previous");
+    fs::create_dir(&history).unwrap();
+    let name = |data| history.join(format!("pinch64-{}.raw", pinch64_host::sha256_hex(data)));
+    let copy = name(&first);
+    let edited = [3; CONTROLLER_PAK_BYTES];
+    fs::write(&copy, edited).unwrap();
+    assert!(card.sync(Some(&next)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), first);
+    assert_eq!(fs::read(&copy).unwrap(), edited);
+    assert!(!path.with_added_extension("partial").exists());
+    let unrelated = history.join(format!("{}.raw", pinch64_host::sha256_hex(&edited)));
+    fs::rename(&copy, &unrelated).unwrap();
+    card.sync(Some(&next)).unwrap();
+    assert_eq!(fs::read(&copy).unwrap(), first);
+    fs::write(&copy, edited).unwrap();
+    card.sync(Some(&[4; CONTROLLER_PAK_BYTES])).unwrap();
+    assert_eq!(fs::read(name(&next)).unwrap(), next);
+    assert_eq!(fs::read(copy).unwrap(), edited);
+    assert_eq!(fs::read(unrelated).unwrap(), edited);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_redirected_history_directory_cannot_publish_or_prune() {
+    let scratch = scratch("redirected-history");
+    let paths = SavePaths::pak(&scratch.0, 0);
+    let path = paths.data.clone();
+    let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
+    let first = [0x91; CONTROLLER_PAK_BYTES];
+    card.sync(Some(&first)).unwrap();
+    let elsewhere = scratch.0.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, path.with_added_extension("previous")).unwrap();
+    assert!(card.sync(Some(&[0x92; CONTROLLER_PAK_BYTES])).is_err());
+    assert_eq!(fs::read(path).unwrap(), first);
+    assert_eq!(fs::read_dir(elsewhere).unwrap().count(), 0);
+}
