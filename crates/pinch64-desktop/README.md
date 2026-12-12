@@ -194,8 +194,8 @@ files back first; a replay with other files, or another choice of Pak, is
 refused. The trace's scanout is the renderer's image at each field start, so it
 is `-` without `--features rdp` or a usable Vulkan device. Traces compare only
 between runs with the same renderer and device: the renderer writes RDRAM, which
-the state digest covers, and without one a guest that draws stops. F1 and a
-successful F7 state load end the recording and the trace. `--state`, `--restore` and
+the state digest covers, and without one a guest that draws stops. A reset or
+successful state load ends the recording and the trace. `--state`, `--restore` and
 `--save-state-at` do not apply to cartridges yet: cartridge states exist only in
 memory.
 
@@ -278,14 +278,16 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
 | `{"op":"reset","session":S,"timeline":T,"request":N}` | Cold boot on the specified timeline. Returns a `reset` receipt. See below. |
-| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), each of the client's pads' `requested` and `sdl` state, `audio` (see below) and `files` (see below). |
+| `checkpoint` | Replace the control session's in-memory checkpoint at the specified boundary. See below. |
+| `restore` | Load the specified checkpoint and start a new timeline. See below. |
+| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until reset or restore), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), each of the client's pads' `requested` and `sdl` state, `audio` (see below) and `files` (see below). |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
 | `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run and reports final `files` and any shutdown errors. |
 
 Successful `hello`, `observe`, `read_memory` and `screenshot` replies and each
-field in a `step` report a session-local `timeline` starting at zero. F1 reset
-and successful F7 state loads advance it, including during a multi-field step.
+field in a `step` report a session-local `timeline` starting at zero. Resets
+and successful state loads advance it, including during a multi-field step.
 Saving a slot and a refused load leave it unchanged. Compare observations
 within the same session and timeline. After replacement the window goes black,
 `image`, `image_field` and the last guest audio field and data become null,
@@ -342,6 +344,52 @@ uncertain reply, compare session, request and expected successor timeline.
 Retry only the original arguments. They can apply at most once. A newer
 receipt can leave the older result unknown. Recheck the current timeline
 before attributing later observations to that reset.
+
+**Replay from a live checkpoint**
+
+Use an isolated profile. A restore rewinds the cartridge and mounted media
+as F7 does. The next field or exit can write that older progress to disk.
+Keep copies of saves and Paks you want to retain.
+
+`hello.checkpoints` advertises the commands. One in-memory control slot
+survives reconnects and resets until replaced or the process exits.
+F5 and F7 use a separate slot. Check the renderer and halt status separately.
+A successful capture from a session without a renderer does not establish
+rendered continuation.
+
+```python
+def boundary(s, request):
+    state = s.call("observe")
+    slot = state["checkpoint"]
+    return dict(session=state["session"], timeline=state["timeline"],
+                field=state["field"], revision=slot["revision"] if slot else 0,
+                request=request)
+
+capture = boundary(s, 11)
+saved = s.call("checkpoint", **capture)["checkpoint"]
+first = s.step(4)
+load = boundary(s, 12)
+assert load["revision"] == saved["revision"]
+restored = s.call("restore", **load)["restore"]
+assert restored["guest_ticks"] == saved["guest_ticks"]
+again = s.step(4)
+```
+
+Both operations require the current session, timeline, next field and
+slot revision plus a caller-selected unsigned 64-bit request number.
+A capture increments the revision and leaves the guest paused and unchanged.
+If the renderer cannot supply a continuation, capture fails and keeps the
+prior slot. Restore refuses an empty slot or a pending save write. On
+success it keeps the revision, advances the timeline, stops replay capture,
+clears stale output and starts fresh native execution counters. Host input
+stays live. Supply the same input again when repeating a sequence.
+
+`observe.checkpoint` and `observe.last_restore` start null. They retain the
+most recent successful capture and restore receipts with the session,
+request, revision, field, timeline and guest ticks at completion. Restore
+also reports `halted`. After a lost reply check these receipts before
+continuing. Retry with the original arguments only. The previous revision
+or timeline cannot apply twice. A later success can replace a receipt.
 
 A pad `STATE` names the held buttons by position and gives axes in SDL's
 gamepad ranges. Anything not named is released or centered:

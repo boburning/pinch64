@@ -845,13 +845,17 @@ pub fn run(options: &Options) -> Result<(), String> {
     // The fields run in a closure so that the save and Pak are written below
     // whichever way they end, an error exit included.
     let looped = (|| -> Result<(), String> {
-        let mut pending_reset = None;
+        let mut pending: Option<control::Transition> = None;
         'fields: loop {
             loop {
-                // A validated control reset is next in order. Do not pump
-                // another keyboard transition before applying it.
-                let key = if pending_reset.is_some() {
-                    Scancode::F1
+                // Apply the validated request before pumping another keyboard event.
+                let outcome = if let Some(action) = &pending {
+                    if action.restore {
+                        let checkpoint = control.as_ref().expect("control restore").checkpoint();
+                        load_checkpoint(&mut session, checkpoint)
+                    } else {
+                        command(Scancode::F1, &mut session, &mut slot, files.pending_write())
+                    }
                 } else {
                     let Some(event) = pump.poll_event() else {
                         break;
@@ -860,7 +864,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                         gamepads.event(&event);
                     }
                     sound.event(&event);
-                    match event {
+                    let key = match event {
                         Event::Quit { .. }
                         | Event::KeyDown {
                             scancode: Some(Scancode::Escape),
@@ -872,9 +876,10 @@ pub fn run(options: &Options) -> Result<(), String> {
                             ..
                         } => key,
                         _ => continue,
-                    }
+                    };
+                    command(key, &mut session, &mut slot, files.pending_write())
                 };
-                match command(key, &mut session, &mut slot, files.pending_write()) {
+                match outcome {
                     CommandOutcome::Unchanged => {}
                     #[cfg(feature = "rdp")]
                     CommandOutcome::RendererInterrupted => {
@@ -919,11 +924,17 @@ pub fn run(options: &Options) -> Result<(), String> {
                         }
                     }
                 }
-                if let Some(reset) = pending_reset.take() {
+                if let Some(action) = pending.take() {
                     control
                         .as_mut()
-                        .expect("reset came from control")
-                        .reset_completed(reset, &session, run, output.generation);
+                        .expect("transition came from control")
+                        .transition_completed(
+                            action,
+                            &session,
+                            run,
+                            output.generation,
+                            outcome == CommandOutcome::TimelineChanged,
+                        );
                 }
             }
             // An empty recording: it ends where this run starts.
@@ -947,6 +958,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 let next = control.serve(&mut control::View {
                     gamepads: gamepads.as_mut(),
                     session: &session,
+                    pending_write: files.pending_write().is_some(),
                     #[cfg(feature = "native-cpu")]
                     native: native.as_ref(),
                     field: run,
@@ -967,8 +979,8 @@ pub fn run(options: &Options) -> Result<(), String> {
                 });
                 match next {
                     control::Next::Run => {}
-                    control::Next::Reset(reset) => {
-                        pending_reset = Some(reset);
+                    control::Next::Transition(action) => {
+                        pending = Some(action);
                         continue 'fields;
                     }
                     control::Next::Pump => continue 'fields,
@@ -1345,22 +1357,26 @@ fn command(
                 );
                 return CommandOutcome::Unchanged;
             }
-            match session.restore(snapshot) {
-                Ok(()) => CommandOutcome::TimelineChanged,
-                Err(error) => {
-                    diagnostic!("could not load the saved state: {error}");
-                    #[cfg(feature = "rdp")]
-                    if matches!(error, host::RestoreError::Renderer { .. }) {
-                        if session.renderer_recovery_pending() {
-                            diagnostic!("press F7 to rebuild the current session's renderer");
-                        }
-                        return CommandOutcome::RendererInterrupted;
-                    }
-                    CommandOutcome::Unchanged
-                }
-            }
+            load_checkpoint(session, snapshot)
         }
         _ => CommandOutcome::Unchanged,
+    }
+}
+
+fn load_checkpoint(session: &mut CartridgeSession, snapshot: &CartridgeSnapshot) -> CommandOutcome {
+    match session.restore(snapshot) {
+        Ok(()) => CommandOutcome::TimelineChanged,
+        Err(error) => {
+            diagnostic!("could not load the saved state: {error}");
+            #[cfg(feature = "rdp")]
+            if matches!(error, host::RestoreError::Renderer { .. }) {
+                if session.renderer_recovery_pending() {
+                    diagnostic!("press F7 to rebuild the current session's renderer");
+                }
+                return CommandOutcome::RendererInterrupted;
+            }
+            CommandOutcome::Unchanged
+        }
     }
 }
 
