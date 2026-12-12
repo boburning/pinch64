@@ -39,7 +39,7 @@ use core::ffi::{CStr, c_char, c_uint, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pinch64_core::{AudioBatch, VideoError, VideoFrame};
+use pinch64_core::{AudioBatch, CartridgeImage, VideoError, VideoFrame};
 
 use crate::retro::{self, RetroPad};
 use crate::save::{self, FrontendMemory, SaveMemory};
@@ -185,6 +185,19 @@ struct GameBoyMemory {
 }
 
 impl GameBoyMemory {
+    fn new(bytes: &[u8]) -> Result<Self, host::game_boy_save::GameBoySaveError> {
+        host::GameBoyCartridge::check_rom(bytes)?;
+        let rom: Arc<[u8]> = bytes.into();
+        let blank = host::game_boy_save::mount(rom.clone(), None)?;
+        // A new save until the frontend loads its file into this memory.
+        let memory = FrontendMemory::new(
+            host::game_boy_save::file(&blank, Default::default(), unix_now())
+                .unwrap_or_default()
+                .into_boxed_slice(),
+        );
+        Ok(Self { rom, memory })
+    }
+
     /// The cartridge with what save memory holds. A frontend's file shorter
     /// than the memory (RAM alone, or a 44-byte clock footer) leaves the
     /// rest as the new cartridge's, a clock at day 0.
@@ -1661,7 +1674,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
 /// Load `program`, a cartridge image or a direct-load program, with
 /// `game_boy` in controller 1's Transfer Pak for the subsystem, which needs
 /// a cartridge.
-fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) -> bool {
+fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     let Some(environment) = callbacks().environment else {
         return false;
     };
@@ -1685,6 +1698,30 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) ->
         )
     };
     callbacks().log = log.log.filter(|_| has_log);
+    // The frontend still owns both buffers. Check their layouts before
+    // copying either ROM, even when a dump extension selected this path.
+    let cartridge = is_cartridge(path, program);
+    if cartridge {
+        let signature = program.first_chunk().copied().unwrap_or_default();
+        if let Err(error) = CartridgeImage::check_layout(signature, program.len()) {
+            warn_text(&format!(
+                "Pinch64: the cartridge was not loaded: cartridge image: {error}\n"
+            ));
+            return false;
+        }
+    } else if game_boy.is_some() {
+        warn_text("Pinch64: the Transfer Pak needs an N64 cartridge image\n");
+        return false;
+    }
+    let game_boy = match game_boy.map(GameBoyMemory::new).transpose() {
+        Ok(memory) => memory,
+        Err(error) => {
+            warn_text(&format!(
+                "Pinch64: the Game Boy cartridge was not loaded: {error}\n"
+            ));
+            return false;
+        }
+    };
     let mut rumble = sys::retro_rumble_interface {
         set_rumble_state: None,
     };
@@ -1700,7 +1737,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) ->
     if game_boy.is_some() {
         choice[0] = PakChoice::Transfer;
     }
-    let content = if is_cartridge(path, program) {
+    let content = if cartridge {
         // A Controller Pak is new and unformatted until the frontend loads
         // a save file (`save` module).
         let accessory = match choice[0] {
@@ -1733,8 +1770,6 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) ->
             Content::Cartridge(Box::new(Cartridge::new(session, choice, game_boy)))
         })
         .map_err(|error| format!("the cartridge was not loaded: {error}"))
-    } else if game_boy.is_some() {
-        Err("the Transfer Pak needs an N64 cartridge image".to_owned())
     } else {
         Session::load(program)
             .map(|session| Content::Program(Box::new(session)))
@@ -1879,23 +1914,7 @@ pub unsafe extern "C" fn retro_load_game_special(
             (!n64.path.is_null()).then(|| CStr::from_ptr(n64.path)),
         )
     };
-    let rom: Arc<[u8]> = rom.into();
-    let blank = match host::game_boy_save::mount(rom.clone(), None) {
-        Ok(blank) => blank,
-        Err(error) => {
-            warn_text(&format!(
-                "Pinch64: the Game Boy cartridge was not loaded: {error}\n"
-            ));
-            return false;
-        }
-    };
-    // A new save until the frontend loads its file into this memory.
-    let memory = FrontendMemory::new(
-        host::game_boy_save::file(&blank, Default::default(), unix_now())
-            .unwrap_or_default()
-            .into_boxed_slice(),
-    );
-    load(program, path, Some(GameBoyMemory { rom, memory }))
+    load(program, path, Some(rom))
 }
 
 #[unsafe(no_mangle)]

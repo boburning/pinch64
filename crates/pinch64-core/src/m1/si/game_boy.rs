@@ -131,6 +131,14 @@ impl Registers {
     }
 }
 
+struct RomHeader {
+    mapper: GameBoyMapper,
+    battery: bool,
+    rumble: bool,
+    has_clock: bool,
+    ram_bytes: usize,
+}
+
 /// A Game Boy or Game Boy Color cartridge: its read-only ROM, its external
 /// RAM and its mapper's register state.
 #[derive(Clone, Eq)]
@@ -179,11 +187,12 @@ impl std::fmt::Debug for GameBoyCartridge {
 }
 
 impl GameBoyCartridge {
-    /// Mount a cartridge from its ROM image and, for a cartridge with
-    /// battery-backed RAM, its save. Without a save the RAM starts at zero.
-    /// The mapper starts in its power-on state, and an MBC3 timer at day 0,
-    /// 00:00:00; [`Self::with_clock`] sets it.
-    pub fn new(rom: Arc<[u8]>, save: Option<Box<[u8]>>) -> Result<Self, GameBoyCartridgeError> {
+    /// Validate a borrowed ROM image's header and length before mounting it.
+    pub fn check_rom(rom: &[u8]) -> Result<(), GameBoyCartridgeError> {
+        Self::parse_rom_header(rom).map(|_| ())
+    }
+
+    fn parse_rom_header(rom: &[u8]) -> Result<RomHeader, GameBoyCartridgeError> {
         if rom.len() < HEADER_END {
             return Err(GameBoyCartridgeError::TooShort { bytes: rom.len() });
         }
@@ -208,8 +217,6 @@ impl GameBoyCartridge {
             0x1b | 0x1e => (GameBoyMapper::Mbc5, true, true),
             code => return Err(GameBoyCartridgeError::UnsupportedType { code }),
         };
-        let rumble = (0x1c..=0x1e).contains(&code);
-        let clock = matches!(code, 0x0f | 0x10).then(|| Rtc::new(GameBoyClock::default()));
         let rom_code = rom[ROM_SIZE];
         if rom_code > 8 {
             return Err(GameBoyCartridgeError::UnsupportedRomSize { code: rom_code });
@@ -238,7 +245,27 @@ impl GameBoyCartridge {
         } else {
             0
         };
-        let battery = battery && ram_bytes != 0;
+        Ok(RomHeader {
+            mapper,
+            battery: battery && ram_bytes != 0,
+            rumble: (0x1c..=0x1e).contains(&code),
+            has_clock: matches!(code, 0x0f | 0x10),
+            ram_bytes,
+        })
+    }
+
+    /// Mount a cartridge from its ROM image and, for a cartridge with
+    /// battery-backed RAM, its save. Without a save the RAM starts at zero.
+    /// The mapper starts in its power-on state, and an MBC3 timer at day 0,
+    /// 00:00:00; [`Self::with_clock`] sets it.
+    pub fn new(rom: Arc<[u8]>, save: Option<Box<[u8]>>) -> Result<Self, GameBoyCartridgeError> {
+        let RomHeader {
+            mapper,
+            battery,
+            rumble,
+            has_clock,
+            ram_bytes,
+        } = Self::parse_rom_header(&rom)?;
         let ram = match save {
             None => vec![0; ram_bytes].into_boxed_slice(),
             Some(_) if !battery => return Err(GameBoyCartridgeError::UnexpectedSave),
@@ -261,7 +288,7 @@ impl GameBoyCartridge {
             mapper,
             battery,
             rumble,
-            clock,
+            clock: has_clock.then(|| Rtc::new(GameBoyClock::default())),
             ram,
             registers: Registers::power_on(mapper),
         })
@@ -603,6 +630,44 @@ mod tests {
             GameBoyCartridge::new(rom(0x02, 2, 2), Some(vec![0; 0x2000].into())),
             Err(GameBoyCartridgeError::UnexpectedSave)
         );
+    }
+
+    #[test]
+    fn borrowed_rom_check_reports_header_errors_in_order() {
+        use GameBoyCartridgeError::{
+            RomSizeMismatch, TooShort, UnsupportedRamSize, UnsupportedRomSize, UnsupportedType,
+        };
+
+        let mut image = vec![0; 0x8000];
+        image[0x147..=0x149].copy_from_slice(&[0xfc, 9, 6]);
+        assert_eq!(
+            GameBoyCartridge::check_rom(&image[..0x14f]),
+            Err(TooShort { bytes: 0x14f })
+        );
+        assert_eq!(
+            GameBoyCartridge::check_rom(&image),
+            Err(UnsupportedType { code: 0xfc })
+        );
+        image[0x147] = 0x03;
+        assert_eq!(
+            GameBoyCartridge::check_rom(&image),
+            Err(UnsupportedRomSize { code: 9 })
+        );
+        image[0x148] = 1;
+        assert_eq!(
+            GameBoyCartridge::check_rom(&image),
+            Err(RomSizeMismatch {
+                header: 0x1_0000,
+                actual: 0x8000,
+            })
+        );
+        image[0x148] = 0;
+        assert_eq!(
+            GameBoyCartridge::check_rom(&image),
+            Err(UnsupportedRamSize { code: 6 })
+        );
+        image[0x147] = 0x06;
+        assert_eq!(GameBoyCartridge::check_rom(&image), Ok(()));
     }
 
     #[test]
