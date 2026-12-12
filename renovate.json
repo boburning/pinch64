@@ -55,9 +55,9 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
-      "description": "The SDL Rust wrapper and its explicitly pinned native binding must agree.",
+      "description": "The SDL wrapper, native binding and bundled source must agree.",
       "matchManagers": ["cargo"],
-      "matchPackageNames": ["sdl3", "sdl3-sys"],
+      "matchPackageNames": ["sdl3", "sdl3-sys", "sdl3-src"],
       "groupName": "SDL Rust bindings"
     },
     {

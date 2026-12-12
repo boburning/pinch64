@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use rpkg_config::{Link, PkgConfig};
-use std::{env, error::Error, fs, path::Path, process::Command};
+use std::{env, error::Error, path::Path, process::Command};
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
@@ -17,7 +17,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         .arg(&source)
         .status()?;
     assert!(status.success(), "could not stage SDL");
-    patch_pulse(&source)?;
+    let patch = "pulse-default.patch";
+    println!("cargo:rerun-if-changed={patch}");
+    let status = Command::new("git")
+        .current_dir(&source)
+        .env("GIT_CEILING_DIRECTORIES", source.parent().unwrap())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args(["apply", "--no-index", "--whitespace=error-all"])
+        .arg(Path::new(&env::var_os("CARGO_MANIFEST_DIR").unwrap()).join(patch))
+        .status()?;
+    assert!(status.success(), "recheck SDL PulseAudio patch");
 
     let mut config = cmake::Config::new(source);
     config
@@ -43,37 +53,4 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
-}
-
-fn patch_pulse(source: &Path) -> std::io::Result<()> {
-    let path = source.join("src/audio/pulseaudio/SDL_pulseaudio.c");
-    let mut code = fs::read_to_string(&path)?;
-    // PulseAudio can report no default for either direction independently.
-    // Clear the remembered path too, so a same-name replacement is detected.
-    for kind in ["sink", "source"] {
-        let old = format!("if (!default_{kind}_path ||");
-        assert_eq!(
-            code.matches(&old).count(),
-            1,
-            "recheck SDL PulseAudio patch"
-        );
-        let new = format!(
-            "// Modified by Pinch64 for absent PulseAudio defaults.
-    if (!i || !i->default_{kind}_name) {{
-        SDL_free(default_{kind}_path);
-        default_{kind}_path = NULL;
-        default_{kind}_changed = false;
-    }} else {old}"
-        );
-        code = code.replace(&old, &new);
-
-        // The hotplug thread releases the Pulse lock during device lookup.
-        // A retry from that lookup must not revive a flag we just cleared.
-        let flag = format!("default_{kind}_changed");
-        let old = format!("{flag} = ({flag} || check_default_{kind});");
-        assert_eq!(code.matches(&old).count(), 1, "recheck SDL hotplug patch");
-        let new = format!("{flag} = default_{kind}_path && ({flag} || check_default_{kind});");
-        code = code.replace(&old, &new);
-    }
-    fs::write(path, code)
 }
