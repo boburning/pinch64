@@ -82,6 +82,7 @@ private slots:
     void keyboardProfile();
     void playPauseAndReturn();
     void titlePorts();
+    void copyAndEndAfterFailedReturn();
 
 private:
     void exercise(const QTemporaryDir &profile, const QString &pcm);
@@ -1132,6 +1133,174 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY_WITH_TIMEOUT(!window->isVisible(), 15000);
     QCOMPARE(player.phase(), PlayerModel::Home);
     QCOMPARE(player.pending(), PlayerModel::None);
+}
+
+void Workflow::copyAndEndAfterFailedReturn()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QTemporaryDir recovery;
+    QVERIFY(profile.isValid() && recovery.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("playback.raw"))));
+
+    const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    QFile cartridge(fixture.toLocalFile());
+    QVERIFY(cartridge.open(QIODevice::ReadOnly));
+    const auto rom = cartridge.readAll();
+    cartridge.close();
+    const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256).toHex();
+    const auto saveName = QString::fromLatin1(digest) + QStringLiteral(".sav");
+    const auto cardName = QStringLiteral("controller-1.mpk");
+    QVERIFY(QDir().mkpath(profile.filePath(QStringLiteral("saves"))));
+    QVERIFY(QDir().mkpath(profile.filePath(QStringLiteral("paks"))));
+    const auto savePath = profile.filePath(QStringLiteral("saves/") + saveName);
+    const auto cardPath = profile.filePath(QStringLiteral("paks/") + cardName);
+    const auto writeBytes = [](const QString &path, const QByteArray &bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+    };
+    const auto readBytes = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    QByteArray expectedSave(32 * 1024, char(0xff));
+    QByteArray expectedCard(32 * 1024, '\0');
+    expectedCard[0x500] = 0x35;
+    QVERIFY(writeBytes(savePath, expectedSave));
+    QVERIFY(writeBytes(cardPath, expectedCard));
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    player.setRequestedPak(0, PlayerModel::ControllerPak);
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *open = item(window, "openGameButton");
+    auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
+    auto *copyPicker = window->findChild<QObject *>(QStringLiteral("saveCopyPicker"));
+    auto *copyAndEnd = item(window, "copyAndEndButton");
+    auto *notice = item(window, "recoveryNotice");
+    auto *view = item(window, "gameView");
+    QVERIFY(open && picker && copyPicker && copyAndEnd && notice && view);
+    QVERIFY(!notice->isVisible());
+    const auto reactivateOffscreen = [&] {
+        if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+            window->requestActivate();
+    };
+
+    QVERIFY(picker->setProperty("selectedFile", fixture));
+    press(open);
+    QTRY_VERIFY(picker->property("visible").toBool());
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    reactivateOffscreen();
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
+    // The authored fixture increments the big-endian SRAM word and Pak byte at boot.
+    expectedSave.replace(0, 4, QByteArray(4, '\0'));
+    expectedCard[0x7fe0] = 1;
+    QTRY_COMPARE(readBytes(savePath), expectedSave);
+    QTRY_COMPARE(readBytes(cardPath), expectedCard);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+
+    // Replace both profile files while the guest is stopped. The new guest
+    // writes must conflict with disk and remain available in the live session.
+    const QByteArray foreignSave(32 * 1024, char(0x61));
+    const QByteArray foreignCard(32 * 1024, char(0x54));
+    QVERIFY(writeBytes(savePath, foreignSave));
+    QVERIFY(writeBytes(cardPath, foreignCard));
+    press(item(window, "resumeButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyPress(window, Qt::Key_C);
+    QTRY_VERIFY(player.problem().contains(QDir::toNativeSeparators(savePath)));
+    QTest::keyRelease(window, Qt::Key_C);
+    QTest::keyPress(window, Qt::Key_Z);
+    QTRY_VERIFY(player.problem().contains(QDir::toNativeSeparators(cardPath)));
+    QTest::keyRelease(window, Qt::Key_Z);
+    expectedSave[3] = 1;
+    expectedCard[0x7fe0] = 2;
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(player.saveBlocked() && player.saveConflict());
+    QVERIFY(!player.returnFailed());
+    QVERIFY(!copyAndEnd->isVisible());
+    const auto destination = QUrl::fromLocalFile(recovery.path());
+    const QDir recoveryDir(recovery.path());
+    QVERIFY(!player.copySaves(destination, true));
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(recoveryDir.isEmpty());
+
+    press(item(window, "returnButton"));
+    QTRY_VERIFY(player.returnFailed());
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    const auto pausedTicks = player.guestTicks();
+    QVERIFY(copyPicker->setProperty("currentFolder", destination));
+    press(copyAndEnd);
+    QTRY_VERIFY(copyPicker->property("visible").toBool());
+    QVERIFY(QMetaObject::invokeMethod(copyPicker, "reject"));
+    reactivateOffscreen();
+    QTRY_VERIFY(!copyPicker->property("visible").toBool());
+    QTRY_VERIFY(visibleFocus(copyAndEnd));
+    QVERIFY(player.copyFeedback().isEmpty());
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QCOMPARE(player.guestTicks(), pausedTicks);
+    QCOMPARE(readBytes(savePath), foreignSave);
+    QCOMPARE(readBytes(cardPath), foreignCard);
+    QVERIFY(recoveryDir.isEmpty());
+
+    // A selected local directory can disappear before the worker uses it.
+    const auto unavailable = QUrl::fromLocalFile(recovery.filePath(QStringLiteral("unavailable")));
+    QVERIFY(recoveryDir.mkdir(QStringLiteral("unavailable")));
+    press(copyAndEnd);
+    QTRY_VERIFY(copyPicker->property("visible").toBool());
+    QVERIFY(copyPicker->setProperty("selectedFolder", unavailable));
+    QVERIFY(recoveryDir.rmdir(QStringLiteral("unavailable")));
+    QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
+    reactivateOffscreen();
+    QTRY_VERIFY(!copyPicker->property("visible").toBool());
+    QTRY_VERIFY(!player.copyFeedback().isEmpty());
+    QVERIFY(!player.copyFeedback().contains(QStringLiteral("Pinch64-copy-")));
+    QTRY_VERIFY(visibleFocus(copyAndEnd));
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(player.returnFailed() && player.saveConflict());
+    QCOMPARE(player.guestTicks(), pausedTicks);
+    QCOMPARE(readBytes(savePath), foreignSave);
+    QCOMPARE(readBytes(cardPath), foreignCard);
+    QVERIFY(recoveryDir.isEmpty());
+
+    press(copyAndEnd);
+    QTRY_VERIFY(copyPicker->property("visible").toBool());
+    QVERIFY(copyPicker->setProperty("selectedFolder", destination));
+    QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
+    reactivateOffscreen();
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(!player.returnFailed() && !player.saveBlocked());
+    QTRY_VERIFY(visibleFocus(open));
+    QTRY_VERIFY(notice->isVisible());
+    QVERIFY(player.copyFeedback().contains(QStringLiteral("Pinch64-copy-1")));
+    QCOMPARE(notice->property("text").toString(), player.copyFeedback());
+    const QDir copy(recovery.filePath(QStringLiteral("Pinch64-copy-1")));
+    QCOMPARE(readBytes(copy.filePath(saveName)), expectedSave);
+    QCOMPARE(readBytes(copy.filePath(cardName)), expectedCard);
+    QFile receipt(copy.filePath(QStringLiteral("complete")));
+    QVERIFY(receipt.open(QIODevice::ReadOnly));
+    QCOMPARE(receipt.size(), 0);
+    QCOMPARE(readBytes(savePath), foreignSave);
+    QCOMPARE(readBytes(cardPath), foreignCard);
+    QCOMPARE(readBytes(fixture.toLocalFile()), rom);
 }
 
 QTEST_MAIN(Workflow)

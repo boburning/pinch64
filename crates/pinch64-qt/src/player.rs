@@ -223,7 +223,10 @@ pub(crate) enum Action {
     Pause,
     Resume,
     Return,
-    CopySaves(PathBuf),
+    CopySaves {
+        parent: PathBuf,
+        end_after_copy: bool,
+    },
     ChangePak(usize, PakChoice, usize),
     CaptureState,
     LoadState,
@@ -659,9 +662,14 @@ impl Player {
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 Pending::None,
             ) => Pending::Returning,
-            (Action::CopySaves(_), Phase::Paused | Phase::Interrupted, Pending::None)
-                if output.cartridge_save
-                    || output.installed_paks.contains(&PakChoice::Controller) =>
+            (
+                Action::CopySaves { end_after_copy, .. },
+                Phase::Paused | Phase::Interrupted,
+                Pending::None,
+            ) if (!end_after_copy
+                || (output.problem == Problem::WriteSave && output.save_blocked))
+                && (output.cartridge_save
+                    || output.installed_paks.contains(&PakChoice::Controller)) =>
             {
                 output.save_copy = None;
                 Pending::CopyingSaves
@@ -696,7 +704,7 @@ impl Player {
         if prepare_audio {
             if self.sdl.is_none() {
                 self.sdl = DesktopIo::new()
-                    .inspect_err(|error| eprintln!("desktop input/audio: {error}"))
+                    .inspect_err(|error| report_error!("desktop input/audio: {error}"))
                     .ok();
             }
             if let Some(io) = &mut self.sdl {
@@ -976,7 +984,7 @@ impl DesktopIo {
         let events = sdl.event_pump().map_err(|error| error.to_string())?;
         let gamepads = sdl
             .gamepad()
-            .inspect_err(|error| eprintln!("gamepads: {error}"))
+            .inspect_err(|error| report_error!("gamepads: {error}"))
             .ok();
         Ok(Self {
             audio: None,
@@ -999,7 +1007,7 @@ impl DesktopIo {
         self.audio = self
             .sdl
             .audio()
-            .inspect_err(|error| eprintln!("audio: {error}"))
+            .inspect_err(|error| report_error!("audio: {error}"))
             .ok()
             .map(|subsystem| DeviceOutput::new(subsystem, buffer));
     }
@@ -1284,7 +1292,7 @@ impl Active {
             Renderer::new()
         };
         let renderer = renderer.map_err(|error| {
-            eprintln!("start renderer: {error}");
+            report_error!("start renderer: {error}");
             Problem::Renderer
         })?;
         if !session.attach_renderer(renderer) {
@@ -1323,7 +1331,7 @@ impl Active {
                 Ok(true) => StateResult::Recovered,
                 Ok(false) => StateResult::LoadFailed,
                 Err(error) => {
-                    eprintln!("recover current renderer: {error}");
+                    report_error!("recover current renderer: {error}");
                     StateResult::RecoverRenderer
                 }
             };
@@ -1346,7 +1354,7 @@ impl Active {
         match self.session.restore(state) {
             Ok(()) => StateResult::Loaded,
             Err(error) => {
-                eprintln!("load temporary state: {error}");
+                report_error!("load temporary state: {error}");
                 if self.session.renderer_recovery_pending() {
                     StateResult::RecoverRenderer
                 } else {
@@ -1361,7 +1369,7 @@ impl Active {
         if let Err(error) = &result
             && !self.save_blocked
         {
-            eprintln!("write game progress: {error:?}");
+            report_error!("write game progress: {error:?}");
         }
         self.conflicts = result.as_ref().err().map_or(0, |failure| failure.conflicts);
         self.save_blocked = result.is_err();
@@ -1407,7 +1415,7 @@ impl Active {
         output.conflicts = self.conflicts;
         match outcome {
             CartridgeField::Halted(halt) => {
-                eprintln!("session stopped: {halt:?}");
+                report_error!("session stopped: {halt:?}");
                 output.phase = Phase::Interrupted;
                 output.problem = Problem::GameStopped;
             }
@@ -1559,12 +1567,25 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.save_copy = None;
                 output.pending = Pending::None;
             }
-            Action::CopySaves(parent) => {
-                let active = active.as_ref().expect("open game");
-                let result = active
+            Action::CopySaves {
+                parent,
+                end_after_copy,
+            } => {
+                let game = active.as_ref().expect("open game");
+                let result = game
                     .progress
-                    .copy_saves(&active.session, &parent)
-                    .map_err(|error| eprintln!("copy game progress: {error}"));
+                    .copy_saves(&game.session, &parent)
+                    .map_err(|error| report_error!("copy game progress: {error}"));
+                // Only this request's fresh, complete copy can release the
+                // stopped session. Never retry or acknowledge a profile write.
+                if end_after_copy && result.is_ok() {
+                    drop(active.take());
+                    *exchange.output.lock().unwrap() = Output {
+                        save_copy: Some(result),
+                        ..Output::default()
+                    };
+                    continue;
+                }
                 let mut output = exchange.output.lock().unwrap();
                 output.save_copy = Some(result);
                 output.pending = Pending::None;
@@ -1649,13 +1670,13 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
     if let Some(mut active) = active
         && !active.sync_save()
     {
-        eprintln!("game progress was not written before shutdown");
+        report_error!("game progress was not written before shutdown");
     }
 }
 
 fn content_problem(error: content::Error) -> Problem {
     if !matches!(error, content::Error::Cancelled) {
-        eprintln!("open game: {error}");
+        report_error!("open game: {error}");
     }
     match error {
         content::Error::Read(_) => Problem::ReadGame,

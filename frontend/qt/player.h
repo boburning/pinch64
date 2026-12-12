@@ -116,7 +116,7 @@ public:
     QList<int> cards() const;
     QList<int> installedPaks() const;
     QString copyFeedback() const;
-    Q_INVOKABLE bool copySaves(const QUrl &folder);
+    Q_INVOKABLE bool copySaves(const QUrl &folder, bool endAfterCopy);
     QString pakFeedback() const;
     Q_INVOKABLE void changePak(int port, PakChoice choice, int card);
     Q_INVOKABLE void setRequestedPak(int port, PakChoice requested);
