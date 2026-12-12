@@ -124,8 +124,12 @@ impl Machine {
             }
             // The integer IR engine steps every stall tick, so it stays an
             // oracle for this skip.
-            if !INTEGER_IR && self.skip_stall_ticks(&request) {
-                continue;
+            if !INTEGER_IR {
+                match self.skip_stall_ticks(&request) {
+                    Ok(false) => {}
+                    Ok(true) => continue,
+                    Err(exit) => break exit,
+                }
             }
             if self.advance_cpu_stall() {
                 if let Err(exit) = self.advance_rsp_clock() {
@@ -599,15 +603,27 @@ impl Machine {
     }
 
     /// Passes owed stall ticks at once while each would change nothing but
-    /// time: no device is due before the deadline, Count does not reach
-    /// Compare, the request's event is not passed and the RSP neither runs
-    /// nor moves DMA. Returns whether any ticks passed. The loop steps the
-    /// limiting tick itself and may skip again after it.
-    fn skip_stall_ticks(&mut self, request: &RunRequest) -> bool {
+    /// time and a local RSP: no device is due before the deadline, Count
+    /// does not reach Compare, the request's event is not passed and the RSP
+    /// moves no DMA. A running RSP clocks its local instructions through the
+    /// window, as `project_idle_rsp_clocks` does for idle loops; COP0 and
+    /// BREAK stop it before their tick. Returns whether any ticks passed, or
+    /// the exit of a local RSP fault, which keeps that RSP tick owed. The loop
+    /// steps the limiting tick itself and may skip again after it.
+    fn skip_stall_ticks(&mut self, request: &RunRequest) -> Result<bool, ExecutionExit> {
         let pending = self.cpu_stall.map_or(0, |stall| stall.pending);
         // Recomputed after the latest full tick; zero means not yet known.
-        if pending < 2 || self.device_deadline == 0 || self.rsp_or_dma_active() {
-            return false;
+        if pending < 2 || self.device_deadline == 0 {
+            return Ok(false);
+        }
+        let local_rsp = self.rsp_or_dma_active();
+        if local_rsp
+            && !self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::local_clock_ready)
+        {
+            return Ok(false);
         }
         let now = self.cpu.time;
         // Stall ticks leave Random, so only the timer limits COP0.
@@ -620,11 +636,20 @@ impl Machine {
             // A stall tick may end at the event; the next boundary stops there.
             limit = limit.min(at.ticks().saturating_add(1));
         }
-        let ticks = limit
+        let mut ticks = limit
             .saturating_sub(now.ticks() + 1)
             .min(u64::from(pending));
         if ticks < 2 {
-            return false;
+            return Ok(false);
+        }
+        let mut exit = None;
+        if local_rsp {
+            let rsp = self.rsp.as_mut().expect("checked a local RSP");
+            (ticks, exit) = rsp.run_local_clocks(now, ticks);
+            if ticks == 0 {
+                debug_assert!(exit.is_none(), "a local RSP fault consumes its tick");
+                return Ok(false);
+            }
         }
         self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + ticks);
         if let Some(stall) = self.cpu_stall.as_mut() {
@@ -636,7 +661,7 @@ impl Machine {
             !self.any_device_due(self.cpu.time),
             "a device became due inside skipped stall ticks"
         );
-        true
+        exit.map_or(Ok(true), Err)
     }
 
     fn rsp_or_dma_active(&self) -> bool {

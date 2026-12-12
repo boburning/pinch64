@@ -8,10 +8,10 @@ at 48,681,818 Hz). Other VI configurations can produce different rates.
 
 ## Cartridges
 
-`roms.py OUT_DIR` writes four images. Each is the repository's libdragon
+`roms.py OUT_DIR` writes five images. Each is the repository's libdragon
 compatibility IPL3 fixture
 ([Unlicense](../../crates/pinch64-core/tests/fixtures/README.md)) followed
-by a small original guest that first programs the VI, so
+by a small original guest that programs the VI before its main loop, so
 `cartridge run --fields` counts fields:
 
 | Image | Guest work | What it measures |
@@ -20,6 +20,7 @@ by a small original guest that first programs the VI, so
 | `mapped.z64` | The compute loop at KUSEG addresses, for both fetches and data, through one cached TLB entry | TLB translation cost, as in GoldenEye |
 | `tone.z64` | Polls AI_STATUS and queues a 1,024-frame square wave whenever the FIFO has room | Uncached register reads and device scheduling |
 | `idle.z64` | Enables VI and COP0 timer interrupts and idles in `b .`; the handler counts timer interrupts at `0x300000` and VI interrupts at `0x300004` | Interrupt delivery and idle-loop skipping |
+| `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
 
 They need no ROM, BIOS or network, so any contributor or CI job can
 build them.
