@@ -28,6 +28,8 @@ use std::ops::Range;
 #[cfg(test)]
 mod active_idle_tests;
 #[cfg(test)]
+mod count_wait_tests;
+#[cfg(test)]
 mod interrupt_cache_tests;
 #[cfg(feature = "native-cpu")]
 pub(crate) mod native;
@@ -411,7 +413,8 @@ impl Machine {
         let (pc, delay_slot) = match flow? {
             InstructionFlow::Sequential => match prior_slot {
                 Some(slot) => {
-                    self.idle_hint = instruction == 0 && slot.resume_pc == slot.branch_pc;
+                    self.idle_hint = instruction == 0
+                        && matches!(slot.branch_pc.0.wrapping_sub(slot.resume_pc.0), 0 | 12);
                     (slot.resume_pc, None)
                 }
                 None => (next_pc, None),
@@ -581,11 +584,9 @@ impl Machine {
         .unwrap_or(u64::MAX)
     }
 
-    /// The guest's idle loop `b .` with a `nop` delay slot changes nothing
-    /// but time while no device, timer, RSP, RDP or request event is due.
-    /// Retire whole iterations of it at once, returning how many, stopping at the branch before
-    /// the first tick where anything could happen, so the next step runs
-    /// exactly as it would have.
+    /// Whole taken iterations of a cached self-branch or Count wait can
+    /// change only time and Random. Leave the first possible event and
+    /// any partial iteration to ordinary stepping.
     #[cold]
     #[inline(never)]
     fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) -> u64 {
@@ -606,9 +607,6 @@ impl Machine {
         let Some(cop0) = self.cop0.as_ref() else {
             return 0;
         };
-        if !self.cached_idle_loop(cop0, pc) {
-            return 0;
-        }
         // The first tick at which something other than time can change.
         let mut limit = self.device_deadline.min(cop0.next_timer_tick(now));
         if let Some(at) = request.event_at {
@@ -619,7 +617,12 @@ impl Machine {
             .instruction_budget
             .saturating_sub(retired_in_request)
             .saturating_sub(1);
-        let ticks = (limit.saturating_sub(now.ticks() + 1)).min(budget_left) & !1;
+        let available = limit.saturating_sub(now.ticks() + 1).min(budget_left);
+        let ticks = if self.cached_idle_loop(cop0, pc) {
+            available & !1
+        } else {
+            self.count_wait_ticks(cop0, request, available).unwrap_or(0)
+        };
         if ticks < 4 {
             return 0;
         }
@@ -703,6 +706,54 @@ impl Machine {
         self.rsp
             .as_ref()
             .is_some_and(|rsp| !rsp.cpu_clock_idle() || rsp.dma_active())
+    }
+
+    /// Recognize MFC0 r,Count / SUBU r,r,start / SLTU r,r,bound /
+    /// BNE r,zero,-4 / NOP. Recheck live I-cache hits and the complete
+    /// register invariant even when resuming after an external stop.
+    fn count_wait_ticks(&self, cop0: &Cop0, request: &RunRequest, available: u64) -> Option<u64> {
+        let pc = self.cpu.pc;
+        if cop0.address_mode().0 != OperatingMode::Kernel
+            || !pc.0.is_multiple_of(4)
+            || !cop0.cached_kseg0()
+        {
+            return None;
+        }
+        let icache = self.icache.as_ref()?;
+        let word = |offset| {
+            let address = VirtualAddress(pc.0.wrapping_add(offset));
+            if !address.is_kseg0() || request.stop_at == Some(address) {
+                return None;
+            }
+            icache.read(address, address.direct_physical(true)?)
+        };
+        let mfc0 = word(0)?;
+        let r = (mfc0 >> 16) & 31;
+        if mfc0 != (0x4000_4800 | (r << 16)) || r == 0 || self.cpu.gpr[r as usize] != 1 {
+            return None;
+        }
+        let operand = |instruction: u32, function| {
+            let rt = (instruction >> 16) & 31;
+            (rt != r && instruction == ((r << 21) | (rt << 16) | (r << 11) | function))
+                .then_some(self.cpu.gpr[rt as usize])
+        };
+        let start = operand(word(4)?, 0x23)? as u32;
+        let bound = operand(word(8)?, 0x2b)?;
+        if word(12)? != (0x1400_fffc | (r << 21)) || word(16)? != 0 {
+            return None;
+        }
+        // SUBU sign-extends; below this bound every successful unsigned
+        // comparison lies in the nonnegative half, even across Count wrap.
+        let now = self.cpu.time;
+        let elapsed = u64::from(cop0.read_word(9, now, false)?.wrapping_sub(start));
+        if bound > i32::MAX as u64 || elapsed >= bound {
+            return None;
+        }
+        // Count changes on even ticks. Finish by the first failing value,
+        // with r still one and PC back at MFC0.
+        let until = (bound - elapsed) * 2 - (now.ticks() & 1);
+        let span = available.min(until);
+        Some(span - span % 5)
     }
 
     /// Both fetches are side-effect-free hits for the current kernel mapping.

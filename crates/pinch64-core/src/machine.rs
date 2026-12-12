@@ -138,7 +138,7 @@ pub struct Machine {
     /// Derived SI, AI, VI and PI interrupt bits between register writes and
     /// scheduled device advances. Rebuilt at each run request and never encoded.
     pub(crate) scheduled_device_interrupts: Option<u8>,
-    /// A NOP completed the delay slot of a branch back to itself, or an
+    /// A NOP completed a possible self-branch or Count wait, or an
     /// idle window left another iteration to qualify. Cleared at each request
     /// start. The idle path always rechecks the cached instruction words.
     pub(crate) idle_hint: bool,
