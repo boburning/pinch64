@@ -292,6 +292,28 @@ within the same session and timeline. After replacement the window goes black,
 and screenshots are refused until a new image is presented. Field numbers,
 image serials and cumulative audio counters continue across timelines.
 
+**Check the backend before stepping**
+
+Read `engine` and `renderer` in `hello` or `observe` before sending input.
+The CPU choice is `reference` or `native`. Check the native `execution`
+counters after stepping to see how much ran as native code and how much
+fell back to reference.
+
+| `renderer.status` | Meaning |
+| --- | --- |
+| `attached` | A live `parallel-rdp-vulkan` backend is attached. |
+| `not_built` | This desktop build lacks RDP support. |
+| `unavailable` | RDP support is built in but no renderer is attached. Check startup diagnostics and `halted`. |
+| `recovery_pending` | A failed restore needs renderer recovery. The last frame can still be visible. |
+
+Only an attached renderer reports `backend`, `rdram_imported` and `device`.
+The device includes `name` and the numeric Vulkan `api_version`, `vendor_id`,
+`device_id`, `device_type`, `driver_id` and `driver_version`. Device type 4
+is a CPU implementation. This identifies the guest renderer separately
+from SDL window presentation. Check again after a timeline change. A live
+device alone does not establish a new image or a running guest. Older
+adapters without these fields provide no backend observation.
+
 **Reset and reconnect**
 
 `hello` and `observe` include a public `session` identifier that stays the
