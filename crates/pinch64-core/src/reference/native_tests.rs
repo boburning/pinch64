@@ -669,9 +669,12 @@ fn native_loop_stops_before_a_delay_slot_and_restores_without_generated_code() {
 }
 
 #[test]
-fn native_loop_survives_an_unsupported_cache_collision_and_revalidates_code() {
+fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
     const COLLIDING_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 128);
-    let mut payload = [0; 43];
+    const SECOND: VirtualAddress = VirtualAddress(LOOP_PC.0 + 32);
+    const SECOND_COLLISION: VirtualAddress = VirtualAddress(SECOND.0 + 128);
+    const THIRD_COLLISION: VirtualAddress = VirtualAddress(SECOND.0 + 256);
+    let mut payload = [0; 83];
     payload[8..11].copy_from_slice(&[
         0x256b_0003, // addiu t3, t3, 3
         0x1520_fffe, // bne t1, zero, loop
@@ -682,17 +685,26 @@ fn native_loop_survives_an_unsupported_cache_collision_and_revalidates_code() {
         0x1520_fffe, // bne t1, zero, colliding loop
         0x2529_ffff, // addiu t1, t1, -1 (branch slot)
     ]);
+    payload.copy_within(8..11, 16);
+    payload.copy_within(40..43, 48);
+    payload.copy_within(40..43, 80);
     let mut machine = boot_payload(&payload);
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
 
-    // The heads are 32 words apart and collide in the original region cache.
+    // Each group collides at 32-word intervals. Re-entering SECOND swaps
+    // a declined plan into a spare. The third collision should reuse that
+    // spare, leaving the first compiled loop available for revalidation.
     for (pc, replacement, word, compiled_regions) in [
         (LOOP_PC, None, 15, 1),
-        (COLLIDING_PC, None, 25, 1),
-        (LOOP_PC, None, 15, 1),
-        (COLLIDING_PC, None, 25, 1),
-        (LOOP_PC, Some(11), 55, 2),
+        (SECOND, None, 15, 2),
+        (COLLIDING_PC, None, 25, 2),
+        (SECOND_COLLISION, None, 25, 2),
+        (SECOND, None, 15, 2),
+        (THIRD_COLLISION, None, 25, 2),
+        (LOOP_PC, None, 15, 2),
+        (COLLIDING_PC, None, 25, 2),
+        (LOOP_PC, Some(11), 55, 3),
     ] {
         for state in [&mut machine, &mut reference] {
             if let Some(immediate) = replacement {
@@ -724,11 +736,12 @@ fn native_loop_survives_an_unsupported_cache_collision_and_revalidates_code() {
         check_prefix(&machine, finish, u64::MAX, word);
         assert_eq!(machine.state_digest(), reference.state_digest());
         let stats = native.stats();
-        assert_eq!(stats.entries > before.entries, pc == LOOP_PC, "{stats:?}");
-        assert_eq!(stats.retired > before.retired, pc == LOOP_PC, "{stats:?}");
+        let compiled = pc == LOOP_PC || pc == SECOND;
+        assert_eq!(stats.entries > before.entries, compiled, "{stats:?}");
+        assert_eq!(stats.retired > before.retired, compiled, "{stats:?}");
         assert_eq!(
             stats.unsupported_region > before.unsupported_region,
-            pc == COLLIDING_PC,
+            !compiled,
             "{stats:?}"
         );
         assert_eq!(stats.compiled_regions, compiled_regions, "{stats:?}");
