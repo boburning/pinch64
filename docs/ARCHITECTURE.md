@@ -2059,9 +2059,9 @@ read selects a 32 KiB region at the initial PI address and each new PI
 page. Within a burst the chip wraps to the start of that region, as in
 [N64brew Flash rev. 5773](https://n64brew.dev/wiki/Flash?oldid=5773)
 and the pinned [ares PI DMA strobes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L27-L45).
-PI pages of 32 KiB or less reselect at every wrap. Larger pages can
-continue reading the same region across multiple RDRAM buffer commits.
-For Matsushita the PI cursor advances linearly and the whole request
+For Matsushita, PI pages of 32 KiB or less reselect at every wrap.
+Larger pages can continue reading the same region across multiple RDRAM
+buffer commits. The PI cursor advances linearly and the whole request
 must fit in the 128 KiB aperture.
 
 The [retail board table](../crates/pinch64-core/src/save_boards.rs) also
