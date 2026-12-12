@@ -165,7 +165,7 @@ Dialog {
                 id: stickHint
                 Layout.fillWidth: true
                 text: controllerDialog.selected === 0
-                    ? qsTr("Moving this gamepad leaves the keyboard on controller 1. Use Esc to pause.")
+                    ? qsTr("Moving this gamepad leaves the keyboard on controller 1. Use the keyboard or mouse for menus and Esc to pause.")
                     : player.missingGamepads ? qsTr("Choose Reconnect for a disconnected controller.")
                     : controllerDialog.canReassign ? qsTr("Tilt a left stick to find its gamepad. Select it to move or swap. Paks stay in place.")
                     : controllerDialog.connected > 0 ? qsTr("Tilt a left stick to find its gamepad.")
