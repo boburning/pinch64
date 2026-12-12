@@ -9,7 +9,7 @@
 //! separate headless model.
 
 use crate::Format;
-use crate::result::{hex32, hex64, lower_hex, stop_reason};
+use crate::result::{Outcome, hex32, hex64, lower_hex, stop_reason};
 use pinch64_core::{ControllerState, IsViewerOutput, PhysicalAddress};
 use pinch64_host::script::{Script, Start};
 use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
@@ -211,7 +211,38 @@ struct Scanout {
     rgb: Vec<u8>,
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StartupStage {
+    OutputPaths,
+    ReadImage,
+    ReadSave,
+    Boot,
+    Input,
+    Renderer,
+}
+
 pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
+    // Preserve the original error for local stderr. Never embed paths, script
+    // contents or driver messages in the machine-readable result.
+    let failed = |stage: StartupStage| {
+        if matches!(options.format, Format::Json) {
+            let outcome = if matches!(stage, StartupStage::Renderer) && !cfg!(feature = "rdp") {
+                Outcome::Unsupported
+            } else {
+                Outcome::Error
+            };
+            let report = serde_json::json!({
+                "format": "pinch64-cartridge-startup",
+                "version": 1,
+                "outcome": outcome,
+                "stage": stage,
+                "requests_attempted": 0,
+            });
+            println!("{report}");
+        }
+    };
+
     let inputs: Vec<_> = [
         options.save.map(|p| ("--save", p)),
         Some(("cartridge image", options.image)),
@@ -227,16 +258,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     .into_iter()
     .flatten()
     .collect();
-    pinch64_host::check_output_paths(&inputs, &outputs)?;
+    pinch64_host::check_output_paths(&inputs, &outputs)
+        .inspect_err(|_| failed(StartupStage::OutputPaths))?;
     let bytes = crate::case::read_bounded(
         options.image,
         pinch64_core::CARTRIDGE_ROM_MAX_BYTES as u64,
         "cartridge image",
     )
+    .inspect_err(|_| failed(StartupStage::ReadImage))
     .map_err(|error| error.to_string())?;
     let save = match options.save {
         Some(path) => Some(
             crate::case::read_bounded(path, SAVE_READ_LIMIT, "save file")
+                .inspect_err(|_| failed(StartupStage::ReadSave))
                 .map_err(|error| error.to_string())?
                 .into_boxed_slice(),
         ),
@@ -249,24 +283,31 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ports: Default::default(),
     };
     let mut session = CartridgeSession::boot_with_hardware(bytes, save, options.hardware)
+        .inspect_err(|_| failed(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", options.image.display()))?;
     let script = match options.input {
-        Some(path) => Some(load_script(
-            path,
-            &lower_hex(&session.cartridge_sha256()),
-            &start,
-            options.fields,
-            options.hardware,
-        )?),
+        Some(path) => Some(
+            load_script(
+                path,
+                &lower_hex(&session.cartridge_sha256()),
+                &start,
+                options.fields,
+                options.hardware,
+            )
+            .inspect_err(|_| failed(StartupStage::Input))?,
+        ),
         None => None,
     };
     let initial_save = session.save().map(sha256_hex);
     let device = if options.render {
-        Some(attach_renderer(
-            &mut session,
-            options.hardware.expansion_pak,
-            options.rdp_draws,
-        )?)
+        Some(
+            attach_renderer(
+                &mut session,
+                options.hardware.expansion_pak,
+                options.rdp_draws,
+            )
+            .inspect_err(|_| failed(StartupStage::Renderer))?,
+        )
     } else {
         None
     };
