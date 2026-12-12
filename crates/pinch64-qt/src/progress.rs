@@ -17,7 +17,12 @@ pub(crate) struct Progress {
     image_path: PathBuf,
     profile: PathBuf,
     cartridge: Option<SaveFile>,
-    controller_paks: [Option<SaveFile>; PORTS],
+    controller_paks: [Option<MountedCard>; PORTS],
+}
+
+struct MountedCard {
+    index: usize,
+    file: SaveFile,
 }
 
 struct SavePaths {
@@ -27,7 +32,7 @@ struct SavePaths {
 
 #[derive(Debug, Default)]
 pub(crate) struct SyncFailure {
-    // Bit 0 is the cartridge, bits 1–4 are the corresponding Pak ports.
+    // Bit 0 is the cartridge, bits 1–4 are the profile card numbers.
     pub(crate) conflicts: u32,
     write: Option<WriteStateError>,
 }
@@ -102,7 +107,7 @@ impl Progress {
                     Some(bytes) => bytes.try_into().map_err(|_| Problem::ReadControllerPak)?,
                     None => Box::new([0; CONTROLLER_PAK_BYTES]),
                 };
-                controller_paks[port] = Some(file);
+                controller_paks[port] = Some(MountedCard { index: port, file });
                 accessories[port] = Some(Accessory::ControllerPak(bytes));
             } else if pak == PakChoice::Rumble {
                 accessories[port] = Some(Accessory::RumblePak);
@@ -134,8 +139,8 @@ impl Progress {
         {
             file.committed = session.save().map(Box::from);
         }
-        for (port, file) in controller_paks.iter_mut().enumerate() {
-            if let Some(file) = file
+        for (port, mounted) in controller_paks.iter_mut().enumerate() {
+            if let Some(MountedCard { file, .. }) = mounted
                 && file.committed.is_none()
             {
                 file.committed = controller_pak(&session, port).map(Box::from);
@@ -150,6 +155,15 @@ impl Progress {
                 controller_paks,
             },
         ))
+    }
+
+    /// The profile card number on each port, or zero if no card is mounted.
+    pub(crate) fn cards(&self) -> [u8; PORTS] {
+        self.controller_paks.each_ref().map(|mounted| {
+            mounted
+                .as_ref()
+                .map_or(0, |mounted| (mounted.index + 1) as u8)
+        })
     }
 
     fn check_paths(
@@ -179,6 +193,7 @@ impl Progress {
         session: &mut CartridgeSession,
         port: usize,
         choice: PakChoice,
+        card: usize,
     ) -> PakResult {
         let Some(current) = self.controller_paks.get_mut(port) else {
             return PakResult::Unavailable;
@@ -186,7 +201,7 @@ impl Progress {
         let mut incoming = None;
         let change = match choice {
             PakChoice::NoPak => {
-                if let Some(file) = current {
+                if let Some(MountedCard { file, .. }) = current {
                     let bytes = controller_pak(session, port);
                     if file.retry_sync || bytes.is_none() || bytes != file.committed.as_deref() {
                         return PakResult::SavePending;
@@ -202,18 +217,26 @@ impl Progress {
             }
             PakChoice::Rumble => PakChange::InsertRumble,
             PakChoice::Controller => {
-                if current.is_some() {
+                if current.is_some()
+                    || card >= PORTS
+                    || self
+                        .controller_paks
+                        .iter()
+                        .flatten()
+                        .any(|mounted| mounted.index == card)
+                {
                     return PakResult::Unavailable;
                 }
                 let save = self
                     .cartridge
                     .as_ref()
                     .map(|file| SavePaths::new(file.path.clone()));
-                let mut paths = self
-                    .controller_paks
-                    .each_ref()
-                    .map(|file| file.as_ref().map(|file| SavePaths::new(file.path.clone())));
-                paths[port] = Some(SavePaths::pak(&self.profile, port));
+                let mut paths = self.controller_paks.each_ref().map(|mounted| {
+                    mounted
+                        .as_ref()
+                        .map(|mounted| SavePaths::new(mounted.file.path.clone()))
+                });
+                paths[port] = Some(SavePaths::pak(&self.profile, card));
                 if Self::check_paths(&self.image_path, save.as_ref(), &paths).is_err() {
                     return PakResult::Unreadable;
                 }
@@ -228,11 +251,12 @@ impl Progress {
                 if file.committed.is_none() {
                     file.committed = Some(Box::new([0; CONTROLLER_PAK_BYTES]));
                 }
-                let bytes = incoming.insert(file).committed.as_deref().unwrap();
-                let Ok(card) = bytes.try_into() else {
+                let mounted = incoming.insert(MountedCard { index: card, file });
+                let bytes = mounted.file.committed.as_deref().unwrap();
+                let Ok(card_bytes) = bytes.try_into() else {
                     return PakResult::Unreadable;
                 };
-                PakChange::InsertController(card)
+                PakChange::InsertController(card_bytes)
             }
         };
         match session.change_pak(port, change) {
@@ -257,8 +281,8 @@ impl Progress {
             let file = self.cartridge.as_ref().expect("cartridge storage");
             media.push((file, bytes));
         }
-        for (port, file) in self.controller_paks.iter().enumerate() {
-            if let Some(file) = file {
+        for (port, mounted) in self.controller_paks.iter().enumerate() {
+            if let Some(MountedCard { file, .. }) = mounted {
                 let bytes = controller_pak(session, port)
                     .ok_or_else(|| io::Error::other("card is absent"))?;
                 media.push((file, bytes));
@@ -311,9 +335,9 @@ impl Progress {
         if let Some(file) = &mut self.cartridge {
             save(0, file, session.save());
         }
-        for (port, file) in self.controller_paks.iter_mut().enumerate() {
-            if let Some(file) = file {
-                save(port + 1, file, controller_pak(session, port));
+        for (port, mounted) in self.controller_paks.iter_mut().enumerate() {
+            if let Some(MountedCard { index, file }) = mounted {
+                save(*index + 1, file, controller_pak(session, port));
             }
         }
         if failure.conflicts == 0 && failure.write.is_none() {
@@ -334,11 +358,11 @@ fn controller_pak(session: &CartridgeSession, port: usize) -> Option<&[u8]> {
 }
 
 impl SavePaths {
-    fn pak(profile: &Path, port: usize) -> Self {
+    fn pak(profile: &Path, card: usize) -> Self {
         Self::new(
             profile
                 .join("paks")
-                .join(format!("controller-{}.mpk", port + 1)),
+                .join(format!("controller-{}.mpk", card + 1)),
         )
     }
 
@@ -674,6 +698,7 @@ mod tests {
                 owner.controller_paks[0]
                     .as_mut()
                     .unwrap()
+                    .file
                     .sync(Some(&pending)),
                 Err(FileFailure::Write(WriteStateError::BeforeReplacement(_)))
             ));
@@ -738,50 +763,121 @@ mod tests {
         let (mut session, mut owner) = open();
         let (mut second, mut other) = open();
 
-        assert_eq!(owner.change_pak(&mut session, 3, Controller), Inserted);
-        assert_eq!(other.change_pak(&mut second, 3, Controller), Locked);
-        assert!(second.extra_controller_pak(3).is_none());
+        assert_eq!(owner.change_pak(&mut session, 3, Controller, 3), Inserted);
+        assert_eq!(other.change_pak(&mut second, 1, Controller, 3), Locked);
+        assert!(second.extra_controller_pak(1).is_none());
         assert!(!path.exists());
 
         let bytes = [0x45; CONTROLLER_PAK_BYTES];
         assert!(session.set_extra_accessory(3, Some(Accessory::ControllerPak(Box::new(bytes)))));
         fs::create_dir(&path).unwrap();
         assert!(owner.sync(&session).is_err());
-        assert_eq!(owner.change_pak(&mut session, 3, NoPak), SavePending);
-        assert_eq!(owner.change_pak(&mut session, 3, Rumble), Unavailable);
+        assert_eq!(owner.change_pak(&mut session, 3, NoPak, 0), SavePending);
+        assert_eq!(owner.change_pak(&mut session, 3, Rumble, 0), Unavailable);
         assert_eq!(session.extra_controller_pak(3), Some(&bytes));
         fs::remove_dir(&path).unwrap();
-        assert_eq!(other.change_pak(&mut second, 3, Controller), Locked);
+        assert_eq!(other.change_pak(&mut second, 1, Controller, 3), Locked);
         owner.sync(&session).unwrap();
         let foreign = [0x77; CONTROLLER_PAK_BYTES];
         fs::write(&path, foreign).unwrap();
-        assert_eq!(owner.change_pak(&mut session, 3, NoPak), SavePending);
+        assert_eq!(owner.change_pak(&mut session, 3, NoPak, 0), SavePending);
         assert_eq!(owner.sync(&session).unwrap_err().conflicts, 1 << 4);
-        assert_eq!(other.change_pak(&mut second, 3, Controller), Locked);
+        assert_eq!(other.change_pak(&mut second, 1, Controller, 3), Locked);
         assert_eq!(session.extra_controller_pak(3), Some(&bytes));
         let aside = profile.join("external.mpk");
         fs::rename(&path, &aside).unwrap();
         owner.sync(&session).unwrap();
         assert_eq!(fs::read(&aside).unwrap(), foreign);
         fs::remove_file(&path).unwrap();
-        assert_eq!(owner.change_pak(&mut session, 3, NoPak), SavePending);
+        assert_eq!(owner.change_pak(&mut session, 3, NoPak, 0), SavePending);
         owner.sync(&session).unwrap();
-        assert_eq!(owner.change_pak(&mut session, 3, NoPak), Removed);
+        assert_eq!(owner.change_pak(&mut session, 3, NoPak, 0), Removed);
         assert_eq!(fs::read(&path).unwrap(), bytes);
 
-        assert_eq!(owner.change_pak(&mut session, 3, Rumble), Inserted);
-        assert_eq!(owner.change_pak(&mut session, 3, Controller), Unavailable);
+        assert_eq!(owner.change_pak(&mut session, 3, Rumble, 0), Inserted);
+        assert_eq!(
+            owner.change_pak(&mut session, 3, Controller, 3),
+            Unavailable
+        );
         assert_eq!(session.extra_rumble(3), Some(false));
-        assert_eq!(other.change_pak(&mut second, 3, Controller), Inserted);
-        assert_eq!(second.extra_controller_pak(3), Some(&bytes));
-        assert_eq!(other.change_pak(&mut second, 3, NoPak), Removed);
+        assert_eq!(other.change_pak(&mut second, 1, Controller, 3), Inserted);
+        assert_eq!(second.extra_controller_pak(1), Some(&bytes));
+        assert_eq!(other.change_pak(&mut second, 1, NoPak, 0), Removed);
         fs::write(&path, b"malformed").unwrap();
-        assert_eq!(other.change_pak(&mut second, 3, Controller), Unreadable);
+        assert_eq!(other.change_pak(&mut second, 1, Controller, 3), Unreadable);
         assert_eq!(fs::read(&path).unwrap(), b"malformed");
         fs::remove_file(&path).unwrap();
         fs::hard_link(&game, &path).unwrap();
-        assert_eq!(other.change_pak(&mut second, 3, Controller), Unreadable);
-        assert!(second.extra_controller_pak(3).is_none());
+        assert_eq!(other.change_pak(&mut second, 1, Controller, 3), Unreadable);
+        assert!(second.extra_controller_pak(1).is_none());
+    }
+
+    #[test]
+    fn moved_card_keeps_its_bytes_conflicts_and_copy_name() {
+        use PakChoice::{Controller, NoPak};
+        use PakResult::{Inserted, Removed, Unavailable};
+
+        let scratch = scratch("moved-card");
+        let game = scratch.0.join("game.z64");
+        fs::write(&game, cartridge_bytes(0)).unwrap();
+        let profile = scratch.0.join("profile");
+        fs::create_dir_all(profile.join("paks")).unwrap();
+        let first = [0x35; CONTROLLER_PAK_BYTES];
+        let fourth = [0x79; CONTROLLER_PAK_BYTES];
+        let first_path = profile.join("paks/controller-1.mpk");
+        let fourth_path = profile.join("paks/controller-4.mpk");
+        fs::write(&first_path, first).unwrap();
+        fs::write(&fourth_path, fourth).unwrap();
+        let (mut session, mut progress) = boot(
+            &game,
+            &profile,
+            LaunchHardware::default(),
+            [Controller, NoPak, NoPak, Controller],
+        )
+        .unwrap();
+        assert_eq!(progress.cards(), [1, 0, 0, 4]);
+        assert_eq!(session.extra_controller_pak(3), Some(&fourth));
+        assert_eq!(
+            progress.change_pak(&mut session, 1, Controller, 3),
+            Unavailable
+        );
+        assert_eq!(
+            progress.change_pak(&mut session, 1, Controller, PORTS),
+            Unavailable
+        );
+        assert!(session.extra_controller_pak(1).is_none());
+        assert_eq!(progress.cards(), [1, 0, 0, 4]);
+
+        assert_eq!(progress.change_pak(&mut session, 3, NoPak, 0), Removed);
+        assert_eq!(progress.cards(), [1, 0, 0, 0]);
+        assert_eq!(
+            progress.change_pak(&mut session, 1, Controller, 3),
+            Inserted
+        );
+        assert_eq!(progress.cards(), [1, 4, 0, 0]);
+        assert_eq!(session.controller_pak(), Some(&first));
+        assert_eq!(session.extra_controller_pak(1), Some(&fourth));
+        assert!(session.extra_controller_pak(3).is_none());
+
+        let pending = [0x52; CONTROLLER_PAK_BYTES];
+        assert!(session.set_extra_accessory(1, Some(Accessory::ControllerPak(Box::new(pending)))));
+        let external = [0x66; CONTROLLER_PAK_BYTES];
+        fs::write(&fourth_path, external).unwrap();
+        assert_eq!(progress.sync(&session).unwrap_err().conflicts, 1 << 4);
+        assert_eq!(fs::read(&fourth_path).unwrap(), external);
+
+        assert_eq!(progress.copy_saves(&session, &scratch.0).unwrap(), 1);
+        let copy = scratch.0.join("Pinch64-copy-1");
+        assert!(copy.join("complete").is_file());
+        assert_eq!(fs::read(copy.join("controller-1.mpk")).unwrap(), first);
+        assert_eq!(fs::read(copy.join("controller-4.mpk")).unwrap(), pending);
+        assert!(!copy.join("controller-2.mpk").exists());
+
+        fs::rename(&fourth_path, fourth_path.with_extension("external")).unwrap();
+        progress.sync(&session).unwrap();
+        assert_eq!(fs::read(&first_path).unwrap(), first);
+        assert_eq!(fs::read(&fourth_path).unwrap(), pending);
+        assert!(!profile.join("paks/controller-2.mpk").exists());
     }
 
     #[test]

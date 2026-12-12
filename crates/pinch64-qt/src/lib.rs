@@ -141,8 +141,14 @@ extern "C" fn pinch_player_pak(player: &mut Player, port: usize, requested: u32)
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn pinch_player_change_pak(player: &mut Player, port: usize, requested: u32) -> bool {
-    pak_choice(requested).is_some_and(|choice| player.request(Action::ChangePak(port, choice)))
+extern "C" fn pinch_player_change_pak(
+    player: &mut Player,
+    port: usize,
+    requested: u32,
+    card: usize,
+) -> bool {
+    pak_choice(requested)
+        .is_some_and(|choice| player.request(Action::ChangePak(port, choice, card)))
 }
 
 #[unsafe(no_mangle)]

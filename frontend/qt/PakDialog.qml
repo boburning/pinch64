@@ -49,13 +49,22 @@ Dialog {
     component PakAction: PlayerButton {
         required property int port
         required property int choice
+        property int card: port
         enabled: pakDialog.canChange
         Accessible.name: qsTr("%1, controller %2").arg(text).arg(port + 1)
         onClicked: {
             closeButton.forceActiveFocus(Qt.TabFocusReason)
-            pakDialog.player.changePak(port, choice)
+            pakDialog.player.changePak(port, choice, card)
         }
         onActiveFocusChanged: if (activeFocus) Qt.callLater(pakDialog.revealFocusedAction)
+    }
+
+    component CardAction: PakAction {
+        objectName: "insertCard" + (card + 1) + "Port" + (port + 1)
+        choice: PlayerModel.ControllerPak
+        visible: pakDialog.player.installedPaks[port] === PlayerModel.NoPak
+            && !pakDialog.player.cards.includes(card + 1)
+        text: qsTr("Insert card %1").arg(card + 1)
     }
 
     component PortSection: ColumnLayout {
@@ -63,7 +72,7 @@ Dialog {
         required property int index
         readonly property bool empty: pakDialog.player.presence[index] === PlayerModel.Empty
         readonly property int installed: pakDialog.player.installedPaks[index]
-        readonly property var buttons: [removeButton, controllerPakButton, rumblePakButton]
+        readonly property var buttons: [removeButton, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
         Layout.fillWidth: true
         spacing: Theme.space
 
@@ -71,7 +80,7 @@ Dialog {
             Layout.fillWidth: true
             text: qsTr("Controller %1 · %2").arg(portSection.index + 1)
                 .arg(portSection.empty ? qsTr("Empty in game")
-                    : portSection.installed === PlayerModel.ControllerPak ? qsTr("Controller Pak")
+                    : portSection.installed === PlayerModel.ControllerPak ? qsTr("Card %1").arg(pakDialog.player.cards[portSection.index])
                     : portSection.installed === PlayerModel.RumblePak ? qsTr("Rumble Pak") : qsTr("No Pak"))
             color: Theme.text
             font.weight: Font.DemiBold
@@ -91,14 +100,10 @@ Dialog {
                 visible: portSection.installed !== PlayerModel.NoPak
                 text: qsTr("Remove Pak")
             }
-            PakAction {
-                id: controllerPakButton
-                objectName: "insertControllerPak" + (port + 1)
-                port: portSection.index
-                choice: PlayerModel.ControllerPak
-                visible: portSection.installed === PlayerModel.NoPak
-                text: qsTr("Insert Controller Pak")
-            }
+            CardAction { id: firstCard; port: portSection.index; card: 0 }
+            CardAction { id: secondCard; port: portSection.index; card: 1 }
+            CardAction { id: thirdCard; port: portSection.index; card: 2 }
+            CardAction { id: fourthCard; port: portSection.index; card: 3 }
             PakAction {
                 id: rumblePakButton
                 objectName: "insertRumblePak" + (port + 1)
@@ -137,7 +142,7 @@ Dialog {
 
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Changes apply to this session only. To swap Paks, remove the current Pak and resume so the game can detect its removal. Pause again to insert the new Pak.")
+                text: qsTr("Changes apply to this session only. Each card can be in one controller at a time. To swap Paks, remove the current Pak and resume so the game can detect its removal. Pause again to insert the new Pak.")
                 color: Theme.secondary
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.Paragraph

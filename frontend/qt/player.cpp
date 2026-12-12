@@ -228,9 +228,9 @@ QString PlayerModel::problem() const
             const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
             files << profile.filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest.toHex())));
         }
-        for (int port = 1; port <= 4; ++port) {
-            if (m_view.conflicts & (1u << port))
-                files << profile.filePath(QStringLiteral("paks/controller-%1.mpk").arg(port));
+        for (int card = 1; card <= 4; ++card) {
+            if (m_view.conflicts & (1u << card))
+                files << profile.filePath(QStringLiteral("paks/controller-%1.mpk").arg(card));
         }
         return tr("Progress changed outside Pinch64. Your game is still open. To keep both versions, "
                   "move the following files to a safe place, then retry saving.\n%1")
@@ -369,6 +369,11 @@ QList<int> PlayerModel::requestedPaks() const
     return {std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks)};
 }
 
+QList<int> PlayerModel::cards() const
+{
+    return {std::begin(m_view.cards), std::end(m_view.cards)};
+}
+
 QList<int> PlayerModel::installedPaks() const
 {
     return {std::begin(m_view.installedPaks), std::end(m_view.installedPaks)};
@@ -402,10 +407,11 @@ QString PlayerModel::copyFeedback() const
     return {};
 }
 
-void PlayerModel::changePak(int port, PakChoice choice)
+void PlayerModel::changePak(int port, PakChoice choice, int card)
 {
-    if (m_player && port >= 0 && port < 4)
-        request(pinch_player_change_pak(m_player.get(), std::size_t(port), static_cast<std::uint32_t>(choice)));
+    if (m_player && port >= 0 && port < 4 && card >= 0 && card < 4)
+        request(pinch_player_change_pak(m_player.get(), std::size_t(port), static_cast<std::uint32_t>(choice),
+                                        std::size_t(card)));
 }
 
 QString PlayerModel::pakFeedback() const
@@ -566,6 +572,7 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.cartridgeSave != old.cartridgeSave
         || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))
         || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
+        || !std::equal(std::begin(m_view.cards), std::end(m_view.cards), std::begin(old.cards))
         || !std::equal(std::begin(m_view.installedPaks), std::end(m_view.installedPaks), std::begin(old.installedPaks))
         || m_view.copyNumber != old.copyNumber || m_view.copyFailed != old.copyFailed
         || m_view.pakResult != old.pakResult

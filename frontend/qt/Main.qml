@@ -849,8 +849,8 @@ ApplicationWindow {
                             }
                             Label {
                                 Layout.fillWidth: true
-                                visible: player.requestedPaks.some(pak => pak !== PlayerModel.NoPak)
-                                text: qsTr("Each port keeps its own memory card across games. Vibration needs a compatible gamepad.")
+                                visible: window.player.requestedPaks.some(pak => pak !== PlayerModel.NoPak)
+                                text: qsTr("Each port starts with its matching card when a Controller Pak is selected. Move cards from Pause. Vibration needs a compatible gamepad.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -862,8 +862,8 @@ ApplicationWindow {
                                     id: saveSetupButton
                                     objectName: "saveSetupButton"
                                     text: qsTr("Save as defaults")
-                                    enabled: window.canOpen && !player.setupWarning
-                                    onClicked: window.setupFeedback = player.saveSetup()
+                                    enabled: window.canOpen && !window.player.setupWarning
+                                    onClicked: window.setupFeedback = window.player.saveSetup()
                                 }
                                 PlayerButton {
                                     id: resetSetupButton
@@ -871,7 +871,7 @@ ApplicationWindow {
                                     text: qsTr("Use built-in setup")
                                     enabled: window.canOpen
                                     onClicked: {
-                                        player.resetSetup()
+                                        window.player.resetSetup()
                                         window.setupFeedback = qsTr("Using built-in setup in this window.")
                                     }
                                 }
@@ -894,8 +894,8 @@ ApplicationWindow {
                         }
                         Basic.Label {
                             Layout.fillWidth: true
-                            visible: player.setupWarning.length > 0
-                            text: player.setupWarning
+                            visible: window.player.setupWarning.length > 0
+                            text: window.player.setupWarning
                             color: Theme.error
                             wrapMode: Text.WordWrap
                         }
@@ -1080,7 +1080,7 @@ ApplicationWindow {
                         .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
                         .arg(player.cartridgeSave ? qsTr("Cartridge save") : qsTr("No cartridge save detected")))
                         + player.installedPaks.map((pak, index) => pak === PlayerModel.ControllerPak
-                            ? qsTr(" · Controller %1 Pak").arg(index + 1)
+                            ? qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1)
                             : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
