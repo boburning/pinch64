@@ -92,6 +92,7 @@ public:
     Q_INVOKABLE QString saveSetup();
     Q_INVOKABLE QString importCard(const QUrl &source);
     Q_INVOKABLE void resetSetup();
+    Q_INVOKABLE bool clearControllerOverrides();
     QString padWarning() const { return m_padWarning; }
     Q_INVOKABLE int stickValue(int port, bool full) const;
     Q_INVOKABLE QString changeStick(int port, int dead, int full);

@@ -468,6 +468,11 @@ extern "C" fn pinch_setup_reset(player: &mut Player) -> bool {
     player.apply_setup(Default::default())
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn pinch_clear_controller_overrides(player: &mut Player) -> bool {
+    player.clear_controller_overrides()
+}
+
 #[repr(u32)]
 enum CardImport {
     Imported,

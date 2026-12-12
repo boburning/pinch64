@@ -25,6 +25,7 @@ PinchKeyChange pinch_game_port(PinchPlayer *, PinchText profile, std::size_t por
 bool pinch_setup_load(PinchPlayer *, PinchText profile);
 PinchKeyChange pinch_setup_save(PinchPlayer *, PinchText profile);
 bool pinch_setup_reset(PinchPlayer *);
+bool pinch_clear_controller_overrides(PinchPlayer *);
 bool pinch_stick_load(PinchPlayer *, PinchText profile);
 std::int32_t pinch_stick_value(const PinchPlayer *, std::size_t port, bool full);
 PinchKeyChange pinch_stick_change(PinchPlayer *, PinchText profile, std::size_t port, std::uint8_t dead, std::uint8_t full);

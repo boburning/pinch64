@@ -70,8 +70,12 @@ again to use the new choices.
 
 A change on Home takes priority for this window, even if you explicitly
 choose Auto or No Pak. **Use built-in setup** does this for all four ports
-and accessories. Restart Pinch64 to clear window choices. Each connection
-and Pak uses its own saved game choice, then the profile default. An Empty
+and accessories. To undo all four ports’ window choices, return Home and
+choose **Game setup → Clear port overrides**. This discards unsaved
+connection and Pak choices. Memory and solo pause stay as set. Each
+connection and Pak uses its saved game choice, then the profile defaults
+loaded at startup or last saved in this window. If setup could not be
+read, the fallback is Auto with no Pak. No files are written. An Empty
 port keeps its preference without opening a card. Selecting Controller Pak
 uses the same shared profile card as the equivalent Home choice.
 
