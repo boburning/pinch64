@@ -21,7 +21,10 @@
 //!   paraLLEl-RDP's own incoherent-memory path marks for reading
 //!   (`Renderer::load_tile`: `offset_pixels` and `pixel_count`), widened to
 //!   eight-byte words, with Load Block's `tl` taken both as a whole line and
-//!   as a line count with two fractional bits.
+//!   as a line count with two fractional bits. That count misses the
+//!   doublewords `tmem_update.comp` reads from each line's unaligned start
+//!   (and the odd-address TLUT offset), so the bound extends
+//!   [`LOAD_TAIL_BYTES`] past the last texel.
 //!
 //! The command stream itself is fetched at submission, so it needs no bound.
 

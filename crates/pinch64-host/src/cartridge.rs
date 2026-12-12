@@ -636,6 +636,10 @@ impl CartridgeSession {
                     if unretired >= 2 {
                         let digest = self.machine.state_digest();
                         if stalled_at == Some(digest) {
+                            #[cfg(feature = "rdp")]
+                            if let Err(halted) = self.publish_deferred() {
+                                return halted;
+                            }
                             return self.halt(Halt::Stalled(report.exit));
                         }
                         stalled_at = Some(digest);
