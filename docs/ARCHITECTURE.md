@@ -2352,7 +2352,9 @@ a pass whenever the color or depth image changes. Across a recorded boundary
 with unchanged images, the host queues a pass flush only where pass-local
 state can differ from a reload of the bytes an earlier submission stored.
 That is color other than RGBA16 or 32-bit, and color and depth images that
-meet in RDRAM other than 16-bit images at one raw base. Field and
+meet in RDRAM, including at one raw base. A texture load that reads an
+earlier submission's output never shares its pass, because the footprint
+check above publishes before such a submission is accepted. Field and
 checkpoint observers see the published bytes in the same order as under
 immediate publication.
 DP interrupts and DPC status already behave as complete at the store, so
