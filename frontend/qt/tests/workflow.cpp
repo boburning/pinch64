@@ -595,7 +595,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(player.problem().isEmpty());
     QTRY_VERIFY(diagnostics->isVisible());
     press(diagnostics);
-    QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
+    QTRY_VERIFY(preview->hasActiveFocus());
     const auto observed = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
     QCOMPARE(observed.value("outcome").toString(), QStringLiteral("observed"));
     const auto producer = observed.value("session").toObject().value("audio_producer").toObject();
