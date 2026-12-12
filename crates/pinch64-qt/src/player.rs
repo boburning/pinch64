@@ -2217,6 +2217,7 @@ mod tests {
         assert!(buffer.available());
         io.open_audio(Arc::clone(&buffer));
         assert!(buffer.available());
+        io.audio.as_mut().unwrap().check_migration_deadline(&io.sdl);
         io.audio.as_mut().unwrap().check_write_failure(&io.sdl);
         io.pump(None, false, None, true);
         assert!(buffer.available());

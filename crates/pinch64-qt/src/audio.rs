@@ -5,6 +5,7 @@ use pinch64_host::{OUTPUT_RATE, QueueSteering, Resampler};
 use pinch64_sdl::{QueuePlan, Sound};
 use sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream, AudioStreamWithCallback};
 use sdl3::event::Event;
+use sdl3::sys::audio::{SDL_AudioDeviceID, SDL_GetAudioDeviceName, SDL_IsAudioDevicePhysical};
 use sdl3::{AudioSubsystem, Sdl};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -247,6 +248,7 @@ impl Drop for PlaybackStream {
 pub(crate) struct DeviceOutput {
     stream: Option<PlaybackStream>,
     retry_at: Instant,
+    pulse_removal: Option<(SDL_AudioDeviceID, Instant)>,
     subsystem: Option<AudioSubsystem>,
     buffer: Arc<AudioBuffer>,
 }
@@ -262,12 +264,21 @@ impl DeviceOutput {
         self.buffer.available.store(false, Ordering::Relaxed);
         self.stream = None;
         self.buffer.clear();
+        self.pulse_removal = None;
+        if self
+            .subsystem
+            .as_ref()
+            .is_some_and(|audio| audio.current_audio_driver() == "pulseaudio")
+        {
+            self.subsystem = None;
+        }
     }
 
     pub(crate) fn new(sdl: &Sdl, buffer: Arc<AudioBuffer>) -> Self {
         let mut output = Self {
             stream: None,
             retry_at: Instant::now(),
+            pulse_removal: None,
             subsystem: sdl
                 .audio()
                 .inspect_err(|error| report_error!("audio: {error}"))
@@ -288,17 +299,30 @@ impl DeviceOutput {
             return;
         };
         let Some(stream) = &self.stream else { return };
-        // SDL can keep a logical default stream consuming PCM after the
-        // last physical endpoint goes away. Leave migration between live
-        // endpoints to SDL, even when another device is unplugged.
+        let Some(audio) = &self.subsystem else { return };
+        let removed = SDL_AudioDeviceID(which);
         if stream
             .0
             .device_id()
-            .is_some_and(|device| device.id().0 == which)
-            || self.subsystem.as_ref().is_some_and(Self::no_endpoints)
+            .is_some_and(|device| device.id() == removed)
+            || Self::no_endpoints(audio)
         {
             self.disconnect();
+        } else if audio.current_audio_driver() == "pulseaudio"
+            && SDL_IsAudioDevicePhysical(removed)
+            && Self::retained(removed)
+        {
+            // SDL 3.4 can keep pulling from a disconnected default while
+            // other sinks remain listed on a dead Pulse connection. Allow
+            // a live server time to migrate the stream and retire the ID.
+            self.pulse_removal = Some((removed, Instant::now() + Duration::from_secs(1)));
         }
+    }
+
+    fn retained(id: SDL_AudioDeviceID) -> bool {
+        // SDL accepts removed IDs and returns null for retired devices.
+        // Never dereference, compare or keep the returned names.
+        unsafe { !SDL_GetAudioDeviceName(id).is_null() }
     }
 
     fn no_endpoints(subsystem: &AudioSubsystem) -> bool {
@@ -308,6 +332,11 @@ impl DeviceOutput {
     }
 
     pub(crate) fn poll(&mut self, sdl: &Sdl, now: Instant) {
+        if let Some((id, _)) = self.pulse_removal.take_if(|(_, deadline)| now >= *deadline)
+            && Self::retained(id)
+        {
+            self.disconnect();
+        }
         if self.buffer.available() {
             return;
         }
@@ -327,7 +356,21 @@ impl DeviceOutput {
     }
 
     fn open(&mut self) {
+        self.try_open();
+        // A failed ALSA fallback can otherwise pin us to that driver
+        // after Pulse returns. Let SDL select again on the next retry.
+        if self.stream.is_none()
+            && self
+                .subsystem
+                .as_ref()
+                .is_some_and(|audio| matches!(audio.current_audio_driver(), "pulseaudio" | "alsa"))
+        {
+            self.subsystem = None;
+        }
         self.retry_at = Instant::now() + Duration::from_secs(1);
+    }
+
+    fn try_open(&mut self) {
         let Some(subsystem) = &self.subsystem else {
             return;
         };

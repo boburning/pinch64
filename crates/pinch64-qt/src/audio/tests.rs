@@ -123,6 +123,29 @@ impl DeviceOutput {
         assert!(self.subsystem.is_some());
     }
 
+    pub(crate) fn check_migration_deadline(&mut self, sdl: &Sdl) {
+        // Exercise the deferred decision with dummy SDL's real physical
+        // device and an invalid ID standing in for a retired endpoint.
+        let audio = self.subsystem.as_ref().unwrap();
+        let live = audio.audio_playback_device_ids().unwrap()[0].id();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        self.retry_at = deadline + Duration::from_secs(1);
+        self.pulse_removal = Some((SDL_AudioDeviceID(0), deadline));
+        self.poll(sdl, deadline);
+        assert!(self.pulse_removal.is_none());
+        assert!(self.buffer.available());
+
+        self.pulse_removal = Some((live, deadline));
+        self.poll(sdl, deadline - Duration::from_millis(1));
+        assert!(self.buffer.available());
+        self.poll(sdl, deadline);
+        assert!(self.pulse_removal.is_none());
+        assert!(!self.buffer.available());
+        assert!(self.stream.is_none());
+        self.poll(sdl, self.retry_at);
+        assert!(self.buffer.available());
+    }
+
     pub(crate) fn check_write_failure(&mut self, sdl: &Sdl) {
         let stream = &self.stream.as_ref().unwrap().0;
         stream.pause().unwrap();
