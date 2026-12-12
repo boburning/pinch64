@@ -229,9 +229,46 @@ fn each_port_polls_its_own_input_and_restores_with_it() {
             let at = rx(port, 3, 4);
             assert_eq!(reply[at - 2], 4, "port {}", port + 1);
             assert_eq!(&reply[at..at + 4], &expected, "port {}", port + 1);
+            assert_eq!(
+                candidate.last_cartridge_poll(port),
+                Some((GuestTime::from_ticks(READ_ISSUE), expected.as_slice()))
+            );
         }
     }
     assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn a_poll_reports_only_received_bytes_after_recenter() {
+    let mut machine = machine(3);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0,
+        x: 30,
+        y: 25,
+    }));
+    transfer(&mut machine, every_port(&RESET, 3));
+    assert_eq!(machine.last_cartridge_poll(0), None);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0x8010,
+        x: 21,
+        y: -7,
+    }));
+    transfer(&mut machine, every_port(&[1, 3, 1], 3));
+    let tick = GuestTime::from_ticks(TRANSFER.len() as u64 + READ_ISSUE);
+    assert_eq!(
+        machine.last_cartridge_poll(0),
+        Some((tick, &[0x80, 0x10, 247][..]))
+    );
+    assert_eq!(machine.last_cartridge_poll(1), None);
+    assert_eq!(machine.last_cartridge_poll(4), None);
+
+    // A fifth receive times out. The sentinel is not a controller byte.
+    transfer(&mut machine, every_port(&[1, 5, 1], 5));
+    let tick = GuestTime::from_ticks(2 * TRANSFER.len() as u64 + READ_ISSUE);
+    assert_eq!(
+        machine.last_cartridge_poll(0),
+        Some((tick, &[0x80, 0x10, 247, 224][..]))
+    );
 }
 
 #[test]
