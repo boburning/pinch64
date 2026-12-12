@@ -200,6 +200,11 @@ extern "C" fn pinch_player_return(player: &mut Player) -> bool {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_player_copy_saves(player: &mut Player, folder: Text) -> bool {
+    unsafe { folder.path() }.is_some_and(|path| player.request(Action::CopySaves(path)))
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_capture_state(player: &mut Player) -> bool {
     player.request(Action::CaptureState)
 }

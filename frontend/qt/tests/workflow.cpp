@@ -716,6 +716,38 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(readPak(), foreignCard);
     press(closePaks);
     QTRY_VERIFY(visibleFocus(paks));
+    // Recover the live version while the profile still holds the foreign one.
+    auto *copyButton = item(window, "copySavesButton");
+    auto *copyPicker = window->findChild<QObject *>(QStringLiteral("saveCopyPicker"));
+    QVERIFY(copyPicker);
+    const QString destination = profile.filePath(QStringLiteral("recovery"));
+    QVERIFY(QDir().mkpath(destination));
+    QVERIFY(copyPicker->setProperty("currentFolder", QUrl::fromLocalFile(profile.path())));
+    press(copyButton);
+    QTRY_VERIFY(copyPicker->property("visible").toBool());
+    QVERIFY(QMetaObject::invokeMethod(copyPicker, "reject"));
+    QTRY_VERIFY(!copyPicker->property("visible").toBool());
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_VERIFY(visibleFocus(copyButton));
+    QVERIFY(QDir(destination).isEmpty());
+    press(copyButton);
+    QTRY_VERIFY(copyPicker->property("visible").toBool());
+    QVERIFY(copyPicker->setProperty("selectedFolder", QUrl::fromLocalFile(destination)));
+    QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_VERIFY(visibleFocus(copyButton));
+    QTRY_VERIFY(player.copyFeedback().contains(QStringLiteral("Pinch64-copy-1")));
+    const QDir copyDir(QDir(destination).filePath(QStringLiteral("Pinch64-copy-1")));
+    QVERIFY(copyDir.exists(QStringLiteral("complete")));
+    QFile recovered(copyDir.filePath(QStringLiteral("controller-1.mpk")));
+    QVERIFY(recovered.open(QIODevice::ReadOnly));
+    QCOMPARE(recovered.readAll(), expectedPak);
+    QVERIFY(copyDir.exists(QString::fromLatin1(digest) + QStringLiteral(".sav")));
+    QVERIFY(player.saveConflict());
+    QCOMPARE(readPak(), foreignCard);
+    QCOMPARE(player.guestTicks(), beforeConflict);
     QVERIFY(QFile::rename(card.fileName(), profile.filePath(QStringLiteral("external.mpk"))));
     press(resume);
     QTRY_VERIFY(view->hasActiveFocus());

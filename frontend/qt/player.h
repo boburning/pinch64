@@ -44,6 +44,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(int reconnectPort READ reconnectPort NOTIFY reconnectPortChanged)
     Q_PROPERTY(quint32 movingGamepadSticks READ movingGamepadSticks NOTIFY gamepadActivityChanged)
     Q_PROPERTY(bool hasState READ hasState NOTIFY statusChanged)
+    Q_PROPERTY(QString copyFeedback READ copyFeedback NOTIFY statusChanged)
     Q_PROPERTY(QString pakFeedback READ pakFeedback NOTIFY statusChanged)
     Q_PROPERTY(StateResult stateResult READ stateResult NOTIFY statusChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
@@ -60,7 +61,7 @@ public:
     Q_ENUM(PakChoice)
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)
-    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing, ChangingPak };
+    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing, ChangingPak, CopyingSaves };
     Q_ENUM(Pending)
     enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl };
     Q_ENUM(MenuCommand)
@@ -94,6 +95,8 @@ public:
     Q_INVOKABLE void setPresence(int port, Presence mode);
     QList<int> requestedPaks() const;
     QList<int> installedPaks() const;
+    QString copyFeedback() const;
+    Q_INVOKABLE bool copySaves(const QUrl &folder);
     QString pakFeedback() const;
     Q_INVOKABLE void changePak(int port, PakChoice choice);
     Q_INVOKABLE void setRequestedPak(int port, PakChoice requested);

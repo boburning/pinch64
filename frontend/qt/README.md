@@ -215,6 +215,15 @@ briefly before trying again. Changes last only for this session. Game setup
 still controls the next launch. Resolve save errors before changing Paks.
 A temporary state needs the same Pak types and unchanged card bytes to load.
 
+In Pause, **Copy saves…** writes a separate copy of the current cartridge
+save and all installed Controller Paks to a local folder you choose. Cards
+can contain saves from other games. It also works when a profile write is
+blocked. A copy does not clear the error or change your active files.
+The new `Pinch64-copy-N` folder uses the original raw profile filenames.
+It includes a `complete` file after every save has been written and flushed.
+Keep earlier copies and ignore incomplete folders after a failed attempt.
+Temporary states and game images are excluded.
+
 If another program replaces a cartridge save or card while you play, Pinch64
 checks the existing file against its last known bytes before writing changed
 progress. A conflict keeps the game open. Pause, move the listed files to a

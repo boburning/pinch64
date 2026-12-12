@@ -53,6 +53,8 @@ struct PinchView {
     bool hasState;
     std::uint32_t stateResult;
     std::uint32_t pakResult;
+    std::uint32_t copyNumber;
+    bool copyFailed;
     std::uint64_t fields;
     std::uint64_t guestTicks;
     std::uint32_t width;
@@ -67,6 +69,7 @@ bool pinch_player_cancel_open(PinchPlayer *);
 void pinch_player_archive_labels(const PinchPlayer *, void *context, void (*receive)(void *, PinchText));
 void pinch_player_expansion_pak(PinchPlayer *, bool requested);
 void pinch_player_presence(PinchPlayer *, std::size_t port, std::uint32_t mode);
+bool pinch_player_copy_saves(PinchPlayer *, PinchText folder);
 bool pinch_player_change_pak(PinchPlayer *, std::size_t port, std::uint32_t requested);
 void pinch_player_pak(PinchPlayer *, std::size_t port, std::uint32_t requested);
 bool pinch_player_gamepad_name(const PinchPlayer *, std::size_t port, void *context, void (*receive)(void *, PinchText));
