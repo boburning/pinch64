@@ -183,7 +183,14 @@ impl Ai {
                 }
                 self.dac_rate = rate;
             }
-            0x14 if value == 15 || (self.cartridge.is_some() && value & 0x0f == 15) => (),
+            0x14 if self.cartridge.is_some() => {
+                // AI_BITRATE sets the serial half-period, not the PCM width.
+                // Keep the existing 15 setting independent of write order.
+                // Shorter periods must fit the DAC framing at the current rate.
+                let period = (value & 0x0f) + 1;
+                return period == 16 || (period > 1 && 66 * period <= u32::from(self.dac_rate) + 1);
+            }
+            0x14 if value == 15 => (),
             _ => return false,
         }
         true
