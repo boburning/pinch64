@@ -20,6 +20,7 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QtEndian>
 #include <QThread>
 #include <algorithm>
 #include <limits>
@@ -130,6 +131,7 @@ private slots:
     void refuseUnmatchedSave();
     void restartGame();
     void copyAndEndAfterFailedReturn();
+    void createControllerCards();
     void importRecoverySave();
 
 private:
@@ -1892,6 +1894,128 @@ void Workflow::copyAndEndAfterFailedReturn()
     QCOMPARE(readBytes(savePath), foreignSave);
     QCOMPARE(readBytes(cardPath), foreignCard);
     QCOMPARE(readBytes(fixture.toLocalFile()), rom);
+}
+
+void Workflow::createControllerCards()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    const QDir paks(profile.filePath(QStringLiteral("paks")));
+    QVERIFY(QDir().mkpath(paks.path()));
+    const auto cardName = [&](int slot) {
+        return paks.filePath(QStringLiteral("controller-%1.mpk").arg(slot));
+    };
+    const auto readCard = [&](int slot) {
+        QFile card(cardName(slot));
+        return card.open(QIODevice::ReadOnly) ? card.readAll() : QByteArray{};
+    };
+    const QByteArray existingSecond(32 * 1024, char(0x5a));
+    const QByteArray existingFourth(32 * 1024, char(0x6b));
+    for (int slot : {2, 4}) {
+        const auto &bytes = slot == 2 ? existingSecond : existingFourth;
+        QFile card(cardName(slot));
+        QVERIFY(card.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(card.write(bytes), bytes.size());
+    }
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    player.setRequestedPak(2, PlayerModel::RumblePak);
+    const auto requested = player.requestedPaks();
+    const auto overrides = player.sessionPaks();
+    const auto assigned = player.cards();
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    auto font = window->property("font").value<QFont>();
+    font.setPointSize(20);
+    QVERIFY(window->setProperty("font", font));
+    window->resize(420, 400);
+    QTRY_COMPARE(window->size(), QSize(420, 400));
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *open = item(window, "openGameButton");
+    auto *setup = item(window, "gameSetupButton");
+    auto *importCard = item(window, "importCardButton");
+    auto *create = item(window, "createCardButton");
+    auto *importSave = item(window, "importSaveButton");
+    auto *feedback = item(window, "setupMessage");
+    QVERIFY(open && setup && importCard && create && importSave && feedback);
+    QTRY_VERIFY(visibleFocus(open));
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(setup));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(importCard->isVisible());
+    for (int tabs = 0; tabs < 20 && !importCard->hasActiveFocus(); ++tabs)
+        QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(importCard));
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(create));
+    const auto *accessible = QAccessible::queryAccessibleInterface(create);
+    QVERIFY(accessible);
+    QCOMPARE(accessible->role(), QAccessible::Button);
+    QCOMPARE(accessible->text(QAccessible::Name), QStringLiteral("Create card"));
+    QVERIFY(!accessible->text(QAccessible::Description).isEmpty());
+    QTRY_VERIFY(window->contentItem()->boundingRect().contains(create->mapRectToScene(create->boundingRect())));
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(importSave));
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(visibleFocus(create));
+
+    auto *viewport = item(window, "homeView");
+    QVERIFY(viewport);
+    const auto resultInView = [&] {
+        const auto clip = viewport->boundingRect();
+        return visibleFocus(create) && feedback->isVisible() && feedback->height() > 0
+            && clip.contains(create->mapRectToItem(viewport, create->boundingRect()))
+            && clip.contains(feedback->mapRectToItem(viewport, feedback->boundingRect()));
+    };
+    QList<QByteArray> created;
+    for (int slot : {1, 3}) {
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(window->property("setupFeedback").toString().startsWith(QStringLiteral("Created card %1.").arg(slot)));
+        QTRY_VERIFY(resultInView());
+        QCOMPARE(feedback->property("text").toString(), window->property("setupFeedback").toString());
+
+        const auto bytes = readCard(slot);
+        QCOMPARE(bytes.size(), 32 * 1024);
+        const auto id = bytes.mid(0x20, 32);
+        for (int copy : {0x60, 0x80, 0xc0})
+            QCOMPARE(bytes.mid(copy, id.size()), id);
+        QVERIFY(id.at(25) & 1);
+        QCOMPARE(id.at(26), char(1));
+        quint16 checksum = 0;
+        for (int offset = 0; offset < 28; offset += 2)
+            checksum += qFromBigEndian<quint16>(id.constData() + offset);
+        QCOMPARE(qFromBigEndian<quint16>(id.constData() + 28), checksum);
+        QCOMPARE(qFromBigEndian<quint16>(id.constData() + 30), quint16(0xfff2 - checksum));
+        // The two allocation tables agree, with all 123 data blocks free and 16 empty notes.
+        QCOMPARE(bytes.mid(0x200, 0x100), bytes.mid(0x100, 0x100));
+        QCOMPARE(quint8(bytes.at(0x101)), quint8(123 * 3 % 256));
+        QCOMPARE(bytes.mid(0x10a, 246), QByteArray::fromHex("0003").repeated(123));
+        QCOMPARE(bytes.mid(0x300, 16 * 32), QByteArray(16 * 32, '\0'));
+        created.append(bytes);
+    }
+    QVERIFY(created[0].mid(0x28, 8) != created[1].mid(0x28, 8));
+
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(window->property("setupFeedback").toString().contains(QStringLiteral("No unused card")));
+    QTRY_VERIFY(resultInView());
+    QCOMPARE(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files).size(), 4);
+    QCOMPARE(readCard(1), created[0]);
+    QCOMPARE(readCard(2), existingSecond);
+    QCOMPARE(readCard(3), created[1]);
+    QCOMPARE(readCard(4), existingFourth);
+    QCOMPARE(player.requestedPaks(), requested);
+    QCOMPARE(player.sessionPaks(), overrides);
+    QCOMPARE(player.cards(), assigned);
 }
 
 void Workflow::importRecoverySave()

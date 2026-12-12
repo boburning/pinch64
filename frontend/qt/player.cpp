@@ -17,6 +17,7 @@
 #include <QMetaEnum>
 #include <QMimeData>
 #include <QQuickWindow>
+#include <QRandomGenerator>
 #include <QSGImageNode>
 #include <QSGRendererInterface>
 #include <QSysInfo>
@@ -400,6 +401,26 @@ void PlayerModel::selectGame(int row)
 void PlayerModel::cancelOpen()
 {
     request(m_player && pinch_player_cancel_open(m_player.get()));
+}
+
+QString PlayerModel::createCard()
+{
+    if (!m_player || phase() != Home || pending() != None)
+        return tr("End the game before creating a card.");
+    std::uint8_t number = 0;
+    const auto serial = QRandomGenerator::system()->generate64();
+    switch (pinch_create_card(borrowed(m_profile.toUtf8()), serial, &number)) {
+    case PinchCardImport::Imported:
+        return tr("Created card %1. Choose Controller Pak on port %1.").arg(int(number));
+    case PinchCardImport::Full:
+        return tr("No unused card is available. Close other sessions or use another profile.");
+    case PinchCardImport::Unconfirmed:
+        return tr("Created card %1, but saving couldn’t be confirmed. Check the profile before trying again.").arg(int(number));
+    case PinchCardImport::Invalid:
+    case PinchCardImport::Storage:
+        break;
+    }
+    return tr("Couldn’t create a card. Check profile space, permissions and hard link support.");
 }
 
 QString PlayerModel::importCard(const QUrl &source)

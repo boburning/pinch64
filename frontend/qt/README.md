@@ -346,8 +346,19 @@ when pads change. Auto reserves a selected card even without a pad.
 Empty remembers the choice without opening the card. A Rumble Pak vibrates the assigned gamepad when the game starts
 its motor and the gamepad supports vibration. Pause, focus loss and End
 session stop vibration. The virtual Controller Pak is shared across games within the
-profile and has one writer at a time. New cards are blank and can be initialized
-from supported games. Each card uses `paks/controller-N.mpk` (N = 1–4) under the
+profile and has one writer at a time.
+
+For a game that expects an initialized card, choose **Game setup → Create card**
+before opening it. The player shows the number of the new, formatted card.
+Choose Controller Pak on that port or insert the card from Pause. Creation
+uses the first unused, unlocked slot and never replaces an existing file,
+even a blank or damaged one. It requires the same storage support as import.
+It does not change controller assignments. A new one-bank card has 123 free
+blocks, 16 free notes and a random 64-bit serial stored in its ID copies.
+Keep the original card for replay. Creating another gives it a new identity.
+
+Selecting a missing card directly still gives the game a blank card it can
+initialize itself. Each card uses `paks/controller-N.mpk` (N = 1–4) under the
 profile. The player requires regular files for cartridge saves, cards and
 their locks, so a link cannot redirect a write to other progress. The progress
 panel shows when the card is attached.

@@ -272,3 +272,31 @@ fn rejects_bad_or_disagreeing_allocation_tables() {
     note(&mut card, 0, &[5]);
     assert_eq!(pak_space(&card), PakSpace::Unknown);
 }
+
+#[test]
+fn newly_created_cards_have_redundant_ids_and_all_pages_free() {
+    // Include 0xfef2 + 0x0101 = 0xfff3, where widened inverse
+    // subtraction by a guest would otherwise reject a wrapping checksum.
+    for (serial, checksum, inverse) in [
+        (0x1234_u64, 0x1335_u16, 0xecbd_u16),
+        (0xfef2, 3, 0xffef),
+        (u64::MAX, 0xfd, 0xfef5),
+    ] {
+        let card = new_controller_pak(serial);
+        for offset in ID_OFFSETS {
+            let id = &card[offset..offset + 32];
+            assert_eq!(id[8..16], serial.to_be_bytes());
+            assert_eq!(id[24..28], [0, 1, 1, 0]);
+            assert_eq!(id[28..30], checksum.to_be_bytes());
+            assert_eq!(id[30..], inverse.to_be_bytes());
+        }
+        assert_eq!(card[0x100..], empty_formatted()[0x100..]);
+        assert_eq!(
+            pak_space(&card),
+            PakSpace::Formatted {
+                free_pages: 123,
+                free_notes: 16
+            }
+        );
+    }
+}
