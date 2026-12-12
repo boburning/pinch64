@@ -217,6 +217,7 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
     );
     assert_eq!(attempts, 2);
     assert!(session.renderer_recovery_pending());
+    assert!(session.renderer_device().is_none());
     assert_eq!(
         session.halted(),
         Some(&Halt::Render(create_failure.clone()))
@@ -231,6 +232,7 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
     assert!(session.snapshot().is_none());
 
     assert!(session.recover_renderer().unwrap());
+    assert!(session.renderer_device().is_some());
     assert!(!session.renderer_recovery_pending());
     assert_eq!(session.halted(), None);
     assert_eq!(session.machine().state_digest(), live_digest);
@@ -265,7 +267,9 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
             .is_err()
     );
     assert!(session.renderer_recovery_pending());
+    assert!(session.renderer_device().is_none());
     assert!(session.recover_renderer().unwrap());
+    assert!(session.renderer_device().is_some());
     assert_eq!(session.halted(), Some(&guest_halt));
 
     // A deliberate reset is also possible while the renderer is absent.
