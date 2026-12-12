@@ -21,7 +21,7 @@ enum class PinchKeyChange : std::uint32_t { Saved, Invalid, Failed, Unsynced };
 enum class PinchCardImport : std::uint32_t { Imported, Invalid, Full, Storage, Unconfirmed };
 enum class PinchCardSpace : std::uint8_t { Unknown = 253, Blank = 254, Unavailable = 255 };
 PinchCardImport pinch_import_card(PinchText profile, PinchText source, std::uint8_t *number);
-PinchKeyChange pinch_game_port(PinchPlayer *, PinchText profile, std::size_t port, std::uint32_t mode);
+PinchKeyChange pinch_game_port(PinchPlayer *, PinchText profile, std::size_t port, std::uint32_t mode, bool pak);
 bool pinch_setup_load(PinchPlayer *, PinchText profile);
 PinchKeyChange pinch_setup_save(PinchPlayer *, PinchText profile);
 bool pinch_setup_reset(PinchPlayer *);
@@ -100,7 +100,9 @@ struct PinchView {
     bool cartridgeSave;
     std::uint32_t presence[4];
     std::uint32_t gamePorts[4];
+    std::uint32_t gamePaks[4];
     std::uint32_t sessionPorts;
+    std::uint32_t sessionPaks;
     std::uint32_t requestedPaks[4];
     std::uint8_t cards[4];
     std::uint8_t freePages[4]; // Free block count or PinchCardSpace status.

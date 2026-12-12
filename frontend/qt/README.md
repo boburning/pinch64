@@ -58,28 +58,34 @@ reuse them across launches in this profile, including positional startup.
 and solo pause off. Save again to make those the profile defaults. Neither
 action changes saves, cards, keyboard or gamepad bindings.
 
-To save a different controller connection for a game, pause it, open
+To save a controller or Pak choice for one game, pause it, open
 **Controllers…** and scroll to **Next launch of this game**. Each port
-cycles through Auto, Connected, Empty and Use profile. For example,
-a profile with controller 2 set to Empty can use **Auto** for one game
-to connect that seat when a gamepad is assigned. **Use profile** clears
-the game choice and restores Empty on the next launch. The current
-game, its Paks and its temporary state stay unchanged.
+has two buttons. Cycle the connection through Auto, Connected, Empty
+and Use profile. Cycle the accessory through No Pak, Controller Pak,
+Rumble Pak and Use profile. For example, choose Controller Pak for a
+game that stores progress on a card and Rumble Pak for a different game.
+**Use profile** clears just that choice. The running game, mounted cards
+and temporary state stay unchanged. End the session and open the game
+again to use the new choices.
 
-Each port you change on Home takes priority for this window, including
-when you explicitly choose Auto. **Use built-in setup** does this for all
-four ports. Restart Pinch64 to clear window choices. Each remaining port
-uses its saved game choice, then the profile default. The resolved
-connection determines whether the player opens that port’s Pak.
+A change on Home takes priority for this window, even if you explicitly
+choose Auto or No Pak. **Use built-in setup** does this for all four ports
+and accessories. Restart Pinch64 to clear window choices. Each connection
+and Pak uses its own saved game choice, then the profile default. An Empty
+port keeps its preference without opening a card. Selecting Controller Pak
+uses the same shared profile card as the equivalent Home choice.
 
 Raw images, byte-order variants and ZIP members with identical normalized
 cartridge bytes share the same choices. The profile file
-`ports-<lowercase SHA-256>.bin` contains `P64PRT`, version byte 1,
+`ports-<lowercase SHA-256>.bin` contains `P64PRT`, a version byte,
 the 32 digest bytes and four connection bytes (0 Auto, 1 Connected,
-2 Empty, 3 Use profile). A damaged, mismatched or unsupported file
-stays untouched. The game uses Home settings and **Controllers…** shows
-a warning. Close the player and move the affected file aside to start over.
-Concurrent edits require reopening the game.
+2 Empty, 3 Use profile). Version 1 inherits all accessories. Version 2
+appends four Pak bytes (0 No Pak, 1 Controller Pak, 2 Rumble Pak,
+3 Use profile). Clearing the last Pak override writes version 1 again.
+A damaged, mismatched or unsupported file stays untouched. The game uses
+Home settings and **Controllers…** shows a warning. Close the player and
+move the affected file aside to start over. Concurrent edits require
+reopening the game.
 
 Turn on **Pause if the gamepad on port 1 disconnects during solo play** to
 pause on a new loss of that pad. Port 1 must be present and ports 2–4

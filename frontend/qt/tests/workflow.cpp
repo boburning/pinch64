@@ -193,6 +193,7 @@ void Workflow::titlePorts()
         player.setPresence(2, PlayerModel::Connected);
         player.setRequestedPak(1, PlayerModel::ControllerPak);
         player.saveSetup();
+        QVERIFY(!player.saveGamePort(2, PlayerModel::RumblePak, true).isEmpty());
         QVERIFY(!player.saveGamePort(1, PlayerModel::Auto).isEmpty());
         player.openGame(fixture);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
@@ -201,6 +202,8 @@ void Workflow::titlePorts()
         player.pause();
         QTRY_COMPARE(player.phase(), PlayerModel::Paused);
         QVERIFY(player.saveGamePort(1, PlayerModel::Auto).isEmpty());
+        QVERIFY(player.saveGamePort(2, PlayerModel::RumblePak, true).isEmpty());
+        QCOMPARE(player.installedPaks()[2], PlayerModel::NoPak);
         QCOMPARE(player.presence(), defaults);
         QCOMPARE(player.installedPaks()[1], PlayerModel::NoPak);
         player.endSession();
@@ -213,10 +216,16 @@ void Workflow::titlePorts()
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
         QCOMPARE(player.presence(), defaults);
         QCOMPARE(player.gamePorts()[1], 3);
+        QCOMPARE(player.gamePaks()[2], 3);
+        QCOMPARE(player.installedPaks()[2], PlayerModel::NoPak);
         player.endSession();
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
-        player.openGame(fixture);
+        player.openGame(QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE"))));
+        QTRY_COMPARE(player.archiveGames().size(), 2);
+        player.selectGame(1);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+        QCOMPARE(player.gamePaks()[2], PlayerModel::RumblePak);
+        QCOMPARE(player.installedPaks()[2], PlayerModel::RumblePak);
         const QList<int> resolved{0, 0, 1, 0};
         QCOMPARE(player.presence(), resolved);
         QCOMPARE(player.installedPaks()[1], PlayerModel::ControllerPak);
@@ -224,13 +233,17 @@ void Workflow::titlePorts()
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
         QCOMPARE(player.presence(), defaults);
         player.setPresence(1, PlayerModel::Connected);
+        player.setRequestedPak(2, PlayerModel::NoPak);
         player.openGame(fixture);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
         QCOMPARE(player.presence()[1], PlayerModel::Connected);
         QCOMPARE(player.gamePorts()[1], PlayerModel::Auto);
+        QCOMPARE(player.gamePaks()[2], PlayerModel::RumblePak);
+        QCOMPARE(player.installedPaks()[2], PlayerModel::NoPak);
         player.pause();
         QTRY_COMPARE(player.phase(), PlayerModel::Paused);
         QVERIFY(player.saveGamePort(1, 3).isEmpty());
+        QVERIFY(player.saveGamePort(2, 3, true).isEmpty());
         player.endSession();
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
     }
@@ -238,6 +251,8 @@ void Workflow::titlePorts()
     inherited.openGame(fixture);
     QTRY_COMPARE_WITH_TIMEOUT(inherited.phase(), PlayerModel::Playing, 15000);
     QCOMPARE(inherited.presence(), defaults);
+    QCOMPARE(inherited.gamePaks()[2], 3);
+    QCOMPARE(inherited.installedPaks()[2], PlayerModel::NoPak);
     QCOMPARE(inherited.installedPaks()[1], PlayerModel::NoPak);
     inherited.endSession();
     QTRY_COMPARE(inherited.phase(), PlayerModel::Home);
@@ -479,7 +494,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     auto *closeControllers = item(window, "closeControllerDialog");
     QTRY_VERIFY(closeControllers && visibleFocus(closeControllers));
     // Skip any physical assignment controls before the next-launch choices.
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 8; ++i)
         player.controllerCommand(PlayerModel::PreviousControl);
     QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("gamePort1"));
     QTRY_VERIFY(visibleFocus(window->activeFocusItem()));
@@ -499,6 +514,15 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.gamePorts().first(), PlayerModel::Connected);
     QCOMPARE(player.presence().first(), PlayerModel::Auto);
     QVERIFY(player.saveGamePort(0, 3).isEmpty());
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("gamePak1"));
+    QTRY_VERIFY(visibleFocus(window->activeFocusItem()));
+    QTest::keyClick(window, Qt::Key_Space);
+    QCOMPARE(player.gamePaks().first(), PlayerModel::NoPak);
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QCOMPARE(player.gamePaks().first(), PlayerModel::ControllerPak);
+    QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
+    QVERIFY(player.saveGamePort(0, 3, true).isEmpty());
     const auto assignments = player.gamepadRevision();
     QVERIFY(!player.swapGamepads(0, 0, assignments));
     QCOMPARE(player.gamepadRevision(), assignments);
@@ -1269,6 +1293,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(controllers);
     QTRY_VERIFY(visibleFocus(closeControllers));
     QCOMPARE(player.gamePorts().first(), 4);
+    QCOMPARE(player.gamePaks().first(), 4);
+    QVERIFY(!player.saveGamePort(0, PlayerModel::ControllerPak, true).isEmpty());
     QTRY_VERIFY(controllerFeedback->isVisible() && feedbackInView());
     QVERIFY(!player.saveGamePort(0, PlayerModel::Empty).isEmpty());
     QVERIFY(damaged.open(QIODevice::ReadOnly));

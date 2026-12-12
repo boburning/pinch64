@@ -436,16 +436,20 @@ unsafe extern "C" fn pinch_game_port(
     profile: Text,
     port: usize,
     value: u32,
+    pak: bool,
 ) -> KeyChange {
-    let mode = match value {
-        0 => Some(player::Presence::Auto),
-        1 => Some(player::Presence::Connected),
-        2 => Some(player::Presence::Empty),
-        3 => None,
+    use player::GameChoice;
+    let choice = match (pak, value) {
+        (true, 0..=2) => GameChoice::Pak(pak_choice(value)),
+        (true, 3) => GameChoice::Pak(None),
+        (false, 0) => GameChoice::Connection(Some(player::Presence::Auto)),
+        (false, 1) => GameChoice::Connection(Some(player::Presence::Connected)),
+        (false, 2) => GameChoice::Connection(Some(player::Presence::Empty)),
+        (false, 3) => GameChoice::Connection(None),
         _ => return KeyChange::Invalid,
     };
     unsafe { profile.path() }.map_or(KeyChange::Failed, |path| {
-        player.save_game_port(&path, port, mode)
+        player.save_game_port(&path, port, choice)
     })
 }
 
