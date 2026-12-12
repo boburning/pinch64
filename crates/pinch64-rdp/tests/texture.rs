@@ -205,6 +205,110 @@ fn copy_mode_texture_rectangle_copies_texels_verbatim() {
     );
 }
 
+/// Nintendo 64 Programming Manual §13.9 documents that texture loads set the
+/// tile bounds. COPY uses texture-image coordinates relative to the tile's
+/// origin (§13.3). The empty transfers leave the loaded texels in place.
+#[test]
+fn empty_texture_loads_set_the_copy_origin_without_changing_tmem() {
+    const WIDTH: u32 = 8;
+    const HEIGHT: u32 = 4;
+    const LINE: u32 = (WIDTH * 16).div_ceil(64);
+    const ORIGIN: u32 = 4; // one texel in 10.2 tile coordinates
+    const SAMPLE: u16 = 1 << 5; // one texel in 10.5 rectangle coordinates
+
+    let mut rdp = renderer();
+    write_texture(&mut rdp, WIDTH, HEIGHT);
+    submit(
+        &mut rdp,
+        &[
+            set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
+            set_scissor(0, 0, px(16), px(4)),
+            set_other_modes_cycle(CYCLE_COPY),
+            set_texture_image(FORMAT_RGBA, SIZE_16, WIDTH, TEX),
+            set_tile(FORMAT_RGBA, SIZE_16, LINE, 0, 0),
+            load_tile(0, 0, 0, px(WIDTH - 1), px(HEIGHT - 1)),
+            sync_load(),
+        ],
+    );
+    let texels = rdp.tmem().unwrap();
+    let check_copy = |rdp: &mut Rdp, y, expected_x, expected_y| {
+        let rectangle =
+            texture_rectangle(0, (0, px(y), px(3), px(y)), (SAMPLE, SAMPLE, 4 << 10, 0));
+        submit_words(rdp, &[&rectangle, &sync_full()]);
+        let rdram = rdp.rdram().unwrap();
+        for x in 0..4 {
+            assert_eq!(
+                rdram
+                    .read_u16((FB + (y * FB_WIDTH + x) * 2) as usize)
+                    .unwrap(),
+                texel(expected_x + x, expected_y),
+                "output row {y}, pixel {x}",
+            );
+        }
+    };
+    check_copy(&mut rdp, 0, 1, 1);
+
+    for (index, load) in [
+        load_tile(0, ORIGIN, ORIGIN, px(WIDTH - 1), 0), // final row precedes first
+        load_tlut(0, ORIGIN, ORIGIN, px(WIDTH - 1), 0), // final row precedes first
+        [0x3300_0000 | ORIGIN << 12 | ORIGIN, (ORIGIN - 1) << 12], // LOAD_BLOCK, zero S count
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        submit(
+            &mut rdp,
+            &[
+                set_tile_size(0, 0, 0, px(WIDTH - 1), px(HEIGHT - 1)),
+                load,
+                sync_load(),
+            ],
+        );
+        assert_eq!(rdp.tmem().unwrap(), texels, "empty load {load:08x?}");
+        check_copy(&mut rdp, index as u32 + 1, 0, 0);
+    }
+}
+
+#[test]
+fn a_split_load_keeps_the_full_tiles_origin() {
+    const WIDTH: u32 = 12;
+    const FIRST_ROW: u32 = 1;
+    const ROWS: u32 = 172;
+    const LINE: u32 = (WIDTH * 16).div_ceil(64);
+    const SAMPLE_T: u16 = (FIRST_ROW << 5) as u16;
+
+    let source = |x, y| 0x1000_u16 + y as u16 * 32 + x as u16;
+    let bytes: Vec<u8> = (0..=ROWS)
+        .flat_map(|y| (0..WIDTH).flat_map(move |x| source(x, y).to_be_bytes()))
+        .collect();
+    let mut rdp = renderer();
+    rdp.rdram().unwrap().write(TEX as usize, &bytes).unwrap();
+    let rectangle = texture_rectangle(0, (0, 0, px(3), 0), (0, SAMPLE_T, 4 << 10, 0));
+    submit_words(
+        &mut rdp,
+        &[
+            &set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
+            &set_scissor(0, 0, px(16), px(4)),
+            &set_other_modes_cycle(CYCLE_COPY),
+            &set_texture_image(FORMAT_RGBA, SIZE_16, WIDTH, TEX),
+            &set_tile(FORMAT_RGBA, SIZE_16, LINE, 0, 0),
+            &load_tile(0, 0, px(FIRST_ROW), px(WIDTH - 1), px(ROWS)),
+            &sync_load(),
+            &rectangle,
+            &sync_full(),
+        ],
+    );
+    let rdram = rdp.rdram().unwrap();
+    // The 171st loaded row starts at byte 4080 in TMEM. Its last four
+    // texels wrap into row 0, where sampling at the load's top T reads them.
+    for x in 0..4 {
+        assert_eq!(
+            rdram.read_u16((FB + x * 2) as usize).unwrap(),
+            source(8 + x, FIRST_ROW + 170),
+        );
+    }
+}
+
 /// A 16-bit Load Block of 2048 texels with `dxt` 0 copies 4 KiB of RDRAM into
 /// TMEM unchanged: `t` never advances, so no line has its words swapped
 /// (angrylion-rdp-plus `rdp_load_block`; Commands rev. 5947 for the fields).
@@ -230,4 +334,231 @@ fn a_16_bit_load_block_without_dxt_copies_rdram_to_tmem_unchanged() {
         ],
     );
     assert_eq!(rdp.tmem().unwrap(), pattern);
+}
+
+#[test]
+fn guarded_block_host_copy_matches_vulkan_and_preserves_other_tmem() {
+    use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp};
+
+    const BLOCK: u32 = TEX + 0x1000;
+    const OUTSIDE: u8 = 0xa5;
+    const SOURCE: [u8; 16] = [
+        0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88,
+    ];
+    const SWAPPED: [u8; 16] = [
+        0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x55, 0x66, 0x77, 0x88, 0x11, 0x22, 0x33,
+        0x44,
+    ];
+    const SHIFTED_SWAPPED: [u8; 16] = [
+        0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x11, 0x22, 0x77, 0x88, 0x91, 0x92, 0x33, 0x44, 0x55,
+        0x66,
+    ];
+
+    for enabled in [false, true] {
+        let mut rdp = Rdp::new_for_host_block_probe(RDRAM_BASE_BYTES, enabled).unwrap();
+        let (capable, copied) = rdp.host_block_probe_stats().unwrap();
+        if enabled && std::env::var_os("PINCH64_RDP_HOST_BLOCK_TEST_REQUIRE_CAPABLE").is_some() {
+            assert!(capable, "this device is expected to exercise the host copy");
+        }
+        assert!(!capable || (enabled && rdp.device().rdram_imported));
+        assert_eq!(copied, 0);
+
+        let mut expected = vec![OUTSIDE; TMEM_BYTES];
+        {
+            let mut rdram = rdp.rdram().unwrap();
+            rdram.write(TEX as usize, &expected).unwrap();
+            rdram.write(BLOCK as usize, &SOURCE).unwrap();
+            rdram
+                .write(BLOCK as usize + SOURCE.len(), &[0x91, 0x92])
+                .unwrap();
+        }
+        // A full zero-DXT load supplies nonzero untouched bytes and retires
+        // the first real GPU fence. It normalizes to Tile and stays on Vulkan.
+        submit(
+            &mut rdp,
+            &[
+                set_texture_image(FORMAT_RGBA, SIZE_16, 1, TEX),
+                set_tile(FORMAT_RGBA, SIZE_16, 0, 0, 0),
+                [0x3300_0000, 0x007f_f000],
+                sync_load(),
+            ],
+        );
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, 0);
+
+        let load_eight = |rdp: &mut Rdp, source, tmem_word| {
+            submit(
+                rdp,
+                &[
+                    set_texture_image(FORMAT_RGBA, SIZE_16, 4, source),
+                    set_tile(FORMAT_RGBA, SIZE_16, 0, tmem_word, 0),
+                    [0x3300_0000, 0x0000_7800],
+                    sync_load(),
+                ],
+            );
+            rdp.flush_commands().unwrap();
+        };
+        // DXT 2048 swaps the second 64-bit word's two 32-bit halves.
+        load_eight(&mut rdp, BLOCK, 4);
+        expected[32..48].copy_from_slice(&SWAPPED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        let copied = u64::from(capable);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, copied);
+
+        // The same normalized Block at a halfword offset must use Vulkan.
+        load_eight(&mut rdp, BLOCK + 2, 8);
+        expected[64..80].copy_from_slice(&SHIFTED_SWAPPED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, copied);
+
+        // Scanout ends the retirement proof even when the next load qualifies.
+        rdp.scanout().unwrap();
+        load_eight(&mut rdp, BLOCK, 12);
+        expected[96..112].copy_from_slice(&SWAPPED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, copied);
+
+        // Retiring that ordinary load reopens the path for a fresh Block.
+        load_eight(&mut rdp, BLOCK, 16);
+        expected[128..144].copy_from_slice(&SWAPPED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, 2 * copied);
+    }
+}
+
+#[test]
+fn guarded_host_tile_copies_overlapping_source_rows_into_packed_tmem() {
+    use pinch64_rdp::RDRAM_BASE_BYTES;
+
+    const SOURCE: u32 = TEX + 0x1000;
+    const OUTSIDE: u8 = 0x9c;
+    const PIXELS: [u8; 40] = [
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, // qword A
+        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, // qword B
+        0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, // qword C
+        0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, // qword D
+        0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, // extra for the unaligned case
+    ];
+    // The image pitch is four 16-bit texels and the load requests eight per
+    // row. The six sequential TMEM qwords are A, B, swapped B, swapped C, C, D.
+    const PACKED: [u8; 48] = [
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
+        0x27, 0x24, 0x25, 0x26, 0x27, 0x20, 0x21, 0x22, 0x23, 0x34, 0x35, 0x36, 0x37, 0x30, 0x31,
+        0x32, 0x33, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x40, 0x41, 0x42, 0x43, 0x44,
+        0x45, 0x46, 0x47,
+    ];
+    const SHIFTED: [u8; 48] = [
+        0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x30,
+        0x31, 0x26, 0x27, 0x30, 0x31, 0x22, 0x23, 0x24, 0x25, 0x36, 0x37, 0x40, 0x41, 0x32, 0x33,
+        0x34, 0x35, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46,
+        0x47, 0x50, 0x51,
+    ];
+
+    for enabled in [false, true] {
+        let mut rdp = Rdp::new_for_host_tile_probe(RDRAM_BASE_BYTES, enabled).unwrap();
+        eprintln!("paraLLEl-RDP device: {}", rdp.device());
+        let (capable, copied) = rdp.host_tile_probe_stats().unwrap();
+        if enabled && std::env::var_os("PINCH64_RDP_HOST_TILE_TEST_REQUIRE_CAPABLE").is_some() {
+            assert!(
+                capable,
+                "expected to exercise a host Tile copy on this device"
+            );
+        }
+        if std::env::var_os("PINCH64_RDP_HOST_TILE_TEST_REQUIRE_MIRROR").is_some() {
+            assert!(
+                !rdp.device().rdram_imported,
+                "expected actual mirrored RDRAM"
+            );
+            assert!(!capable);
+        }
+        assert!(!capable || (enabled && rdp.device().rdram_imported));
+        assert_eq!(copied, 0);
+        let (block_capable, block_copied) = rdp.host_block_probe_stats().unwrap();
+        assert_eq!(block_copied, 0);
+
+        let mut expected = vec![OUTSIDE; TMEM_BYTES];
+        {
+            let mut rdram = rdp.rdram().unwrap();
+            rdram.write(TEX as usize, &expected).unwrap();
+            rdram.write(SOURCE as usize, &PIXELS).unwrap();
+        }
+        // This load normalizes to a one-row Tile. It fills the sentinel and
+        // supplies a successful, tracked Vulkan fence before the intended copy.
+        submit(
+            &mut rdp,
+            &[
+                set_texture_image(FORMAT_RGBA, SIZE_16, 1, TEX),
+                set_tile(FORMAT_RGBA, SIZE_16, 0, 0, 0),
+                [0x3300_0000, 0x007f_f000],
+                sync_load(),
+            ],
+        );
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, 0);
+
+        let load_rows = |rdp: &mut Rdp, source, line, offset: usize| {
+            submit(
+                rdp,
+                &[
+                    set_texture_image(FORMAT_RGBA, SIZE_16, 4, source),
+                    set_tile(FORMAT_RGBA, SIZE_16, line, (offset / 8) as u32, 0),
+                    load_tile(0, 0, 0, px(7), px(2)),
+                    sync_load(),
+                ],
+            );
+            rdp.flush_commands().unwrap();
+        };
+
+        load_rows(&mut rdp, SOURCE, 2, 32);
+        expected[32..80].copy_from_slice(&PACKED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        let copied = u64::from(capable);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, copied);
+
+        load_rows(&mut rdp, SOURCE + 2, 2, 96);
+        expected[96..144].copy_from_slice(&SHIFTED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, copied);
+
+        // Wider destination pitch leaves the two full interior guard qwords
+        // untouched and must retain the GPU path.
+        load_rows(&mut rdp, SOURCE, 3, 160);
+        expected[160..176].copy_from_slice(&PACKED[..16]);
+        expected[184..200].copy_from_slice(&PACKED[16..32]);
+        expected[208..224].copy_from_slice(&PACKED[32..]);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, copied);
+
+        rdp.scanout().unwrap();
+        load_rows(&mut rdp, SOURCE, 2, 240);
+        expected[240..288].copy_from_slice(&PACKED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, copied);
+
+        load_rows(&mut rdp, SOURCE, 2, 304);
+        expected[304..352].copy_from_slice(&PACKED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, 2 * copied);
+
+        // The existing counted Block stays selected in both Tile arms, even
+        // after a successful host-only Tile completion in the same epoch.
+        submit(
+            &mut rdp,
+            &[
+                set_texture_image(FORMAT_RGBA, SIZE_16, 4, SOURCE),
+                set_tile(FORMAT_RGBA, SIZE_16, 0, 48, 0),
+                [0x3300_0000, 0x0000_7800],
+                sync_load(),
+            ],
+        );
+        expected[384..392].copy_from_slice(&PACKED[..8]);
+        expected[392..400].copy_from_slice(&PACKED[16..24]);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(
+            rdp.host_block_probe_stats().unwrap().1,
+            u64::from(block_capable)
+        );
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, 2 * copied);
+    }
 }

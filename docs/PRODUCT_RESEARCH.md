@@ -27,7 +27,7 @@ association. Scan user-selected folders incrementally, skip inaccessible
 locations without blocking Open, and measure cancel latency and memory on a
 large or removable collection. A selection from a multi-ROM archive is explicit.
 Bound entry count, streamed expansion, working memory and traversal. Measure the
-cost of 7z solid archives or nested archives before considering support. Let users
+cost of solid 7-Zip archives under the PC beta content-loading target. Nested archives remain deferred. Let users
 clear local history. If playtime is added, count actual playing intervals
 and define pause/background behavior. Resume uses an explicitly compatible
 checkpoint or returns to ordinary saved progress.
@@ -51,9 +51,18 @@ comparators. RetroArch #20195 reports drift between direct and playlist
 locators. Test both paths through the same resolver. The current libretro N64
 DAT includes raw `.z64` and `.v64` records with different hashes for the same
 dump. Follow the provider's input representation before recording a lookup
-match. Check data rights independently of artwork. `zip` and
-`sevenz-rust2` are possible dependency candidates, with independent app budgets
-and measured cancellation still required. [Dolphin file cache](https://github.com/dolphin-emu/dolphin/blob/d15875a37476671217867c7f794ce903d1993493/Source/Core/UICommon/GameFileCache.cpp#L78-L145) ·
+match. Check data rights independently of artwork. The ZIP integration uses
+`zip`'s incremental metadata iterator with only Store and Deflate. For the 7-Zip
+target, `sevenz-rust2` 0.27.0 (Apache-2.0) offers streaming callbacks and a
+single-thread LZMA/LZMA2 path with a Rust decoder. Its encoded-header path builds
+an entire decoder chain before exposing archive metadata and passes the same
+memory limit to each decoder. The per-decoder check and expanded header size
+limit do not bound aggregate memory to the advertised budget. Keep the format
+pending a decoder or integration that enforces a total budget before parsing
+encoded headers and that qualifies bounded work in solid blocks. GZIP is viable
+using the existing Deflate dependency, with single-stream semantics and actual
+size, CRC and trailing-data checks still to qualify. It remains secondary to
+ZIP and the 7-Zip beta target. [Dolphin file cache](https://github.com/dolphin-emu/dolphin/blob/d15875a37476671217867c7f794ce903d1993493/Source/Core/UICommon/GameFileCache.cpp#L78-L145) ·
 [RMG content handling](https://github.com/Rosalie241/RMG/blob/e2bbb66415ef96ffe622b03672eafc11ae7c9e18/Source/RMG-Core/Rom.cpp#L63-L139) ·
 [RetroArch #20195](https://github.com/libretro/RetroArch/issues/20195) ·
 [Libretro N64 DAT](https://github.com/libretro/libretro-database/blob/493bd57d76085920649f3e2e07fb14c766fc638b/metadat/no-intro/Nintendo%20-%20Nintendo%2064.dat) ·
@@ -104,6 +113,44 @@ game rules and scheduler behavior. A host filter can remain presentation-only
 when native feedback and required scanout are unchanged. Under libretro, keep
 pacing, geometry, shader and capture decisions with the frontend where it owns
 them. [Libretro API](https://github.com/libretro/RetroArch/blob/v1.22.2/libretro-common/include/libretro.h)
+
+### Audio and progress: use existing host facilities deliberately
+
+The December 11 comparison found a useful reuse question, not a demonstrated
+audio defect. Pinch64's shared resampler handles rational guest sample timing
+and serves both standalone and libretro. SDL3 already provides audio-stream
+resampling, dynamic frequency ratios and input-format changes that preserve
+previously queued input. Before extending custom standalone conversion or drift
+control, M4-04 should compare those existing facilities against the actual
+latency, transition, quality and queue-cost need. Preserve the shared portable
+path and frontend ownership where they are required. SDL's queued-byte count is
+in the input representation; dividing by output-frame size is invalid when the
+formats differ or queued formats change. No library migration is approved by
+this source review.
+[Current shared audio](https://github.com/boburning/pinch64/blob/b6c67cc6b41843f4d044da15b73871e90dcb1406/crates/pinch64-host/src/audio.rs) ·
+[Inspected SDL 3.4.22 contract](https://github.com/libsdl-org/SDL/blob/4efb4a0d95e8187a77f2574d197e6843e483c5bf/include/SDL3/SDL_audio.h) ·
+[SDL format transitions](https://wiki.libsdl.org/SDL3/SDL_SetAudioStreamFormat) ·
+[Frequency ratio](https://wiki.libsdl.org/SDL3/SDL_SetAudioStreamFrequencyRatio) ·
+[Queue units](https://wiki.libsdl.org/SDL3/SDL_GetAudioStreamQueued)
+
+Dolphin's 2506 explanation and mixer source separate underrun concealment from
+emulated progress: overlapping audio granules can cover a small gap, while long
+slowdowns produce artifacts. Such a host technique cannot establish full-speed
+guest execution or repair missing guest samples. Qualify any future concealment
+with raw PCM, actual underruns, latency and paced delivery separately.
+[Developer rationale](https://dolphin-emu.org/blog/2025/06/04/dolphin-progress-report-release-2506/) ·
+[Pinned mixer](https://github.com/dolphin-emu/dolphin/blob/18e22a31290c16bbe7d313c43f0eb8f9bed6ec9d/Source/Core/AudioCommon/Mixer.cpp)
+
+DuckStation's inspected save path distinguishes worker completion from a request
+and keeps an undo state for failed loads. These reinforce progress/error
+semantics, not compatibility with its state format. Pinch64 already repaired
+failed renderer restore and exclusive save/diagnostic staging in #573/#577;
+retain those stronger local guarantees, including its documented durability
+boundary. A successful atomic rename in another application does not by itself
+establish durable directory metadata or permission to clear pending progress.
+[Save/load source](https://github.com/stenzek/duckstation/blob/ada62605141b8847e8d85d90ff978ba9c5228a1d/src/core/system.cpp) ·
+[Restore repair](https://github.com/boburning/pinch64/pull/573) ·
+[Destination/staging repair](https://github.com/boburning/pinch64/pull/577)
 
 ## Distribution and launcher contracts
 

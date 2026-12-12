@@ -25,6 +25,7 @@
 use crate::gamepad::{self, Gamepads};
 use pinch64_core::{AudioBatch, ControllerState, PhysicalAddress};
 use pinch64_host::CartridgeSession;
+use pinch64_sdl::HostAudio;
 use sdl3::JoystickSubsystem;
 use sdl3::gamepad::{Axis, Button};
 use sdl3::joystick::{
@@ -268,6 +269,8 @@ pub struct Image {
 pub struct View<'a> {
     pub gamepads: Option<&'a mut Gamepads>,
     pub session: &'a CartridgeSession,
+    #[cfg(feature = "native-cpu")]
+    pub native: Option<&'a pinch64_core::NativeCpu>,
     /// The next field to run.
     pub field: u64,
     pub image: Option<Image>,
@@ -340,57 +343,22 @@ impl GuestAudio {
     }
 }
 
-/// Host audio delivery: the output stream the desktop resamples guest PCM
-/// into, and the counters it reports on exit.
-#[derive(Clone, Copy, Debug)]
-pub struct HostAudio {
-    /// `unopened` until the guest first produces PCM, then `open`, or
-    /// `unavailable` when the host could not open an output.
-    pub output: &'static str,
-    /// Output frames per second.
-    pub rate: u32,
-    /// Output frames SDL holds that the device has not taken, or `None` when
-    /// there is no stream or SDL cannot say.
-    pub queued_frames: Option<u32>,
-    pub target_frames: u32,
-    pub max_frames: u32,
-    /// Output frames queued, including `silence_frames`.
-    pub written_frames: u64,
-    /// Silence queued to bring a starting or restarting queue to its target.
-    pub silence_frames: u64,
-    pub underruns: u64,
-    pub dropped_frames: u64,
-    /// Writes that SDL refused; their output was lost.
-    pub failed_writes: u64,
-    /// Playback devices SDL lists, counted from its device events as of the
-    /// last event pump; a driver without enumeration lists one default.
-    pub playback_devices: u32,
-    /// Playback devices SDL reported removed. SDL moves an open output to
-    /// the new default device itself.
-    pub devices_removed: u64,
-    /// Times SDL removed the output's own device instead of moving it to the
-    /// new default, so the desktop reopened it at the next guest PCM.
-    pub outputs_lost: u64,
-}
-
-impl HostAudio {
-    fn to_json(self) -> Value {
-        json!({
-            "output": self.output,
-            "rate": self.rate,
-            "queued_frames": self.queued_frames,
-            "target_frames": self.target_frames,
-            "max_frames": self.max_frames,
-            "written_frames": self.written_frames,
-            "silence_frames": self.silence_frames,
-            "underruns": self.underruns,
-            "dropped_frames": self.dropped_frames,
-            "failed_writes": self.failed_writes,
-            "playback_devices": self.playback_devices,
-            "devices_removed": self.devices_removed,
-            "outputs_lost": self.outputs_lost,
-        })
-    }
+fn host_audio_json(audio: HostAudio) -> Value {
+    json!({
+        "output": audio.output,
+        "rate": audio.rate,
+        "queued_frames": audio.queued_frames,
+        "target_frames": audio.target_frames,
+        "max_frames": audio.max_frames,
+        "written_frames": audio.written_frames,
+        "silence_frames": audio.silence_frames,
+        "underruns": audio.underruns,
+        "dropped_frames": audio.dropped_frames,
+        "failed_writes": audio.failed_writes,
+        "playback_devices": audio.playback_devices,
+        "devices_removed": audio.devices_removed,
+        "outputs_lost": audio.outputs_lost,
+    })
 }
 
 /// One field a step ran.
@@ -983,9 +951,10 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
             )
         })
         .collect();
-    json!({
+    let observation = json!({
         "ok": true,
         "field": view.field,
+        "guest_ticks": view.session.machine().observe_cpu().time.ticks(),
         "focus": view.focus,
         "halted": view.halted,
         "image": view.image.map(|image| image.serial),
@@ -998,9 +967,30 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
                 "last": view.audio.last.map(|(_, audio)| audio.to_json()),
                 "total_frames": view.audio.total_frames,
             },
-            "host": (view.audio.host)().to_json(),
+            "host": host_audio_json((view.audio.host)()),
         },
         "files": (view.files)(),
+    });
+    #[cfg(feature = "native-cpu")]
+    if let Some(engine) = view.native {
+        let mut observation = observation;
+        observation["execution"] = native_execution(engine);
+        return observation;
+    }
+    observation
+}
+
+#[cfg(feature = "native-cpu")]
+pub(crate) fn native_execution(engine: &pinch64_core::NativeCpu) -> Value {
+    let stats = engine.stats();
+    json!({
+        "engine": "native",
+        "entries": stats.entries,
+        "native_retired": stats.retired,
+        "reference_retired": stats.reference_retired,
+        "compiled_regions": stats.compiled_regions,
+        "compilation_ns": stats.compilation_ns as u64,
+        "compile_failure": stats.compile_failure,
     })
 }
 

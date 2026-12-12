@@ -1,0 +1,334 @@
+diff --git a/rdp_device.cpp b/rdp_device.cpp
+index aa0b318..0e93275 100644
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -43,12 +43,14 @@ namespace RDP
+ {
+ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
+                                    size_t rdram_offset_, size_t rdram_size_, size_t hidden_rdram_size,
+-                                   CommandProcessorFlags flags_)
+-	: device(device_), rdram_offset(rdram_offset_), rdram_size(rdram_size_), flags(flags_), renderer(*this),
++                                   CommandProcessorFlags flags_,
++                                   bool host_block_enabled, bool count_host_blocks)
++	: device(device_), rdram_offset(rdram_offset_), rdram_size(rdram_size_), flags(flags_),
++	  renderer(*this, host_block_enabled, count_host_blocks),
+ #ifdef PARALLEL_RDP_SHADER_DIR
+-	  timeline_worker(Granite::Global::create_thread_context(), FenceExecutor{&device, &thread_timeline_value})
++	  timeline_worker(Granite::Global::create_thread_context(), FenceExecutor{&device, &thread_timeline_value, &renderer})
+ #else
+-	  timeline_worker(FenceExecutor{&device, &thread_timeline_value})
++	  timeline_worker(FenceExecutor{&device, &thread_timeline_value, &renderer})
+ #endif
+ {
+ 	BufferCreateInfo info = {};
+@@ -947,6 +949,7 @@ void CommandProcessor::enqueue_command_direct(unsigned, const uint32_t *words)
+ 
+ 	case Op::MetaSetQuirks:
+ 	{
++		renderer.invalidate_host_block_retirement();
+ 		quirks.u.words[0] = words[1];
+ 		break;
+ 	}
+@@ -954,6 +957,8 @@ void CommandProcessor::enqueue_command_direct(unsigned, const uint32_t *words)
+ 	default:
+ 		if (funcs[op])
+ 			(this->*funcs[op])(words);
++		else
++			renderer.invalidate_host_block_retirement();
+ 		break;
+ 	}
+ }
+@@ -1231,7 +1236,19 @@ static void masked_memcpy(uint8_t * __restrict dst,
+ void CommandProcessor::FenceExecutor::perform_work(CoherencyOperation &work)
+ {
+ 	if (work.fence)
+-		work.fence->wait();
++	{
++		if (work.unlock_cookie && renderer->host_block_checks_retirement())
++		{
++			// Use the original unbounded wait once, while keeping its result.
++			if (!work.fence->wait_timeout(UINT64_MAX))
++			{
++				LOGE("Failed to retire renderer work for the TMEM host-copy probe.\n");
++				renderer->fail_host_block_retirement();
++			}
++		}
++		else
++			work.fence->wait();
++	}
+ 
+ 	if (work.unlock_cookie)
+ 		work.unlock_cookie->fetch_sub(1, std::memory_order_relaxed);
+diff --git a/rdp_device.hpp b/rdp_device.hpp
+index 5be857a..fbba16a 100644
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -116,7 +116,8 @@ public:
+ 	                 size_t rdram_offset,
+ 	                 size_t rdram_size,
+ 	                 size_t hidden_rdram_size,
+-	                 CommandProcessorFlags flags);
++	                 CommandProcessorFlags flags,
++	                 bool host_block_enabled = false, bool count_host_blocks = false);
+ 
+ 	~CommandProcessor();
+ 
+@@ -146,6 +147,12 @@ public:
+ 	size_t get_hidden_rdram_size() const;
+ 	void *get_tmem();
+ 
++	void set_host_block_imported(bool imported) { renderer.set_host_block_imported(imported); }
++	void arm_host_block_after_idle() { renderer.arm_host_block_after_idle(); }
++	void invalidate_host_block_retirement() { renderer.invalidate_host_block_retirement(); }
++	bool host_block_probe_capable() const { return renderer.host_block_probe_capable(); }
++	uint64_t copied_host_blocks() const { return renderer.copied_host_blocks(); }
++
+ 	// Sets VI register
+ 	void set_vi_register(VIRegister reg, uint32_t value);
+ 
+@@ -250,13 +257,14 @@ private:
+ 
+ 	struct FenceExecutor
+ 	{
+-		explicit inline FenceExecutor(Vulkan::Device *device_, uint64_t *ptr)
+-			: device(device_), value(ptr)
++		explicit inline FenceExecutor(Vulkan::Device *device_, uint64_t *ptr, Renderer *renderer_)
++			: device(device_), value(ptr), renderer(renderer_)
+ 		{
+ 		}
+ 
+ 		Vulkan::Device *device;
+ 		uint64_t *value;
++		Renderer *renderer;
+ 		bool is_sentinel(const CoherencyOperation &work) const;
+ 		void perform_work(CoherencyOperation &work);
+ 		void notify_work_locked(const CoherencyOperation &work);
+diff --git a/rdp_renderer.cpp b/rdp_renderer.cpp
+index ec822b5..cf0465e 100644
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -27,6 +27,7 @@
+ #include "bitops.hpp"
+ #include "luts.hpp"
+ #include "timer.hpp"
++#include <cstring>
+ #include <limits>
+ #include <stdlib.h>
+ #ifdef PARALLEL_RDP_SHADER_DIR
+@@ -38,8 +39,8 @@
+ 
+ namespace RDP
+ {
+-Renderer::Renderer(CommandProcessor &processor_)
+-	: processor(processor_)
++Renderer::Renderer(CommandProcessor &processor_, bool host_block_enabled_, bool count_host_blocks_)
++	: processor(processor_), host_block_enabled(host_block_enabled_), count_host_blocks(count_host_blocks_)
+ {
+ 	active_submissions = 0;
+ }
+@@ -2396,6 +2397,8 @@ void Renderer::enqueue_fence_wait(Vulkan::Fence fence)
+ 	CoherencyOperation op;
+ 	op.fence = std::move(fence);
+ 	op.unlock_cookie = &active_submissions;
++	if (host_block_enabled)
++		host_block_submissions.fetch_add(1, std::memory_order_relaxed);
+ 	active_submissions.fetch_add(1, std::memory_order_relaxed);
+ 	processor.enqueue_coherency_operation(std::move(op));
+ 	last_submit_ns = Util::get_current_time_nsecs();
+@@ -2406,6 +2409,8 @@ void Renderer::submit_to_queue()
+ 	bool pending_host_visible_render_passes =
+ 			(caps.super_sample_readback ? pending_render_passes_upscaled : pending_render_passes) != 0;
+ 	bool pending_upscaled_passes = pending_render_passes_upscaled != 0;
++	if (host_block_enabled && (stream.cmd || pending_host_visible_render_passes))
++		host_block_armed.store(false, std::memory_order_relaxed);
+ 	pending_render_passes = 0;
+ 	pending_render_passes_upscaled = 0;
+ 	pending_primitives = 0;
+@@ -2906,6 +2911,123 @@ void Renderer::resolve_coherency_host_to_gpu(Vulkan::CommandBuffer &cmd)
+ 	cmd.end_region();
+ }
+ 
++void Renderer::set_host_block_imported(bool imported)
++{
++	if (host_block_enabled)
++		host_block_imported.store(imported, std::memory_order_relaxed);
++}
++
++bool Renderer::host_block_checks_retirement() const
++{
++	return host_block_enabled && host_block_imported.load(std::memory_order_relaxed);
++}
++
++bool Renderer::host_block_probe_capable() const
++{
++	if (!host_block_checks_retirement() || !is_host_coherent || rdram_offset != 0 ||
++	    !rdram || !tmem || caps.upscaling != 1 || caps.super_sample_readback ||
++	    debug_channel || processor.dump_writer)
++		return false;
++
++	const auto &memory = device->get_memory_properties();
++	const auto coherent_mapping = [&](const Vulkan::Buffer &buffer) {
++		const auto &allocation = buffer.get_allocation();
++		const auto type = allocation.get_memory_type();
++		const auto required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++		return allocation.is_host_allocation() && type < memory.memoryTypeCount &&
++		       (memory.memoryTypes[type].propertyFlags & required) == required;
++	};
++	return coherent_mapping(*rdram) && coherent_mapping(*tmem);
++}
++
++void Renderer::arm_host_block_after_idle()
++{
++	if (!host_block_enabled)
++		return;
++	// The FIFO marker is observed after all earlier queued fences. Require a
++	// tracked GPU retirement after the last scanout, rebuild or unknown work.
++	// Host-only completions can reuse that proof while the epoch stays open.
++	const bool retired = host_block_submissions.load(std::memory_order_relaxed) >
++	                     host_block_epoch_start.load(std::memory_order_relaxed) &&
++	                     active_submissions.load(std::memory_order_relaxed) == 0 &&
++	                     !host_block_retirement_failed.load(std::memory_order_relaxed);
++	host_block_armed.store(retired && host_block_probe_capable(), std::memory_order_release);
++}
++
++void Renderer::invalidate_host_block_retirement()
++{
++	if (!host_block_enabled)
++		return;
++	host_block_armed.store(false, std::memory_order_relaxed);
++	host_block_epoch_start.store(host_block_submissions.load(std::memory_order_relaxed),
++	                             std::memory_order_relaxed);
++}
++
++void Renderer::fail_host_block_retirement()
++{
++	host_block_retirement_failed.store(true, std::memory_order_relaxed);
++	host_block_armed.store(false, std::memory_order_relaxed);
++}
++
++uint64_t Renderer::copied_host_blocks() const
++{
++	return host_block_copies.load(std::memory_order_relaxed);
++}
++
++bool Renderer::try_host_block()
++{
++	if (stream.cmd || pending_render_passes || pending_render_passes_upscaled ||
++	    sync_indices_needs_flush || active_submissions.load(std::memory_order_relaxed) ||
++	    host_block_retirement_failed.load(std::memory_order_relaxed) ||
++	    !stream.span_info_jobs.empty() || !stream.triangle_setup.empty() ||
++	    stream.tmem_upload_infos.size() != 1)
++		return false;
++
++	const auto &upload = stream.tmem_upload_infos.front();
++	if (upload.mode != int32_t(UploadMode::Block) || upload.height != 1 ||
++	    upload.tmem_stride_words != 0 || upload.vram_size != int32_t(TextureSize::Bpp16) ||
++	    upload.tmem_size != int32_t(TextureSize::Bpp16) || upload.tmem_fmt == int32_t(TextureFormat::YUV) ||
++	    upload.width <= 0 || upload.width > 2048 || (upload.width & 3) ||
++	    upload.width != upload.vram_effective_width ||
++	    upload.vram_addr < 0 || (upload.vram_addr & 7) ||
++	    upload.tmem_offset < 0 || (upload.tmem_offset & 7) ||
++	    upload.dxt <= 0 || upload.dxt > (0xfff << 5))
++		return false;
++
++	const size_t bytes = size_t(upload.width) * 2;
++	const size_t source_offset = size_t(upload.vram_addr);
++	const size_t target_offset = size_t(upload.tmem_offset);
++	if (source_offset + bytes > rdram_size || target_offset + bytes > 0x1000)
++		return false;
++
++	const auto *source = static_cast<const uint8_t *>(
++		device->map_host_buffer(*rdram, Vulkan::MEMORY_ACCESS_READ_BIT, source_offset, bytes));
++	if (!source)
++		return false;
++	auto *target = static_cast<uint8_t *>(
++		device->map_host_buffer(*tmem, Vulkan::MEMORY_ACCESS_WRITE_BIT, target_offset, bytes));
++	if (!target)
++	{
++		device->unmap_host_buffer(*rdram, Vulkan::MEMORY_ACCESS_READ_BIT, source_offset, bytes);
++		return false;
++	}
++
++	// tmem_update.comp's zero-stride 16-bit Block case copies each qword,
++	// exchanging its two words when the DXT accumulator selects an odd row.
++	// The host mappings already use the same little-endian 32-bit layout.
++	for (size_t index = 0; index < bytes / 8; ++index)
++	{
++		const size_t swap = (((index * unsigned(upload.dxt)) >> 16) & 1) * 4;
++		std::memcpy(target + index * 8, source + index * 8 + swap, 4);
++		std::memcpy(target + index * 8 + 4, source + index * 8 + (swap ^ 4), 4);
++	}
++	device->unmap_host_buffer(*rdram, Vulkan::MEMORY_ACCESS_READ_BIT, source_offset, bytes);
++	device->unmap_host_buffer(*tmem, Vulkan::MEMORY_ACCESS_WRITE_BIT, target_offset, bytes);
++	if (count_host_blocks)
++		host_block_copies.fetch_add(1, std::memory_order_relaxed);
++	return true;
++}
++
+ void Renderer::flush_queues()
+ {
+ 	if (stream.tmem_upload_infos.empty() && stream.span_info_jobs.empty())
+@@ -2915,6 +3037,15 @@ void Renderer::flush_queues()
+ 		return;
+ 	}
+ 
++	if (host_block_enabled && host_block_armed.exchange(false, std::memory_order_acquire) &&
++	    try_host_block())
++	{
++		// No draw uses this pass's transient TMEM instances. A later queue
++		// submission sees the host write to the ordinary TMEM buffer.
++		begin_new_context();
++		return;
++	}
++
+ 	if (!is_host_coherent)
+ 	{
+ 		mark_pages_for_gpu_read(fb.addr, get_byte_size_for_bound_color_framebuffer());
+diff --git a/rdp_renderer.hpp b/rdp_renderer.hpp
+index 26a02e4..ac66ffd 100644
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -97,7 +97,7 @@ public:
+ class Renderer : public Vulkan::DebugChannelInterface
+ {
+ public:
+-	explicit Renderer(CommandProcessor &processor);
++	explicit Renderer(CommandProcessor &processor, bool host_block_enabled = false, bool count_host_blocks = false);
+ 	~Renderer();
+ 	void set_device(Vulkan::Device *device);
+ 
+@@ -143,6 +143,16 @@ public:
+ 	void notify_idle_command_thread();
+ 	void flush_and_signal();
+ 
++	// The producer arms this proof after its existing FIFO idle wait. The
++	// command worker consumes it before the next native work flush.
++	void set_host_block_imported(bool imported);
++	void arm_host_block_after_idle();
++	void invalidate_host_block_retirement();
++	bool host_block_probe_capable() const;
++	uint64_t copied_host_blocks() const;
++	bool host_block_checks_retirement() const;
++	void fail_host_block_retirement();
++
+ 	int resolve_shader_define(const char *name, const char *define) const;
+ 
+ 	void resolve_coherency_external(unsigned offset, unsigned length);
+@@ -415,6 +425,16 @@ private:
+ 	void enqueue_fence_wait(Vulkan::Fence fence);
+ 	uint64_t last_submit_ns = 0;
+ 
++	bool try_host_block();
++	const bool host_block_enabled;
++	const bool count_host_blocks;
++	std::atomic_bool host_block_imported{false};
++	std::atomic_bool host_block_armed{false};
++	std::atomic_bool host_block_retirement_failed{false};
++	std::atomic_uint64_t host_block_submissions{0};
++	std::atomic_uint64_t host_block_epoch_start{0};
++	std::atomic_uint64_t host_block_copies{0};
++
+ 	std::mutex idle_lock;
+ };
+ }
+\ No newline at end of file

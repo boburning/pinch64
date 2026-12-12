@@ -273,9 +273,13 @@ fn build_on(parts: Parts, channel: usize) -> Vec<u8> {
         code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
         code.extend((0..AUDIO_FRAMES).map(|n| 0x1000_0000 | n << 8));
     }
+    compatibility_rom(code, parts.count || parts.ports)
+}
+
+fn compatibility_rom(code: Vec<u32>, sram: bool) -> Vec<u8> {
     let mut rom = COMPAT_IPL3.to_vec();
     rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
-    if parts.count || parts.ports {
+    if sram {
         // Libdragon's header extension: 32 KiB SRAM.
         rom[0x3c..0x40].copy_from_slice(b"EDE\x30");
     }
@@ -363,6 +367,44 @@ fn counter() -> Vec<u8> {
     })
 }
 
+/// Count boots in SRAM and record the detected RAM size and two RAM words.
+/// The base console has no chip at 7 MiB, so the write is dropped and the
+/// read returns zero (`production_ipl3_discovers_and_maps_the_expansion_pak`).
+fn expansion_probe() -> Vec<u8> {
+    let mut code = vec![0x3c08_a460]; // lui t0, PI
+    code.extend(store(0x00, BUFFER));
+    code.extend(store(0x04, 0x0800_0000)); // SRAM base
+    code.extend(store(0x0c, 3)); // PI_WR_LEN reads the boot count
+    code.extend(pi_wait());
+    code.extend([
+        0x3c08_a000,                // lui t0, uncached RDRAM
+        0x8d0a_0000 | BUFFER,       // lw t2, boot count
+        0x254a_0001,                // addiu t2, t2, 1
+        0xad0a_0000 | BUFFER,       // sw t2, boot count
+        0x8d0a_0318,                // lw t2, RAM size written by compat IPL3
+        0xad0a_0000 | (BUFFER + 4), // sw t2, result word 2
+        0x3c08_a030,                // lui t0, uncached 3 MiB
+    ]);
+    code.extend(store(0, 0x1357_9bdf));
+    code.push(0x3c08_a070); // lui t0, uncached 7 MiB
+    code.extend(store(0, 0x2468_ace0));
+    code.extend([
+        0x8d0d_0000,                 // lw t5, upper word
+        0x3c08_a030,                 // lui t0, uncached 3 MiB
+        0x8d0e_0000,                 // lw t6, lower word, which must be distinct
+        0x3c08_a000,                 // lui t0, uncached RDRAM
+        0xad0e_0000 | (BUFFER + 8),  // sw t6, result word 3
+        0xad0d_0000 | (BUFFER + 12), // sw t5, result word 4
+        0x3c08_a460,                 // lui t0, PI
+    ]);
+    code.extend(store(0x00, BUFFER));
+    code.extend(store(0x04, 0x0800_0000));
+    code.extend(store(0x08, 15)); // PI_RD_LEN writes the four result words to SRAM
+    code.extend(pi_wait());
+    code.extend([0x1000_ffff, 0]); // idle
+    compatibility_rom(code, true)
+}
+
 // The libretro side. The core keeps one instance in process globals, as
 // libretro specifies, so these tests take turns.
 
@@ -390,6 +432,7 @@ unsafe extern "C" {
     fn retro_get_memory_data(id: c_uint) -> *mut c_void;
     fn retro_get_memory_size(id: c_uint) -> usize;
     fn retro_get_system_av_info(info: *mut AvInfo);
+    fn retro_get_region() -> c_uint;
 }
 
 /// `struct retro_system_av_info` from libretro.h.
@@ -429,6 +472,12 @@ const RUMBLE_STRONG: c_uint = 0;
 const ENVIRONMENT_SET_CONTROLLER_INFO: c_uint = 35;
 const DEVICE_NONE: c_uint = 0;
 const DEVICE_JOYPAD: c_uint = 1;
+const DEVICE_ANALOG: c_uint = 5;
+const ANALOG_LEFT: c_uint = 0;
+const ANALOG_X: c_uint = 0;
+const ANALOG_Y: c_uint = 1;
+const REGION_NTSC: c_uint = 0;
+const REGION_PAL: c_uint = 1;
 const JOYPAD_B: c_uint = 0;
 const JOYPAD_START: c_uint = 3;
 const JOYPAD_L: c_uint = 10;
@@ -472,6 +521,8 @@ struct Variable {
 
 /// The values this frontend gives the core's Pak options, by port, if any.
 static PAK_OPTION: Mutex<[Option<&'static std::ffi::CStr>; 4]> = Mutex::new([None; 4]);
+/// The value this frontend gives the core's Expansion Pak option, if any.
+static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -554,16 +605,21 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             let variable = unsafe { &mut *data.cast::<Variable>() };
             // SAFETY: as above.
             let key = unsafe { std::ffi::CStr::from_ptr(variable.key) };
-            let port = [
-                c"pinch64_pak1",
-                c"pinch64_pak2",
-                c"pinch64_pak3",
-                c"pinch64_pak4",
-            ]
-            .iter()
-            .position(|&known| known == key)
-            .unwrap_or_else(|| panic!("an unknown option {key:?}"));
-            let Some(value) = PAK_OPTION.lock().unwrap()[port] else {
+            let value = if key == c"pinch64_expansion_pak" {
+                *EXPANSION_OPTION.lock().unwrap()
+            } else {
+                let port = [
+                    c"pinch64_pak1",
+                    c"pinch64_pak2",
+                    c"pinch64_pak3",
+                    c"pinch64_pak4",
+                ]
+                .iter()
+                .position(|&known| known == key)
+                .unwrap_or_else(|| panic!("an unknown option {key:?}"));
+                PAK_OPTION.lock().unwrap()[port]
+            };
+            let Some(value) = value else {
                 return false;
             };
             variable.value = value.as_ptr();
@@ -656,15 +712,23 @@ unsafe extern "C" fn audio(data: *const i16, frames: usize) -> usize {
 
 unsafe extern "C" fn poll() {}
 
-/// The joypad buttons held on each port, as `RETRO_DEVICE_ID_JOYPAD_*` bits,
-/// and the ports the core has read.
+/// The joypad buttons held on each port, as `RETRO_DEVICE_ID_JOYPAD_*` bits.
 static HELD: Mutex<[u16; 4]> = Mutex::new([0; 4]);
+/// The left stick X and Y values of each RetroPad.
+static LEFT_STICKS: Mutex<[[i16; 2]; 4]> = Mutex::new([[0; 2]; 4]);
+/// The ports the core has read.
 static READ_PORTS: Mutex<[bool; 4]> = Mutex::new([false; 4]);
 
-unsafe extern "C" fn input(port: c_uint, device: c_uint, _index: c_uint, id: c_uint) -> i16 {
+unsafe extern "C" fn input(port: c_uint, device: c_uint, index: c_uint, id: c_uint) -> i16 {
     let port = port as usize;
     READ_PORTS.lock().unwrap()[port] = true;
-    i16::from(device == DEVICE_JOYPAD && HELD.lock().unwrap()[port] & 1 << id != 0)
+    match (device, index, id) {
+        (DEVICE_JOYPAD, 0, id) => i16::from(HELD.lock().unwrap()[port] & 1 << id != 0),
+        (DEVICE_ANALOG, ANALOG_LEFT, axis @ (ANALOG_X | ANALOG_Y)) => {
+            LEFT_STICKS.lock().unwrap()[port][axis as usize]
+        }
+        _ => 0,
+    }
 }
 
 /// One loaded content, unloaded and deinitialized on drop.
@@ -694,8 +758,10 @@ impl Core {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Nothing is held unless `configure` holds it.
+        // Start with idle pads and no Expansion Pak option override.
         *HELD.lock().unwrap() = [0; 4];
+        *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
+        *EXPANSION_OPTION.lock().unwrap() = None;
         configure();
         FRAMES.lock().unwrap().clear();
         AUDIO.lock().unwrap().clear();
@@ -706,25 +772,35 @@ impl Core {
         PORT_TYPES.lock().unwrap().clear();
         DESCRIBED_PORTS.lock().unwrap().clear();
         *READ_PORTS.lock().unwrap() = [false; 4];
-        let game = GameInfo {
-            path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
-            data: content.as_ptr().cast(),
-            size: content.len(),
-            meta: std::ptr::null(),
-        };
-        // SAFETY: the callbacks keep libretro's signatures; `game` and its data
-        // outlive the call.
-        let loaded = unsafe {
+        // SAFETY: the callbacks keep libretro's signatures.
+        unsafe {
             retro_set_environment(Some(environment));
             retro_set_video_refresh(Some(video));
             retro_set_audio_sample_batch(Some(audio));
             retro_set_input_poll(Some(poll));
             retro_set_input_state(Some(input));
             retro_init();
-            retro_load_game(&game)
-        };
+        }
         let core = Self { _turn: turn };
-        loaded.then_some(core)
+        core.load_content(path, content).then_some(core)
+    }
+
+    fn load_content(&self, path: Option<&std::ffi::CStr>, content: &[u8]) -> bool {
+        let game = GameInfo {
+            path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
+            data: content.as_ptr().cast(),
+            size: content.len(),
+            meta: std::ptr::null(),
+        };
+        // SAFETY: the core is initialized; `game` and its data outlive the call.
+        unsafe { retro_load_game(&game) }
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let mut info = AvInfo::default();
+        // SAFETY: this test holds the core's turn, and `info` is writable.
+        unsafe { retro_get_system_av_info(&mut info) };
+        info
     }
 
     fn run(&self, times: usize) {
@@ -809,6 +885,56 @@ fn a_save_the_frontend_loads_is_the_one_the_guest_reads() {
     assert_eq!(core.first_word(), 7);
     // The frontend keeps the address it was given.
     assert_eq!(core.address(), address);
+}
+
+#[test]
+fn expansion_pak_is_selected_at_load_and_kept_at_reset() {
+    let rom = expansion_probe();
+    let mut file: Vec<u8> = (0..SAVE_MEMORY_BYTES).map(|i| (i % 251) as u8).collect();
+    file[SRAM.start..][..4].copy_from_slice(&17u32.to_le_bytes());
+    let check_boot = |core: &mut Core, boots: u32, ram: u32, upper: u32| {
+        core.run(RUNS);
+        let save = core.save_ram();
+        let expected: Vec<_> = [boots, ram, 0x1357_9bdf, upper]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert_eq!(&save[SRAM.start..][..16], expected.as_slice());
+        assert_eq!(&save[..SRAM.start], &file[..SRAM.start]);
+        assert_eq!(&save[SRAM.start + 16..], &file[SRAM.start + 16..]);
+    };
+
+    let mut core = Core::load(&rom).unwrap();
+    core.save_ram().copy_from_slice(&file);
+    // Changing the option after load cannot affect the first run, which
+    // boots with the frontend's save, or a subsequent reset.
+    *EXPANSION_OPTION.lock().unwrap() = Some(c"enabled");
+    let address = core.address();
+    check_boot(&mut core, 18, 0x0040_0000, 0);
+    core.reset();
+    check_boot(&mut core, 19, 0x0040_0000, 0);
+    assert_eq!(core.address(), address);
+    drop(core);
+
+    let mut core = Core::load_with(&rom, || {
+        *EXPANSION_OPTION.lock().unwrap() = Some(c"enabled")
+    })
+    .unwrap();
+    core.save_ram().copy_from_slice(&file);
+    let address = core.address();
+    check_boot(&mut core, 18, 0x0080_0000, 0x2468_ace0);
+    *EXPANSION_OPTION.lock().unwrap() = Some(c"disabled");
+    core.reset();
+    check_boot(&mut core, 19, 0x0080_0000, 0x2468_ace0);
+    assert_eq!(core.address(), address);
+    drop(core);
+
+    for value in [c"disabled", c"unknown"] {
+        let mut core =
+            Core::load_with(&rom, || *EXPANSION_OPTION.lock().unwrap() = Some(value)).unwrap();
+        core.save_ram().copy_from_slice(&file);
+        check_boot(&mut core, 18, 0x0040_0000, 0);
+    }
 }
 
 #[test]
@@ -1129,7 +1255,7 @@ const ON: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, u16::MAX);
 const OFF: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, 0);
 
 #[test]
-fn each_controller_has_a_pak_option_and_only_controller_1_a_pak_by_default() {
+fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
     let _core = Core::load(&pak_counter()).unwrap();
     let declared = DECLARED.lock().unwrap().clone();
     assert_eq!(
@@ -1150,6 +1276,10 @@ fn each_controller_has_a_pak_option_and_only_controller_1_a_pak_by_default() {
             (
                 "pinch64_pak4".to_owned(),
                 "Controller 4 Pak (applies at reset); none|memory|rumble".to_owned()
+            ),
+            (
+                "pinch64_expansion_pak".to_owned(),
+                "Expansion Pak (reload game); disabled|enabled".to_owned()
             ),
         ]
     );
@@ -1193,6 +1323,49 @@ fn deinit_stops_a_running_motor() {
     // A frontend may deinit without unloading first.
     let _core = returns(core, retro_deinit);
     assert_eq!(rumble_calls(), [ON, OFF]);
+}
+
+#[test]
+fn disconnecting_port_1_stops_its_rumble() {
+    let core = load_with_pak(Some(c"rumble"), &rumbler());
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON]);
+    // SAFETY: content is loaded. Update the port before running again.
+    unsafe { retro_set_controller_port_device(0, DEVICE_NONE) };
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    // Reconnection alone does not restart the motor.
+    // SAFETY: the core is still loaded.
+    unsafe { retro_set_controller_port_device(0, DEVICE_JOYPAD) };
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+}
+
+#[test]
+fn disconnecting_port_1_keeps_its_frontend_pak_bytes() {
+    let mut core = Core::load(&pak_counter()).unwrap();
+    for (port, pak) in core.save_ram()[PAKS]
+        .chunks_exact_mut(PAK.len())
+        .enumerate()
+    {
+        pak[0x7fe0] = 5 + port as u8;
+    }
+    // SAFETY: content is loaded.
+    unsafe { retro_set_controller_port_device(0, DEVICE_NONE) };
+    core.run(RUNS);
+    let block_starts = |core: &mut Core| {
+        core.save_ram()[PAKS]
+            .chunks_exact(PAK.len())
+            .map(|pak| pak[0x7fe0])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(block_starts(&mut core), [5, 6, 7, 8]);
+    // SAFETY: content is still loaded. Rerun the guest's Pak write after
+    // reconnecting the original port.
+    unsafe { retro_set_controller_port_device(0, DEVICE_JOYPAD) };
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(block_starts(&mut core), [6, 6, 7, 8]);
 }
 
 #[test]
@@ -1483,7 +1656,7 @@ fn polled(core: &mut Core) -> Vec<u8> {
 }
 
 #[test]
-fn the_core_offers_a_controller_in_each_port_and_none_in_ports_2_to_4() {
+fn the_core_offers_a_controller_and_none_in_each_port() {
     let _core = Core::load(&port_poller()).unwrap();
     let controller = ("N64 Controller".to_owned(), DEVICE_JOYPAD);
     let none = ("None".to_owned(), DEVICE_NONE);
@@ -1491,7 +1664,7 @@ fn the_core_offers_a_controller_in_each_port_and_none_in_ports_2_to_4() {
     assert_eq!(
         types,
         [
-            vec![controller.clone()],
+            vec![controller.clone(), none.clone()],
             vec![controller.clone(), none.clone()],
             vec![controller.clone(), none.clone()],
             vec![controller, none],
@@ -1539,6 +1712,34 @@ fn each_connected_port_reads_its_own_frontend_pad() {
 }
 
 #[test]
+fn cartridge_polls_see_shaped_sticks_on_all_four_ports() {
+    let mut core = Core::load_with(&port_poller(), || {
+        *LEFT_STICKS.lock().unwrap() = [
+            [i16::MAX, i16::MIN],
+            [i16::MIN, 0],
+            [2048, -1024],
+            [0, i16::MAX],
+        ];
+    })
+    .unwrap();
+    core.run(RUNS);
+
+    // The Qt player policy in frontend/qt/README.md specifies an 85-unit
+    // circular gate (about 60 on each diagonal axis) and a 9% resting zone.
+    // The guest saves the actual Joybus replies: buttons, then signed X/Y
+    // bytes with positive Y pointing up, opposite to the RetroPad Y axis.
+    assert_eq!(
+        polled(&mut core),
+        [
+            0xff, 1, 4, 1, 0, 0, 60, 60, // port 1: full up-right
+            0xff, 1, 4, 1, 0, 0, 0xab, 0, // port 2: X = -85
+            0xff, 1, 4, 1, 0, 0, 0, 0, // port 3: resting zone
+            0xff, 1, 4, 1, 0, 0, 0, 0xab, // port 4: Y = -85
+        ]
+    );
+}
+
+#[test]
 fn every_port_has_a_controller_until_the_frontend_says_otherwise() {
     {
         let _core = Core::load(&port_poller()).unwrap();
@@ -1552,22 +1753,68 @@ fn every_port_has_a_controller_until_the_frontend_says_otherwise() {
     for port in 0..4 {
         assert_eq!(reply[port * 8 + 2], 4, "port {}", port + 1);
     }
-    // Port 1 cannot be unplugged; port numbers past 4 change nothing.
+    // Port 1 can be unplugged. Port numbers past 4 change nothing.
     // SAFETY: content is loaded.
     unsafe {
         retro_set_controller_port_device(0, DEVICE_NONE);
         retro_set_controller_port_device(4, DEVICE_NONE);
     }
+    *READ_PORTS.lock().unwrap() = [false; 4];
     *HELD.lock().unwrap() = [1 << JOYPAD_B, 0, 0, 1 << JOYPAD_START];
     core.reset();
     core.run(RUNS);
     *HELD.lock().unwrap() = [0; 4];
     let reply = polled(&mut core);
-    for port in 0..4 {
-        assert_eq!(reply[port * 8 + 2], 4, "port {}", port + 1);
+    assert_eq!(reply[..8], [0xff, 1, 0x84, 1, 0xff, 0xff, 0xff, 0xff]);
+    assert_eq!(reply[8..16], [0xff, 1, 4, 1, 0, 0, 0, 0]);
+    assert_eq!(reply[28], 0x10);
+    assert_eq!(*READ_PORTS.lock().unwrap(), [false, true, true, true]);
+
+    for port in 1..4 {
+        // SAFETY: content is still loaded.
+        unsafe { retro_set_controller_port_device(port, DEVICE_NONE) };
     }
-    // This poll ran after the reset.
-    assert_eq!((reply[4], reply[28]), (0x80, 0x10));
+    *READ_PORTS.lock().unwrap() = [false; 4];
+    core.reset();
+    core.run(RUNS);
+    let absent = [0xff, 1, 0x84, 1, 0xff, 0xff, 0xff, 0xff];
+    assert_eq!(polled(&mut core), absent.repeat(4));
+    assert_eq!(*READ_PORTS.lock().unwrap(), [false; 4]);
+}
+
+#[test]
+fn cartridge_timing_follows_the_loaded_region() {
+    // N64brew ROM Header (rev. 5943): destination at 0x3e, P for Europe
+    // and E for North America. The two cartridges have the same guest code.
+    let ntsc = counter();
+    let mut pal = ntsc.clone();
+    pal[0x3e] = b'P';
+    let core = Core::load(&pal).unwrap();
+    let check_timing = |region, fps, sample_rate| {
+        // SAFETY: this test holds the core's turn.
+        assert_eq!(unsafe { retro_get_region() }, region);
+        let info = core.av_info();
+        assert_eq!(info.fps, fps);
+        assert_eq!(info.sample_rate, sample_rate);
+    };
+    // Nominal PAL as reported by Mupen64Plus-Next's `vi_controller.c`
+    // at 8623e490; cartridge audio is fixed at 48 kHz.
+    check_timing(REGION_PAL, 50.0, 48_000.0);
+    core.run(RUNS);
+    assert_eq!(FRAMES.lock().unwrap().len(), RUNS);
+    assert!(ANNOUNCED_RATES.lock().unwrap().is_empty());
+    check_timing(REGION_PAL, 50.0, 48_000.0);
+    core.reset();
+    check_timing(REGION_PAL, 50.0, 48_000.0);
+
+    // Preserve Pinch64's existing NTSC profile: 3094 clocks per line,
+    // 263 lines per field, and a 48,681,818 Hz clock.
+    let ntsc_fps = 48_681_818.0 / (3_094.0 * 263.0);
+    // SAFETY: PAL content is loaded and this test holds the core's turn.
+    unsafe { retro_unload_game() };
+    check_timing(REGION_NTSC, ntsc_fps, 32_000.0);
+    assert!(core.load_content(None, &ntsc));
+    check_timing(REGION_NTSC, ntsc_fps, 48_000.0);
 }
 
 #[test]
@@ -1582,10 +1829,7 @@ fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
         replay: false,
     });
     let core = Core::load(&rom).unwrap();
-    let mut info = AvInfo::default();
-    // SAFETY: content is loaded; `info` is writable.
-    unsafe { retro_get_system_av_info(&mut info) };
-    assert_eq!(info.sample_rate, 48_000.0);
+    assert_eq!(core.av_info().sample_rate, 48_000.0);
     core.run(RUNS);
     // The guest played at two rates, but the frontend was never asked to
     // change its audio rate.

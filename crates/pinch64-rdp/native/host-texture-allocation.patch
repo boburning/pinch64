@@ -1,0 +1,16 @@
+diff --git a/vulkan/memory_allocator.hpp b/vulkan/memory_allocator.hpp
+index 38b1f09..e4d5220 100644
+--- a/vulkan/memory_allocator.hpp
++++ b/vulkan/memory_allocator.hpp
+@@ -114,6 +114,11 @@ public:
+ 		return mask;
+ 	}
+ 
++	inline uint32_t get_memory_type() const
++	{
++		return memory_type;
++	}
++
+ 	inline bool is_host_allocation() const
+ 	{
+ 		return host_base != nullptr;

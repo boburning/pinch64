@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Refuse aliases among outputs and between outputs and protected inputs.
+/// The caller still owns the destination directory for the duration of a run.
+pub fn check_output_paths(
+    inputs: &[(&str, &Path)],
+    outputs: &[(&str, &Path)],
+) -> Result<(), String> {
+    if outputs.is_empty() {
+        return Ok(());
+    }
+    let mut paths = Vec::new();
+    for &(name, path) in inputs {
+        paths.push((name, path_identity(path, false)?));
+    }
+    for &(name, path) in outputs {
+        let (resolved, file) = path_identity(path, true)?;
+        if let Some((other, _)) = paths.iter().find(|(_, (earlier, handle))| {
+            equal_paths(earlier, &resolved)
+                || file.as_ref().is_some_and(|f| Some(f) == handle.as_ref())
+        }) {
+            return Err(format!(
+                "{other} and {name} both name {}: each needs its own file",
+                path.display()
+            ));
+        }
+        paths.push((name, (resolved, file)));
+    }
+    Ok(())
+}
+
+fn path_identity(
+    path: &Path,
+    output: bool,
+) -> Result<(PathBuf, Option<same_file::Handle>), String> {
+    let identify = || -> io::Result<_> {
+        match fs::metadata(path) {
+            Ok(metadata) => {
+                if output && !metadata.is_file() && !metadata.is_dir() {
+                    return Err(io::Error::other(
+                        "a diagnostic destination must be a regular file",
+                    ));
+                }
+                let handle = metadata
+                    .is_file()
+                    .then(|| same_file::Handle::from_path(path))
+                    .transpose()?;
+                Ok((fs::canonicalize(path)?, handle))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if output && fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+                    return Err(io::Error::other(
+                        "a diagnostic destination cannot be a dangling link",
+                    ));
+                }
+                let name = path.file_name().ok_or(e)?;
+                let resolved = fs::canonicalize(parent(path))
+                    .map(|dir| dir.join(name))
+                    .unwrap_or_else(|_| path.to_path_buf());
+                Ok((resolved, None))
+            }
+            Err(e) => Err(e),
+        }
+    };
+    identify().map_err(|e| format!("cannot identify {}: {e}", path.display()))
+}
+
+fn equal_paths(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        // For new names, account for ordinary Win32 case and suffix aliases.
+        // Existing names also have a filesystem identity.
+        a.to_string_lossy()
+            .trim_end_matches([' ', '.'])
+            .to_uppercase()
+            == b.to_string_lossy()
+                .trim_end_matches([' ', '.'])
+                .to_uppercase()
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+#[derive(Debug)]
+pub enum WriteStateError {
+    /// The old destination still holds its previous bytes.
+    BeforeReplacement(io::Error),
+    /// The replacement is visible, but its directory could not be synced.
+    DirectorySync(io::Error),
+}
+
+impl From<io::Error> for WriteStateError {
+    fn from(error: io::Error) -> Self {
+        Self::BeforeReplacement(error)
+    }
+}
+
+impl fmt::Display for WriteStateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BeforeReplacement(error) => error.fmt(f),
+            Self::DirectorySync(error) => {
+                write!(
+                    f,
+                    "file was replaced but its directory could not be synced: {error}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for WriteStateError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::BeforeReplacement(error) | Self::DirectorySync(error) => Some(error),
+        }
+    }
+}
+
+/// Replace a state file with complete, flushed bytes. On Unix, sync its
+/// directory before acknowledging durability. A directory sync failure is
+/// reported after replacement, so callers must consider the on-disk version
+/// unconfirmed and retry the desired bytes. The caller owns the destination.
+pub fn write_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
+    let resolved;
+    let path = if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+        match fs::canonicalize(path) {
+            Ok(target) => {
+                resolved = target;
+                &resolved
+            }
+            // A dangling link is replaced by the new file.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => path,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        path
+    };
+    let permissions = match fs::metadata(path) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    publish_state_file(path, bytes, permissions, |stage| fs::rename(stage, path))
+}
+
+/// Publish progress in an adapter-owned profile. The final path component is
+/// never followed, so a substituted link cannot redirect a save to other media.
+pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular progress file",
+            )
+            .into());
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    publish_state_file(path, bytes, permissions, |stage| fs::rename(stage, path))
+}
+
+/// Publish a complete new profile file without replacing even a racing
+/// destination. Requires same-directory hard links. An interrupted cleanup
+/// can leave an extra staging name, which future writers never reuse.
+pub fn create_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
+    publish_state_file(path, bytes, None, |stage| {
+        fs::hard_link(stage, path)?;
+        // Once linked, the destination exists. A leftover temporary name
+        // is not a failed publication and must not trigger another import.
+        let _ = fs::remove_file(stage);
+        Ok(())
+    })
+}
+
+fn publish_state_file(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+    publish: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), WriteStateError> {
+    #[cfg(unix)]
+    let dir = File::open(parent(path))?;
+    let (partial, mut file) = create_staging_file(path)?;
+    // Give the replacement the old file's mode before writing any data.
+    // The open handle can still write if the old file was read-only.
+    let written = (|| {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(e) = written.and_then(|()| publish(&partial)) {
+        let _ = fs::remove_file(&partial);
+        return Err(e.into());
+    }
+    #[cfg(unix)]
+    dir.sync_all().map_err(WriteStateError::DirectorySync)?;
+    Ok(())
+}
+
+fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+
+    let partial = path.with_added_extension("partial");
+    let collision = match options.open(&partial) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !partial.is_dir() => e,
+        opened => return opened.map(|file| (partial, file)),
+    };
+    // An interrupted run or an unrelated file may occupy the normal stage.
+    // Leave it intact. A new attempt needs a name it can create exclusively.
+    for _ in 0..32 {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let alternative =
+            path.with_file_name(format!(".pinch64-{}-{serial}.partial", std::process::id()));
+        match options.open(&alternative) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            opened => return opened.map(|file| (alternative, file)),
+        }
+    }
+    Err(collision)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn creating_progress_never_replaces_a_destination_or_an_occupied_stage() {
+        let dir = std::env::temp_dir().join(format!("pinch64-create-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("card");
+        let stage = path.with_added_extension("partial");
+        fs::write(&stage, b"interrupted").unwrap();
+        create_owned_state(&path, b"first").unwrap();
+        assert!(matches!(
+            create_owned_state(&path, b"second"),
+            Err(WriteStateError::BeforeReplacement(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        assert_eq!(fs::read(&stage).unwrap(), b"interrupted");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn output_identity_covers_new_names_and_existing_symbolic_links() {
+        let dir = std::env::temp_dir().join(format!("pinch64-output-{}", std::process::id()));
+        let sub = dir.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let state = dir.join("state");
+        let respelled = sub.join("../state");
+        assert!(check_output_paths(&[], &[("first", &state), ("second", &respelled)]).is_err());
+        assert!(!state.exists());
+        let distinct = sub.join("state");
+        check_output_paths(&[], &[("first", &state), ("second", &distinct)]).unwrap();
+        #[cfg(unix)]
+        {
+            fs::write(&state, b"original").unwrap();
+            let link = sub.join("link");
+            std::os::unix::fs::symlink(&state, &link).unwrap();
+            assert!(check_output_paths(&[("source", &state)], &[("export", &link)]).is_err());
+            assert_eq!(fs::read(&state).unwrap(), b"original");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_preexisting_staging_alias_does_not_change_the_original() {
+        let dir = std::env::temp_dir().join(format!("pinch64-stage-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let original = dir.join("original");
+        let destination = dir.join("export");
+        fs::write(&original, b"confirmed").unwrap();
+        let occupied = destination.with_added_extension("partial");
+        fs::hard_link(&original, &occupied).unwrap();
+
+        let result = write_state(&destination, b"exported");
+        let old = fs::read(&original).unwrap();
+        let staged = fs::read(&occupied);
+        let new = fs::read(&destination);
+        fs::remove_dir_all(&dir).unwrap();
+
+        result.unwrap();
+        assert_eq!(old, b"confirmed");
+        assert_eq!(staged.unwrap(), b"confirmed");
+        assert_eq!(new.unwrap(), b"exported");
+    }
+}

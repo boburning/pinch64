@@ -5,8 +5,8 @@
 //! Each gamepad takes the lowest free port when SDL reports it and keeps that
 //! port until it is removed. Port 1 also takes the keyboard (see
 //! [`crate::input`]); ports 2–4 are empty without a gamepad. The mapping
-//! follows the libretro adapter's RetroPad mapping, so a pad plays the same in
-//! both: south → A, west → B, left trigger → Z, shoulders → L and R, the left
+//! follows the libretro adapter's RetroPad button layout: south → A, west → B,
+//! left trigger → Z, shoulders → L and R, the left
 //! stick → the analog stick, and the right stick past half deflection → the
 //! C buttons.
 
@@ -161,14 +161,40 @@ impl Gamepads {
     /// the port (0 for port 1), or `None` when all ports are taken, it was
     /// already open, or SDL cannot open it.
     pub fn add(&mut self, id: JoystickId) -> Option<usize> {
+        let port = self.ports.iter().position(Option::is_none)?;
+        self.attach(port, self.open(id)?).ok()?;
+        Some(port)
+    }
+
+    /// Open an input source without assigning it a guest port.
+    pub fn open(&self, id: JoystickId) -> Option<Gamepad> {
         if self.port_of(id).is_some() {
             return None;
         }
-        let port = self.ports.iter().position(Option::is_none)?;
-        let pad = self.subsystem.open(id).ok()?;
+        self.subsystem.open(id).ok()
+    }
+
+    /// Assign an open source to an empty port, returning it if assignment fails.
+    pub fn attach(&mut self, port: usize, pad: Gamepad) -> Result<(), Gamepad> {
+        if !pad.connected() || pad.id().ok().is_none_or(|id| self.port_of(id).is_some()) {
+            return Err(pad);
+        }
+        let Some(slot) = self.ports.get_mut(port) else {
+            return Err(pad);
+        };
+        if slot.is_some() {
+            return Err(pad);
+        }
         // Pads with player lights show the controller number; SDL counts from 0.
         let _ = pad.set_player_index(port as u16);
-        self.ports[port] = Some(pad);
+        *slot = Some(pad);
+        Ok(())
+    }
+
+    /// Adopt an unassigned source in the lowest free port.
+    pub fn attach_first_free(&mut self, pad: Gamepad) -> Option<usize> {
+        let port = self.ports.iter().position(Option::is_none)?;
+        self.attach(port, pad).ok()?;
         Some(port)
     }
 
@@ -181,6 +207,32 @@ impl Gamepads {
         Some(port)
     }
 
+    /// Swap two live pads while keeping both guest-facing slots occupied.
+    pub fn swap_connected(&mut self, first: usize, second: usize) -> bool {
+        if first == second
+            || ![first, second].into_iter().all(|port| {
+                self.ports
+                    .get(port)
+                    .and_then(Option::as_ref)
+                    .is_some_and(Gamepad::connected)
+            })
+        {
+            return false;
+        }
+        for port in [first, second] {
+            self.rumble(port, false);
+            self.refused[port] = false;
+        }
+        self.ports.swap(first, second);
+        for port in [first, second] {
+            let _ = self.ports[port]
+                .as_ref()
+                .unwrap()
+                .set_player_index(port as u16);
+        }
+        true
+    }
+
     /// The port of the open gamepad `id` (0 for port 1).
     pub fn port_of(&self, id: JoystickId) -> Option<usize> {
         self.ports
@@ -188,9 +240,10 @@ impl Gamepads {
             .position(|pad| pad.as_ref().and_then(|pad| pad.id().ok()) == Some(id))
     }
 
-    /// Open or close a gamepad SDL reports added or removed, and say so.
+    /// Open or close a gamepad SDL reports added or removed. Returns whether
+    /// an assignment changed.
     /// SDL reports the gamepads already connected at startup as added.
-    pub fn event(&mut self, event: &Event) {
+    pub fn event(&mut self, event: &Event) -> bool {
         match *event {
             Event::GamepadAdded { which, .. } => {
                 let name = self
@@ -199,7 +252,10 @@ impl Gamepads {
                     .unwrap_or_else(|_| "a gamepad".to_owned());
                 let open = self.port_of(which).is_some();
                 match self.add(which) {
-                    Some(port) => eprintln!("{name} is controller {}", port + 1),
+                    Some(port) => {
+                        eprintln!("{name} is controller {}", port + 1);
+                        return true;
+                    }
                     None if open => {}
                     None if self.ports.iter().all(Option::is_some) => eprintln!(
                         "{name} is not used: all four controller ports have a gamepad; reconnect it when one is free"
@@ -210,10 +266,12 @@ impl Gamepads {
             Event::GamepadRemoved { which, .. } => {
                 if let Some(port) = self.remove(which) {
                     eprintln!("controller {} was disconnected", port + 1);
+                    return true;
                 }
             }
             _ => {}
         }
+        false
     }
 
     /// The gamepad open in `port`, as SDL reports it.
@@ -292,6 +350,36 @@ mod tests {
         assert_eq!((other.x, other.y), (-128, -128));
         let small = held(&[], &[(Axis::LeftX, 0x2080), (Axis::LeftY, 0x1000)]);
         assert_eq!((small.x, small.y), (0x20, -0x10));
+    }
+
+    #[test]
+    fn gameplay_rescales_radially_and_limits_combined_directions() {
+        let sample = |x, y, key_x, key_y| {
+            let state = crate::stick_settings::Settings::default().gameplay(
+                0,
+                ControllerState {
+                    x,
+                    y,
+                    buttons: 0x4000,
+                },
+                ControllerState {
+                    x: key_x,
+                    y: key_y,
+                    buttons: 0x8000,
+                },
+            );
+            assert_eq!(state.buttons, 0xc000);
+            (state.x, state.y)
+        };
+        assert_eq!(sample(12, 0, 0, 0), (0, 0));
+        assert_eq!(sample(13, 0, 0, 0), (1, 0));
+        assert_eq!(sample(9, 12, 0, 0), (1, 2));
+        assert_eq!(sample(0, -81, 0, 0), (0, -51));
+        assert_eq!(sample(-128, 127, 0, 0), (-60, 60));
+        assert_eq!(sample(90, -90, 0, 0), (60, -60));
+        assert_eq!(sample(3, -4, -127, 0), (-85, 0));
+        assert_eq!(sample(-128, 0, 0, 127), (-60, 60));
+        assert_eq!(sample(0, 0, 127, 127), (60, 60));
     }
 
     #[test]

@@ -16,10 +16,15 @@ supports it. The full GPL version 3 text is included in `LICENSE`; the grant abo
 provides the later-version option.
 
 Third-party code, headers, shaders, tools, and diagnostic fixtures retain their
-original copyright notices and license terms. The repository bootstrap does not
-vendor the proposed emulator dependencies. Before incorporation, record the exact
-upstream revision, the files used, their applicable terms, required notices, and
-integration boundary as described in [the dependency policy](docs/DEPENDENCIES.md).
+original copyright notices and license terms. The [dependency and provenance
+records](docs/DEPENDENCIES.md#versions-provenance-and-patches) identify the
+incorporated revisions, files and notices, including generated inputs and code
+from the pinned renderer submodule. Apply the applicable notices to redistributed
+artifacts.
+
+The Qt-derived agent workflow retains its BSD-3-Clause notice and attribution;
+see [skill provenance](docs/SKILLS.md#third-party-provenance). Generated discovery
+copies retain the same license text.
 
 Do not commit proprietary game images or firmware, private saves, credentials, or
 unlicensed test material. The one owner-approved exception is the 32-byte

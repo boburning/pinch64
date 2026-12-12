@@ -4,6 +4,7 @@ mod cic;
 mod controller_pak;
 mod eeprom;
 mod game_boy;
+mod game_boy_clock;
 mod joybus;
 mod transfer_pak;
 
@@ -12,6 +13,7 @@ pub use controller_pak::CONTROLLER_PAK_BYTES;
 use controller_pak::ControllerPak;
 use eeprom::Eeprom;
 pub use game_boy::{GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper};
+pub use game_boy_clock::{GUEST_TICKS_PER_SECOND, GameBoyClock};
 
 const PIF_ROM_ADDRESS: u32 = 0x1fc0_0000;
 const PIF_RAM_ADDRESS: u32 = PIF_ROM_ADDRESS + crate::machine::PIF_ROM_BYTES as u32;
@@ -43,14 +45,36 @@ enum Joybus {
     Cartridge(Box<CartridgeJoybus>),
 }
 
-/// An accessory for the Pak slot of the controller in port 2, 3 or 4.
+/// One explicit action on a standard controller slot. Insertion borrows
+/// the source so a refused action never consumes the caller's card.
+#[derive(Clone, Copy)]
+pub enum PakChange<'a> {
+    Remove,
+    InsertController(&'a [u8; CONTROLLER_PAK_BYTES]),
+    InsertRumble,
+}
+
+/// The slot and all pending guest operations are unchanged on refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PakChangeError {
+    InvalidPort,
+    Unavailable,
+    Busy,
+    Occupied,
+    Empty,
+    TransferPak,
+}
+
+/// An accessory for a controller's Pak slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Accessory {
     /// A Controller Pak with these committed contents.
     ControllerPak(Box<[u8; CONTROLLER_PAK_BYTES]>),
     /// A Rumble Pak, its motor stopped.
     RumblePak,
-    /// A Transfer Pak, unpowered, with this Game Boy cartridge or none.
+    /// A Transfer Pak, unpowered, with this Game Boy cartridge or none. An
+    /// MBC3 clock counts on from the insertion; settle a copy taken out of a
+    /// machine with [`GameBoyCartridge::settle_clock`] first.
     TransferPak(Option<GameBoyCartridge>),
 }
 
@@ -68,7 +92,8 @@ struct CartridgeJoybus {
     controller_pak: Option<ControllerPak>,
     controller_address_error: bool,
     controller_origin: [i8; 2],
-    // Ports 2–4. Port 1 always has a controller.
+    controller_unplugged: bool,
+    // Ports 2–4. Port 1 shares the sample stored in Si with the diagnostic.
     controllers: [Option<Controller>; joybus::PORTS - 1],
     // The Pak slots of ports 2–4. A slot keeps its accessory while its port
     // is empty, as a Pak stays in an unplugged controller.
@@ -84,10 +109,10 @@ struct CartridgeJoybus {
 }
 
 impl CartridgeJoybus {
-    /// Which controller ports have a standard controller. Port 1 always does.
+    /// Which controller ports have a standard controller.
     fn connected(&self) -> [bool; joybus::PORTS] {
         let [second, third, fourth] = self.controllers.each_ref().map(Option::is_some);
-        [true, second, third, fourth]
+        [!self.controller_unplugged, second, third, fourth]
     }
 
     fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
@@ -132,6 +157,7 @@ impl CartridgeJoybus {
 
 /// One connected controller port during a Joybus exchange.
 struct Port<'a> {
+    time: GuestTime,
     input: ControllerState,
     origin: &'a mut [i8; 2],
     address_error: &'a mut bool,
@@ -149,7 +175,7 @@ impl Port<'_> {
                 *self.address_error = false;
                 return true;
             }
-            2 | 3 => *self.address_error = ControllerPak::exchange(self.pak, packet),
+            2 | 3 => *self.address_error = ControllerPak::exchange(self.pak, packet, self.time),
             command => {
                 if command == joybus::RESET_INFO {
                     *self.origin = [self.input.x, self.input.y];
@@ -241,10 +267,30 @@ impl Si {
         cartridge.controller_pak = Some(ControllerPak::rumble());
     }
 
-    /// Connect, update or disconnect the controller in port 2, 3 or 4
-    /// (`port` 1–3). A newly connected controller starts with a centered
-    /// origin and no address error.
-    pub(crate) fn set_extra_controller(
+    pub(crate) fn attach_transfer_pak(
+        &mut self,
+        game_boy: Option<GameBoyCartridge>,
+        time: GuestTime,
+    ) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("Transfer Pak is attached only to cartridge SI")
+        };
+        cartridge.controller_pak = Some(ControllerPak::transfer(game_boy, time));
+    }
+
+    /// Whether port 1 holds a Transfer Pak, and its Game Boy cartridge if
+    /// it has one.
+    pub(crate) fn transfer_pak(&self) -> Option<Option<&GameBoyCartridge>> {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            return None;
+        };
+        let pak = cartridge.controller_pak.as_ref()?;
+        pak.is_transfer_pak().then(|| pak.game_boy_cartridge())
+    }
+
+    /// Update occupancy and held input. A newly connected controller starts
+    /// with a centered origin and no address error.
+    pub(crate) fn set_cartridge_controller(
         &mut self,
         port: usize,
         input: Option<ControllerState>,
@@ -252,6 +298,19 @@ impl Si {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             return false;
         };
+        if port == 0 {
+            let unplugged = input.is_none();
+            if cartridge.controller_unplugged != unplugged {
+                cartridge.controller_unplugged = unplugged;
+                cartridge.controller_origin = [0; 2];
+                cartridge.controller_address_error = false;
+                if let Some(pak) = &mut cartridge.controller_pak {
+                    pak.power_cycle();
+                }
+            }
+            self.controller = input.unwrap_or_default();
+            return true;
+        }
         let Some(slot) = port
             .checked_sub(1)
             .and_then(|index| cartridge.controllers.get_mut(index))
@@ -278,10 +337,51 @@ impl Si {
         true
     }
 
+    pub(crate) fn change_pak(
+        &mut self,
+        port: usize,
+        change: PakChange<'_>,
+    ) -> Result<Option<Box<[u8; CONTROLLER_PAK_BYTES]>>, PakChangeError> {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            return Err(PakChangeError::Unavailable);
+        };
+        if self.pending.is_some() || cartridge.word_write.is_some() {
+            return Err(PakChangeError::Busy);
+        }
+        let slot = match port {
+            0 => &mut cartridge.controller_pak,
+            _ => cartridge
+                .paks
+                .get_mut(port - 1)
+                .ok_or(PakChangeError::InvalidPort)?,
+        };
+        if slot.as_ref().is_some_and(ControllerPak::is_transfer_pak) {
+            return Err(PakChangeError::TransferPak);
+        }
+        match change {
+            PakChange::Remove => {
+                let old = slot.take().ok_or(PakChangeError::Empty)?;
+                return Ok(old.into_contents());
+            }
+            _ if slot.is_some() => return Err(PakChangeError::Occupied),
+            PakChange::InsertController(bytes) => {
+                *slot = Some(ControllerPak::new(Box::new(*bytes)))
+            }
+            PakChange::InsertRumble => *slot = Some(ControllerPak::rumble()),
+        }
+        Ok(None)
+    }
+
     /// Insert, replace or remove the accessory in port 2, 3 or 4 (`port`
     /// 1–3). An inserted accessory reports its insertion on the next status
-    /// request its controller answers.
-    pub(crate) fn set_extra_pak(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
+    /// request its controller answers. A Game Boy cartridge's timer counts
+    /// from guest `time`.
+    pub(crate) fn set_extra_pak(
+        &mut self,
+        port: usize,
+        accessory: Option<Accessory>,
+        time: GuestTime,
+    ) -> bool {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             return false;
         };
@@ -294,7 +394,7 @@ impl Si {
         *slot = accessory.map(|accessory| match accessory {
             Accessory::ControllerPak(contents) => ControllerPak::new(contents),
             Accessory::RumblePak => ControllerPak::rumble(),
-            Accessory::TransferPak(cartridge) => ControllerPak::transfer(cartridge),
+            Accessory::TransferPak(cartridge) => ControllerPak::transfer(cartridge, time),
         });
         true
     }
@@ -394,6 +494,9 @@ impl Si {
         if cartridge.controller_origin != [0, 0] {
             output.extend(b"JORI\0");
             output.extend(cartridge.controller_origin.map(|axis| axis as u8));
+        }
+        if cartridge.controller_unplugged {
+            output.extend(b"JOFF\0");
         }
         if let Some(pak) = cartridge
             .controller_pak
@@ -703,7 +806,9 @@ impl Si {
     }
 
     pub(super) fn set_controller(&mut self, state: ControllerState) {
-        self.controller = state;
+        if !self.set_cartridge_controller(0, Some(state)) {
+            self.controller = state;
+        }
     }
 
     pub(super) fn last_sample(&self) -> Option<GuestTime> {
@@ -759,6 +864,7 @@ impl Si {
         let mut replies = [[0; 4]; joybus::PORTS];
         for (port, reply) in replies.iter_mut().enumerate() {
             let (input, origin) = match port {
+                0 if cartridge.controller_unplugged => continue,
                 0 => (self.controller, cartridge.controller_origin),
                 _ => match &cartridge.controllers[port - 1] {
                     Some(controller) => (controller.input, controller.origin),
@@ -799,7 +905,12 @@ impl Si {
             }
             match channel {
                 0 => {
+                    if cartridge.controller_unplugged {
+                        packet[1] |= 0x80;
+                        continue;
+                    }
                     let port = Port {
+                        time,
                         input: self.controller,
                         origin: &mut cartridge.controller_origin,
                         address_error: &mut cartridge.controller_address_error,
@@ -815,6 +926,7 @@ impl Si {
                         continue;
                     };
                     let port = Port {
+                        time,
                         input: controller.input,
                         origin: &mut controller.origin,
                         address_error: &mut controller.address_error,
@@ -958,6 +1070,87 @@ impl Si {
 mod tests {
     use super::{GuestTime, RdramMap, Si};
     use crate::m1::codec::Reader;
+
+    #[test]
+    fn changing_a_pak_waits_for_si_and_preserves_the_sampled_reply() {
+        use super::{PIF_RAM_ADDRESS, PakChange, PakChangeError};
+        use crate::PhysicalAddress;
+        let mut si = Si::cartridge(None);
+        si.change_pak(0, PakChange::InsertRumble).unwrap();
+        let mut ram = vec![0; 128];
+        let layout = RdramMap::Linear(ram.len());
+        ram[..7].copy_from_slice(&[1, 3, 0, 0, 0, 0, 0xfe]);
+        ram[63] = 1;
+        let at = GuestTime::from_ticks;
+        let busy = |si: &mut Si| {
+            let encode = |si: &Si| {
+                let mut state = Vec::new();
+                si.encode(&mut state);
+                si.encode_cartridge(&mut state);
+                state
+            };
+            let before = encode(si);
+            assert_eq!(
+                si.change_pak(0, PakChange::Remove),
+                Err(PakChangeError::Busy)
+            );
+            assert_eq!(
+                si.change_pak(3, PakChange::InsertRumble),
+                Err(PakChangeError::Busy)
+            );
+            assert_eq!(encode(si), before);
+        };
+        assert!(si.write(0x10, 0x7c0, at(0), &ram, layout));
+        busy(&mut si);
+        si.advance(at(2), &mut ram, None, layout);
+        assert!(si.write(0, 64, at(3), &ram, layout));
+        assert!(si.write(4, 0x7c0, at(4), &ram, layout));
+        busy(&mut si);
+        si.advance(at(6), &mut ram, None, layout);
+        assert_eq!(&ram[67..70], &[5, 0, 3]);
+        assert!(si.write_pif_word(PhysicalAddress(PIF_RAM_ADDRESS), 0, at(7)));
+        busy(&mut si);
+        si.advance(at(9), &mut ram, None, layout);
+        assert_eq!(si.change_pak(0, PakChange::Remove), Ok(None));
+        assert_eq!(si.rumble_motor(), None);
+    }
+
+    #[test]
+    fn standard_changes_never_replace_an_occupied_slot_or_a_transfer_pak() {
+        use super::{Accessory, CONTROLLER_PAK_BYTES, PakChange, PakChangeError};
+        let mut si = Si::cartridge(None);
+        assert_eq!(
+            si.change_pak(4, PakChange::Remove),
+            Err(PakChangeError::InvalidPort)
+        );
+        for port in 0..4 {
+            assert_eq!(
+                si.change_pak(port, PakChange::Remove),
+                Err(PakChangeError::Empty)
+            );
+            let original = [port as u8 + 1; CONTROLLER_PAK_BYTES];
+            si.change_pak(port, PakChange::InsertController(&original))
+                .unwrap();
+            assert_eq!(
+                si.change_pak(port, PakChange::InsertRumble),
+                Err(PakChangeError::Occupied)
+            );
+        }
+        for port in (0..4).rev() {
+            let saved = si.change_pak(port, PakChange::Remove).unwrap().unwrap();
+            assert_eq!(*saved, [port as u8 + 1; CONTROLLER_PAK_BYTES]);
+        }
+        assert!(si.set_extra_pak(
+            2,
+            Some(Accessory::TransferPak(None)),
+            GuestTime::from_ticks(0)
+        ));
+        assert_eq!(
+            si.change_pak(2, PakChange::Remove),
+            Err(PakChangeError::TransferPak)
+        );
+        assert!(si.extra_transfer_pak(2).is_some());
+    }
 
     #[test]
     fn pending_read_requires_the_issued_sample_and_programmed_destination() {

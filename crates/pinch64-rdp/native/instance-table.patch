@@ -1,0 +1,439 @@
+diff --git a/vulkan/command_buffer.cpp b/vulkan/command_buffer.cpp
+index 2535abe..6a6f707 100644
+--- a/vulkan/command_buffer.cpp
++++ b/vulkan/command_buffer.cpp
+@@ -3157,7 +3157,7 @@ void CommandBuffer::end()
+ 
+ void CommandBuffer::insert_label(const char *name, const float *color)
+ {
+-	if (!device->ext.supports_debug_utils || !vkCmdInsertDebugUtilsLabelEXT)
++	if (!device->ext.supports_debug_utils || !device->get_instance_table().vkCmdInsertDebugUtilsLabelEXT)
+ 		return;
+ 
+ 	VkDebugUtilsLabelEXT info = { VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+@@ -3173,12 +3173,12 @@ void CommandBuffer::insert_label(const char *name, const float *color)
+ 	}
+ 
+ 	info.pLabelName = name;
+-	vkCmdInsertDebugUtilsLabelEXT(cmd, &info);
++	device->get_instance_table().vkCmdInsertDebugUtilsLabelEXT(cmd, &info);
+ }
+ 
+ void CommandBuffer::begin_region(const char *name, const float *color)
+ {
+-	if (!device->ext.supports_debug_utils || !vkCmdBeginDebugUtilsLabelEXT)
++	if (!device->ext.supports_debug_utils || !device->get_instance_table().vkCmdBeginDebugUtilsLabelEXT)
+ 		return;
+ 
+ 	VkDebugUtilsLabelEXT info = { VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+@@ -3194,13 +3194,13 @@ void CommandBuffer::begin_region(const char *name, const float *color)
+ 	}
+ 
+ 	info.pLabelName = name;
+-	vkCmdBeginDebugUtilsLabelEXT(cmd, &info);
++	device->get_instance_table().vkCmdBeginDebugUtilsLabelEXT(cmd, &info);
+ }
+ 
+ void CommandBuffer::end_region()
+ {
+-	if (device->ext.supports_debug_utils && vkCmdEndDebugUtilsLabelEXT)
+-		vkCmdEndDebugUtilsLabelEXT(cmd);
++	if (device->ext.supports_debug_utils && device->get_instance_table().vkCmdEndDebugUtilsLabelEXT)
++		device->get_instance_table().vkCmdEndDebugUtilsLabelEXT(cmd);
+ }
+ 
+ void CommandBuffer::enable_profiling()
+diff --git a/vulkan/context.cpp b/vulkan/context.cpp
+index a9a07a2..ac740ae 100644
+--- a/vulkan/context.cpp
++++ b/vulkan/context.cpp
+@@ -308,13 +308,13 @@ void Context::destroy_instance()
+ {
+ #ifdef VULKAN_DEBUG
+ 	if (debug_messenger)
+-		vkDestroyDebugUtilsMessengerEXT(instance, debug_messenger, nullptr);
++		instance_table.vkDestroyDebugUtilsMessengerEXT(instance, debug_messenger, nullptr);
+ 	debug_messenger = VK_NULL_HANDLE;
+ #endif
+ 
+ 	if (owned_instance && instance != VK_NULL_HANDLE)
+ 	{
+-		vkDestroyInstance(instance, nullptr);
++		instance_table.vkDestroyInstance(instance, nullptr);
+ 		instance = VK_NULL_HANDLE;
+ 		owned_instance = false;
+ 	}
+@@ -723,7 +723,7 @@ bool Context::create_instance(const char * const *instance_ext, uint32_t instanc
+ 	ext.instance_extensions = enabled_instance_extensions.data();
+ 	ext.num_instance_extensions = uint32_t(enabled_instance_extensions.size());
+ 
+-	volkLoadInstance(instance);
++	volkLoadInstanceTable(&instance_table, instance);
+ 
+ #if defined(VULKAN_DEBUG)
+ 	if (ext.supports_debug_utils)
+@@ -740,18 +740,16 @@ bool Context::create_instance(const char * const *instance_ext, uint32_t instanc
+ 		debug_info.pUserData = this;
+ 
+ 		// For some reason, this segfaults Android, sigh ... We get relevant output in logcat anyways.
+-		if (vkCreateDebugUtilsMessengerEXT)
+-			vkCreateDebugUtilsMessengerEXT(instance, &debug_info, nullptr, &debug_messenger);
++		if (instance_table.vkCreateDebugUtilsMessengerEXT)
++			instance_table.vkCreateDebugUtilsMessengerEXT(instance, &debug_info, nullptr, &debug_messenger);
+ 	}
+ #endif
+ 
+ 	return true;
+ }
+ 
+-static unsigned device_score(VkPhysicalDevice &gpu)
++static unsigned device_score(const VkPhysicalDeviceProperties &props)
+ {
+-	VkPhysicalDeviceProperties props = {};
+-	vkGetPhysicalDeviceProperties(gpu, &props);
+ 
+ 	if (props.apiVersion < VK_API_VERSION_1_1)
+ 		return 0;
+@@ -797,7 +795,7 @@ bool Context::physical_device_supports_surface_and_profile(VkPhysicalDevice cand
+ 		return true;
+ 
+ 	VkPhysicalDeviceProperties dev_props;
+-	vkGetPhysicalDeviceProperties(candidate_gpu, &dev_props);
++	instance_table.vkGetPhysicalDeviceProperties(candidate_gpu, &dev_props);
+ 	if (dev_props.limits.maxUniformBufferRange < VULKAN_MAX_UBO_SIZE)
+ 	{
+ 		LOGW("Device does not support 64 KiB UBOs. Must be *ancient* mobile driver.\n");
+@@ -811,9 +809,9 @@ bool Context::physical_device_supports_surface_and_profile(VkPhysicalDevice cand
+ 	}
+ 
+ 	uint32_t family_count = 0;
+-	vkGetPhysicalDeviceQueueFamilyProperties(candidate_gpu, &family_count, nullptr);
++	instance_table.vkGetPhysicalDeviceQueueFamilyProperties(candidate_gpu, &family_count, nullptr);
+ 	Util::SmallVector<VkQueueFamilyProperties> props(family_count);
+-	vkGetPhysicalDeviceQueueFamilyProperties(candidate_gpu, &family_count, props.data());
++	instance_table.vkGetPhysicalDeviceQueueFamilyProperties(candidate_gpu, &family_count, props.data());
+ 
+ 	for (uint32_t i = 0; i < family_count; i++)
+ 	{
+@@ -821,7 +819,7 @@ bool Context::physical_device_supports_surface_and_profile(VkPhysicalDevice cand
+ 		if ((props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0)
+ 		{
+ 			VkBool32 supported = VK_FALSE;
+-			if (vkGetPhysicalDeviceSurfaceSupportKHR(candidate_gpu, i, surface, &supported) == VK_SUCCESS && supported)
++			if (instance_table.vkGetPhysicalDeviceSurfaceSupportKHR(candidate_gpu, i, surface, &supported) == VK_SUCCESS && supported)
+ 				return true;
+ 		}
+ 	}
+@@ -838,20 +836,20 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ 	if (gpu == VK_NULL_HANDLE)
+ 	{
+ 		uint32_t gpu_count = 0;
+-		if (vkEnumeratePhysicalDevices(instance, &gpu_count, nullptr) != VK_SUCCESS)
++		if (instance_table.vkEnumeratePhysicalDevices(instance, &gpu_count, nullptr) != VK_SUCCESS)
+ 			return false;
+ 
+ 		if (gpu_count == 0)
+ 			return false;
+ 
+ 		std::vector<VkPhysicalDevice> gpus(gpu_count);
+-		if (vkEnumeratePhysicalDevices(instance, &gpu_count, gpus.data()) != VK_SUCCESS)
++		if (instance_table.vkEnumeratePhysicalDevices(instance, &gpu_count, gpus.data()) != VK_SUCCESS)
+ 			return false;
+ 
+ 		for (auto &g : gpus)
+ 		{
+ 			VkPhysicalDeviceProperties props;
+-			vkGetPhysicalDeviceProperties(g, &props);
++			instance_table.vkGetPhysicalDeviceProperties(g, &props);
+ 			LOGI("Found Vulkan GPU: %s\n", props.deviceName);
+ 			LOGI("    API: %u.%u.%u\n",
+ 			     VK_VERSION_MAJOR(props.apiVersion),
+@@ -882,7 +880,9 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ 			// Prefer earlier entries in list.
+ 			for (size_t i = gpus.size(); i; i--)
+ 			{
+-				unsigned score = device_score(gpus[i - 1]);
++				VkPhysicalDeviceProperties props = {};
++				instance_table.vkGetPhysicalDeviceProperties(gpus[i - 1], &props);
++				unsigned score = device_score(props);
+ 				if (score >= max_score && physical_device_supports_surface_and_profile(gpus[i - 1], surface))
+ 				{
+ 					max_score = score;
+@@ -920,10 +920,10 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ #endif
+ 	{
+ 		uint32_t ext_count = 0;
+-		vkEnumerateDeviceExtensionProperties(gpu, nullptr, &ext_count, nullptr);
++		instance_table.vkEnumerateDeviceExtensionProperties(gpu, nullptr, &ext_count, nullptr);
+ 		queried_extensions.resize(ext_count);
+ 		if (ext_count)
+-			vkEnumerateDeviceExtensionProperties(gpu, nullptr, &ext_count, queried_extensions.data());
++			instance_table.vkEnumerateDeviceExtensionProperties(gpu, nullptr, &ext_count, queried_extensions.data());
+ 	}
+ 
+ 	const auto has_extension = [&](const char *name) -> bool {
+@@ -937,7 +937,7 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ 		if (!has_extension(required_device_extensions[i]))
+ 			return false;
+ 
+-	vkGetPhysicalDeviceProperties(gpu, &gpu_props);
++	instance_table.vkGetPhysicalDeviceProperties(gpu, &gpu_props);
+ 	// We can use core device functionality if enabled VkInstance apiVersion and physical device supports it.
+ 	ext.device_api_core_version = std::min(ext.instance_api_core_version, gpu_props.apiVersion);
+ 
+@@ -959,10 +959,10 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ 		return false;
+ 	}
+ 
+-	vkGetPhysicalDeviceMemoryProperties(gpu, &mem_props);
++	instance_table.vkGetPhysicalDeviceMemoryProperties(gpu, &mem_props);
+ 
+ 	uint32_t queue_family_count = 0;
+-	vkGetPhysicalDeviceQueueFamilyProperties2(gpu, &queue_family_count, nullptr);
++	instance_table.vkGetPhysicalDeviceQueueFamilyProperties2(gpu, &queue_family_count, nullptr);
+ 	Util::SmallVector<VkQueueFamilyProperties2> queue_props(queue_family_count);
+ 	Util::SmallVector<VkQueueFamilyVideoPropertiesKHR> video_queue_props2(queue_family_count);
+ 
+@@ -981,7 +981,7 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ 
+ 	Util::SmallVector<uint32_t> queue_offsets(queue_family_count);
+ 	Util::SmallVector<Util::SmallVector<float, QUEUE_INDEX_COUNT>> queue_priorities(queue_family_count);
+-	vkGetPhysicalDeviceQueueFamilyProperties2(gpu, &queue_family_count, queue_props.data());
++	instance_table.vkGetPhysicalDeviceQueueFamilyProperties2(gpu, &queue_family_count, queue_props.data());
+ 
+ 	queue_info = {};
+ 	uint32_t queue_indices[QUEUE_INDEX_COUNT] = {};
+@@ -998,7 +998,7 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ 			if ((required & VK_QUEUE_GRAPHICS_BIT) != 0 && surface != VK_NULL_HANDLE)
+ 			{
+ 				VkBool32 supported = VK_FALSE;
+-				if (vkGetPhysicalDeviceSurfaceSupportKHR(gpu, family_index, surface, &supported) != VK_SUCCESS || !supported)
++				if (instance_table.vkGetPhysicalDeviceSurfaceSupportKHR(gpu, family_index, surface, &supported) != VK_SUCCESS || !supported)
+ 					continue;
+ 			}
+ 
+@@ -1490,7 +1490,7 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ 	else
+ #endif
+ 	{
+-		vkGetPhysicalDeviceFeatures2(gpu, &pdf2);
++		instance_table.vkGetPhysicalDeviceFeatures2(gpu, &pdf2);
+ 	}
+ 
+ 	// Promote fallback features to core structs.
+@@ -1643,7 +1643,7 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ 	if (has_extension(VK_EXT_MESH_SHADER_EXTENSION_NAME))
+ 		ADD_CHAIN(ext.mesh_shader_properties, MESH_SHADER_PROPERTIES_EXT);
+ 
+-	vkGetPhysicalDeviceProperties2(gpu, &props);
++	instance_table.vkGetPhysicalDeviceProperties2(gpu, &props);
+ 
+ 	if (ext.device_api_core_version < VK_API_VERSION_1_2)
+ 	{
+@@ -1701,7 +1701,7 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ 			if (device == VK_NULL_HANDLE)
+ 				return false;
+ 		}
+-		else if (vkCreateDevice(gpu, &device_info, nullptr, &device) != VK_SUCCESS)
++		else if (instance_table.vkCreateDevice(gpu, &device_info, nullptr, &device) != VK_SUCCESS)
+ 			return false;
+ 	}
+ 
+@@ -1761,7 +1761,7 @@ bool Context::format_is_supported(VkFormat format, VkFormatFeatureFlags features
+ 		return false;
+ 
+ 	VkFormatProperties props;
+-	vkGetPhysicalDeviceFormatProperties(gpu, format, &props);
++	instance_table.vkGetPhysicalDeviceFormatProperties(gpu, format, &props);
+ 	auto supported = props.bufferFeatures | props.linearTilingFeatures | props.optimalTilingFeatures;
+ 	return (supported & features) == features;
+ }
+@@ -1772,7 +1772,7 @@ bool Context::descriptor_set_layout_is_supported(const VkDescriptorSetLayoutCrea
+ 		return false;
+ 
+ 	VkDescriptorSetLayoutSupport support = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT };
+-	vkGetDescriptorSetLayoutSupport(device, set_layout, &support);
++	device_table.vkGetDescriptorSetLayoutSupport(device, set_layout, &support);
+ 	return support.supported == VK_TRUE;
+ }
+ #endif
+diff --git a/vulkan/context.hpp b/vulkan/context.hpp
+index 830f4b7..40184eb 100644
+--- a/vulkan/context.hpp
++++ b/vulkan/context.hpp
+@@ -308,6 +308,11 @@ public:
+ 		return num_thread_indices;
+ 	}
+ 
++	const VolkInstanceTable &get_instance_table() const
++	{
++		return instance_table;
++	}
++
+ 	const VolkDeviceTable &get_device_table() const
+ 	{
+ 		return device_table;
+@@ -347,6 +352,7 @@ private:
+ 	InstanceFactory *instance_factory = nullptr;
+ 	DeviceFactory *device_factory = nullptr;
+ 	VkDevice device = VK_NULL_HANDLE;
++	VolkInstanceTable instance_table = {};
+ 	VkInstance instance = VK_NULL_HANDLE;
+ 	VkPhysicalDevice gpu = VK_NULL_HANDLE;
+ 	VolkDeviceTable device_table = {};
+diff --git a/vulkan/device.cpp b/vulkan/device.cpp
+index 6623a9d..1d7baab 100644
+--- a/vulkan/device.cpp
++++ b/vulkan/device.cpp
+@@ -168,7 +168,7 @@ Semaphore Device::request_semaphore_external(VkSemaphoreType type,
+ 		// D3D12_FENCE used to be BINARY type before timelines were introduced to Vulkan.
+ 		if (type != VK_SEMAPHORE_TYPE_BINARY && handle_type != VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT)
+ 			info.pNext = &type_info;
+-		vkGetPhysicalDeviceExternalSemaphoreProperties(gpu, &info, &props);
++		get_instance_table().vkGetPhysicalDeviceExternalSemaphoreProperties(gpu, &info, &props);
+ 
+ 		features = props.externalSemaphoreFeatures;
+ 
+@@ -914,14 +914,14 @@ void Device::init_workarounds()
+ 		workarounds.broken_push_descriptors = true;
+ #endif
+ 
+-	if (ext.supports_tooling_info && vkGetPhysicalDeviceToolPropertiesEXT)
++	if (ext.supports_tooling_info && get_instance_table().vkGetPhysicalDeviceToolPropertiesEXT)
+ 	{
+ 		uint32_t count = 0;
+-		vkGetPhysicalDeviceToolPropertiesEXT(gpu, &count, nullptr);
++		get_instance_table().vkGetPhysicalDeviceToolPropertiesEXT(gpu, &count, nullptr);
+ 		Util::SmallVector<VkPhysicalDeviceToolPropertiesEXT> tool_props(count);
+ 		for (auto &t : tool_props)
+ 			t = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TOOL_PROPERTIES_EXT };
+-		vkGetPhysicalDeviceToolPropertiesEXT(gpu, &count, tool_props.data());
++		get_instance_table().vkGetPhysicalDeviceToolPropertiesEXT(gpu, &count, tool_props.data());
+ 		for (auto &t : tool_props)
+ 		{
+ 			LOGI("  Detected attached tool:\n");
+@@ -2558,9 +2558,9 @@ void Device::init_calibrated_timestamps()
+ 	}
+ 
+ 	uint32_t count;
+-	vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(gpu, &count, nullptr);
++	get_instance_table().vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(gpu, &count, nullptr);
+ 	std::vector<VkTimeDomainEXT> domains(count);
+-	if (vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(gpu, &count, domains.data()) != VK_SUCCESS)
++	if (get_instance_table().vkGetPhysicalDeviceCalibrateableTimeDomainsEXT(gpu, &count, domains.data()) != VK_SUCCESS)
+ 		return;
+ 
+ 	bool supports_device_domain = false;
+@@ -4447,7 +4447,7 @@ BufferHandle Device::create_buffer(const BufferCreateInfo &create_info, const vo
+ 		external_buffer_props_info.handleType = create_info.external.memory_handle_type;
+ 		external_buffer_props_info.usage = info.usage;
+ 		external_buffer_props_info.flags = info.flags;
+-		vkGetPhysicalDeviceExternalBufferProperties(gpu, &external_buffer_props_info, &external_buffer_props);
++		get_instance_table().vkGetPhysicalDeviceExternalBufferProperties(gpu, &external_buffer_props_info, &external_buffer_props);
+ 
+ 		bool supports_import = (external_buffer_props.externalMemoryProperties.externalMemoryFeatures &
+ 		                        VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
+@@ -4649,13 +4649,13 @@ void Device::get_format_properties(VkFormat format, VkFormatProperties3 *propert
+ 	if (ext.supports_format_feature_flags2)
+ 	{
+ 		properties2.pNext = properties3;
+-		vkGetPhysicalDeviceFormatProperties2(gpu, format, &properties2);
++		get_instance_table().vkGetPhysicalDeviceFormatProperties2(gpu, format, &properties2);
+ 	}
+ 	else
+ 	{
+ 		// Skip properties3 and synthesize the results instead.
+ 		properties2.pNext = properties3->pNext;
+-		vkGetPhysicalDeviceFormatProperties2(gpu, format, &properties2);
++		get_instance_table().vkGetPhysicalDeviceFormatProperties2(gpu, format, &properties2);
+ 
+ 		properties3->optimalTilingFeatures = properties2.formatProperties.optimalTilingFeatures;
+ 		properties3->linearTilingFeatures = properties2.formatProperties.linearTilingFeatures;
+@@ -4683,7 +4683,7 @@ bool Device::get_image_format_properties(VkFormat format, VkImageType type, VkIm
+ 	info.usage = usage;
+ 	info.flags = flags;
+ 
+-	VkResult res = vkGetPhysicalDeviceImageFormatProperties2(gpu, &info, properties2);
++	VkResult res = get_instance_table().vkGetPhysicalDeviceImageFormatProperties2(gpu, &info, properties2);
+ 	return res == VK_SUCCESS;
+ }
+ 
+@@ -4916,8 +4916,8 @@ void Device::set_name(uint64_t object, VkObjectType type, const char *name)
+ 		info.objectHandle = object;
+ 		info.pObjectName = name;
+ 		// Be defensive against broken loaders (Android have been weird here in the past).
+-		if (vkSetDebugUtilsObjectNameEXT)
+-			vkSetDebugUtilsObjectNameEXT(device, &info);
++		if (get_instance_table().vkSetDebugUtilsObjectNameEXT)
++			get_instance_table().vkSetDebugUtilsObjectNameEXT(device, &info);
+ 	}
+ }
+ 
+@@ -5098,6 +5098,11 @@ void Device::flush_shader_manager_cache()
+ }
+ #endif
+ 
++const VolkInstanceTable &Device::get_instance_table() const
++{
++	return ctx->get_instance_table();
++}
++
+ const VolkDeviceTable &Device::get_device_table() const
+ {
+ 	return *table;
+diff --git a/vulkan/device.hpp b/vulkan/device.hpp
+index 2aba17e..6433d21 100644
+--- a/vulkan/device.hpp
++++ b/vulkan/device.hpp
+@@ -221,6 +221,7 @@ public:
+ 	bool can_touch_swapchain_in_command_buffer(CommandBuffer::Type type) const;
+ 	void init_external_swapchain(const std::vector<ImageHandle> &swapchain_images);
+ 	void init_frame_contexts(unsigned count);
++	const VolkInstanceTable &get_instance_table() const;
+ 	const VolkDeviceTable &get_device_table() const;
+ 
+ 	// Profiling
+diff --git a/vulkan/memory_allocator.cpp b/vulkan/memory_allocator.cpp
+index c4fba5e..1da199f 100644
+--- a/vulkan/memory_allocator.cpp
++++ b/vulkan/memory_allocator.cpp
+@@ -543,7 +543,7 @@ void DeviceAllocator::get_memory_budget_nolock(HeapBudget *heap_budgets)
+ 		if (device->get_device_features().supports_memory_budget)
+ 			props.pNext = &budget_props;
+ 
+-		vkGetPhysicalDeviceMemoryProperties2(device->get_physical_device(), &props);
++		device->get_instance_table().vkGetPhysicalDeviceMemoryProperties2(device->get_physical_device(), &props);
+ 
+ 		for (uint32_t i = 0; i < num_heaps; i++)
+ 		{
+diff --git a/vulkan/query_pool.cpp b/vulkan/query_pool.cpp
+index c6cc8b5..3a58c5c 100644
+--- a/vulkan/query_pool.cpp
++++ b/vulkan/query_pool.cpp
+@@ -115,7 +115,7 @@ void PerformanceQueryPool::init_device(Device *device_, uint32_t queue_family_in
+ 		return;
+ 
+ 	uint32_t num_counters = 0;
+-	if (vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR(
++	if (device->get_instance_table().vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR(
+ 			device->get_physical_device(),
+ 			queue_family_index,
+ 			&num_counters,
+@@ -128,7 +128,7 @@ void PerformanceQueryPool::init_device(Device *device_, uint32_t queue_family_in
+ 	counters.resize(num_counters, { VK_STRUCTURE_TYPE_PERFORMANCE_COUNTER_KHR });
+ 	counter_descriptions.resize(num_counters, { VK_STRUCTURE_TYPE_PERFORMANCE_COUNTER_DESCRIPTION_KHR });
+ 
+-	if (vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR(
++	if (device->get_instance_table().vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR(
+ 			device->get_physical_device(),
+ 			queue_family_index,
+ 			&num_counters,
+@@ -298,7 +298,7 @@ bool PerformanceQueryPool::init_counters(const std::vector<std::string> &counter
+ 	results.resize(active_indices.size());
+ 
+ 	uint32_t num_passes = 0;
+-	vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR(device->get_physical_device(),
++	device->get_instance_table().vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR(device->get_physical_device(),
+ 	                                                        &performance_info, &num_passes);
+ 
+ 	if (num_passes != 1)

@@ -222,9 +222,9 @@ struct Rdram {
 }
 
 impl Rdram {
-    fn new(bytes: usize) -> Result<Self, RdpError> {
-        let layout = Layout::from_size_align(bytes, RDRAM_ALIGNMENT)
-            .map_err(|_| RdpError::InvalidArgument)?;
+    fn new(bytes: usize, alignment: usize) -> Result<Self, RdpError> {
+        let layout =
+            Layout::from_size_align(bytes, alignment).map_err(|_| RdpError::InvalidArgument)?;
         // SAFETY: the layout has a non-zero size (checked by the caller).
         let ptr = unsafe { alloc_zeroed(layout) };
         NonNull::new(ptr)
@@ -241,6 +241,16 @@ impl Drop for Rdram {
     }
 }
 
+/// Scalar rendering state carried across an in-memory rebuild of this backend.
+/// RDRAM, hidden RDRAM, TMEM and rendering registers are restored separately.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Continuation {
+    primitive_index: u32,
+    vi_frame_count: u32,
+    vi_previous_frame_blank: u32,
+}
+
 /// A paraLLEl-RDP renderer over its own RDRAM.
 pub struct Rdp {
     raw: NonNull<ffi::Rdp>,
@@ -253,10 +263,45 @@ impl Rdp {
     /// Creates a renderer with zeroed RDRAM of `rdram_bytes`
     /// ([`RDRAM_BASE_BYTES`] or [`RDRAM_EXPANDED_BYTES`]).
     pub fn new(rdram_bytes: usize) -> Result<Self, RdpError> {
+        Self::with_rdram_alignment(rdram_bytes, RDRAM_ALIGNMENT)
+    }
+
+    fn with_rdram_alignment(rdram_bytes: usize, alignment: usize) -> Result<Self, RdpError> {
+        let mode = |name| match std::env::var(name).as_deref() {
+            Ok("1") => 1,
+            Ok("2") => 2,
+            _ => 0,
+        };
+        Self::with_host_upload_modes(
+            rdram_bytes,
+            alignment,
+            mode("PINCH64_RDP_HOST_BLOCK"),
+            mode("PINCH64_RDP_HOST_TILE"),
+        )
+    }
+
+    /// Select the Vulkan or counted host Block path for a directed regression.
+    #[doc(hidden)]
+    pub fn new_for_host_block_probe(rdram_bytes: usize, enabled: bool) -> Result<Self, RdpError> {
+        Self::with_host_upload_modes(rdram_bytes, RDRAM_ALIGNMENT, if enabled { 2 } else { 0 }, 0)
+    }
+
+    /// Keep counted host Block enabled and select the ordinary or counted Tile path.
+    #[doc(hidden)]
+    pub fn new_for_host_tile_probe(rdram_bytes: usize, enabled: bool) -> Result<Self, RdpError> {
+        Self::with_host_upload_modes(rdram_bytes, RDRAM_ALIGNMENT, 2, if enabled { 2 } else { 0 })
+    }
+
+    fn with_host_upload_modes(
+        rdram_bytes: usize,
+        alignment: usize,
+        host_block_mode: u32,
+        host_tile_mode: u32,
+    ) -> Result<Self, RdpError> {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
             return Err(RdpError::InvalidArgument);
         }
-        let rdram = Rdram::new(rdram_bytes)?;
+        let rdram = Rdram::new(rdram_bytes, alignment)?;
         let mut info = ffi::DeviceInfo::zeroed();
         let mut raw = std::ptr::null_mut();
         // SAFETY: `rdram` is a live, aligned allocation of `rdram_bytes` that this
@@ -265,8 +310,10 @@ impl Rdp {
             ffi::p64_rdp_create(
                 rdram.ptr.as_ptr().cast(),
                 rdram_bytes,
-                RDRAM_ALIGNMENT,
+                rdram.layout.align(),
                 rdram_bytes / HIDDEN_DIVISOR,
+                host_block_mode,
+                host_tile_mode,
                 &mut raw,
                 &mut info,
             )
@@ -310,9 +357,8 @@ impl Rdp {
     }
 
     /// Retires all submitted work, then grants host access to RDRAM in guest byte
-    /// order. Host writes are published to the renderer when the guard drops.
-    /// If publishing fails, the renderer stays in host-access state and rejects
-    /// every later call.
+    /// order. Use [`RdramAccess::finish`] to publish host writes and check the
+    /// result. Dropping the guard also attempts to publish the writes.
     pub fn rdram(&mut self) -> Result<RdramAccess<'_>, RdpError> {
         // SAFETY: `raw` is live.
         check(unsafe { ffi::p64_rdp_begin_host_access(self.raw.as_ptr()) })?;
@@ -323,7 +369,7 @@ impl Rdp {
         };
         Ok(RdramAccess {
             words,
-            raw: self.raw,
+            raw: Some(self.raw),
         })
     }
 
@@ -400,12 +446,63 @@ impl Rdp {
         Ok((0..TMEM_BYTES).map(|b| words[host_index(b)]).collect())
     }
 
+    /// Return whether the probe can run and how many copies it retired.
+    #[doc(hidden)]
+    pub fn host_block_probe_stats(&self) -> Result<(bool, u64), RdpError> {
+        let (mut capable, mut copied) = (0, 0);
+        // SAFETY: raw and both output pointers remain live throughout the call.
+        check(unsafe {
+            ffi::p64_rdp_host_block_stats(self.raw.as_ptr(), &mut capable, &mut copied)
+        })?;
+        Ok((capable != 0, copied))
+    }
+
+    /// Report Tile capability and completed counted host copies.
+    #[doc(hidden)]
+    pub fn host_tile_probe_stats(&self) -> Result<(bool, u64), RdpError> {
+        let (mut capable, mut copied) = (0, 0);
+        // SAFETY: raw and both output pointers remain live throughout the call.
+        check(unsafe {
+            ffi::p64_rdp_host_tile_stats(self.raw.as_ptr(), &mut capable, &mut copied)
+        })?;
+        Ok((capable != 0, copied))
+    }
+
+    /// Enqueues a render-pass flush before the next commands without waiting.
+    /// The usual host memory access still waits for all enqueued work.
+    pub fn flush_commands(&mut self) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        check(unsafe { ffi::p64_rdp_flush_commands(self.raw.as_ptr()) })
+    }
+
+    /// Read continuation after the current commands have been published.
+    pub fn continuation(&self) -> Result<Continuation, RdpError> {
+        let mut state = Continuation::default();
+        // SAFETY: `raw` is an unshared opaque processor with no active mapping.
+        // The shim drains its ring and locks access to the renderer's counters.
+        check(unsafe { ffi::p64_rdp_read_continuation(self.raw.as_ptr(), &mut state) })?;
+        Ok(state)
+    }
+
+    /// Restore continuation after rebuilding memory and register state and
+    /// before accepting new drawing commands or scanning out another field.
+    pub fn set_continuation(&mut self, state: Continuation) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live and `state` matches the C representation.
+        check(unsafe { ffi::p64_rdp_set_continuation(self.raw.as_ptr(), &state) })
+    }
+
     /// Sets the frame-global value of a VI register used by the next scanout.
     pub fn set_vi_register(&mut self, register: ViRegister, value: u32) -> Result<(), RdpError> {
         // SAFETY: `raw` is live; the index is below upstream's register count.
         check(unsafe {
             ffi::p64_rdp_set_vi_register(self.raw.as_ptr(), register as u32 / 4, value)
         })
+    }
+
+    /// Rotate the native frame context after publishing work without a VI field.
+    pub fn rotate_frame_context(&mut self) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        check(unsafe { ffi::p64_rdp_rotate_frame_context(self.raw.as_ptr()) })
     }
 
     /// Scans out RDRAM with upstream's default options (all VI filters honored, no
@@ -449,7 +546,7 @@ impl Drop for Rdp {
 /// representation stays private to this boundary.
 pub struct RdramAccess<'a> {
     words: &'a mut [u8],
-    raw: NonNull<ffi::Rdp>,
+    raw: Option<NonNull<ffi::Rdp>>,
 }
 
 // Upstream's buffers hold 32-bit words as the little-endian GPU and host see them;
@@ -527,15 +624,27 @@ impl RdramAccess<'_> {
         self.read(address, &mut bytes)?;
         Some(u16::from_be_bytes(bytes))
     }
+
+    /// Ends host access and publishes host writes to the renderer.
+    /// If publishing fails, the renderer stays in host-access state and rejects
+    /// further work.
+    pub fn finish(mut self) -> Result<(), RdpError> {
+        self.end_host_access()
+    }
+
+    fn end_host_access(&mut self) -> Result<(), RdpError> {
+        let Some(raw) = self.raw.take() else {
+            return Ok(());
+        };
+        // SAFETY: the renderer outlives this guard. Taking `raw` ensures that
+        // host access ends at most once, including when publishing fails.
+        check(unsafe { ffi::p64_rdp_end_host_access(raw.as_ptr()) })
+    }
 }
 
 impl Drop for RdramAccess<'_> {
     fn drop(&mut self) {
-        // SAFETY: the renderer outlives this guard, which holds its `&mut` borrow.
-        let status = unsafe { ffi::p64_rdp_end_host_access(self.raw.as_ptr()) };
-        // A failure leaves the shim in host-access state, so every later command is
-        // rejected rather than racing the host write.
-        debug_assert_eq!(status, ffi::OK);
+        let _ = self.end_host_access();
     }
 }
 
@@ -580,5 +689,43 @@ impl From<ffi::DeviceInfo> for DeviceInfo {
             rdram_imported: info.rdram_imported != 0,
             import_alignment: info.import_alignment,
         }
+    }
+}
+
+#[cfg(test)]
+mod import_alignment_tests {
+    use super::*;
+
+    #[test]
+    fn insufficient_import_alignment_still_publishes_native_effects() {
+        // Smaller than llvmpipe's external-host requirement. The caller owns
+        // only this alignment even if its pointer happens to be more aligned.
+        const ALLOCATION_ALIGNMENT: usize = 64;
+        let mut rdp = Rdp::with_rdram_alignment(RDRAM_BASE_BYTES, ALLOCATION_ALIGNMENT).unwrap();
+        eprintln!(
+            "{}, advertised import alignment {} bytes",
+            rdp.device(),
+            rdp.device().import_alignment,
+        );
+        if rdp.device().import_alignment > ALLOCATION_ALIGNMENT as u64 {
+            assert!(!rdp.device().rdram_imported);
+        }
+
+        // Authored RGBA16 fill of a 64×32 framebuffer. Command fields follow
+        // N64brew RDP Commands rev. 5947. The sample is inside the scissor.
+        const FB: usize = 0x10_0000;
+        for command in [
+            [0x3f10_003f, FB as u32],   // SetColorImage
+            [0x2d00_0000, 0x000f_c080], // SetScissor
+            [0x2f30_0000, 0],           // SetOtherModes: FILL
+            [0x3700_0000, 0x07c1_07c1], // SetFillColor
+            [0x360f_c07c, 0],           // FillRectangle
+            [0x2900_0000, 0],           // SyncFull
+        ] {
+            rdp.command(&command).unwrap();
+        }
+        let ram = rdp.rdram().unwrap();
+        assert_eq!(ram.read_u16(FB + (64 + 1) * 2), Some(0x07c1));
+        assert_eq!(ram.read_u16(FB - 2), Some(0));
     }
 }

@@ -1,0 +1,24 @@
+--- a/vulkan/memory_allocator.hpp
++++ b/vulkan/memory_allocator.hpp
+@@ -65,6 +65,8 @@
+ {
+ 	MEMORY_ACCESS_WRITE_BIT = 1,
+ 	MEMORY_ACCESS_READ_BIT = 2,
++	// Only opt in where the caller can handle a failed host mapping.
++	MEMORY_ACCESS_FAIL_ON_INVALIDATE_ERROR_BIT = 4,
+ 	MEMORY_ACCESS_READ_WRITE_BIT = MEMORY_ACCESS_WRITE_BIT | MEMORY_ACCESS_READ_BIT
+ };
+ using MemoryAccessFlags = uint32_t;
+--- a/vulkan/memory_allocator.cpp
++++ b/vulkan/memory_allocator.cpp
+@@ -499,7 +499,9 @@
+ 		const VkMappedMemoryRange range = {
+ 			VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, alloc.base, offset, size,
+ 		};
+-		table->vkInvalidateMappedMemoryRanges(device->get_device(), 1, &range);
++		VkResult result = table->vkInvalidateMappedMemoryRanges(device->get_device(), 1, &range);
++		if (result != VK_SUCCESS && (flags & MEMORY_ACCESS_FAIL_ON_INVALIDATE_ERROR_BIT))
++			return nullptr;
+ 	}
+ 
+ 	return alloc.host_base + base_offset;

@@ -19,14 +19,15 @@
 //! `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO` while it reinitialises its drivers.
 //! So no lock is held while a frontend callback runs. The callbacks live in
 //! [`CALLBACKS`], copied out under a brief lock; the session and its buffers
-//! live in [`FRONTEND`], released before any callback; and the announced audio
-//! rate and maximum frame size are atomics, [`ANNOUNCED_RATE`] and
-//! [`ANNOUNCED_MAX`].
+//! live in [`FRONTEND`], released before any callback; and the announced AV
+//! parameters use atomics so driver reinitialisation can query them.
 //!
 //! A panic that reaches any entry point aborts the host process, because
 //! unwinding out of an `extern "C"` function aborts. Core invariant failures
 //! are therefore process-fatal here; this adapter does not catch them. The
 //! poison recovery in [`frontend`] and [`callbacks`] only matters to tests.
+
+mod pacing;
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
 use std::sync::Mutex;
@@ -44,6 +45,7 @@ use pinch64_host::{
 
 #[derive(Clone, Copy)]
 struct Callbacks {
+    pacing: Option<pacing::Audio>,
     environment: sys::retro_environment_t,
     video: sys::retro_video_refresh_t,
     audio_batch: sys::retro_audio_sample_batch_t,
@@ -56,6 +58,7 @@ struct Callbacks {
 }
 
 const NO_CALLBACKS: Callbacks = Callbacks {
+    pacing: None,
     environment: None,
     video: None,
     audio_batch: None,
@@ -65,11 +68,13 @@ const NO_CALLBACKS: Callbacks = Callbacks {
     rumble: None,
 };
 
-/// The core options choosing what each controller's Pak slot holds, with
+const EXPANSION_PAK: &CStr = c"pinch64_expansion_pak";
+
+/// The core options for controller Paks and console memory, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Controller 1 has a Controller Pak
 /// by default and the others none, as in Mupen64Plus-Next.
-const PAK_OPTIONS: [(&CStr, &CStr); PORTS] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 1] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (applies at reset); memory|rumble|none",
@@ -86,7 +91,36 @@ const PAK_OPTIONS: [(&CStr, &CStr); PORTS] = [
         c"pinch64_pak4",
         c"Controller 4 Pak (applies at reset); none|memory|rumble",
     ),
+    (
+        EXPANSION_PAK,
+        c"Expansion Pak (reload game); disabled|enabled",
+    ),
 ];
+
+/// Read the frontend-owned value before another callback can invalidate it.
+fn option<T>(
+    environment: sys::retro_environment_t,
+    key: &CStr,
+    parse: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    let environment = environment?;
+    let mut variable = sys::retro_variable {
+        key: key.as_ptr(),
+        value: core::ptr::null(),
+    };
+    // SAFETY: the key lives through the call. A successful non-null reply
+    // points to a NUL-terminated value valid until the next environment call.
+    unsafe {
+        if !environment(
+            sys::RETRO_ENVIRONMENT_GET_VARIABLE,
+            (&raw mut variable).cast(),
+        ) || variable.value.is_null()
+        {
+            return None;
+        }
+        Some(parse(CStr::from_ptr(variable.value).to_bytes()))
+    }
+}
 
 /// What a controller's Pak slot holds, as its core option chooses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,31 +140,13 @@ impl PakChoice {
     /// when it offers no value.
     fn current(environment: sys::retro_environment_t, port: usize) -> Self {
         let default = if port == 0 { Self::Memory } else { Self::Empty };
-        let Some(environment) = environment else {
-            return default;
-        };
-        let mut variable = sys::retro_variable {
-            key: PAK_OPTIONS[port].0.as_ptr(),
-            value: core::ptr::null(),
-        };
-        // SAFETY: frontend callback with a valid `retro_variable` whose key
-        // outlives the call. A non-null value is a NUL-terminated string the
-        // frontend keeps until its next environment call; it is read here only.
-        unsafe {
-            if !environment(
-                sys::RETRO_ENVIRONMENT_GET_VARIABLE,
-                (&raw mut variable).cast(),
-            ) || variable.value.is_null()
-            {
-                return default;
-            }
-            match CStr::from_ptr(variable.value).to_bytes() {
-                b"memory" => Self::Memory,
-                b"rumble" => Self::Rumble,
-                b"none" => Self::Empty,
-                _ => default,
-            }
-        }
+        option(environment, OPTIONS[port].0, |value| match value {
+            b"memory" => Self::Memory,
+            b"rumble" => Self::Rumble,
+            b"none" => Self::Empty,
+            _ => default,
+        })
+        .unwrap_or(default)
     }
 }
 
@@ -153,7 +169,7 @@ fn set_rumble(rumble: sys::retro_set_rumble_state_t, port: usize, on: bool) {
 
 static CALLBACKS: Mutex<Callbacks> = Mutex::new(NO_CALLBACKS);
 
-/// Controller ports the core offers. Port 1 always has a controller.
+/// Controller ports the core offers.
 const PORTS: usize = 4;
 // Each port's Controller Pak has a region in save memory.
 const _: () = assert!(PORTS == save::PAKS);
@@ -168,10 +184,10 @@ fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PO
     }
 }
 
-/// Whether the frontend has a controller in each of ports 2–4. libretro
+/// Whether the frontend has a controller in each of ports 1–4. libretro
 /// assumes a joypad in every port until `retro_set_controller_port_device`
 /// says otherwise, and `retro_init` returns to that.
-static CONNECTED: [AtomicBool; PORTS - 1] = [const { AtomicBool::new(true) }; PORTS - 1];
+static CONNECTED: [AtomicBool; PORTS] = [const { AtomicBool::new(true) }; PORTS];
 
 /// libretro.h `RETRO_DEVICE_MASK`: a device id without its subclass.
 const DEVICE_MASK: c_uint = (1 << 8) - 1;
@@ -196,19 +212,16 @@ static CONTROLLER_TYPES: ControllerTypes = ControllerTypes([
     },
 ]);
 
-/// The types a port offers: port 1 only a controller, ports 2–4 also none.
-const fn port_types(types: c_uint) -> sys::retro_controller_info {
-    sys::retro_controller_info {
-        types: CONTROLLER_TYPES.0.as_ptr(),
-        num_types: types,
-    }
-}
+const STANDARD_PORT: sys::retro_controller_info = sys::retro_controller_info {
+    types: CONTROLLER_TYPES.0.as_ptr(),
+    num_types: CONTROLLER_TYPES.0.len() as c_uint,
+};
 
 static CONTROLLER_INFO: ControllerInfo = ControllerInfo([
-    port_types(1),
-    port_types(2),
-    port_types(2),
-    port_types(2),
+    STANDARD_PORT,
+    STANDARD_PORT,
+    STANDARD_PORT,
+    STANDARD_PORT,
     sys::retro_controller_info {
         types: core::ptr::null(),
         num_types: 0,
@@ -249,10 +262,10 @@ struct Cartridge {
 // set): the device uses one index, every thread that registers takes
 // index 0, and an unregistered thread falls back to 0 with a log line, so use
 // from another thread stays memory-safe. Libretro calls entry points from one
-// thread (module contract), so no such log is expected. `Renderer::reset`
-// creates a new device on the thread that runs it, and dropping the renderer
-// idles and joins its own threads from any thread. The rest of a `Cartridge`
-// is `Send` (`SaveMemory` states why).
+// thread (module contract), so no such log is expected. A cold boot creates a
+// new device on its calling thread. Dropping the renderer idles and joins its
+// own threads from any thread. The rest of a `Cartridge` is `Send`
+// (`SaveMemory` states why).
 unsafe impl Send for Cartridge {}
 
 impl Cartridge {
@@ -490,6 +503,9 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     reported_halt: false,
 });
 
+/// Keep region queries and every AV announcement on the same boot profile.
+static ANNOUNCED_PAL: AtomicBool = AtomicBool::new(false);
+
 /// Audio rate announced to the frontend, packed as
 /// `clock_hz << 16 | clocks_per_sample`: a direct-load program's guest rate
 /// (0 until its audio first arrives), or [`CARTRIDGE_SAMPLE_RATE`] from a
@@ -699,8 +715,8 @@ pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_
         return;
     };
     // The options, then the null terminator.
-    let mut variables: [sys::retro_variable; PORTS + 1] = std::array::from_fn(|i| {
-        PAK_OPTIONS.get(i).map_or(
+    let mut variables: [sys::retro_variable; OPTIONS.len() + 1] = std::array::from_fn(|i| {
+        OPTIONS.get(i).map_or(
             sys::retro_variable {
                 key: core::ptr::null(),
                 value: core::ptr::null(),
@@ -760,6 +776,7 @@ pub unsafe extern "C" fn retro_init() {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_deinit() {
+    pacing::stop();
     let rumble = std::mem::replace(&mut *callbacks(), NO_CALLBACKS).rumble;
     let vibrating = {
         let mut state = frontend();
@@ -771,6 +788,7 @@ pub unsafe extern "C" fn retro_deinit() {
 
 /// Drop the content; a stop for each controller it left vibrating.
 fn unload(state: &mut Frontend) -> [Option<bool>; PORTS] {
+    ANNOUNCED_PAL.store(false, Ordering::Relaxed);
     let vibrating = match state.content.take() {
         Some(Content::Cartridge(cartridge)) => cartridge.vibrating,
         _ => [false; PORTS],
@@ -820,7 +838,13 @@ fn av_info() -> sys::retro_system_av_info {
             aspect_ratio: 4.0 / 3.0,
         },
         timing: sys::retro_system_timing {
-            fps: host::field_rate(),
+            // Nominal PAL cadence, as in Mupen64Plus-Next 8623e490
+            // (vi_expected_refresh_rate_from_tv_standard).
+            fps: if ANNOUNCED_PAL.load(Ordering::Relaxed) {
+                50.0
+            } else {
+                host::field_rate()
+            },
             sample_rate: audio_rate.map_or(PROVISIONAL_SAMPLE_RATE, |(clock, per_sample)| {
                 f64::from(clock) / f64::from(per_sample)
             }),
@@ -830,11 +854,9 @@ fn av_info() -> sys::retro_system_av_info {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_controller_port_device(port: c_uint, device: c_uint) {
-    // Any device but none, subclassed or not, is a standard controller. Port 1
-    // always has one, and ports past 4 do not exist.
+    // Any device but none, subclassed or not, is a standard controller.
     if let Some(connected) = usize::try_from(port)
         .ok()
-        .and_then(|port| port.checked_sub(1))
         .and_then(|index| CONNECTED.get(index))
     {
         connected.store(
@@ -875,20 +897,24 @@ pub unsafe extern "C" fn retro_reset() {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_run() {
-    let callbacks = *callbacks();
-    let pads = read_pads(callbacks.input_poll, callbacks.input_state);
+    let mut current = *callbacks();
+    if current.pacing.is_some() {
+        pacing::observe();
+        current = *callbacks();
+    }
+    let callbacks = current;
+    let ports = read_pads(callbacks.input_poll, callbacks.input_state)
+        .map(|pad| pad.map(retro::controller));
     let (audio, audio_gap, halted, fresh, rumble) = {
         let mut guard = frontend();
         let state = &mut *guard;
-        let input = retro::controller(pads.0);
-        let others = pads.1.map(|pad| pad.map(retro::controller));
         // A halted guest keeps presenting its last frame until reset (or, for
         // a program, a state load) resumes it.
         let mut rumble = [None; PORTS];
         let (halt, audio, fresh) = match state.content.as_mut() {
             None => return,
             Some(Content::Program(session)) => {
-                let outcome = session.run_field(input);
+                let outcome = session.run_field(ports[0].unwrap_or_default());
                 let halt = matches!(outcome, FieldOutcome::Halted(_)).then(|| {
                     "Pinch64: the guest stopped (a fault, or a field that did not finish); reset or a state load resumes it\n"
                         .to_owned()
@@ -909,7 +935,11 @@ pub unsafe extern "C" fn retro_run() {
             }
             Some(Content::Cartridge(cartridge)) => {
                 cartridge.start();
-                let outcome = cartridge.session.run_field_with_controllers(input, others);
+                // RetroPad already combines the frontend's input devices.
+                // Direct-load diagnostic programs retain raw signed bytes.
+                let ports =
+                    ports.map(|port| port.map(|pad| host::gameplay_input(pad, Default::default())));
+                let outcome = cartridge.session.run_field_with_ports(ports);
                 let started = matches!(outcome, CartridgeField::Field);
                 cartridge.publish_save();
                 rumble = cartridge.rumble_change(matches!(outcome, CartridgeField::Halted(_)));
@@ -1118,24 +1148,21 @@ fn warn(log: sys::retro_log_printf_t, message: &CStr) {
     }
 }
 
-/// Port 1's pad, and each of ports 2–4 that has a controller.
+/// Poll once and sample each port that has a controller.
 fn read_pads(
     poll: sys::retro_input_poll_t,
     input: sys::retro_input_state_t,
-) -> (RetroPad, [Option<RetroPad>; PORTS - 1]) {
-    let connected = |port: usize| CONNECTED[port - 1].load(Ordering::Relaxed);
-    let (Some(poll), Some(input)) = (poll, input) else {
-        return (
-            RetroPad::default(),
-            [1, 2, 3].map(|port| connected(port).then(RetroPad::default)),
-        );
-    };
-    // SAFETY: frontend callbacks (module contract); libretro requires a poll per run.
-    unsafe { poll() };
-    (
-        read_pad(input, 0),
-        [1, 2, 3].map(|port| connected(port).then(|| read_pad(input, port))),
-    )
+) -> [Option<RetroPad>; PORTS] {
+    if let Some(poll) = poll {
+        // SAFETY: frontend callback (module contract).
+        unsafe { poll() };
+    }
+    let input = poll.and(input);
+    std::array::from_fn(|port| {
+        CONNECTED[port]
+            .load(Ordering::Relaxed)
+            .then(|| input.map_or_else(RetroPad::default, |read| read_pad(read, port)))
+    })
 }
 
 fn read_pad(
@@ -1290,14 +1317,13 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     describe_inputs(environment);
     let mut log = sys::retro_log_callback { log: None };
     // SAFETY: frontend callback with a writable `retro_log_callback`.
-    if unsafe {
+    let has_log = unsafe {
         environment(
             sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
             (&raw mut log).cast(),
         )
-    } {
-        callbacks().log = log.log;
-    }
+    };
+    callbacks().log = log.log.filter(|_| has_log);
     let mut rumble = sys::retro_rumble_interface {
         set_rumble_state: None,
     };
@@ -1326,7 +1352,13 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
         CartridgeSession::boot_with_accessory(
             program.to_vec(),
             None,
-            LaunchHardware::default(),
+            LaunchHardware {
+                expansion_pak: option(Some(environment), EXPANSION_PAK, |value| {
+                    value == b"enabled"
+                })
+                .unwrap_or(false),
+                ..LaunchHardware::default()
+            },
             accessory,
         )
         .map(|mut session| {
@@ -1346,7 +1378,14 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             let mut state = frontend();
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
-            let rate = matches!(content, Content::Cartridge(_)).then_some(CARTRIDGE_SAMPLE_RATE);
+            let (pal, rate) = match &content {
+                Content::Cartridge(cart) => (
+                    cart.session.machine().uses_pal_video_clock(),
+                    Some(CARTRIDGE_SAMPLE_RATE),
+                ),
+                Content::Program(_) => (false, None),
+            };
+            ANNOUNCED_PAL.store(pal, Ordering::Relaxed);
             state.content = Some(content);
             state.reported_audio_gap = false;
             state.reported_halt = false;
@@ -1354,6 +1393,10 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             announce_rate(rate);
             announce_max(None);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
+            drop(state);
+            if has_log && log.log.is_some() {
+                pacing::start(environment);
+            }
             true
         }
         Err(error) => {
@@ -1449,6 +1492,7 @@ pub unsafe extern "C" fn retro_load_game_special(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_unload_game() {
+    pacing::stop();
     let vibrating = {
         let mut state = frontend();
         let vibrating = unload(&mut state);
@@ -1464,7 +1508,11 @@ pub unsafe extern "C" fn retro_unload_game() {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_get_region() -> c_uint {
-    sys::RETRO_REGION_NTSC
+    if ANNOUNCED_PAL.load(Ordering::Relaxed) {
+        sys::RETRO_REGION_PAL
+    } else {
+        sys::RETRO_REGION_NTSC
+    }
 }
 
 /// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, which the frontend
@@ -1502,7 +1550,7 @@ mod tests {
     const FIXTURE: &[u8] = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
 
     /// The core is one process-wide libretro instance: tests take turns.
-    static INSTANCE: Mutex<()> = Mutex::new(());
+    pub(super) static INSTANCE: Mutex<()> = Mutex::new(());
 
     static ANNOUNCED_SAMPLE_RATE: AtomicU64 = AtomicU64::new(0);
     static SERIALIZE_SIZE: AtomicUsize = AtomicUsize::new(0);

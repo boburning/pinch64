@@ -1,0 +1,27 @@
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -48,7 +48,8 @@
+ 	COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT = 1 << 3,
+ 	COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT = 1 << 4,
+ 	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_READ_BACK_BIT = 1 << 5,
+-	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT = 1 << 6
++	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT = 1 << 6,
++	COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT = 1 << 7
+ };
+ using CommandProcessorFlags = uint32_t;
+ 
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -74,9 +74,9 @@
+ 
+ 	if (rdram_ptr)
+ 	{
+-		bool allow_memory_host = true;
+-		if (const char *env = getenv("PARALLEL_RDP_ALLOW_EXTERNAL_HOST"))
+-			allow_memory_host = strtol(env, nullptr, 0) > 0;
++		const char *env = getenv("PARALLEL_RDP_ALLOW_EXTERNAL_HOST");
++		bool allow_memory_host = (flags & COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT) == 0 &&
++		                         (!env || strtol(env, nullptr, 0) > 0);
+ 
+ 		if (allow_memory_host && device.get_device_features().supports_external_memory_host)
+ 		{

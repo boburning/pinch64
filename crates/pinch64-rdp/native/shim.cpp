@@ -11,11 +11,12 @@
 #include "rdp_device.hpp"
 
 #include <algorithm>
+#include <cinttypes>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <new>
-#include <vector>
 
 struct p64_rdp
 {
@@ -24,6 +25,42 @@ struct p64_rdp
 	std::unique_ptr<RDP::CommandProcessor> processor;
 	size_t hidden_rdram_size = 0;
 	bool host_access = false;
+	bool processor_work_pending = false;
+	bool count_host_blocks = false;
+	bool count_host_tiles = false;
+
+	// Each mapping still performs its own host cache maintenance. Reuse only
+	// the completed processor wait while no operation can enqueue more work.
+	bool synchronize_processor()
+	{
+		if (processor_work_pending)
+		{
+			try
+			{
+				processor->idle();
+			}
+			catch (...)
+			{
+				processor->invalidate_host_block_retirement();
+				throw;
+			}
+			// A missing mirror copy cannot be repaired by waiting again.
+			if (processor->mirror_read_failed())
+				return false;
+			processor->arm_host_block_after_idle();
+			processor_work_pending = false;
+		}
+		return true;
+	}
+
+	bool rotate_frame_context()
+	{
+		// Flushing and rotating can enqueue work even after the last readback.
+		processor_work_pending = true;
+		processor->begin_frame_context();
+		processor->invalidate_host_block_retirement();
+		return !processor->mirror_read_failed();
+	}
 };
 
 namespace
@@ -51,7 +88,8 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 	copy_string(info.driver_info, features.vk12_props.driverInfo);
 }
 
-// volk and Granite publish loader/instance entry points through process globals.
+// Volk uses a global vkGetDeviceProcAddr while loading a device table.
+// Serialize creation from loader initialization through table loading.
 std::mutex creation_lock;
 
 bool power_of_two(size_t value)
@@ -61,7 +99,7 @@ bool power_of_two(size_t value)
 }
 
 extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
-                              p64_rdp **out, p64_rdp_device_info *info)
+                              unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out, p64_rdp_device_info *info)
 {
 	if (!rdram || !out || !info || !power_of_two(rdram_size) || !power_of_two(rdram_alignment) ||
 	    (reinterpret_cast<uintptr_t>(rdram) & (rdram_alignment - 1)) != 0)
@@ -79,24 +117,33 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 		rdp->device.set_context(rdp->context);
 		describe(rdp->device, *info);
 
-		// Upstream rounds the imported range up to the device's import alignment;
-		// the caller's allocation only covers its own alignment.
-		if (rdp->device.get_device_features().supports_external_memory_host &&
-		    info->import_alignment > rdram_alignment)
-			return P64_RDP_DEVICE_UNSUPPORTED;
+		// Upstream rounds imported bytes up to the device's alignment. Use
+		// its ordinary mirror path when the caller cannot cover that range.
+		RDP::CommandProcessorFlags flags = RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT |
+		                                   RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT;
+		if (info->import_alignment > rdram_alignment || info->import_alignment > rdram_size)
+			flags |= RDP::COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT;
 
+		rdp->count_host_blocks = host_block_mode == 2;
+		rdp->count_host_tiles = host_tile_mode == 2;
 		rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
-		                                               hidden_rdram_size,
-		                                               RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT |
-		                                               RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT));
+		                                               hidden_rdram_size, flags,
+		                                               host_block_mode != 0, rdp->count_host_blocks,
+		                                               host_tile_mode != 0, rdp->count_host_tiles));
 		if (!rdp->processor->device_is_supported())
 			return P64_RDP_DEVICE_UNSUPPORTED;
-		// Upstream decides between importing and mirroring internally (device support,
-		// PARALLEL_RDP_ALLOW_EXTERNAL_HOST, import success). Only an imported buffer maps
-		// back to the caller's own pages.
+		// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and
+		// import success. Only an imported buffer maps to the caller's own pages.
 		rdp->processor->idle();
-		info->rdram_imported = rdp->processor->begin_read_rdram() == rdram ? 1u : 0u;
-		rdp->processor->end_write_rdram();
+		info->rdram_imported = rdp->processor->uses_imported_rdram() ? 1u : 0u;
+		if (info->rdram_imported)
+		{
+			if (rdp->processor->begin_read_rdram(true) != rdram)
+				return P64_RDP_INTERNAL_ERROR;
+			if (!rdp->processor->end_write_rdram())
+				return P64_RDP_INTERNAL_ERROR;
+		}
+		rdp->processor->set_host_block_imported(info->rdram_imported != 0);
 		rdp->hidden_rdram_size = hidden_rdram_size;
 		*out = rdp.release();
 		return P64_RDP_OK;
@@ -119,7 +166,18 @@ extern "C" void p64_rdp_destroy(p64_rdp *rdp)
 	{
 		// Retire all GPU and coherency work before the caller may free RDRAM.
 		if (rdp->processor)
+		{
+			rdp->processor->invalidate_host_block_retirement();
 			rdp->processor->idle();
+			if (rdp->count_host_blocks)
+				std::fprintf(stderr, "p64-host-block capable=%u copied=%" PRIu64 "\n",
+				             unsigned(rdp->processor->host_block_probe_capable()),
+				             rdp->processor->copied_host_blocks());
+			if (rdp->count_host_tiles)
+				std::fprintf(stderr, "p64-host-tile capable=%u copied=%" PRIu64 "\n",
+				             unsigned(rdp->processor->host_tile_probe_capable()),
+				             rdp->processor->copied_host_tiles());
+		}
 		rdp->processor.reset();
 		rdp->device.wait_idle();
 	}
@@ -138,11 +196,31 @@ extern "C" int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
+		// Enqueue can fail after handing off work to the processor.
+		rdp->processor_work_pending = true;
 		rdp->processor->enqueue_command(num_words, words);
 		return P64_RDP_OK;
 	}
 	catch (...)
 	{
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_flush_commands(p64_rdp *rdp)
+{
+	if (!rdp || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor_work_pending = true;
+		rdp->processor->flush();
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		rdp->processor->invalidate_host_block_retirement();
 		return P64_RDP_INTERNAL_ERROR;
 	}
 }
@@ -153,11 +231,13 @@ extern "C" int p64_rdp_begin_host_access(p64_rdp *rdp)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		rdp->processor->idle();
+		if (!rdp->synchronize_processor())
+			return P64_RDP_INTERNAL_ERROR;
 		// For imported memory this maps the same pages and invalidates host caches when the
 		// memory type requires it. In upstream's copy fallback the caller's pointer is already
 		// authoritative after the timeline wait, and the device mirror is not host-mapped.
-		rdp->processor->begin_read_rdram();
+		if (rdp->processor->uses_imported_rdram() && !rdp->processor->begin_read_rdram(true))
+			return P64_RDP_INTERNAL_ERROR;
 		rdp->host_access = true;
 		return P64_RDP_OK;
 	}
@@ -173,7 +253,8 @@ extern "C" int p64_rdp_end_host_access(p64_rdp *rdp)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		rdp->processor->end_write_rdram();
+		if (rdp->processor->uses_imported_rdram() && !rdp->processor->end_write_rdram())
+			return P64_RDP_INTERNAL_ERROR;
 		rdp->host_access = false;
 		return P64_RDP_OK;
 	}
@@ -190,8 +271,9 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *o
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		rdp->processor->idle();
-		auto *hidden = static_cast<const uint8_t *>(rdp->processor->begin_read_hidden_rdram());
+		if (!rdp->synchronize_processor())
+			return P64_RDP_INTERNAL_ERROR;
+		auto *hidden = static_cast<const uint8_t *>(rdp->processor->begin_read_hidden_rdram(true));
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
 		if (size)
@@ -214,13 +296,18 @@ extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uin
 		// The buffer is host-visible (COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT).
 		// After the timeline wait no command reads or writes it; unmapping with write
 		// access flushes the host writes for the next command.
-		rdp->processor->idle();
-		auto *hidden = static_cast<uint8_t *>(rdp->processor->begin_read_hidden_rdram());
+		if (!rdp->synchronize_processor())
+			return P64_RDP_INTERNAL_ERROR;
+		auto *hidden = static_cast<uint8_t *>(rdp->processor->begin_read_hidden_rdram(true));
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
+		// Keep further commands blocked if the host bytes cannot be published.
+		rdp->host_access = true;
 		if (size)
 			std::memcpy(hidden + offset, in, size);
-		rdp->processor->end_write_hidden_rdram();
+		if (!rdp->processor->end_write_hidden_rdram())
+			return P64_RDP_INTERNAL_ERROR;
+		rdp->host_access = false;
 		return P64_RDP_OK;
 	}
 	catch (...)
@@ -237,7 +324,8 @@ extern "C" int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size)
 	{
 		// After the timeline wait, upstream's TMEM update pass has written the final
 		// contents back to this buffer.
-		rdp->processor->idle();
+		if (!rdp->synchronize_processor())
+			return P64_RDP_INTERNAL_ERROR;
 		auto *tmem = static_cast<const uint8_t *>(rdp->processor->get_tmem());
 		if (!tmem)
 			return P64_RDP_INTERNAL_ERROR;
@@ -246,6 +334,59 @@ extern "C" int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size)
 	}
 	catch (...)
 	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_host_tile_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied)
+{
+	if (!rdp || !capable || !copied)
+		return P64_RDP_INVALID_ARGUMENT;
+	*capable = rdp->processor->host_tile_probe_capable();
+	*copied = rdp->processor->copied_host_tiles();
+	return P64_RDP_OK;
+}
+
+extern "C" int p64_rdp_host_block_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied)
+{
+	if (!rdp || !capable || !copied)
+		return P64_RDP_INVALID_ARGUMENT;
+	*capable = rdp->processor->host_block_probe_capable();
+	*copied = rdp->processor->copied_host_blocks();
+	return P64_RDP_OK;
+}
+
+extern "C" int p64_rdp_read_continuation(p64_rdp *rdp, p64_rdp_continuation *out)
+{
+	if (!rdp || !out || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		auto state = rdp->processor->read_continuation();
+		*out = {state.primitive_index, state.vi_frame_count, uint32_t(state.vi_previous_frame_blank)};
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_set_continuation(p64_rdp *rdp, const p64_rdp_continuation *state)
+{
+	if (!rdp || !state || state->vi_previous_frame_blank > 1 || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		rdp->processor->set_continuation({state->primitive_index, state->vi_frame_count,
+		                                   state->vi_previous_frame_blank != 0});
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		rdp->processor->invalidate_host_block_retirement();
 		return P64_RDP_INTERNAL_ERROR;
 	}
 }
@@ -265,29 +406,79 @@ extern "C" int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t valu
 	}
 }
 
+extern "C" int p64_rdp_rotate_frame_context(p64_rdp *rdp)
+{
+	if (!rdp || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		if (rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
+		rdp->processor->invalidate_host_block_retirement();
+		return rdp->rotate_frame_context() ? P64_RDP_OK : P64_RDP_INTERNAL_ERROR;
+	}
+	catch (const std::bad_alloc &)
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
 extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height)
 {
 	if (!rdp || !width || !height || rdp->host_access)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		std::vector<RDP::RGBA> colors;
+		if (rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
 		unsigned w = 0, h = 0;
-		rdp->processor->scanout_sync(colors, w, h);
-		// Each scanout ends a Granite frame context. Apart from Device::wait_idle, which
-		// runs only at destruction, Granite recycles command pools and staging memory and
-		// destroys released buffers, images and fences only when a frame context rotates.
-		// Without this, every field's scanout and coherency resources stay live until
-		// destruction. RDP work submitted while no field starts still does not rotate.
-		rdp->processor->begin_frame_context();
+		int status = P64_RDP_OK;
+		// Scanout and frame rotation can submit work, including on an error path.
+		rdp->processor_work_pending = true;
+		rdp->processor->invalidate_host_block_retirement();
+		{
+			// Release the staging buffer and fence before rotating the frame context.
+			RDP::VIScanoutBuffer scanout;
+			if (!rdp->processor->scanout_async_buffer(scanout))
+				return P64_RDP_ALLOCATION_FAILED;
+			if (scanout.width && scanout.height)
+			{
+				if (!scanout.buffer || !scanout.fence || !scanout.fence->wait_timeout(UINT64_MAX))
+					return P64_RDP_INTERNAL_ERROR;
+				// Resolving VI sources can overlap a failed mirror copy.
+				if (rdp->processor->mirror_read_failed())
+					return P64_RDP_INTERNAL_ERROR;
+				w = scanout.width;
+				h = scanout.height;
+				static_assert(sizeof(RDP::RGBA) == sizeof(uint32_t));
+				if (!out_rgba || size_t(w) > capacity / sizeof(RDP::RGBA) / h)
+					status = P64_RDP_INVALID_ARGUMENT;
+				else
+				{
+					const size_t bytes = size_t(w) * h * sizeof(RDP::RGBA);
+					if (bytes > scanout.buffer->get_create_info().size)
+						return P64_RDP_INTERNAL_ERROR;
+					const auto *pixels = rdp->device.map_host_buffer(
+					    *scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT | Vulkan::MEMORY_ACCESS_FAIL_ON_INVALIDATE_ERROR_BIT);
+					if (!pixels)
+						return P64_RDP_INTERNAL_ERROR;
+					std::memcpy(out_rgba, pixels, bytes);
+					rdp->device.unmap_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+				}
+			}
+		}
+		// Recycle the command pools and staging resources used by this field.
+		if (!rdp->rotate_frame_context())
+			return P64_RDP_INTERNAL_ERROR;
 		*width = w;
 		*height = h;
-		size_t bytes = size_t(w) * h * sizeof(RDP::RGBA);
-		if (bytes > capacity || (bytes != 0 && !out_rgba) || colors.size() != size_t(w) * h)
-			return P64_RDP_INVALID_ARGUMENT;
-		if (bytes)
-			std::memcpy(out_rgba, colors.data(), bytes);
-		return P64_RDP_OK;
+		return status;
 	}
 	catch (const std::bad_alloc &)
 	{
@@ -295,6 +486,7 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 	}
 	catch (...)
 	{
+		rdp->processor->invalidate_host_block_retirement();
 		return P64_RDP_INTERNAL_ERROR;
 	}
 }

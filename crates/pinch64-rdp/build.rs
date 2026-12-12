@@ -10,10 +10,13 @@
 //! recorded inputs (see `docs/DEPENDENCIES.md`). Upstream includes the bank as
 //! `"shaders/slangmosh.hpp"` relative to each source file, so the export's
 //! `parallel-rdp/` sources are staged in `OUT_DIR` beside the regenerated bank.
+//! The staged Granite sources use the local instance-dispatch patch and pinned
+//! Volk input. The upstream submodule remains unmodified.
 
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 const UPSTREAM: &str = "../../third_party/parallel-rdp-standalone";
@@ -37,21 +40,79 @@ fn main() {
     println!("cargo:rerun-if-changed=generated/slangmosh.hpp");
     println!("cargo:rerun-if-changed=native/shim.cpp");
     println!("cargo:rerun-if-changed=native/shim.h");
+    let volk = manifest.join("native/volk");
+    println!("cargo:rerun-if-changed={}", volk.display());
+    let renderer_patches = [
+        "native/host-texture-block.patch",
+        "native/continuation.patch",
+        "native/texture-load-tile-state.patch",
+        "native/host-import.patch",
+        "native/vi-staging-allocation.patch",
+        "native/snapshot-readback.patch",
+    ];
+    let granite_patches = [
+        "native/host-texture-allocation.patch",
+        "native/empty-render-pass-attachments.patch",
+        "native/instance-table.patch",
+        "native/checked-readback.patch",
+        "native/imported-address.patch",
+    ];
 
-    let staged = stage_renderer(
+    let staging = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this"));
+    let renderer = stage_renderer(
         &upstream.join("parallel-rdp"),
         &manifest.join("generated/slangmosh.hpp"),
-        &PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this")).join("parallel-rdp"),
+        &staging.join("parallel-rdp"),
     );
+    // The submodule can be checked out as CRLF on Windows independently of
+    // Pinch64's attributes. Match the patches against staged LF sources.
+    for file in [
+        "rdp_device.hpp",
+        "rdp_device.cpp",
+        "rdp_renderer.hpp",
+        "rdp_renderer.cpp",
+        "video_interface.hpp",
+    ] {
+        normalize_source(&renderer.join(file));
+    }
+    apply_patches(&manifest, &renderer, "-p1", &renderer_patches);
+    apply_patches(
+        &manifest,
+        &renderer,
+        "-p1",
+        &[
+            "native/host-tile-overlap.patch",
+            "native/rdram-readback.patch",
+        ],
+    );
+
+    let granite = staging.join("vulkan");
+    if granite.exists() {
+        fs::remove_dir_all(&granite).expect("remove previous Granite staging");
+    }
+    stage_granite(&upstream.join("vulkan"), &granite);
+    apply_patches(&manifest, &granite, "-p2", &granite_patches);
+
+    apply_patches(&manifest, &staging, "-p1", &["native/host-flush.patch"]);
+
+    let upstream_renderer = upstream.join("parallel-rdp");
+    let upstream_granite = upstream.join("vulkan");
+    let upstream_volk = upstream.join("volk");
     let restage = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
         paths
             .into_iter()
-            .map(
-                |path| match path.strip_prefix(upstream.join("parallel-rdp")) {
-                    Ok(relative) => staged.join(relative),
-                    Err(_) => path,
-                },
-            )
+            .map(|path| {
+                for (source, selected) in [
+                    (&upstream_renderer, &renderer),
+                    (&upstream_granite, &granite),
+                    (&upstream_volk, &volk),
+                ] {
+                    if let Ok(relative) = path.strip_prefix(source) {
+                        return selected.join(relative);
+                    }
+                }
+                path
+            })
             .collect()
     };
     let cxx_sources = restage(make_list(
@@ -59,7 +120,7 @@ fn main() {
         "PARALLEL_RDP_SOURCES_CXX",
         &upstream,
     ));
-    let c_sources = make_list(&config_text, "PARALLEL_RDP_SOURCES_C", &upstream);
+    let c_sources = restage(make_list(&config_text, "PARALLEL_RDP_SOURCES_C", &upstream));
     let includes = restage(make_list(
         &config_text,
         "PARALLEL_RDP_INCLUDE_DIRS",
@@ -83,7 +144,7 @@ fn main() {
         .file("native/shim.cpp")
         .includes(&includes)
         .include("native")
-        // Upstream code is compiled as exported; its warnings are not Pinch64 diagnostics.
+        // Upstream warnings are not Pinch64 diagnostics.
         .warnings(false);
     if target_os == "windows" {
         c.define("VK_USE_PLATFORM_WIN32_KHR", None);
@@ -101,6 +162,61 @@ fn main() {
             println!("cargo:rustc-link-lib=dl");
         }
     }
+}
+
+fn normalize_source(path: &Path) {
+    let source = fs::read_to_string(path).expect("read staged native source");
+    if source.contains("\r\n") {
+        fs::write(path, source.replace("\r\n", "\n")).expect("normalize staged native source");
+    }
+}
+
+/// Stage Vulkan sources beside their matching Granite headers. A source's
+/// quoted includes must see the same class layouts as the RDP and shim do.
+fn stage_granite(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).expect("create Granite staging directory");
+    for entry in fs::read_dir(source).expect("export Granite directory") {
+        let entry = entry.expect("readable directory");
+        let path = entry.path();
+        let staged = destination.join(entry.file_name());
+        if path.is_dir() {
+            stage_granite(&path, &staged);
+        } else {
+            fs::copy(&path, &staged).expect("stage Granite file");
+            if matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("cpp" | "hpp")
+            ) {
+                normalize_source(&staged);
+            }
+        }
+    }
+}
+
+fn apply_patches(manifest: &Path, staged: &Path, strip_prefix: &str, patches: &[&str]) {
+    for patch in patches {
+        println!("cargo:rerun-if-changed={patch}");
+    }
+    let status = Command::new("git")
+        .current_dir(staged)
+        // OUT_DIR may be under the Pinch64 working tree. Apply to the staged
+        // export without Git discovering or consulting that index.
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            staged.parent().expect("staging parent"),
+        )
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args([
+            "apply",
+            "--no-index",
+            "--whitespace=error-all",
+            strip_prefix,
+        ])
+        .args(patches.iter().map(|patch| manifest.join(patch)))
+        .status()
+        .expect("Git is needed to apply the pinned paraLLEl-RDP patches");
+    assert!(status.success(), "paraLLEl-RDP patch failed");
 }
 
 /// Copies the export's top-level renderer sources and headers into `staged`, with

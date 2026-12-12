@@ -26,6 +26,7 @@ pub const RETRO_DEVICE_INDEX_ANALOG_RIGHT: u32 = 1;
 pub const RETRO_DEVICE_ID_ANALOG_X: u32 = 0;
 pub const RETRO_DEVICE_ID_ANALOG_Y: u32 = 1;
 pub const RETRO_REGION_NTSC: u32 = 0;
+pub const RETRO_REGION_PAL: u32 = 1;
 pub const RETRO_MEMORY_SAVE_RAM: u32 = 0;
 pub const RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: u32 = 10;
 pub const RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: u32 = 11;
@@ -35,6 +36,8 @@ pub const RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE: u32 = 23;
 pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 pub const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: u32 = 32;
 pub const RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: u32 = 35;
+pub const RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK: u32 = 62;
+pub const RETRO_ENVIRONMENT_GET_THROTTLE_STATE: u32 = 65607;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct retro_controller_description {
@@ -118,6 +121,23 @@ const _: () = {
         [::core::mem::align_of::<retro_rumble_interface>() - 8usize];
     ["Offset of field: retro_rumble_interface::set_rumble_state"]
         [::core::mem::offset_of!(retro_rumble_interface, set_rumble_state) - 0usize];
+};
+pub type retro_audio_buffer_status_callback_t = ::core::option::Option<
+    unsafe extern "C" fn(active: bool, occupancy: core::ffi::c_uint, underrun_likely: bool),
+>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_audio_buffer_status_callback {
+    pub callback: retro_audio_buffer_status_callback_t,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_audio_buffer_status_callback"]
+        [::core::mem::size_of::<retro_audio_buffer_status_callback>() - 8usize];
+    ["Alignment of retro_audio_buffer_status_callback"]
+        [::core::mem::align_of::<retro_audio_buffer_status_callback>() - 8usize];
+    ["Offset of field: retro_audio_buffer_status_callback::callback"]
+        [::core::mem::offset_of!(retro_audio_buffer_status_callback, callback) - 0usize];
 };
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -267,6 +287,21 @@ const _: () = {
         [::core::mem::offset_of!(retro_game_info, size) - 16usize];
     ["Offset of field: retro_game_info::meta"]
         [::core::mem::offset_of!(retro_game_info, meta) - 24usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_throttle_state {
+    pub mode: core::ffi::c_uint,
+    pub rate: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_throttle_state"][::core::mem::size_of::<retro_throttle_state>() - 8usize];
+    ["Alignment of retro_throttle_state"][::core::mem::align_of::<retro_throttle_state>() - 4usize];
+    ["Offset of field: retro_throttle_state::mode"]
+        [::core::mem::offset_of!(retro_throttle_state, mode) - 0usize];
+    ["Offset of field: retro_throttle_state::rate"]
+        [::core::mem::offset_of!(retro_throttle_state, rate) - 4usize];
 };
 pub type retro_environment_t = ::core::option::Option<
     unsafe extern "C" fn(cmd: core::ffi::c_uint, data: *mut core::ffi::c_void) -> bool,

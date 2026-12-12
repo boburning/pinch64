@@ -63,7 +63,7 @@ enum CartridgeAction {
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
-        /// Select reference execution or integer IR with reference fallback.
+        /// Select the CPU diagnostic engine. Optimized engines fall back to reference.
         #[arg(long, value_enum, default_value_t = BootEngine::Reference)]
         engine: BootEngine,
         /// Attach an IS-Viewer 64 board and report the text the guest sends.
@@ -86,7 +86,7 @@ enum CartridgeAction {
     },
     /// Boot normally through the host cartridge session and run VI field requests.
     ///
-    /// Reports each request's outcome, the retirement total and, with a
+    /// Reports each request's outcome, the guest time in CPU ticks and, with a
     /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
     /// request ran without halting (with --until-output: when the text
     /// appeared), every --memory range was observable and any --scanout and
@@ -99,6 +99,10 @@ enum CartridgeAction {
         /// session's field budget and is reported as `no_field`.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         fields: u32,
+        /// Select the CPU engine used by the cartridge session.
+        #[cfg(feature = "native-cpu")]
+        #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
+        engine: FieldEngine,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -186,6 +190,15 @@ enum Format {
 enum BootEngine {
     Reference,
     IntegerIr,
+    #[cfg(feature = "native-cpu")]
+    Native,
+}
+
+#[cfg(feature = "native-cpu")]
+#[derive(Clone, Copy, ValueEnum)]
+enum FieldEngine {
+    Reference,
+    Native,
 }
 
 fn main() -> ExitCode {
@@ -247,6 +260,8 @@ fn main() -> ExitCode {
                 CartridgeAction::Run {
                     image,
                     fields,
+                    #[cfg(feature = "native-cpu")]
+                    engine,
                     render,
                     memory,
                     scanout,
@@ -260,6 +275,8 @@ fn main() -> ExitCode {
                 } => run::run(&run::RunOptions {
                     image: &image,
                     fields,
+                    #[cfg(feature = "native-cpu")]
+                    native_cpu: matches!(engine, FieldEngine::Native),
                     render,
                     memory: &memory,
                     scanout: scanout.as_ref(),
@@ -375,6 +392,8 @@ fn boot_cartridge(
         retired: 0,
     };
     let mut ir_retired = matches!(engine, BootEngine::IntegerIr).then_some(0);
+    #[cfg(feature = "native-cpu")]
+    let mut native = matches!(engine, BootEngine::Native).then(pinch64_core::NativeCpu::default);
     let mut output = IsViewerOutput::default();
     let mut found_output = false;
     // Always issue one request so that a zero budget still checks the stop PC.
@@ -390,6 +409,10 @@ fn boot_cartridge(
                 let execution = machine.run_integer_ir(request);
                 *ir_retired.as_mut().expect("integer IR count") += execution.ir_retired;
                 execution.run
+            }
+            #[cfg(feature = "native-cpu")]
+            BootEngine::Native => {
+                machine.run_native(request, native.as_mut().expect("native engine"))
             }
         };
         report.retired += step.retired;
@@ -433,6 +456,10 @@ fn boot_cartridge(
                 println!("IR retired {ir_retired}");
                 println!("Reference fallback retired {}", report.retired - ir_retired);
             }
+            #[cfg(feature = "native-cpu")]
+            if let Some(cpu) = &native {
+                println!("Engine native: {:?}", cpu.stats());
+            }
             if is_viewer {
                 println!("IS-Viewer bytes {}", output.bytes.len());
                 println!("IS-Viewer dropped {}", output.dropped);
@@ -458,6 +485,10 @@ fn boot_cartridge(
                     "ir_retired": ir_retired,
                     "reference_retired": report.retired - ir_retired,
                 });
+            }
+            #[cfg(feature = "native-cpu")]
+            if let Some(cpu) = &native {
+                json["execution"] = result::native_execution(cpu.stats());
             }
             if is_viewer {
                 json["is_viewer"] = serde_json::json!({

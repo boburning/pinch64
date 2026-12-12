@@ -1,14 +1,31 @@
 # Architecture
 
-The [implementation plan](IMPLEMENTATION_PLAN.md) defines approved scope and
-milestones. This guide describes the [shared contracts](#ownership) and
-[modeled profiles](#modeled-machine-profiles), including their evidence and
-limits. The [decision register](DECISIONS.md) tracks approved choices and
-experiments. The [testing guide](TESTING.md) defines how to qualify a claim.
+This guide owns machine and host contracts and describes the modeled profiles.
+The [decision register](DECISIONS.md) records accepted choices, the
+[implementation plan](IMPLEMENTATION_PLAN.md) defines milestone scope, and
+[testing](TESTING.md) defines evidence for a claim.
+
+| Question | Start here |
+| --- | --- |
+| What does each component own? | [Machine and adapter boundaries](#ownership), [tradeoff priorities](#engineering-tradeoffs), [limits and change boundaries](#limits-and-change-boundaries) |
+| What constitutes guest state and time? | [Canonical state and guest time](#canonical-state-and-guest-time), [observation contract](#investigation-and-evidence) |
+| What does a modeled device or CPU profile do? | [Modeled profile index](#modeled-machine-profiles) |
+| How do execution engines share one machine? | [Memory, code and execution](#memory-code-and-execution), [code lifetime](#shared-compiler-and-code-lifetime), [native services](#native-specialization-and-services) |
+| How do rendering and saves survive interruption? | [Graphics, restore and persistence](#graphics-restore-and-persistence), [cartridge snapshot](#direct-cartridge-snapshot) |
+| How are runtime settings resolved? | [Hardware configuration](#automatic-hardware-configuration), [effective settings](#authority-and-effective-settings) |
 
 ## Product and host boundary
 
 Pinch64 runs ordinary supported N64 cartridge images through one instance-owned Rust machine. Native compilation accelerates that machine; normal play does not require a decompilation, a recovered function map, or a separately compiled game port. Arbitrary RSP microcode runs through the modeled processor and device interfaces.
+
+[D29](DECISIONS.md#d29-delivery-boundaries) extends this foundation into shared,
+Pinch64-owned execution technology.
+Program analysis, demand and prepared compilation, qualified native routines,
+and emulation observations should improve the same machine, compiler and tools.
+[D30](DECISIONS.md#d30-delivery-boundaries) adds staged native specialization and
+service experiments, with a separate native session contract only when ordinary guest continuation cannot represent
+the needed behavior. These capabilities are planned; their individual evidence
+and delivery owners remain in the implementation plan and live issues.
 
 Windows and Linux remain the first complete standalone targets, alongside a first-class libretro core and headless tools. Routine work can use applicable native execution evidence from capable authorized local/cloud runners without access to the owner's PC. The PC remains the current hardware-specific product/performance reference; qualify each actual OS/backend configuration separately under the [host policy](TESTING.md#current-host-verification-scope). Preserve ARM64/Android portability early through suitable design, cross-builds and execution checks; additional product-device qualification is optional for now and complete Android product qualification remains later work. Unverified hosts do not block the qualified PC path. Initial host scope is 64-bit. macOS, 64DD, netplay, additional systems, and broader enhancements remain expansion work.
 
@@ -18,7 +35,7 @@ D23 establishes one high-fidelity guest contract and an ordinary Auto default. A
 
 Preserving user data, safe execution/code lifetime, accepted guest behavior, canonical state/time/memory visibility, honest evidence, and the existing offline/privacy/zero-spending limits are constraints. Within them, prioritize sustained intended speed and healthy audio with stable delivery, bounded added latency, and reasonable resource/power costs. Auto may spend measured headroom on permitted optional quality within those budgets and user bounds; minimizing every resource cost is not a prerequisite to quality improvement. Favor the least complex, diagnosable implementation that meets those outcomes. Extra unpaced throughput matters when it buys usable headroom, efficiency, support for more modest hosts, enhancements, or deliberate fast-forward; a small benchmark gain alone does not justify large maintenance costs.
 
-Classify a material choice as an equivalent implementation optimization, a host resource/presentation tradeoff, an optional enhancement, an explicit approximation/temporary exception, or a product-scope change. A known semantic regression for speed must be repaired, rejected, or confined by a valid guard before its effects occur. Never silently weaken an expectation or claim. Incomplete or uncertain behavior stays a scoped limitation; prioritize it by user impact and architectural risk while continuing independent work. Prefer a shared hardware fix to a game exception. Any exception needs a reliable narrow trigger, evidence, consequences, regression coverage, and a removal/reconsideration condition, as specified in [configuration policy](IMPLEMENTATION_PLAN.md#58-configuration-and-exceptions).
+Classify a material choice as an equivalent implementation optimization, a host resource/presentation tradeoff, an optional enhancement, an explicit approximation/temporary exception, or a product-scope change. A known semantic regression for speed must be repaired, rejected, or confined by a valid guard before its effects occur. Never silently weaken an expectation or claim. Incomplete or uncertain behavior stays a scoped limitation; prioritize it by user impact and architectural risk while continuing independent work. Prefer a shared hardware fix to a game exception. Any exception needs a reliable narrow trigger, evidence, consequences, regression coverage, and a removal/reconsideration condition, as specified in the [shared launch contract](#automatic-hardware-configuration).
 
 | Area | Accepted default and tradeoff rule |
 | --- | --- |
@@ -30,7 +47,7 @@ Classify a material choice as an equivalent implementation optimization, a host 
 | Power and heat | Pace ordinary play and measure sustained behavior within the current PC scope. Warmed-up handheld qualification belongs to a later claim for that host and does not gate PC delivery. Reduce optional quality or background preparation when useful; preserve guest clocks and platform thermal protection. Do not treat a short burst as sustained capacity. |
 | Saves and restore | Data safety takes priority over speed. Capture complete modeled state and unfinished operations, test continuation, and rebuild host objects/caches. Version pre-release snapshots and clearly reject incompatible ones; perpetual pre-release snapshot compatibility is not required. Rewind/runahead remain later opt-in work after ordinary restore; runahead defaults off. |
 | Auto and enhancements | Ordinary quality preferences share the guest-fidelity contract. Start new/unqualified devices conservatively using qualified native settings; raise optional quality only within measured headroom and user bounds, with slower recovery. Native fidelity takes priority over upscale. Backend capabilities, output goals, resources and user intent set eligible scales, without a universal 2×/4× ceiling. Live scaling requires state/history/lifetime and change/rollback qualification; startup-only selection is valid. Explain an unreachable target when no safe adjustment helps. Behavior-changing enhancements need a separate decision. |
-| Acceleration and ownership | Start with Cranelift demand JIT and measure it; a concrete limitation may trigger a bounded alternative experiment before qualification succeeds. D21 keeps qualified demand compilation and safe code lifetime ahead of optional reuse/preparation; extra production optimization tiers need measured benefit. Evaluate paraLLEl-RSP while retaining arbitrary-microcode coverage. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
+| Acceleration and ownership | Start with Cranelift demand JIT and measure it; a concrete limitation may trigger a bounded alternative experiment before qualification succeeds. D21 stages production compilation and code lifetime ahead of optional reuse/preparation. D29 shares those mechanisms with analysis and static discovery; D30 permits bounded native research when its consumed contracts exist. Extra production optimization tiers need measured benefit. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
 | Complexity and diagnosis | Prefer removing redundant work, improving locality, safe batching, guarded reuse/specialization, and useful host capabilities before larger mechanisms. This is a heuristic, not a mandatory checklist. Start with clear ownership and justified copies; remove measured expensive copies safely. Use concrete modules, meaningful narrow wrappers, mature dependencies, ordinary CLI diagnostics and opt-in bounded traces. A localized complex optimization can earn its cost through evidence. |
 
 The [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines proportional evidence and decision authority. D23 adds no work package; D21/D22 mechanism ordering and focused validation still apply within each host scope. Its [current host policy](TESTING.md#current-host-verification-scope) replaces earlier cross-host milestone gates: PC-qualified behavior can advance while other-host qualification stays pending.
@@ -41,9 +58,11 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 
 | Component | Owns | Boundary |
 | --- | --- | --- |
-| Machine | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration | No windows, host sleeps, swapchains, or compiler objects |
-| CPU execution | Decode, reference semantics, executable IR, selected native lowering | Uses the machine's memory and observation contract |
+| Machine | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration, timestamped guest output | No windows, host sleeps, swapchains, or compiler objects |
+| CPU execution | Decode, reference semantics, executable IR, compilation planning and selected native lowering | Demand and prepared translation use the machine's memory and observation contract |
 | RSP execution | Scalar/vector semantics, accumulators/flags, local memory, DMA/status and execution progress | Retains distinct semantics; no required per-game graphics/audio substitute |
+| Program information, planned | Verified code/mapping facts, observed candidates and research provenance | Optional input with explicit authority; no second execution or compatibility owner |
+| Native specialization and services, planned | Qualified equivalents and explicit resumable service work | Shared-machine use requires ordinary guest continuation; other sessions need a separate contract |
 | RDP/VI integration | paraLLEl-RDP integration, rendering/scanout state and required state materialization | Host GPU completion does not define guest time |
 | Host runtime | Shared launch resolution, work queues, compilation jobs, resource lifetime, output delivery and adaptive-quality policy | No second guest scheduler or compatibility model |
 | Desktop/Android adapters | Files/storage, input, audio devices, presentation, lifecycle and user settings | No fork of CPU/RSP or machine behavior |
@@ -52,11 +71,17 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 
 Keep reference CPU/RSP diagnostic builds independent of compiler, Vulkan and GUI dependencies. A full-machine case requiring RDP results still needs a valid renderer. Use concrete modules and narrow state access; add traits at actual substitution boundaries. Proposed interface names in the full plan are explanatory, not a stable public ABI.
 
+Pinch64 owns N64 semantics, program discovery, scheduling, instruction visibility
+and code lifetime. Continue using mature compiler and rendering components under
+their existing owners. CPU and RSP may share compilation, allocation and diagnostic
+machinery while retaining their distinct instructions, clocks, memories and vector
+state. A native service need not fit a universal instruction IR to reuse useful
+contracts. Add interfaces when a diagnostic, compiler or service consumes them.
+
 The core, shared host library, headless binary and desktop binary forbid unsafe
 Rust in first-party production code. JNI, libretro and the renderer own their
-foreign interfaces. The planned Qt bridge must isolate any required foreign
-interface in its own narrow integration boundary rather than relaxing those
-existing prohibitions. Document the safety obligations at those interfaces.
+foreign interfaces. The `pinch64-qt` adapter owns the Qt bridge's foreign
+interface. Document the safety obligations at those interfaces.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
 
@@ -123,6 +148,14 @@ authoritative and qualify enhanced image history through resource/scale changes.
 If an enhancement affects guest-visible data, treat it as guest-affecting even
 when its purpose is visual. D22 only adjusts qualified host controls within user
 intent; guest clocks, game patches and cheats remain outside Auto.
+
+M6-20 can consume verified object, matrix or camera information from the shared
+program-information path. Scope its validity to the loaded code and scene;
+reset or reconstruct visual history after overlay/scene changes, camera cuts
+and restore. Preserve native framebuffer, depth and hidden-state feedback.
+Presentation interpolation does not establish a higher simulation rate.
+Widescreen that changes camera or culling behavior follows M6-25's explicit
+game-modification contract.
 
 M6-19 owns file-based patch preparation; M6-25 owns revision-qualified game
 modifications and runtime cheats. Keep content, active guest-affecting recipes,
@@ -201,7 +234,7 @@ the [existing tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) and use
 
 Canonical state contains everything modeled that can affect a later guest observation: CPU registers/control/translation/cache state; RSP registers, vectors, accumulators and flags; physical/local memory; device registers; interrupt and transfer progress; RDP/TMEM/auxiliary state; VI/AI progression; cartridge/accessory state; and serializable guest events.
 
-State can be explicitly owned inside a reused foreign component; its meaning must still be captured completely. Host pointers, compiled addresses, compiler IR, Vulkan handles and native thread stacks are not authoritative serialized state. Early state tests qualify only the implemented subset.
+State can be explicitly owned inside a reused foreign component; its meaning must still be captured completely. Host pointers, compiled addresses, compiler IR, Vulkan handles and native thread stacks are not authoritative serialized state. A native service's explicit Rust state also needs the [ordinary continuation test](#native-specialization-and-services) before it can share this machine contract. Early state tests qualify only the implemented subset.
 
 Define guest numeric widths, byte order, stable observation order, and the
 serialized representation explicitly. Native Rust object layout, unordered
@@ -209,7 +242,21 @@ container iteration, and host-specific paths are not canonical serialization
 contracts. Keep the implemented portable subset reproducible across eligible
 execution environments.
 
-Use exact integer/rational clock conversions and documented event ordering. Distinguish an operation's request, resource access, visible effects, emulated completion/interrupt, and host computation completion. Retain explicit progress for interruptible operations so continuation neither repeats nor loses effects. Add timing detail from N64 evidence; a universal cycle-by-cycle simulator is not required before the first diagnostic.
+Use exact integer/rational clock conversions and documented event ordering.
+Distinguish an operation's request, resource access, visible effects, emulated
+completion or interrupt, and host computation completion. Model guest timer
+wrapping separately from host bookkeeping. Keep typed operation identities and
+explicit, serializable progress for interruptible operations so continuation
+preserves effects exactly once. Add timing detail when N64 evidence requires it.
+
+Treat the current stall costs and batching rules as a modeled profile. Keep
+retirement counts, elapsed guest ticks and observation deadlines explicit.
+Optimized execution can commit a prefix that reaches the same observation
+boundary or hand control back before a relevant access. If independent evidence
+shows that a transfer, interrupt or first observer can interleave inside an
+access or region, expose that unfinished work at the point of interleaving.
+Keep calibrated timing and due-event order in the machine so the compiler,
+renderer and host pacing can consume a refined model.
 
 Host pacing may wait for results while guest order stays fixed. Host elapsed time, thermal pressure and GPU completion must not choose guest event order. VI fields and region behavior determine output progression; there is no universal fixed 60 Hz machine loop.
 
@@ -1701,14 +1748,16 @@ registers expose active and queued state. Writes to the read-only DMA_FULL
 and DMA_BUSY mirrors retire without changing the transfer or queue on
 both the CPU and RSP COP0 paths. Reprogramming a full queue remains uncovered.
 
-The reference publishes one eight-byte DMA beat per two VR4300
-retirements, counting the retirement of a CPU start store. Each beat uses
-physical RDRAM and becomes visible after that CPU instruction. SP DMA
-follows PI DMA at a shared retirement boundary. The test RSP driver does
-not advance this clock. The transfer runs while the RSP is halted and
-completion raises no SP interrupt. In this reference, beats above installed
-RDRAM supply zeros on read and discard writes. This enables the cold
-libdragon IMEM clear and does not prescribe physical open-bus data.
+The reference publishes one eight-byte DMA beat per two VR4300 ticks,
+counting the retirement tick of a CPU start store. Cold-cartridge memory
+stall ticks also advance DMA without retiring an instruction. Each beat
+uses physical RDRAM and becomes visible after any CPU instruction's
+effects on that tick. SP DMA follows PI DMA when both are due on the same
+tick. The test RSP driver does not advance this clock. The transfer runs
+while the RSP is halted and completion raises no SP interrupt. In this
+reference, beats above installed RDRAM supply zeros on read and discard
+writes. This enables the cold libdragon IMEM clear and does not prescribe
+physical open-bus data.
 
 The [RSP interface rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#DMA_transfers)
 describes the registers and estimates 3.7 bytes per VR4300 PClock cycle.
@@ -2149,8 +2198,8 @@ never stalls the guest. Past 2^20 doublewords between drains it records
 `incomplete` and drops later commands. Draining changes neither guest state
 nor the fingerprint. In the zero-time model a command that reads or writes
 RDRAM (triangles, texture and fill rectangles, TLUT, block and tile loads)
-has its effect within the submitting store, so its output must exist before
-the next instruction. Without a renderer, the default, a store whose
+has its effect within the submitting store, so all later observers see that
+output. Without a renderer, the default, a store whose
 transfer would complete such a command stops as unsupported before any
 effect. A host that renders selects `RdpOutput::Host` with
 `Machine::set_rdp_output` while the DPC is at reset. The store then retires
@@ -2182,6 +2231,30 @@ produce the writes and must not complete. The output mode is session
 configuration, but it decides whether a later store completes or stops. It
 is therefore carried in the snapshot and fingerprint with the submission's
 progress.
+
+For a CPU-clocked RSP submission containing only draws or only texture
+loads with state or pipe commands, the rendered reference session can
+publish that pass together with a following draw. It synchronizes the
+renderer mirror to the first submission and queues a pass flush. The machine
+can advance cached CPU work and RSP ticks within a bounded window. A device
+deadline or a possible observer ends the window. Each mapped SP DMA beat
+and each RDP command fetch must avoid the first pass's RDRAM output. A
+texture load writes TMEM, so guest DMA may update its original backing bytes
+while the renderer still reads the submission's version from its mirror.
+The DPC frames the next transfer before committing it. A load, SyncFull,
+unsupported effect or second backing effect in that transfer closes the
+window before the transfer writes the DPC. Ordinary execution retries the
+owed RSP tick after publication.
+
+The window requires an identity RDRAM map. When SP DMA writes in the
+interval, both passes' outputs and the following draw's full color, depth
+and hidden-memory footprint must avoid the dirty pages. After a texture
+load, the renderer uses the depth address masked to installed RDRAM as in
+its native-scale shader and mirrored page tracking. Both complete planes
+must fit without wrapping and remain disjoint. A joined pair keeps both
+render passes in order and publishes their output and TMEM at one
+completion. Unrelated DMA pages stay dirty for the next upload. Field
+output and session checkpoints occur after publication.
 
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,
@@ -2381,7 +2454,7 @@ has no peripheral effects. A direct TX flag edit takes effect on the
 next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
 
-Controller port 1 returns `05 00 02` on Info without a Controller Pak.
+A connected controller returns `05 00 02` on Info without a Controller Pak.
 Reset/Info (`ff` in the payload) returns the same device status and
 makes the held stick position neutral at RD64B issue. A poll samples the
 held buttons and stick displacement from that origin at RD64B issue.
@@ -2389,12 +2462,13 @@ It returns the requested prefix of the four-byte wire reply. A requested
 displacement outside the signed wire byte takes a precise unsupported
 exit before executing the frame. A nonzero origin adds `JORI`, a zero
 byte, and the signed X and Y bytes after the Controller Pak fields in
-the cartridge fingerprint. `Machine::set_extra_controller` connects,
-updates or removes a standard controller in ports 2–4 (channels 1–3) at
-finished tick boundaries. Each one answers Info, Poll, Reset/Info and pak
-commands as port 1 does, with its own held input, origin, address-error
-status and Pak slot. `Machine::set_extra_pak` inserts, replaces or removes
-an `Accessory` (a Controller Pak or a Rumble Pak, modelled as port 1's) in
+the cartridge fingerprint. `Machine::set_cartridge_controller` connects,
+updates or removes a standard controller in any of the four ports at
+finished tick boundaries. Each one has its own held input, origin,
+address-error status and Pak slot. Port 1 starts connected. The cartridge
+fingerprint adds `JOFF` and a zero byte when it is unplugged.
+`Machine::set_extra_pak` inserts, replaces or removes
+an `Accessory` (a Controller, Rumble or Transfer Pak, modelled as port 1's) in
 a port's slot at the same boundaries. An inserted accessory reports its
 insertion on the next status request. The slot keeps its accessory while
 the port is empty, as a Pak stays in an unplugged controller, and it
@@ -2409,7 +2483,7 @@ latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
-position when a controller powers up. Each connected port appends `JPRT`,
+position when a controller powers up. Each connected port after port 1 appends `JPRT`,
 a zero byte, its API index (1–3 for ports 2–4), its four-byte wire input,
 its origin and its address-error flag to the fingerprint, so states with
 only port 1 keep their digest. A configure that parsed when its write
@@ -2420,6 +2494,16 @@ controller connected after the configure committed is checked when the
 RD64B checks each prepared packet's command, with the same exit.
 A 6105/7105 boot, which answers the PIF challenge, appends `JCHL` and
 a zero byte. Other boots keep their digest.
+
+For manual changes during play, `CartridgeSession::change_pak` accepts
+one removal or insertion on any of the four ports between requests.
+It refuses a halted session, an unfinished tick, a pending SI DMA or direct
+PIF write, an occupied insertion, an empty removal or a Transfer Pak.
+Removal returns the outgoing Controller Pak bytes. The adapter must preserve
+progress and stop host vibration. Run the guest with the slot empty to
+observe removal before a separate insertion. Polls then observe the new
+insertion latch followed by ordinary access. A change does not reset the
+machine or advance guest time.
 
 The empty controller channels and a cartridge with no modeled serial
 peripheral set RX bit 7 and retain the prepared response bytes for any
@@ -2453,7 +2537,7 @@ CRC. Identify reports a bad address CRC in the previous controller command
 using status bit 2. A skipped PIF handshake leaves that status alone.
 Writes update the Pak at RD64B issue. `cartridge_controller_pak` exposes
 committed bytes for a subsequent launch. Ports 2–4 have their own slots,
-described with the controller ports above. Formatting, port-1 Pak hotplug, accessories
+described with the controller ports above. Formatting, accessories
 other than the Rumble Pak below, and adapter persistence are outside this
 profile.
 
@@ -2488,6 +2572,35 @@ and the [pinned ares controller](https://github.com/ares-emulator/ares/blob/99a4
 A programmed read can request a prefix of the 32-byte block. It appends
 the CRC only when the receive length includes byte 33. See the
 [pinned ares accessory command](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp#L202-L261).
+
+`Accessory::TransferPak`, `load_cartridge_test_program_with_transfer_pak` and
+`start_cartridge_ipl3_with_transfer_pak` put a Transfer Pak in a slot, empty or
+holding a `GameBoyCartridge`. The Pak starts unpowered and has the same
+insertion latch and CRC replies. Its power (0x8000, 0x84 on, 0xFE off), bank
+(0xA000), status and access-mode (0xB000) registers and its 16 KiB cartridge
+window (0xC000–0xFFFF) are libdragon's `tpak.c`; the finer register effects
+follow ares and are listed, with where Mupen64Plus differs and Pinch64's own
+choices, in `m1/si/transfer_pak.rs`. Plugging its controller in or out powers
+the Pak down, as Mupen64Plus does. `GameBoyCartridge::new` validates the ROM
+header and size and takes battery-backed RAM as its save. ROM-only, MBC1,
+MBC2, MBC3 and MBC5 follow Pan Docs; other mappers and the Pocket Camera are
+refused for now. The MBC3 timer counts guest time, one second per 93,750,000
+guest ticks, so replays read the same times; its rules and Pinch64's choices
+for undocumented details are in `m1/si/game_boy_clock.rs`. `with_clock` sets
+its counters, `clock_at` reads them at a machine time, and the timer counts
+from the guest time at which the cartridge is inserted. The host settles it
+before a reset copies the cartridge, so a reset keeps the counted time; time
+that passed outside the guest is the adapter's correction to make. A copy
+taken out of a machine needs `settle_clock` before it is inserted again.
+Inserting a cartridge starts its mapper at power-on, and entering access mode
+resets it, as ares does; RAM keeps its contents. `cartridge_transfer_pak` and
+`extra_transfer_pak` observe the Pak and its cartridge, whose `save` the adapter
+stores. A Transfer Pak appends `JTPK`, a zero byte, the insertion latch, its
+power, access, bank and reset-state bytes, a cartridge-presence byte and the
+cartridge (ROM SHA-256, mapper, battery, rumble, mapper registers, RAM length
+and bytes, and a timer flag with any timer state) where a Rumble Pak appends
+`JRMB`. The host's `Accessory::TransferPak` mounts it in any port and a reset
+keeps it with its RAM. See #398 for the remaining slices.
 
 Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
 The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11
@@ -2598,6 +2711,13 @@ leaves the unread tail in place. This covers the nine-byte request used
 by libdragon's EEPROM reader. See [Joybus command 0x04](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942#0x04_-_Read_EEPROM_Block),
 [PIF receive timeout](https://n64brew.dev/wiki/PIF-NUS?oldid=5759#Joybus_frame_(controller_and_EEPROM_communication))
 and [the pinned libdragon request](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_commands.h#L262-L285).
+
+Real-time clock commands `06` status (one byte sent, three received), `07`
+block read (two sent, nine received) and `08` block write (ten sent, one
+received) reach channel 4 too, because games probe for a clock. No modeled
+board has one, so the PIF sets receive bit 7 and leaves the receive bytes
+in place, as the [pinned ares cartridge Joybus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/joybus.cpp#L54-L83)
+does without a clock. The frame is accepted, and EEPROM state does not change.
 
 An accepted write latches its block and data. It commits 562,500 nominal
 CPU ticks after the initiating read DMA, using the documented 6 ms upper
@@ -2771,17 +2891,18 @@ in `cartridge_ipl3` covers both region clocks after a normal IPL3 boot.
 
 `pinch64_host::CartridgeSession` is the adapters' shared entry to normal
 cartridge play. `boot` authenticates the image and starts the guest's own IPL3
-through `Machine::start_cartridge_ipl3[_with_save]`, or with
-`boot_with_controller_pak` through `start_cartridge_ipl3_with_controller_pak`,
-which inserts a Controller Pak with the adapter's contents in port 1's
-controller; image and boot errors, including a save whose size does not match
-the declared board, are returned unchanged. Its identity is the core's
-normalized-image SHA-256, so byte-swapped dumps match. `run_field` holds one
+through `Machine::start_shared_cartridge_ipl3`. This accepts optional committed
+save bytes and a port 1 accessory. The session reports image and boot errors,
+including a save whose size differs from the declared board. The machine owns
+the normalized image. The session takes its identity from the mounted image's
+SHA-256, so byte-swapped dumps match, and reuses the mounted image on a cold
+reset. `run_field` holds one
 controller state on port 1, leaves ports 2–4 empty, and runs to the next field start with
 `Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET` (2,000,000)
 retirements, longer than any standard field, so a blank VI ends the request with
 `NoField`. `run_field_with_controllers` also holds an optional controller state
-on each of ports 2–4. `set_extra_accessory` sets their Pak slots between
+on each of ports 2–4. `run_field_with_ports` accepts explicit occupancy for
+all four ports. `set_extra_accessory` sets the slots for ports 2–4 between
 requests, and a reset keeps every port's accessory, a Rumble Pak's motor
 stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
 software and coprocessor exceptions) continue inside the request. The core
@@ -2799,7 +2920,10 @@ and the libretro adapter uses it for the Pak its frontend loads before play.
 `reset_with_save` cold-boots with bytes the adapter supplies, refusing a size
 the board does not accept without a change; the libretro adapter uses it for the
 save its frontend loads before play. `reset` cold-boots the same image with the
-committed save and gives an attached renderer fresh RDP state and no frame.
+committed save. For a rendered session the old Vulkan instance is destroyed
+before creating the fresh RDP state. The new boot starts without a frame.
+If renderer creation fails, the guest stays halted with its committed media
+until a subsequent reset can create the renderer.
 `snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
 cartridge identity, launch hardware and renderer choice, except while an RDP
 submission awaits the renderer; `restore` refuses another cartridge's
@@ -2807,11 +2931,19 @@ snapshot, one taken with other launch hardware, or one taken with the other
 renderer choice (`RestoreError`), leaving the session unchanged, and
 otherwise clears any halt and rebuilds an attached renderer (below).
 
+The machine stores RDRAM in guest byte order. paraLLEl-RDP addresses it as
+little-endian 32-bit words, with guest byte `a` at host byte `a ^ 3`; the
+crate builds only for little-endian hosts. The crate exposes guest byte order
+and keeps the upstream layout private. Zero-copy import across this boundary
+would need a canonical word layout or an explicit copy at synchronization
+points.
+
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it brings
-paraLLEl-RDP's RDRAM up to date with the session's, draws the captured commands
-and completes the submission with every changed byte before the guest
-continues; an incomplete capture or renderer error halts. At each field start
+paraLLEl-RDP's RDRAM up to date with the submitting store's memory version.
+It draws the captured commands and publishes every changed byte before an
+operation can observe the output. An incomplete capture or renderer error
+halts. At each field start
 it brings RDRAM up to date again, sets the 14 VI registers and keeps
 paraLLEl-RDP's scanout as the session frame. The renderer holds all of RDRAM
 (4 MiB, or 8 MiB with the Expansion Pak, whose renderer must be created with
@@ -2821,18 +2953,31 @@ the machine. It compares only the pages the machine reports as written since
 the previous update (`Machine::take_rdram_writes_for_rdp`, described with
 hidden RDRAM above), so comparing costs about as much as the pages the guest
 wrote.
-After the commands run, it reads back only the images that drawing
-commands can write. These are the bound color image and depth image, from the
-pixel holding their start address down to the scissor's lower bound, wrapping
-at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug builds
-compare all of RDRAM and hidden RDRAM to check that bound, and that each update
-leaves the renderer holding exactly the machine's contents.
+After drawing, the host reads potentially written spans of the bound color and
+depth images, including the corresponding hidden RDRAM. Rectangles use a
+conservative span down through the scissor's lower row. Triangle spans use
+the first and last rows intersecting the signed primitive bounds clipped to
+the scissor. Addresses wrap at the active RDRAM size. The
+[write tracker](../crates/pinch64-host/src/render.rs) owns the exact bounds;
+debug builds compare whole RDRAM and hidden RDRAM to detect escaped writes.
 
-A session with a renderer offers snapshots, except while a submission awaits
-the renderer, which only a render error leaves. A snapshot restores only into
-a session with the same renderer choice (`RestoreError::OtherRenderer`). On
-restore the session replaces the renderer's RDP state with a fresh instance
-and forgets its frame. A fresh renderer holds zero TMEM. Other TMEM is
+The session loads hidden RDRAM alongside RDRAM through `Rdp::set_hidden_rdram`
+or `Rdp::write_hidden_rdram`. It returns only each value's two ninth bits to
+the machine. Upstream's I4 color store writes back the alpha it loaded from
+hidden RDRAM, or zero in COPY mode, so a renderer initialized from the
+machine's values holds no wider values; the session still resends any it
+finds. The shim writes only the unscaled hidden buffer. Enabling upscaling
+would also require refreshing the upscaled buffer.
+
+A rendered session can snapshot once it has published RDP output and
+captured continuation from a healthy renderer. Restore requires the same
+renderer choice (`RestoreError::OtherRenderer`). The in-memory session
+snapshot carries the RDP primitive index and VI frame index
+that seed the pinned renderer's noise shaders, plus the VI previous blank flag.
+Restore rebuilds the renderer and applies these scalars after replaying TMEM
+and registers. The fresh renderer displays its next frame at the next field.
+The current scanout options need no previous Vulkan image for continuation.
+A fresh renderer holds zero TMEM. Other TMEM is
 written into the renderer's own RDRAM and loaded with one 16-bit Load Block
 of 2048 texels and `dxt` 0 into tile 0, which copies RDRAM to TMEM
 unchanged. Then the recorded state commands replay in order and overwrite
@@ -2842,16 +2987,20 @@ for tile 0: the fresh renderer's power-on tile settings (RGBA 16-bit at TMEM
 0, no clamp flags), which no Set Tile can produce, already suit the load.
 Zero TMEM is not uploaded, so the 4-bit power-on texture image stays too.
 Tile 0's size returns to the record's, or to the power-on zeros through a
-Set Tile Size. The next submission or field then sends all
+Set Tile Size. Texture loads update their tile bounds in the canonical record
+and the renderer, including empty transfers that retain the existing TMEM.
+The next submission or field then sends all
 of RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
-record. A rebuild that fails halts the session with the render error. Each
-restore creates a new paraLLEl-RDP instance, with its Vulkan device and
-shaders, so it costs far more than a machine restore; rewind and rollback
-need a cheaper path. One case can still differ from an uninterrupted
-session: a load that paraLLEl-RDP treats as a no-op keeps its tile's old size
-there, while the record and so the rebuilt renderer take the load's
-coordinates, as angrylion-rdp-plus does. Without a renderer, a guest submission that reaches RDRAM
-halts with the core's unsupported-access exit. `cargo test -p pinch64-host
+record. The session retires the old Vulkan renderer before creating its
+replacement and applies the machine snapshot after the replacement succeeds.
+If the rebuild fails, the session reports it and rebuilds the previous renderer
+from the live machine. If both rebuilds fail, the session halts with the live
+machine, its media views and its latest available CPU frame. An explicit retry
+can rebuild that renderer without changing the guest timeline.
+Each restore creates a new paraLLEl-RDP instance with its Vulkan device and
+shaders. Rewind and rollback need a cheaper path. Without a renderer, a guest
+submission that reaches RDRAM halts with the core's unsupported-access exit.
+`cargo test -p pinch64-host
 --test cartridge`, plus `--features rdp` on a Vulkan device, runs authored
 guests booted through libdragon's compatibility IPL3.
 
@@ -2910,7 +3059,33 @@ its 16 KiB RAM window and M0 tag.
 
 Distinguish virtual/physical addresses, register accesses and host pointers. Specify what cached/uncached CPU access, instruction fetch, DMA, RSP and graphics each observe. Guest cache state and instruction visibility are separate from host code caches. A physical RAM write is not a universal guest instruction-cache invalidation rule.
 
-Reference execution, executable IR, demand JIT and any future cached/precompiled execution share this contract. Every permitted exit reconstructs the state needed by events, exceptions, snapshots and another backend. Preserve ordered device accesses and precise exceptions; native execution must stop at required observation/event boundaries rather than merely checking time after an arbitrarily long block.
+Reference execution, executable IR, demand JIT and any future cached/precompiled execution share this contract. Every permitted exit reconstructs the state needed by events, exceptions,
+snapshots, and another backend. Preserve ordered device accesses and precise
+exceptions. Bound native execution by the next required observation or event.
+The [code lifetime contract](#shared-compiler-and-code-lifetime) governs entry
+guards, publication, and fallback to ordinary execution.
+
+Values may remain in host registers between justified boundaries. Safe batching
+must still cover memory observers, faults, debug stops and declared instruction
+budgets as well as interrupts. A next-event deadline is valid only for the devices
+and conditions it covers. Active DMA and CPU-clocked RSP work can observe or change
+memory while CPU interrupts are disabled. For example, two uncached reads can see
+different values when SP DMA advances during the first read's modeled stall.
+Computing both reads before advancing that work changes the second observation.
+Use smaller exits or qualified helpers where a larger region cannot preserve it.
+
+The reference CPU can retire a cached kernel `beq $zero, $zero, .` with a
+`nop` delay slot from the current instruction-cache contents. During active
+RSP execution or SP DMA, this path preserves the CPU's branch and delay-slot
+phases. Before the next timer, device or request boundary, a running RSP with
+no SP DMA, single-step or owed tick can advance local instructions on each
+due 2:3 clock. The CPU commits the resulting Count, Random, time and branch
+phase together. COP0 and BREAK use the ordinary tick path with the real SP
+and DPC interfaces. An unsupported local word publishes the completed CPU
+prefix and leaves the RSP tick owed for ordinary retry. The run loop handles
+request stops, deliverable interrupts and RDP publication.
+
+### Implemented CPU IR
 
 The executable CPU IR lowers LUI, logical operations and signed and unsigned
 less-than comparisons. The latter two groups use full-width operands. On
@@ -2966,9 +3141,44 @@ Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same
 machine. A caller can switch engines at a stop or after restoring a snapshot.
 
-Unknown targets, absent artifacts and rejected optimized assumptions fall back before an invalid effect occurs. Ordinary missing coverage continues within the running session through a correct available path. Fallback cannot repair an already incorrect effect. Compilation workers consume immutable inputs and revalidate before publication; code remains alive while executable references exist.
+### Shared compiler and code lifetime
 
-D21 stages qualified demand compilation and safe lifetime first, optional persistent reuse next, and optional preparation of known code after that. Broader discovery and native exports are M6 evaluations. A service-replacing runtime with guest execution represented by host threads or call stacks needs its own contract; it does not inherit portable snapshots or mid-game interchangeability.
+Demand compilation, preparation from observed code, and broader static discovery
+differ in how they find and prioritize work. They consume the same qualified N64
+semantics, lowering, publication, dispatch and exit mechanisms. Source recovery or
+a complete function map is unnecessary for partial useful compilation. Broader
+regions must retain valid alternate exits and unknown indirect destinations.
+
+Unknown targets, absent artifacts, unsupported operations, and failed guards
+fall back at a valid guest boundary before an invalid effect occurs. Continue
+through ordinary execution in the running session. Fallback cannot repair an
+already incorrect effect. Compatible snapshots must remain usable through the
+ordinary path when compiled artifacts are absent or rejected. Compilation
+workers consume immutable inputs and revalidate before publication. Code remains
+alive while executable references exist.
+
+| Identity | Distinction needed by the consumer |
+| --- | --- |
+| Content | Original normalized image, effective patched image and applicable provenance |
+| Executable object | Section/overlay, transformed or decompressed bytes, and relevant relocations |
+| Loaded instance | Active mapping/address space, load lifetime and visible instruction generation |
+| Compiled artifact | Applicable guest view and assumptions, compiler/lowering and execution-contract versions, host ABI and features |
+
+A virtual address alone cannot identify code. Overlays can reuse it, and RAM can
+differ from the guest instruction-cache view. Use the existing identity and loaded
+state owners; introduce extra identifiers only where these distinctions matter.
+CPU/DMA writes, aliases, cache operations and mapping changes follow modeled fetch
+visibility. The execution owner controls publication, active references, direct
+links and retirement. Invalidation must prevent entry through stale links, and
+restore must retire or reject obsolete work before it can affect restored state.
+Timing-contract changes can invalidate generated code even when its bytes match.
+
+D21 stages qualified demand compilation and safe lifetime first, the optional
+persistent-cache experiment next, and known-code preparation after that experiment's
+disposition. Preparation may remain in memory if persistence is declined. M6-01
+owns broader discovery; useful diagnostic analysis can begin earlier. D30's bounded
+native experiments consume their relevant contracts without waiting for all M3,
+M5, cache adoption or beta delivery. Their product qualification remains separate.
 
 ### Research inputs and prepared code
 
@@ -2980,27 +3190,94 @@ identity scopes their use. Only the actual instruction view and runtime mapping
 can establish the scanned words for a translation, particularly after relocation,
 decompression, DMA, cache operations or an overlay replacement.
 
-Names and inferred targets may annotate or prioritize bounded preparation through
-the ordinary decoder and lowering. Never use them to suppress an indirect target,
-change dispatch semantics or authorize a native guest-function replacement.
-Revalidate under the same publication, execution and retirement rules as demand
-compilation. A found symbol alone carries no equivalence claim. Persistent native
-artifacts come from this installation's trusted compilation path and remain
-replaceable. A matching digest of untrusted native code cannot establish safety.
-The guest path stays available when hints or cached work are missing or rejected.
-See [ecosystem findings and experiments](ECOSYSTEM.md#where-research-enters-the-machine).
+| Information | Authority |
+| --- | --- |
+| Symbol or inferred function | Scoped diagnostic annotation with provenance |
+| Observed branch or load | Evidence for that run; candidate discovery and preparation priority |
+| Validated code/mapping candidate | Ordinary translation under the existing guards and lifetime rules |
+| Independently qualified native equivalent | Behavioral substitution only within its declared conditions |
+| Enhancement or patch | Explicitly selected behavior under its own applicability and feature contract |
+
+Start with a useful exact-revision ELF symbol/section source or the demonstrated
+subset of another reviewed format. Project build systems and arbitrary importer
+scripts stay outside ordinary play. A small internal projection can carry sections,
+loaded mappings, observed entries, candidate ranges and needed relocations. Add
+types or engine relationships only for an actual consumer. Bound observations;
+detailed traces and expensive inference remain explicit development work.
+
+Names and observed edges cannot suppress unseen destinations or authorize an
+unqualified replacement. Validate candidate bytes/mappings and revalidate under
+the same publication, execution and retirement rules as demand compilation.
+Persistent native artifacts come from this installation's trusted compilation
+path and remain replaceable. A matching digest of untrusted native code cannot
+establish safety. Missing, stale or rejected optional information leaves the
+supported ordinary path available. See [ecosystem findings and experiments](ECOSYSTEM.md#where-research-enters-the-machine).
+
+### Native specialization and services
+
+D30 places two distinct experiments under M6-02. E17 qualifies a bounded native
+routine against its best ordinary compiled form. Begin with a diagnostic capability
+and qualify the declared scope before production activation. Define code identity,
+calling convention, memory/aliasing requirements, faults and flags, guest-time effects,
+observation boundaries and refusal conditions. Prefer refusal before effects or
+a justified interval in which the operation can finish. Once effects commit,
+fallback must resume their corresponding partial guest state without repeating
+them. Recognition alone does not establish behavioral equivalence.
+
+E18's early service experiment uses an authored guest baseline with a timer,
+message queue, yield/resume and a real callback into translated guest code.
+Include a supported dynamic-code or indirect-call boundary and independently
+specified blocking, wake and callback order. It can start once those consumed
+contracts exist; whole-game support is unnecessary. Use Pinch64-owned explicit
+service state and the shared scheduler where compatible. Reuse the same service
+implementation in a second independently built fixture before extending it.
+
+Shared-machine classification requires enough ordinary guest state to resume
+reference/IR execution at **every exposed stop, yield, event and restore boundary**,
+including pending effects. An explicit Rust continuation alone cannot establish
+this property. Qualify a claimed compatible checkpoint by restoring and continuing
+with native substitutions and artifacts disabled. If indispensable service state
+or behavior cannot materialize as ordinary guest continuation, the experiment
+has a separate runtime contract, even without host threads or native stacks.
+
+A separate native session can still share the compiler, program information,
+qualified service code and application services. It must qualify its own output,
+lifecycle, progress and host features. Ordinary-save exchange and checkpoint
+compatibility are different claims; mid-game transfer, replay, rewind, netplay,
+achievements and libretro support do not follow automatically. D22 never selects
+or switches execution runtimes to meet a quality target. No public plugin ABI or
+process framework is needed before a real consumer requires one. See the
+[execution qualification cases](TESTING.md#shared-execution-and-native-qualification).
 
 ## Graphics, restore and persistence
 
 Reuse [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp) and its existing shaders initially. Qualify memory visibility, completion, auxiliary state, VI, resource ownership and snapshots as integration work. Its existence alone does not prove those Pinch64 contracts.
 
-Queued GPU work must consume the source contents valid at its modeled access time. Preserve the required version or enforce the dependency when CPU/DMA activity overwrites memory. Dirty flags alone do not preserve historical inputs.
+Queued GPU work must consume the source contents valid at its modeled access time. Preserve the required version or enforce the dependency when CPU/DMA activity overwrites memory. Dirty flags alone do not preserve historical inputs. Host GPU completion
+cannot make a future guest write visible early or schedule a guest interrupt.
+Wait in host time when a result is needed to preserve the guest order.
 
 Restore and resource recreation establish a new resource generation. Stop new submissions and quiesce or safely detach previous work so old writes cannot reach restored memory. Reject obsolete callbacks too; generation checks on callbacks alone cannot stop already submitted GPU writes. Materialize state required at the chosen guest boundary without completing future guest operations merely to simplify saving.
 
 Keep cartridge saves distinct from versioned snapshots. Each adapter has exactly one persistence owner for cartridge and Controller Pak data. Standalone adapters provide safe writes and interruption recovery; libretro follows frontend conventions without a competing standalone save writer. Its cartridge save memory uses the [Mupen64Plus-Next combined layout](../crates/pinch64-libretro/README.md#save-file-layout) with separately scoped larger board extensions. Qualify interchange against the chosen frontend and receiving core. Rebuild disposable host resources on restore and report incompatible snapshot schemas or behavioral assumptions clearly.
 
+The graphics substitution boundary is guest command delivery, input versions,
+publication of native effects and VI requests. Keep queue, import and layout
+details in the renderer integration and surface/image handoff in presenters.
+See the [graphics strategy](GRAPHICS_STRATEGY.md#architecture-and-safeguards).
+
 ## Player workflows and host boundaries
+
+An attempted restore, reset or resource replacement publishes a new session
+view only when its required state and resources are usable. During a recoverable
+attempt, preserve the previous machine and output view. Where native resource
+ownership requires a contained halt, surface failure, retire unusable output,
+and preserve or recover the pre-attempt session and its confirmed progress,
+including accepted media changes that have yet to reach durable storage.
+Hold save, accessory and other irreversible effects from rejected or
+speculative timelines. Check
+freshness at the affected owner before accepting delayed work or committing
+output. Use the existing session and adapter ownership boundaries.
 
 Give each host enough session information to explain whether content is ready,
 which accessories and input ports are active, what progress is committed,
@@ -3020,13 +3297,39 @@ the guest comparison. M4 local multiplayer needs distinct ports and reliable
 assignment. Future rollback also needs cross-host/version agreement, cheap
 restore and controlled side effects, which are separately qualified.
 
-For durable progress, qualify when each owner reports a commit or failure.
-Preserve recoverable originals through failed import or migration. Validate
-snapshot identity and content before replacing the live session, and keep
+Keep user-data paths independent of package versions and development data
+isolated from ordinary player saves. For durable progress, qualify when each
+owner reports a commit or failure. Preserve recoverable originals through
+failed import or migration. Validate snapshot identity and content before
+replacing the live session, and keep
 snapshot restoration distinct from external persistence. The user-facing
 workflow identifies the effect of restoring an older state on later in-game
 saves or Pak commits. See [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
 and the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets).
+
+### Local cartridge content preparation
+
+M4-01 prepares a standalone cartridge image in shared Rust host code. A raw
+dump and a chosen archive member follow the same cartridge layout and byte-order
+rules. Only canonical effective bytes reach the session, hardware resolver and
+save ownership. Archive names, paths, compression, and library metadata are
+locators or display data. They have no authority over progress, compatibility,
+patch applicability, snapshot identity or compatible compiled code.
+
+M4-09 presents choices and cancellation while preparing content on the session
+worker. Selection uses archive order and an open, read-only source. Duplicate
+labels remain distinct choices. Selected bytes are revalidated before launch.
+Ordinary Open is a Home action. The player completes its existing End session
+and progress workflow before mounting another game. Preparation creates no
+extracted files, does not start a guest and has no authority over writable profile
+paths. Failure and cancellation before publication leave existing progress intact.
+
+Android M4-05 retains platform document URIs and grants. Qualify a bounded
+seekable input or temporary private staging under that owner before offering the
+same archive UX. The libretro frontend retains delivery and archive selection
+under M4-06, using the core's existing raw cartridge contract. The optional
+M6-19 library may discover members and cache metadata with the usual source and
+identity validation on launch. [Qualification](TESTING.md#compressed-cartridge-qualification)
 
 ### Automatic hardware configuration
 
@@ -3049,8 +3352,14 @@ boot hardware, four independent device/slot assignments, media bindings, and
 reasons or conflicts. Distinguish verified required, verified optional, observed
 incompatible, and unknown claims for each relevant revision, mode and port. A
 qualified protocol implementation, an available host route and a verified game
-claim are separate facts. Temporary exceptions use the existing exact-trigger,
-reason, regression and removal contract, with no effect on the underlying claim.
+claim are separate facts. Keep hardware facts, host capability decisions,
+verified equivalent optimizations, compatibility exceptions, and optional
+enhancements distinct. A temporary compatibility exception records exact
+applicability, provenance, reason, evidence, affected mode and build, a focused
+regression, and a removal condition. Record whether the exception changes guest
+observations and when to reconsider it. Prefer a shared fix. An exception that changes guest
+behavior requires explicit scope and consent in the effective configuration and
+replay or session agreement.
 
 **Launch policy.** Auto is the default for each hardware choice. The adapter
 supplies the values and their origins within its authority. For standalone,
@@ -3298,7 +3607,10 @@ Inspection is side-effect-free: a diagnostic peek is not a guest bus read. Mater
 
 Begin with bounded execution, redistributable cases, explicit result states and reproducible commands. Add richer traces, checkpoint comparisons and reducers when useful evidence exists. Keep expensive tracing off by default and record truncation. Shared semantics demonstrate backend agreement, not independent hardware truth.
 
-See the [full contracts and subsystem specifications](IMPLEMENTATION_PLAN.md#5-contracts-that-every-implementation-must-preserve), [dependency policy](DEPENDENCIES.md), and [development workflow](DEVELOPMENT.md).
+Record the guest time, event kind, address or resource, and relevant payload
+for selected observations. Use the [testing guide](TESTING.md#observe-the-real-contract)
+for evidence and the [subsystem plan](IMPLEMENTATION_PLAN.md#6-subsystem-implementation-specifications)
+for staged delivery.
 
 ## Content, progress and external consumers
 

@@ -100,7 +100,49 @@ pub struct Snapshot {
     cpu_stall: Option<crate::cpu_stall::CpuStall>,
 }
 
+impl Snapshot {
+    /// The checkpoint's ordinary cartridge save bytes at this boundary.
+    pub fn cartridge_save_bytes(&self) -> Option<&[u8]> {
+        cartridge_save_bytes(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())
+    }
+
+    /// The checkpoint's controller 1 memory Pak bytes.
+    pub fn cartridge_controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.cartridge_si.as_ref()?.controller_pak_contents()
+    }
+
+    /// The checkpoint's Controller Pak bytes in port 2, 3 or 4 (`port` 1–3),
+    /// or `None` without one.
+    pub fn extra_controller_pak(&self, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.cartridge_si
+            .as_ref()?
+            .extra_controller_pak_contents(port)
+    }
+
+    /// RDP state to rebuild a renderer for this checkpoint, when the snapshot
+    /// has a command interface and no submission awaiting host output.
+    pub fn rdp_state(&self) -> Option<crate::RdpStateRecord<'_>> {
+        self.dp.as_ref()?.restoration_record()
+    }
+}
+
+fn cartridge_save_bytes<'a>(
+    si: Option<&'a Si>,
+    parallel: Option<&'a ParallelSave>,
+) -> Option<&'a [u8]> {
+    si.and_then(Si::eeprom_contents)
+        .or_else(|| match parallel? {
+            ParallelSave::Sram(bytes) => Some(bytes.as_ref()),
+            ParallelSave::Flash(flash) => Some(flash.contents().as_slice()),
+        })
+}
+
 impl Machine {
+    /// The current ordinary cartridge save bytes without advancing the guest.
+    pub fn cartridge_save_bytes(&self) -> Option<&[u8]> {
+        cartridge_save_bytes(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())
+    }
+
     /// Load big-endian words into the zeroed direct-test environment.
     /// The aligned, sign-extended KSEG1 entry must point into those words.
     pub fn load_test_program(
@@ -187,7 +229,12 @@ impl Machine {
         if !physical.0.is_multiple_of(4) || cartridge.read_word(physical).is_none() {
             return Err(TestLoadError::InvalidEntry);
         }
-        Ok(Self::cartridge_profile(cartridge, entry, false, None))
+        Ok(Self::cartridge_profile(
+            Arc::new(cartridge),
+            entry,
+            false,
+            None,
+        ))
     }
 
     /// Start a cartridge test with caller-owned contents for a port-1 Controller Pak.
@@ -222,6 +269,32 @@ impl Machine {
             .expect("cartridge SI")
             .attach_rumble_pak();
         Ok(machine)
+    }
+
+    /// Start a cartridge test with a Transfer Pak in port 1, holding
+    /// `game_boy` if any, unpowered.
+    pub fn load_cartridge_test_program_with_transfer_pak(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        game_boy: Option<crate::GameBoyCartridge>,
+    ) -> Result<Self, TestLoadError> {
+        let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        let time = machine.cpu.time;
+        machine
+            .cartridge_si
+            .as_mut()
+            .expect("cartridge SI")
+            .attach_transfer_pak(game_boy, time);
+        Ok(machine)
+    }
+
+    /// The Transfer Pak in port 1: `Some(None)` when it is empty,
+    /// `Some(Some(cartridge))` with the Game Boy cartridge in it, and `None`
+    /// without a Transfer Pak. The cartridge's
+    /// [`GameBoyCartridge::save`](crate::GameBoyCartridge::save) holds its
+    /// committed battery-backed RAM.
+    pub fn cartridge_transfer_pak(&self) -> Option<Option<&crate::GameBoyCartridge>> {
+        self.cartridge_si.as_ref()?.transfer_pak()
     }
 
     /// Whether the port-1 Rumble Pak's motor runs, or `None` without a Rumble
@@ -317,7 +390,7 @@ impl Machine {
     }
 
     pub(crate) fn cartridge_profile(
-        cartridge: CartridgeImage,
+        cartridge: Arc<CartridgeImage>,
         entry: VirtualAddress,
         pal: bool,
         save_contents: Option<Box<[u8]>>,
@@ -342,7 +415,7 @@ impl Machine {
         machine.cartridge_si = Some(Si::cartridge(eeprom));
         machine.cartridge_ai = Some(Ai::cartridge(pal));
         machine.vi = Some(crate::vi::Vi::cartridge(pal));
-        machine.cartridge = Some(Arc::new(cartridge));
+        machine.cartridge = Some(cartridge);
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
         machine.mi = Some(MipsInterface::default());

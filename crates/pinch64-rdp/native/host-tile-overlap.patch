@@ -1,0 +1,309 @@
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -44,9 +44,10 @@
+ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
+                                    size_t rdram_offset_, size_t rdram_size_, size_t hidden_rdram_size,
+                                    CommandProcessorFlags flags_,
+-                                   bool host_block_enabled, bool count_host_blocks)
++                                   bool host_block_enabled, bool count_host_blocks,
++                                   bool host_tile_enabled, bool count_host_tiles)
+ 	: device(device_), rdram_offset(rdram_offset_), rdram_size(rdram_size_), flags(flags_),
+-	  renderer(*this, host_block_enabled, count_host_blocks),
++	  renderer(*this, host_block_enabled, count_host_blocks, host_tile_enabled, count_host_tiles),
+ #ifdef PARALLEL_RDP_SHADER_DIR
+ 	  timeline_worker(Granite::Global::create_thread_context(), FenceExecutor{&device, &thread_timeline_value, &renderer})
+ #else
+@@ -1237,7 +1238,7 @@
+ {
+ 	if (work.fence)
+ 	{
+-		if (work.unlock_cookie && renderer->host_block_checks_retirement())
++		if (work.unlock_cookie && renderer->host_upload_checks_retirement())
+ 		{
+ 			// Use the original unbounded wait once, while keeping its result.
+ 			if (!work.fence->wait_timeout(UINT64_MAX))
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -118,7 +118,8 @@
+ 	                 size_t rdram_size,
+ 	                 size_t hidden_rdram_size,
+ 	                 CommandProcessorFlags flags,
+-	                 bool host_block_enabled = false, bool count_host_blocks = false);
++	                 bool host_block_enabled = false, bool count_host_blocks = false,
++	                 bool host_tile_enabled = false, bool count_host_tiles = false);
+ 
+ 	~CommandProcessor();
+ 
+@@ -181,6 +182,8 @@
+ 	void invalidate_host_block_retirement() { renderer.invalidate_host_block_retirement(); }
+ 	bool host_block_probe_capable() const { return renderer.host_block_probe_capable(); }
+ 	uint64_t copied_host_blocks() const { return renderer.copied_host_blocks(); }
++	bool host_tile_probe_capable() const { return renderer.host_tile_probe_capable(); }
++	uint64_t copied_host_tiles() const { return renderer.copied_host_tiles(); }
+ 
+ 	// Sets VI register
+ 	void set_vi_register(VIRegister reg, uint32_t value);
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -39,8 +39,10 @@
+ 
+ namespace RDP
+ {
+-Renderer::Renderer(CommandProcessor &processor_, bool host_block_enabled_, bool count_host_blocks_)
+-	: processor(processor_), host_block_enabled(host_block_enabled_), count_host_blocks(count_host_blocks_)
++Renderer::Renderer(CommandProcessor &processor_, bool host_block_enabled_, bool count_host_blocks_,
++                   bool host_tile_enabled_, bool count_host_tiles_)
++	: processor(processor_), host_block_enabled(host_block_enabled_), count_host_blocks(count_host_blocks_),
++	  host_tile_enabled(host_tile_enabled_), count_host_tiles(count_host_tiles_)
+ {
+ 	active_submissions = 0;
+ }
+@@ -2397,7 +2399,7 @@
+ 	CoherencyOperation op;
+ 	op.fence = std::move(fence);
+ 	op.unlock_cookie = &active_submissions;
+-	if (host_block_enabled)
++	if (host_uploads_enabled())
+ 		host_block_submissions.fetch_add(1, std::memory_order_relaxed);
+ 	active_submissions.fetch_add(1, std::memory_order_relaxed);
+ 	processor.enqueue_coherency_operation(std::move(op));
+@@ -2409,7 +2411,7 @@
+ 	bool pending_host_visible_render_passes =
+ 			(caps.super_sample_readback ? pending_render_passes_upscaled : pending_render_passes) != 0;
+ 	bool pending_upscaled_passes = pending_render_passes_upscaled != 0;
+-	if (host_block_enabled && (stream.cmd || pending_host_visible_render_passes))
++	if (host_uploads_enabled() && (stream.cmd || pending_host_visible_render_passes))
+ 		host_block_armed.store(false, std::memory_order_relaxed);
+ 	pending_render_passes = 0;
+ 	pending_render_passes_upscaled = 0;
+@@ -2913,18 +2915,28 @@
+ 
+ void Renderer::set_host_block_imported(bool imported)
+ {
+-	if (host_block_enabled)
++	if (host_uploads_enabled())
+ 		host_block_imported.store(imported, std::memory_order_relaxed);
+ }
+ 
+-bool Renderer::host_block_checks_retirement() const
++bool Renderer::host_upload_checks_retirement() const
+ {
+-	return host_block_enabled && host_block_imported.load(std::memory_order_relaxed);
++	return host_uploads_enabled() && host_block_imported.load(std::memory_order_relaxed);
+ }
+ 
+ bool Renderer::host_block_probe_capable() const
+ {
+-	if (!host_block_checks_retirement() || !is_host_coherent || rdram_offset != 0 ||
++	return host_block_enabled && host_upload_probe_capable();
++}
++
++bool Renderer::host_tile_probe_capable() const
++{
++	return host_tile_enabled && host_upload_probe_capable();
++}
++
++bool Renderer::host_upload_probe_capable() const
++{
++	if (!host_upload_checks_retirement() || !is_host_coherent || rdram_offset != 0 ||
+ 	    !rdram || !tmem || caps.upscaling != 1 || caps.super_sample_readback ||
+ 	    debug_channel || processor.dump_writer)
+ 		return false;
+@@ -2942,7 +2954,7 @@
+ 
+ void Renderer::arm_host_block_after_idle()
+ {
+-	if (!host_block_enabled)
++	if (!host_uploads_enabled())
+ 		return;
+ 	// The FIFO marker is observed after all earlier queued fences. Require a
+ 	// tracked GPU retirement after the last scanout, rebuild or unknown work.
+@@ -2951,12 +2963,12 @@
+ 	                     host_block_epoch_start.load(std::memory_order_relaxed) &&
+ 	                     active_submissions.load(std::memory_order_relaxed) == 0 &&
+ 	                     !host_block_retirement_failed.load(std::memory_order_relaxed);
+-	host_block_armed.store(retired && host_block_probe_capable(), std::memory_order_release);
++	host_block_armed.store(retired && host_upload_probe_capable(), std::memory_order_release);
+ }
+ 
+ void Renderer::invalidate_host_block_retirement()
+ {
+-	if (!host_block_enabled)
++	if (!host_uploads_enabled())
+ 		return;
+ 	host_block_armed.store(false, std::memory_order_relaxed);
+ 	host_block_epoch_start.store(host_block_submissions.load(std::memory_order_relaxed),
+@@ -2974,7 +2986,12 @@
+ 	return host_block_copies.load(std::memory_order_relaxed);
+ }
+ 
+-bool Renderer::try_host_block()
++uint64_t Renderer::copied_host_tiles() const
++{
++	return host_tile_copies.load(std::memory_order_relaxed);
++}
++
++bool Renderer::try_host_upload()
+ {
+ 	if (stream.cmd || pending_render_passes || pending_render_passes_upscaled ||
+ 	    sync_indices_needs_flush || active_submissions.load(std::memory_order_relaxed) ||
+@@ -2984,7 +3001,14 @@
+ 		return false;
+ 
+ 	const auto &upload = stream.tmem_upload_infos.front();
+-	if (upload.mode != int32_t(UploadMode::Block) || upload.height != 1 ||
++	if (upload.mode == int32_t(UploadMode::Block))
++		return host_block_enabled && try_host_block(upload);
++	return host_tile_enabled && upload.mode == int32_t(UploadMode::Tile) && try_host_tile(upload);
++}
++
++bool Renderer::try_host_block(const UploadInfo &upload)
++{
++	if (upload.height != 1 ||
+ 	    upload.tmem_stride_words != 0 || upload.vram_size != int32_t(TextureSize::Bpp16) ||
+ 	    upload.tmem_size != int32_t(TextureSize::Bpp16) || upload.tmem_fmt == int32_t(TextureFormat::YUV) ||
+ 	    upload.width <= 0 || upload.width > 2048 || (upload.width & 3) ||
+@@ -3028,6 +3052,67 @@
+ 	return true;
+ }
+ 
++bool Renderer::try_host_tile(const UploadInfo &upload)
++{
++	if (!stream.last_upload_image_is_rgba || upload.tmem_fmt != int32_t(TextureFormat::RGBA) ||
++	    upload.vram_size != int32_t(TextureSize::Bpp16) || upload.tmem_size != int32_t(TextureSize::Bpp16) ||
++	    upload.width <= 0 || upload.width > 2048 || (upload.width & 3) ||
++	    upload.width != upload.vram_effective_width ||
++	    upload.height < 2 || upload.height > 2048 / upload.width ||
++	    upload.tmem_stride_words != upload.width || upload.dxt != 0 ||
++	    upload.vram_width <= 0 || upload.vram_width >= upload.width || (upload.vram_width & 3) ||
++	    upload.vram_addr < 0 || (upload.vram_addr & 7) ||
++	    upload.tmem_offset < 0 || (upload.tmem_offset & 7))
++		return false;
++
++	const size_t row_bytes = size_t(upload.width) * 2;
++	const size_t source_pitch = size_t(upload.vram_width) * 2;
++	const size_t rows = size_t(upload.height);
++	const size_t source_size = source_pitch * (rows - 1) + row_bytes;
++	const size_t target_size = row_bytes * rows;
++	const auto source_offset = size_t(upload.vram_addr);
++	const auto target_offset = size_t(upload.tmem_offset);
++	if (source_offset + source_size > rdram_size || target_offset + target_size > 0x1000)
++		return false;
++
++	const auto *source = static_cast<const uint8_t *>(
++		device->map_host_buffer(*rdram, Vulkan::MEMORY_ACCESS_READ_BIT, source_offset, source_size));
++	if (!source)
++		return false;
++	auto *target = static_cast<uint8_t *>(
++		device->map_host_buffer(*tmem, Vulkan::MEMORY_ACCESS_WRITE_BIT, target_offset, target_size));
++	if (!target)
++	{
++		device->unmap_host_buffer(*rdram, Vulkan::MEMORY_ACCESS_READ_BIT, source_offset, source_size);
++		return false;
++	}
++
++	// tmem_update.comp derives Tile Y from the destination pitch, not the
++	// source pitch. Packed rows write disjoint TMEM even when source reads
++	// repeat bytes. On odd rows the shader exchanges the two words of each
++	// qword. Both buffers already use the same little-endian word layout.
++	for (size_t row = 0; row < rows; ++row)
++	{
++		const auto *src = source + row * source_pitch;
++		auto *dst = target + row * row_bytes;
++		if ((row & 1) == 0)
++			std::memcpy(dst, src, row_bytes);
++		else
++		{
++			for (size_t offset = 0; offset < row_bytes; offset += 8)
++			{
++				std::memcpy(dst + offset, src + offset + 4, 4);
++				std::memcpy(dst + offset + 4, src + offset, 4);
++			}
++		}
++	}
++	device->unmap_host_buffer(*rdram, Vulkan::MEMORY_ACCESS_READ_BIT, source_offset, source_size);
++	device->unmap_host_buffer(*tmem, Vulkan::MEMORY_ACCESS_WRITE_BIT, target_offset, target_size);
++	if (count_host_tiles)
++		host_tile_copies.fetch_add(1, std::memory_order_relaxed);
++	return true;
++}
++
+ void Renderer::flush_queues()
+ {
+ 	if (stream.tmem_upload_infos.empty() && stream.span_info_jobs.empty())
+@@ -3037,8 +3122,8 @@
+ 		return;
+ 	}
+ 
+-	if (host_block_enabled && host_block_armed.exchange(false, std::memory_order_acquire) &&
+-	    try_host_block())
++	if (host_uploads_enabled() && host_block_armed.exchange(false, std::memory_order_acquire) &&
++	    try_host_upload())
+ 	{
+ 		// No draw uses this pass's transient TMEM instances. A later queue
+ 		// submission sees the host write to the ordinary TMEM buffer.
+@@ -3603,6 +3688,8 @@
+ 
+ 	upload.inv_tmem_stride_words = 1.0f / float(upload.tmem_stride_words);
+ 
++	if (host_tile_enabled)
++		stream.last_upload_image_is_rgba = info.fmt == TextureFormat::RGBA;
+ 	stream.tmem_upload_infos.push_back(upload);
+ 	if (stream.tmem_upload_infos.size() + 1 >= Limits::MaxTMEMInstances)
+ 		flush_queues();
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -97,7 +97,8 @@
+ class Renderer : public Vulkan::DebugChannelInterface
+ {
+ public:
+-	explicit Renderer(CommandProcessor &processor, bool host_block_enabled = false, bool count_host_blocks = false);
++	explicit Renderer(CommandProcessor &processor, bool host_block_enabled = false, bool count_host_blocks = false,
++	                  bool host_tile_enabled = false, bool count_host_tiles = false);
+ 	~Renderer();
+ 	void set_device(Vulkan::Device *device);
+ 
+@@ -150,7 +151,9 @@
+ 	void invalidate_host_block_retirement();
+ 	bool host_block_probe_capable() const;
+ 	uint64_t copied_host_blocks() const;
+-	bool host_block_checks_retirement() const;
++	bool host_tile_probe_capable() const;
++	uint64_t copied_host_tiles() const;
++	bool host_upload_checks_retirement() const;
+ 	void fail_host_block_retirement();
+ 
+ 	int resolve_shader_define(const char *name, const char *define) const;
+@@ -236,6 +239,8 @@
+ 		StreamCache<SpanInterpolationJob, Limits::MaxSpanSetups> span_info_jobs;
+ 
+ 		std::vector<UploadInfo> tmem_upload_infos;
++		// Read only when exactly one normalized descriptor is queued.
++		bool last_upload_image_is_rgba = false;
+ 		unsigned max_shaded_tiles = 0;
+ 		Vulkan::CommandBufferHandle cmd;
+ 	} stream;
+@@ -427,15 +432,22 @@
+ 	void enqueue_fence_wait(Vulkan::Fence fence);
+ 	uint64_t last_submit_ns = 0;
+ 
+-	bool try_host_block();
++	bool host_uploads_enabled() const { return host_block_enabled || host_tile_enabled; }
++	bool host_upload_probe_capable() const;
++	bool try_host_upload();
++	bool try_host_block(const UploadInfo &upload);
++	bool try_host_tile(const UploadInfo &upload);
+ 	const bool host_block_enabled;
+ 	const bool count_host_blocks;
++	const bool host_tile_enabled;
++	const bool count_host_tiles;
+ 	std::atomic_bool host_block_imported{false};
+ 	std::atomic_bool host_block_armed{false};
+ 	std::atomic_bool host_block_retirement_failed{false};
+ 	std::atomic_uint64_t host_block_submissions{0};
+ 	std::atomic_uint64_t host_block_epoch_start{0};
+ 	std::atomic_uint64_t host_block_copies{0};
++	std::atomic_uint64_t host_tile_copies{0};
+ 
+ 	std::mutex idle_lock;
+ };

@@ -9,6 +9,8 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 
+mod local_vector_runs;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RspExit {
     Halted,
@@ -33,6 +35,23 @@ pub(crate) trait DpcPort {
     fn write(&mut self, register: u32, value: u32, dmem: &SpLocalMemory) -> bool;
     /// Whether a submission's RDRAM effects await the host.
     fn output_pending(&self) -> bool;
+}
+
+/// A local issue prefix checks the live opcode before using this port.
+struct NoLocalDpc;
+
+impl DpcPort for NoLocalDpc {
+    fn read(&mut self, _: u32) -> Option<u32> {
+        unreachable!("local RSP slice excludes COP0 reads")
+    }
+
+    fn write(&mut self, _: u32, _: u32, _: &SpLocalMemory) -> bool {
+        unreachable!("local RSP slice excludes COP0 writes")
+    }
+
+    fn output_pending(&self) -> bool {
+        unreachable!("local RSP slice cannot submit output")
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,7 +120,7 @@ impl Rsp {
     const PC_MASK: u16 = 0x0ffc;
     const STEP_COMMANDS: u32 = 0x60;
     const SP_REGISTER_BASE: u32 = 0x0404_0000;
-    const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
+    pub(crate) const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
 
@@ -223,6 +242,11 @@ impl Rsp {
         self.dma.active()
     }
 
+    #[cfg(feature = "rdp-output-window")]
+    pub(crate) fn due_dma_beat(&self) -> Option<(PhysicalAddress, bool)> {
+        self.dma.due_beat()
+    }
+
     pub(crate) fn advance_dma(
         &mut self,
         dram: &mut [u8],
@@ -260,11 +284,16 @@ impl Rsp {
     }
 
     pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+        self.cpu_clock_instruction(self.memory.instruction(self.pc), dpc)
+    }
+
+    fn cpu_clock_instruction(
+        &mut self,
+        word: u32,
+        dpc: &mut dyn DpcPort,
+    ) -> Result<(), ExecutionExit> {
         // An interlock or a taken branch's idle cycle uses this tick.
-        if self
-            .pipeline
-            .wait(Operands::decode(self.memory.instruction(self.pc)))
-        {
+        if self.pipeline.wait(Operands::decode(word)) {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
             };
@@ -279,6 +308,66 @@ impl Rsp {
             .map_err(|UnsupportedInstruction { pc, word }| {
                 ExecutionExit::RspUnsupportedInstruction { pc, word }
             })
+    }
+
+    pub(crate) fn local_clock_ready(&self) -> bool {
+        matches!(
+            self.clock,
+            ExecutionClock::CpuRetirement {
+                tick_pending: false
+            }
+        ) && !self.halted
+            && !self.single_step
+            && !self.dma_active()
+    }
+
+    /// Advance the local prefix of an idle CPU window. The caller already
+    /// bounded time and established that the CPU and devices cannot observe it.
+    pub(crate) fn run_local_clocks(
+        &mut self,
+        now: GuestTime,
+        limit: u64,
+    ) -> (u64, Option<ExecutionExit>) {
+        self.run_local_clocks_mode::<true>(now, limit)
+    }
+
+    // Tests also instantiate the ordinary single-issue path.
+    fn run_local_clocks_mode<const BATCH_VECTORS: bool>(
+        &mut self,
+        now: GuestTime,
+        limit: u64,
+    ) -> (u64, Option<ExecutionExit>) {
+        debug_assert!(self.local_clock_ready());
+        let first_phase = (now.ticks() % 3 + 1) % 3;
+        let mut next = if first_phase == 1 { 2 } else { 1 };
+        let mut step = if first_phase == 0 { 2 } else { 1 };
+        while next <= limit {
+            let mut word = self.memory.instruction(self.pc);
+            if BATCH_VECTORS
+                && local_vector_runs::vector_compute(word)
+                && limit - next >= 3
+                && self.resume_pc.is_none()
+                && !self.taken_slot
+                && self.pipeline.empty_issues_ready()
+            {
+                let Some(fallback) = self.try_local_vector_run(word, &mut next, &mut step, limit)
+                else {
+                    break;
+                };
+                word = fallback;
+            }
+            // COP0 accesses SP status/DMA and the time-sensitive DPC port.
+            // BREAK can halt and request an external interrupt.
+            if word >> 26 == 0x10 || word >> 26 == 0 && word & 63 == 0x0d {
+                return (next - 1, None);
+            }
+            if let Err(exit) = self.cpu_clock_instruction(word, &mut NoLocalDpc) {
+                return (next, Some(exit));
+            }
+            next += step;
+            step = 3 - step;
+        }
+        (limit, None)
     }
 
     pub(crate) fn manually_clocked(&self) -> bool {

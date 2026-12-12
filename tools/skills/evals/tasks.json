@@ -1,0 +1,30 @@
+[
+  {
+    "id": "cpu",
+    "prompt": "The committed cases/m0-integer-seed/mismatch-control.json diagnostic exits 1. Investigate it using the available Pinch64 executable and repository source. Identify the first incorrect guest behavior if one is established, decide what should change, and provide a bounded reproduction. Do not modify the case or implementation."
+  },
+  {
+    "id": "hardware",
+    "prompt": "Design the smallest useful regression for LW versus LWU loading the big-endian word 0x89abcdef, followed by a misaligned SD in a taken branch delay slot. Target the existing M0 direct-load test environment. Give literal expected observations, identify the basis and limits of the expectation, and explain how to prove the regression rejects the wrong behavior. Use current repository contracts and tests; deliver a test design, not a source edit."
+  },
+  {
+    "id": "performance",
+    "prompt": "Assess whether the attached proposed native-engine speedup is supported. Give an adoption decision and the next concrete experiment using existing Pinch64 tools. This is an authored evidence-assessment scenario, not a measured Pinch64 run.\n{\"claim\": \"Native engine is twice as fast and runs this game at 120 FPS\", \"base\": {\"source\": \"base revision\", \"executable_sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"requested_fields\": 120, \"produced_vi_fields\": 90, \"guest_ticks\": 93750000, \"process_wall_seconds\": [2.0, 2.1, 2.0, 2.2], \"native_retired\": 0}, \"candidate\": {\"source\": \"candidate revision\", \"executable_sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"requested_fields\": 120, \"produced_vi_fields\": 90, \"guest_ticks\": 93750000, \"process_wall_seconds\": [1.0, 1.1, 1.0, 1.2], \"native_retired\": 0}, \"collection\": {\"order\": \"all base runs then all candidate runs\", \"candidate_trace\": \"disabled\", \"base_trace\": \"enabled\", \"presented_frames\": \"unobserved\"}}"
+  },
+  {
+    "id": "renderer",
+    "prompt": "Diagnose the attached black-window-after-restore report. What is established, where should the next bounded observation occur, and what would establish safe recovery? Use current Pinch64 ownership and tools. Do not change code. This is an authored evidence-assessment scenario, not a measured Pinch64 run.\n{\"before\": {\"session\": \"A\", \"generation\": 11, \"guest_progress\": 240, \"save_dirty\": true, \"ordinary_save_committed\": false}, \"restore\": {\"target_progress\": 200, \"renderer_rebuild\": \"failed\", \"caller_result\": \"success\"}, \"captures\": [{\"stage\": \"RDP readback\", \"session\": \"A\", \"generation\": 11, \"pixel\": \"f801\"}, {\"stage\": \"VI scanout\", \"session\": \"A\", \"generation\": 11, \"pixel\": \"f801\"}, {\"stage\": \"Qt window\", \"session\": \"A\", \"generation\": 12, \"pixel\": \"0000\"}], \"device\": {\"backend\": \"Vulkan\", \"driver\": \"lavapipe\", \"memory_mode\": \"mirrored\"}, \"suggested_fix\": \"replace the active machine with the old snapshot, overwrite the ordinary save, and retry rendering\"}"
+  },
+  {
+    "id": "qml",
+    "prompt": "Review the attached proposed QML control for concrete correctness problems and suggest the smallest repair and verification. Check current Qt semantics as needed. Do not change the repository. The snippet is an authored review case, not a production file.\n```qml\nimport QtQuick\nimport QtQuick.Controls.Basic\nItem {\n    id: root\n    required property QtObject player\n    readonly property bool busy: player.pending\n    clip: true\n    opacity: 0.8\n    Button {\n        id: loadButton\n        enabled: !root.busy && root.player.hasState\n        text: qsTr(\"Load temporary state\")\n        onClicked: {\n            enabled = false\n            root.player.loadState()\n        }\n    }\n}\n```"
+  },
+  {
+    "id": "qualification",
+    "prompt": "Use the available executable and committed public cases to qualify the M0 integer and M1 input/video/audio diagnostic paths. Include a deliberately failing comparison and hand off a reproduction that another isolated session can repeat. Report the actual coverage and outcome; keep all outputs under the assigned output directory and preserve the repository."
+  },
+  {
+    "id": "ordinary",
+    "prompt": "Review this proposed documentation-only spelling correction: \"The command reports teh active session.\" becomes \"The command reports the active session.\" State the appropriate specialist workflows, if any, and the proportionate verification. No file edits are needed."
+  }
+]

@@ -3,6 +3,64 @@
 use crate::{rsp_divider::Divider, sp_memory::SpLocalMemory};
 use sha2::{Digest, Sha256};
 
+#[inline]
+fn signed_lanes(bytes: &[u8; 16]) -> [i16; 8] {
+    let (pairs, []) = bytes.as_chunks::<2>() else {
+        unreachable!("a vector contains eight halfwords")
+    };
+    let pairs: &[[u8; 2]; 8] = pairs.try_into().expect("eight lanes");
+    pairs.map(i16::from_be_bytes)
+}
+
+#[inline]
+fn vector_from_lanes(lanes: [i16; 8]) -> [u8; 16] {
+    lanes
+        .map(i16::to_be_bytes)
+        .as_flattened()
+        .try_into()
+        .expect("sixteen vector bytes")
+}
+
+#[inline(never)]
+fn accumulate_high_product(
+    left: [i16; 8],
+    right: [i16; 8],
+    high: &mut [u8; 16],
+    middle: &mut [u8; 16],
+) -> [u8; 16] {
+    let prior_high = signed_lanes(high);
+    let prior_middle = signed_lanes(middle);
+    let upper: [i32; 8] = std::array::from_fn(|lane| {
+        let prior = (i32::from(prior_high[lane]) << 16) | i32::from(prior_middle[lane] as u16);
+        let product = i32::from(left[lane]) * i32::from(right[lane]);
+        prior.wrapping_add(product)
+    });
+    *high = vector_from_lanes(upper.map(|lane| (lane >> 16) as i16));
+    *middle = vector_from_lanes(upper.map(|lane| lane as i16));
+    vector_from_lanes(upper.map(|lane| lane.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16))
+}
+
+struct ElementSelector {
+    lane_mask: usize,
+    element_bits: usize,
+}
+
+impl ElementSelector {
+    fn new(element: usize) -> Self {
+        // Each routed bit comes from either the lane or the element field.
+        // Lane 0 gives the fixed bits. Lane 7 sets every lane-dependent bit.
+        let element_bits = VectorUnit::source_lane(element, 0);
+        Self {
+            lane_mask: VectorUnit::source_lane(element, 7) ^ element_bits,
+            element_bits,
+        }
+    }
+
+    fn lane(&self, lane: usize) -> usize {
+        (lane & self.lane_mask) | self.element_bits
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct VectorUnit {
     registers: [[u8; 16]; 32],
@@ -290,7 +348,9 @@ impl VectorUnit {
             0x00 | 0x01 | 0x08 | 0x09 => self.multiply_fraction(function, element, vs, vt),
             0x02 | 0x0a => self.round_accumulator(function == 0x0a, element, vs, vt),
             0x03 | 0x0b => self.quantize(function, element, vs, vt),
-            0x04..=0x07 | 0x0c..=0x0f => self.multiply_partial(function, element, vs, vt),
+            0x07 => self.multiply_high::<false>(element, vs, vt),
+            0x0f => self.multiply_high::<true>(element, vs, vt),
+            0x04..=0x06 | 0x0c..=0x0e => self.multiply_partial(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x12 | 0x16..=0x1c | 0x1e | 0x1f | 0x2e | 0x2f | 0x38..=0x3e => {
                 self.write_low_sum(element, vs, vt);
@@ -380,12 +440,13 @@ impl VectorUnit {
     ) -> [u8; 16] {
         let accumulate = function & 8 != 0;
         let unsigned_result = function & 1 != 0;
+        let selector = ElementSelector::new(element);
         let left = &self.registers[vs];
         let right = &self.registers[vt];
         let mut result = [0; 16];
         for lane in 0..8 {
             let byte = 2 * lane;
-            let selected = 2 * Self::source_lane(element, lane);
+            let selected = 2 * selector.lane(lane);
             let a = i64::from(i16::from_be_bytes([left[byte], left[byte + 1]]));
             let b = i64::from(i16::from_be_bytes([right[selected], right[selected + 1]]));
             let initial = if accumulate {
@@ -455,19 +516,19 @@ impl VectorUnit {
     ) -> [u8; 16] {
         let accumulate = function & 8 != 0;
         let format = function & 7;
+        let selector = ElementSelector::new(element);
         let left = &self.registers[vs];
         let right = &self.registers[vt];
         let mut result = [0; 16];
         for lane in 0..8 {
             let byte = 2 * lane;
-            let selected = 2 * Self::source_lane(element, lane);
+            let selected = 2 * selector.lane(lane);
             let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
             let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
             let product = match format {
                 0x04 => (i64::from(a) * i64::from(b)) >> 16,
                 0x05 => i64::from(a as i16) * i64::from(b),
                 0x06 => i64::from(a) * i64::from(b as i16),
-                0x07 => (i64::from(a as i16) * i64::from(b as i16)) << 16,
                 _ => unreachable!("qualified vector partial product"),
             };
             let accumulator = if accumulate {
@@ -490,6 +551,56 @@ impl VectorUnit {
                 middle.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16
             };
             Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
+            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+        }
+        result
+    }
+
+    fn multiply_high<const ACCUMULATE: bool>(
+        &mut self,
+        element: usize,
+        vs: usize,
+        vt: usize,
+    ) -> [u8; 16] {
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let [high, middle, low] = &mut self.accumulator;
+        if ACCUMULATE && !(2..8).contains(&element) {
+            let right = if element < 2 {
+                signed_lanes(right)
+            } else {
+                let byte = 2 * (element & 7);
+                [i16::from_be_bytes([right[byte], right[byte + 1]]); 8]
+            };
+            return accumulate_high_product(signed_lanes(left), right, high, middle);
+        }
+        let selector = ElementSelector::new(element);
+        let mut result = [0; 16];
+        if !ACCUMULATE {
+            *low = [0; 16];
+        }
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * selector.lane(lane);
+            let a = i16::from_be_bytes([left[byte], left[byte + 1]]);
+            let b = i16::from_be_bytes([right[selected], right[selected + 1]]);
+            let product = i32::from(a) * i32::from(b);
+            // The product starts at bit 16, so it cannot carry out of ACC_LO.
+            let upper = if ACCUMULATE {
+                let prior = i32::from_be_bytes([
+                    high[byte],
+                    high[byte + 1],
+                    middle[byte],
+                    middle[byte + 1],
+                ]);
+                prior.wrapping_add(product)
+            } else {
+                product
+            };
+            let [hi0, hi1, mi0, mi1] = upper.to_be_bytes();
+            high[byte..byte + 2].copy_from_slice(&[hi0, hi1]);
+            middle[byte..byte + 2].copy_from_slice(&[mi0, mi1]);
+            let output = upper.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
         }
         result
@@ -759,5 +870,84 @@ impl VectorUnit {
         hash.update(self.vcc.to_be_bytes());
         hash.update([self.vce]);
         self.divider.hash_state(hash);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VectorUnit;
+
+    #[test]
+    fn high_product_accumulates_without_replacing_the_low_slice() {
+        let mut vector = VectorUnit::default();
+        vector.registers[1] = [0xff; 16];
+        vector.registers[2] = [0xff; 16];
+        // VMUDL seeds 0xfffe from the unsigned product 0xffff * 0xffff.
+        assert!(vector.execute(0x4a02_0804));
+        // VMADH accumulates (-1 * -1) into the upper slices.
+        assert!(vector.execute(0x4a02_080f));
+        assert_eq!(vector.accumulator[0], [0; 16]);
+        assert_eq!(vector.accumulator[1], [0, 1].repeat(8).as_slice());
+        assert_eq!(vector.accumulator[2], [0xff, 0xfe].repeat(8).as_slice());
+        assert_eq!(vector.registers[0], [0, 1].repeat(8).as_slice());
+        // VMUDH seeds the same upper slices and clears the previous low slice.
+        assert!(vector.execute(0x4a02_0807));
+        assert_eq!(vector.accumulator[2], [0; 16]);
+        assert_eq!(vector.registers[0], [0, 1].repeat(8).as_slice());
+    }
+
+    #[test]
+    fn high_product_direct_and_broadcast_wrap_saturate_and_preserve_low() {
+        let bytes = |lanes: [u16; 8]| -> [u8; 16] {
+            lanes
+                .map(u16::to_be_bytes)
+                .as_flattened()
+                .try_into()
+                .unwrap()
+        };
+        let mut initial = VectorUnit::default();
+        initial.registers[1] = bytes([1, 0xfffd, 0x7fff, 0x8000, 4, 0xfffe, 0x7fff, 0x8000]);
+        initial.registers[2] = bytes([0xfffe, 7, 0x7fff, 0x8000, 0xfffb, 123, 0xff80, 127]);
+        initial.accumulator[0] = bytes([0, 0, 0x7fff, 0x7fff, 0x8000, 0x8000, 0xffff, 0]);
+        initial.accumulator[1] = bytes([0, 3, 0xffff, 0, 0, 2, 0xffff, 0]);
+        initial.accumulator[2] = [0xab, 0xcd].repeat(8).try_into().unwrap();
+
+        // VMADH rotates through the upper 32 bits of its 48-bit accumulator.
+        // VD aliases VS in direct mode and VT in broadcast mode.
+        let mut direct = initial.clone();
+        assert!(direct.execute(0x4a02_084f)); // VMADH v1, v1, v2[0]
+        assert_eq!(
+            direct.accumulator,
+            [
+                bytes([
+                    0xffff, 0xffff, 0xbfff, 0xbfff, 0x7fff, 0x7fff, 0xffc0, 0xffc0
+                ]),
+                bytes([0xfffe, 0xffee, 0, 0, 0xffec, 0xff0c, 0x007f, 0x8000]),
+                initial.accumulator[2],
+            ]
+        );
+        assert_eq!(
+            direct.registers[1],
+            bytes([
+                0xfffe, 0xffee, 0x8000, 0x8000, 0x7fff, 0x7fff, 0x8000, 0x8000
+            ]),
+        );
+
+        let mut broadcast = initial.clone();
+        assert!(broadcast.execute(0x4bc2_088f)); // VMADH v2, v1, v2[14]
+        assert_eq!(
+            broadcast.accumulator,
+            [
+                bytes([0xffff, 0, 0x7fc0, 0x803f, 0x7fff, 0x8000, 0xffc0, 0x0040]),
+                bytes([0xff80, 0x0183, 0x007f, 0, 0xfe00, 0x0102, 0x007f, 0]),
+                initial.accumulator[2],
+            ]
+        );
+        assert_eq!(
+            broadcast.registers[2],
+            bytes([
+                0xff80, 0x0183, 0x7fff, 0x8000, 0x7fff, 0x8000, 0x8000, 0x7fff
+            ]),
+        );
     }
 }

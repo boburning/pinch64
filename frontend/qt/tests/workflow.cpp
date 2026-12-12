@@ -1,0 +1,1025 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "player.h"
+
+#include <QAccessible>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QFile>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMimeData>
+#include <QQmlApplicationEngine>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSGRendererInterface>
+#include <QSet>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QThread>
+#include <algorithm>
+
+namespace {
+QQuickItem *item(QQuickWindow *window, const char *name)
+{
+    return window->findChild<QQuickItem *>(QString::fromLatin1(name));
+}
+
+bool visibleFocus(QQuickItem *control)
+{
+    const auto *ring = control->findChild<QQuickItem *>(QStringLiteral("focusRing"));
+    return control->hasActiveFocus() && ring && ring->isVisible();
+}
+
+qsizetype nonzeroAudioBytes(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return 0;
+    const QByteArray bytes = file.readAll();
+    return std::count_if(bytes.cbegin(), bytes.cend(), [](char byte) { return byte != 0; });
+}
+
+void press(QQuickItem *button)
+{
+    QVERIFY(button && button->isVisible() && button->isEnabled());
+    auto *accessible = QAccessible::queryAccessibleInterface(button);
+    QVERIFY(accessible);
+    QCOMPARE(accessible->role(), QAccessible::Button);
+    QVERIFY(!accessible->text(QAccessible::Name).isEmpty());
+    auto *action = accessible->actionInterface();
+    QVERIFY(action && action->actionNames().contains(QAccessibleActionInterface::pressAction()));
+    action->doAction(QAccessibleActionInterface::pressAction());
+}
+
+// Read a point in the actual Qt scene graph. Compare the five useful bits of
+// each channel to the fixture's two independently specified fill colors.
+QString center(QQuickWindow *window, QQuickItem *view)
+{
+    const auto frame = window->grabWindow();
+    if (frame.isNull())
+        return {};
+    const auto point = view->mapToScene(QPointF(view->width() / 2, view->height() / 2));
+    const auto color = frame.pixelColor((point * frame.devicePixelRatio()).toPoint());
+    return QStringLiteral("%1,%2,%3").arg(color.red() >> 3).arg(color.green() >> 3).arg(color.blue() >> 3);
+}
+}
+
+class Workflow : public QObject {
+    Q_OBJECT
+
+public:
+    static void initMain()
+    {
+        // QTest sends synthetic accept/reject to the in-process Qt Quick
+        // picker. Exercise the packaged platform picker through native UI.
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    }
+
+private slots:
+    void keyboardProfile();
+    void playPauseAndReturn();
+
+private:
+    void exercise(const QTemporaryDir &profile, const QString &pcm);
+};
+
+void Workflow::keyboardProfile()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    {
+        Keyboard keys(profile.path());
+        QCOMPARE(keys.bit(Qt::Key_X), 8);
+        QCOMPARE(keys.bit(Qt::Key_Enter), 17);
+        QVERIFY(!keys.bind(8, Qt::Key_Escape).isEmpty());
+        QVERIFY(!keys.bind(18, Qt::Key_U).isEmpty());
+        QVERIFY(keys.bind(8, Qt::Key_Enter).isEmpty());
+        QCOMPARE(keys.bit(Qt::Key_Return), 8);
+        QCOMPARE(keys.bit(Qt::Key_X), 17);
+    }
+    Keyboard reopened(profile.path());
+    Keyboard stale(profile.path());
+    QCOMPARE(reopened.bit(Qt::Key_Enter), 8);
+    QCOMPARE(reopened.bit(Qt::Key_X), 17);
+    QVERIFY(reopened.reset().isEmpty());
+    QVERIFY(!stale.bind(8, Qt::Key_Q).isEmpty());
+    QCOMPARE(Keyboard(profile.path()).bit(Qt::Key_X), 8);
+
+    QFile file(profile.filePath(QStringLiteral("keyboard.bin")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QByteArray future = "P64KEY\x02" "<>v^TGFHXCASZIKJL\r";
+    QCOMPARE(file.write(future), future.size());
+    file.close();
+    Keyboard unknown(profile.path());
+    QVERIFY(!unknown.warning().isEmpty());
+    QVERIFY(!unknown.bind(8, Qt::Key_U).isEmpty());
+    QCOMPARE(unknown.bit(Qt::Key_X), 8);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), future);
+}
+
+void Workflow::playPauseAndReturn()
+{
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    const auto pcm = profile.filePath(QStringLiteral("playback.raw"));
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(pcm));
+    exercise(profile, pcm);
+}
+
+void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
+{
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *open = item(window, "openGameButton");
+    QVERIFY(open);
+    QTRY_VERIFY(visibleFocus(open));
+    const auto *label = qvariant_cast<QQuickItem *>(open->property("contentItem"));
+    QVERIFY(label);
+    const QColor initial = label->property("color").value<QColor>();
+    const QColor lightText(QStringLiteral("#ffffff"));
+    const QColor darkText(QStringLiteral("#24182d"));
+    QVERIFY(initial == lightText || initial == darkText);
+    press(item(window, "themeButton"));
+    QTRY_COMPARE(label->property("color").value<QColor>(), initial == lightText ? darkText : lightText);
+    open->forceActiveFocus(Qt::ShortcutFocusReason);
+    QTest::keyClick(window, Qt::Key_Space);
+    auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
+    QVERIFY(picker);
+    QTRY_VERIFY(picker->property("visible").toBool());
+    if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
+        // The Qt Quick fallback puts the picker in a separate window. Wait
+        // for the window manager to hand it the keyboard before cancelling.
+        QTRY_VERIFY(QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window);
+        QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
+    } else {
+        QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
+    }
+    QTRY_VERIFY(!picker->property("visible").toBool());
+    // The offscreen platform has no window manager to restore activation.
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+    QTRY_VERIFY(visibleFocus(open));
+    QCOMPARE(player.phase(), PlayerModel::Home);
+
+    const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    const auto archive = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE")));
+    QFile zip(archive.toLocalFile());
+    QVERIFY(zip.open(QIODevice::ReadOnly));
+    const auto originalZip = zip.readAll();
+    zip.close();
+    QFile cartridge(fixture.toLocalFile());
+    QVERIFY(cartridge.open(QIODevice::ReadOnly));
+    const auto digest = QCryptographicHash::hash(cartridge.readAll(), QCryptographicHash::Sha256).toHex();
+    cartridge.close();
+    const QString saves = profile.filePath(QStringLiteral("saves"));
+    const QString savePath = QDir(saves).filePath(QString::fromLatin1(digest) + QStringLiteral(".sav"));
+    const QString blocked = savePath + QStringLiteral(".partial");
+    const QByteArray original(32 * 1024, char(0xff));
+    QVERIFY(QDir().mkpath(blocked));
+    QFile save(savePath);
+    QVERIFY(save.open(QIODevice::WriteOnly));
+    QCOMPARE(save.write(original), original.size());
+    save.close();
+    QVERIFY(picker->setProperty("selectedFile", archive));
+    press(open);
+    QTRY_VERIFY(picker->property("visible").toBool());
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+    QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
+    QCOMPARE(player.archiveGames(), (QStringList{QStringLiteral("alternate.z64"), QStringLiteral("fill-input.z64")}));
+    auto *chooser = window->findChild<QObject *>(QStringLiteral("archiveDialog"));
+    QVERIFY(chooser);
+    QTRY_VERIFY(chooser->property("visible").toBool());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    QCOMPARE(save.readAll(), original);
+    save.close();
+    auto *dropArea = item(window, "cartridgeDrop");
+    QVERIFY(dropArea && dropArea->isVisible());
+    const QPointF dropPoint = dropArea->mapToScene(dropArea->boundingRect().center()).toPoint();
+    QMimeData fileDrag;
+    fileDrag.setUrls({fixture, fixture});
+    QDragEnterEvent multiple(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(window, &multiple);
+    QVERIFY(!multiple.isAccepted());
+    QDragLeaveEvent leaveMultiple;
+    QGuiApplication::sendEvent(window, &leaveMultiple);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+
+    fileDrag.setUrls({fixture});
+    QDragEnterEvent moveOnly(dropPoint, Qt::MoveAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(window, &moveOnly);
+    QVERIFY(!moveOnly.isAccepted());
+    QDragLeaveEvent leaveMove;
+    QGuiApplication::sendEvent(window, &leaveMove);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+
+    fileDrag.setUrls({archive});
+    const auto actions = Qt::CopyAction | Qt::MoveAction;
+    QDragEnterEvent enter(dropPoint, actions, &fileDrag, Qt::LeftButton, Qt::ShiftModifier);
+    enter.setDropAction(Qt::MoveAction);
+    QGuiApplication::sendEvent(window, &enter);
+    QVERIFY(enter.isAccepted());
+    QCOMPARE(enter.dropAction(), Qt::CopyAction);
+    QDragMoveEvent move(dropPoint, actions, &fileDrag, Qt::LeftButton, Qt::ShiftModifier);
+    move.setDropAction(Qt::MoveAction);
+    QGuiApplication::sendEvent(window, &move);
+    QVERIFY(move.isAccepted());
+    QCOMPARE(move.dropAction(), Qt::CopyAction);
+    QDropEvent drop(dropPoint, actions, &fileDrag, Qt::LeftButton, Qt::ShiftModifier);
+    drop.setDropAction(Qt::MoveAction);
+    QGuiApplication::sendEvent(window, &drop);
+    QVERIFY(drop.isAccepted());
+    QCOMPARE(drop.dropAction(), Qt::CopyAction);
+    QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
+    QTRY_VERIFY(chooser->property("visible").toBool());
+    auto *games = item(window, "archiveGames");
+    QTRY_VERIFY(games && games->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 1);
+    press(item(window, "openArchiveGame"));
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.gameName(), QStringLiteral("fill-input.z64"));
+    // Open stays a Home action. A second source cannot interrupt live progress.
+    player.openGame(archive);
+    QCOMPARE(player.phase(), PlayerModel::Playing);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(zip.open(QIODevice::ReadOnly));
+    QCOMPARE(zip.readAll(), originalZip);
+    zip.close();
+    QVERIFY(!player.expansionActive());
+    QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
+    QVERIFY(player.cartridgeSave());
+    auto *view = item(window, "gameView");
+    QVERIFY(view);
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+#ifndef Q_OS_WIN
+    QTRY_VERIFY(nonzeroAudioBytes(pcm) > 0);
+    // Deliberately block Qt beyond the host's maximum queued PCM, then check
+    // that the actual SDL sink still receives non-silent guest audio.
+    QThread::msleep(300);
+    const auto queuedBefore = nonzeroAudioBytes(pcm);
+    QThread::msleep(100);
+    QVERIFY(nonzeroAudioBytes(pcm) > queuedBefore);
+#else
+    Q_UNUSED(pcm);
+#endif
+    QTest::keyPress(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    // Leave the other window mapped after switching back. Closing it during
+    // the focus test would also request activation changes from the WM.
+    QWindow other;
+    if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
+        other.resize(160, 90);
+        other.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&other));
+        other.requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), &other);
+        QTest::keyRelease(&other, Qt::Key_X);
+        QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+        window->requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+        QTRY_VERIFY(view->hasActiveFocus());
+        QCOMPARE(center(window, view), QStringLiteral("31,0,0"));
+        QTest::keyPress(window, Qt::Key_X);
+        QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    }
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto pausedAt = player.guestTicks();
+    auto *resume = item(window, "resumeButton");
+    QTRY_VERIFY(resume && visibleFocus(resume));
+    auto *accessibleResume = QAccessible::queryAccessibleInterface(resume);
+    QVERIFY(accessibleResume);
+    int pauseDialogs = 0;
+    for (auto *ancestor = accessibleResume->parent(); ancestor; ancestor = ancestor->parent()) {
+        if (ancestor->role() == QAccessible::Dialog) {
+            if (QAccessible::isActive())
+                QCOMPARE(ancestor->text(QAccessible::Name), QStringLiteral("Game paused"));
+            ++pauseDialogs;
+        }
+    }
+    QCOMPARE(pauseDialogs, 1);
+    QTest::keyRelease(window, Qt::Key_X);
+    window->resize(640, 440);
+    QTRY_COMPARE(view->width(), 640);
+    QCOMPARE(player.guestTicks(), pausedAt);
+    QTest::keyClick(window, Qt::Key_Escape, Qt::ShiftModifier);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_VERIFY(player.guestTicks() > pausedAt);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+
+    QTest::keyClick(window, Qt::Key_F11);
+    QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_F11);
+    QTRY_COMPARE(window->visibility(), QWindow::Windowed);
+
+    window->setPersistentSceneGraph(false);
+    window->setPersistentGraphics(false);
+    window->hide();
+    QTRY_VERIFY(!window->isExposed());
+    window->releaseResources();
+    if (window->rendererInterface()->graphicsApi() != QSGRendererInterface::Software)
+        QTRY_VERIFY(!window->isSceneGraphInitialized());
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QTRY_VERIFY(visibleFocus(resume));
+    auto *controllers = item(window, "controllersButton");
+    press(controllers);
+    auto *closeControllers = item(window, "closeControllerDialog");
+    QTRY_VERIFY(closeControllers && visibleFocus(closeControllers));
+    const auto assignments = player.gamepadRevision();
+    QVERIFY(!player.swapGamepads(0, 0, assignments));
+    QCOMPARE(player.gamepadRevision(), assignments);
+    player.controllerCommand(PlayerModel::TogglePause);
+    QTRY_VERIFY(visibleFocus(controllers));
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    press(controllers);
+    QTRY_VERIFY(visibleFocus(closeControllers));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(visibleFocus(controllers));
+    auto *padButton = item(window, "gamepadButtonsButton");
+    press(padButton);
+    QTRY_VERIFY(!resume->isEnabled());
+    auto *covered = QAccessible::queryAccessibleInterface(resume);
+    QVERIFY(covered && covered->state().disabled);
+    if (auto *action = covered->actionInterface())
+        action->doAction(QAccessibleActionInterface::pressAction());
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    const auto padFocus = [&](QString name) {
+        QTRY_COMPARE(window->activeFocusItem()->objectName(), name);
+        QTRY_VERIFY(visibleFocus(window->activeFocusItem()));
+    };
+    padFocus(QStringLiteral("closeGamepadDialog"));
+    player.controllerCommand(PlayerModel::NextControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("gamepadPort2"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("stickDeadZone"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("stickFullTravel"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("resetStick"));
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("gamepadBinding0"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("gamepadSource0"));
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("gamepadSource1"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("gamepadBinding0"));
+    QCOMPARE(player.padSource(1, 0), 1);
+    QCOMPARE(player.padSource(1, 1), 0);
+    QCOMPARE(player.padSource(0, 0), 0);
+    QCOMPARE(player.stickValue(0, false), 12);
+    QCOMPARE(player.stickValue(0, true), 127);
+    QCOMPARE(player.stickValue(1, false), 24);
+    QCOMPARE(player.stickValue(1, true), 111);
+    QVERIFY(!player.changeStick(1, 256, 127).isEmpty());
+    {
+        PlayerModel reopened(profile.path(), {});
+        QCOMPARE(reopened.stickValue(1, false), 24);
+        QCOMPARE(reopened.stickValue(1, true), 111);
+        QVERIFY(!reopened.changeStick(1, 12, 127).isEmpty());
+        QCOMPARE(reopened.padSource(1, 0), 1);
+        QCOMPARE(reopened.padSource(1, 1), 0);
+        QVERIFY(!reopened.resetPad(1).isEmpty()); // Home cannot edit a playing profile.
+    }
+    player.controllerCommand(PlayerModel::PreviousControl);
+    player.controllerCommand(PlayerModel::PreviousControl);
+    player.controllerCommand(PlayerModel::PreviousControl);
+    player.controllerCommand(PlayerModel::PreviousControl);
+    player.controllerCommand(PlayerModel::PreviousControl);
+    padFocus(QStringLiteral("resetGamepadButtons"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("gamepadBackButton"));
+    player.controllerCommand(PlayerModel::PreviousControl);
+    padFocus(QStringLiteral("confirmResetGamepadButtons"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("resetGamepadButtons"));
+    QCOMPARE(player.padSource(1, 0), 0);
+    QCOMPARE(player.stickValue(1, false), 24);
+    player.controllerCommand(PlayerModel::NextControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("resetStick"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QCOMPARE(player.stickValue(1, false), 12);
+    QCOMPARE(player.stickValue(1, true), 127);
+    QTest::keyClick(window, Qt::Key_Escape);
+    padFocus(QStringLiteral("gamepadPort2"));
+    player.controllerCommand(PlayerModel::TogglePause);
+    QTRY_VERIFY(visibleFocus(padButton));
+    auto *keyboard = item(window, "keyboardButton");
+    press(keyboard);
+    auto *done = item(window, "closeKeyboard");
+    QTRY_VERIFY(done && visibleFocus(done));
+    // Repeater delegates are visual children. Navigate through the menu.
+    QSet<QQuickItem *> visited;
+    do {
+        visited.insert(window->activeFocusItem());
+        player.controllerCommand(PlayerModel::NextControl);
+        QVERIFY(window->activeFocusItem() && !visited.contains(window->activeFocusItem()));
+    } while (window->activeFocusItem()->objectName() != QStringLiteral("keyboardBinding8"));
+    press(window->activeFocusItem());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(visibleFocus(window->activeFocusItem()));
+    press(window->activeFocusItem());
+    QTest::keyClick(window, Qt::Key_C);
+    QTRY_COMPARE(player.keyBit(Qt::Key_C), 8);
+    QCOMPARE(player.keyBit(Qt::Key_X), 9);
+    QCOMPARE(Keyboard(profile.path()).bit(Qt::Key_C), 8);
+    press(done);
+    QTRY_VERIFY(visibleFocus(keyboard));
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyPress(window, Qt::Key_C);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    QTest::keyRelease(window, Qt::Key_C);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(visibleFocus(resume));
+    press(keyboard);
+    QTRY_VERIFY(visibleFocus(done));
+    press(item(window, "resetKeys"));
+    QTRY_COMPARE(player.keyBit(Qt::Key_X), 8);
+    press(done);
+    QTRY_VERIFY(visibleFocus(keyboard));
+    press(resume);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    auto *returnButton = item(window, "returnButton");
+    QVERIFY(player.saveBlocked());
+    press(returnButton);
+    QTRY_VERIFY(player.returnFailed());
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+
+    auto *progressButton = item(window, "progressButton");
+    press(progressButton);
+    auto *captureState = item(window, "captureStateButton");
+    auto *loadState = item(window, "loadStateButton");
+    auto *closeProgress = item(window, "closeProgressButton");
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    QVERIFY(captureState);
+    player.controllerCommand(PlayerModel::NextControl);
+    QTRY_VERIFY(visibleFocus(captureState));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
+    const auto blockedTicks = player.guestTicks();
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::SavePending);
+    QCOMPARE(player.guestTicks(), blockedTicks);
+    press(closeProgress);
+    QTRY_VERIFY(visibleFocus(progressButton));
+
+    auto *diagnostics = item(window, "pauseDiagnosticButton");
+    press(diagnostics);
+    auto *preview = item(window, "reportPreview");
+    QTRY_VERIFY(preview && preview->isVisible());
+    const auto report = preview->property("text").toString();
+    const auto object = QJsonDocument::fromJson(report.toUtf8()).object();
+    QCOMPARE(object.value("schema").toInt(), 1);
+    QCOMPARE(object.value("scope").toString(), QStringLiteral("pinch64-qt-player"));
+    QCOMPARE(object.value("outcome").toString(), QStringLiteral("error"));
+    QCOMPARE(object.value("failure_category").toString(), QStringLiteral("write_save"));
+    const auto session = object.value("session").toObject();
+    QCOMPARE(session.value("active_memory_mib").toInt(), 4);
+    QVERIFY(session.value("save_blocked").toBool());
+    const auto audio = session.value("audio_producer").toObject();
+    QVERIFY(audio.value("batches").toInteger() > 0);
+    QVERIFY(audio.value("peak_queued_frames").toInteger() > 0);
+    QVERIFY(audio.value("peak_queued_frames").toInteger() <= 12000);
+    QVERIFY(audio.value("unavailable_batches").toInteger(-1) >= 0);
+    QVERIFY(audio.value("dry_restarts").toInteger(-1) >= 0);
+    QVERIFY(audio.value("dropped_frames").toInteger(-1) >= 0);
+    const auto pulls = session.value("audio_callback").toObject();
+    QCOMPARE(pulls.size(), 5);
+    const auto shortPulls = pulls.value("short_pulls").toInteger(-1);
+    QVERIFY(shortPulls >= 0);
+    QVERIFY(pulls.value("missing_frames").toInteger(-1) >= shortPulls);
+    QVERIFY(pulls.value("low_after_pull").toInteger(-1) >= shortPulls);
+    QVERIFY(pulls.value("requests").toInteger(-1) >= pulls.value("low_after_pull").toInteger());
+#ifndef Q_OS_WIN
+    QVERIFY(pulls.value("requests").toInteger() > 0);
+#endif
+    QVERIFY(pulls.value("low_at_step_start").toInteger(-1) >= 0);
+    const auto pacing = session.value("worker_pacing").toObject();
+    QCOMPARE(pacing.size(), 7);
+    for (const auto *key : {"requests", "late_requests", "rebases", "max_late_ns", "work_ns",
+                           "requested_wait_ns", "elapsed_wait_ns"}) {
+        QVERIFY2(pacing.value(QLatin1StringView(key)).toInteger(-1) >= 0, key);
+    }
+    const auto requests = pacing.value("requests").toInteger();
+    const auto lateRequests = pacing.value("late_requests").toInteger();
+    QVERIFY(player.fields() > 0);
+    QVERIFY(qulonglong(requests) >= player.fields());
+    QVERIFY(requests >= lateRequests);
+    QVERIFY(lateRequests >= pacing.value("rebases").toInteger());
+    QVERIFY(pacing.value("work_ns").toInteger() > 0);
+    QFile executable(QCoreApplication::applicationFilePath());
+    QVERIFY(executable.open(QIODevice::ReadOnly));
+    const auto buildHash = QCryptographicHash::hash(executable.readAll(), QCryptographicHash::Sha256).toHex();
+    QCOMPARE(object.value("build").toObject().value("executable_sha256").toString(), QString::fromLatin1(buildHash));
+    QVERIFY(!report.contains(profile.path()));
+    QVERIFY(!report.contains(fixture.fileName()));
+    QVERIFY(!report.contains(QString::fromLatin1(digest)));
+
+    QFile exportFile(profile.filePath(QStringLiteral("diagnostics.json")));
+    QCOMPARE(player.saveDiagnostic(QUrl::fromLocalFile(exportFile.fileName()), report), PlayerModel::ReportSaved);
+    QVERIFY(exportFile.open(QIODevice::ReadOnly));
+    QCOMPARE(exportFile.readAll(), report.toUtf8());
+    exportFile.close();
+    QCOMPARE(player.saveDiagnostic(QUrl::fromLocalFile(exportFile.fileName()), QStringLiteral("{}")),
+        PlayerModel::ReportAlreadyExists);
+    QVERIFY(exportFile.open(QIODevice::ReadOnly));
+    QCOMPARE(exportFile.readAll(), report.toUtf8());
+    exportFile.close();
+    QCOMPARE(player.saveDiagnostic(QUrl::fromLocalFile(save.fileName()), report), PlayerModel::ReportNeedsJson);
+    QCOMPARE(player.saveDiagnostic(QUrl::fromLocalFile(profile.filePath(QStringLiteral("missing/report.json"))), report),
+        PlayerModel::ReportWriteError);
+    player.controllerCommand(PlayerModel::TogglePause);
+    QTRY_VERIFY(visibleFocus(diagnostics));
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
+    const auto reopenedReport = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
+    QCOMPARE(reopenedReport.value("session").toObject().value("worker_pacing").toObject(), pacing);
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(visibleFocus(diagnostics));
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    QCOMPARE(save.readAll(), original);
+    save.close();
+    QVERIFY(QDir().rmdir(blocked));
+    // A different writer changed a previously valid SRAM image while paused.
+    auto external = original;
+    external[128] = 42;
+    QVERIFY(save.open(QIODevice::WriteOnly));
+    QCOMPARE(save.write(external), external.size());
+    save.close();
+    press(returnButton);
+    QTRY_VERIFY(player.saveConflict());
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(player.problem().contains(QDir::toNativeSeparators(savePath)));
+    const QString conflictReport = player.diagnosticReport(window);
+    QVERIFY(conflictReport.contains(QStringLiteral("save_conflict")));
+    QVERIFY(!conflictReport.contains(QString::fromLatin1(digest)));
+    QVERIFY(!conflictReport.contains(profile.path()));
+    const QString preserved = profile.filePath(QStringLiteral("external.sav"));
+    QVERIFY(QFile::rename(savePath, preserved));
+    press(returnButton);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!player.saveConflict());
+    const auto homeReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+    QVERIFY(!homeReport.value("session").toObject().contains("worker_pacing"));
+    QFile externalFile(preserved);
+    QVERIFY(externalFile.open(QIODevice::ReadOnly));
+    QCOMPARE(externalFile.readAll(), external);
+    // On Windows SDL opens the disk sink exclusively. Returning Home must
+    // release it while the player remains available for another game.
+    QVERIFY(nonzeroAudioBytes(pcm) > 0);
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    auto committed = original;
+    committed.replace(0, 4, QByteArray(4, '\0')); // erased 0xffffffff + 1 on boot
+    QCOMPARE(save.readAll(), committed);
+    save.close();
+    QTRY_VERIFY(visibleFocus(open));
+    QCOMPARE(player.pending(), PlayerModel::None);
+
+    // Compact, enlarged text can leave a focused launch option below the
+    // viewport. Follow the same keyboard route a player uses from Home.
+    const auto originalFont = window->property("font");
+    auto enlargedFont = originalFont.value<QFont>();
+    enlargedFont.setPointSize(20);
+    QVERIFY(window->setProperty("font", enlargedFont));
+    window->resize(420, 400);
+    QTRY_COMPARE(window->size(), QSize(420, 400));
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(item(window, "gameSetupButton")));
+    QTest::keyClick(window, Qt::Key_Space);
+    auto *expansion = item(window, "expansionPak");
+    QVERIFY(expansion && expansion->isVisible() && expansion->isEnabled());
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(expansion->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(player.expansionRequested());
+    QVERIFY(!player.pauseOnDisconnect());
+    QTest::keyClick(window, Qt::Key_Tab);
+    auto *disconnectPause = item(window, "disconnectPause");
+    QTRY_VERIFY(disconnectPause && disconnectPause->hasActiveFocus());
+    QTRY_VERIFY(disconnectPause->property("visualFocus").toBool());
+    QTRY_VERIFY(window->contentItem()->boundingRect().contains(
+        disconnectPause->mapRectToScene(disconnectPause->boundingRect())));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(player.pauseOnDisconnect());
+    auto *pakChoice = item(window, "controllerPakChoice1");
+    QVERIFY(pakChoice && pakChoice->isVisible() && pakChoice->isEnabled());
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("controllerPresence1"));
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(pakChoice->hasActiveFocus());
+    QTRY_VERIFY(pakChoice->mapRectToScene(pakChoice->boundingRect()).right() <= window->width());
+    QTRY_VERIFY(pakChoice->mapRectToScene(pakChoice->boundingRect()).bottom() <= window->height());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(player.requestedPaks().first(), PlayerModel::ControllerPak);
+    // Follow the actual setup controls across the compact scroll area.
+    for (int port = 1; port < 4; ++port) {
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(window->activeFocusItem()->objectName(),
+                     QStringLiteral("controllerPresence%1").arg(port + 1));
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(window->activeFocusItem()->objectName(),
+                     QStringLiteral("controllerPakChoice%1").arg(port + 1));
+        QTest::keyClick(window, Qt::Key_Down);
+        if (port == 2)
+            QTest::keyClick(window, Qt::Key_Down);
+    }
+    const QList<int> modes{0, 1, 1, 1};
+    QTRY_COMPARE(player.presence(), modes);
+    const QList<int> configured{1, 1, 2, 1};
+    QTRY_COMPARE(player.requestedPaks(), configured);
+    QVERIFY(!QFile::exists(profile.filePath(QStringLiteral("setup.bin"))));
+    QTest::keyClick(window, Qt::Key_Tab);
+    auto *saveSetup = item(window, "saveSetupButton");
+    QTRY_VERIFY(saveSetup && visibleFocus(saveSetup));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(QFile::exists(profile.filePath(QStringLiteral("setup.bin"))));
+    {
+        PlayerModel reopened(profile.path(), {});
+        QVERIFY(reopened.ready() && reopened.setupWarning().isEmpty());
+        QVERIFY(reopened.expansionRequested());
+        QVERIFY(reopened.pauseOnDisconnect());
+        QCOMPARE(reopened.presence(), modes);
+        QCOMPARE(reopened.requestedPaks(), configured);
+        reopened.resetSetup();
+        QVERIFY(!reopened.expansionRequested());
+        QVERIFY(!reopened.pauseOnDisconnect());
+        QCOMPARE(reopened.presence(), QList<int>({0, 0, 0, 0}));
+        QCOMPARE(reopened.requestedPaks(), QList<int>({0, 0, 0, 0}));
+    }
+    QByteArray importedBytes(32 * 1024, char(0));
+    importedBytes[0x500] = 0x35;
+    QFile importSource(profile.filePath(QStringLiteral("backup.mpk")));
+    QVERIFY(importSource.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(importSource.write(importedBytes), importedBytes.size());
+    importSource.close();
+    const auto importUrl = QUrl::fromLocalFile(importSource.fileName());
+    auto *importPicker = window->findChild<QObject *>(QStringLiteral("cardPicker"));
+    auto *importButton = item(window, "importCardButton");
+    QVERIFY(importButton && importPicker);
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(importButton));
+    for (bool accept : {false, true}) {
+        QVERIFY(importPicker->setProperty("selectedFile", importUrl));
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(importPicker->property("visible").toBool());
+        QVERIFY(!open->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(importPicker, accept ? "accept" : "reject"));
+        if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+            window->requestActivate();
+        QTRY_VERIFY(visibleFocus(importButton));
+        QCOMPARE(QFile::exists(profile.filePath(QStringLiteral("paks/controller-1.mpk"))), accept);
+    }
+    QTRY_VERIFY(window->property("setupFeedback").toString().contains(QStringLiteral("card 1")));
+    QCOMPARE(player.requestedPaks(), configured);
+    PlayerModel retained(profile.path(), {});
+    QVERIFY(retained.expansionRequested());
+    QCOMPARE(retained.requestedPaks(), configured);
+    QVERIFY(window->setProperty("font", originalFont));
+    window->resize(640, 440);
+    player.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QVERIFY(player.expansionActive());
+    QVERIFY(player.cartridgeSave());
+    QCOMPARE(player.installedPaks(), configured);
+    player.setPresence(1, PlayerModel::Empty);
+    QCOMPARE(player.presence(), modes);
+    player.setRequestedPak(1, PlayerModel::NoPak);
+    QCOMPARE(player.requestedPaks(), configured);
+    const auto readPak = [&] {
+        QFile pak(profile.filePath(QStringLiteral("paks/controller-1.mpk")));
+        return pak.open(QIODevice::ReadOnly) ? pak.readAll() : QByteArray{};
+    };
+    QByteArray expectedPak = importedBytes;
+    QVERIFY(importSource.open(QIODevice::ReadOnly));
+    QCOMPARE(importSource.readAll(), importedBytes);
+    importSource.close();
+    expectedPak[0x7fe0] = 1;
+    QTRY_COMPARE(readPak(), expectedPak);
+    // A blue frame requires the guest to observe expanded memory and the
+    // renderer to scan out the guest's framebuffer above 4 MiB.
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(!player.hasState());
+    QVERIFY(!player.saveBlocked());
+    QVERIFY(player.problem().isEmpty());
+    QTRY_VERIFY(diagnostics->isVisible());
+    press(diagnostics);
+    QTRY_VERIFY(preview->hasActiveFocus());
+    const auto observed = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
+    QCOMPARE(observed.value("outcome").toString(), QStringLiteral("observed"));
+    const auto producer = observed.value("session").toObject().value("audio_producer").toObject();
+    QVERIFY(producer.value("batches").toInteger() > 0);
+    press(item(window, "reportCloseButton"));
+    QTRY_VERIFY(visibleFocus(diagnostics));
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(captureState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
+    const auto capturedTicks = player.guestTicks();
+    press(closeProgress);
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyPress(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    QTest::keyRelease(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(player.guestTicks() > capturedTicks);
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(loadState);
+    QTRY_COMPARE_WITH_TIMEOUT(player.stateResult(), PlayerModel::Loaded, 15000);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QCOMPARE(player.guestTicks(), capturedTicks);
+    press(closeProgress);
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyPress(window, Qt::Key_Z);
+    expectedPak[0x7fe0] = 2;
+    QTRY_COMPARE(readPak(), expectedPak);
+    QTest::keyRelease(window, Qt::Key_Z);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto pakProtectedTicks = player.guestTicks();
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::ProtectControllerPak);
+    QCOMPARE(player.guestTicks(), pakProtectedTicks);
+    QCOMPARE(readPak(), expectedPak);
+    press(captureState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
+    press(closeProgress);
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyPress(window, Qt::Key_C);
+    const auto durablePrefix = [&] {
+        QFile progress(save.fileName());
+        return progress.open(QIODevice::ReadOnly) ? progress.read(4) : QByteArray{};
+    };
+    QTRY_COMPARE(durablePrefix(), QByteArray::fromHex("00000002"));
+    QTest::keyRelease(window, Qt::Key_C);
+    QTest::keyPress(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    QTest::keyRelease(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto protectedTicks = player.guestTicks();
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::ProtectProgress);
+    QCOMPARE(player.guestTicks(), protectedTicks);
+    QCOMPARE(durablePrefix(), QByteArray::fromHex("00000002"));
+    press(closeProgress);
+    press(returnButton);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    committed[3] = 2; // expansion boot and the B press advanced the same cartridge save
+    QCOMPARE(save.readAll(), committed);
+    save.close();
+    QCOMPARE(readPak(), expectedPak);
+
+    player.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    expectedPak[0x7fe0] = 3;
+    QTRY_COMPARE(readPak(), expectedPak);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto beforeConflict = player.guestTicks();
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(captureState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
+    press(closeProgress);
+
+    auto *paks = item(window, "paksButton");
+    press(paks);
+    auto *closePaks = item(window, "closePakDialog");
+    QTRY_VERIFY(closePaks && visibleFocus(closePaks));
+    const auto choosePak = [&](int steps, QString name, int expected) {
+        for (int i = 0; i < steps; ++i)
+            player.controllerCommand(PlayerModel::NextControl);
+        QTRY_COMPARE(window->activeFocusItem()->objectName(), name);
+        QTRY_VERIFY(visibleFocus(window->activeFocusItem()));
+        player.controllerCommand(PlayerModel::ActivateControl);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        QTRY_COMPARE(player.installedPaks().first(), expected);
+        QTRY_VERIFY(visibleFocus(closePaks));
+    };
+    // The card was clean when paused, but a different writer has replaced it.
+    QFile card(profile.filePath(QStringLiteral("paks/controller-1.mpk")));
+    const QByteArray foreignCard(32 * 1024, char(0x54));
+    QVERIFY(card.open(QIODevice::WriteOnly));
+    QCOMPARE(card.write(foreignCard), foreignCard.size());
+    card.close();
+    choosePak(1, QStringLiteral("removePak1"), PlayerModel::ControllerPak);
+    QTRY_VERIFY(player.saveConflict());
+    QCOMPARE(player.guestTicks(), beforeConflict);
+    QCOMPARE(readPak(), foreignCard);
+    press(closePaks);
+    QTRY_VERIFY(visibleFocus(paks));
+    // Recover the live version while the profile still holds the foreign one.
+    auto *copyButton = item(window, "copySavesButton");
+    auto *copyPicker = window->findChild<QObject *>(QStringLiteral("saveCopyPicker"));
+    QVERIFY(copyPicker);
+    const QString destination = profile.filePath(QStringLiteral("recovery"));
+    QVERIFY(QDir().mkpath(destination));
+    QVERIFY(copyPicker->setProperty("currentFolder", QUrl::fromLocalFile(profile.path())));
+    press(copyButton);
+    QTRY_VERIFY(copyPicker->property("visible").toBool());
+    QVERIFY(QMetaObject::invokeMethod(copyPicker, "reject"));
+    QTRY_VERIFY(!copyPicker->property("visible").toBool());
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_VERIFY(visibleFocus(copyButton));
+    QVERIFY(QDir(destination).isEmpty());
+    press(copyButton);
+    QTRY_VERIFY(copyPicker->property("visible").toBool());
+    QVERIFY(copyPicker->setProperty("selectedFolder", QUrl::fromLocalFile(destination)));
+    QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_VERIFY(visibleFocus(copyButton));
+    QTRY_VERIFY(player.copyFeedback().contains(QStringLiteral("Pinch64-copy-1")));
+    const QDir copyDir(QDir(destination).filePath(QStringLiteral("Pinch64-copy-1")));
+    QVERIFY(copyDir.exists(QStringLiteral("complete")));
+    QFile recovered(copyDir.filePath(QStringLiteral("controller-1.mpk")));
+    QVERIFY(recovered.open(QIODevice::ReadOnly));
+    QCOMPARE(recovered.readAll(), expectedPak);
+    QVERIFY(copyDir.exists(QString::fromLatin1(digest) + QStringLiteral(".sav")));
+    QVERIFY(player.saveConflict());
+    QCOMPARE(readPak(), foreignCard);
+    QCOMPARE(player.guestTicks(), beforeConflict);
+    QVERIFY(QFile::rename(card.fileName(), profile.filePath(QStringLiteral("external.mpk"))));
+    press(resume);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_VERIFY(!player.saveBlocked());
+    QVERIFY(player.copyFeedback().isEmpty());
+    QTRY_COMPARE(readPak(), expectedPak);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto beforeRemoval = player.guestTicks();
+    press(paks);
+    QTRY_VERIFY(visibleFocus(closePaks));
+    choosePak(1, QStringLiteral("removePak1"), PlayerModel::NoPak);
+    QCOMPARE(player.guestTicks(), beforeRemoval);
+    QCOMPARE(readPak(), expectedPak);
+    press(closePaks);
+    QTRY_VERIFY(visibleFocus(paks));
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::DifferentPaks);
+    QCOMPARE(player.guestTicks(), beforeRemoval);
+    press(closeProgress);
+    press(resume);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_VERIFY(player.guestTicks() > beforeRemoval);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(paks);
+    QTRY_VERIFY(visibleFocus(closePaks));
+    choosePak(3, QStringLiteral("insertRumblePak1"), PlayerModel::RumblePak);
+    QCOMPARE(player.requestedPaks(), configured);
+    choosePak(1, QStringLiteral("removePak1"), PlayerModel::NoPak);
+    // Same bytes, different profile card identity. Refuse loading onto it.
+    QFile thirdCard(profile.filePath(QStringLiteral("paks/controller-3.mpk")));
+    QVERIFY(thirdCard.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(thirdCard.write(expectedPak), expectedPak.size());
+    thirdCard.close();
+    choosePak(2, QStringLiteral("insertCard3Port1"), PlayerModel::ControllerPak);
+    QCOMPARE(player.cards(), QList<int>({3, 2, 0, 4}));
+    const auto beforeWrongCard = player.guestTicks();
+    QVERIFY(player.stateResult() != PlayerModel::DifferentPaks);
+    press(closePaks);
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::DifferentPaks);
+    QCOMPARE(player.guestTicks(), beforeWrongCard);
+    press(closeProgress);
+    press(paks);
+    QTRY_VERIFY(visibleFocus(closePaks));
+    choosePak(1, QStringLiteral("removePak1"), PlayerModel::NoPak);
+    choosePak(1, QStringLiteral("insertCard1Port1"), PlayerModel::ControllerPak);
+    QCOMPARE(player.cards(), QList<int>({1, 2, 0, 4}));
+    QCOMPARE(readPak(), expectedPak);
+    press(closePaks);
+    QTRY_VERIFY(visibleFocus(paks));
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Loaded);
+    QCOMPARE(player.guestTicks(), beforeConflict);
+    press(closeProgress);
+    press(returnButton);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+
+    QVERIFY(pakChoice->isVisible() && pakChoice->isEnabled());
+    pakChoice->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(player.requestedPaks().first(), PlayerModel::RumblePak);
+    player.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.installedPaks().first(), PlayerModel::RumblePak);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(returnButton);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(readPak(), expectedPak);
+
+    auto *fourth = item(window, "controllerPresence4");
+    QVERIFY(fourth && fourth->isEnabled());
+    fourth->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(player.presence().last(), PlayerModel::Empty);
+    auto *accessory = item(window, "controllerPakChoice4");
+    QVERIFY(accessory && !accessory->isEnabled());
+    QCOMPARE(player.requestedPaks().last(), PlayerModel::ControllerPak);
+    player.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.installedPaks().last(), PlayerModel::NoPak);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(returnButton);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    fourth->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Up);
+    QTRY_VERIFY(accessory->isEnabled());
+    QTRY_COMPARE(accessory->property("currentValue").toInt(), int(PlayerModel::ControllerPak));
+
+    player.openGame(fixture);
+    // Close immediately after requesting a real open. The normal close
+    // handler must wait for open and any necessary save-aware return.
+    window->close();
+    QTRY_VERIFY_WITH_TIMEOUT(!window->isVisible(), 15000);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(player.pending(), PlayerModel::None);
+}
+
+QTEST_MAIN(Workflow)
+#include "workflow.moc"

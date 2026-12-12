@@ -59,6 +59,42 @@ pub fn fill_list(fb: u32) -> [u32; 12] {
     ]
 }
 
+fn pi_wait() -> [u32; 6] {
+    [
+        0x8d0c_0010, // poll PI_STATUS.DMA_BUSY
+        0x318c_0001,
+        0x1580_fffd,
+        0,
+        0x340c_0002,
+        0xad0c_0010, // clear the PI interrupt
+    ]
+}
+
+/// Increment the guest's first SRAM word using PI DMA through `buffer`.
+pub fn count_sram(buffer: u32) -> Vec<u32> {
+    let mut code = vec![
+        0x3c08_a460,          // lui t0, PI
+        0x3c09_0800,          // t1 = SRAM, PI address 0x0800_0000
+        0x340a_0000 | buffer, // t2 = RDRAM buffer
+        0x340b_0003,          // t3 = four bytes minus one
+        0xad0a_0000,          // PI_DRAM_ADDR
+        0xad09_0004,          // PI_CART_ADDR
+        0xad0b_000c,          // PI_WR_LEN copies SRAM to RDRAM
+    ];
+    code.extend(pi_wait());
+    code.extend([
+        0x3c0d_a000,          // t5 = uncached RDRAM
+        0x8dae_0000 | buffer, // lw t6, buffer
+        0x25ce_0001,          // addiu t6, t6, 1
+        0xadae_0000 | buffer, // sw t6, buffer
+        0xad0a_0000,          // PI_DRAM_ADDR
+        0xad09_0004,          // PI_CART_ADDR
+        0xad0b_0008,          // PI_RD_LEN copies RDRAM to SRAM
+    ]);
+    code.extend(pi_wait());
+    code
+}
+
 /// Exchange the PIF frame at RDRAM `frame` and store the PIF's reply at
 /// RDRAM `reply`.
 pub fn pif_exchange(frame: u32, reply: u32) -> Vec<u32> {
@@ -109,4 +145,49 @@ pub fn bmp_pixel(bytes: &[u8], x: usize, y: usize) -> (usize, usize, [u8; 3]) {
     let row = if height > 0 { rows - 1 - y } else { y };
     let at = offset + row * (width * step).div_ceil(4) * 4 + x * step;
     (width, rows, [bytes[at + 2], bytes[at + 1], bytes[at]])
+}
+
+/// A PIF frame for `channel`: a skip byte for each channel before it,
+/// `packet`, `reply` bytes, the end marker and the PIF configure bit, as
+/// big-endian words.
+pub fn pif_frame(channel: usize, packet: &[u8], reply: usize) -> Vec<u32> {
+    let mut frame = [0; 64];
+    frame[channel..channel + packet.len()].copy_from_slice(packet);
+    frame[channel + packet.len() + reply] = 0xfe;
+    frame[63] = 1;
+    frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
+}
+
+/// Ask controller `channel + 1` for its status, read the Pak block at
+/// 0x7fe0, and write it back with its first byte plus one and the rest
+/// zero.
+pub fn count_pak(channel: u32, frames: u32, reply: u32) -> Vec<u32> {
+    let (status, read, write) = (frames, frames + 0x40, frames + 0x80);
+    let mut code = pif_exchange(status, reply);
+    code.extend(pif_exchange(read, reply));
+    code.extend([
+        0x3c0d_a000,                         // t5 = uncached RDRAM
+        0x91ae_0000 | (reply + channel + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                         // addiu t6, t6, 1
+        0xa1ae_0000 | (write + channel + 5), // sb t6, into the write frame
+    ]);
+    code.extend(pif_exchange(write, reply));
+    code
+}
+
+/// Status, read and write packets for the counter in the last 32-byte block.
+pub fn pak_counter_frames(channel: usize) -> Vec<u32> {
+    let mut frames = pif_frame(channel, &[1, 3, 0], 3);
+    // Block 0x7fe0 has address CRC 0x0c.
+    frames.extend(pif_frame(channel, &[3, 33, 2, 0x7f, 0xec], 33));
+    let mut write = [0; 37];
+    write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
+    frames.extend(pif_frame(channel, &write, 1));
+    frames
 }

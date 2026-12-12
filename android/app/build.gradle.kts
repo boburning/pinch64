@@ -8,6 +8,7 @@ val abis = listOf("arm64-v8a", "x86_64")
 val minSdkVersion = 26
 val repositoryRoot = rootDir.parentFile
 val nativeLibraries = layout.buildDirectory.dir("cargo-ndk/jniLibs")
+val cargoOutput = layout.buildDirectory.dir("cargo-ndk/target")
 
 android {
     namespace = "io.github.boburning.pinch64"
@@ -49,7 +50,13 @@ android {
 val cargoNdk = tasks.register<Exec>("cargoNdk") {
     workingDir = repositoryRoot
     val ndk = androidComponents.sdkComponents.ndkDirectory
-    doFirst { environment("ANDROID_NDK_HOME", ndk.get().asFile.path) }
+    doFirst {
+        environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
+        // cargo-ndk uses Cargo metadata to locate the libraries it stages.
+        val output = cargoOutput.get().asFile.path
+        environment("CARGO_TARGET_DIR", output)
+        environment("CARGO_BUILD_BUILD_DIR", output)
+    }
     commandLine(
         listOf("cargo", "ndk") + abis.flatMap { listOf("-t", it) } +
             listOf(
@@ -63,12 +70,19 @@ val cargoNdk = tasks.register<Exec>("cargoNdk") {
 }
 tasks.named("preBuild") { dependsOn(cargoNdk) }
 
+dependencyLocking {
+    lockAllConfigurations()
+    lockMode = LockMode.STRICT
+}
+
 dependencies {
     implementation("androidx.activity:activity-ktx:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
     testImplementation("junit:junit:4.13.2")
-    // The coroutines version the AndroidX libraries bring, so the JVM tests
-    // run the coroutines runtime the APK ships.
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    // The activity and view model use coroutines directly. Keep the JVM test
+    // tools on the same version as the runtime shipped with the APK.
+    val coroutinesVersion = "1.9.0"
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$coroutinesVersion")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:$coroutinesVersion")
 }

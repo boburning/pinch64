@@ -1,0 +1,1284 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Controls.Basic as Basic
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import QtQuick.Window
+
+ApplicationWindow {
+    id: window
+    required property PlayerModel player
+
+    objectName: "pinch64Window"
+    title: player.phase === PlayerModel.Home ? "Pinch64" : qsTr("%1 — Pinch64").arg(player.gameName)
+    visible: true
+    width: 1060
+    height: 690
+    minimumWidth: 420
+    minimumHeight: 400
+    color: Theme.background
+    palette.window: Theme.surface
+    palette.windowText: Theme.text
+    palette.base: Theme.background
+    palette.text: Theme.text
+    palette.highlight: Theme.action
+    palette.highlightedText: Theme.actionText
+
+    readonly property bool home: player.phase === PlayerModel.Home
+    readonly property bool busy: player.pending !== PlayerModel.None
+    readonly property bool canOpen: home && !busy && !gamePicker.visible && !cardPicker.visible && !reportDialog.visible
+    readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
+    readonly property bool pauseCovered: saveCopyPicker.visible || reportDialog.visible || controllerDialog.visible
+        || pakDialog.visible || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible
+    readonly property bool fullscreen: visibility === Window.FullScreen
+    readonly property real inset: width < 640 ? 2 * Theme.space : 4 * Theme.space
+    property int windowedVisibility: Window.Windowed
+    property bool closeAfterReturn: false
+    property bool focusRestorePending: false
+    property Item focusRestoreTarget: null
+    property bool gameSetupOpen: false
+    property string setupFeedback: ""
+    readonly property string setupValues: JSON.stringify([player.pauseOnDisconnect, player.expansionRequested, player.presence, player.requestedPaks])
+    onSetupValuesChanged: setupFeedback = ""
+
+    component SetupToggle: Basic.CheckBox {
+        id: toggle
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        enabled: window.canOpen
+        contentItem: Basic.Label {
+            leftPadding: toggle.mirrored ? 0 : toggle.indicator.width + toggle.spacing
+            rightPadding: toggle.mirrored ? toggle.indicator.width + toggle.spacing : 0
+            text: toggle.text
+            font: toggle.font
+            color: Theme.text
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.Wrap
+        }
+    }
+
+    component PortChoice: Basic.ComboBox {
+        id: field
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        palette.button: Theme.raised
+        palette.buttonText: Theme.text
+        palette.dark: Theme.secondary
+        palette.mid: Theme.controlLine
+        palette.highlight: Theme.selection
+        palette.highlightedText: Theme.text
+        textRole: "label"
+        valueRole: "choice"
+        background: Rectangle {
+            implicitHeight: 42
+            color: field.down ? Theme.hover : Theme.raised
+            border.color: field.visualFocus ? Theme.focusRing : Theme.controlLine
+            border.width: field.visualFocus ? 2 : 1
+            radius: Theme.corner
+        }
+    }
+
+    component PortSetup: ColumnLayout {
+        id: selector
+        required property int port
+        required property PlayerModel player
+        property alias mode: presenceChoice
+        property alias control: pakChoice
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.bottomMargin: Theme.space
+        spacing: Theme.space
+        Basic.Label {
+            Layout.fillWidth: true
+            color: Theme.text
+            text: qsTr("Controller %1").arg(selector.port + 1)
+            wrapMode: Text.WordWrap
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: width >= 32 * selectorFont.height ? 2 : 1
+            columnSpacing: Theme.space
+            rowSpacing: Theme.space
+            FontMetrics { id: selectorFont; font: presenceChoice.font }
+            PortChoice {
+                id: presenceChoice
+                objectName: "controllerPresence" + (selector.port + 1)
+                Accessible.name: qsTr("Controller %1 connection").arg(selector.port + 1)
+                model: [
+                    {label: qsTr("Auto"), choice: PlayerModel.Auto},
+                    {label: qsTr("Connected"), choice: PlayerModel.Connected},
+                    {label: qsTr("Empty"), choice: PlayerModel.Empty}
+                ]
+                currentValue: selector.player.presence[selector.port]
+                onActivated: index => selector.player.setPresence(selector.port, valueAt(index))
+            }
+            PortChoice {
+                id: pakChoice
+                objectName: "controllerPakChoice" + (selector.port + 1)
+                Accessible.name: qsTr("Controller %1 accessory").arg(selector.port + 1)
+                enabled: presenceChoice.currentValue !== PlayerModel.Empty
+                model: [
+                    {label: qsTr("No accessory"), choice: PlayerModel.NoPak},
+                    {label: qsTr("Controller Pak"), choice: PlayerModel.ControllerPak},
+                    {label: qsTr("Rumble Pak"), choice: PlayerModel.RumblePak}
+                ]
+                currentValue: presenceChoice.currentValue === PlayerModel.Empty ? PlayerModel.NoPak : selector.player.requestedPaks[selector.port]
+                onActivated: index => selector.player.setRequestedPak(selector.port, valueAt(index))
+            }
+        }
+    }
+
+    function toggleFullscreen() {
+        if (fullscreen) {
+            window.visibility = windowedVisibility
+        } else {
+            windowedVisibility = window.visibility
+            showFullScreen()
+        }
+    }
+
+    function requestFocusRestore() {
+        focusRestorePending = true
+        Qt.callLater(window.restoreFocus)
+    }
+
+    function restoreFocus() {
+        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || cardPicker.visible || pauseCovered
+            || archiveDialog.visible || busy)
+            return
+        const preferred = focusRestoreTarget
+        const target = preferred && preferred.visible && preferred.enabled ? preferred
+            : home ? openButton : !paused ? gameView
+            : resumeButton.visible ? resumeButton : returnButton
+        if (!target.visible || !target.enabled)
+            return
+        target.forceActiveFocus(Qt.ShortcutFocusReason)
+        if (target.activeFocus) {
+            focusRestorePending = false
+            focusRestoreTarget = null
+            if (openError.announcementPending)
+                Qt.callLater(openError.announceProblem)
+        }
+    }
+
+    function navigateActions(command, buttons) {
+        const actions = buttons.filter(button => button.visible && button.enabled)
+        const index = actions.indexOf(window.activeFocusItem)
+        if (command === PlayerModel.ActivateControl) {
+            if (index >= 0)
+                actions[index].click()
+        } else if (actions.length > 0) {
+            const next = command === PlayerModel.NextControl ? index + 1
+                : index < 0 ? actions.length - 1 : index - 1
+            actions[(next + actions.length) % actions.length].forceActiveFocus(Qt.TabFocusReason)
+        }
+    }
+
+    function revealScrollItem(viewport, item) {
+        const top = item.mapToItem(viewport.contentItem, 0, 0).y - 4
+        const bottom = top + item.height + 8
+        if (top < viewport.contentY)
+            viewport.contentY = Math.max(0, top)
+        else if (bottom > viewport.contentY + viewport.height)
+            viewport.contentY = Math.max(0, Math.min(viewport.contentHeight - viewport.height, bottom - viewport.height))
+    }
+
+    onActiveFocusItemChanged: {
+        if (focusRestorePending)
+            Qt.callLater(window.restoreFocus)
+        if (pauseDialog.opened)
+            Qt.callLater(pauseDialog.revealFocusedAction)
+        if (home)
+            Qt.callLater(homeView.revealFocusedAction)
+    }
+    Component.onCompleted: requestFocusRestore()
+
+    function completeClose() {
+        if (!closeAfterReturn || busy)
+            return
+        if (home) {
+            closeAfterReturn = false
+            close()
+        } else if (player.returnFailed) {
+            closeAfterReturn = false
+        } else {
+            player.endSession()
+        }
+    }
+
+    onClosing: function(event) {
+        if (home && !busy)
+            return
+        event.accepted = false
+        if (saveCopyPicker.visible) {
+            saveCopyPicker.reject()
+            return
+        }
+        closeAfterReturn = true
+        if (player.pending === PlayerModel.Opening || player.pending === PlayerModel.Choosing) {
+            player.cancelOpen()
+        } else if (!busy) {
+            player.endSession()
+            Qt.callLater(window.completeClose)
+        }
+    }
+
+    Connections {
+        target: player
+        function onOpenRequested() {
+            openError.scheduleAnnouncement()
+        }
+        function onPhaseChanged() {
+            if (!window.paused && saveCopyPicker.visible)
+                saveCopyPicker.reject()
+            copyButton.invalidFolder = false
+            if (pakDialog.visible && player.phase !== PlayerModel.Paused)
+                pakDialog.close()
+            if (gamepadDialog.visible && player.phase !== PlayerModel.Paused)
+                gamepadDialog.close()
+            if (window.home && window.fullscreen)
+                window.toggleFullscreen()
+            window.requestFocusRestore()
+            Qt.callLater(window.completeClose)
+        }
+        function onPendingChanged() {
+            if (player.pending === PlayerModel.Choosing)
+                archiveDialog.open()
+            else if (archiveDialog.visible)
+                archiveDialog.close()
+            if (!window.busy) {
+                window.requestFocusRestore()
+                Qt.callLater(window.completeClose)
+            }
+        }
+        function onStatusChanged() {
+            Qt.callLater(window.completeClose)
+        }
+        function onControllerCommand(command) {
+            if (!gameView.windowFocused || saveCopyPicker.visible)
+                return
+            if (player.pending === PlayerModel.Choosing && archiveDialog.opened) {
+                archiveDialog.controllerCommand(command)
+                return
+            }
+            if (window.busy)
+                return
+            if (gamepadDialog.visible) {
+                if (command === PlayerModel.TogglePause)
+                    gamepadDialog.goBack()
+                else
+                    window.navigateActions(command, gamepadDialog.actions())
+                return
+            }
+            const menu = keyboardDialog.visible ? keyboardDialog : controllerDialog.visible ? controllerDialog
+                : pakDialog.visible ? pakDialog : progressDialog.visible ? progressDialog : null
+            if (menu) {
+                if (command === PlayerModel.TogglePause)
+                    menu.close()
+                else
+                    window.navigateActions(command, menu === keyboardDialog ? keyboardDialog.actions()
+                        : menu === controllerDialog ? controllerDialog.actions()
+                        : menu === pakDialog ? pakDialog.actions() : progressDialog.actions())
+                return
+            }
+            if (reportDialog.visible) {
+                if (!reportPicker.visible && (command === PlayerModel.TogglePause
+                    || command === PlayerModel.ActivateControl))
+                    reportDialog.close()
+                return
+            }
+            if (command === PlayerModel.TogglePause) {
+                if (player.phase === PlayerModel.Playing)
+                    player.pause()
+                else if (player.phase === PlayerModel.Paused)
+                    player.resume()
+                return
+            }
+            if (!window.paused || !pauseDialog.opened)
+                return
+            window.navigateActions(command, pauseDialog.actions())
+            if (command === PlayerModel.ActivateControl && reportDialog.opened)
+                reportCloseButton.forceActiveFocus(Qt.TabFocusReason)
+        }
+
+    }
+
+    FileDialog {
+        id: cardPicker
+        objectName: "cardPicker"
+        title: qsTr("Copy a 32 KiB Controller Pak into an unused card")
+        nameFilters: [qsTr("Raw Controller Paks (*.mpk *.MPK)"), qsTr("All files (*)")]
+        onAccepted: window.setupFeedback = window.player.importCard(selectedFile)
+        onVisibleChanged: if (!visible) {
+            window.focusRestoreTarget = importCardButton
+            window.requestFocusRestore()
+        }
+    }
+
+    FileDialog {
+        id: gamePicker
+        objectName: "gamePicker"
+        title: qsTr("Open an N64 game")
+        nameFilters: [qsTr("N64 games (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)"), qsTr("All files (*)")]
+        onAccepted: {
+            player.openGame(selectedFile)
+            window.requestFocusRestore()
+        }
+        onVisibleChanged: if (!visible) window.requestFocusRestore()
+    }
+
+    Basic.Dialog {
+        id: archiveDialog
+        objectName: "archiveDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(window.width - 2 * window.inset, 580)
+        modal: true
+        focus: true
+        title: qsTr("Choose a game from the ZIP")
+        closePolicy: Popup.CloseOnEscape
+        onOpened: {
+            archiveList.currentIndex = -1
+            archiveList.forceActiveFocus()
+        }
+        onRejected: player.cancelOpen()
+        onClosed: {
+            if (player.pending === PlayerModel.Choosing)
+                player.cancelOpen()
+            window.requestFocusRestore()
+        }
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.controlLine
+            radius: 2 * Theme.corner
+        }
+
+        function controllerCommand(command) {
+            if (command === PlayerModel.TogglePause) {
+                reject()
+            } else if (command === PlayerModel.ActivateControl) {
+                if (archiveList.currentIndex >= 0)
+                    player.selectGame(archiveList.currentIndex)
+            } else if (archiveList.count) {
+                if (command === PlayerModel.NextControl) {
+                    archiveList.incrementCurrentIndex()
+                } else if (command === PlayerModel.PreviousControl) {
+                    if (archiveList.currentIndex < 0)
+                        archiveList.currentIndex = archiveList.count - 1
+                    else
+                        archiveList.decrementCurrentIndex()
+                }
+                if (archiveList.currentIndex >= 0)
+                    archiveList.positionViewAtIndex(archiveList.currentIndex, ListView.Contain)
+            }
+        }
+
+        contentItem: ListView {
+            id: archiveList
+            objectName: "archiveGames"
+            implicitHeight: Math.min(window.height * 0.45, count * 42)
+            clip: true
+            model: player.archiveGames
+            keyNavigationEnabled: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            Accessible.name: qsTr("Games in the ZIP")
+            Keys.onReturnPressed: if (currentIndex >= 0) player.selectGame(currentIndex)
+            Keys.onEnterPressed: if (currentIndex >= 0) player.selectGame(currentIndex)
+            delegate: ItemDelegate {
+                id: archiveRow
+                required property int index
+                required property string modelData
+                width: archiveList.width
+                implicitHeight: Math.max(42, implicitContentHeight + topPadding + bottomPadding)
+                text: qsTr("%1. %2").arg(index + 1).arg(modelData)
+                highlighted: ListView.isCurrentItem
+                Accessible.name: text
+                Accessible.selectable: true
+                Accessible.selected: highlighted
+                onClicked: archiveList.currentIndex = index
+                onDoubleClicked: player.selectGame(index)
+                contentItem: Label {
+                    text: archiveRow.text
+                    color: Theme.text
+                    font.weight: archiveRow.highlighted ? Font.DemiBold : Font.Normal
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: Theme.corner
+                    color: archiveRow.highlighted ? Theme.selection : archiveRow.hovered ? Theme.hover : "transparent"
+                    border.color: archiveRow.highlighted ? Theme.controlLine : "transparent"
+                }
+            }
+        }
+
+        footer: ColumnLayout {
+            spacing: 0
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.space
+                Layout.rightMargin: Theme.space
+                visible: player.controllerPauseAvailable
+                text: qsTr("D-pad to choose · Bottom face button to open · Back to cancel")
+                color: Theme.secondary
+                wrapMode: Text.WordWrap
+            }
+            DialogButtonBox {
+                Layout.fillWidth: true
+                alignment: Qt.AlignRight
+                PlayerButton {
+                    text: qsTr("Cancel")
+                    DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                    onClicked: archiveDialog.reject()
+                }
+                PlayerButton {
+                    objectName: "openArchiveGame"
+                    text: qsTr("Open game")
+                    primary: true
+                    enabled: archiveList.currentIndex >= 0
+                    DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                    onClicked: player.selectGame(archiveList.currentIndex)
+                }
+            }
+        }
+    }
+
+    FolderDialog {
+        id: saveCopyPicker
+        objectName: "saveCopyPicker"
+        title: qsTr("Choose where to copy the cartridge save and all installed memory cards")
+        acceptLabel: qsTr("Copy saves")
+        onAccepted: {
+            window.focusRestoreTarget = copyButton
+            copyButton.invalidFolder = !window.player.copySaves(selectedFolder)
+            window.requestFocusRestore()
+        }
+        onRejected: {
+            window.focusRestoreTarget = copyButton
+            window.requestFocusRestore()
+        }
+    }
+
+    FileDialog {
+        id: reportPicker
+        objectName: "reportPicker"
+        title: qsTr("Save diagnostics")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("JSON files (*.json)")]
+        options: FileDialog.DontConfirmOverwrite
+        onAccepted: {
+            const result = player.saveDiagnostic(selectedFile, reportDialog.report)
+            reportDialog.feedback = result === PlayerModel.ReportSaved ? qsTr("Report saved.")
+                : result === PlayerModel.ReportNeedsJson ? qsTr("Use a file name ending in .json.")
+                : result === PlayerModel.ReportAlreadyExists ? qsTr("That file already exists. Choose a new name.")
+                : qsTr("Report couldn’t be saved. Choose a writable folder and try again.")
+            reportDialog.saveFailed = result !== PlayerModel.ReportSaved
+        }
+    }
+
+    Basic.Dialog {
+        id: reportDialog
+        parent: Overlay.overlay
+        objectName: "reportDialog"
+        anchors.centerIn: parent
+        width: Math.min(580, window.width - 4 * Theme.space)
+        height: Math.min(490, window.height - 4 * Theme.space)
+        padding: 3 * Theme.space
+        topPadding: 2 * Theme.space
+        modal: true
+        focus: true
+        title: qsTr("Diagnostics report")
+        property string report: ""
+        property string feedback: ""
+        property bool saveFailed: false
+        property Item invoker: null
+
+        function preview(button) {
+            invoker = button
+            report = player.diagnosticReport(window)
+            feedback = ""
+            saveFailed = false
+            open()
+        }
+
+        onOpened: reportPreview.forceActiveFocus(Qt.OtherFocusReason)
+        onClosed: {
+            window.focusRestoreTarget = invoker
+            window.requestFocusRestore()
+            invoker = null
+        }
+
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.controlLine
+            radius: 2 * Theme.corner
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("This report omits game names, file paths and save data.")
+                color: Theme.secondary
+                wrapMode: Text.WordWrap
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                TextArea {
+                    id: reportPreview
+                    objectName: "reportPreview"
+                    text: reportDialog.report
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.WrapAnywhere
+                    font.family: "monospace"
+                    color: Theme.text
+                    Accessible.name: qsTr("Report preview")
+                    background: Rectangle {
+                        color: Theme.background
+                        border.color: reportPreview.activeFocus ? Theme.focusRing : Theme.divider
+                        radius: Theme.corner
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: reportDialog.feedback
+                color: reportDialog.saveFailed ? Theme.error : Theme.text
+                wrapMode: Text.WordWrap
+                onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                PlayerButton {
+                    id: reportCloseButton
+                    objectName: "reportCloseButton"
+                    text: qsTr("Close")
+                    onClicked: reportDialog.close()
+                }
+                PlayerButton {
+                    objectName: "reportSaveButton"
+                    text: qsTr("Save report…")
+                    primary: true
+                    onClicked: {
+                        reportDialog.feedback = ""
+                        reportPicker.open()
+                    }
+                }
+            }
+        }
+    }
+
+    ProgressDialog {
+        id: progressDialog
+        player: window.player
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(510, window.width - 6 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = progressButton
+            window.requestFocusRestore()
+        }
+    }
+
+    KeyboardDialog {
+        id: keyboardDialog
+        player: window.player
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(550, window.width - 4 * Theme.space)
+        height: Math.min(750, window.height - 4 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = keyboardButton
+            window.requestFocusRestore()
+        }
+    }
+
+    GamepadDialog {
+        id: gamepadDialog
+        player: window.player
+        navigateActions: window.navigateActions
+        revealScrollItem: window.revealScrollItem
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(510, window.width - 4 * Theme.space)
+        height: Math.min(620, window.height - 4 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = gamepadButtonsButton
+            window.requestFocusRestore()
+        }
+    }
+
+    ControllerDialog {
+        id: controllerDialog
+        player: window.player
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(510, window.width - 6 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = controllersButton
+            window.requestFocusRestore()
+        }
+    }
+
+    PakDialog {
+        id: pakDialog
+        player: window.player
+        revealScrollItem: window.revealScrollItem
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(510, window.width - 6 * Theme.space)
+        height: Math.min(implicitHeight, window.height - 4 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = paksButton
+            window.requestFocusRestore()
+        }
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Open]
+        enabled: window.canOpen
+        onActivated: gamePicker.open()
+    }
+    Shortcut {
+        sequence: "Escape"
+        autoRepeat: false
+        enabled: (player.phase === PlayerModel.Playing && !window.busy) || player.pending === PlayerModel.Opening
+        onActivated: {
+            if (player.pending === PlayerModel.Opening)
+                player.cancelOpen()
+            else
+                player.pause()
+        }
+    }
+    Shortcut {
+        sequence: "F11"
+        enabled: !window.home && !window.pauseCovered
+        onActivated: window.toggleFullscreen()
+    }
+
+    header: Rectangle {
+        visible: window.home || !window.fullscreen || window.paused
+        implicitHeight: visible ? toolbar.implicitHeight + 2 * Theme.space : 0
+        color: Theme.header
+
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Theme.divider
+        }
+
+        RowLayout {
+            id: toolbar
+            anchors.fill: parent
+            anchors.leftMargin: window.inset
+            anchors.rightMargin: window.inset
+            spacing: Theme.space
+
+            Image {
+                source: Theme.dark ? player.darkWordmark : player.lightWordmark
+                visible: status === Image.Ready
+                Layout.preferredWidth: 110
+                Layout.preferredHeight: 36
+                fillMode: Image.PreserveAspectFit
+            }
+            Label {
+                visible: !(Theme.dark ? player.darkWordmark : player.lightWordmark).toString()
+                text: "Pinch64"
+                color: Theme.text
+                font.family: Theme.titleFamily
+                font.pointSize: window.font.pointSize * 1.45
+                font.weight: Font.Bold
+            }
+            Label {
+                visible: !window.home && window.width >= 650
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.space
+                text: player.gameName
+                textFormat: Text.PlainText
+                color: Theme.secondary
+                elide: Text.ElideMiddle
+            }
+            Item { Layout.fillWidth: true; visible: window.home || window.width < 650 }
+            PlayerButton {
+                visible: window.home
+                objectName: "themeButton"
+                text: Theme.dark ? qsTr("Light theme") : qsTr("Dark theme")
+                onClicked: Theme.dark = !Theme.dark
+            }
+            PlayerButton {
+                visible: !window.home && !window.paused
+                enabled: !window.busy
+                objectName: "pauseButton"
+                text: qsTr("Pause")
+                Accessible.description: qsTr("Pause gameplay. Keyboard shortcut Escape.")
+                onClicked: player.pause()
+            }
+            PlayerButton {
+                visible: !window.home && !window.paused
+                objectName: "fullscreenButton"
+                text: window.fullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
+                Accessible.description: qsTr("Keyboard shortcut F11.")
+                onClicked: window.toggleFullscreen()
+            }
+        }
+    }
+
+    Flickable {
+        id: homeView
+        anchors.fill: parent
+        visible: window.home
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        contentWidth: width
+        contentHeight: homeContent.height
+        ScrollBar.vertical: ScrollBar {}
+        onHeightChanged: if (window.home) Qt.callLater(revealFocusedAction)
+        onContentHeightChanged: if (window.home) Qt.callLater(revealFocusedAction)
+
+        function revealFocusedAction() {
+            const focused = window.activeFocusItem
+            if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, importCardButton, homeDiagnosticButton].includes(focused))
+                window.revealScrollItem(homeView, focused)
+        }
+
+        Item {
+            id: homeContent
+            width: homeView.width
+            height: Math.max(homeView.height, welcome.implicitHeight + 2 * window.inset)
+
+            Rectangle {
+                id: welcome
+                width: Math.min(parent.width - 2 * window.inset, mascot.visible ? 880 : 700)
+                height: implicitHeight
+                implicitHeight: welcomeContent.implicitHeight + 2 * welcomeContent.anchors.margins
+                anchors.centerIn: parent
+                radius: 2 * Theme.corner
+                color: Theme.surface
+                border.color: cartridgeDrop.containsDrag ? Theme.action : Theme.divider
+
+                RowLayout {
+                    id: welcomeContent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: window.width < 620 ? 3 * Theme.space : 6 * Theme.space
+                    spacing: 4 * Theme.space
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 2 * Theme.space
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Start with a game.")
+                            color: Theme.text
+                            font.family: Theme.titleFamily
+                            font.pointSize: window.font.pointSize * (window.width < 620 ? 2.15 : 2.85)
+                            font.weight: Font.ExtraBold
+                            font.letterSpacing: -0.7
+                            wrapMode: Text.WordWrap
+                            Accessible.role: Accessible.Heading
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 470
+                            text: qsTr("Choose an N64 cartridge image or ZIP. Pinch64 handles the setup.")
+                            color: Theme.secondary
+                            font.pointSize: window.font.pointSize * 1.08
+                            lineHeight: 1.18
+                            wrapMode: Text.WordWrap
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.space
+                            spacing: Theme.space
+                            PlayerButton {
+                                id: openButton
+                                objectName: "openGameButton"
+                                primary: true
+                                text: player.pending === PlayerModel.Opening ? qsTr("Opening game…") : qsTr("Open game")
+                                enabled: window.canOpen
+                                onClicked: gamePicker.open()
+                            }
+                            PlayerButton {
+                                id: gameSetupButton
+                                objectName: "gameSetupButton"
+                                text: window.gameSetupOpen ? qsTr("Hide game setup") : qsTr("Game setup")
+                                enabled: window.canOpen
+                                onClicked: window.gameSetupOpen = !window.gameSetupOpen
+                            }
+                            PlayerButton {
+                                visible: player.pending === PlayerModel.Opening
+                                text: qsTr("Cancel")
+                                onClicked: player.cancelOpen()
+                            }
+                        }
+                        Label {
+                            visible: !openError.visible
+                            Layout.fillWidth: true
+                            text: cartridgeDrop.containsDrag
+                                ? qsTr("Drop to open this game")
+                                : qsTr("You can also drop a .z64, .v64, .n64, or .zip file here.")
+                            color: Theme.secondary
+                            wrapMode: Text.WordWrap
+                        }
+                        ColumnLayout {
+                            visible: window.gameSetupOpen
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 0
+                            SetupToggle {
+                                id: expansionPak
+                                objectName: "expansionPak"
+                                text: qsTr("Use Expansion Pak (8 MB)")
+                                checked: window.player.expansionRequested
+                                onToggled: window.player.expansionRequested = checked
+                            }
+                            SetupToggle {
+                                id: disconnectPause
+                                objectName: "disconnectPause"
+                                text: qsTr("Pause if the gamepad on port 1 disconnects during solo play")
+                                checked: window.player.pauseOnDisconnect
+                                onToggled: window.player.pauseOnDisconnect = checked
+                            }
+                            Basic.Label {
+                                Layout.fillWidth: true
+                                Layout.bottomMargin: Theme.space
+                                color: Theme.secondary
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps a controller present without a gamepad. Empty disconnects the controller and its accessory.")
+                            }
+                            PortSetup { id: slot1; port: 0; player: window.player; enabled: window.canOpen }
+                            PortSetup { id: slot2; port: 1; player: window.player; enabled: window.canOpen }
+                            PortSetup { id: slot3; port: 2; player: window.player; enabled: window.canOpen }
+                            PortSetup { id: slot4; port: 3; player: window.player; enabled: window.canOpen }
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.topMargin: Theme.space
+                                text: qsTr("Changes apply to games opened in this window. Save as defaults to use this setup every time.")
+                                color: Theme.secondary
+                                wrapMode: Text.WordWrap
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: window.player.requestedPaks.some(pak => pak !== PlayerModel.NoPak)
+                                text: qsTr("Each port starts with its matching card when a Controller Pak is selected. Move cards from Pause. Vibration needs a compatible gamepad.")
+                                color: Theme.secondary
+                                wrapMode: Text.WordWrap
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                Layout.topMargin: Theme.space
+                                spacing: Theme.space
+                                PlayerButton {
+                                    id: saveSetupButton
+                                    objectName: "saveSetupButton"
+                                    text: qsTr("Save as defaults")
+                                    enabled: window.canOpen && !window.player.setupWarning
+                                    onClicked: window.setupFeedback = window.player.saveSetup()
+                                }
+                                PlayerButton {
+                                    id: resetSetupButton
+                                    objectName: "resetSetupButton"
+                                    text: qsTr("Use built-in setup")
+                                    enabled: window.canOpen
+                                    onClicked: {
+                                        window.player.resetSetup()
+                                        window.setupFeedback = qsTr("Using built-in setup in this window.")
+                                    }
+                                }
+                                PlayerButton {
+                                    id: importCardButton
+                                    objectName: "importCardButton"
+                                    text: qsTr("Import card…")
+                                    enabled: window.canOpen
+                                    onClicked: {
+                                        window.setupFeedback = ""
+                                        cardPicker.open()
+                                    }
+                                }
+                            }
+                            Basic.Label {
+                                id: setupMessage
+                                objectName: "setupMessage"
+                                Layout.fillWidth: true
+                                Layout.topMargin: Theme.space
+                                visible: text.length > 0
+                                text: window.setupFeedback
+                                color: Theme.text
+                                wrapMode: Text.WordWrap
+                                Accessible.role: Accessible.Paragraph
+                                onTextChanged: if (setupMessage.text && window.home) {
+                                    Accessible.announce(setupMessage.text, Accessible.Polite)
+                                    Qt.callLater(window.revealScrollItem, homeView, setupMessage)
+                                }
+                            }
+                        }
+                        Basic.Label {
+                            Layout.fillWidth: true
+                            visible: window.player.setupWarning.length > 0
+                            text: window.player.setupWarning
+                            color: Theme.error
+                            wrapMode: Text.WordWrap
+                        }
+                        Label {
+                            id: openError
+                            objectName: "openError"
+                            property bool announcementPending: false
+                            Layout.fillWidth: true
+                            visible: !window.busy && player.problem.length > 0
+                            text: player.problem
+                            color: Theme.error
+                            wrapMode: Text.WordWrap
+                            onVisibleChanged: if (visible) scheduleAnnouncement()
+                            function scheduleAnnouncement() {
+                                announcementPending = true
+                                window.requestFocusRestore()
+                            }
+                            function announceProblem() {
+                                if (!announcementPending || window.busy)
+                                    return
+                                announcementPending = false
+                                // Let the focus announcement precede the recovery message.
+                                if (visible)
+                                    Accessible.announce(player.problem, Accessible.Polite)
+                            }
+                        }
+                        PlayerButton {
+                            id: homeDiagnosticButton
+                            objectName: "homeDiagnosticButton"
+                            text: qsTr("Diagnostics…")
+                            visible: openError.visible
+                            enabled: window.canOpen
+                            onClicked: reportDialog.preview(homeDiagnosticButton)
+                        }
+                    }
+                    Image {
+                        id: mascot
+                        source: player.mascot
+                        visible: window.width >= 750 && status === Image.Ready
+                        Layout.preferredWidth: Math.min(210, window.width / 4)
+                        Layout.preferredHeight: 240
+                        fillMode: Image.PreserveAspectFit
+                    }
+                }
+            }
+        }
+    }
+
+    CartridgeDrop {
+        id: cartridgeDrop
+        objectName: "cartridgeDrop"
+        anchors.fill: homeView
+        player: window.player
+        enabled: window.canOpen
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.gameBackdrop
+        visible: !window.home
+
+        GameView {
+            id: gameView
+            objectName: "gameView"
+            player: window.player
+            anchors.fill: parent
+            activeFocusOnTab: true
+            onWindowFocusChanged: if (windowFocused) Qt.callLater(window.restoreFocus)
+            Accessible.name: qsTr("Gameplay")
+            Accessible.role: Accessible.Pane
+            TapHandler { onTapped: gameView.forceActiveFocus(Qt.MouseFocusReason) }
+        }
+
+        Label {
+            anchors.centerIn: parent
+            visible: player.fields === 0 && !window.paused
+            text: qsTr("Starting game…")
+            color: "#f7ecdf"
+            Accessible.role: Accessible.StaticText
+        }
+    }
+
+    footer: Label {
+        visible: !window.home && !window.paused && !window.fullscreen
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: window.inset
+        rightPadding: window.inset
+        text: player.saveConflict ? qsTr("Progress changed outside Pinch64. Pause for recovery steps.")
+            : player.saveBlocked ? qsTr("Game progress couldn’t be written. Pinch64 will retry.")
+            : player.audioUnavailable ? qsTr("Audio output is unavailable.")
+            : player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
+            : player.controllerPauseAvailable
+                ? qsTr("Esc or controller Back to pause · F11 for fullscreen")
+                : qsTr("Esc to pause · F11 for fullscreen")
+        color: player.saveBlocked ? Theme.error : Theme.secondary
+        wrapMode: Text.WordWrap
+        background: Rectangle { color: Theme.header }
+    }
+
+    Basic.Dialog {
+        id: pauseDialog
+        objectName: "pauseOverlay"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(490, window.width - 4 * Theme.space)
+        height: Math.min(window.height - 4 * Theme.space, pauseScroll.contentHeight + 2 * padding)
+        padding: window.width < 560 ? 3 * Theme.space : 4 * Theme.space
+        modal: true
+        focus: true
+        visible: window.paused
+        title: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
+        header: null
+        onOpened: window.requestFocusRestore()
+        onClosed: window.requestFocusRestore()
+        closePolicy: Popup.NoAutoClose
+
+        function actions() {
+            return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, paksButton,
+                keyboardButton, gamepadButtonsButton, copyButton, pauseDiagnosticButton]
+        }
+
+        function revealFocusedAction() {
+            const focused = window.activeFocusItem
+            if (opened && actions().includes(focused)) {
+                if (focused === copyButton && copyFeedback.visible)
+                    window.revealScrollItem(pauseScroll.contentItem, copyFeedback)
+                window.revealScrollItem(pauseScroll.contentItem, focused)
+            }
+        }
+
+        Overlay.modal: Rectangle { color: "#9e100d15" }
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.controlLine
+            radius: 2 * Theme.corner
+        }
+
+        contentItem: ScrollView {
+            id: pauseScroll
+            // Modal pointer grabs do not block accessibility Press actions.
+            enabled: !window.pauseCovered
+            Keys.enabled: enabled && player.phase === PlayerModel.Paused && !window.busy
+            Keys.onEscapePressed: (event) => {
+                event.accepted = event.modifiers === Qt.NoModifier
+                if (event.accepted && !event.isAutoRepeat)
+                    player.resume()
+            }
+            contentWidth: availableWidth
+            contentHeight: pauseContent.implicitHeight + 2 * pauseContent.y
+            onAvailableHeightChanged: if (pauseDialog.opened) Qt.callLater(pauseDialog.revealFocusedAction)
+            onContentHeightChanged: if (pauseDialog.opened) Qt.callLater(pauseDialog.revealFocusedAction)
+            ColumnLayout {
+                id: pauseContent
+                // Keep the focus outline within the scroll viewport.
+                x: 4
+                y: x
+                width: pauseScroll.contentWidth - 2 * x
+                spacing: 2 * Theme.space
+
+                Label {
+                    Layout.fillWidth: true
+                    text: pauseDialog.title
+                    color: Theme.text
+                    font.family: Theme.titleFamily
+                    font.pointSize: window.font.pointSize * 2
+                    font.weight: Font.Bold
+                    Accessible.role: Accessible.Heading
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: player.gameName
+                    textFormat: Text.PlainText
+                    color: Theme.secondary
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                Label {
+                    objectName: "gameHardware"
+                    Layout.fillWidth: true
+                    text: (qsTr("%1 · %2")
+                        .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
+                        .arg(player.cartridgeSave ? qsTr("Cartridge save") : qsTr("No cartridge save detected")))
+                        + player.installedPaks.map((pak, index) => pak === PlayerModel.ControllerPak
+                            ? qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1)
+                            : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
+                    color: Theme.secondary
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: window.player.phase === PlayerModel.Paused && window.player.pauseOnDisconnect
+                        && window.player.presence[0] !== PlayerModel.Empty && (window.player.missingGamepads & 1) !== 0
+                    text: qsTr("Gamepad 1 disconnected. Open Controllers to reconnect or resume with the keyboard.")
+                    color: Theme.text
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                Basic.Label {
+                    Layout.fillWidth: true
+                    visible: player.problem.length > 0
+                    text: player.problem
+                    textFormat: Text.PlainText
+                    color: Theme.error
+                    wrapMode: Text.Wrap
+                    onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                }
+                PlayerButton {
+                    id: resumeButton
+                    objectName: "resumeButton"
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.space
+                    visible: player.phase === PlayerModel.Paused
+                    enabled: visible && !window.busy
+                    primary: true
+                    text: qsTr("Resume game")
+                    onClicked: player.resume()
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: width >= fullscreenAction.implicitWidth + returnButton.implicitWidth + columnSpacing ? 2 : 1
+                    columnSpacing: Theme.space
+                    rowSpacing: Theme.space
+                    PlayerButton {
+                        id: fullscreenAction
+                        objectName: "pauseFullscreenButton"
+                        Layout.fillWidth: true
+                        enabled: !window.busy
+                        text: window.fullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
+                        onClicked: window.toggleFullscreen()
+                    }
+                    PlayerButton {
+                        id: returnButton
+                        objectName: "returnButton"
+                        Layout.fillWidth: true
+                        enabled: !window.busy
+                        text: player.pending === PlayerModel.Returning ? qsTr("Ending session…")
+                            : player.saveBlocked ? qsTr("Retry save and end session") : qsTr("End session")
+                        onClicked: player.endSession()
+                    }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.space
+                    PlayerButton {
+                        id: progressButton
+                        objectName: "progressButton"
+                        text: qsTr("Game progress…")
+                        enabled: !window.busy
+                        onClicked: progressDialog.open()
+                    }
+                    PlayerButton {
+                        id: controllersButton
+                        objectName: "controllersButton"
+                        enabled: !window.busy
+                        text: qsTr("Controllers…")
+                        onClicked: controllerDialog.open()
+                    }
+                    PlayerButton {
+                        id: paksButton
+                        objectName: "paksButton"
+                        visible: player.phase === PlayerModel.Paused
+                        enabled: !window.busy
+                        text: qsTr("Paks…")
+                        onClicked: pakDialog.open()
+                    }
+                    PlayerButton {
+                        id: keyboardButton
+                        objectName: "keyboardButton"
+                        text: qsTr("Keyboard…")
+                        visible: resumeButton.visible
+                        enabled: !window.busy
+                        onClicked: keyboardDialog.open()
+                    }
+                    PlayerButton {
+                        id: gamepadButtonsButton
+                        objectName: "gamepadButtonsButton"
+                        text: qsTr("Gamepad controls…")
+                        visible: resumeButton.visible
+                        enabled: !window.busy
+                        onClicked: gamepadDialog.open()
+                    }
+                    PlayerButton {
+                        id: copyButton
+                        property bool invalidFolder: false
+                        objectName: "copySavesButton"
+                        visible: window.player.cartridgeSave || window.player.installedPaks.includes(PlayerModel.ControllerPak)
+                        text: window.player.pending === PlayerModel.CopyingSaves ? qsTr("Copying saves…") : qsTr("Copy saves…")
+                        enabled: !window.busy && !saveCopyPicker.visible
+                        onClicked: saveCopyPicker.open()
+                    }
+                    PlayerButton {
+                        id: pauseDiagnosticButton
+                        objectName: "pauseDiagnosticButton"
+                        text: qsTr("Diagnostics…")
+                        enabled: !window.busy
+                        onClicked: reportDialog.preview(pauseDiagnosticButton)
+                    }
+                }
+                Basic.Label {
+                    id: copyFeedback
+                    objectName: "copyFeedback"
+                    Layout.fillWidth: true
+                    visible: copyButton.visible && text.length > 0
+                    text: copyButton.invalidFolder ? qsTr("Choose a local folder for your copy.")
+                        : window.player.copyFeedback
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                    onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                }
+                Label {
+                    visible: player.controllerPauseAvailable
+                    Layout.fillWidth: true
+                    text: resumeButton.visible
+                        ? qsTr("D-pad to move · Bottom face button to select · Back to resume")
+                        : qsTr("D-pad to move · Bottom face button to select")
+                    color: Theme.secondary
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                Rectangle {
+                    visible: resumeButton.visible
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.space
+                    implicitHeight: 1
+                    color: Theme.divider
+                }
+                Label {
+                    visible: resumeButton.visible
+                    text: qsTr("Keyboard controls")
+                    color: Theme.text
+                    font.weight: Font.DemiBold
+                    Accessible.role: Accessible.Heading
+                }
+                Label {
+                    visible: resumeButton.visible
+                    Layout.fillWidth: true
+                    text: {
+                        const k = window.player.keyLabels
+                        const group = indices => indices.map(i => k[i]).join("/")
+                        return qsTr("Stick ↑←↓→: %1 · Start: %2 · A/B/Z: %3\nL/R: %4 · D-pad ↑←↓→: %5\nC buttons ↑←↓→: %6")
+                            .arg(group([3,0,2,1])).arg(k[17]).arg(group([8,9,12])).arg(group([10,11]))
+                            .arg(group([4,6,5,7])).arg(group([13,15,14,16]))
+                    }
+                    color: Theme.secondary
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
+                }
+            }
+        }
+    }
+}

@@ -58,11 +58,14 @@ unsafe extern "C" {
         rdram_size: usize,
         rdram_alignment: usize,
         hidden_rdram_size: usize,
+        host_block_mode: u32,
+        host_tile_mode: u32,
         out: *mut *mut Rdp,
         info: *mut DeviceInfo,
     ) -> i32;
     pub(crate) fn p64_rdp_destroy(rdp: *mut Rdp);
     pub(crate) fn p64_rdp_enqueue(rdp: *mut Rdp, words: *const u32, num_words: u32) -> i32;
+    pub(crate) fn p64_rdp_flush_commands(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_begin_host_access(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_end_host_access(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_read_hidden_rdram(
@@ -78,7 +81,21 @@ unsafe extern "C" {
         size: usize,
     ) -> i32;
     pub(crate) fn p64_rdp_read_tmem(rdp: *mut Rdp, out: *mut u8, size: usize) -> i32;
+    pub(crate) fn p64_rdp_host_tile_stats(
+        rdp: *const Rdp,
+        capable: *mut u32,
+        copied: *mut u64,
+    ) -> i32;
+    pub(crate) fn p64_rdp_host_block_stats(
+        rdp: *const Rdp,
+        capable: *mut u32,
+        copied: *mut u64,
+    ) -> i32;
+    pub(crate) fn p64_rdp_read_continuation(rdp: *mut Rdp, out: *mut crate::Continuation) -> i32;
+    pub(crate) fn p64_rdp_set_continuation(rdp: *mut Rdp, state: *const crate::Continuation)
+    -> i32;
     pub(crate) fn p64_rdp_set_vi_register(rdp: *mut Rdp, reg: u32, value: u32) -> i32;
+    pub(crate) fn p64_rdp_rotate_frame_context(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_scanout(
         rdp: *mut Rdp,
         out_rgba: *mut u8,

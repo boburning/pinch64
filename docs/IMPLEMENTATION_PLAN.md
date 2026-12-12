@@ -1,108 +1,36 @@
 # Pinch64 Implementation Plan
 
-> Repository edition of the approved v1.5 plan, with the December 8, 2026
-> [player-focused qualification update](#11-beta-acceptance-criteria) and
-> [peripheral expansion](#m6--enhancement-and-hardware-expansion), with the December 9
-> [product and ecosystem audit](PRODUCT_ROADMAP.md) and
-> [common-enhancement roadmap](ENHANCEMENTS.md) and
-> [production artwork plan](ARTWORK.md).
-> Historical setup observations below describe the planning snapshot. The
-> [repository README](../README.md) states implementation status; the
-> [GitHub Project](https://github.com/users/boburning/projects/3) owns live work
-> status. [AGENTS.md](../AGENTS.md) and [the development policy](DEVELOPMENT.md)
-> govern review, verification, integration, and cleanup for every substantive PR.
+This is the repository edition of the approved v2 unified-execution plan,
+prepared December 6, 2026 and revised December 10. It defines product scope, milestone outcomes and
+stable work-package IDs for Windows/Linux and Android, with a first-class
+libretro core. Historical setup observations retain their planning-snapshot scope.
 
-**Version:** 1.5  
-**Prepared:** December 6, 2026  
-**Updated:** December 9, 2026  
-**Status:** The product and engineering slate described as approved below has been accepted. D20 agent-control and investigation scope is approved for staged delivery; detailed interfaces remain design choices. Read live implementation and acceptance evidence in the Project.  
-**Scope:** A new N64 emulator for Windows, Linux, and Android, with a first-class libretro core.
+The [decision register](DECISIONS.md#register) owns current architectural
+choices and delivery boundaries. The [README](../README.md) describes
+implemented behavior; [issues](https://github.com/boburning/pinch64/issues)
+and [Project #3](https://github.com/users/boburning/projects/3) own live status,
+assignment and acceptance evidence. Planned capabilities do not imply delivered
+support or measured performance.
 
-**Project identity:** Pinch64, selected by the user. Use `pinch64` for the repository and executable, `pinch64-` for project crate names, and `pinch64_libretro` for the libretro binary stem. The public repository is [boburning/pinch64](https://github.com/boburning/pinch64), and the live delivery board is [Pinch64 Project #3](https://github.com/users/boburning/projects/3). The application namespace is `io.github.boburning.pinch64`. Keep user-data paths independent of package versions and development runs isolated from ordinary user data.
-
-**Approved project defaults:** A public repository under the user's GitHub account; GPL-3.0-or-later for original code with third-party terms preserved; one shared Rust machine core; Windows/Linux desktop and libretro targets; early portable ARM64/Android design; routine development and applicable verification on capable authorized local/cloud runners without owner-PC access; the owner's PC as the current hardware-specific product/performance reference; offline operation without automatic telemetry; proportionate CI and independent review.
-
-**Version 1.5 tradeoff-policy update:** The user approved the engineering priorities/defaults and clarified the verification scope on December 7, 2026. D23 records one fidelity contract, sustained native-resolution intended-speed play before optional quality, measured resource/latency choices, and proportional decision authority. The owner's PC is the current hardware-specific product/performance reference; routine work can use applicable local/cloud execution evidence without access to it. The owned Steam Deck and owner-reported Xiaomi phones are optional test resources; H700/RK3566 and other unowned devices remain future candidates. The [host inventory](TESTING.md#development-targets-and-release-qualification) distinguishes availability from qualification. This supersedes earlier additional-device milestone gates while preserving all 40 work-package IDs and D21/D22 mechanism ordering. The [architecture policy](ARCHITECTURE.md#engineering-tradeoffs), [current host verification scope](TESTING.md#current-host-verification-scope), and [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) own the detailed rules. No implementation, minimum specification, or measured performance is implied.
-
-**Optional Android development clarification — December 7, 2026:** Document [Android Studio/AVD development on the PC](TESTING.md#optional-android-development-on-the-pc) within M1-04 preparation and later M3-06/M4-05 integration. Its setup and execution may be deferred; neither AVD success nor testing an owned phone becomes a prerequisite for current PC development, merge, milestone progression, or release. This adds no work package, CI matrix, tooling installation, or implemented Android capability.
-
-**Portable development clarification — December 7, 2026:** The owner approved [independent local/cloud development](DEVELOPMENT.md#portable-local-and-cloud-development) using shared instructions, repository-owned setup/commands, and evidence scoped to actual capabilities. M0-01 proves a fresh cloud headless build; M0-03/M0-04 add real public diagnostic execution, repeat/restore and a precise negative comparison, with inputs recorded by M0-05. This stages existing work without new dependency edges, provider matrices, or a PC connection. Specialized hardware and release claims still need relevant evidence; missing capabilities cannot be converted to passes.
-
-**Limits and compatibility clarification — December 7, 2026:** The owner requested protection against early limits or coupling that would force costly later migration. Apply [limits and change boundaries](ARCHITECTURE.md#limits-and-change-boundaries): distinguish actual hardware/protocol constraints and protective bounds from host budgets and durable consumer contracts. Keep adjustable host choices and upstream representations out of canonical/persisted contracts; define explicit exhaustion and compatibility behavior when introduced. Existing packages own the corresponding checks, with no new dependency edges, generic framework, hardware gate or perpetual pre-release compatibility promise.
-
-**Version 1.4 roadmap update:** The user approved automatic performance and quality control on December 7, 2026. D22 preserves guest behavior while adapting qualified host-side quality to sustain intended speed, healthy audio, stable presentation, and bounded latency. M0-02 adds only the guest/host measurement boundary; M3-04/M3-05 qualify available controls and transitions, M3-07 supplies measurements, and E16 evaluates live control without blocking the fixed-quality renderer. New M4-08 delivers the shared policy after pacing exists; M4-05/M4-06 integrate the applicable host behavior and M5-04 qualifies sustained results. Broader enhancements remain M6 work. All existing IDs and D21 staging are retained; no implementation or performance result is implied.
-
-**Version 1.3 roadmap update:** The user approved the ctrnative-inspired compilation direction on December 7, 2026. D21 records the shared-machine contract; M0-02 defines its invariants, M3-02/M3-03 qualify native execution, M3-08/M3-09 stage optional persistent reuse and known-code preparation, and M6-01/M6-02 retain broader AOT research and native exports as later work. Existing work-package IDs are preserved. These are planned capabilities, not implementation or performance claims.
-
-For the December 2026 ecosystem strategy, use [decompilation-assisted investigation](TESTING.md#decompilation-assisted-diagnostics)
-in M2. D21 compares local history with optional exact-revision hints in M3 after
-safe native execution and the persistent-reuse evaluation. M4 retains automatic
-identity and hardware configuration. M5 qualifies benefits and fallback across
-researched and under-researched workloads. M6 retains broader discovery, profile
-guidance, enhancements and separately evaluated native exports. The [ecosystem
-research](ECOSYSTEM.md) records reuse choices and evidence. Existing work-package
-IDs, renderer ownership and beta gates remain in effect.
-
-**Multiplayer roadmap update:** D24 and the [delivery contract](MULTIPLAYER.md)
-assign four-port local play, frontend netplay qualification and standalone
-online work to their owners. Preserve the beta sequence, active machine work,
-and existing milestone/work-package identities. The
-[source audit](MULTIPLAYER_RESEARCH.md) records gaps and technology choices
-pending measured qualification.
-
-**Agent-control roadmap update — December 9, 2026:** D20 now has an explicit
-delivery owner, [M2-07 #454](https://github.com/boburning/pinch64/issues/454),
-for local session control, coherent observations and reproducible failures.
-The [agent testing roadmap](AGENT_TESTING.md) maps controller, persistence,
-frontend, host-output and platform acceptance to the existing M4/M5 owners.
-Reuse delivered diagnostics and virtual-controller tools. Start on runnable
-slices without waiting for complete renderer restore, changing D13, reopening
-closed M0/M1 work or blocking independent M2/M3 progress.
-
-**Enhancement roadmap update — December 9, 2026:** D28 approves staged delivery
-of common emulation enhancements. The [enhancement contract](ENHANCEMENTS.md)
-owns per-feature scope and acceptance. Existing M3/M4 packages retain resolution,
-pacing, input and progress contracts; M6-20 owns optional visual presentation
-and capture, M6-19 supplies verified patch launches, and new
-[M6-25 #499](https://github.com/boburning/pinch64/issues/499) owns scoped game
-enhancements and cheats. Preserve all existing IDs and initial beta gates.
-Approval records planned work, not implemented or qualified support.
+Apply the current [host verification scope](TESTING.md#current-host-verification-scope)
+and [D23 delivery boundaries](DECISIONS.md#d23-delivery-boundaries), which
+supersede earlier additional-device milestone gates. [AGENTS.md](../AGENTS.md)
+and [development policy](DEVELOPMENT.md) govern authorized work, review,
+verification, integration and cleanup.
 
 ## 1. Product goal
 
-Build an emulator that opens supported N64 game images, configures the emulated hardware automatically, and runs them at the intended guest speed with dependable graphics, audio, controls, saves, and state restoration. Users should not need to select a CPU engine, RSP implementation, graphics plugin, timing mode, or game-specific compatibility settings.
+Open supported N64 images at intended guest speed with automatic hardware
+configuration, dependable video/audio and controls, and safe saves and
+restoration. Preserve ordinary cartridge execution and arbitrary supported RSP
+microcode across standalone, libretro, Android and headless adapters. The
+[initial scope](#initial-release-scope) and [beta gates](#11-beta-acceptance-criteria)
+define the first product.
 
-The machine must execute ordinary cartridge programs and arbitrary RSP microcode. Running a game must not require decompilation, a manually recovered function map, or a separate compiled port. Native compilation is an execution technique inside the emulator.
-
-The intended improvement over existing products is the combination of accurate behavior, predictable performance, automatic configuration, reliable state handling, and consistent standalone/libretro integration. Rust, a JIT, or Vulkan alone does not establish that improvement.
-
-### Success means
-
-- A shared core runs the same workload through standalone desktop, Android, libretro, and headless tools.
-- Correctness claims identify their evidence and scope.
-- Supported workloads run at the intended guest speed on qualified hardware without technical tuning.
-- Automatic quality uses qualified host controls to preserve that experience, restores quality when capacity returns, and explains when the device cannot meet the target within safe settings.
-- Compilation, rendering, and host scheduling do not change guest-visible results or event ordering.
-- Ordinary open/play/save/suspend/resume workflows preserve user data.
-- New fixes address reusable hardware behavior wherever possible.
-- Over time, qualified support covers documented software-visible N64
-  peripherals, unusual cartridge hardware and modern interfaces. Adopt shared
-  guest models for proven equivalents and distinguish input mapping, media
-  interchange, raw passthrough and preservation.
-- Advanced optimization remains replaceable without rewriting the machine model.
-
-### Delivery strategy
-
-Deliver a sequence of runnable machines with increasing coverage and speed:
-
-1. Deterministic execution harness and explicit contracts.
-2. A portable diagnostic program with input, output, and restore.
-3. A coherent machine using reference CPU/RSP execution and baseline paraLLEl-RDP integration with its existing shaders, reaching reproducible gameplay scenarios.
-4. Selected CPU/RSP acceleration and refinement/qualification of graphics integration.
-5. Complete the desktop/libretro workflows qualified on the PC; preserve Linux/ARM64/Android paths and qualify additional hosts separately without blocking the PC release.
-6. Qualified releases for each declared host envelope, followed by optional enhancements and expanded hardware.
-
-Architecture contracts are fixed early. Implementation candidates earn their place through bounded experiments. Numerical performance budgets are set from measured baselines and the chosen support floor, rather than invented before an implementation exists.
+Reuse machine observations, program analysis, compilation and native work
+across games and revisions. The [unified execution sequence](#unified-execution-delivery)
+stages these investments on runnable slices. Expanding hardware coverage follows
+the [peripheral inventory](PERIPHERALS.md).
 
 ## 2. Product scope
 
@@ -136,47 +64,19 @@ Retain these as explicit later work:
 - Generalized higher-frame-rate conversion and widescreen modifications.
 - Broad precision/interpolation metadata across arbitrary RSP programs.
 - GPU execution of arbitrary RSP microcode.
-- Broader static code discovery, per-game native exports, or AOT distribution. Persistent reuse and preparation of known code are separately staged as optional late-M3 work after native execution qualification.
+- Product adoption of broader static discovery, native exports or AOT
+  distribution. Useful analysis and authored native-service feasibility begin
+  earlier under D29/D30. Persistent reuse and preparation of known code remain
+  optional late-M3 work after the relevant native execution qualification.
 - Additional emulated systems.
 
 Games requiring unsupported peripherals must be labeled accordingly. The first release must not claim complete catalog support while excluding hardware needed by particular titles.
 
 ## 3. Decision register
 
-“Approved” means an accepted architectural or starting implementation choice. “Proposed” means an additional recommendation from the agent-development review. “Experiment” means conditional work with a decision rule. An approved initial backend can still be replaced when evidence justifies it; it is not a permanent public API.
-
-| ID | Decision | Status | Rationale and completion rule |
-| --- | --- | --- | --- |
-| D01 | One instance-owned canonical guest machine | Approved | Frontends, execution engines, rendering, state restoration, and debugging refer to the same machine state. |
-| D02 | Rust core with bounded unsafe and foreign-code boundaries | Approved | Keep state ownership explicit. Unsafe operations belong around executable memory, selected intrinsics, GPU interfaces, and narrow FFI. |
-| D03 | Reference execution plus executable semantic IR | Approved | The reference aids diagnosis and IR supplies an inspectable acceleration path. Shared semantics establish backend agreement, not independent hardware truth. |
-| D04 | Separate CPU and RSP semantics within shared execution infrastructure | Approved | Share useful machinery without forcing different processors into an inaccurate common instruction model. |
-| D05 | Deterministic guest time and explicit unfinished operations | Approved | Host scheduling and wall-clock time cannot define device ordering. |
-| D06 | Guest caches and memory views are distinct from host caches | Approved | Observable guest state is preserved; generated code and GPU resource caches remain rebuildable. |
-| D07 | paraLLEl-RDP as the initial production RDP implementation | Approved starting choice | Reuse the established implementation and existing comparison infrastructure. Validate scheduling, memory visibility, VI, and complete state integration; add focused independent checks where they resolve a gap. |
-| D08 | Current Vulkan tooling and an explicit runtime capability profile | Approved | Establish the current PC profile from the selected renderer and actual desktop/libretro integration; qualify additional host profiles separately. |
-| D09 | Retain paraLLEl-RDP's existing shader pipeline initially | Approved starting choice | A shader-language migration or replacement renderer requires a demonstrated need. Slang is a conditional experiment, not initial delivery work. |
-| D10 | Cranelift as the first CPU native backend | Approved starting choice | Measure its integrated correctness, execution/compilation cost, and host behavior. Compare another backend only to resolve a concrete limitation or question. |
-| D11 | MLIR to LLVM, using ORC/JITLink if adopted | Conditional experiment | If a concrete limitation triggers the experiment, compare selected RSP workloads or representative CPU regions. Do not make it a universal runtime dependency first. |
-| D12 | Copy-and-patch compilation | Conditional experiment | Investigate if compilation latency or compiler footprint is a demonstrated problem. |
-| D13 | Qt Quick/QML product frontend with shared Rust services and native presentation | Approved direction; integration unqualified | Qualify the first integrated slice before broad UI work. Retain useful SDL/native services and diagnostics; shared Android QML is preferred subject to its own evidence. [Frontend plan](FRONTEND.md) |
-| D14 | Thin libretro adapter using the same core | Approved | Include execution, serialization, input/audio, and graphics negotiation early. |
-| D15 | Solver-assisted checks for selected transformations | Conditional experiment | Use bounded arithmetic/vector proofs where they resolve a real uncertainty; do not require a proof framework before useful execution or invoke a solver during ordinary play. |
-| D16 | CPU rendering alongside GPU rendering | Experiment | Adopt only if reduced readback/state costs outweigh duplicated computation on measured workloads. |
-| D17 | Parallel guest execution | Later experiment | Start with deterministic ordering; add overlap only when dependencies and equivalence are established. |
-| D18 | Evaluate paraLLEl-RSP against our execution/state contracts | Approved for M2-03: comparator | Retain it as a comparator while accelerating our reference implementation. On a scalar probe program, the [bounded integration spike](DEPENDENCIES.md#bounded-integration-spike) showed that a small local patch can supply an exact retirement budget, a pending delay slot at the stop and pointer-free restore. It also found that upstream resolves a conditional branch in an unconditional jump's delay slot differently by code position. M3-01 reconsiders integration only if measured audio or graphics microcode needs more than the Pinch64 path provides. |
-| D19 | Pinch64; public project; GPL-3.0-or-later original code | Approved | Keep exact dependency provenance and third-party terms. Review the files and revisions actually incorporated. Use the identity conventions recorded above. |
-| D20 | Structured, reproducible agent investigation tools | Approved staged scope; detailed APIs open | M2-07 owns local session control, observations and reproducible failures; existing M4/M5 owners qualify their integrations. Reuse delivered cases/input tools. Stage richer divergence and reduction by demonstrated usefulness. [Delivery map](AGENT_TESTING.md). |
-| D21 | Optional persistent compilation and AOT over the same N64 machine | Approved architecture and staged roadmap | Interpreter, IR, JIT, and cached/precompiled code obey one guest-state, time, memory, and device contract. Start with qualified demand compilation, then evaluate persistent reuse and known-code preparation. Missing compiled coverage returns safely to ordinary execution. Broader static discovery and native exports remain M6 work; a libultra-replacing host runtime requires a separate decision. |
-| D22 | Automatic performance and quality control outside the guest machine | Approved architecture and staged roadmap | Preserve canonical state and intended guest timing; prioritize full-speed execution, healthy audio, presentation deadlines, and bounded latency before maximizing permitted quality. Use measured pressure, qualified backend-advertised controls, reversible trials, and slower recovery. No automatic guest clock/timing/accuracy changes or execution-runtime switching. Live resolution requires state/history and transition-cost qualification; otherwise select it at startup. Local hints, session adjustments, and manual preferences remain distinct. |
-| D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | Preserve data/safety and one guest-fidelity contract; target sustained native-resolution 1× play, stable audio/delivery and low added latency before optional quality. Choose measured, maintainable implementations and bounded resource costs. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims stay separately scoped. Apply the [accepted defaults](ARCHITECTURE.md#engineering-tradeoffs), [host evidence boundaries](TESTING.md#current-host-verification-scope), and [decision authority](DEVELOPMENT.md#resolving-tradeoffs). |
-| D24 | First-class multiplayer on one deterministic machine | Approved for staged delivery | Qualify local play on the existing release path. Use frontend-owned libretro input synchronization as the early online route when qualified. Stage standalone rollback, connectivity and recovery in M6. Keep original console networking under hardware expansion. [Multiplayer contract](MULTIPLAYER.md) |
-| D25 | Documented N64 peripherals through the shared machine | Approved objective and staged roadmap | Qualify guest behavior at its bus and observation boundary. Default to evidence-based hardware selection through one shared resolver within the declared beta scope. Keep host capabilities and external effects separate. |
-| D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
-| D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Keep normal play approachable and offline. Derive effective settings from the applicable owner, capability, user intent and qualified evidence. Protect progress through failure and expose meaningful override and recovery. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
-| D28 | Common enhancements through qualified presentation and opt-in game changes | Approved staged roadmap; implementation unqualified | Reuse existing resolution, pacing, input and progress owners. M6-20 owns visual enhancements; M6-25 owns scoped game changes and cheats, using M6-19 when content is patched. Preserve native defaults, frontend ownership and beta gates. [Scope and acceptance](ENHANCEMENTS.md) |
-
-The project does not commit to shipping Cranelift, LLVM, a custom optimizing emitter, and copy-and-patch simultaneously. A small direct-emission kernel can be a useful comparison without becoming a permanent full backend.
+The [decision register](DECISIONS.md#register) owns architectural choices,
+statuses, rationale and delivery boundaries. Use it with the
+[experiment register](#9-experiment-register) when evaluating a candidate.
 
 Peripheral support follows [D25's shared-machine and host contract](ARCHITECTURE.md#peripheral-state-and-host-boundaries).
 The existing beta hardware remains with M2–M5. Later modes and interfaces
@@ -195,189 +95,85 @@ Optional CPU instruction sets and GPU extensions are selected by capability and 
 
 ## 4. Architecture and repository boundaries
 
-Start with a small workspace. These are ownership boundaries, not a requirement to create a separate crate for every row.
-
-| Component | Owns | Must not own |
-| --- | --- | --- |
-| Machine core | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration | Windows, swapchains, frontend sleeps, compiler-internal objects |
-| CPU execution | Decode, reference semantics, CPU IR lowering, optimized interpretation, selected native lowering | Independent physical-memory copies or frontend configuration |
-| RSP execution | Scalar/vector semantics, accumulator/flag state, execution, shared-device interactions | Per-game graphics/audio replacements as the required execution path |
-| RDP/VI | Integration of paraLLEl-RDP, guest rendering/scanout state, required state materialization, existing command/test facilities and focused extensions | Authority over guest time based on host GPU completion |
-| Host runtime | Work queues, compilation jobs, resource lifetime, platform-independent output delivery, and the shared adaptive-quality policy with acknowledged host-setting changes | A second guest scheduler, alternate compatibility model, or wall-clock authority over guest behavior |
-| Desktop adapter | File access, controller mapping, audio device, window/presentation, user settings | Guest CPU/RSP behavior |
-| Android adapter | Storage access, lifecycle, input/audio, surfaces, native-library integration | A forked machine implementation |
-| Libretro adapter | C ABI, callbacks, capability negotiation, frontend synchronization and serialization | Standalone windows, pacing loops, or independent swapchain assumptions |
-| Developer tools | Test runner, trace comparison, fixture reduction, benchmark capture, reproducible diagnostics | Hidden changes to machine behavior while inspecting it |
-
-Recommended initial repository content:
-
-- Core modules for state, time, bus, CPU, RSP, devices, cartridges, snapshots, and observation.
-- A headless executable and a small set of redistributable diagnostics first.
-- A paraLLEl-RDP integration boundary with its pinned upstream source and existing shader-build pipeline when graphics integration begins.
-- Minimal desktop, Android, and libretro adapters as their integration milestones require them.
-- Redistributable diagnostic programs and small fixtures.
-- Short architecture decisions, evidence notes, and benchmark records.
-
-Split additional crates when dependency or deployment boundaries justify it. Avoid a universal plugin framework or multi-console abstraction before the N64 requirements establish a need.
-
-Use the [limits and change-boundary policy](ARCHITECTURE.md#limits-and-change-boundaries)
-across these owners. A temporary host capacity must not determine guest widths,
-durable identifiers, file encodings or unrelated frontend contracts. Honor external
-ABI constraints in their adapters and define format compatibility at first actual
-persistence/consumption; private internal structures remain refactorable.
+Apply the [component ownership](ARCHITECTURE.md#ownership) and
+[change boundaries](ARCHITECTURE.md#limits-and-change-boundaries). Split crates
+when dependencies or deployment require it.
 
 ### 4.1 Proposed architecture for agent development
 
-The additional design recommendations in this subsection support the approved architecture; their detailed APIs and tools are not yet implemented or individually finalized. Optimize time to reproduce, localize, explain, and validate a failure. Agent agreement, lines of generated code, and the number of passing commands do not measure hardware correctness.
-
-- Keep reference CPU/RSP diagnostic builds independent of Cranelift, Vulkan, desktop, and UI dependencies. A full-machine test that needs RDP results must use a valid renderer; a dummy renderer cannot qualify it. No `no_std` requirement or universal cycle-by-cycle model is introduced merely to aid agents.
-- Use distinct types at error-prone boundaries: virtual/physical addresses, guest ticks/host durations, access widths, interrupt sources, transfer progress, and resource generations. Prefer explicit enums to contradictory collections of booleans. Avoid a generic type framework around every scalar.
-- Use concrete modules and narrow borrow views for CPU, bus, scheduler, and devices. The whole machine should not become a shared interior-mutable object merely to make borrow errors disappear. Add traits where an actual substitution boundary needs them.
-- Expose bounded advancement, time-stamped external input, side-effect-free inspection, and checkpoint/restore through one core interface. Checkpoint creation may synchronize required host work and must describe the guest boundary it represents.
-- Keep semantic state and acceleration/resource state distinct. Canonical guest state may include explicitly owned state inside a reused C++ component; it need not all be physically stored in Rust. Capture and restore its complete required meaning.
-- Retain inspectable mappings from guest PC/instruction through semantic IR and Cranelift IR to relevant host blocks, including exits and helper calls. Make intermediate dumps available on demand rather than filling every ordinary log.
-- Keep traces off by default. Use selected observation classes, bounded buffers, explicit truncation markers, and a configurable output budget. Serialize selected excerpts for agents; avoid JSON allocation or global logging locks in instruction hot paths.
-
-An illustrative interface offers `advance(RunLimit)`, `enqueue_input(TimedInput)`, `inspect(InspectRequest)`, `checkpoint()`, and `restore(Checkpoint)`. These names are explanatory, not a stable public ABI. Guest exceptions remain guest behavior; unsupported implementation paths produce explicit diagnostic outcomes instead of silently returning success.
+Use the [observation contract](ARCHITECTURE.md#investigation-and-evidence) to
+advance to bounded stops, enqueue timed input, inspect state without side effects
+and restore checkpoints. Keep selectively enabled mappings from guest PC through
+semantic IR and Cranelift IR to host blocks, exits and helpers. Bound trace
+buffers, output and truncation reporting, and keep formatting and allocation out
+of instruction hot paths.
 
 ### 4.2 Proposed investigation loop and replay artifacts
 
-Start with a headless case runner and structured results. A case identifies content/configuration, a known initial state, expected observations with provenance, and explicit completion conditions. Failures identify the first observed difference, guest PC/time where applicable, expected and actual values, backend selection, executed-backend coverage, and a reproducible command.
+Start from a [headless case](../cases/README.md) or existing renderer
+capture. Reproduce to a shared guest boundary and compare canonical observations.
+When a divergence needs more detail, narrow the interval with compatible
+checkpoints and enable a bounded trace there. An input replay needs its initial
+state, content and machine assumptions. Add reducers only for recurring work and
+retain the fault, target, timing, resource history and initialization that
+reproduce it.
 
-Record external inputs at defined guest times and replay deterministic internal behavior from state. A replay artifact and a detailed execution trace serve different purposes. Input-only replay must identify the compatible initial state, content, and machine assumptions; it does not make incompatible builds interchangeable.
-
-Add checkpoint interval comparison and first-divergence search after meaningful comparison cases exist. Compare canonical guest observations at compatible boundaries rather than compiler internals. On a differing interval, rerun with richer tracing. Add reducers only after repeated debugging work warrants them; reduction must preserve the failure predicate, branch targets, timing preconditions, resource history, and necessary initialization.
-
-For graphics, first use paraLLEl-RDP's existing tests/capture facilities where suitable. Extend capture/replay to retain the RDP commands, memory inputs and updates, auxiliary/TMEM state, VI state, and history needed for the selected workload. A frame's commands alone may not reproduce feedback-dependent behavior. Captures may contain game-derived data and remain local unless the user deliberately exports them; public fixtures need separate redistribution provenance.
-
-Use stable text/JSON diagnostic output and normal CLI commands. No schema DSL, agent-only emulator framework, custom agent orchestrator, MCP server, or dozens of empty crates are prerequisites. Existing emulators, including Gopher64 and RustyN64, already demonstrate relevant Rust or explicit-state/tooling approaches; this plan makes no novelty claim or proven claim of faster AI development.
+For graphics capture, retain commands, source memory and updates, hidden state,
+TMEM, VI and any feedback history used by the workload. Apply
+[fixture and publication rules](TESTING.md#fixtures-reports-and-completion) to
+captures containing game-derived data.
 
 ### 4.3 Agent-control delivery and qualification
 
-The [D20 delivery map](AGENT_TESTING.md#baseline-and-ownership) makes shared
-session control, observable completion, isolated scenarios and bounded failure
-reports explicit work. M2-07 provides the reusable mechanism. M4-02/03/04/05/06/09
-qualify input, durable progress, actual host output, Android, libretro and UI
-interaction through their production paths. M3 and M5 reuse their existing
-backend/performance and regression evidence. M5-05 verifies packaged handoff.
-
-Use the [agent qualification protocol](TESTING.md#agent-control-and-reproduction-qualification).
-Separate direct guest scripts, SDL virtual devices, OS-visible input, actual UI
-actions and physical hardware evidence. Basic control and cold-start reproductions
-do not depend on optional M6 movie, debugger or launcher products. APIs illustrated
-above remain explanatory; this scope selects no new transport or toolkit.
+[M2-07](https://github.com/boburning/pinch64/issues/454) provides reusable session
+control, observable completion, isolation and bounded failure reports. Follow the
+[delivery map](AGENT_TESTING.md#baseline-and-ownership) and
+[qualification protocol](TESTING.md#agent-control-and-reproduction-qualification)
+for each production adapter and packaged handoff.
 
 ## 5. Contracts that every implementation must preserve
 
+[Architecture](ARCHITECTURE.md) owns the shared contracts. Apply these
+boundaries as each capability is delivered.
+
 ### 5.1 Canonical guest state
 
-Include all modeled state that can change later guest observations:
-
-- CPU architectural registers, control state, floating-point status, translation and cache state, and relevant control-flow progress.
-- RSP scalar/vector state, accumulator/flags, local memories, DMA/status interactions, and execution progress.
-- Physical memory, device registers, pending transfers, interrupts, and required auxiliary graphics state.
-- RDP command progress, TMEM and relevant rendering state.
-- VI field/output progression and AI audio-production state.
-- Cartridge/save/accessory state and pending protocol operations.
-- Guest timestamps and serializable event identities/payloads.
-
-Do not serialize host pointers, JIT entry addresses, Vulkan handles, native thread stacks, or compiler IR objects as authoritative machine state.
-
-State coverage grows with implemented hardware. Early snapshot tests establish correctness for the implemented subset; they do not establish complete-console rollback.
+See [canonical state](ARCHITECTURE.md#canonical-state-and-guest-time).
 
 ### 5.2 Time and interruption
 
-Use exact integer/rational clock conversions and documented event-order conventions. Model guest timer wrapping separately from host bookkeeping.
-
-Distinguish:
-
-1. An operation being requested.
-2. Its modeled resource access.
-3. Its guest-visible effects becoming available.
-4. Its emulated completion or interrupt.
-5. The host computation finishing.
-
-These are not necessarily the same moment.
-
-An operation that can stall or be interrupted keeps enough explicit progress to resume without repeating externally visible effects. Use typed operation IDs and progress records rather than unsaved closures.
-
-Implement detailed timing where N64 evidence requires it. Preserve interfaces for additional detail without requiring a universal cycle-by-cycle simulator before the first integrated build. Cross-system examples motivate resumability; they do not supply N64 timing constants or arbitration rules.
+See [guest time and resumable operations](ARCHITECTURE.md#canonical-state-and-guest-time).
 
 ### 5.3 Memory and instruction visibility
 
-Represent guest virtual addresses, physical addresses, register accesses, and host pointers distinctly.
-
-Specify how CPU cached and uncached accesses, instruction fetches, DMA, RSP access, and graphics operations observe memory. Introduce direct host-memory fast paths only when they implement that contract.
-
-Compiled-block identity and guards must reflect guest-visible instruction contents and relevant execution context. A physical RAM write is not a universal instruction-cache invalidation rule.
+See [memory, code and execution](ARCHITECTURE.md#memory-code-and-execution).
 
 ### 5.4 Deferred graphics work
 
-Queued GPU work must consume the memory contents valid at its modeled guest access time. If CPU/DMA activity overwrites those contents before the host GPU executes, preserve the required version or enforce the correct dependency.
-
-Host GPU completion cannot schedule a guest interrupt or make a future guest write visible early. If a required host result is late, the emulator may wait in host time while preserving the modeled guest order.
-
-State restoration and resource rebuilding establish a new resource generation. Stop new submissions and quiesce or safely detach earlier work before restored resources can be targeted. Old callbacks must be rejected, and old GPU writes must be unable to reach restored memory. Callback generation checks alone are insufficient when old jobs can still write shared or mapped memory.
-
-Start with conservative ownership/range tracking. Refine it when measurements identify false dependencies. Dirty-page flags alone do not preserve historical input contents.
+See [graphics, restore and persistence](ARCHITECTURE.md#graphics-restore-and-persistence).
 
 ### 5.5 Inspection and observations
 
-Debugger and compiler inspection must be side-effect-free. A diagnostic peek is not a guest bus read.
-
-Record selected observations with guest time, event kind, address/resource, and relevant payload. Compare these at documented boundaries as well as comparing registers and memory.
-
-Before inspection or comparison of a stopped execution boundary, materialize relevant guest state held in JIT register caches and synchronize or explicitly represent pending renderer work. This may change reconstructible host bookkeeping but must not advance or perturb guest behavior. A hash of whichever fields happen to be in a serialized Rust struct is not sufficient evidence of canonical-state equality.
+See [observation contracts](ARCHITECTURE.md#investigation-and-evidence) and
+[testing at an observable boundary](TESTING.md#observe-the-real-contract).
 
 ### 5.6 Execution engines
 
-Every permitted exit must reconstruct the guest state needed by the scheduler, exception handling, snapshots, and another execution engine.
-
-Optimizations preserve values, flags, accumulator state, memory effects, exceptions, and required observation ordering. Timing-sensitive boundaries cannot disappear merely because final register values agree.
-
-Interpreter, optimized IR, demand-compiled code, and any cached or precompiled code advance the same canonical machine. Compiled coverage is optional. An unknown target, missing artifact, failed validity guard, or unsupported optimized operation returns at a valid guest boundary before an invalid effect occurs. Continue through an available correct backend; rebuilding and restarting the game is not the ordinary coverage fallback. Fallback cannot repair a compiler bug or incorrect side effect after it has occurred.
-
-Bound native execution by the next required observable event and preserve ordered device accesses and precise exception/control-flow state. Checking time only after an arbitrarily long block is insufficient. Use shorter execution or reference handling where required. Guest registers may remain in host temporaries internally if every permitted exit reconstructs the full required state, including unfinished device work and guest time.
-
-Compiled artifacts are disposable acceleration data. Portable machine state and ordinary play cannot depend on their presence, host pointers, or native call stacks. Rejecting or deleting a compiled cache must leave compatible snapshots usable through the ordinary execution path. A native-port runtime that replaces guest services with host threads or call stacks is outside this interchangeability contract until separately designed and qualified.
-
-The reference stays simple. Optimized IR and native lowering carry most performance work. Shared decoding or helpers can be useful, but shared implementations do not count as independent evidence of hardware correctness.
+See [execution boundaries](ARCHITECTURE.md#memory-code-and-execution),
+[code lifetime](ARCHITECTURE.md#shared-compiler-and-code-lifetime), and
+[native services](ARCHITECTURE.md#native-specialization-and-services).
 
 ### 5.7 Frontend ownership
 
-The core advances guest execution and produces timestamped output. Host adapters provide input and perform presentation/audio-device management according to their own contracts.
-
-Execution boundaries follow emulated output behavior, including field progression and region differences. Do not assume a universal fixed 60 Hz loop.
-
-D22 measures host cost and output health without feeding wall-clock timing into canonical guest state or device ordering. The host/session policy may request only qualified host-quality changes; the adapter and renderer own safe application and report what actually took effect. Frontend pacing and audio synchronization remain separate from quality control.
+See [adapter ownership](ARCHITECTURE.md#ownership) and
+[host quality control](ARCHITECTURE.md#automatic-quality-outside-the-machine).
 
 ### 5.8 Configuration and exceptions
 
-Apply the [automatic hardware configuration contract](ARCHITECTURE.md#automatic-hardware-configuration)
-through the shared cartridge session. M2 supplies the machine configuration
-and its modeled behavior. M4-01 resolves hardware from exact identity,
-validated claims, media, capabilities and user choices. Later hardware and host
-support use the same contract.
-
-Separate:
-
-- Cartridge hardware facts and accessory selections.
-- Host capability decisions.
-- Verified equivalent optimizations.
-- Temporary compatibility exceptions.
-- Optional appearance/gameplay enhancements.
-- User quality intent and bounds, temporary automatic session adjustments, and disposable locally learned startup hints.
-
-A temporary exception records the exact trigger, reason, evidence, regression case, and removal condition. It must not become an unexplained branch in a hot path. Unknown images retain a generic execution path and are not rejected solely for lacking a database entry.
-
-The [effective settings contract](ARCHITECTURE.md#authority-and-effective-settings)
-assigns decisions by owner and purpose. A compatibility exception needs
-exact applicability, provenance, reason, evidence, affected mode and build,
-a focused regression, a reconsideration condition, and whether it changes
-guest observations. Prefer correcting shared behavior. A behavioral exception
-requires explicit scope and consent to enter the effective configuration and
-replay/session agreement. The default fidelity contract remains common across
-known, unknown and modified images.
+M2 supplies the machine configuration and its modeled behavior. M4-01 resolves
+hardware through the [shared launch contract](ARCHITECTURE.md#automatic-hardware-configuration).
+Later hardware and host support use that same boundary. See
+[effective settings and ownership](ARCHITECTURE.md#authority-and-effective-settings).
 
 ## 6. Subsystem implementation specifications
 
@@ -390,6 +186,14 @@ Represent exact floating-point operations in terms of guest bit patterns and sta
 Introduce a small executable IR after its reference semantics and observation boundaries exist. Begin with pure-operation constant propagation, dead-result removal, known-bit simplification, and safe local sequence reductions.
 
 For native compilation, measure state spills, helper calls, guards, block dispatch, and timing work. An arithmetic-only benchmark is not a sufficient selection criterion.
+
+Choose a useful mixed region from measured work: arithmetic, ordinary memory
+access and control flow. Reduce repeated mode checks, dispatch and state transfer
+only where the memory, device and time contracts permit it. Batching must account
+for every relevant observer, including active DMA and code visibility; a single
+next-event value or a matching final state does not establish safe intermediate
+behavior. Retain focused direct/independent stepping expectations for optimized
+scheduling and report the provisional timing model used by the comparison.
 
 After basic native execution is correct, add block chaining, guarded memory access, bounded background compilation, safe code publication, invalidation, retirement, and host executable-memory/instruction-cache management.
 
@@ -405,7 +209,7 @@ Distinguish three capabilities:
 | --- | --- | --- |
 | Persistent compiled-code cache | Reuse compatible translations of previously observed and qualified blocks across launches. | M3-08 / E12, after M3-03 |
 | Preparation of known code | Compile previously observed or reliably identified blocks before they are needed, without requiring complete static discovery. | M3-09 / E14, after safe lifetime and the persistent-reuse evaluation |
-| Broader static recompilation | Investigate additional code discovery or larger translated regions without first observing every path execute. | M6-01 / E15, after a dependable core and relevant earlier findings |
+| Broader static recompilation | Investigate additional code discovery or larger translated regions without first observing every path execute. | M6-01 / E15; offline analysis can begin early, execution consumes relevant compiler/lifetime behavior, later delivery needs its own qualification |
 
 ROM identity namespaces artifacts; it does not establish execution validity. Validate actual instruction contents visible to the guest, addresses/mappings, relevant CPU mode, code-changing patches, target architecture/features, compiler inputs/version, and Pinch64's execution contract. Cover overlays, CPU/DMA writes, guest cache operations, mapping changes, and direct compiled links according to the guest visibility model. A RAM write must neither leave stale code executable when visibility changes nor prematurely replace instructions the guest still sees through its cache.
 
@@ -413,7 +217,32 @@ Evaluate existing Cranelift object/JIT facilities and its experimental increment
 
 Known-code preparation remains optional and uses explicit, adjustable resource budgets. Ordinary execution handles new or unprepared targets within the running session. Use idle resources when useful, preserve foreground responsiveness, and measure the preparation cost as part of time to first usable output. Users should not need a compiler toolchain installation or a CPU-backend choice to play. Existing frontend lifecycle/resource contracts apply; portable guest state does not make host code portable between desktop and ARM64.
 
-These CPU capabilities retain the existing RSP semantics and paraLLEl-RDP renderer. Any future RSP code reuse must preserve its separate state, scheduling, DMA/status, and instruction-visibility contracts. Native graphics/audio task replacements and game-specific enhancement hooks are not introduced by this roadmap item. Higher refresh rates, wider aspect ratios, or a libultra-replacing runtime remain separate decisions.
+These CPU capabilities retain the existing RSP semantics and paraLLEl-RDP renderer. Any future RSP code reuse must preserve its separate state, scheduling, DMA/status, and instruction-visibility contracts. Native graphics/audio task replacements and game-specific enhancement hooks are not introduced by the cache/preparation packages. D28 owns enhancements and D30 owns native-service feasibility and any later separate runtime.
+
+### Program understanding and native services
+
+Start from one exact-revision source and one observed execution record needed by
+a real investigation or compiler consumer. Resolve ROM offsets, virtual addresses,
+loaded objects and code lifetimes explicitly. Scoped decompilation/IR recovery
+can improve diagnosis, candidate discovery or existing semantic transformations;
+add broader recovery or persistent storage only when a consumer justifies it.
+Absent or rejected metadata leaves ordinary execution available. Selective
+observations must account for collection cost; expensive tracing remains an
+explicit analysis/development activity.
+
+Descriptive records, validated execution candidates and behavioral substitutions
+have different authority. Exact or relocation-aware recognition first supplies
+diagnostic/preparation/optimization candidates. Current guest-visible instructions,
+context and lifetime must validate execution. A similar function or SDK label
+alone cannot enable a replacement. Qualify one native routine under E17 before
+expanding substitutions; E18 separately tests timer/message/yield services with
+translated callbacks and an ordinary authored guest baseline.
+
+Use the [D30 boundaries](DECISIONS.md#d30-delivery-boundaries) to classify the
+result. An alternate runtime has explicit ownership, fallback/re-entry and
+feature limits. Its later game slices reuse Pinch64's compiler and services and
+must demonstrate transfer on a second game using the same shared revision.
+Ordinary saves and machine checkpoints are distinct compatibility claims.
 
 ### RSP
 
@@ -453,6 +282,9 @@ Compare native guest-visible memory and state in addition to final images. Retai
 The proposed command-capture/replay extensions build on the existing integration, as described in Section 4.2. Validate the reused VI behavior against required scanout/timing cases; do not infer complete beam-racing fidelity or full serialization support from the renderer's existence.
 
 Shader specialization, subgroup kernels, narrower arithmetic, device addresses, alternative queues, and Slang migration are conditional experiments. Preserve a correct supported execution path while optional specialized pipelines compile, and measure compilation/cache resource costs on the PC; mobile measurements follow when that host qualification is pursued. A replacement RDP implementation requires evidence that the existing integration cannot satisfy an important contract or product requirement at reasonable cost.
+
+See the [graphics strategy work-package map](GRAPHICS_STRATEGY.md#delivery-and-work-package-owners)
+for the next capability, rebuild and portability slices.
 
 ### Adaptive performance and quality
 
@@ -605,38 +437,20 @@ and state application, with recoverable progress belonging to the right owner.
 
 ### Desktop, Android, and libretro
 
-Desktop: open an image, bind controllers, produce sound/video, pause/reset, preserve saves, restore snapshots, and export a useful diagnostic.
-
-D13's December 9 revision selects Qt Quick/QML with shared Rust services and a
-narrow native presentation boundary. Start M4-09's integration slice from
-runnable M2/M3 behavior or representative renderer/session fixtures, without
-waiting for all later service packages. Qualify the Qt/Rust bridge, intended
-game view and overlay, input/audio/event ownership, resource recovery, basic
-access/automation and a packaged launch before broad desktop UI work. Reuse
-existing agent/session operations. See the [frontend sequence](FRONTEND.md#delivery-through-existing-work-packages)
-and [qualification](TESTING.md#frontend-integration-qualification).
-
-M4-09 owns the standalone journey across those services. Make common actions
-and current status understandable without emulator terminology. Keep advanced
-settings out of the normal path. Cover keyboard access, visible focus, readable
-text under platform scaling, and status conveyed through text as well as color
-where color is used. Exercise the accessibility available in the chosen toolkit
-and disclose gaps. Use platform conventions and the
-[host boundary](ARCHITECTURE.md#player-workflows-and-host-boundaries) when deciding
-how to present controls, recovery choices and diagnostics.
-
-Android: integrate system file access, surface recreation, background/resume, audio focus/device changes, controller/touch input, configuration changes, and recovery after process death. Recovery after process death is a persisted-session workflow, not preservation of an in-memory core.
-
-Prefer shared QML components with platform-appropriate layouts and small native
-services after the Android bridge/lifecycle path qualifies. Investigate those
-boundaries early; the existing Kotlin diagnostic remains useful during delivery.
-Missing Android evidence stays explicit and does not add a PC progression gate.
-
-Prepare Android execution and platform boundaries early with suitable build/model checks on the PC or existing authorized test capacity. The [Android Emulator/AVD route](TESTING.md#optional-android-development-on-the-pc) can add integration coverage when useful and may be deferred without creating a new gate. Native Android/device qualification belongs to the later Android product scope and does not gate current PC delivery, including when an owned phone is available. An emulated or partial surface/lifecycle result does not qualify physical-device behavior or every Android recovery workflow.
-
-Libretro: implement normal lifecycle, input/audio/video callbacks, serialization, controller devices, supported memory exposure, options with sensible defaults, and Vulkan negotiation. Respect frontend queue/synchronization, presentation, and save-persistence ownership. Probe required Vulkan capabilities through a real frontend before freezing the GPU feature profile.
-
-Use an internal instance-owned core even if the external C ABI is callback-oriented. Test multiple machine instances in developer tools to expose accidental globals.
+- **Desktop.** M4-09 integrates and qualifies the ordinary player journey with
+  the shared session, save and settings owners. Follow the [frontend stages](FRONTEND.md#delivery-through-existing-work-packages)
+  and [player-facing and host boundaries](ARCHITECTURE.md#player-workflows-and-host-boundaries).
+- **Android.** Prepare the bridge, loading, renderer and lifecycle boundaries
+  under M1-04/M3-06/M4-05. Qualify file grants, input/touch, surface recreation,
+  configuration and audio device/focus changes, background/resume and recovery
+  after process death through the actual Android path. Process death recovery
+  uses persisted progress. See the [optional AVD route](TESTING.md#optional-android-development-on-the-pc)
+  and separate [host qualification](TESTING.md#current-host-verification-scope).
+- **Libretro.** M4-06 owns the real frontend lifecycle, input/audio/video and
+  serialization, controller choices, memory exposure and Vulkan negotiation.
+  Qualify required Vulkan capabilities in a real frontend and keep queue,
+  synchronization, presentation, pacing and save ownership with its adapter
+  contract. See the [current core path](../crates/pinch64-libretro/README.md).
 
 ## 7. Milestone roadmap and work packages
 
@@ -724,12 +538,12 @@ control and evidence mechanisms when their corresponding features ship.
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
 | M3-01 | Implement executable CPU IR and optimized interpretation; accelerate RSP through the selected sound integration | Relevant M2 semantics and RSP reuse decision | Reference/accelerated agreement includes effects, exceptions, and defined observation boundaries. Shared semantic behavior is distinguished from independent hardware evidence. |
-| M3-02 | Integrate and qualify Cranelift as the initial demand-compiled native CPU backend | M3-01 | Native code actually executes the declared semantic/exit corpus on the PC backend. Compare guest effects, event ordering, and precise exceptions against reference execution and independently specified cases; record actual backend coverage, fallback reasons, performance, cold latency, memory, and deployment cost. AArch64 build/emulated checks and later native qualification remain distinct; unavailable non-PC evidence does not block the qualified PC path. |
-| M3-03 | Complete the selected native-code lifecycle, guarded fast paths, and safe engine transitions | M3-02 for the relevant host backend | Exercise publication, invalidation, retirement, restore, helper ABI, and reconstruction on the PC native backend. Overlay/code-visibility changes, unknown targets, timer/exception exits, and cross-backend restore preserve observations without stale execution, duplicate effects, or a coverage-induced restart. AArch64 native qualification stays separate; PC acceptance satisfies downstream PC dependencies. Capacity pressure and eviction preserve live-code lifetime and required effects; use a safe fallback/defer/failure path instead of silent loss or unbounded growth. |
+| M3-02 | Integrate and qualify Cranelift as the initial demand-compiled native CPU backend | M3-01 | Native code actually executes the declared semantic/exit corpus and a useful workload-selected mixed arithmetic/memory/control-flow region on the PC backend. Compare guest effects, event ordering, and precise exceptions against reference execution and independently specified cases, including intermediate exits. Attribute dispatch, guards, state reconstruction, fallback, compilation, memory and useful-output cost; qualify the production compiler dependency/unsafe boundary separately from a disposable probe. AArch64 build/emulated checks and later native qualification remain distinct; unavailable non-PC evidence does not block the qualified PC path. |
+| M3-03 | Complete the selected native-code lifecycle, guarded fast paths, and safe engine transitions | M3-02 for the relevant host backend | Exercise publication, invalidation, active references, direct-link retirement, restore, helper ABI, and reconstruction on the PC native backend. Overlay/code-visibility changes, unknown targets, timer/exception exits, active DMA and cross-backend restore preserve intermediate observations without stale execution, duplicate effects, or a coverage-induced restart. Share the owner with later prepared/recognized consumers; restore with generated artifacts absent. AArch64 native qualification stays separate; PC acceptance satisfies downstream PC dependencies. Capacity pressure and eviction preserve live-code lifetime and required effects; use a safe fallback/defer/failure path instead of silent loss or unbounded growth. |
 | M3-04 | Qualify paraLLEl-RDP's existing Vulkan/shader pipeline on PC desktop/libretro; prepare other hosts | M2-05 and relevant fixtures | Covered PC results match the declared independent reference/comparison policy, with actual frontend capability negotiation. Record other-host integration work and unverified native behavior separately. For D22/E16, describe only implemented quality controls, supported values, measurement availability, and live versus startup-only restrictions. Missing Android evidence or live-scale support does not block the qualified PC baseline. |
 | M3-05 | Integrate GPU work with conservative source-version, completion, and resource-generation dependencies | M3-04, M2 memory/timing | CPU/DMA/GPU overlap preserves source versions and visibility; old GPU work cannot overwrite restored state. Any D22 live control must preserve native/hidden/TMEM state, pending effects, and enhanced feedback/history, with an acknowledged application boundary and bounded change/rollback cost. Unqualified changes remain startup-only; E16 findings do not require a replacement renderer. Demonstrate renderer-backed continuation including TMEM, feedback/readback, imported/mirrored memory and generation-safe restore before claiming that path for netplay. |
 | M3-06 | Complete PC Vulkan libretro integration and prepare Android resource rebuilding | M3-05 for the relevant host path | One renderer operates through the PC desktop/libretro paths; covered restore/recreation cases retire or detach obsolete host work. Android preparation uses suitable PC-based checks; AVD execution is optional, with native resource-recreation evidence pending separately. PC acceptance requires neither an AVD renderer pass nor phone testing; full Android product qualification remains M4-05. |
-| M3-07 | Measure and remove dispatch, compilation, upload/readback, and synchronization costs; expose D22 host measurements | Baseline profiling: runnable M2/host/renderer slices. Final native/integrated claims: relevant PC-qualified M3-03/M3-06 behavior. | A reproducible end-to-end PC benefit appears without observation mismatches or disproportionate memory/cold-start regressions. Distinguish guest speed, VI, game-produced frames where observable, presented frames, CPU/RSP/GPU work, waits, and cold/recurrent compilation. Apply D23's native-resolution baseline, including first-use and bounded-resource costs when affected. Measurements identify overlap, mode, validity, and missing capabilities without adding frame-path waits; paced/sustained PC qualification follows M4/M5. |
+| M3-07 | Measure and remove dispatch, compilation, upload/readback, and synchronization costs; expose D22 host measurements | Baseline profiling: runnable M2/host/renderer slices. Final native/integrated claims: relevant PC-qualified M3-03/M3-06 behavior. | A reproducible end-to-end PC benefit appears without observation mismatches or disproportionate memory/cold-start regressions. Distinguish guest speed, VI, game-produced frames where observable, presented frames, CPU/RSP/GPU work, waits, and cold/recurrent compilation. Compare controlled variants with common optimizations such as idle handling accounted for, then compare the fastest qualified complete path. Prioritize the measured bottleneck. Apply D23's native-resolution baseline, including first-use and bounded-resource costs when affected. Measurements identify overlap, mode, validity, and missing capabilities without adding frame-path waits; paced/sustained PC qualification follows M4/M5. |
 | M3-08 | Evaluate and qualify persistent reuse of compiled CPU blocks | M3-03, E12 | Reuse actually executed blocks across process launches; reject incompatible/incomplete artifacts and changed guest-visible code. Validate mapping/visibility, compiler/target/contract identity, loading/publication/retirement, and restore with caches absent. Compare cold/warm compilation, frame-time, memory, and disk costs against the qualified demand-JIT baseline. Optional late-M3 work: record adopt, narrow, defer, or reject without blocking M3 or beta. Changing cache capacity or artifact version preserves ordinary saves and compatible snapshots; bound storage and safely evict or rebuild disposable artifacts. |
 | M3-09 | Evaluate optional preparation of known CPU code before execution | M3-03 qualified lifetime, M3-08 disposition; E14 | Compare bounded preparation from local observations with ordinary demand execution and any qualified reuse. Test exact-revision metadata only for a gap in local coverage, against the same preparation budget. Preserve ordinary execution for unknown, modified and rejected inputs. Include first-use cost, unused work, compile-related frame-time tails and foreground pressure. Record a disposition without gating M3 or beta. |
 
@@ -745,7 +559,7 @@ If Cranelift exposes a material limitation, preserve the machine and IR contract
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
-| M4-01 | Complete offline automatic image and hardware configuration, and narrow exception records | M2-02 and M2-06 usable boot/device slices. Qualify on the selected M3 paths as they become available. | One default Rust resolver serves all adapters. Verify exact-revision boot memory/save and independent port/Pak choices, selected modes, safe fallback, conflicts and explicit overrides. Preserve existing progress and hold the session stable through catalog changes. Bound ordinary Open and keep it independent of an optional library. [Configuration cohorts](TESTING.md#automatic-hardware-qualification). |
+| M4-01 | Complete offline automatic image and hardware configuration, and narrow exception records | M2-02 and M2-06 usable boot/device slices. Qualify on the selected M3 paths as they become available. | One default Rust resolver serves all adapters. Verify exact-revision boot memory/save and independent port/Pak choices, selected modes, safe fallback, conflicts and explicit overrides. Preserve existing progress and hold the session stable through catalog changes. Own bounded raw/ZIP content preparation for ordinary Open, independent of an optional library. Keep canonical identity and hardware inputs equal across wrappers. Evaluate 7-Zip for PC beta under the same resource and correctness contract. [Loading qualification](TESTING.md#compressed-cartridge-qualification). [Configuration cohorts](TESTING.md#automatic-hardware-qualification). |
 | M4-02 | Deliver input defaults, remapping, hotplug, local multiplayer and accessory persistence | Runnable M2 input/accessory/session slices; M4-01 for automatic choices. Qualify the declared delivered host paths. | Default controls pass the stick and C-button checks. Distinguish absent from connected-neutral input on each of the four ports before durable product settings depend on the shared contract. Verify two-, three- and four-player assignments, identical devices, keyboard/controller mixes, title-specific dual-controller layouts and reconnects. Preserve per-port Pak ownership and verify standard virtual Pak selection, note/format and safe interchange for the declared scope. Preserve media ownership and progress through restart, physical reconnect and qualified guest-timed manual swaps. Route independent rumble and stop it on pause or detach. Consume M4-01 for automatic choices. |
 | M4-03 | Complete durable save writes, snapshot compatibility behavior, and recovery | Ordinary saves: usable M2 media/session slices. Rendered snapshots: M2-06/M3-05; native continuation: relevant M3-03 behavior. | Interrupted writes preserve recoverable data; incompatible states fail clearly. State each introduced format's identity and supported conversion/import/rejection policy; failed decoding, conversion or media replacement preserves active state and recoverable originals. Keep one writer per medium, qualify conflicts/replacement on the supported storage scope, verify the effect of older snapshot loads on later commits, validate effective hardware and media during restore and migration, protect separate cartridge/Pak owners and provide a confirmed-progress export and recovery policy for any online integration that consumes these APIs. |
 | M4-04 | Implement host pacing, audio resampling/buffering, and latency instrumentation | Runnable M2 audio/video/session slices for implementation; qualify final budgets on the declared M3/host paths. | No accumulating drift; field timing remains correct; latency and stalls are measured. Choose the smallest reliably sustainable buffering/queue margins with measured stability margin, minimizing avoidable host delay while respecting frontend ownership. Supply D22 with valid deadline, queue, audio-health, and mode signals; separate clock synchronization from quality control and exclude pause/speculation from normal measurements. |
@@ -753,7 +567,7 @@ If Cranelift exposes a material limitation, preserve the machine and IR contract
 | M4-06 | Complete libretro options, serialization, memory/device interfaces, and adaptive-policy integration | Basic options/input/memory: runnable M2/host slices. Final graphics/restore: M3-06 and applicable M4-03; M4-08 for adaptive integration. | Consume M4-01 for automatic defaults and respect frontend selections. Frontend execution and standalone execution preserve equivalent guest behavior for matching effective configuration. Verify negotiated input/device and save ownership with real frontend support or refusal, including independently absent/connected ports and correct region/rate reporting for the claimed NTSC/PAL scope. Apply only qualified core-owned controls; respect frontend pacing/audio/shaders/geometry and available metrics, with no competing limiter. Verify startup-only or restricted operation where live controls/measurements are unavailable and freeze unqualified speculative adaptation. Honor actual frontend serialization size/buffer/lifetime constraints in the adapter without freezing the internal Rust layout or standalone format. Qualify real frontend multiplayer with four ports, persistence ownership, repeated state restore and the tested rendering context. Record actual rollback or lockstep; online remains optional for the first beta. |
 | M4-07 | Conditionally add opt-in rewind/runahead integration after restore correctness and measured benefit are demonstrated | M4-03, M4-06, E10 | Nonblocking for M4 and beta: repeated restoration is stable, speculative side effects are controlled, and resource costs justify adoption. Enable only for paths whose writes, output and external reads can be safely contained. Reuse qualified checkpoint and output-isolation behavior without making rewind/runahead a netplay dependency. |
 | M4-08 | Deliver the shared automatic performance/quality policy and its standalone controls | M3-07, M4-04; qualified-control findings from M3-04/M3-05 and E16 | Use a pure Rust host/session policy, acknowledged changes, comparable-window trials, bounded emergency requests, hysteresis, and slower quality recovery. Keep local startup hints, session changes, and user intent separate; show effective settings/reasons and reset learning. Default Auto over one fidelity contract, conservatively starting new devices at qualified native settings and adapting only within qualified controls; startup-only scale selection remains valid when live transition is unqualified. Preserve guest state/timing and manual bounds; verify real paced benefit, rollback/lifecycle behavior, and honest resource limits. No universal enhancement ceiling or dependency on M3-08/M3-09 or completed Android/libretro product integration. Freeze unqualified controls during multiplayer and take any future adaptive networking inputs outside the guest and the frontend-owned pacing loop. |
-| M4-09 | Qualify the Qt frontend integration, then complete the standalone player journey | Early slice: runnable M2/M3 session/renderer behavior; full journey: usable M4-01/02/03/04 and M4-08 slices | Pass the scoped [frontend qualification](TESTING.md#frontend-integration-qualification) before broad desktop UI work. From clean settings, open and play a supported image with a default controller or keyboard, pause and return, and manage progress and accessories. Show effective automatic and manual per-port selections, explain conflicts and unavailable modes with practical next actions, and provide accessory changes and return to Auto. A player can finish the journey using documented accessible controls and recover from representative failures using the explanation shown. Exercise accessible seat assignment, reconnect, accessories and progress ownership for local play. Exercise the documented standalone launch, focus/exit and recoverable failures. Record interventions and the affected host/backend. |
+| M4-09 | Qualify the Qt frontend integration, then complete the standalone player journey | Early slice: runnable M2/M3 session/renderer behavior; full journey: usable M4-01/02/03/04 and M4-08 slices | Pass the scoped [frontend qualification](TESTING.md#frontend-integration-qualification) before broad desktop UI work. From clean settings, open and play a supported image with a default controller or keyboard, pause and return, and manage progress and accessories. Show effective automatic and manual per-port selections, explain conflicts and unavailable modes with practical next actions, and provide accessory changes and return to Auto. A player can finish the journey using documented accessible controls and recover from representative failures using the explanation shown. Exercise accessible seat assignment, reconnect, accessories and progress ownership for local play. Exercise ordinary Open, drag-and-drop and positional launch with raw and ZIP games, explicit selection for multiple members, cancellation and retry. Exercise focus/exit and recoverable failures. Record interventions and the affected host/backend. |
 
 **Exit:** demonstrate the default journey through M4-09 and equivalent guest
 behavior plus frontend-owned workflows through M4-06 on the qualified PC paths.
@@ -775,7 +589,7 @@ or startup-only resolution remains valid. M4-07 is optional.
 | M5-02 | Maintain a compatibility inventory with exact image revisions and evidence levels | M2 onward | Record the [evidence level](TESTING.md#compatibility-evidence-levels), defaults and interventions, requirements and limitations by mode, and changes since comparable evidence. Maintain a machine-readable source for the release inventory with independently scoped evidence origins. Reference M4-01 hardware claims by exact revision and mode. |
 | M5-03 | Compare against appropriate existing emulators and subsystem implementations | Relevant workloads from M2/M3 | Use hardware evidence for guest expectations where available. Compare current alternatives at equivalent accuracy/settings, and test the default player workflow separately. |
 | M5-04 | Qualify sustained performance, automatic quality, and workflow reliability for the declared release scope | Applicable PC M4 workflows including M4-08; M4-05 only for a later Android release | Demonstrate that the declared PC host/workload scope meets measured product budgets and disclose unsupported capabilities. Compare Auto with fixed qualified settings under actual pacing using guest speed, deadline/tail behavior, audio health, latency, transition cost/frequency, quality recovery, memory, and relevant sustained conditions. Preserve canonical state and visual continuation; report restricted controls honestly. Steam Deck and other-device runs are optional for now, with no mandatory handheld floor or implied support. |
-| M5-05 | Produce reproducible packages, diagnostics, release notes, and recovery instructions | Applicable M4 host workflows, including M4-09 for desktop; M4-05 only for Android | Repeat the qualified journey from the delivered package. Extend M4-09's early Qt packaging proof to pinned runtime/plugin deployment, clean setup and applicable component notices without requiring users to install a development SDK. Where existing data is applicable, verify the supported upgrade or explicit incompatibility and recovery path. Preserve progress and manual preferences across disposable cache or hint rebuilds. Verify recovery guidance and deliberate diagnostic export for shipped behavior. Disclose unsupported modes and accepted media interchange paths. Record integrity, provenance, redistributed-component obligations and symbol identity for each release artifact. |
+| M5-05 | Produce reproducible packages, diagnostics, release notes, and recovery instructions | Applicable M4 host workflows, including M4-09 for desktop; M4-05 only for Android | Repeat the qualified journey from the delivered package, including standalone ZIP Open. Extend M4-09's early Qt packaging proof to pinned runtime/plugin deployment, clean setup and applicable component notices without requiring users to install a development SDK. Where existing data is applicable, verify the supported upgrade or explicit incompatibility and recovery path. Preserve progress and manual preferences across disposable cache or hint rebuilds. Verify recovery guidance and deliberate diagnostic export for shipped behavior. Disclose unsupported modes and accepted media interchange paths. Record integrity, provenance, redistributed-component obligations and symbol identity for each release artifact. |
 
 **Exit:** the beta criteria in Section 11 are met. Claims follow observed coverage. A finite test list does not establish universal perfection.
 
@@ -785,9 +599,10 @@ Integrate newly qualified protocols and media through the existing shared
 hardware resolver and save/transition contracts. Keep staged hardware scope
 in the [inventory](PERIPHERALS.md#configuration-entry-points).
 
-Revisit optional work after the relevant core and host path is dependable. Use
-measured benefit, user demand and ongoing support cost to decide which extensions
-merit a work package.
+M6 also owns execution and native research. Begin bounded slices when their
+consumed interfaces exist; qualify product adoption after the relevant core and
+host path is dependable. Use measured benefit, user demand and ongoing support
+cost to decide which extensions merit continued work.
 
 | Candidate | Qualification before adoption |
 | --- | --- |
@@ -800,14 +615,15 @@ merit a work package.
 | Standalone netplay | M6-03 through M6-05 stage deterministic simulation, LAN/direct play and optional online connectivity and recovery. [Multiplayer contract](MULTIPLAYER.md) |
 | macOS | Qualify the additional host, graphics, input and storage paths for the declared product scope. |
 | Peripheral hardware | Advance the packages below independently when their machine and host dependencies are ready. Qualify game modes, media and hosts actually exercised. |
-| Broader AOT, native exports, parallel guest execution and GPU RSP | Continue only for a measured correctness-preserving gain and a maintainable fallback. Keep native exports separate as specified below. |
+| Program understanding, broader AOT, native services and exports | D29/D30 permit early bounded research. Qualify equivalent optimizations under the machine contract and any separate runtime under its declared features; continue for measured benefit and reusable implementation. |
+| Parallel guest execution and GPU RSP | Continue only for a measured correctness-preserving gain and a maintainable fallback. |
 
 The tracked expansion packages are:
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
-| M6-01 | Investigate broader static code discovery and AOT acceleration | Dependable core/relevant M5 host qualification; available M3-08/M3-09 findings; E15 | Compare deeper discovery or larger compiled regions with qualified demand compilation and available cache/preparation paths. Evaluate local profile guidance, exact and relocation-aware cross-game recognition, and broader discovery separately. Exercise overlays, indirect targets, changed code and a held-out workload; unknown coverage retains ordinary execution. Continue only for measured correctness-preserving benefit that justifies complexity. No universal-ROM conversion or automatic steady-state speedup is claimed. |
-| M6-02 | Evaluate native exports and any alternate native-port runtime separately | Dependable core/relevant M5 host qualification; separate architecture and distribution decision | Record supported content/host scope, runtime ownership, packaging, and ordinary-save compatibility. A runtime replacing guest services or using host threads/call stacks receives its own feature contract; mid-game engine switching, portable snapshots, rewind, deterministic replay, and libretro integration are independently qualified rather than inherited from D21. This is later optional work and does not authorize task-specific graphics/audio replacements in the main machine core. |
+| [M6-01](https://github.com/boburning/pinch64/issues/3) | Develop reusable program understanding, broader discovery and AOT experiments | Diagnostic/offline slices: a real consumer and runnable observations. Execution: relevant compiler/lifetime behavior; available M3-08/09 dispositions; E15. Product claims: applicable host/runtime qualification. | Begin with exact-revision symbols/sections and observed load/target information. Compare deeper discovery or larger regions with qualified demand compilation and any adopted preparation. Evaluate profile guidance, exact/relocation-aware recognition and broader discovery separately. Freeze implementation before a withheld workload; reject near matches, cover overlays/indirect targets/changed code and record manual work and revision/compiler/timing revalidation cost. Unknown coverage retains ordinary execution. Whole-M5 closure and optional-cache adoption are not research gates. |
+| [M6-02](https://github.com/boburning/pinch64/issues/4) | Qualify native specialization, authored services and later native-game reuse | E17: relevant semantics/lifetime and a useful routine. E18: authored timer/queue/yield interaction and compiled callbacks. Later games/products: positive experiment and applicable runtime/host/distribution evidence. | Three separately claimable stages under D30: one equivalent routine; an early authored service experiment including dynamic-code/indirect continuation and a second independently built fixture; then one exact native-game slice and a different-engine/service second game on the same shared revision. Prove ordinary reference/IR continuation with substitutions disabled at every exposed boundary or define a separate runtime contract. Measure work reduction, costs, per-game changes and feedback into shared execution/analysis. Saves, checkpoints, replay, rewind, netplay, achievements and libretro qualify independently for a separate runtime. Optional research adds no beta gate or blanket all-M2/M5 prerequisite. |
 | M6-03 | Qualify standalone deterministic input sync and rollback | Relevant M2 restore, M3 renderer/engine and M4 port behavior | Compare independent delay-only and bounded rollback runs, including confirmed effects, hashes, measured resource cost and reproducible first divergence. Evaluate GGRS and record the supported envelope and fallback. |
 | M6-04 | Deliver standalone LAN and direct multiplayer | Qualified M6-03 behavior and local player assignment | Authenticate two- to four-player sessions with mixed seats, joint pause/reset, bounded disconnect behavior, save protection and accessible room UX. Compare direct connectivity/topologies and qualify the actual transport on the declared hosts. |
 | M6-05 | Qualify private internet rooms, adaptive latency and recovery | Relevant M6-04 behavior and measured operating costs | Compare traversal/relay with self-host options, qualify connection failures, recovery and negotiated delay, and record prerequisites for advanced features. No hosted service commitment. |
@@ -850,7 +666,7 @@ behavior on the relevant path.
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
 | [M6-18](https://github.com/boburning/pinch64/issues/418) | Software-emulator save migration | M4-03 and applicable M4-02/06 behavior | Qualify named source formats and safe conversions. Verify actual cold reload, recoverable originals and conflicts, with a declared lossless round-trip scope. |
-| [M6-19](https://github.com/boburning/pinch64/issues/419) | Optional local library, artwork and verified patch launches | Applicable M4-01/03/09 behavior | Independently qualify local indexing with direct open/relink, staged local/provider artwork with protected overrides and offline cache, and an exact-base patch launch with isolated progress and verified effective identity. [Artwork stages](ARTWORK.md#delivery-sequence-and-ownership) qualify source access and later catalog updates without requiring every provider, patch or capture feature. |
+| [M6-19](https://github.com/boburning/pinch64/issues/419) | Optional local library, artwork and verified patch launches | Applicable M4-01/03/09 behavior | Independently qualify local indexing with optional archive discovery and direct open/relink using M4-01 preparation, staged local/provider artwork with protected overrides and offline cache, and an exact-base patch launch with isolated progress and verified effective identity. [Artwork stages](ARTWORK.md#delivery-sequence-and-ownership) qualify source access and later catalog updates without requiring every provider, patch or capture feature. |
 | [M6-20](https://github.com/boburning/pinch64/issues/420) | Optional presentation, visual enhancements and capture | Applicable M3-04/05, M4-04/08 and M5-04 | Independently qualify display/appearance controls, shader and texture-pack pilots, and capture across actual host modes, guest effects, visual history, cadence, latency and recovery. Stage interpolation/HDR/VRR evaluation separately. [Feature acceptance](ENHANCEMENTS.md#visual-enhancements) |
 | [M6-21](https://github.com/boburning/pinch64/issues/421) | Deterministic movies and headless verification | Applicable M2-06, M3-05, M4-02/03 and D24 boundaries | Demonstrate a versioned movie and explicit first-divergence/completion result with isolated effects on the declared renderer and guest configuration. |
 | [M6-22](https://github.com/boburning/pinch64/issues/422) | Homebrew and developer workflow | Applicable M2 normal execution and M5-01 tools | Reproduce a pinned libdragon workflow, verify bounded diagnostics and local symbol identity, and evaluate an existing debugger against real use. |
@@ -872,6 +688,49 @@ useful acceleration and graphics continuation to a qualified packaged player
 journey. Keep M0–M6 and their work-package IDs. They describe acceptance phases,
 not a requirement to finish every package before starting the next phase.
 
+### Unified execution delivery
+
+The December 10, 2026 revision integrates the approved shared execution plan
+under D29/D30. Existing package IDs, claims and implementation status remain
+authoritative. The following slices can be claimed independently when their
+consumed behavior exists; their order is a dependency guide, not a second board.
+
+| Slice and outcome | Existing owner | Entry and decision |
+| --- | --- | --- |
+| Current costs and independent cases | M3-07 #10, M5-01/03 #38/#40, relevant M2-04 behavior | Use a runnable scenario and existing measurements. Separate boot, sustained guest work and presentation; account for common scheduling optimizations and select the measured bottleneck. |
+| Useful mixed native regions and lifetime | M3-01/02/03 #32/#2/#5 | Qualified semantics for the selected region. Demonstrate actual arithmetic/memory/control-flow execution, safe intermediate exits, publication/retirement and fallback. Production dependency/unsafe acceptance remains required. |
+| Minimal program information | M2-07 #454, M6-01 #3, M5-01 #38 | One investigation/compiler consumer, one exact-revision source and one observed record. Prove useful diagnostic context, then expose only validated candidates needed by compilation. Later developer packaging stays M6-22 #422. |
+| Persistent reuse and known-code preparation | M3-08/09 #6/#7, E12/E14 | Relevant code-lifetime qualification. Decide persistence first; in-memory preparation remains possible if persistence is declined. Compare local observation before metadata; count unused work, first-use cost and contention. |
+| Broader discovery and cross-game recognition | M6-01 #3, E15 | Offline analysis can begin early; executing larger regions consumes relevant compiler/lifetime behavior. Freeze before a withheld workload, reject near matches, and measure incremental benefit and new manual work. |
+| One equivalent native routine | M6-02 #4, E17 | A useful measured routine and applicable machine contract. Compare ordinary compilation, improved compilation and a native equivalent; qualify guards, faults, observers, time and reference continuation. |
+| Authored native services | M6-02 #4, E18 | Author the guest baseline and independent expected trace now; execute the comparison when compiled callbacks and the selected service interaction are available. Exercise timer, queue, yield/resume, dynamic-code/indirect continuation and a second fixture; decide shared-machine, separate-runtime, narrow or reject. |
+| Native-game delivery and reuse | Later M6-02 #4 stage | Positive service evidence and runnable game coverage. First one exact revision, then a different engine/service pattern on the same shared revision. Demonstrate feedback into shared machine/compiler/analysis and from emulator observations into native preparation. |
+| RSP and game-aware presentation | M3-01 #32, graphics owners, M6-20/25 #420/#499 | Measured workload or presentation need. Preserve distinct RSP semantics and native framebuffer/hidden-state feedback. Verified object/camera information may drive a scoped enhancement; simulation changes retain opt-in ownership. |
+| Player delivery and cumulative reuse | Existing M4/M5 owners | Usable production session slices. Continue Qt, controls, saves, audio/pacing, libretro and packages in parallel. Qualify exact features and measure maintenance across game revisions, modified code and compiler/timing changes. |
+
+The early native-service experiment consumes a narrow executable subset; it does
+not wait for all-M2 or all-M5 closure, cache adoption, a production JIT speedup or
+the first beta. A separate runtime does not inherit machine checkpoints, replay,
+rewind, netplay, achievements or libretro. Each feature receives scoped evidence.
+Shared-machine services instead must materialize ordinary guest continuation at
+every exposed boundary and pass reference/IR continuation with substitutions
+disabled. D22 remains a host-quality policy and cannot switch runtimes.
+
+Start available work in four lanes through existing claims: current-cost and
+source-assisted diagnosis; useful compiled execution/lifetime; authored service
+fixtures and ownership proof; and product/renderer continuation. If an execution
+dependency is missing, name and implement the smallest needed slice with its
+current owner while independent analysis/fixture work proceeds. Preserve one
+integration owner for changes to shared state and scheduling.
+
+Track whether each addition improves more than its first workload. Report
+common implementation, title-specific data/adapters, false acceptance, rejected
+near matches, withheld-case benefit and revision/compiler/timing maintenance.
+Keep useful diagnostic or compiler results even when a native substitute is
+declined. Optional research failure cannot prevent an otherwise qualified beta;
+no cache, metadata service, general decompiler or native-game export is a new
+release prerequisite.
+
 ### Near-term evidence and parallel work
 
 | Outcome to demonstrate | Existing owners | Work that can start from current interfaces |
@@ -889,6 +748,17 @@ does not close a package or waive its later integration evidence. M3-07 baseline
 profiling and M4-04 pacing need not wait for whole-M3 completion. Retain current
 slice ownership and integrate shared session changes through the existing claims.
 
+The [December 11 architectural assessment](audits/2026-12-11-architecture.md#delivery-and-experiments)
+prioritized the failure and qualification slices of these packages. Renderer
+reconstruction and diagnostic-export repairs subsequently landed in
+[#573](https://github.com/boburning/pinch64/pull/573) and
+[#577](https://github.com/boburning/pinch64/pull/577); retain their failure coverage.
+Add native publication and media-identity safeguards before widening
+execution or automation. Continue timing calibration and measured renderer/CPU
+work in parallel with the standalone and libretro qualification slices.
+Evaluate known-program compilation and native-service experiments when their
+consumed behavior is ready. Qualify additional devices against evidence from
+their own build, runtime and product paths under the existing beta scope.
 
 Dependencies identify required behavior on the current PC path rather than full issue/milestone closure across hosts. In particular, M1-05 PC replay does not wait for M1-04's later native ARM64/Android checks, and M3-07 consumes the relevant qualified portions of M3-03/M3-06. Preserve early portable design and useful cross-build/model checks; Android Studio/AVD use is an optional preparation method. Keep additional product-device qualification pending without blocking implementation, merge, shared progression, or PC release. Applicable local/cloud execution evidence can satisfy the covered behavior; a cross-build remains compilation evidence and no missing check becomes a pass.
 
@@ -913,8 +783,11 @@ For D21, qualify reference semantics and state, demand JIT (M3-02), and code
 lifetime and safe transitions (M3-03). Evaluate persistent reuse (M3-08) before
 optional known-code preparation (M3-09). Its disposition determines the available
 baselines. M3-09 can evaluate in-memory preparation if persistent reuse is declined.
-Broader discovery (M6-01) and native exports (M6-02) follow later. CPU and GPU
-pipeline preparation share measurement concerns and use separate artifact owners.
+M6-01 analysis and D30's authored experiments use their early entry points above;
+broader execution and native-game products qualify on the behavior they consume.
+CPU and GPU pipeline preparation share measurement concerns and use separate
+artifact owners. A declined cache/preparation experiment does not block native
+research or ordinary play.
 
 For D22, M0-02 fixes only the guest/host measurement boundary. M3-04/M3-05 identify and qualify renderer controls and transitions; M3-07 exposes costs, and E16 records live versus startup-only findings. M4-04 establishes pacing/audio signals before M4-08 enables the shared controller and its standalone controls. M4-06 and M4-05 then integrate the policy for their own frontend contracts, followed by M5-04 sustained qualification. M4-08 does not wait for completed M4-05/M4-06, M3-08/M3-09, or new M6 enhancements. PC libretro checks remain on the current path; Android preparation and deferred native qualification follow D23's host scope. A missing safe live-resolution path narrows the controls rather than expanding the baseline renderer project.
 
@@ -928,6 +801,29 @@ of the first beta are prerequisites for bounded experiments on usable slices.
 Treat M6 as an opportunity pool: retain its research and IDs, and activate a
 slice when a concrete benefit, available dependency and maintenance owner justify
 it. Its breadth is not a commitment to advance every optional package at once.
+
+### Comparative engineering follow-through
+
+The December 11 [comparative findings](ECOSYSTEM.md#comparative-engineering-findings)
+reconcile external source/history with existing local experiments. This table
+refines the existing owners and acceptance; it creates no new milestone, beta
+gate or parallel status system. The source review reaffirms one shared machine,
+distinct CPU/RSP semantics, Cranelift, paraLLEl-RDP and current frontend ownership.
+It establishes no new graphics redesign premise or measured audit speedup.
+
+| Priority and disposition | Existing owner, dependencies and value | Acceptance or re-entry evidence |
+| --- | --- | --- |
+| **First: refine the executed comparison** | M5-03 [#40](https://github.com/boburning/pinch64/issues/40), using the existing public RDPQ ROM, independent tile classifier and capable comparison host. Gopher64 is the next practical interpreter comparator. High information value with no production architecture change. | Start with the same native-quality, no-input static placement comparison already completed for ares. Pin source, executable, host/target settings, renderer/memory mode and effective configuration. That capture does not measure interpreter throughput. A later timing comparison needs a common guest completion marker and demonstrably matching work; Gopher64 BK2 EOF alone does not stop execution. Related RSP/renderer lineage is not independent confirmation. |
+| **First: qualify delivered performance options at their real product boundary** | M3-07/M3-05 [#10](https://github.com/boburning/pinch64/issues/10)/[#9](https://github.com/boburning/pinch64/issues/9), then M4-04 [#11](https://github.com/boburning/pinch64/issues/11) and the Qt owner. Consume the delivered public-training PGO recipe and opt-in #614 host Load Block experiment. Potentially useful beta work; native device time is the main cost. | Preserve the existing headless results and limitations. Before any default/release promotion, qualify the affected executable and sustained paced workload, complete guest outputs, audio underruns/queue behavior, presentation and recovery. Keep stock fallback and disclose actual memory-mode coverage. The audit does not claim these existing deliveries as its own. |
+| **Next: evaluate an original RSP SIMD candidate only if code evidence selects one** | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), coordinated with #10. Gopher64's native vector/accumulator design makes this a plausible CPU-cost question; it does not establish an available win. Medium engineering cost and material flag/accumulator/portability risk. | Reuse the existing opcode and linked-loop censuses; fill only missing selector, emitted-SIMD or conversion-cost evidence. Reuse independent lane/flag/accumulator expectations and arbitrary-microcode continuations. Compare complete execution cost on representative workloads with the portable path available. Keep out of production if the gain exists only in a kernel, and preserve the prior scalar/specialization/copy failures. |
+| **Retain native infrastructure; narrow expansion to demonstrated reach** | M3-02/03/08/09 [#2](https://github.com/boburning/pinch64/issues/2)/[#5](https://github.com/boburning/pinch64/issues/5)/[#6](https://github.com/boburning/pinch64/issues/6)/[#7](https://github.com/boburning/pinch64/issues/7). M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) research uses those same facts and continuation. High long-term value; replacement compilers or premature caching have substantial cost. | Current SSA exits already avoid per-instruction full-state stores. Before broadening compilation, identify a changed eligible workload or guard-cost premise beyond the recorded width/base censuses. If chaining, workers or persistent artifacts become useful, qualify stale-code retirement, in-flight ownership, exact instruction visibility and cancellation before publication. Compare demand execution/local portable hints before preparing more code. |
+| **Retain current graphics; defer tested broader alternatives** | M3-05/E05/E09 [#9](https://github.com/boburning/pinch64/issues/9), with timing calibration under M2-04 [#29](https://github.com/boburning/pinch64/issues/29)/[#497](https://github.com/boburning/pinch64/issues/497). Avoiding duplicate experiments has immediate value. | Account for the [negative ledger](ECOSYSTEM.md#graphics-publication-and-historical-source-bytes) before reopening TMEM omission, broader cache/COP1 admission, source staging/epochs, AI/VI windows, co-submit, pass retention or extra queues. Require a materially changed mechanism, condition or independently supported missing premise. Fewer waits/publications alone do not pass. DPC timing changes separately require hardware evidence, exact observers and preserved source versions. |
+
+Host audio, save recovery, content/peripherals, libretro and packaging retain
+their existing M4/M5 ownership and the [product research](PRODUCT_RESEARCH.md).
+Check mature facilities already in the selected dependencies before extending
+custom host code. A comparison that validates the present choice is a completed
+investigation; it does not create a requirement to replace that choice.
 
 ## 9. Experiment register
 
@@ -951,63 +847,35 @@ Each experiment starts with a written question, comparison workload, correctness
 | E14 | Optional preparation of known code (M3-09) | Qualified demand JIT with any adopted persistent reuse, then preparation from local observations | Compare first usable output and compile-related stalls with equal budgets. Metadata must add useful prepared coverage beyond local history and repay validation, latency, memory and maintenance costs. Missing coverage and foreground pressure preserve ordinary execution. |
 | E15 | Broader static discovery and AOT regions (M6-01) | Qualified demand JIT and available persistent/preparation paths | Additional discovery or optimization materially helps representative workloads without compromising event, state, visibility, or fallback contracts; maintenance and per-content analysis costs are justified. |
 | E16 | Safe adaptive controls and live scale transitions (M3-04/M3-05, M4-08) | Fixed qualified renderer/settings; paced fixed-quality sessions after M4-04 exists | Native/hidden/TMEM state, pending effects, and visual history survive transitions; change and rollback costs are bounded. Comparable paced trials improve sustained output health or usable quality without guest divergence, latency regression, or oscillation. Record supported controls/hosts and live versus startup-only findings; a defer/reject result does not block baseline rendering or require a replacement. |
+| E17 | One shared-machine native specialization (M6-02) | Best qualified ordinary compiled form and an improved compiled form | A bounded native equivalent preserves all claimed intermediate effects, faults, time and continuation. Include guards/state-transfer cost, two independently linked programs, a withheld example and rejected near matches. Retain useful analysis/IR results if substitution is declined. |
+| E18 | Homegrown native-service ownership (M6-02) | Authored guest timer/message/yield service with independent expected behavior and compiled callbacks | Exercise pending operations, callback return, a dynamic-code/indirect boundary and a second fixture. Establish reference/IR continuation with substitutions disabled at every exposed boundary or define a separate runtime contract. Measure work reduction, host cost, determinism, lifecycle and shared implementation. A positive result permits later game/reuse qualification; an isolated stub cannot close it. |
 
-E01 measures the approved initial CPU backend and E13 resolves the approved RSP reuse question early. E02–E11 are triggered by concrete evidence or product readiness. E12 and E14 are staged optional late-M3 evaluations; E15 belongs to M6. A defer or reject decision remains valid when the measured benefit does not justify implementation. E16 begins with renderer capability/state/cost evidence in M3 and validates policy outcomes under actual pacing in M4; it can narrow live control to existing safe effects or startup-only scale selection. Neither a second compiler comparison, E04 shader migration, persistent caching, AOT, nor live internal-resolution switching is an initial delivery gate.
+E01 measures the approved initial CPU backend and E13 resolves the approved RSP reuse question early. E02–E11 are triggered by concrete evidence or product readiness. E12 and E14 are staged optional late-M3 evaluations. E15/E17/E18 retain M6 ownership and the early research entry points above, separately from later execution/product qualification. A defer or reject decision remains valid when the measured benefit does not justify implementation. E16 begins with renderer capability/state/cost evidence in M3 and validates policy outcomes under actual pacing in M4; it can narrow live control to existing safe effects or startup-only scale selection. Neither a second compiler comparison, E04 shader migration, persistent caching, broader AOT, native-service experiments, nor live internal-resolution switching is an initial delivery gate.
 
 ## 10. Verification and performance policy
 
 ### Evidence hierarchy
 
-Record whether an expectation is hardware-measured, documentation-derived, independently cross-checked, inferred, or only a regression expectation. State hardware variants and test conditions where they matter.
-
-The reference interpreter and renderer are diagnostic implementations, not automatic hardware oracles. A common bug can survive every execution engine if they share the same assumption.
-
-Use existing N64 work as evidence and comparators: ares, CEN64, paraLLEl-RDP, paraLLEl-RSP, relevant hardware tests, and homebrew diagnostics. Record exact revisions when executing comparisons.
+Use [independently derived expectations](TESTING.md#evidence-and-independent-expectations)
+and record their provenance and scope. Comparators can reveal a difference;
+hardware observations and primary specifications establish the expected result
+where available.
 
 ### Proposed diagnostic result contract
 
-Every automated case declares its completion condition, required capabilities, expected observations, comparison policy, and provenance before execution. The proposed structured result contains one explicit terminal outcome:
-
-| Outcome | Meaning |
-| --- | --- |
-| `pass` | The declared completion condition was reached, required observations were produced, and all applicable required comparisons passed. |
-| `fail` | A required observation or invariant disagreed with its declared expectation, including an expected workload that did not reach its required completion condition. |
-| `skip` | An explicit selection or environment policy omitted execution; this does not establish any behavior. |
-| `unsupported` | A required emulated feature, host capability, backend operation, or comparison field is unavailable. |
-| `timed_out` | The execution or inspection budget expired; this is not successful completion. |
-| `error` | Harness failure, malformed case, crash, or another execution failure prevented a valid result. |
-
-Report completion separately from comparison: declared stop condition, actual stop reason, guest work reached, expected checks, checks performed, and unavailable/skipped fields. Empty comparison sets cannot establish equivalence. A process exit code of zero, a displayed frame, or the absence of logged mismatches does not replace the declared completion condition. Keep known failures visible with their provenance; do not automatically bless new expected outputs to make a regression pass.
-
-An aggregate report exposes all outcomes and the coverage denominator. A required GPU case marked unsupported cannot qualify a renderer release, and a skipped ARM64 run cannot qualify native ARM64 execution. Resource budgets must be explicit and adjustable; traces report truncation. A deliberate performance-only limit must not be confused with a semantic completion condition.
-
-For execution-engine comparisons, report actual work performed by each backend: selected backend, entered/executed native blocks and attributable guest work, reference/IR execution, helper or interpreter fallbacks, and fallback reasons. Compilation or native-code allocation alone does not demonstrate native execution. A case intended to exercise a JIT operation must meet its declared backend-coverage condition; running entirely through fallback cannot produce a JIT-coverage pass. Record equivalent renderer/backend activity where a test intends to exercise a particular graphics path.
-
-At comparison/checkpoint boundaries, reconstruct guest state from JIT register caches and correctly materialize or represent pending graphics state. Compare the declared canonical fields and event order at compatible boundaries, with missing coverage explicit. Final register values, memory digests, or total elapsed cycles alone may miss earlier differences in exceptions, visibility, or event placement. Floating-point, pixel, and image comparison rules must be declared per case and supported by the behavior being tested; broad tolerance or NaN normalization must not hide guest-visible differences.
-
-The [headless case runner](../cases/README.md#command) supplies the M0-04
-reference result format and bounded PC excerpts. Under M2-04 and M2-06, use
-deterministic device/snapshot reproductions to decide which event, memory and
-register observations merit bounded traces. Under M3-01 through M3-03, use
-paired reference/optimized observations at shared stops to qualify backend
-attribution and prioritize checkpoint-based first-divergence search. Use the
-existing cases, snapshots and renderer captures before adding replay formats
-or automated reduction.
+The [case guide](../cases/README.md#outcomes) owns the implemented report format
+and outcome vocabulary. Apply the [qualification protocol](TESTING.md#observe-the-real-contract)
+to comparison and completion, actual backend execution, canonical observations,
+ordered effects and bounded trace output. M2-04/M2-06 stage device and snapshot
+observations; M3-01–03 stage comparable reference and accelerated stops and
+backend attribution before broad checkpoint-based divergence search.
 
 ### Test layers
 
-| Layer | Primary purpose |
-| --- | --- |
-| Directed semantic tests | Instruction, vector, exception, register, and format behavior |
-| Interaction tests | DMA, cache, interrupt, bus/resource, and CPU/RSP/RDP ordering |
-| Engine differential tests | Reference versus IR/native results and selected observations |
-| Graphics command replay | Memory, auxiliary state, and VI/output differences |
-| Snapshot/replay tests | Repeated restore, in-progress operations, engine changes, and frontend independence |
-| Hardware-running diagnostics | Independent evidence for otherwise ambiguous behavior |
-| Integration smoke tests | Real host APIs, libretro negotiation, Android lifecycle, persistence |
-| Performance workloads | Cold/warm behavior, latency, memory, synchronization, sustained speed |
-
-Use generated inputs and fuzzing for difficult corners and fixture reduction for useful reproductions. Add bounded Kani/SMT/Alive2 checks when a selected transformation warrants them; these are conditional tools, not universal gates. Use HDL/Verilator models for a component when an independent hardware-style model would resolve an actual uncertainty.
+See [focused test selection](TESTING.md#choose-the-smallest-useful-boundary).
+Use generated inputs and fuzzing for difficult cases. Consider bounded
+Kani/SMT/Alive2 checks for a consequential transformation or HDL/Verilator for
+a useful independent model of a hardware question.
 
 ### Compiled-code reuse and transition evidence
 
@@ -1021,6 +889,15 @@ Add focused redistributable cases as M3-02/M3-03 and the optional M3-08/M3-09 im
 - Reject incomplete, stale, wrong-target, or incompatible compiled artifacts before execution; revalidate publication against guest changes and retire code safely after active references are gone.
 
 Report actual reuse/native execution, cache acceptance/rejection, fallback reasons, and the first meaningful divergence. Preserve independently specified instruction cases and hardware-derived evidence because engines sharing IR can share a mistake. These are staged behavioral acceptance cases, not new compiler requirements for M0/M1 or a mandatory every-title/every-host matrix for each PR.
+
+For D29/D30, include the consumer that gives program information its value,
+absent/stale/wrong-revision and near-match refusal, a frozen implementation on a
+withheld workload, and maintenance across changed code and compiler/timing
+contracts. E17/E18 need independently specified effects and interrupted
+continuation. Shared-machine native services must restore with substitutions
+disabled; a separately classified runtime reports its own checkpoint and feature
+evidence. Stage these cases with the capability being claimed under the
+[execution and native research qualification](TESTING.md#shared-execution-and-native-qualification).
 
 ### Adaptive-quality evidence
 
@@ -1043,37 +920,19 @@ for how to build, qualify and compare the cohort.
 
 ### Practical CI
 
-For ordinary changes, run formatting/static checks, affected subsystem tests, a small deterministic regression set, and the relevant builds.
-
-Add engine differential tests for execution changes; graphics replay for shader/rendering changes; restore/replay for state changes; and applicable actual PC checks for affected platform, driver, lifecycle, or packaging behavior. Other-device native checks qualify their later host claims and do not gate current PC work; contain an unverified affected path when necessary.
-
-Broader compatibility and actual PC qualification run at relevant milestones or for a concrete risk. Non-PC device qualification remains future work for the corresponding support claim. Do not require a Cartesian product of every title, frontend, GPU, architecture, and engine for every PR.
-
-Use ordinary build/test tooling and a small number of documented commands. Keep custom orchestration limited to emulator-specific conformance and benchmark needs.
+See the [CI and merge contract](DEVELOPMENT.md#ci-and-merge-contract) for the
+standing checks, and [choose the smallest useful boundary](TESTING.md#choose-the-smallest-useful-boundary)
+for verification selected by the changed contract and host scope.
 
 ### Performance measures
 
-Record build/toolchain revisions, image/fixture identity, device capabilities, settings, and whether caches are cold or warm.
-
-Measure:
-
-- Time to first usable output.
-- Guest speed relative to the intended guest timing, reported separately from VI cadence, observed game-produced frames, and host-presented frames.
-- Frame-time distributions and visible compilation interruptions.
-- Compilation latency, background CPU cost, and code-cache memory.
-- For E12/E14/E15, cold versus warm launches, compilation work remaining during play, preparation time, cache disk size, and rejection/rebuild cost against the same qualified demand-JIT workload. Include foreground responsiveness and sustained mobile resource cost where applicable. AOT and JIT both execute host machine code; earlier compilation alone does not establish a steady-state speedup.
-- Time waiting on memory transfers, GPU synchronization, or state materialization.
-- Peak and sustained memory consumption.
-- Input-to-output latency.
-- Snapshot/restore/rollback cost.
-- Sustained warmed-up Android behavior when its later host qualification is pursued; no Android run gates the current PC scope.
-- For D22/E16, acknowledged quality settings and changes, supported/absent metrics, transition and rollback cost, deadline/tail behavior, audio health, quality recovery, and comparable Auto versus fixed-quality results. Record power/mode and scene changes so cold/transient pressure is not confused with steady-state capacity.
-
-For developer tooling, measure the time and information needed to reproduce, localize, explain, and validate actual failures, along with subsystem build latency and diagnostic usefulness. An AI-development speedup remains a hypothesis until measured. Preserve correctness coverage when comparing workflows; faster runs achieved by skipping comparisons or silently using fallback are not improvements in the claimed task.
-
-The owner's PC is the current hardware-specific product/performance reference: the reported configuration is Ryzen 7 5700X, 32 GB RAM, and Radeon RX 9070 XT with 16 GB graphics memory. Routine development and applicable verification may use capable authorized local/cloud runners without PC access; cloud results do not establish this PC's hardware or performance results. Record actual OS/driver/runtime and workload settings per run. The Steam Deck and owner-reported Xiaomi phones are available for optional tests; their [inventory and unverified scope](TESTING.md#development-targets-and-release-qualification) do not create support claims. H700/RK3566 and other unowned devices remain possible future targets. No device name establishes a published minimum or a compulsory performance floor. Use [current host verification scope](TESTING.md#current-host-verification-scope) for progression and [optional Android-on-PC development](TESTING.md#optional-android-development-on-the-pc) for AVD evidence boundaries.
-
-Set explicit numerical budgets from relevant implementation baselines and the proposed support envelope, then qualify the declared floor. M1/M2 supply early baselines; paced and sustained evidence follows M4/M5. Audio/cache margins, safe batching and enhancement levels need their own relevant evidence. Do not silently alter guest speed or hardware timing to satisfy a performance target. Reduce optional enhancement cost or report the limitation; a proposed change to an accepted promise follows the [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs).
+Use the [measurement protocol](TESTING.md#measurement-and-control-evidence)
+and [host scope](TESTING.md#development-targets-and-release-qualification).
+Set budgets from M1/M2 baselines and the declared floor, then qualify paced
+and sustained behavior in M4/M5. Include snapshot/restore cost where a workload
+depends on it. For developer tooling, measure time to reproduce, localize and
+verify concrete failures, subsystem build time and diagnostic usefulness.
+Preserve coverage and confirm that the intended backend actually ran.
 
 ## 11. Beta acceptance criteria
 
@@ -1085,6 +944,7 @@ Android lifecycle, resource rebuilding, recovery, thermals and power.
 
 | Outcome | Release evidence |
 | --- | --- |
+| Compressed standalone content | The shipped PC player opens supported ZIPs offline through Open, drag-and-drop and positional launch. Single-game ZIPs open automatically. Multi-game ZIPs offer a choice. Verify canonical identity and existing progress, bounded handling, cancellation and recovery. Include 7-Zip if it passes its separate [format qualification](TESTING.md#compressed-cartridge-qualification). Android and libretro retain their own storage and delivery contracts. |
 | Open and play with defaults | From the delivered package and clean settings, load each supported cohort case by the normal cartridge path and reach its declared playable session. With Auto enabled by default, demonstrate required memory, cartridge save boards, standard controller ports, Controller Pak and qualified Rumble Pak selection across the declared cohorts. Verify offline defaults, generic launch, user overrides and recovery on the shipped standalone and libretro paths. Use baseline rendering and supported input. Record interventions and unavailable modes. Zero required per-title technical changes for the declared default cohort. |
 | Faithful and consistent guest behavior | Pass focused hardware-derived and renderer cases, including native framebuffer/depth/coverage effects and VI, device order and timing. Compare identical guest inputs at declared boundaries across the qualified paths. Preserve hardware slowdown and non-uniform native game cadence while sustaining 1× guest time. Publish reproducible evidence and known differences. |
 | Smooth, responsive play | Meet the scoped budgets defined with the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets). Record first usable output, deadline/tail behavior, audio underruns and sync, input-to-output latency, peak/sustained memory and session continuity for representative loads. Keep compiler and renderer stalls distinguishable. |
@@ -1097,31 +957,19 @@ Android lifecycle, resource rebuilding, recovery, thermals and power.
 | A reproducible, explainable release | M5-05 verifies install, play, save, applicable upgrade or incompatibility handling, and recovery from the shipped artifact. Test whether representative failures let a player identify an action without editing technical settings. Supply accessible local guidance, deliberate privacy-preserving diagnostic export, and documented package inputs. |
 | Measured product value | M5-03 and M5-04 show where Pinch64 improves or falls short on matched player journeys and on like-for-like accuracy/performance workloads. Record concrete differences in settings, stalls, timing, persistence or control behavior, including remaining limitations. |
 
-Persistent compiled caches, AOT, rewind, netplay and live internal-resolution
-switching remain outside the first beta requirements. Online mode claims use the
+Persistent compiled caches, broader AOT, native-service experiments/exports,
+rewind, netplay and live internal-resolution switching remain outside the first
+beta requirements. Online mode claims use the
 [multiplayer qualification](TESTING.md#multiplayer-qualification) envelope.
 A published evidence level is scoped to the tested scenario and configuration. See
 [compatibility evidence levels](TESTING.md#compatibility-evidence-levels).
 
 ## 12. Development workflow and clean architecture policy
 
-Keep short documents for the architecture, decisions, test evidence, supported capabilities, and benchmark procedures. The plan is the master roadmap; implementation issues reference its work-package IDs.
-
-Use one authoritative shared agent policy in `AGENTS.md`, with a thin `CLAUDE.md` entry point that loads or directs Claude to it. Verify both agents actually read the shared policy. Keep source-adjacent evidence notes for unusual hardware behavior: observation, provenance, reproducing case, and unresolved assumptions. Avoid divergent copied instruction sets or a separate agent-memory database.
-
-Accept human and AI-assisted contributions under the same responsibility, provenance, review, and evidence expectations. Respect an upstream project's contribution policy when submitting there. The [development guide](DEVELOPMENT.md#independent-review) owns review depth and the review lifecycle. Hardware claims follow the [evidence policy](TESTING.md#evidence-and-independent-expectations).
-
-Implement cohesive behavior changes. Each change explains the problem, resulting behavior, evidence, and any remaining limitation.
-
-Do not make every PR wait for unrelated platform qualification. Broaden checks only for a concrete remaining risk or release requirement.
-
-A temporary workaround needs an owner, reason, regression case, and removal condition. A failed experiment should leave a decision record rather than a dormant production backend.
-
-Reuse mature libraries where they fit these contracts. Keep compiler and graphics choices behind narrow internal boundaries; avoid wrappers that only rename a dependency's API or a general framework that the N64 does not need.
-
-Keep source and dependency revisions pinned for reproducibility, then update deliberately with the affected conformance cases. Current technology should simplify the project and increase its capabilities, not create permanent dependence on unverified experimental behavior.
-
-Do not embed proprietary game content in the public regression corpus. Use redistributable diagnostics and small authored fixtures; identify external game runs by exact image/revision identity. Diagnostic exports should be explicit and describe what they contain.
+Use the [contribution guide](../CONTRIBUTING.md), [development policy](DEVELOPMENT.md),
+[testing strategy](TESTING.md), and [dependency policy](DEPENDENCIES.md). Link work
+to the stable package IDs above. Keep unusual hardware observations, provenance,
+reproducing cases, and unresolved assumptions near the affected code or fixture.
 
 ## 13. Risk register
 
@@ -1132,7 +980,8 @@ Do not embed proprietary game content in the public regression corpus. Use redis
 | General compiler produces poor emulator code | Executable IR baseline and bounded backend comparison | Helpers, spills, guards, or compilation dominate |
 | Guest cache correctness invalidates naive fast paths | Specify views before fastmem and code chaining | Instruction/data visibility tests diverge |
 | Persistent artifacts or preparation select stale native code | Bind execution to guest-visible code, mappings, target/compiler/contract identity; revalidate publication and safely retire old links | Overlay, restore, cache rejection, or code-visibility cases diverge or reach obsolete code |
-| Optional compilation becomes a second runtime or delays the baseline | Stage M3-08/M3-09 after native qualification; keep M6 exports and service replacements separate | Ordinary play depends on complete static discovery, per-game native hooks, or prepared artifacts |
+| Optional research delays ordinary delivery or drifts into independent game forks | Keep early M6 analysis/service slices bounded, preserve M3-08/09 optionality, classify D30 ownership and require common-revision second-game reuse | Ordinary play needs complete discovery/prepared artifacts, service feasibility is deferred behind unrelated milestones, or each new game needs another runtime fork |
+| Recognition or substitution silently changes execution | Separate descriptive evidence, locally validated candidates and behavioral replacements; require near-match rejection and exact continuation | A plausible name/fingerprint bypasses code validity, effects repeat after fallback, or native state cannot resume through the claimed ordinary path |
 | GPU work uses overwritten source memory | Version/dependency contract from the first integration | CPU/DMA/GPU overlap produces nondeterministic differences |
 | GPU synchronization dominates | Instrument waits; refine coarse tracking | Readback-heavy scenarios miss intended speed |
 | Other hosts expose portability, driver, or thermal problems late | Preserve portable contracts and PC-based cross-build/emulated checks early; keep native claims unverified until later host qualification | Actual later host runs expose divergence, driver failure, or unsustained behavior; investigate that scope without blocking independent PC work |
@@ -1149,23 +998,10 @@ Do not embed proprietary game content in the public regression corpus. Use redis
 
 ## 14. First implementation assignment
 
-The first runner assignment is M0 only. M1 is the next objective, so the initial task does not become a simultaneous core, audio, graphics, desktop, libretro, and Android project:
-
-> Establish the small Pinch64 Rust workspace and shared machine contracts, keeping reference diagnostic execution buildable without Cranelift, Vulkan, or UI dependencies. Demonstrate documented setup and a headless build from a fresh cloud checkout. As execution/comparison becomes available, execute a tiny redistributable program there with independently defined expected outcomes, explicit completion, side-effect-free inspection, and repeatable subset restoration, without owner-PC or private-file access. Demonstrate that an intentionally mismatched expectation produces a precise failure report. Document the implemented subset and test-only loading. Finish with concise decisions and reproducible commands. Add only the diagnostic infrastructure this working slice needs.
-
-Then implement M1's PC desktop/libretro input/output integration, with early ARM64/Android portability preparation and suitable checks on capable authorized runners. Additional product-device qualification is optional for the current phase; routine native cloud evidence retains its actual scope. Begin normal boot/gameplay coverage in M2, integrate paraLLEl-RDP with its existing shaders, and start Cranelift on reference-covered subsets. Apply the D18 comparator decision. Complete qualified PC workflows while other-host qualification remains separately pending. D21 adds invariants to M0; optional persistent reuse/preparation follows the relevant PC native qualification, and broader AOT/native exports remain M6. D22 adds only the measurement seam to M0, control qualification/measurements in M3, and policy after M4 pacing. It does not add a controller or GPU project to the first assignment. Proposed diagnostic interfaces remain open; repository existence does not establish machine behavior.
-
-### 14.1 Bootstrap considerations and early decisions
-
-There is sufficient agreement to begin. Resolve these through bootstrap or small implementation checks rather than extending the planning phase:
-
-- **Agent execution environment:** follow the [portable local/cloud workflow](DEVELOPMENT.md#portable-local-and-cloud-development), prove the public diagnostic in a GPU-free cloud environment, and keep a documented native PC/graphics path. Capable authorized runners can provide applicable native execution evidence without owner-PC access. Cross-builds and optional emulated checks retain their actual scope; no native ARM64/Android, Steam Deck, or SBC run is a current prerequisite. Keep missing host evidence explicit and development worktrees/data isolated from ordinary player saves.
-- **Dependency fit:** the first renderer integration exercises real command processing, memory visibility, completion, restore, and resource ownership. The RSP evaluation checks execution/scheduling/state access. The first Cranelift comparison includes helpers, exits, and guest-state reconstruction. These checks resolve assumptions before substantial code relies on them; they do not require building replacement components first.
-- **Evidence sources:** pin current upstream revisions and verify redistribution terms for diagnostics before including them. The original `lemmy-64/n64-systemtest` repository directs users to `thelemmy/nemu64-test`; evaluate that current upstream rather than assuming an old test-ROM reference remains the preferred dependency. Add relevant cases as implemented behavior permits. Hardware access is valuable when resolving disputed behavior, but is not required to start the authored diagnostic.
-- **Progression:** after the initial diagnostic, require normal boot and an actual gameplay scenario, then investigate one harder case crossing CPU/cache, DMA/RSP, rendering, or restoration boundaries. Compare against existing products when meaningful measurements are possible. A scaffold, test count, or title screen alone does not establish product value.
-- **Future RetroAchievements integration:** preserve side-effect-free memory access, appropriate libretro memory exposure, content identity, defined update boundaries, and host lifecycle/reset/state operations. Let compatible libretro frontends provide achievement services initially; a future standalone integration can use rcheevos outside the guest machine. Service-specific content identification must remain distinct from Pinch64's internal content hash. Keep restricted user operations centralized so a later hardcore-mode integration can apply the current rules consistently. This is a proposed integration direction, not an initial-release requirement or claim of RetroAchievements approval.
-
-Logo/domain work, advanced reducers, a custom agent server, permanent snapshot compatibility, full standalone achievements, netplay, 64DD, and macOS qualification do not block bootstrap.
+The [original M0 assignment and bootstrap considerations](https://github.com/boburning/pinch64/blob/709df5c37ed1aa3580ea7b4d06d31448795d6403/docs/IMPLEMENTATION_PLAN.md#14-first-implementation-assignment)
+record the initial planning baseline. Use the [M0 work packages](#m0--contracts-workspace-and-measurement)
+for scope and the [fresh-checkout proof](DEVELOPMENT.md#m0-proof-from-a-fresh-cloud-checkout)
+for the reproducible workflow.
 
 ## 15. Research basis and primary references
 

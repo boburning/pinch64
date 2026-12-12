@@ -3,9 +3,10 @@
 # Run: cargo deny --locked check
 
 [graph]
-# No target filter: assess every platform's resolved dependencies, including
-# the AArch64/Android paths that a host-only build would not resolve.
-all-features = false
+# No target filter: assess platform-specific dependencies, including paths
+# that a host-only build would not resolve. Enable workspace features so
+# optional production and diagnostic integrations are included in the audit.
+all-features = true
 no-default-features = false
 
 [advisories]
@@ -35,7 +36,29 @@ confidence-threshold = 0.93
 # rustc_apfloat's Apache-2.0 terms are compatible with GPLv3. The LLVM
 # exception grants additional permissions. Scope the expression to the
 # evaluated crate version and preserve upstream notices.
-exceptions = [{ crate = "rustc_apfloat@0.2.3", allow = ["Apache-2.0 WITH LLVM-exception"] }]
+exceptions = [
+    { crate = "rustc_apfloat@0.2.3", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    # Compiled CPU diagnostic and its exact release-family dependencies.
+    { crate = "cranelift-assembler-x64@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-assembler-x64-meta@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-bforest@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-bitset@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-codegen@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-codegen-meta@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-codegen-shared@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-control@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-entity@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-frontend@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-isle@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-jit@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-module@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-native@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "cranelift-srcgen@0.138.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "regalloc2@0.15.4", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "target-lexicon@0.13.6", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "wasmtime-internal-core@51.0.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "wasmtime-internal-jit-icache-coherence@51.0.1", allow = ["Apache-2.0 WITH LLVM-exception"] },
+]
 
 [licenses.private]
 # Check unpublished crates against the same allow-list. GPL-3.0-or-later for the

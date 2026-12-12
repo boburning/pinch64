@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{CartridgeImage, Machine, PhysicalAddress, VirtualAddress, m1::CONTROLLER_PAK_BYTES};
-use std::fmt;
+use crate::{
+    Accessory, CartridgeImage, Machine, PhysicalAddress, VirtualAddress, m1::CONTROLLER_PAK_BYTES,
+};
+use std::{fmt, sync::Arc};
 
 const CIC_6102_7101_SEED: u8 = 0x3f;
 const CIC_6102_7101_CHECKSUM: [u8; 6] = [0xa5, 0x36, 0xc0, 0xf1, 0xd8, 0x59];
@@ -160,13 +162,18 @@ impl fmt::Display for Ipl3BootError {
 impl std::error::Error for Ipl3BootError {}
 
 impl Machine {
+    /// The normalized, immutable image currently mounted in this machine.
+    pub fn cartridge_image(&self) -> Option<&Arc<CartridgeImage>> {
+        self.cartridge.as_ref()
+    }
+
     /// Authenticate the IPL3 against each supported CIC and enter it using the
     /// cartridge destination.
     ///
     /// Recognized PAL destinations select the PAL handoff. The default is NTSC,
     /// including homebrew images that explicitly permit any region.
     pub fn start_cartridge_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
-        Self::start_configured_ipl3(cartridge, None)
+        Self::start_shared_cartridge_ipl3(Arc::new(cartridge), None, None)
     }
 
     /// Authenticate a cold IPL3 launch with caller-owned committed save bytes.
@@ -178,7 +185,7 @@ impl Machine {
         cartridge: CartridgeImage,
         contents: Box<[u8]>,
     ) -> Result<Self, Ipl3BootError> {
-        Self::start_configured_ipl3(cartridge, Some(contents))
+        Self::start_shared_cartridge_ipl3(Arc::new(cartridge), Some(contents), None)
     }
 
     /// Authenticate a cold IPL3 launch with a Controller Pak in port 1.
@@ -190,13 +197,11 @@ impl Machine {
         save_contents: Option<Box<[u8]>>,
         controller_pak: Box<[u8; CONTROLLER_PAK_BYTES]>,
     ) -> Result<Self, Ipl3BootError> {
-        let mut machine = Self::start_configured_ipl3(cartridge, save_contents)?;
-        machine
-            .cartridge_si
-            .as_mut()
-            .expect("cartridge SI")
-            .attach_controller_pak(controller_pak);
-        Ok(machine)
+        Self::start_shared_cartridge_ipl3(
+            Arc::new(cartridge),
+            save_contents,
+            Some(Accessory::ControllerPak(controller_pak)),
+        )
     }
 
     /// Authenticate a cold IPL3 launch with a Rumble Pak in port 1.
@@ -208,18 +213,38 @@ impl Machine {
         cartridge: CartridgeImage,
         save_contents: Option<Box<[u8]>>,
     ) -> Result<Self, Ipl3BootError> {
-        let mut machine = Self::start_configured_ipl3(cartridge, save_contents)?;
-        machine
-            .cartridge_si
-            .as_mut()
-            .expect("cartridge SI")
-            .attach_rumble_pak();
-        Ok(machine)
+        Self::start_shared_cartridge_ipl3(
+            Arc::new(cartridge),
+            save_contents,
+            Some(Accessory::RumblePak),
+        )
     }
 
-    fn start_configured_ipl3(
+    /// Authenticate a cold IPL3 launch with a Transfer Pak in port 1,
+    /// holding `game_boy` if any.
+    ///
+    /// The optional cartridge save follows the normal cold-import rules. The
+    /// Pak starts unpowered, the Game Boy cartridge's mapper in its power-on
+    /// state, and the Pak reports its insertion on the first Info request.
+    pub fn start_cartridge_ipl3_with_transfer_pak(
         cartridge: CartridgeImage,
         save_contents: Option<Box<[u8]>>,
+        game_boy: Option<crate::GameBoyCartridge>,
+    ) -> Result<Self, Ipl3BootError> {
+        Self::start_shared_cartridge_ipl3(
+            Arc::new(cartridge),
+            save_contents,
+            Some(Accessory::TransferPak(game_boy)),
+        )
+    }
+
+    /// Authenticate and cold-boot a shared, normalized cartridge image.
+    /// Each machine starts with fresh devices. Optional committed save bytes
+    /// must match the declared save board, and the accessory goes in port 1.
+    pub fn start_shared_cartridge_ipl3(
+        cartridge: Arc<CartridgeImage>,
+        save_contents: Option<Box<[u8]>>,
+        accessory: Option<Accessory>,
     ) -> Result<Self, Ipl3BootError> {
         let header = cartridge.header();
         let region_free = header.game_code[1..3] == *b"ED" && header.version & 2 != 0;
@@ -231,7 +256,17 @@ impl Machine {
         let cic = CartridgeCic::identify(&cartridge).ok_or(Ipl3BootError::ChecksumMismatch {
             actual: cartridge.ipl2_checksum(CIC_6102_7101_SEED),
         })?;
-        Self::start_authenticated_ipl3(cartridge, cic, television_type, save_contents)
+        let mut machine =
+            Self::start_authenticated_ipl3(cartridge, cic, television_type, save_contents)?;
+        let time = machine.cpu.time;
+        let si = machine.cartridge_si.as_mut().expect("cartridge SI");
+        match accessory {
+            Some(Accessory::ControllerPak(contents)) => si.attach_controller_pak(contents),
+            Some(Accessory::RumblePak) => si.attach_rumble_pak(),
+            Some(Accessory::TransferPak(game_boy)) => si.attach_transfer_pak(game_boy, time),
+            None => {}
+        }
+        Ok(machine)
     }
 
     /// Authenticate and enter the cartridge's IPL3 for a cold NTSC CIC-6102 boot.
@@ -260,7 +295,7 @@ impl Machine {
             return Err(Ipl3BootError::ChecksumMismatch { actual });
         }
         Self::start_authenticated_ipl3(
-            cartridge,
+            Arc::new(cartridge),
             CartridgeCic::Nus6102,
             television_type,
             save_contents,
@@ -269,7 +304,7 @@ impl Machine {
 
     /// Hand off to an IPL3 that `cic` has already authenticated.
     fn start_authenticated_ipl3(
-        cartridge: CartridgeImage,
+        cartridge: Arc<CartridgeImage>,
         cic: CartridgeCic,
         television_type: u64,
         save_contents: Option<Box<[u8]>>,
@@ -1213,6 +1248,167 @@ mod tests {
     }
 
     #[test]
+    fn a_vi_line_becomes_visible_on_its_due_tick_during_a_cpu_stall() {
+        let mut machine = stall_probe(UNCACHED_CODE, &[0; 102]);
+        let vi = machine.vi.as_mut().unwrap();
+        vi.write(0, 2); // Enable 16-bit output.
+        vi.write(3, 2); // Interrupt on line 1.
+        vi.write(6, 525); // Progressive NTSC.
+        vi.write(8, 3093); // First active line's horizontal leap.
+        vi.write(10, 0x0002_0008); // Begin the active image on line 1.
+
+        // The modeled startup delay is 2,048 VI clocks. Convert it to
+        // PClocks independently of the scheduler's advertised deadline.
+        let line = (2048u64 * 93_750_000).div_ceil(48_681_818);
+        assert_eq!(run_probe(&mut machine, 102).retired, 102);
+        let retired_at = 1 + 101 * 39; // First NOP, then 38 + 1 clocks each.
+        assert_eq!(machine.cpu.time.ticks(), retired_at);
+        assert_eq!(pending_stall(&machine), 38);
+        let pc = machine.cpu.pc;
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+
+        let check = |candidate: &mut Machine, tick, current, irq| {
+            let at = crate::GuestTime::from_ticks(tick);
+            assert_eq!(
+                candidate.run(RunRequest {
+                    stop_at: None,
+                    instruction_budget: 1,
+                    event_at: Some(at),
+                }),
+                RunReport {
+                    exit: ExecutionExit::EventDue { at },
+                    retired: 0
+                }
+            );
+            assert_eq!(candidate.cpu.pc, pc);
+            assert_eq!(candidate.cpu.time, at);
+            assert_eq!(pending_stall(candidate), 38 - (tick - retired_at) as u32);
+            let vi = candidate.vi.as_ref().unwrap();
+            assert_eq!(vi.read(4), current, "VI_V_CURRENT at {tick}");
+            assert_eq!(vi.interrupt_pending(), irq, "VI interrupt at {tick}");
+            assert_eq!(vi.field_started_at(line), irq, "VI field start at {tick}");
+            assert!(!vi.field_started_at(line - 1));
+            assert!(!vi.field_started_at(line + 1));
+        };
+
+        check(&mut machine, line - 1, 0, false);
+        check(&mut machine, line, 2, true);
+        check(&mut machine, line + 1, 2, true);
+        // The replay crosses the VI deadline within one request. A caller
+        // stop on the previous tick would force a scheduling refresh.
+        check(&mut replay, line + 1, 2, true);
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+
+    #[test]
+    fn uncached_reads_observe_an_sp_dma_beat_during_the_first_stall() {
+        let engines: [fn(&mut Machine, RunRequest) -> RunReport; 2] =
+            [Machine::run, |machine, request| {
+                let report = machine.run_integer_ir(request);
+                assert_eq!(report.ir_retired, report.run.retired);
+                report.run
+            }];
+        let request = RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        };
+        let completed_load = RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 1,
+        };
+        for run in engines {
+            let mut machine = stall_probe(
+                UNCACHED_CODE,
+                &[
+                    0x8d02_0000, // lw v0, 0(t0)
+                    0x8d03_0000, // lw v1, 0(t0)
+                ],
+            );
+            machine.cpu.gpr[8] = 0xffff_ffff_a000_1200; // Uncached RDRAM.
+            machine.cpu.gpr[3] = 0;
+            machine.cop0.as_mut().unwrap().status &= !1; // IE
+            let target = 0x1200..0x1208;
+            let before = [1, 2, 3, 4, 5, 6, 7, 8];
+            let after = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80];
+            machine.ram[target.clone()].copy_from_slice(&before);
+
+            let sp = machine.rsp.as_mut().unwrap();
+            assert!(sp.cpu_clock_idle());
+            assert!(sp.write_local_word(PhysicalAddress(0x0400_0000), 0x1020_3040));
+            assert!(sp.write_local_word(PhysicalAddress(0x0400_0004), 0x5060_7080));
+            assert!(sp.write_reg(PhysicalAddress(0x0404_0000), 0));
+            assert!(sp.write_reg(PhysicalAddress(0x0404_0004), target.start as u32));
+            assert!(sp.write_reg(PhysicalAddress(0x0404_000c), 7)); // WR_LEN: one eight-byte beat.
+
+            let start = machine.cpu.time.ticks();
+            let mut uninterrupted = Machine::new(VirtualAddress(0));
+            uninterrupted.restore(&machine.snapshot());
+            assert_eq!(run(&mut machine, request), completed_load);
+            assert_eq!(machine.cpu.time.ticks(), start + 1);
+            assert_eq!(machine.cpu.register(2), Some(0x0102_0304));
+            assert_eq!(machine.ram[target.clone()], before);
+            assert!(machine.rsp.as_ref().unwrap().dma_active());
+            // Both the uncached fetch and load owe 38 PClocks in this model.
+            assert_eq!(pending_stall(&machine), 76);
+            let mut restored = Machine::new(VirtualAddress(0));
+            restored.restore(&machine.snapshot());
+
+            // The first DMA beat needs two CPU ticks, including the load's
+            // retirement. Its second tick is part of the still-owed stall.
+            let at = crate::GuestTime::from_ticks(start + 2);
+            assert_eq!(
+                run(
+                    &mut machine,
+                    RunRequest {
+                        event_at: Some(at),
+                        ..request
+                    }
+                ),
+                RunReport {
+                    exit: ExecutionExit::EventDue { at },
+                    retired: 0
+                }
+            );
+            assert_eq!(machine.cpu.time, at);
+            assert_eq!(machine.cpu.pc, VirtualAddress(UNCACHED_CODE + 4));
+            assert_eq!(machine.cpu.register(3), Some(0));
+            assert_eq!(pending_stall(&machine), 75);
+            assert_eq!(machine.ram[target.clone()], after);
+            assert!(!machine.rsp.as_ref().unwrap().dma_active());
+
+            // The restored request crosses the DMA deadline without a caller stop.
+            for candidate in [&mut machine, &mut restored] {
+                assert_eq!(run(candidate, request), completed_load);
+            }
+            assert_eq!(
+                run(
+                    &mut uninterrupted,
+                    RunRequest {
+                        instruction_budget: 2,
+                        ..request
+                    }
+                ),
+                RunReport {
+                    retired: 2,
+                    ..completed_load
+                }
+            );
+            for candidate in [&machine, &restored, &uninterrupted] {
+                assert_eq!(candidate.cpu.time.ticks(), start + 1 + 76 + 1);
+                assert_eq!(candidate.cpu.register(2), Some(0x0102_0304));
+                assert_eq!(candidate.cpu.register(3), Some(0x1020_3040));
+                assert_eq!(candidate.ram[target.clone()], after);
+                assert!(!candidate.rsp.as_ref().unwrap().dma_active());
+                assert_eq!(pending_stall(candidate), 76);
+            }
+            assert_eq!(machine.state_digest(), restored.state_digest());
+            assert_eq!(machine.state_digest(), uninterrupted.state_digest());
+        }
+    }
+
+    #[test]
     fn an_interrupt_waits_for_the_stall_and_random_skips_it() {
         let mut machine = stall_probe(UNCACHED_CODE, &[0, 0]);
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
@@ -1916,7 +2112,7 @@ mod tests {
         for (cic, seed, _) in PUBLISHED_CICS {
             for television in [0, 1] {
                 let machine = Machine::start_authenticated_ipl3(
-                    CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+                    Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
                     cic,
                     television,
                     None,
@@ -2006,7 +2202,7 @@ mod tests {
     fn x105_probe(cic: CartridgeCic, program: &[u32], challenge: [u8; 15]) -> Machine {
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
         let mut machine = Machine::start_authenticated_ipl3(
-            CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+            Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
             cic,
             1,
             None,
@@ -2061,7 +2257,7 @@ mod tests {
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
         let start = |cic| {
             Machine::start_authenticated_ipl3(
-                CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+                Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
                 cic,
                 1,
                 None,
@@ -2112,7 +2308,7 @@ mod tests {
         program[3] = 0;
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
         let mut machine = Machine::start_authenticated_ipl3(
-            CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+            Arc::new(CartridgeImage::from_bytes(image.to_vec()).unwrap()),
             CartridgeCic::Nus6105,
             1,
             None,

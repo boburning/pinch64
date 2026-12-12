@@ -6,7 +6,7 @@ Each round builds the ROM with the tests that stopped Pinch64 so far listed
 in NEMU64_SKIP_TESTS (see skip.patch), runs it until the ROM prints its
 summary, and on a halt or a missing summary records the test that was
 running as blocked. The walk ends when the summary appears. It writes
-baseline.json (per-test results), output.txt (the final IS-Viewer text) and
+baseline.json (per-test results), output.txt (the latest IS-Viewer text) and
 skips.json (the stops so far).
 
 Usage: walk.py NEMU_DIR PINCH64_BIN OUT_DIR [--fields N] [--no-render] [--resume]
@@ -20,8 +20,10 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 
 REPOSITORY = "https://github.com/thelemmy/nemu64-test"
 REVISION = "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c"
@@ -29,11 +31,106 @@ SUMMARY = "Finished in"
 ROM = "target/mips-nintendo64-none/release/n64-systemtest.z64"
 
 
+def stop_command(process):
+    # Do not wait for inherited stdout/stderr handles after a timeout.
+    # Cargo can still have a compiler or ROM packer running in its group.
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    elif process.poll() is None:
+        try:
+            subprocess.run(
+                ["taskkill.exe", "/T", "/F", "/PID", str(process.pid)],
+                capture_output=True, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if process.poll() is None:
+            process.kill()
+    process.wait(timeout=5)
+
+
+def run_command(command, *, phase, timeout, **kwargs):
+    # A descendant can retain a pipe after the leader exits. Regular
+    # scratch files let the parent read a bounded tail without waiting
+    # for EOF, including on Windows where communicate uses reader threads.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        try:
+            process = subprocess.Popen(
+                command, start_new_session=os.name == "posix",
+                stdout=stdout, stderr=stderr, **kwargs,
+            )
+        except OSError as error:
+            sys.exit(f"{phase}: cannot start command: {error}")
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_command(process)
+            tails = []
+            for stream in (stdout, stderr):
+                stream.seek(max(0, stream.tell() - 2048))
+                tails.append(stream.read(2048).decode(errors="replace"))
+            sys.exit(f"{phase}: host timeout after {timeout}s\n"
+                     f"stdout tail: {tails[0]}\nstderr tail: {tails[1]}")
+        except BaseException:
+            stop_command(process)
+            raise
+        stdout.seek(0)
+        stderr.seek(0)
+        return subprocess.CompletedProcess(
+            command, process.returncode, stdout.read().decode(errors="replace"),
+            stderr.read().decode(errors="replace"),
+        )
+
+
+def positive_seconds(value):
+    seconds = int(value)
+    if seconds < 1:
+        raise argparse.ArgumentTypeError("expected positive seconds")
+    return seconds
+
+
+def validate_stop(report, budget):
+    """Check the v2 evidence used to attribute a missing summary."""
+    if (report["format"] != "pinch64-cartridge-run" or report["version"] != 2
+            or report["requested_fields"] != budget):
+        raise ValueError("unexpected report format or field budget")
+    viewer = report["is_viewer"]
+    if viewer["output_found"] != (SUMMARY in viewer["output"]):
+        raise ValueError("inconsistent summary marker")
+    fields, halt = report["fields"], report["halt"]
+    if not 1 <= len(fields) <= budget:
+        raise ValueError("invalid request count")
+    for index, field in enumerate(fields, 1):
+        halted = index == len(fields) and halt is not None
+        valid = ("halted",) if halted else ("field", "no_field")
+        if field["index"] != index or field["outcome"] not in valid:
+            raise ValueError("inconsistent field sequence or halt")
+    if halt is None:
+        if not viewer["output_found"] and len(fields) != budget:
+            raise ValueError("stopped before the guest field budget without a halt")
+        return
+    if halt["kind"] in ("render", "other"):
+        raise ValueError(f"host execution failed: {halt}")
+    if not (halt["kind"] in {
+        "unsupported_instruction", "rsp_unsupported_instruction",
+        "unsupported_address", "address_error", "tlb_shutdown",
+    } or re.fullmatch(r"stalled_[a-z0-9_]+_delivered", halt["kind"])):
+        raise ValueError(f"unexpected halt: {halt}")
+    if (not re.fullmatch(r"0x[0-9A-Fa-f]{16}", halt["pc"])
+            or halt["detail"] is not None and not isinstance(halt["detail"], str)
+            or type(halt["ticks"]) is not int or halt["ticks"] < 0
+            or halt["ticks"] != fields[-1]["ticks"]):
+        raise ValueError("invalid halt details")
+
+
 def run_rom(args, skips):
     env = dict(os.environ, NEMU64_SKIP_TESTS="\n".join(skips))
-    build = subprocess.run(
-        ["cargo", "run", "--release", "-q"],
-        cwd=args.nemu_dir, env=env, capture_output=True, text=True,
+    build = run_command(
+        ["cargo", "run", "--locked", "--release", "-q"],
+        cwd=args.nemu_dir, env=env, phase="building the ROM", timeout=args.build_timeout,
     )
     if build.returncode != 0:
         sys.exit(f"building the ROM failed:\n{build.stderr}")
@@ -44,12 +141,32 @@ def run_rom(args, skips):
     ]
     if args.render:
         command.append("--render")
-    process = subprocess.run(command, capture_output=True, text=True)
-    if not process.stdout.strip():
-        sys.exit(f"pinch64 printed no report: {process.stderr.strip()}")
-    report = json.loads(process.stdout)
-    if report["is_viewer"]["dropped"]:
-        sys.exit(f"the IS-Viewer dropped {report['is_viewer']['dropped']} bytes")
+    process = run_command(command, phase="running Pinch64", timeout=args.run_timeout)
+    try:
+        report = json.loads(process.stdout)
+        viewer = report["is_viewer"]
+        output = viewer["output"]
+        if not isinstance(output, str) or not isinstance(report["fields"], list):
+            raise ValueError("invalid output or fields")
+        found = viewer["output_found"]
+        dropped = viewer["dropped"]
+        if not isinstance(found, bool) or not isinstance(dropped, int):
+            raise ValueError("invalid IS-Viewer status")
+    except (ValueError, KeyError, TypeError) as error:
+        sys.exit(f"invalid Pinch64 report (exit {process.returncode}): {error}\n"
+                 f"{process.stdout[-2048:]}\n{process.stderr[-2048:]}")
+    with open(os.path.join(args.out_dir, "output.txt"), "w", encoding="utf-8") as file:
+        file.write(output)
+    if dropped:
+        sys.exit(f"the IS-Viewer dropped {dropped} bytes")
+    # --until-output returns 1 for a missing summary. A process failure
+    # or renderer failure must never turn into a guest test skip.
+    if process.returncode != (0 if found else 1):
+        sys.exit(f"unexpected Pinch64 exit {process.returncode}: {process.stderr[-2048:]}")
+    try:
+        validate_stop(report, args.fields)
+    except (KeyError, TypeError, ValueError) as error:
+        sys.exit(f"invalid Pinch64 report: {error}")
     return command[1:], report
 
 
@@ -68,6 +185,13 @@ def describe(report, fields):
 FAILURE = re.compile(
     r"(?: with '(?P<input>.*)'| with unknown arguments)?"
     r" failed(?: with (?P<exception>(?:unknown )?exception))?: (?P<message>.*)"
+)
+# src/tests/mod.rs at REVISION prints only nonempty categories, in this
+# order. Each complete statistic ends with a newline; a blank line then
+# separates the optional slowest-test report from the summary.
+CATEGORIES = ("Base", "Timing", "Cycle", "CP0-hazards", "Poorly-understood-quirk")
+STATISTIC = re.compile(
+    r"([^:]+): Failed ([0-9]+) of ([0-9]+) tests \(([0-9]+)% success rate\)\n"
 )
 
 
@@ -115,10 +239,27 @@ def results(output, skips):
             current.setdefault("failures", []).append(failure)
             message = failure
             failed += 1
-    # One `Failed N of M` per enabled category: Base on the `Finished in`
-    # line, any other category on a line of its own after it.
-    summary = re.search(r"^Finished in .*", output, re.M | re.S)
-    reported = sum(int(n) for n in re.findall(r"Failed (\d+) of", summary[0])) if summary else 0
+    # A missing or partial count is not a zero-failure summary. Base can be
+    # absent when only another category has executed tests.
+    summary = re.search(r"^Finished in [0-9]+\.[0-9]{2}s\. ", output, re.M)
+    if summary is None:
+        sys.exit("the ROM's summary is missing or malformed")
+    reported, previous = 0, -1
+    for line in output[summary.end():].splitlines(keepends=True):
+        if line == "\n":
+            break
+        stat = STATISTIC.fullmatch(line)
+        if stat is None or stat[1] not in CATEGORIES:
+            sys.exit("the ROM's summary has an incomplete or malformed statistic")
+        category = CATEGORIES.index(stat[1])
+        failures, total, percent = map(int, stat.group(2, 3, 4))
+        if (category <= previous or total == 0 or failures > total
+                or percent != (total - failures) * 100 // total):
+            sys.exit("the ROM's summary has inconsistent categories or counts")
+        reported += failures
+        previous = category
+    if previous == -1:
+        sys.exit("the ROM's summary has no statistics")
     if failed != reported:
         sys.exit(f"parsed {failed} failure reports, but the ROM's summary disagrees")
     return tests
@@ -129,6 +270,8 @@ def main():
     parser.add_argument("nemu_dir")
     parser.add_argument("pinch64")
     parser.add_argument("out_dir")
+    parser.add_argument("--build-timeout", type=positive_seconds, default=600)
+    parser.add_argument("--run-timeout", type=positive_seconds, default=300)
     parser.add_argument("--fields", type=int, default=6000)
     parser.add_argument("--no-render", dest="render", action="store_false")
     parser.add_argument(
@@ -137,10 +280,16 @@ def main():
     )
     args = parser.parse_args()
 
-    revision = subprocess.run(
+    if args.fields <= 0:
+        parser.error("--fields must be positive")
+
+    revision = run_command(
         ["git", "rev-parse", "HEAD"], cwd=args.nemu_dir,
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
+        phase="checking ROM revision", timeout=30,
+    )
+    if revision.returncode:
+        sys.exit(f"cannot check ROM revision: {revision.stderr}")
+    revision = revision.stdout.strip()
     if revision != REVISION:
         sys.exit(f"{args.nemu_dir} is at {revision}, not the pinned {REVISION}")
 
@@ -161,19 +310,22 @@ def main():
             f"{len(started)} tests started or skipped, halt {report['halt']}",
             flush=True,
         )
+        for action, name in started:
+            if action == "Running" and name in skips:
+                sys.exit(f"no progress: the ROM ran an already skipped test: {name}")
         if report["is_viewer"]["output_found"]:
             break
         # A stop after a skipped test, or before any test, is outside every
         # test, so charging it to an earlier test would be wrong.
         if not started or started[-1][0] != "Running":
             sys.exit("the stop cannot be attributed to a test")
-        skips[started[-1][1]] = describe(report, args.fields)
+        reason = describe(report, args.fields)
+        print(f"blocked {started[-1][1]}: {reason}", flush=True)
+        skips[started[-1][1]] = reason
         with open(skips_path, "w") as file:
             json.dump(skips, file, indent=1)
 
-    # Keep the evidence even if parsing it stops the walk.
-    with open(os.path.join(args.out_dir, "output.txt"), "w") as file:
-        file.write(output)
+    tests = results(output, skips)
     summary = re.search(r"^Finished in .*$", output, re.M)[0]
     patch = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skip.patch")
     baseline = {
@@ -188,7 +340,7 @@ def main():
             "ROM.z64" if part.endswith(".z64") else part for part in command
         ],
         "summary": summary,
-        "tests": results(output, skips),
+        "tests": tests,
     }
     with open(os.path.join(args.out_dir, "baseline.json"), "w") as file:
         json.dump(baseline, file, indent=1)

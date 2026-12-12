@@ -1,0 +1,2154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use pinch64_core::{CartridgeImage, ControllerState};
+use pinch64_host::content::{self, ArchiveChoices, Content};
+use pinch64_host::{
+    CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, PaceDecision, Pacer,
+    Renderer, pace_for,
+};
+use pinch64_sdl::setup::Setup;
+use pinch64_sdl::stick_settings::Settings as StickSettings;
+use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
+use sdl3::event::Event;
+use sdl3::gamepad::{Button, Gamepad};
+use sdl3::joystick::JoystickId;
+use sdl3::keyboard::Scancode;
+use sdl3::{EventPump, Sdl};
+
+use crate::FrameReady;
+use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer};
+use crate::progress::Progress;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+enum Phase {
+    #[default]
+    Home,
+    Playing,
+    Paused,
+    Interrupted,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+enum Pending {
+    #[default]
+    None,
+    Opening,
+    Pausing,
+    Resuming,
+    Returning,
+    CapturingState,
+    LoadingState,
+    Choosing,
+    ChangingPak,
+    CopyingSaves,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+enum StateResult {
+    #[default]
+    Idle,
+    Captured,
+    Loaded,
+    CaptureUnavailable,
+    SavePending,
+    ProtectProgress,
+    LoadFailed,
+    RecoverRenderer,
+    Recovered,
+    ProtectControllerPak,
+    DifferentPaks,
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum PakResult {
+    #[default]
+    Idle,
+    Removed,
+    Inserted,
+    Busy,
+    Unavailable,
+    SavePending,
+    Locked,
+    Unreadable,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Problem {
+    #[default]
+    None,
+    ReadGame,
+    Boot,
+    Renderer,
+    GameStopped,
+    ReadSave,
+    WriteSave,
+    GameInUse,
+    Worker,
+    ReadControllerPak,
+    ControllerPakInUse,
+    ReadArchive,
+    UnsupportedArchive,
+    ArchiveLimit,
+    ArchiveNoGame,
+    ArchiveChanged,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+enum MenuCommand {
+    #[default]
+    None,
+    TogglePause,
+    Previous,
+    Next,
+    Activate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControllerMenu {
+    Game,
+    Pause,
+    Archive,
+}
+
+fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
+    match (menu, button) {
+        (_, Button::Back) => MenuCommand::TogglePause,
+        (ControllerMenu::Pause | ControllerMenu::Archive, Button::DPadUp | Button::DPadLeft) => {
+            MenuCommand::Previous
+        }
+        (ControllerMenu::Pause | ControllerMenu::Archive, Button::DPadDown | Button::DPadRight) => {
+            MenuCommand::Next
+        }
+        (ControllerMenu::Pause | ControllerMenu::Archive, Button::South) => MenuCommand::Activate,
+        _ => MenuCommand::None,
+    }
+}
+
+#[repr(C)]
+pub(crate) struct View {
+    phase: u32,
+    pending: u32,
+    problem: u32,
+    menu_command_count: usize,
+    menu_commands: *const MenuCommand,
+    controller_pause_available: bool,
+    save_blocked: bool,
+    conflicts: u32,
+    save_digest: [u8; 32],
+    audio_unavailable: bool,
+    audio_health: AudioHealth,
+    pacing_health: PacingHealth,
+    frame_changed: bool,
+    pause_on_disconnect: bool,
+    expansion_requested: bool,
+    expansion_active: bool,
+    cartridge_save: bool,
+    presence: [u32; gamepad::PORTS],
+    requested_paks: [u32; gamepad::PORTS],
+    cards: [u8; gamepad::PORTS],
+    installed_paks: [u32; gamepad::PORTS],
+    gamepad_revision: u32,
+    moving_gamepad_sticks: u32,
+    missing_gamepads: u32,
+    reconnect_port: u32,
+    has_state: bool,
+    state_result: u32,
+    pak_result: u32,
+    copy_number: u32,
+    copy_failed: bool,
+    fields: u64,
+    guest_ticks: u64,
+    width: u32,
+    height: u32,
+    rgba: *const u8,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum PakChoice {
+    #[default]
+    NoPak,
+    Controller,
+    Rumble,
+}
+
+impl PakChoice {
+    fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
+        std::array::from_fn(|port| {
+            let memory = if port == 0 {
+                session.controller_pak()
+            } else {
+                session.extra_controller_pak(port)
+            };
+            if memory.is_some() {
+                Self::Controller
+            } else if motor(session, port).is_some() {
+                Self::Rumble
+            } else {
+                Self::NoPak
+            }
+        })
+    }
+}
+
+fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
+    if port == 0 {
+        session.rumble()
+    } else {
+        session.extra_rumble(port)
+    }
+}
+
+/// A guest controller is independent of the current physical input source.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Presence {
+    #[default]
+    Auto,
+    Connected,
+    Empty,
+}
+
+impl Presence {
+    fn present(self, port: usize, assigned: bool) -> bool {
+        match self {
+            Self::Auto => port == 0 || assigned,
+            Self::Connected => true,
+            Self::Empty => false,
+        }
+    }
+}
+
+pub(crate) enum Action {
+    Open(OpenGame),
+    Select(usize),
+    CancelChoice,
+    Pause,
+    Resume,
+    Return,
+    CopySaves(PathBuf),
+    ChangePak(usize, PakChoice, usize),
+    CaptureState,
+    LoadState,
+}
+
+pub(crate) struct OpenGame {
+    game: PathBuf,
+    profile: PathBuf,
+    hardware: LaunchHardware,
+    presence: [Presence; gamepad::PORTS],
+    requested_paks: [PakChoice; gamepad::PORTS],
+}
+
+type Ports = [Option<ControllerState>; gamepad::PORTS];
+
+fn release_controls(ports: &mut Ports) {
+    // A focus change releases controls without unplugging their guest ports.
+    for controller in ports.iter_mut().flatten() {
+        *controller = ControllerState::default();
+    }
+}
+
+struct Frame {
+    width: u32,
+    height: u32,
+    pixels: Vec<[u8; 4]>,
+}
+
+#[derive(Default, Clone, Copy)]
+#[repr(C)]
+struct PacingHealth {
+    requests: u64,
+    late_requests: u64,
+    rebases: u64,
+    max_late_ns: u64,
+    work_ns: u64,
+    requested_wait_ns: u64,
+    elapsed_wait_ns: u64,
+}
+
+impl PacingHealth {
+    fn step(&mut self, decision: PaceDecision, work: Duration) {
+        self.requests += 1;
+        self.late_requests += u64::from(!decision.late.is_zero());
+        self.rebases += u64::from(decision.rebased);
+        self.max_late_ns = self.max_late_ns.max(decision.late.as_nanos() as u64);
+        self.work_ns += work.as_nanos() as u64;
+    }
+
+    fn wait(&mut self, requested: Duration, elapsed: Duration) {
+        self.requested_wait_ns += requested.as_nanos() as u64;
+        self.elapsed_wait_ns += elapsed.as_nanos() as u64;
+    }
+}
+
+#[derive(Default)]
+struct Output {
+    audio_health: AudioHealth,
+    pacing_health: PacingHealth,
+    phase: Phase,
+    pending: Pending,
+    problem: Problem,
+    save_blocked: bool,
+    conflicts: u32,
+    save_digest: [u8; 32],
+    expansion_active: bool,
+    cartridge_save: bool,
+    cards: [u8; gamepad::PORTS],
+    installed_paks: [PakChoice; gamepad::PORTS],
+    rumble_motors: [bool; gamepad::PORTS],
+    has_state: bool,
+    state_result: StateResult,
+    pak_result: PakResult,
+    save_copy: Option<Result<u32, ()>>,
+    fields: u64,
+    guest_ticks: u64,
+    frame: Option<Frame>,
+    frame_changed: bool,
+    archive_labels: Vec<String>,
+}
+
+#[derive(Default)]
+struct Exchange {
+    output: Mutex<Output>,
+    input: Mutex<InputSample>,
+    audio: Arc<AudioBuffer>,
+    cancel_open: AtomicBool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct InputSample {
+    sticks: StickSettings,
+    keyboard: ControllerState,
+    gamepads: Ports,
+}
+
+impl InputSample {
+    fn gameplay(self, presence: [Presence; gamepad::PORTS]) -> Ports {
+        std::array::from_fn(|port| {
+            let pad = self.gamepads[port];
+            if !presence[port].present(port, pad.is_some()) {
+                return None;
+            }
+            let keyboard = if port == 0 {
+                self.keyboard
+            } else {
+                ControllerState::default()
+            };
+            Some(
+                self.sticks
+                    .gameplay(port, pad.unwrap_or_default(), keyboard),
+            )
+        })
+    }
+}
+
+/// The handle stays on the Qt GUI thread. The emulated machine, renderer and
+/// save owner are constructed, used and dropped on the worker thread.
+pub(crate) struct Player {
+    pub(crate) pad_bindings: PadBindings,
+    saved_setup: Option<Setup>,
+    pause_on_disconnect: bool,
+    exchange: Arc<Exchange>,
+    requests: Option<Sender<Action>>,
+    worker: Option<JoinHandle<()>>,
+    sdl: Option<DesktopIo>,
+    controller_pause_available: bool,
+    moving_gamepad_sticks: u32,
+    launch_hardware: LaunchHardware,
+    presence: [Presence; gamepad::PORTS],
+    requested_paks: [PakChoice; gamepad::PORTS],
+    input_active: bool,
+    window_focused: bool,
+    sampled_menu: Option<ControllerMenu>,
+    reserve_menu_buttons: bool,
+}
+
+impl Player {
+    pub(crate) fn new(frame_ready: FrameReady) -> std::io::Result<Self> {
+        let exchange = Arc::new(Exchange::default());
+        let (send, requests) = mpsc::channel();
+        let worker_exchange = Arc::clone(&exchange);
+        let worker = thread::Builder::new()
+            .name("pinch64-session".into())
+            .spawn(move || run(&worker_exchange, &requests, &frame_ready))?;
+        Ok(Self {
+            exchange,
+            pad_bindings: PadBindings::default(),
+            saved_setup: None,
+            pause_on_disconnect: false,
+            requests: Some(send),
+            worker: Some(worker),
+            sdl: None,
+            controller_pause_available: false,
+            moving_gamepad_sticks: 0,
+            launch_hardware: LaunchHardware::default(),
+            presence: [Presence::Auto; gamepad::PORTS],
+            requested_paks: [PakChoice::NoPak; gamepad::PORTS],
+            input_active: false,
+            window_focused: false,
+            sampled_menu: None,
+            reserve_menu_buttons: false,
+        })
+    }
+
+    pub(crate) fn load_setup(&mut self, path: &std::path::Path) -> bool {
+        let Ok(setup) = Setup::load(path) else {
+            return false;
+        };
+        if !self.apply_setup(setup) {
+            return false;
+        }
+        self.saved_setup = Some(setup);
+        true
+    }
+
+    pub(crate) fn apply_setup(&mut self, setup: Setup) -> bool {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase != Phase::Home || output.pending != Pending::None {
+            return false;
+        }
+        self.launch_hardware.expansion_pak = setup.expansion;
+        self.pause_on_disconnect = setup.pause_on_disconnect;
+        self.presence = setup.presence.map(|v| match v {
+            1 => Presence::Connected,
+            2 => Presence::Empty,
+            _ => Presence::Auto,
+        });
+        self.requested_paks = setup.paks.map(|v| match v {
+            1 => PakChoice::Controller,
+            2 => PakChoice::Rumble,
+            _ => PakChoice::NoPak,
+        });
+        true
+    }
+
+    pub(crate) fn save_setup(&mut self, path: &std::path::Path) -> crate::KeyChange {
+        use crate::KeyChange;
+        use pinch64_host::WriteStateError;
+
+        let Some(previous) = self.saved_setup else {
+            return KeyChange::Failed;
+        };
+        {
+            let output = self.exchange.output.lock().unwrap();
+            if output.phase != Phase::Home || output.pending != Pending::None {
+                return KeyChange::Invalid;
+            }
+        }
+        let setup = Setup {
+            pause_on_disconnect: self.pause_on_disconnect,
+            expansion: self.launch_hardware.expansion_pak,
+            presence: self.presence.map(|v| v as u8),
+            paks: self.requested_paks.map(|v| v as u8),
+        };
+        let result = match setup.save(path, &previous) {
+            Ok(()) => KeyChange::Saved,
+            Err(WriteStateError::BeforeReplacement(_)) => return KeyChange::Failed,
+            Err(WriteStateError::DirectorySync(_)) => KeyChange::Unsynced,
+        };
+        self.saved_setup = Some(setup);
+        result
+    }
+
+    pub(crate) fn sticks(&self) -> StickSettings {
+        self.exchange.input.lock().unwrap().sticks
+    }
+
+    pub(crate) fn set_sticks(&mut self, settings: StickSettings) {
+        self.exchange.input.lock().unwrap().sticks = settings;
+    }
+
+    pub(crate) fn can_edit_pad(&self) -> bool {
+        let output = self.exchange.output.lock().unwrap();
+        output.phase == Phase::Paused && output.pending == Pending::None
+    }
+
+    pub(crate) fn open(&mut self, game: PathBuf, profile: PathBuf) -> bool {
+        self.request(Action::Open(OpenGame {
+            game,
+            profile,
+            hardware: self.launch_hardware,
+            presence: self.presence,
+            requested_paks: self.requested_paks,
+        }))
+    }
+
+    pub(crate) fn cancel_open(&mut self) -> bool {
+        let output = self.exchange.output.lock().unwrap();
+        match output.pending {
+            Pending::Opening => {
+                self.exchange.cancel_open.store(true, Ordering::Relaxed);
+                true
+            }
+            Pending::Choosing => {
+                drop(output);
+                self.request(Action::CancelChoice)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn archive_labels(&self, mut receive: impl FnMut(&str)) {
+        let output = self.exchange.output.lock().unwrap();
+        if output.pending == Pending::Choosing {
+            for label in &output.archive_labels {
+                receive(label);
+            }
+        }
+    }
+
+    pub(crate) fn set_pause_on_disconnect(&mut self, enabled: bool) {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase == Phase::Home && output.pending == Pending::None {
+            self.pause_on_disconnect = enabled;
+        }
+    }
+
+    pub(crate) fn set_expansion_pak(&mut self, requested: bool) {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase == Phase::Home && output.pending == Pending::None {
+            self.launch_hardware.expansion_pak = requested;
+        }
+    }
+
+    pub(crate) fn set_presence(&mut self, port: usize, mode: Presence) {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase == Phase::Home
+            && output.pending == Pending::None
+            && let Some(slot) = self.presence.get_mut(port)
+        {
+            *slot = mode;
+        }
+    }
+
+    pub(crate) fn set_pak(&mut self, port: usize, requested: PakChoice) {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase == Phase::Home
+            && output.pending == Pending::None
+            && let Some(slot) = self.requested_paks.get_mut(port)
+        {
+            *slot = requested;
+        }
+    }
+
+    pub(crate) fn gamepad_name(&self, port: usize) -> Option<String> {
+        if port >= gamepad::PORTS {
+            return None;
+        }
+        let pad = self.sdl.as_ref()?.gamepads.as_ref()?.pad(port)?;
+        pad.connected().then(|| pad.name().unwrap_or_default())
+    }
+
+    pub(crate) fn swap_gamepads(&mut self, first: usize, second: usize, revision: u32) -> bool {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase != Phase::Paused || output.pending != Pending::None {
+            return false;
+        }
+        drop(output);
+        let Some(io) = self.sdl.as_mut() else {
+            return false;
+        };
+        // A hotplug event can be pending between GUI polls. Reconcile the
+        // whole list before acting on the revision shown in the dialog.
+        io.pump_events(None, true);
+        self.sampled_menu = None;
+        if io.gamepad_revision != revision {
+            return false;
+        }
+        let Some(pads) = io.gamepads.as_mut() else {
+            return false;
+        };
+        if first == 0 || second == 0 {
+            // Reserve buttons against the old ownership before moving its
+            // mask. A press can arrive between the last poll and this swap.
+            mask_menu_buttons(&mut io.menu_buttons_held[0], true, &mut pads.states()[0]);
+        }
+        if !pads.swap_connected(first, second) {
+            return false;
+        }
+        io.gamepad_revision = io.gamepad_revision.wrapping_add(1);
+        io.menu_buttons_held.swap(first, second);
+        true
+    }
+
+    pub(crate) fn reconnect_gamepad(&mut self, port: Option<usize>, revision: u32) -> bool {
+        let Some(io) = self.sdl.as_mut() else {
+            return false;
+        };
+        io.reconnect_port = None;
+        let Some(port) = port else {
+            return true;
+        };
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase != Phase::Paused || output.pending != Pending::None || !self.window_focused
+        {
+            return false;
+        }
+        drop(output);
+        // Ignore edges that were already queued before the player chose a seat.
+        io.pump_events(None, true);
+        if revision != io.gamepad_revision
+            || port >= gamepad::PORTS
+            || io.missing & (1 << port) == 0
+        {
+            return false;
+        }
+        io.arm_reconnect(port);
+        true
+    }
+
+    pub(crate) fn request(&mut self, action: Action) -> bool {
+        let mut output = self.exchange.output.lock().unwrap();
+        let pending = match (&action, output.phase, output.pending) {
+            (Action::Open(_), Phase::Home, Pending::None)
+            | (Action::Select(_), Phase::Home, Pending::Choosing) => {
+                self.exchange.cancel_open.store(false, Ordering::Relaxed);
+                Pending::Opening
+            }
+            (Action::CancelChoice, Phase::Home, Pending::Choosing) => {
+                self.exchange.cancel_open.store(true, Ordering::Relaxed);
+                Pending::Opening
+            }
+            (Action::Pause, Phase::Playing, Pending::None) => Pending::Pausing,
+            (Action::Resume, Phase::Paused, Pending::None) => Pending::Resuming,
+            (
+                Action::Return,
+                Phase::Playing | Phase::Paused | Phase::Interrupted,
+                Pending::None,
+            ) => Pending::Returning,
+            (Action::CopySaves(_), Phase::Paused | Phase::Interrupted, Pending::None)
+                if output.cartridge_save
+                    || output.installed_paks.contains(&PakChoice::Controller) =>
+            {
+                output.save_copy = None;
+                Pending::CopyingSaves
+            }
+            (Action::ChangePak(port, _, _), Phase::Paused, Pending::None)
+                if *port < gamepad::PORTS && self.presence[*port] != Presence::Empty =>
+            {
+                Pending::ChangingPak
+            }
+            (Action::CaptureState, Phase::Paused, Pending::None) => Pending::CapturingState,
+            (Action::LoadState, Phase::Paused, Pending::None) if output.has_state => {
+                Pending::LoadingState
+            }
+            (Action::LoadState, Phase::Interrupted, Pending::None)
+                if output.state_result == StateResult::RecoverRenderer =>
+            {
+                Pending::LoadingState
+            }
+            _ => return false,
+        };
+        let prepare_audio = matches!(&action, Action::Open(_) | Action::Select(_));
+        let entering_game = matches!(&action, Action::Resume | Action::Select(_));
+        if self.requests.as_ref().unwrap().send(action).is_err() {
+            output.problem = Problem::Worker;
+            return false;
+        }
+        output.pending = pending;
+        drop(output);
+        if let Some(io) = &mut self.sdl {
+            io.reconnect_port = None;
+        }
+        if prepare_audio {
+            if self.sdl.is_none() {
+                self.sdl = DesktopIo::new()
+                    .inspect_err(|error| eprintln!("desktop input/audio: {error}"))
+                    .ok();
+            }
+            if let Some(io) = &mut self.sdl {
+                if matches!(pending, Pending::Opening) {
+                    io.end_controller_session();
+                }
+                io.rumble_tick = None;
+                io.open_audio(Arc::clone(&self.exchange.audio));
+            }
+        }
+        self.sampled_menu = None;
+        self.reserve_menu_buttons = entering_game;
+        self.set_keys(0, false, self.window_focused);
+        true
+    }
+
+    pub(crate) fn set_keys(&mut self, keys: u32, active: bool, window_focused: bool) {
+        self.input_active = active;
+        self.window_focused = window_focused;
+        if !window_focused {
+            self.sampled_menu = None;
+            self.moving_gamepad_sticks = 0;
+            if let Some(io) = &mut self.sdl {
+                io.reconnect_port = None;
+            }
+        }
+        // The Qt key event already arrived on the GUI thread. Publish it at
+        // once, then combine it with SDL's latest sample at the guest step.
+        let keyboard = if active {
+            input::controller(|key| {
+                KEY_ORDER
+                    .iter()
+                    .position(|&candidate| candidate == key)
+                    .is_some_and(|index| keys & (1 << index) != 0)
+            })
+        } else {
+            ControllerState::default()
+        };
+        {
+            let mut input = self.exchange.input.lock().unwrap();
+            input.keyboard = keyboard;
+            if !active {
+                release_controls(&mut input.gamepads);
+            }
+        }
+        if !active && let Some(io) = &mut self.sdl {
+            io.update_rumble(None);
+        }
+    }
+
+    fn sample_menu(&mut self, phase: Phase, pending: Pending) -> (Option<ControllerMenu>, bool) {
+        let context = match (phase, pending) {
+            (Phase::Playing, Pending::None) => Some(ControllerMenu::Game),
+            (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
+            (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
+            _ => None,
+        };
+        // Edges belong to the same focused menu as the previous service poll.
+        // A request can finish before that poll observes the transition.
+        let settled = context.filter(|_| self.window_focused);
+        let ready = std::mem::replace(&mut self.sampled_menu, settled) == settled;
+        let reserve_buttons = self.reserve_menu_buttons
+            || matches!(phase, Phase::Paused | Phase::Interrupted)
+            || pending == Pending::Choosing;
+        if matches!(phase, Phase::Playing | Phase::Home) && pending == Pending::None {
+            self.reserve_menu_buttons = false;
+        }
+        (settled.filter(|_| ready), reserve_buttons)
+    }
+
+    pub(crate) fn poll(&mut self, service_io: bool, receive: impl FnOnce(&View)) {
+        let (mut view, frame, phase, pending, rumble_motors) = {
+            let mut output = self.exchange.output.lock().unwrap();
+            if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+                *output = Output {
+                    problem: Problem::Worker,
+                    ..Output::default()
+                };
+            }
+            let frame = output.frame.take();
+            (
+                View {
+                    phase: output.phase as u32,
+                    pending: output.pending as u32,
+                    problem: output.problem as u32,
+                    menu_command_count: 0,
+                    menu_commands: std::ptr::null(),
+                    controller_pause_available: self.controller_pause_available,
+                    save_blocked: output.save_blocked,
+                    conflicts: output.conflicts,
+                    save_digest: output.save_digest,
+                    audio_unavailable: false,
+                    audio_health: output.audio_health,
+                    pacing_health: output.pacing_health,
+                    frame_changed: std::mem::take(&mut output.frame_changed),
+                    pause_on_disconnect: self.pause_on_disconnect,
+                    expansion_requested: self.launch_hardware.expansion_pak,
+                    expansion_active: output.expansion_active,
+                    cartridge_save: output.cartridge_save,
+                    presence: self.presence.map(|mode| mode as u32),
+                    requested_paks: self.requested_paks.map(|pak| pak as u32),
+                    cards: output.cards,
+                    installed_paks: output.installed_paks.map(|pak| pak as u32),
+                    gamepad_revision: 0,
+                    moving_gamepad_sticks: 0,
+                    missing_gamepads: 0,
+                    reconnect_port: 0,
+                    has_state: output.has_state,
+                    state_result: output.state_result as u32,
+                    pak_result: output.pak_result as u32,
+                    copy_number: output.save_copy.and_then(Result::ok).unwrap_or(0),
+                    copy_failed: matches!(output.save_copy, Some(Err(()))),
+                    fields: output.fields,
+                    guest_ticks: output.guest_ticks,
+                    width: frame.as_ref().map_or(0, |frame| frame.width),
+                    height: frame.as_ref().map_or(0, |frame| frame.height),
+                    rgba: frame
+                        .as_ref()
+                        .map_or(std::ptr::null(), |frame| frame.pixels.as_ptr().cast()),
+                },
+                frame,
+                output.phase,
+                output.pending,
+                output.rumble_motors,
+            )
+        };
+        if phase == Phase::Home
+            && pending != Pending::Opening
+            && let Some(io) = &mut self.sdl
+        {
+            io.audio = None;
+        }
+        let playing = phase == Phase::Playing && pending == Pending::None;
+        let identifying = self.window_focused
+            && pending == Pending::None
+            && matches!(phase, Phase::Paused | Phase::Interrupted);
+        let mut menu_commands = Vec::new();
+        if service_io {
+            let active = playing && self.input_active;
+            let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
+            let (menu, reserve_buttons) = self.sample_menu(phase, pending);
+            let primary_missing = self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0);
+            let (mut ports, commands, can_pause) = self
+                .sdl
+                .as_mut()
+                .map(|io| io.pump(menu, reserve_buttons, rumble_tick, phase != Phase::Home))
+                .unwrap_or_default();
+            self.moving_gamepad_sticks = if identifying {
+                ports.iter().enumerate().fold(0, |mask, (port, state)| {
+                    // A deliberate half-stick tilt distinguishes a device
+                    // from ordinary resting stick drift. Gameplay is unchanged.
+                    if state.is_some_and(|pad| pad.x.unsigned_abs().max(pad.y.unsigned_abs()) >= 64)
+                    {
+                        mask | (1 << port)
+                    } else {
+                        mask
+                    }
+                })
+            } else {
+                0
+            };
+            self.controller_pause_available = can_pause;
+            view.controller_pause_available = can_pause;
+            menu_commands = commands;
+            view.menu_command_count = menu_commands.len();
+            view.menu_commands = menu_commands.as_ptr();
+            if !active {
+                release_controls(&mut ports);
+            } else if let Some(io) = &self.sdl {
+                io.map_buttons(&mut ports, &self.pad_bindings);
+            }
+            self.exchange.input.lock().unwrap().gamepads = ports;
+
+            // Only a new loss can pause. Resume with the keyboard must
+            // work while the pad is still missing. A missing second pad
+            // remains a reserved multiplayer seat until explicitly reassigned.
+            if playing
+                && self.pause_on_disconnect
+                && !primary_missing
+                && self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0)
+                && self.presence[0] != Presence::Empty
+                && (1..gamepad::PORTS)
+                    .all(|port| !self.presence[port].present(port, ports[port].is_some()))
+                && self.request(Action::Pause)
+            {
+                view.pending = Pending::Pausing as u32;
+                view.menu_command_count = 0;
+            }
+        }
+
+        if let Some(io) = &self.sdl {
+            view.gamepad_revision = io.gamepad_revision;
+            view.missing_gamepads = io.missing;
+            view.reconnect_port = io.reconnect_port.map_or(0, |port| port as u32 + 1);
+        }
+        if identifying {
+            view.moving_gamepad_sticks = self.moving_gamepad_sticks;
+        }
+        view.audio_unavailable = playing && !self.exchange.audio.available();
+        receive(&view);
+        drop(frame);
+        drop(menu_commands);
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.set_keys(0, false, false);
+        self.exchange.cancel_open.store(true, Ordering::Relaxed);
+        drop(self.requests.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+// Order agrees with the Qt key adapter. SDL keyboard policy (opposing stick
+// directions and guest button assignment) stays in the shared Rust mapper.
+const KEY_ORDER: [Scancode; 18] = [
+    Scancode::Left,
+    Scancode::Right,
+    Scancode::Down,
+    Scancode::Up,
+    Scancode::T,
+    Scancode::G,
+    Scancode::F,
+    Scancode::H,
+    Scancode::X,
+    Scancode::C,
+    Scancode::A,
+    Scancode::S,
+    Scancode::Z,
+    Scancode::I,
+    Scancode::K,
+    Scancode::J,
+    Scancode::L,
+    Scancode::Return,
+];
+
+struct DesktopIo {
+    audio: Option<DeviceOutput>,
+    gamepads: Option<gamepad::Gamepads>,
+    events: EventPump,
+    menu_buttons_held: [u16; gamepad::PORTS],
+    gamepad_revision: u32,
+    missing: u32,
+    unassigned: Vec<UnassignedPad>,
+    reconnect_port: Option<usize>,
+    rumble_tick: Option<u64>,
+    sdl: Sdl,
+}
+
+struct UnassignedPad {
+    id: JoystickId,
+    pad: Gamepad,
+    confirm_held: bool,
+}
+
+fn guest_button(button: Button) -> Option<u16> {
+    gamepad::BUTTONS
+        .iter()
+        .find_map(|&(key, bit, _)| (key == button).then_some(bit))
+}
+
+impl DesktopIo {
+    fn new() -> Result<Self, String> {
+        let sdl = sdl3::init().map_err(|error| error.to_string())?;
+        let events = sdl.event_pump().map_err(|error| error.to_string())?;
+        let gamepads = sdl
+            .gamepad()
+            .inspect_err(|error| eprintln!("gamepads: {error}"))
+            .ok();
+        Ok(Self {
+            audio: None,
+            gamepads: gamepads.map(gamepad::Gamepads::new),
+            events,
+            menu_buttons_held: [0; gamepad::PORTS],
+            gamepad_revision: 0,
+            missing: 0,
+            unassigned: Vec::new(),
+            reconnect_port: None,
+            rumble_tick: None,
+            sdl,
+        })
+    }
+
+    fn open_audio(&mut self, buffer: Arc<AudioBuffer>) {
+        // A new request can arrive after Return finished but before the GUI
+        // polled Home. Retire that owner before opening against its buffer.
+        self.audio = None;
+        self.audio = self
+            .sdl
+            .audio()
+            .inspect_err(|error| eprintln!("audio: {error}"))
+            .ok()
+            .map(|subsystem| DeviceOutput::new(subsystem, buffer));
+    }
+
+    fn end_controller_session(&mut self) {
+        if self.missing == 0 && self.unassigned.is_empty() {
+            return;
+        }
+        self.missing = 0;
+        self.reconnect_port = None;
+        self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+        self.assign_unclaimed();
+    }
+
+    fn assign_unclaimed(&mut self) {
+        if let Some(gamepads) = &mut self.gamepads {
+            for candidate in self.unassigned.drain(..) {
+                if let Some(port) = gamepads.attach_first_free(candidate.pad) {
+                    self.menu_buttons_held[port] = guest_button(Button::South).unwrap();
+                    self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+                }
+            }
+        }
+    }
+
+    fn arm_reconnect(&mut self, port: usize) {
+        for candidate in &mut self.unassigned {
+            candidate.confirm_held = candidate.pad.button(Button::South);
+        }
+        self.reconnect_port = Some(port);
+    }
+
+    fn pump_events(&mut self, menu: Option<ControllerMenu>, in_session: bool) -> Vec<MenuCommand> {
+        if !in_session {
+            self.end_controller_session();
+        }
+        let mut commands = Vec::new();
+        let mut menu_acted = false;
+        for event in self.events.poll_iter() {
+            if let Some(audio) = &mut self.audio {
+                audio.event(&event);
+            }
+            if let Some(gamepads) = &mut self.gamepads {
+                match event {
+                    Event::GamepadAdded { which, .. }
+                        if self.missing != 0 || !self.unassigned.is_empty() =>
+                    {
+                        if !self
+                            .unassigned
+                            .iter()
+                            .any(|candidate| candidate.id == which)
+                            && let Some(pad) = gamepads.open(which)
+                        {
+                            self.unassigned.push(UnassignedPad {
+                                id: which,
+                                confirm_held: pad.button(Button::South),
+                                pad,
+                            });
+                        }
+                        continue;
+                    }
+                    Event::GamepadButtonDown {
+                        which,
+                        button: Button::South,
+                        ..
+                    } if menu == Some(ControllerMenu::Pause)
+                        // An earlier menu command can close or cancel the chooser.
+                        && !menu_acted
+                        && let Some(port) = self.reconnect_port
+                        && let Some(index) = self.unassigned.iter().position(|candidate| {
+                            candidate.id == which && !candidate.confirm_held
+                        }) =>
+                    {
+                        let pad = self.unassigned.remove(index).pad;
+                        if gamepads.attach(port, pad).is_ok() {
+                            self.missing &= !(1 << port);
+                            self.reconnect_port = None;
+                            self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+                            self.menu_buttons_held[port] = guest_button(Button::South).unwrap();
+                        }
+                    }
+                    Event::GamepadButtonDown { which, button, .. }
+                        if gamepads.port_of(which) == Some(0) =>
+                    {
+                        if let Some(menu) = menu {
+                            let command = menu_command(menu, button);
+                            if command != MenuCommand::None {
+                                menu_acted = true;
+                                commands.push(command);
+                            }
+                        }
+                    }
+                    Event::GamepadButtonUp { which, button, .. } => {
+                        if let Some(port) = gamepads.port_of(which)
+                            && let Some(bit) = guest_button(button)
+                        {
+                            self.menu_buttons_held[port] &= !bit;
+                        }
+                        if button == Button::South
+                            && let Some(candidate) = self
+                                .unassigned
+                                .iter_mut()
+                                .find(|candidate| candidate.id == which)
+                        {
+                            candidate.confirm_held = false;
+                        }
+                    }
+                    Event::GamepadRemoved { which, .. } => {
+                        self.unassigned.retain(|candidate| candidate.id != which);
+                        if let Some(port) = gamepads.port_of(which) {
+                            if in_session {
+                                self.missing |= 1 << port;
+                            }
+                            self.menu_buttons_held[port] = 0;
+                            if port == 0 {
+                                commands.clear();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if gamepads.event(&event) {
+                    self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+                }
+            }
+        }
+        if self.missing == 0 && !self.unassigned.is_empty() {
+            self.assign_unclaimed();
+        }
+        if let Some(audio) = &mut self.audio {
+            audio.poll(Instant::now());
+        }
+        commands
+    }
+
+    fn update_rumble(&mut self, sample: Option<(u64, [bool; gamepad::PORTS])>) {
+        // Completed steps can advance without scanout. Use their guest time
+        // so rumble continues with a blank VI but expires on a stalled worker.
+        let Some(pads) = &mut self.gamepads else {
+            return;
+        };
+        let Some((tick, motors)) = sample else {
+            pads.stop_rumble();
+            return;
+        };
+        if self.rumble_tick.replace(tick) != Some(tick) {
+            for (port, on) in motors.into_iter().enumerate() {
+                pads.rumble(port, on);
+            }
+        }
+    }
+
+    // Remap only after masking physical menu buttons. Keyboard gameplay,
+    // navigation and reconnect identification keep their original meanings.
+    fn map_buttons(&self, ports: &mut Ports, bindings: &PadBindings) {
+        let Some(pads) = &self.gamepads else { return };
+        const BITS: [u16; 14] = [
+            0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0020, 0x0010, 0x0008,
+            0x0004, 0x0002, 0x0001,
+        ];
+        for (port, state) in ports.iter_mut().enumerate() {
+            let (Some(pad), Some(state)) = (pads.pad(port), state) else {
+                continue;
+            };
+            if self.missing & (1 << port) != 0 {
+                continue;
+            }
+            let pressed = |source: u8| match source {
+                14 => pad.button(Button::East),
+                15 => pad.button(Button::North),
+                16 => pad.axis(sdl3::gamepad::Axis::TriggerRight) > 0x4000,
+                _ => state.buttons & BITS[usize::from(source)] != 0,
+            };
+            state.buttons = bindings.0[port]
+                .into_iter()
+                .zip(BITS)
+                .filter(|(source, _)| pressed(*source))
+                .fold(0, |held, (_, bit)| held | bit);
+        }
+    }
+
+    fn pump(
+        &mut self,
+        menu: Option<ControllerMenu>,
+        reserve_buttons: bool,
+        rumble_tick: Option<(u64, [bool; gamepad::PORTS])>,
+        in_session: bool,
+    ) -> (Ports, Vec<MenuCommand>, bool) {
+        let commands = self.pump_events(menu, in_session);
+        self.update_rumble(rumble_tick);
+        let Some(gamepads) = &self.gamepads else {
+            return Default::default();
+        };
+        let mut ports = gamepads.states();
+        for (port, state) in ports.iter_mut().enumerate() {
+            mask_menu_buttons(
+                &mut self.menu_buttons_held[port],
+                reserve_buttons && port == 0,
+                state,
+            );
+            if self.missing & (1 << port) != 0 {
+                *state = Some(ControllerState::default());
+            }
+        }
+        let can_pause = gamepads
+            .pad(0)
+            .is_some_and(|pad| pad.has_button(Button::Back));
+        (ports, commands, can_pause)
+    }
+}
+
+// Keep the primary pad's held menu buttons neutral until physically released.
+// Other pad controls and keyboard input still use the ordinary shared mapper.
+fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<ControllerState>) {
+    let Some(pad) = pad else {
+        *held = 0;
+        return;
+    };
+    *held &= pad.buttons;
+    if reserve_buttons {
+        for (button, bit, _) in gamepad::BUTTONS {
+            if menu_command(ControllerMenu::Pause, button) != MenuCommand::None {
+                *held |= pad.buttons & bit;
+            }
+        }
+    }
+    pad.buttons &= !*held;
+}
+
+pub(crate) fn changed_paks(session: &CartridgeSession, state: &CartridgeSnapshot) -> bool {
+    session.controller_pak() != state.controller_pak()
+        || (1..gamepad::PORTS)
+            .any(|port| session.extra_controller_pak(port) != state.extra_controller_pak(port))
+}
+
+struct Active {
+    presence: [Presence; gamepad::PORTS],
+    session: CartridgeSession,
+    progress: Progress,
+    state: Option<(
+        CartridgeSnapshot,
+        [PakChoice; gamepad::PORTS],
+        [u8; gamepad::PORTS],
+    )>,
+    pacer: Pacer,
+    save_blocked: bool,
+    conflicts: u32,
+    mixer: Mixer,
+}
+
+impl Active {
+    fn open(image: CartridgeImage, request: &OpenGame) -> Result<Self, Problem> {
+        let (mut session, progress) = Progress::boot(
+            image,
+            &request.game,
+            &request.profile,
+            request.hardware,
+            // Retain the setup choice without locking a card for a port
+            // explicitly disabled for the whole session.
+            std::array::from_fn(|port| {
+                if request.presence[port] == Presence::Empty {
+                    PakChoice::NoPak
+                } else {
+                    request.requested_paks[port]
+                }
+            }),
+        )?;
+        let renderer = if session.hardware().expansion_pak {
+            Renderer::with_expansion_pak()
+        } else {
+            Renderer::new()
+        };
+        let renderer = renderer.map_err(|error| {
+            eprintln!("start renderer: {error}");
+            Problem::Renderer
+        })?;
+        if !session.attach_renderer(renderer) {
+            return Err(Problem::Renderer);
+        }
+        Ok(Self {
+            presence: request.presence,
+            session,
+            progress,
+            state: None,
+            pacer: Pacer::new(60.0),
+            save_blocked: false,
+            conflicts: 0,
+            mixer: Mixer::default(),
+        })
+    }
+
+    fn capture_state(&mut self) -> StateResult {
+        let Some(state) = self.session.snapshot() else {
+            return StateResult::CaptureUnavailable;
+        };
+        self.state = Some((
+            state,
+            PakChoice::installed(&self.session),
+            self.progress.cards(),
+        ));
+        StateResult::Captured
+    }
+
+    fn load_state(&mut self) -> StateResult {
+        if self.session.renderer_recovery_pending() {
+            return match self.session.recover_renderer() {
+                Ok(true) => StateResult::Recovered,
+                Ok(false) => StateResult::LoadFailed,
+                Err(error) => {
+                    eprintln!("recover current renderer: {error}");
+                    StateResult::RecoverRenderer
+                }
+            };
+        }
+        let Some((state, paks, cards)) = &self.state else {
+            return StateResult::LoadFailed;
+        };
+        if self.save_blocked {
+            return StateResult::SavePending;
+        }
+        if self.session.save() != state.save() {
+            return StateResult::ProtectProgress;
+        }
+        if *paks != PakChoice::installed(&self.session) || *cards != self.progress.cards() {
+            return StateResult::DifferentPaks;
+        }
+        if changed_paks(&self.session, state) {
+            return StateResult::ProtectControllerPak;
+        }
+        match self.session.restore(state) {
+            Ok(()) => StateResult::Loaded,
+            Err(error) => {
+                eprintln!("load temporary state: {error}");
+                if self.session.renderer_recovery_pending() {
+                    StateResult::RecoverRenderer
+                } else {
+                    StateResult::LoadFailed
+                }
+            }
+        }
+    }
+
+    fn sync_save(&mut self) -> bool {
+        let result = self.progress.sync(&self.session);
+        if let Err(error) = &result
+            && !self.save_blocked
+        {
+            eprintln!("write game progress: {error:?}");
+        }
+        self.conflicts = result.as_ref().err().map_or(0, |failure| failure.conflicts);
+        self.save_blocked = result.is_err();
+        !self.save_blocked
+    }
+
+    fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Instant {
+        let start = Instant::now();
+        self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
+        let input = *exchange.input.lock().unwrap();
+        let ports = input.gameplay(self.presence);
+        let before = self.session.machine().observe_cpu().time.ticks();
+        let outcome = self.session.run_field_with_ports(ports);
+        let ticks = self.session.machine().observe_cpu().time.ticks();
+        self.sync_save();
+        let batches = self.session.take_audio();
+        if matches!(outcome, CartridgeField::Halted(_)) {
+            self.mixer.clear(&exchange.audio);
+        } else {
+            self.mixer.deliver(&exchange.audio, &batches);
+        }
+        let delivered_field = outcome == CartridgeField::Field;
+        let frame = if delivered_field {
+            self.session
+                .take_frame()
+                .filter(|frame| frame.width > 0 && frame.height > 0)
+                .map(|frame| Frame {
+                    width: frame.width,
+                    height: frame.height,
+                    pixels: frame.rgba,
+                })
+        } else {
+            None
+        };
+        let mut output = exchange.output.lock().unwrap();
+        output.guest_ticks = ticks;
+        output.audio_health = self.mixer.health;
+        output.rumble_motors = std::array::from_fn(|port| {
+            !matches!(outcome, CartridgeField::Halted(_))
+                && motor(&self.session, port) == Some(true)
+        });
+        output.save_blocked = self.save_blocked;
+        output.conflicts = self.conflicts;
+        match outcome {
+            CartridgeField::Halted(halt) => {
+                eprintln!("session stopped: {halt:?}");
+                output.phase = Phase::Interrupted;
+                output.problem = Problem::GameStopped;
+            }
+            CartridgeField::Field => {
+                output.fields += 1;
+                output.frame = frame;
+                output.frame_changed = true;
+            }
+            CartridgeField::NoField => {}
+        }
+        // Publish the final step even if the guest halted. Keep the Qt
+        // notification outside the lock and charge it against any wait.
+        let end = Instant::now();
+        let decision = self.pacer.advance_at(pace_for(ticks - before), end);
+        output
+            .pacing_health
+            .step(decision, end.duration_since(start));
+        drop(output);
+        if delivered_field {
+            frame_ready.notify();
+        }
+        end + decision.delay
+    }
+}
+
+fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameReady) {
+    let mut active: Option<Active> = None;
+    let mut choice: Option<(OpenGame, ArchiveChoices)> = None;
+    let mut deadline = Instant::now();
+    loop {
+        let phase = exchange.output.lock().unwrap().phase;
+        let action = if phase == Phase::Playing {
+            // A control already waiting always takes precedence over stepping.
+            let start = Instant::now();
+            let wait = deadline.saturating_duration_since(start);
+            let received = requests.recv_timeout(wait);
+            if !wait.is_zero() {
+                let elapsed = start.elapsed();
+                exchange
+                    .output
+                    .lock()
+                    .unwrap()
+                    .pacing_health
+                    .wait(wait, elapsed);
+            }
+            match received {
+                Ok(action) => Some(action),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match requests.recv() {
+                Ok(action) => Some(action),
+                Err(_) => break,
+            }
+        };
+        let Some(action) = action else {
+            if let Some(active) = &mut active {
+                deadline = active.step(exchange, frame_ready);
+            }
+            continue;
+        };
+        match action {
+            action @ (Action::Open(_) | Action::Select(_) | Action::CancelChoice) => {
+                let prepared = match action {
+                    Action::Open(request) => {
+                        match content::open(&request.game, &exchange.cancel_open) {
+                            Ok(Content::Ready(image)) => Ok((request, image)),
+                            Ok(Content::Choose(archive)) => {
+                                let mut output = exchange.output.lock().unwrap();
+                                *output = Output::default();
+                                if !exchange.cancel_open.load(Ordering::Relaxed) {
+                                    output.pending = Pending::Choosing;
+                                    output.archive_labels =
+                                        archive.labels().map(str::to_owned).collect();
+                                    choice = Some((request, archive));
+                                }
+                                continue;
+                            }
+                            Err(err) => Err(content_problem(err)),
+                        }
+                    }
+                    Action::Select(row) => {
+                        let (request, archive) =
+                            choice.take().expect("an archive choice is pending");
+                        archive
+                            .select(row, &exchange.cancel_open)
+                            .map(|image| (request, image))
+                            .map_err(content_problem)
+                    }
+                    Action::CancelChoice => {
+                        choice = None;
+                        Err(Problem::None)
+                    }
+                    _ => unreachable!(),
+                };
+                let result = prepared.and_then(|(request, image)| {
+                    if exchange.cancel_open.load(Ordering::Relaxed) {
+                        return Err(Problem::None);
+                    }
+                    Active::open(image, &request)
+                });
+                let mut output = exchange.output.lock().unwrap();
+                *output = Output::default();
+                if exchange.cancel_open.load(Ordering::Relaxed) {
+                    continue;
+                }
+                match result {
+                    Ok(session) => {
+                        output.expansion_active = session.session.hardware().expansion_pak;
+                        output.save_digest = session.session.cartridge_sha256();
+                        output.cartridge_save = session.session.save().is_some();
+                        output.installed_paks = PakChoice::installed(&session.session);
+                        output.cards = session.progress.cards();
+                        exchange.audio.begin_session();
+                        active = Some(session);
+                        deadline = Instant::now();
+                        output.phase = Phase::Playing;
+                    }
+                    Err(problem) => output.problem = problem,
+                }
+            }
+            Action::Pause => {
+                if let Some(active) = &mut active {
+                    active.mixer.clear(&exchange.audio);
+                }
+                let mut output = exchange.output.lock().unwrap();
+                if let Some(active) = &active {
+                    output.audio_health = active.mixer.health;
+                }
+                if output.phase == Phase::Playing {
+                    output.phase = Phase::Paused;
+                }
+                output.rumble_motors.fill(false);
+                output.pending = Pending::None;
+            }
+            Action::Resume => {
+                if let Some(active) = &mut active {
+                    active.pacer = Pacer::new(60.0);
+                }
+                deadline = Instant::now();
+                let mut output = exchange.output.lock().unwrap();
+                output.phase = Phase::Playing;
+                output.problem = Problem::None;
+                output.state_result = StateResult::Idle;
+                output.pak_result = PakResult::Idle;
+                output.save_copy = None;
+                output.pending = Pending::None;
+            }
+            Action::CopySaves(parent) => {
+                let active = active.as_ref().expect("open game");
+                let result = active
+                    .progress
+                    .copy_saves(&active.session, &parent)
+                    .map_err(|error| eprintln!("copy game progress: {error}"));
+                let mut output = exchange.output.lock().unwrap();
+                output.save_copy = Some(result);
+                output.pending = Pending::None;
+            }
+            Action::ChangePak(port, choice, card) => {
+                let active = active.as_mut().expect("paused game");
+                let mut result = if active.save_blocked {
+                    PakResult::SavePending
+                } else {
+                    active
+                        .progress
+                        .change_pak(&mut active.session, port, choice, card)
+                };
+                if result == PakResult::SavePending && !active.save_blocked && active.sync_save() {
+                    result = active
+                        .progress
+                        .change_pak(&mut active.session, port, choice, card);
+                }
+                let mut output = exchange.output.lock().unwrap();
+                output.save_blocked = active.save_blocked;
+                output.conflicts = active.conflicts;
+                output.installed_paks = PakChoice::installed(&active.session);
+                output.cards = active.progress.cards();
+                if matches!(result, PakResult::Inserted | PakResult::Removed) {
+                    output.save_copy = None;
+                }
+                output.pak_result = result;
+                output.pending = Pending::None;
+            }
+            Action::CaptureState | Action::LoadState => {
+                if let Some(active) = &mut active {
+                    let result = match action {
+                        Action::CaptureState => active.capture_state(),
+                        _ => active.load_state(),
+                    };
+                    if result == StateResult::Loaded {
+                        active.mixer.clear(&exchange.audio);
+                    }
+                    let mut output = exchange.output.lock().unwrap();
+                    output.has_state = active.state.is_some();
+                    output.state_result = result;
+                    if matches!(result, StateResult::Loaded | StateResult::Recovered) {
+                        output.phase = Phase::Paused;
+                        output.problem = Problem::None;
+                    } else if active.session.halted().is_some() {
+                        output.phase = Phase::Interrupted;
+                        output.problem = Problem::GameStopped;
+                    }
+                    if result == StateResult::Loaded {
+                        output.save_copy = None;
+                        output.guest_ticks = active.session.machine().observe_cpu().time.ticks();
+                        output.frame = None;
+                        output.frame_changed = true;
+                    }
+                    output.pending = Pending::None;
+                }
+            }
+            Action::Return => {
+                // Stop at a guest boundary and keep the session if saving fails.
+                let saved = active.as_mut().is_none_or(|active| {
+                    active.mixer.clear(&exchange.audio);
+                    active.sync_save()
+                });
+                if saved {
+                    drop(active.take());
+                    *exchange.output.lock().unwrap() = Output::default();
+                } else {
+                    let mut output = exchange.output.lock().unwrap();
+                    if output.phase == Phase::Playing {
+                        output.phase = Phase::Paused;
+                    }
+                    output.audio_health = active.as_ref().unwrap().mixer.health;
+                    output.problem = Problem::WriteSave;
+                    output.rumble_motors.fill(false);
+                    output.save_blocked = true;
+                    output.conflicts = active.as_ref().unwrap().conflicts;
+                    output.pending = Pending::None;
+                }
+            }
+        }
+    }
+    if let Some(mut active) = active
+        && !active.sync_save()
+    {
+        eprintln!("game progress was not written before shutdown");
+    }
+}
+
+fn content_problem(error: content::Error) -> Problem {
+    if !matches!(error, content::Error::Cancelled) {
+        eprintln!("open game: {error}");
+    }
+    match error {
+        content::Error::Read(_) => Problem::ReadGame,
+        content::Error::Image(_) | content::Error::Boot(_) => Problem::Boot,
+        content::Error::Archive(_) => Problem::ReadArchive,
+        content::Error::Unsupported(_) => Problem::UnsupportedArchive,
+        content::Error::Limit(_) => Problem::ArchiveLimit,
+        content::Error::NoGame => Problem::ArchiveNoGame,
+        content::Error::Changed | content::Error::UnknownSelection => Problem::ArchiveChanged,
+        content::Error::Cancelled => Problem::None,
+    }
+}
+
+#[cfg(test)]
+mod presence_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presence_preserves_sources_and_reserved_seats() {
+        use Presence::{Auto, Connected, Empty};
+        let neutral = ControllerState::default();
+        let held = ControllerState {
+            buttons: 0x4000,
+            ..neutral
+        };
+        let sample = InputSample {
+            sticks: StickSettings::default(),
+            keyboard: ControllerState {
+                buttons: 0x8000,
+                ..neutral
+            },
+            gamepads: [Some(held), None, Some(neutral), Some(held)],
+        };
+        let combined = ControllerState {
+            buttons: 0xc000,
+            ..neutral
+        };
+        assert_eq!(
+            sample.gameplay([Auto; 4]),
+            [Some(combined), None, Some(neutral), Some(held)]
+        );
+        assert_eq!(
+            sample.gameplay([Empty, Connected, Auto, Empty]),
+            [None, Some(neutral), Some(neutral), None]
+        );
+        assert_eq!(
+            sample.gameplay([Connected; 4]),
+            [Some(combined), Some(neutral), Some(neutral), Some(held)]
+        );
+        assert_eq!(
+            InputSample::default().gameplay([Auto; 4]),
+            [Some(neutral), None, None, None]
+        );
+    }
+
+    fn check_disconnect_pause(io: DesktopIo) -> DesktopIo {
+        use Presence::{Auto, Connected, Empty};
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+        extern "C" fn no_wake(_: *mut std::ffi::c_void) {}
+        let mut player = Player::new(FrameReady {
+            context: std::ptr::null_mut(),
+            notify: no_wake,
+        })
+        .unwrap();
+        let joysticks = io.sdl.joystick().unwrap();
+        player.sdl = Some(io);
+        // Inspect the exact requests at the worker boundary.
+        let (send, requests) = mpsc::channel();
+        let worker = player.requests.replace(send);
+        let attach = || {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        .name("Pinch64 disconnect test")
+                        .joystick_type(JoystickType::Gamepad)
+                        .with_buttons([Button::South]),
+                )
+                .unwrap()
+        };
+        for (enabled, first, second, pair, pause) in [
+            (false, Auto, Auto, false, false),
+            (true, Empty, Auto, false, false),
+            (true, Auto, Connected, false, false),
+            (true, Auto, Auto, true, false),
+            (true, Connected, Empty, true, true),
+            (true, Auto, Auto, false, true),
+        ] {
+            player.exchange.output.lock().unwrap().phase = Phase::Home;
+            player.poll(true, |_| {});
+            player.set_pause_on_disconnect(enabled);
+            player.set_presence(0, first);
+            player.set_presence(1, second);
+            let primary = attach();
+            let other = pair.then(attach);
+            player.exchange.output.lock().unwrap().phase = Phase::Playing;
+            player.set_pause_on_disconnect(!enabled);
+            player.poll(true, |view| assert_eq!(view.pause_on_disconnect, enabled));
+            assert!(player.gamepad_name(0).is_some());
+            drop(primary);
+            player.poll(true, |view| {
+                assert_eq!(view.missing_gamepads, 1);
+                assert_eq!(view.pending == Pending::Pausing as u32, pause);
+            });
+            assert_eq!(matches!(requests.try_recv(), Ok(Action::Pause)), pause);
+            // Simulate a completed resume without reconnecting.
+            player.exchange.output.lock().unwrap().pending = Pending::None;
+            player.poll(true, |_| {});
+            assert!(requests.try_recv().is_err());
+            drop(other);
+            player.exchange.output.lock().unwrap().phase = Phase::Home;
+            player.poll(true, |_| {});
+        }
+        player.requests = worker;
+        player.sdl.take().unwrap()
+    }
+
+    fn check_gameplay_stick_range(io: &mut DesktopIo) {
+        use sdl3::gamepad::Axis;
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        let joysticks = io.sdl.joystick().unwrap();
+        let connections: [_; gamepad::PORTS] = std::array::from_fn(|_| {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        // SDL caches a mapping by virtual device identity.
+                        // The reconnect fixture uses a different button layout.
+                        .name("Pinch64 extended test pad")
+                        .joystick_type(JoystickType::Gamepad)
+                        .with_buttons([Button::South, Button::East, Button::North, Button::DPadUp])
+                        .with_axes([Axis::LeftX, Axis::LeftY, Axis::TriggerRight]),
+                )
+                .unwrap()
+        });
+        let pads = connections
+            .each_ref()
+            .map(|pad| joysticks.open(pad.id()).unwrap());
+        let axes = [Axis::LeftX, Axis::LeftY].map(|axis| axis.to_ll().0 as u32);
+        let positions = [
+            [i16::MAX, 0],
+            [0, i16::MAX],
+            [i16::MIN, i16::MIN],
+            [1000, -1000],
+        ];
+        for (pad, position) in pads.iter().zip(positions) {
+            for (axis, value) in axes.into_iter().zip(position) {
+                pad.set_virtual_axis(axis, value).unwrap();
+            }
+        }
+        pads[0].set_virtual_button(0, true).unwrap();
+        pads[2].set_virtual_button(0, true).unwrap();
+
+        let state = |x, y, buttons| Some(ControllerState { buttons, x, y });
+        let gameplay = |gamepads| {
+            InputSample {
+                gamepads,
+                ..InputSample::default()
+            }
+            .gameplay([Presence::Auto; 4])
+        };
+        let (ports, _, _) = io.pump(None, false, None, true);
+        assert_eq!(
+            ports,
+            [
+                state(127, 0, 0x8000),
+                state(0, -128, 0),
+                state(-128, 127, 0x8000),
+                state(3, 3, 0),
+            ]
+        );
+        assert_eq!(
+            gameplay(ports),
+            [
+                state(85, 0, 0x8000),
+                state(0, -85, 0),
+                state(-60, 60, 0x8000),
+                state(0, 0, 0),
+            ]
+        );
+
+        pads[0].set_virtual_axis(0, 20 * 256).unwrap();
+        pads[1].set_virtual_axis(1, 0).unwrap();
+        pads[1].set_virtual_axis(0, 95 * 256).unwrap();
+        let ports = io.pump(None, false, None, true).0;
+        assert_eq!(gameplay(ports)[0], state(6, 0, 0x8000));
+        assert_eq!(gameplay(ports)[1], state(61, 0, 0));
+        let adjusted = InputSample {
+            sticks: StickSettings::default()
+                .with(0, 24, 127)
+                .unwrap()
+                .with(1, 12, 95)
+                .unwrap(),
+            gamepads: ports,
+            ..InputSample::default()
+        }
+        .gameplay([Presence::Auto; 4]);
+        assert_eq!(adjusted[0], state(0, 0, 0x8000));
+        assert_eq!(adjusted[1], state(85, 0, 0));
+        assert_eq!(adjusted[2..], gameplay(ports)[2..]);
+
+        for pad in &pads {
+            for axis in axes {
+                pad.set_virtual_axis(axis, 0).unwrap();
+            }
+        }
+        assert_eq!(
+            gameplay(io.pump(None, false, None, true).0),
+            [
+                state(0, 0, 0x8000),
+                state(0, 0, 0),
+                state(0, 0, 0x8000),
+                state(0, 0, 0),
+            ]
+        );
+
+        // Same physical South on seats 1 and 3, but only seat 1 maps it
+        // to C-right. East, North and right trigger can fill spare roles.
+        let bindings = PadBindings::default()
+            .bind(0, 13, 0)
+            .unwrap()
+            .bind(1, 10, 14)
+            .unwrap()
+            .bind(2, 11, 15)
+            .unwrap()
+            .bind(3, 12, 16)
+            .unwrap();
+        pads[1].set_virtual_button(1, true).unwrap();
+        pads[2].set_virtual_button(2, true).unwrap();
+        // SDL packs the three selected virtual axes in enumeration order.
+        pads[3].set_virtual_axis(2, i16::MAX).unwrap();
+        let mut mapped = io.pump(None, false, None, true).0;
+        io.map_buttons(&mut mapped, &bindings);
+        assert_eq!(mapped.map(|pad| pad.unwrap().buttons), [1, 8, 0x8004, 2]);
+        let mut masked = io.pump(None, true, None, true).0;
+        io.map_buttons(&mut masked, &bindings);
+        assert_eq!(masked[0].unwrap().buttons, 0);
+
+        drop(pads);
+        drop(connections);
+        assert_eq!(io.pump(None, false, None, false).0, [None; gamepad::PORTS]);
+    }
+
+    fn check_reconnect(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        // SDL's virtual mapping packs the selected buttons into raw indices.
+        const SOUTH: u32 = 0;
+        const DPAD_UP: u32 = 1;
+        let joysticks = io.sdl.joystick().unwrap();
+        let attach = || {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        .joystick_type(JoystickType::Gamepad)
+                        .with_buttons([Button::South, Button::DPadUp]),
+                )
+                .unwrap()
+        };
+        let first = attach();
+        let second = attach();
+        let neutral = Some(ControllerState::default());
+        assert_eq!(io.pump(None, false, None, true).0[1], neutral);
+
+        // A virtual device records the requested motor state, not vibration.
+        let requested = |io: &DesktopIo| {
+            let pads = io.gamepads.as_ref().unwrap();
+            [0, 1].map(|port| pads.rumble_state(port).0)
+        };
+        io.update_rumble(Some((1, [false, true, false, false])));
+        assert_eq!(requested(io), [false, true]);
+        io.update_rumble(Some((2, [true, true, false, false])));
+        assert_eq!(requested(io), [true, true]);
+        io.update_rumble(None);
+        assert_eq!(requested(io), [false, false]);
+        io.update_rumble(Some((3, [false, true, false, false])));
+        drop(second);
+        assert_eq!(io.pump(None, false, None, true).0[1], neutral);
+        assert_eq!(io.missing, 0b0010);
+        assert_eq!(requested(io), [false, false]);
+
+        let returning = attach();
+        let spare = attach();
+        let joystick = joysticks.open(returning.id()).unwrap();
+        joystick.set_virtual_button(SOUTH, true).unwrap();
+        assert_eq!(io.pump(None, false, None, true).0[1], neutral);
+        assert_eq!(io.missing, 0b0010);
+        io.arm_reconnect(1);
+        assert_eq!(
+            io.pump(Some(ControllerMenu::Pause), true, None, true).0[1],
+            neutral
+        );
+        assert_eq!(
+            io.missing, 0b0010,
+            "press before arming does not claim a seat"
+        );
+
+        joystick.set_virtual_button(SOUTH, false).unwrap();
+        io.pump(Some(ControllerMenu::Pause), true, None, true);
+        let events = io.sdl.event().unwrap();
+        for (which, button) in [(first.id(), Button::Back), (returning.id(), Button::South)] {
+            events
+                .push_event(Event::GamepadButtonDown {
+                    timestamp: 0,
+                    which,
+                    button,
+                })
+                .unwrap();
+        }
+        let (ports, commands, _) = io.pump(Some(ControllerMenu::Pause), true, None, true);
+        assert_eq!(commands, [MenuCommand::TogglePause]);
+        assert_eq!(ports[1], neutral);
+        assert_eq!(
+            io.missing, 0b0010,
+            "an earlier menu action takes precedence"
+        );
+
+        joystick.set_virtual_button(DPAD_UP, true).unwrap();
+        joystick.set_virtual_button(SOUTH, true).unwrap();
+        let direction = Some(ControllerState {
+            buttons: 0x0800,
+            ..ControllerState::default()
+        });
+        assert_eq!(
+            io.pump(Some(ControllerMenu::Pause), true, None, true).0[1],
+            direction
+        );
+        assert_eq!(io.missing, 0);
+        assert_eq!(
+            io.gamepads.as_ref().unwrap().port_of(returning.id()),
+            Some(1)
+        );
+        assert_eq!(io.gamepads.as_ref().unwrap().port_of(spare.id()), Some(2));
+        assert_eq!(io.pump(None, false, None, true).0[1], direction);
+
+        joystick.set_virtual_button(DPAD_UP, false).unwrap();
+        joystick.set_virtual_button(SOUTH, false).unwrap();
+        io.pump(None, false, None, true);
+        joystick.set_virtual_button(SOUTH, true).unwrap();
+        assert_eq!(
+            io.pump(None, false, None, true).0[1].unwrap().buttons,
+            0x8000
+        );
+    }
+
+    #[test]
+    fn qt_keys_publish_before_device_poll_and_leave_gamepad_input_intact() {
+        extern "C" fn unused(_: *mut std::ffi::c_void) {}
+        let mut player = Player::new(FrameReady {
+            context: std::ptr::null_mut(),
+            notify: unused,
+        })
+        .unwrap();
+        let pad = ControllerState {
+            buttons: 0x4000,
+            x: 23,
+            y: 0,
+        };
+        player.exchange.input.lock().unwrap().gamepads[0] = Some(pad);
+        // Qt's X and Left bits are A and full left on the keyboard stick.
+        player.set_keys((1 << 8) | 1, true, true);
+        let input = *player.exchange.input.lock().unwrap();
+        assert_eq!(input.gamepads[0], Some(pad));
+        assert_eq!(
+            gamepad::combine(input.keyboard, input.gamepads[0]),
+            ControllerState {
+                buttons: 0xc000,
+                x: -127,
+                y: 0
+            }
+        );
+
+        player.set_keys(0, false, false);
+        let input = *player.exchange.input.lock().unwrap();
+        assert_eq!(input.keyboard, ControllerState::default());
+        assert_eq!(input.gamepads[0], Some(ControllerState::default()));
+    }
+
+    #[test]
+    fn archive_controls_arm_only_in_the_focused_chooser() {
+        extern "C" fn unused(_: *mut std::ffi::c_void) {}
+        let mut player = Player::new(FrameReady {
+            context: std::ptr::null_mut(),
+            notify: unused,
+        })
+        .unwrap();
+        player.set_keys(0, false, true);
+        assert!(
+            player
+                .sample_menu(Phase::Home, Pending::Opening)
+                .0
+                .is_none()
+        );
+        assert!(
+            player
+                .sample_menu(Phase::Home, Pending::Choosing)
+                .0
+                .is_none()
+        );
+        let (menu, reserve) = player.sample_menu(Phase::Home, Pending::Choosing);
+        assert!(reserve);
+        assert_eq!(
+            menu_command(menu.unwrap(), Button::South),
+            MenuCommand::Activate
+        );
+        player.set_keys(0, false, false);
+        assert!(
+            player
+                .sample_menu(Phase::Home, Pending::Choosing)
+                .0
+                .is_none()
+        );
+        player.set_keys(0, false, true);
+        assert!(
+            player
+                .sample_menu(Phase::Home, Pending::Choosing)
+                .0
+                .is_none()
+        );
+        assert!(
+            player
+                .sample_menu(Phase::Home, Pending::Choosing)
+                .0
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn worker_health_counts_interrupted_wait_separately_from_work() {
+        let ns = Duration::from_nanos;
+        let mut totals = PacingHealth::default();
+        for (late, rebased) in [(0, false), (40, true), (9, false)] {
+            totals.step(
+                PaceDecision {
+                    delay: ns(0),
+                    late: ns(late),
+                    rebased,
+                },
+                ns(17),
+            );
+        }
+        totals.wait(ns(12), ns(4));
+        totals.wait(ns(10), ns(11));
+        assert_eq!(
+            (totals.requests, totals.late_requests, totals.rebases),
+            (3, 2, 1)
+        );
+        assert_eq!((totals.max_late_ns, totals.work_ns), (40, 51));
+        assert_eq!((totals.requested_wait_ns, totals.elapsed_wait_ns), (22, 15));
+    }
+
+    #[test]
+    fn desktop_io_recovers_pad_assignment_and_playback_ownership() {
+        // These checks share SDL's thread-owned initializer and event pump.
+        assert!(sdl3::hint::set_with_priority(
+            "SDL_AUDIO_DRIVER",
+            "dummy",
+            &sdl3::hint::Hint::Override,
+        ));
+        assert!(sdl3::hint::set_with_priority(
+            "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT",
+            "0x0000/0x0000",
+            &sdl3::hint::Hint::Override,
+        ));
+        let buffer = Arc::new(AudioBuffer::default());
+        let mut io = check_disconnect_pause(DesktopIo::new().unwrap());
+        check_gameplay_stick_range(&mut io);
+        check_reconnect(&mut io);
+        io.open_audio(Arc::clone(&buffer));
+        assert!(buffer.available());
+        io.open_audio(Arc::clone(&buffer));
+        assert!(buffer.available());
+        io.audio.as_mut().unwrap().check_write_failure();
+        io.pump(None, false, None, true);
+        assert!(buffer.available());
+        drop(io);
+        assert!(!buffer.available());
+    }
+
+    #[test]
+    fn fast_resume_discards_queued_menu_edges_and_samples_held_buttons() {
+        extern "C" fn no_wake(_: *mut std::ffi::c_void) {}
+        let mut player = Player::new(FrameReady {
+            context: std::ptr::null_mut(),
+            notify: no_wake,
+        })
+        .unwrap();
+        player.exchange.output.lock().unwrap().phase = Phase::Paused;
+        player.set_keys(0, false, true);
+        assert_eq!(
+            player.sample_menu(Phase::Paused, Pending::None),
+            (None, true)
+        );
+        assert_eq!(
+            player.sample_menu(Phase::Paused, Pending::None),
+            (Some(ControllerMenu::Pause), true)
+        );
+
+        assert!(player.request(Action::Resume));
+        // The worker may complete Resume before the GUI services SDL.
+        // Its first Playing sample must still treat held buttons as menu input.
+        assert_eq!(
+            player.sample_menu(Phase::Playing, Pending::None),
+            (None, true)
+        );
+        assert_eq!(
+            player.sample_menu(Phase::Playing, Pending::None),
+            (Some(ControllerMenu::Game), false)
+        );
+    }
+
+    #[test]
+    fn pause_buttons_stay_neutral_in_the_guest_until_released() {
+        let mut held = 0;
+        let mut sample = |reserve_buttons, buttons| {
+            let mut pad = Some(ControllerState {
+                buttons,
+                x: 0,
+                y: 0,
+            });
+            mask_menu_buttons(&mut held, reserve_buttons, &mut pad);
+            pad.unwrap().buttons
+        };
+
+        // Guest A and D-right are consumed by Pause, while guest Start
+        // has no menu meaning. Resuming must not turn held menu controls
+        // into fresh guest presses.
+        assert_eq!(sample(true, 0x9100), 0x1000);
+        assert_eq!(sample(false, 0x9100), 0x1000);
+        assert_eq!(sample(false, 0), 0);
+        assert_eq!(sample(false, 0x8100), 0x8100);
+    }
+
+    #[test]
+    fn releasing_controls_preserves_connected_ports() {
+        let held = ControllerState {
+            buttons: 0x8000,
+            x: 20,
+            y: -10,
+        };
+        let neutral = Some(ControllerState::default());
+        let mut ports = [Some(held), None, Some(held), None];
+
+        release_controls(&mut ports);
+
+        assert_eq!(ports, [neutral, None, neutral, None]);
+    }
+}

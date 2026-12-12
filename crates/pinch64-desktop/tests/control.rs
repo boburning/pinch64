@@ -53,7 +53,16 @@ fn frame(packets: &[(&[u8], usize)]) -> Vec<u32> {
 /// A guest that starts the VI, optionally draws through the RDP or runs a
 /// Rumble Pak's motor, then reads controllers 1–4 forever.
 fn probe(fill: bool, rumble: bool) -> Vec<u8> {
-    let mut code = vi_ntsc(FB);
+    probe_on(fill, rumble, 0)
+}
+
+/// `probe`, with the Rumble Pak frames addressed to controller `channel + 1`.
+fn probe_on(fill: bool, rumble: bool, channel: usize) -> Vec<u8> {
+    probe_with_prefix(Vec::new(), fill, rumble, channel)
+}
+
+fn probe_with_prefix(mut code: Vec<u32>, fill: bool, rumble: bool, channel: usize) -> Vec<u8> {
+    code.extend(vi_ntsc(FB));
     if fill {
         code.push(0x3c08_a410); // lui t0, DPC
         code.extend(store(0x00, RDP_LIST));
@@ -74,12 +83,86 @@ fn probe(fill: bool, rumble: bool) -> Vec<u8> {
     // Controller read (command 1, four reply bytes) on channels 0 to 3.
     let read: &[u8] = &[1, 4, 1];
     code.extend(frame(&[(read, 4); 4]));
-    code.extend(frame(&[(&[1, 3, 0], 3)])); // controller status
+    // A zero byte skips a channel.
+    let skips = vec![(&[0u8][..], 0); channel];
+    code.extend(frame(&[&skips[..], &[(&[1, 3, 0], 3)]].concat())); // controller status
     let mut motor = [1; 37];
     motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]); // write ones to 0xc000
-    code.extend(frame(&[(&motor, 1)]));
+    code.extend(frame(&[&skips[..], &[(&motor[..], 1)]].concat()));
     code.resize(((REPLY + 0x40 - 0x400) / 4) as usize, 0);
     rom(code)
+}
+
+#[cfg(all(feature = "rdp", feature = "native-cpu"))]
+#[test]
+fn native_control_runs_generated_code_in_the_rendered_session() {
+    let image = probe_with_prefix(
+        vec![
+            0x3c08_8030, // lui t0, $8030
+            0x2409_01f4, // addiu t1, zero, 500
+            0xad00_0000, // sw zero, 0(t0)
+            0x8d0a_0000, // loop: lw t2, 0(t0)
+            0x254a_0001, // addiu t2, t2, 1
+            0xad0a_0000, // sw t2, 0(t0)
+            0x2529_ffff, // addiu t1, t1, -1
+            0x1520_fffb, // bne t1, zero, loop
+            0,           // delay slot
+            0xbd15_0000, // cache Hit_Writeback_Invalidate_D, 0(t0)
+        ],
+        true,
+        false,
+        0,
+    );
+    let dir = out_dir("native-rendered-control");
+    let mut expected = None;
+    for engine in ["reference", "native"] {
+        let trace = dir.join(format!("{engine}.trace"));
+        let desktop = Desktop::launch(
+            &dir,
+            engine,
+            &image,
+            &["--engine", engine, "--trace", trace.to_str().unwrap()],
+        );
+        let (mut client, _) = desktop.client();
+        let initial = client.ok(json!({"op":"observe"}));
+        if engine == "native" {
+            assert_eq!(initial["execution"]["native_retired"], 0);
+        } else {
+            assert!(initial.get("execution").is_none());
+        }
+        client.step(1);
+        let field = client.ok(json!({"op":"observe"}));
+        let after_pause = client.ok(json!({"op":"observe"}));
+        assert_eq!(after_pause["field"], field["field"]);
+        assert_eq!(after_pause["guest_ticks"], field["guest_ticks"]);
+        client.step(2);
+        let result = client.ok(json!({"op":"observe"}));
+        assert_eq!(result["field"], 3);
+        assert_eq!(result["image"], 3);
+        let memory = client.ok(json!({"op":"read_memory","address":0x300000,"length":4}));
+        assert_eq!(memory["bytes"], "000001f4");
+        let color = client.ok(json!({"op":"read_memory","address":FB,"length":2}));
+        assert_eq!(color["bytes"], "f801");
+        if engine == "native" {
+            let coverage = &result["execution"];
+            assert!(coverage["entries"].as_u64().unwrap() > 0, "{coverage}");
+            assert!(
+                coverage["native_retired"].as_u64().unwrap() > 0,
+                "{coverage}"
+            );
+            assert!(
+                coverage["reference_retired"].as_u64().unwrap() > 0,
+                "{coverage}"
+            );
+        }
+        desktop.quit(&mut client);
+        let trace = std::fs::read(trace).unwrap();
+        if let Some(expected) = &expected {
+            assert_eq!(&trace, expected);
+        } else {
+            expected = Some(trace);
+        }
+    }
 }
 
 fn out_dir(name: &str) -> PathBuf {
@@ -663,6 +746,32 @@ fn a_rumble_pak_motor_is_requested_of_controller_1s_virtual_pad() {
 }
 
 #[test]
+fn a_rumble_pak_in_controller_2_is_requested_of_its_own_virtual_pad() {
+    let dir = out_dir("desktop-control-port-rumble");
+    let desktop = Desktop::launch(
+        &dir,
+        "rumble2",
+        &probe_on(false, true, 1),
+        &["--port-rumble-pak", "2"],
+    );
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["start"], "start boot port 2 rumble");
+    client.attach("p1", 1);
+    client.attach("p2", 2);
+    let step = client.step(2);
+    // Controller 2's pad is asked, and refuses; controller 1's is not.
+    let field = &step["fields"][1];
+    assert_eq!(
+        field["rumble"][1],
+        json!({ "on": true, "refused": true }),
+        "{field}"
+    );
+    assert_eq!(field["rumble"][0], json!({ "on": false, "refused": false }));
+    let log = desktop.quit(&mut client);
+    assert_eq!(log.matches("cannot vibrate").count(), 1, "{log}");
+}
+
+#[test]
 fn a_step_reports_why_it_stopped() {
     let dir = out_dir("desktop-control-stops");
     let drawing = Desktop::launch(&dir, "draw", &probe(true, false), &[]);
@@ -676,6 +785,16 @@ fn a_step_reports_why_it_stopped() {
         assert!(image >= 1);
         let relative = client.error(json!({ "op": "screenshot", "path": "draw.bmp" }));
         assert!(relative.contains("absolute path"), "{relative}");
+        let program = dir.join("draw.z64");
+        let alias = dir.join("aliased.bmp");
+        let original = std::fs::read(&program).unwrap();
+        std::fs::hard_link(&program, &alias).unwrap();
+        let refused = client.call(json!({ "op": "screenshot", "path": alias }));
+        assert!(
+            std::fs::read(&program).unwrap() == original,
+            "screenshot changed the cartridge"
+        );
+        assert_eq!(refused["ok"], false, "{refused}");
         let shot = client.ok(json!({ "op": "screenshot", "path": dir.join("draw.bmp") }));
         assert_eq!(shot["image"], json!(image));
         // The middle of the picture is the guest's 5-bit red fill.

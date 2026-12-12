@@ -8,9 +8,9 @@ const RDRAM_ADDRESS_MASK: u32 = 0x00ff_fff8;
 const LENGTH_MASK: u32 = 0x0ff8;
 const COUNT_MASK: u32 = 0x000f_f000;
 const SKIP_MASK: u32 = 0xff80_0000;
-const BEAT_BYTES: u32 = 8;
-// The reference advances on CPU retirements. Eight bytes per two retirements
-// approximates the documented 3.7 bytes per PClock without modeling contention.
+pub(crate) const BEAT_BYTES: u32 = 8;
+// Eight bytes per two CPU ticks approximates the documented 3.7 bytes per
+// PClock without modeling contention. Cold-cartridge memory stalls count.
 const BEAT_TICKS: u8 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,16 @@ pub(crate) struct SpDma {
 }
 
 impl SpDma {
+    /// The address and direction of the beat the next CPU tick will execute.
+    #[cfg(feature = "rdp-output-window")]
+    pub(crate) fn due_beat(&self) -> Option<(crate::PhysicalAddress, bool)> {
+        let active = self.active.filter(|active| active.ticks_to_beat == 1)?;
+        Some((
+            crate::PhysicalAddress(self.current.dram),
+            active.direction == Direction::ToRdram,
+        ))
+    }
+
     pub(crate) fn status(&self) -> u16 {
         (u16::from(self.active.is_some()) << 2) | (u16::from(self.queued.is_some()) << 3)
     }

@@ -6,55 +6,41 @@ performance result exists merely because it appears in the plan. The `Required`
 job's checks are listed in the [CI contract](DEVELOPMENT.md#ci-and-merge-contract);
 passing them is merge evidence, not feature or hardware acceptance.
 
+| Claim or task | Start here |
+| --- | --- |
+| Choose a useful test boundary | [Focused test selection](#choose-the-smallest-useful-boundary), [independent expected results](#evidence-and-independent-expectations), [validation integrity](#validation-integrity) |
+| Execute a public diagnostic | [Case runner and negative control](../cases/README.md), [reference stepping and image inspection](REFERENCE_DIAGNOSTICS.md), [conformance baseline](#nemu64-test-baseline) |
+| Boot an image or run VI fields | [Cold boot](#cold-cartridge-boot-diagnostic), [headless fields and JSON report](#headless-cartridge-field-runs) |
+| Prove native CPU execution | [Native diagnostic commands and report fields](#opt-in-cranelift-cpu-diagnostic), [shared execution qualification](#shared-execution-and-native-qualification) |
+| Support a performance or host claim | [Host scope](#current-host-verification-scope), [compatibility](#compatibility-and-regressions), [measurements](#measurement-and-control-evidence) |
+
 ## Current host verification scope
 
-**Routine development, review, and merge do not require access to the owner's
-PC.** Authorized local or cloud runners may supply applicable build and execution
-evidence when they have the capabilities needed by the changed behavior. Equivalent
-evidence needs no duplicate run on the owner's PC. The PC remains the current
-reference for hardware-specific gameplay, graphics, input/audio, and performance
-qualification; a cloud result does not establish those results on that PC.
+Use applicable build and execution evidence from capable authorized local or
+cloud runners for routine development, review and merge. The
+[owner's PC](#development-targets-and-release-qualification) remains the reference
+for hardware-specific gameplay, graphics, input/audio and performance claims.
+Record the exact OS, driver, backend, frontend and workload exercised.
 
-No Steam Deck, other ARM64 machine, Android device, H700/RK3566 handheld, or
-additional product-device run is a prerequisite for shared-milestone progression
-or a release scoped to the qualified PC paths. The owner reports a PC, Steam Deck,
-Xiaomi "9T/K20 Pro"
-(exact model/variant to confirm), and Xiaomi Redmi Note 7. The Deck and phones
-are available for optional testing; ownership does not establish qualification.
-See the [host inventory](#development-targets-and-release-qualification).
+Qualify the changed boundary with its actual capabilities. A compatible cloud
+host can execute a native diagnostic; a JIT claim also requires the generated
+code to run. Report cross-builds, simulated/emulated execution, native
+execution, adapter/driver checks and performance separately. Renderer-dependent
+checks exercise a real renderer. Missing capabilities end the affected run
+with an explicit non-pass outcome.
 
-Preserve portability through explicit contracts, capability checks, cross-builds,
-and useful execution. A compatible cloud host executing the reference diagnostic
-provides native execution evidence for that host, not merely compilation evidence.
-The same applies to a JIT case only when the relevant generated code actually
-executes and its CPU/OS/executable-memory requirements are met. Record compilation,
-simulated/emulated execution, actual native execution, adapter/driver checks, and
-performance separately. A Linux run does not qualify Windows-specific behavior;
-cross-builds or resource limits do not establish native ARM64 or handheld support.
+Preserve ARM64/Android portability through explicit boundaries, cross-builds
+and useful execution. Steam Deck, Android devices, additional ARM64 machines
+and H700/RK3566 handhelds are outside the current PC progression and release
+gates. Each host's product and performance scope remains provisional until
+qualified. Use the [host inventory](#development-targets-and-release-qualification)
+for reported device availability and the [portable workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
+for suitable runners.
 
-Select checks by the affected contract and actual capabilities. A CPU diagnostic
-must not acquire a GPU prerequisite. A rendering-dependent case needs a valid
-renderer; a dummy renderer or interpreter-only fallback cannot qualify renderer
-or JIT execution. Missing required capabilities produce the existing explicit
-non-pass outcome and leave affected acceptance pending. Continue unrelated work;
-do not waive required review/checks or enable an unqualified path to avoid a gap.
-Use the [portable development workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
-with existing authorized CI/test capacity; no device lab or paid runner is added.
-
-Qualify the OS, backend, driver, frontend, and workload actually exercised.
-Untested hosts remain unverified or experimental, and their native/performance
-claims await appropriate later evidence. Current PC acceptance can complete
-while that other-host qualification stays pending; downstream PC dependencies
-use the completed behavior. Do not count deferred checks as passes or require
-them to close before continuing PC work. Windows/Linux and ARM64/Android targets
-remain in the roadmap without an all-host release prerequisite.
-
-For unverified host-specific paths, keep production claims and default enablement
-within demonstrated coverage; use a qualified fallback or contain the path as
-experimental when needed. A known correctness or data-safety defect still needs
-repair or containment. Hardware unavailability does not waive that contract, and
-does not stop unrelated development. No extra device purchase or runner service
-is required by this scope.
+Keep defaults within demonstrated coverage, with qualified fallbacks or
+experimental scope for uncertain host paths. Repair or contain known
+correctness or data-safety defects. Record pending host checks, then continue
+independent PC work against the accepted behavior.
 
 ## Optional Android development on the PC
 
@@ -111,6 +97,7 @@ Do not infer current Android-version, 16 KB, or Vulkan support from their names.
 | CPU/RSP arithmetic, decode, flags, exceptions | Focused semantic cases with independently specified expectations |
 | Guest timing, DMA, interrupts, memory/cache visibility | Deterministic machine diagnostics and ordered guest observations |
 | Execution backend transitions | The same covered case through reference/IR/native paths, with actual executed-backend evidence |
+| Program information and native specialization | Wrong/stale metadata, changed code and unknown targets; independently specified effects and ordinary continuation at every claimed boundary |
 | RDP/VI state and integration | Existing paraLLEl-RDP tests/captures plus focused memory, timing, scanout, and restore cases |
 | Saves, snapshots, unfinished operations | Round-trip and continuation cases at meaningful boundaries, including pending work |
 | Unsafe/FFI, executable memory, resource lifetime | Focused boundary/recovery checks on the affected real host |
@@ -152,6 +139,12 @@ algebraic/invariant properties can each be useful. Property generation and fuzzi
 should target a defined boundary; optional solver assistance must resolve a real
 uncertainty rather than becoming a universal proof prerequisite.
 
+Run the cartridge dump properties with
+`cargo test --locked -p pinch64-core --test cartridge_properties`.
+They use bounded, fixed-seed inputs and independently encoded dump formats.
+Failures report the shrunk input without writing to the checkout. Preserve a
+useful minimized input as an explicit regression case.
+
 For a consequential regression, demonstrate that the case rejects defective
 behavior when practical, then verify the fix. A setup failure does not demonstrate
 that an assertion works. Preserve a reproducible diagnostic or input and describe
@@ -186,6 +179,13 @@ or diagnostic that would have exposed it.
 
 ## Observe the real contract
 
+Declare each automated case's completion condition, required capabilities,
+expected observations, comparison rules and provenance before executing it.
+Report actual completion separately from comparisons, including omitted or
+unavailable fields. Use a tolerance only when the behavior under test justifies
+it. Preserve guest-visible distinctions, including relevant NaN encodings and
+pixel or memory values, through any normalization.
+
 Assert guest-visible results, ordered effects, and preserved state. Keep exact
 checks for bytes, numeric semantics, event ordering, access permissions, structured
 errors, code identity, and atomic publication when those are the contract. Let
@@ -211,6 +211,10 @@ covered operations, and fallback reasons. Include relevant exits, exception
 precision, mapping changes, overlays, instruction-cache visibility, and invalidated
 links. RAM writes are not automatically guest instruction-cache invalidations.
 Missing optimized coverage must fall back before an invalid effect occurs.
+After effects have committed, resume the corresponding partial state without
+repeating those effects. A final equal hash cannot excuse a transient wrong
+observation. The [shared execution cases](#shared-execution-and-native-qualification)
+apply these rules to planned preparation, specialization and service work.
 
 Use existing paraLLEl-RDP comparison/capture tools before inventing replacements.
 Retain memory inputs/updates, auxiliary state, VI state, and history required to
@@ -297,6 +301,15 @@ Observe conditions with bounded deadlines under the reliability policy above.
 | Lifecycle recovery worked | Exercise the real transition, including actual picker/lifecycle callbacks where claimed; reject obsolete work after replacement or resource recreation and report scoped native/AVD evidence. |
 | The requested backend ran | Record executed work, actual backend/device, fallback and missing capabilities. Separate cold/warm, traced/untraced and paced/unpaced results; account for concurrent load in performance claims. |
 | A failure is reproducible | A second isolated session follows the report's command with declared public inputs and reproduces a deliberate mismatch, with explicit outcome, expected/actual values and bounded evidence. |
+
+When qualifying a writable progress path, test refusal before touching source
+or live data. Cover direct and aliased diagnostic destinations, exclusive
+staging-file ownership, competing owners, and applicable failure points
+before and after replacement. Observe whether the caller acknowledged
+replacement, durable commit or failure, then
+cold-reopen the original and destination. For a rejected transition, check
+that stale frame, audio, accessory and save work cannot publish from the
+rejected session. Run the smallest affected real caller and storage contract.
 
 The initial end-to-end check runs two independent isolated sessions without
 colliding profiles, writable saves/Paks, devices, outputs or local endpoints.
@@ -501,7 +514,8 @@ digest, the PCM digest is a regression observation of Pinch64's AI model,
 unless a test derives the expected PCM from the guest's own data.
 
 The report is printed once the field requests have run. Exit status 1 means
-a halt, a range that is not observable guest memory (its `sha256` is `null`),
+a halt without `--until-output`, a missing requested output marker,
+a range that is not observable guest memory (its `sha256` is `null`),
 a `--scanout` file that was not written, because no field was scanned out
 or the write failed (`scanout_written` is `false`), or a `--save-out` file that
 was not written, because the image has no save board or the write failed
@@ -511,12 +525,14 @@ or a `--save` file the board refuses, also exits 1 but prints no report. `--rend
 build without the `rdp` feature is such an error. Usage errors exit 2.
 
 `--expansion-pak` and `--is-viewer` choose the session's launch hardware, as
-for `cartridge boot`; with the Expansion Pak, `--render` copies 8 MiB of RDRAM.
+for `cartridge boot`. The Expansion Pak raises the renderer's guest RDRAM
+extent to 8 MiB. Actual upload and readback ranges depend on the
+[renderer integration](ARCHITECTURE.md#cartridge-host-session).
 With `--is-viewer` the report ends with the guest's text (`is_viewer` in
 JSON: `output`, `bytes`, `dropped`). `--until-output TEXT` stops after the
 field request in which the text first appears (`output_found`). Finding it is
-then the success condition: a missing text exits 1, and a halt in the same
-request as the text does not.
+then the completion condition. A missing marker exits 1. A halt in the
+same request as a found marker is reported without failing the run on its own.
 
 ```sh
 cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
@@ -538,17 +554,19 @@ halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
 recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
 changed}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover the
 board's committed bytes at boot and after the last request), `save_written`,
-and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
-needs a new version. Version 2 replaced version 1's per-field and halt
+and with `--is-viewer`, `is_viewer`. Opt-in native runs include the
+[`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
+unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
 
 `--save FILE` boots with the file as the board's committed bytes (exact board
 size, at most 128 KiB; an image without a board refuses it) and only reads it.
-`--save-out FILE` writes the committed bytes after the run, changed or not; it
-is a plain diagnostic write, not the desktop adapter's replacing save writer,
-and fails the run for an image without a board. The two must name different
-files, so a failed write cannot destroy the input. Only committed bytes are
+`--save-out FILE` writes the committed bytes after the run, changed or not,
+through the same staged replacement as the desktop save writer. It fails the
+run for an image without a board. Before running, the diagnostic refuses an
+output that aliases the cartridge, starting save, input script or another
+output. Only committed bytes are
 digested and written: a FlashRAM erase or program, or an SRAM DMA or PIO
 write, still in flight after the last request is left out, as at power-off.
 Together they show whether a program that saves without input writes its save
@@ -601,14 +619,13 @@ refreshes the file and explains the change.
 
 M5-01 and M2-07 own the runner reliability follow-up identified in the
 [December 9 audit](audits/2026-12-09-roadmap.md#qualification-and-agent-workflow).
-Bound build and emulator subprocesses with explicit host deadlines and owned
-process cleanup; reject a repeated blocking test when the skip set made no
-progress. Retain the last useful output and distinguish host timeout, harness
-failure and guest-budget exhaustion. Recurring reports should identify the tested
-Pinch64 source/binary, fixture/patch/skip inputs and actual host/backend/device
-scope in the existing evidence record. A historical baseline must retain its
-original identity. These are pending acceptance requirements, not a claim that
-the current walker implements them or a new per-PR conformance job.
+The walker bounds build and emulator processes, rejects a repeated skipped
+test, and keeps the latest readable ROM output. See the runner guide for
+host timeout controls and process cleanup scope. Keep host failures separate
+from guest stops and field budget exhaustion. Recurring reports still need
+the tested Pinch64 source and binary, fixture, patch and skips, and actual
+host, backend and device scope. Retain the original identity of historical
+baselines. CI runs parser and runner tests without the full ROM walk.
 
 ## Decompilation-assisted diagnostics
 
@@ -675,6 +692,153 @@ on a mapped fixture, without a general symbol importer. For a later window use
 `--trace-from-retired` with the existing trace budget. Counts may change when
 the timing model changes. Keep normal comparisons and completion independent
 of the annotation.
+
+## Shared execution and native qualification
+
+[D29](DECISIONS.md#d29-delivery-boundaries) and [D30](DECISIONS.md#d30-delivery-boundaries)
+extend the existing M3/M5/M6 evidence owners. Use the current case,
+trace, comparison and session machinery for the capability being introduced.
+The following are planned acceptance cases, not implemented-coverage claims or
+a new permanent game/host matrix. Run reference and IR variants where supported;
+native acceptance additionally requires actual generated code or substitutions
+to execute. Earlier useful evidence can merge while native qualification remains
+incomplete.
+
+| Case | Required observation |
+| --- | --- |
+| Mixed arithmetic, memory and control flow | A useful compiled region runs; precise faults, mode changes, exits and ordinary fallback preserve independently specified effects. Report generated work and guard/reconstruction cost. |
+| DMA between two uncached reads | A first read's modeled stall permits DMA to change the memory before the second read, including with CPU interrupts disabled. Check both values, intermediate transfer/RSP state and continuation. Computing both reads before advancing time must fail the case. |
+| Event or requested stop inside a region | Stop at each exposed boundary with required guest state and pending effects. Resume without missing or duplicating committed work; cover the relevant fault, debug/budget and device observations. |
+| Overlays and instruction visibility | Reuse the same virtual address for different loaded code, change code through CPU/DMA writes, and exercise relevant aliases/cache operations. Dispatch follows the modeled instruction view and active load lifetime. |
+| Publication, links and restore | Invalidation or restore cannot enter retired code through an old direct link or publish an obsolete worker result. Restore a claimed compatible snapshot and continue with native artifacts and substitutions disabled. |
+| Optional program information | Absent, stale, overlapping, malformed and wrong-revision data cannot authorize invalid execution. Changed bytes and unsupported relocations are rejected at the applicable boundary; unseen indirect targets retain ordinary dispatch. |
+| Recognition and native equivalents | Use the same implementation in independently linked programs and a withheld example. Deliberately similar incompatible code is rejected; correct identification alone does not qualify replacement behavior. |
+
+Specify expected intermediate observations independently of the common scheduler
+or lowering. Reference/IR/native agreement can reproduce a shared timing defect.
+Use an independently authored case or relevant hardware/comparator evidence for
+the actual disputed behavior. Select a negative control that exposes the new
+risk, such as a changed instruction, deadline inside the region or incompatible
+artifact. Record the execution-contract version; retire affected assumptions and
+derived artifacts when the timing or visibility model changes.
+
+### Opt-in Cranelift CPU diagnostic
+
+Use [headless setup](DEVELOPMENT.md#bootstrap-and-build-inputs), Python 3, and a
+host with executable-memory support. The public compute image needs no renderer.
+
+```sh
+cargo build --locked --release -p pinch64-headless --features native-cpu
+bench_dir=$(mktemp -d)
+python3 -I tools/bench/roms.py "$bench_dir"
+for engine in reference integer-ir native; do
+  ./target/release/pinch64 cartridge boot "$bench_dir/compute.z64" \
+    --instruction-budget 10000000 --engine "$engine" --format json
+done
+cargo test --locked -p pinch64-core --features native-cpu --lib reference::native::tests
+```
+
+Compare `pc`, `retired`, `stop_reason`, and `state_digest` across the boot
+reports. The bounded run is expected to end at the instruction budget.
+For the native compute run, require positive `execution.entries` and
+`execution.native_retired`. Inspect `execution.reference_retired` and
+`execution.fallback` for ordinary execution outside generated code.
+Compiled bytes or an engine selection alone do not establish native execution.
+The focused fixtures also check explicit intermediate registers, memory and
+retirement counts, delayed branch continuation, timer exception state, changed
+instructions, active SP DMA, CPU-clocked RSP effects and continuation after
+restore with ordinary execution.
+
+The native diagnostic discovers short loops that already took a backward edge.
+Register-only loops can leave through a forward, non-link, non-likely branch
+with its delay slot committed and its exact prefix retired. Mixed loops support
+aligned words in one cached line. A loop that calls one bounded read-only leaf
+can consume up to four live cached words at invariant addresses, with call and
+return slots accounted for. The signed word divide and HI read preserve HI and
+LO. A true equality trap exits before the faulting instruction for reference
+delivery. Cached KSEG0 and cached 32-bit kernel TLB mappings are eligible,
+subject to rechecking the live mapping, store permission where applicable, and
+the guest instruction words of both caller and callee at every entry. Reference
+execution handles work outside those guarded windows, including cache misses
+and due device ticks. A supported fixture must show native entry.
+The mapped benchmark exercises cached TLB translation. The audio-poll
+benchmark exercises reference fallback.
+The headless field runner and SDL cartridge diagnostic accept `--engine native`
+in a `native-cpu` build. Both use the ordinary cartridge session, including VI line scheduling,
+input, precise exception handling, PCM, and renderer completion. Compare the
+field, memory, audio and machine reports and check the native attribution.
+Each adapter owns the selected engine across field requests, and snapshots
+contain guest state. The SDL diagnostic defaults to reference execution.
+Libretro uses the reference engine.
+
+To exercise real renderer output and generated CPU work in the same session,
+initialize the pinned renderer and run the directed headless fixture on a
+Vulkan device:
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+cargo test --locked -p pinch64-headless --features rdp,native-cpu \
+  --test cartridge_run native_cartridge_fields_preserve_rendered_output_and_guest_memory -- --nocapture
+```
+
+The fixture checks the rendered framebuffer and a separately calculated CPU
+memory result. It requires actual generated retirements and matching field
+reports.
+
+### Native specialization and services
+
+For M6-02/E17, compare the best ordinary compiled form, an improved compiled form
+and the proposed native equivalent. Qualify its code identity, calling convention,
+memory/aliasing and fault conditions, flags,
+time and event effects. Cover refusal before effects and any partial-state resume
+it exposes. Measure total benefit after recognition, guards, state transfer and
+maintenance cost. A failed specialization may still justify an ordinary compiler
+improvement without authorizing substitution.
+
+The separate E18 service experiment starts when an authored program can exercise
+the selected service interaction and real compiled callbacks. It does not require
+whole-game support, all M2/M3 closure, cache adoption or beta delivery. Use a guest
+baseline with a timer, message queue, yield/resume and a supported dynamic-code or
+indirect-call boundary. Independently specify blocking/wake order and callback
+effects. Test timer expiry, pending queue operations, yield and callback return,
+then reuse the same native service in a second independently built fixture.
+
+For shared-machine classification, **every exposed stop, yield, event and restore
+boundary** must materialize ordinary guest continuation, including pending effects.
+Disable native substitutions and artifacts, restore a claimed compatible checkpoint
+and continue through reference/IR execution. Explicit Rust service state is
+insufficient if ordinary execution cannot represent the needed continuation.
+Such a service needs a separate experimental runtime contract and exact
+re-entry/recovery boundaries, or a narrower scope that the ordinary machine can
+represent. A mismatch within a claimed shared-machine contract remains a defect
+or qualification failure.
+
+An executable result must establish shared-machine viability, a justified separate
+runtime scope, or insufficient benefit. A stub or design diagram cannot close the
+experiment. Later product acceptance separately qualifies load/run/stop/relaunch,
+output, input, hosts and distribution. Check ordinary-save compatibility through
+preserved originals and cold game reloads in every claimed direction. Checkpoints,
+replay, rewind, netplay, achievements and libretro each retain their actual feature
+contract. A matching save size or a successful export does not qualify them.
+
+### Transfer and maintenance evidence
+
+Freeze a candidate's shared implementation before testing a relevant withheld
+workload. Choose a related title for family reuse and an unrelated title when
+claiming broader transfer; modified builds and near matches test rejection.
+Record the benefit, code reused unchanged, new data/adapters, shared changes,
+exceptions, investigation effort and failures. Recheck affected existing cases
+after the shared implementation changes. This protocol can use a small cohort
+for each question and the existing issue/result record.
+
+For native expansion, show both directions of reuse. An emulator observation
+must improve native preparation or diagnosis, and a native-side discovery must
+improve a shared machine, compiler, analysis or regression case. Keep the common
+implementation revision fixed for the second-game comparison and disclose any
+forks. Carry accepted behavior through a relevant game revision or modified build
+and a compiler/timing upgrade, recording revalidation cost and regressions.
+Call a diagnostic or preparation benefit by its measured result; neither is
+evidence that native execution became faster.
 
 ## Compatibility and regressions
 
@@ -1014,6 +1178,24 @@ Distinguish intended guest speed, VI cadence, available game-frame observations,
 and presentation rate. Naturally slower games must not be forced to produce a
 different guest frame rate to satisfy a host target.
 
+For compiler and native experiments, measure three useful comparisons: controlled
+variants that account for common optimizations, the fastest qualified complete
+baseline, and the resulting player workload. In particular, account for the
+current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference.rs)
+when comparing reference and IR.
+A focused direct-stepping case or diagnostic control can isolate the mechanism
+when needed; it does not introduce a normal player-facing backend or fidelity mode.
+
+As capabilities become available, separately attribute demand compilation,
+compatible persistent reuse, preparation from local observations, metadata-assisted
+preparation, larger regions and native substitutions/services. Count code actually
+entered, fallback causes, unused compilation and foreground contention. Include
+load/validation, guards and reconstruction, memory/disk and cold/warm costs.
+Match guest time and interaction milestones; a fixed field count can represent
+different amounts of gameplay when VI cadence changes. Trace runs explain behavior
+and remain separate from timing runs. Adopt, narrow, defer or reject each optional
+mechanism on its measured increment, without requiring unavailable arms to pass.
+
 Test the shared automatic-quality policy using synthetic traces for sustained
 CPU/GPU pressure, transient/recurring stalls, recovery, missing metrics, scene
 changes, stale acknowledgments, manual overrides, and threshold noise. Keep host
@@ -1069,6 +1251,26 @@ the measured result and from any optional feature comparison.
 
 ## Frontend integration qualification
 
+Run the [Qt native workflow](../frontend/qt/README.md#build-and-stage) for
+changes to the player. The early evidence uses Qt 6.8.3. The current build
+uses [Qt 6.12.1](../frontend/qt/README.md#build-and-stage). These records use
+a redistributable cartridge fixture with real paraLLEl-RDP.
+
+| Evidence | Scope |
+| --- | --- |
+| [Initial player and deployment (#542)](https://github.com/boburning/pinch64/pull/542) | Windows 11/RX 9070 XT Vulkan and WSL2/llvmpipe workflows exercised guest pixels, keyboard and accessible actions, save failure/retry and disk-sink PCM. Windows launched a CMake stage with the Qt SDK off PATH. The Linux offscreen path retained its scene graph on hide. |
+| [Picker, focus and input (#548)](https://github.com/boburning/pinch64/pull/548) | Windows UI Automation and WSLg/XCB/AT-SPI exercised launcher and gameplay actions. Native drag checks covered Copy negotiation and Move-only rejection on Windows and X11. Linux XCB exercised focus loss/recovery, recreation and held-input clearing, closing the earlier synthetic-picker focus gap in the tested configuration. A Linux uinput controller drove the guest and went neutral on unplug. |
+| [Frame wake and measurements (#549)](https://github.com/boburning/pinch64/pull/549) | Repeated WSLg/XCB runs exercised focus between actual windows. Windows D3D11 presentation with Vulkan guest rendering and an SDK-free stage preserved expected SRAM. Linux included 150% scaling and actual navigation. Matched WSL2 software/offscreen runs measured earlier GUI delivery; a separate WSLg XCB/OpenGL comparison measured slower Qt input-to-compositor timing (39.45/48.67 ms p50/p95 versus 28.01/35.02 ms for SDL). |
+| [Public Qt 6.12 SDK and pause routing (#555)](https://github.com/boburning/pinch64/pull/555) | The reviewed workflow passed on Windows/MSVC with Qt D3D11 and Radeon Vulkan, and on Linux offscreen with llvmpipe Vulkan. Staged Windows also exercised guest output, fullscreen, and Escape pause/resume. See the review and test comments for exact XCB scope. |
+| [Move scanout into the handoff (#559)](https://github.com/boburning/pinch64/pull/559) | The Qt 6.12.1 workflow passed on Linux offscreen with llvmpipe. The move eliminates one RGBA CPU copy while retaining GPU readback, the Qt image copy and texture upload. The transfer count comes from source inspection. |
+
+The input evidence covers synthetic and virtual events. The latency evidence
+ends at software presentation or compositor input. [M4-09 / #370](https://github.com/boburning/pinch64/issues/370)
+still owns the clean-profile product journey, physical controllers, applicable
+screen-reader and audio endpoint behavior, and representative presentation
+performance. Android, shipped packages/upgrades, and compatibility claims
+retain their own acceptance.
+
 M4-09 owns the first [D13 integration slice](FRONTEND.md) before broad desktop
 screen work. Use the real renderer/session or a representative redistributable
 fixture, the intended presentation path and an isolated profile. Record the
@@ -1103,6 +1305,20 @@ affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
 
+## Graphics portability qualification
+
+Apply these checks to the affected slices of M2-05, M3-04/05/06/07 and the
+existing adapter/release packages. Use the
+[graphics strategy](GRAPHICS_STRATEGY.md#delivery-and-work-package-owners)
+for optional experiments and platform scope.
+
+| Boundary | Evidence to retain |
+| --- | --- |
+| Guest effects | Replay the same framed commands, modeled source bytes/versions, observation point and VI inputs. Check expected native RDRAM ranges, hidden/depth/coverage, TMEM, event/interrupt order, VI format/field history and guard bytes. Use a conservative serial exchange for overlap comparisons and independent authored, hardware or named external-reference evidence for accuracy claims. A new capture format requires a real consumer. |
+| Profile and fallback | Record the actual device/driver, enabled and required features, tested optional paths, memory mode and executing frontend. Use controlled capability inputs for device-choice and unsafe-import decisions. For the declared hardware/frontend scope, test available alternate-device and import/mirror paths and frontend-owned refusal. A modeled case establishes decision logic. Compare the first effect or presentation that could differ on the hardware path under claim. Use the existing [Vulkan fixture commands](DEVELOPMENT.md#parallel-rdp-fixtures). Software Vulkan exercises the shader and Vulkan path on CPU. Its evidence shares the production RDP algorithm and applies to the software device. |
+| Continuation | Compare uninterrupted and restored execution through the first relevant read, subsequent drawing and VI/audio output. Include existing tile/TMEM/feedback and noise cases, held or incomplete work where claimed, and old-generation writes during retire/recreate. Inject failed rebuild at the SDL F7 caller. Check failure without panic or a timeline-change acknowledgment. Distinguish pre-attempt live, target snapshot and durable bytes, and verify frame retirement and preservation of the pre-attempt session and its confirmed progress across recovery. Cover overlapping renderer creation and retirement on existing reset/cold-boot paths and any proposed staging or device sharing. [Rebuild failure #562](https://github.com/boburning/pinch64/issues/562) · [Instance dispatch #8](https://github.com/boburning/pinch64/issues/8) Cross-renderer or rollback claims require evidence for those exact scopes, including suppression of unconfirmed host effects. |
+| Delivery and cost | Record scanout, CPU copying, upload or native sharing, presentation and physical output as applicable. Compare native-equivalent workloads and fixed quality. Use [measurement and control evidence](#measurement-and-control-evidence) for warm and cold costs, sustained cadence/audio/latency and power where relevant. Test actual packaged lifecycle on the claimed frontend. |
+
 ## Enhancement qualification
 
 Apply D28's [feature scope and delivery map](ENHANCEMENTS.md) to the actual
@@ -1116,7 +1332,7 @@ Separate native baseline, enhanced output and deliberately changed game behavior
 | Packs, presets and capture | Exercise the adopted format, invalid/partial input, cancellation, bounded decoded resources, cache invalidation, disable/removal and original-output fallback. Measure cold/warm/streaming cost; identify raw/composed capture and overhead. |
 | Game modifications and cheats | Derive intended effects independently, then verify revision matching, conflicts, application/removal, restart and code-write visibility. Cover game speed/physics/timers/audio where affected, safe progress identity, and refusal of incompatible restore/replay/peer settings. |
 | Speed, input and progress conveniences | Check effective speed, hold/toggle/focus loss, return to 1× and audio/deadline recovery without altered guest event ordering. Reuse actual input, persistence and renderer-backed restore evidence; verify confirmed effects under rewind/speculation where claimed. |
-| Interpolation, HDR and VRR | Qualify actual scene/history and display/compositor behavior, latency and costs; screenshots, present-mode selection or repeated output alone do not prove smoother game updates, HDR or VRR support. |
+| Interpolation, HDR and VRR | Qualify actual scene/history and display/compositor behavior, latency and costs. When program information is consumed, verify object/matrix/camera validity and history reset across changed code, scenes, camera cuts and restore. Preserve native readback/feedback and distinguish presentation interpolation from higher simulation rates. Screenshots, present-mode selection or repeated output alone do not prove smoother game updates, HDR or VRR support. |
 
 Use representative behavior/scene cohorts and meaningful unsupported controls,
 then only the combinations a release claims. Exercise applicable frontend
@@ -1200,6 +1416,47 @@ does not qualify external access or asset rights. Keep live-provider checks out
 of ordinary required CI; recheck external conditions at adoption and when the
 integration or relevant terms change. No recurring provider matrix or copyrighted
 game-art fixture collection is needed.
+
+## Compressed cartridge qualification
+
+M4-01 qualifies shared preparation. M4-09 qualifies the actual Open picker,
+drop, positional launch, keyboard selection, cancel and recovery through the
+PC player. M5-05 repeats these observations from the distributed package. Use
+redistributable fixtures and compare raw, stored ZIP and deflated ZIP across all
+three dump orders. Verify normalized bytes, SHA-256, effective hardware, and
+existing cartridge and Pak progress. Compare the selected images in ambiguous
+archives, including duplicate names, unrelated files and invalid ROM candidates.
+Eligibility uses the same cartridge layout and supported IPL3 authentication
+as ordinary boot. An eligible image still needs normal gameplay qualification.
+Check original archives and save bytes after corruption, truncation, unsupported
+formats, cancellation and attempted Open during play. Verify retry and an intact
+active session wherever the adapter allows opening a new source during play.
+
+For the ZIP scope, record both declared and actual expanded sizes. The maximum
+cartridge is the 252 MiB physical ROM aperture. Discovery can inspect up to two
+apertures of candidate output, while the selected decode retains a single image
+in memory. The archive envelope adds 8 MiB to two apertures for headers and
+incompressible input. Metadata iteration limits the archive to 4,096 members
+and retains only bounded display labels and candidate digests. The selected
+member is rechecked against the discovery digest. Verify source reads, expansion
+and a cooperative 15-second time budget at the production boundary. The timeout
+and cancellation checks run between I/O and decode chunks and after canonical
+normalization. Record cancellation latency separately from OS stalls and renderer
+or device initialization. Measure new-process launch time and peak resident memory
+for both ordinary and large, poorly compressible cases. Avoid interpreting cache-
+warm runs as cold storage measurements.
+
+Cover exact compressed stream termination, CRC and data descriptor agreement,
+and directory range and entry-count validation. The decoder uses the checked
+ZIP footer bytes throughout parsing. ZIP64 end records, split volumes and
+encrypted entries are outside the supported ZIP envelope.
+
+For the conditional 7-Zip target, also qualify compressed headers, solid and
+non-solid layouts, and preflight limits on aggregate decoder memory and solid
+prefix work before any file is mounted. A dictionary limit applied separately to
+each codec is insufficient evidence. Repeat comparable cold launch and cancellation
+measurements. Android document providers and real libretro frontends qualify delivery
+and progress ownership in their existing M4-05/M4-06 scopes.
 
 ## Product boundary qualification
 

@@ -11,7 +11,8 @@ pub use codec::SnapshotError;
 pub use si::ControllerState;
 pub(crate) use si::Si;
 pub use si::{
-    Accessory, CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper,
+    Accessory, CONTROLLER_PAK_BYTES, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
+    GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
 pub use vi::{VideoError, VideoFrame};
 
@@ -122,7 +123,8 @@ impl Machine {
         self.devices.as_ref().map_or(Ok(None), |d| d.vi.frame())
     }
 
-    /// Set the input held at controller port 1. It is sampled at a Joybus read request.
+    /// Connect a controller at port 1 if absent and set its held input. The
+    /// input is sampled at a Joybus read request.
     /// Returns `false`, changing nothing, without a controller port or inside a
     /// tick whose host-rendered RDP submission has not finished: host input is
     /// accepted only at finished tick boundaries.
@@ -142,9 +144,15 @@ impl Machine {
 
     /// Connect, update or disconnect a standard controller in port 2, 3 or 4.
     ///
-    /// `port` counts from 0, so 1–3 name ports 2–4; port 1 always has a
-    /// controller and takes its input from [`Self::set_controller`]. `Some`
-    /// sets the held input, which a Joybus read request samples like port 1.
+    /// `port` counts from 0, so 1–3 name ports 2–4. See
+    /// [`Self::set_cartridge_controller`] for occupancy and input semantics.
+    pub fn set_extra_controller(&mut self, port: usize, input: Option<ControllerState>) -> bool {
+        port != 0 && self.set_cartridge_controller(port, input)
+    }
+
+    /// Connect, update or disconnect a standard cartridge controller in any
+    /// of the four ports, numbered from 0. `Some` sets the held input, which
+    /// a Joybus read request samples.
     /// A controller connected while its port was empty starts with a
     /// centered origin. `None` removes it, and the port then answers no
     /// device. Returns `false`, changing nothing, for another port, without
@@ -152,13 +160,33 @@ impl Machine {
     /// Connecting one makes the next read take an unsupported exit if the
     /// configured frame, or a configuring SI write still in flight, sends that
     /// port a command a controller does not accept.
-    pub fn set_extra_controller(&mut self, port: usize, input: Option<ControllerState>) -> bool {
+    pub fn set_cartridge_controller(
+        &mut self,
+        port: usize,
+        input: Option<ControllerState>,
+    ) -> bool {
         if self.input_closed() {
             return false;
         }
         self.cartridge_si
             .as_mut()
-            .is_some_and(|si| si.set_extra_controller(port, input))
+            .is_some_and(|si| si.set_cartridge_controller(port, input))
+    }
+
+    /// Change one standard cartridge controller slot at a finished tick with
+    /// idle SI. Ports are zero-based. Removal returns any outgoing card bytes.
+    pub fn change_pak(
+        &mut self,
+        port: usize,
+        change: PakChange<'_>,
+    ) -> Result<Option<Box<[u8; CONTROLLER_PAK_BYTES]>>, PakChangeError> {
+        if self.input_closed() {
+            return Err(PakChangeError::Busy);
+        }
+        self.cartridge_si
+            .as_mut()
+            .ok_or(PakChangeError::Unavailable)?
+            .change_pak(port, change)
     }
 
     /// Insert, replace or remove the accessory in the Pak slot of port 2, 3
@@ -178,7 +206,7 @@ impl Machine {
         }
         self.cartridge_si
             .as_mut()
-            .is_some_and(|si| si.set_extra_pak(port, accessory))
+            .is_some_and(|si| si.set_extra_pak(port, accessory, self.cpu.time))
     }
 
     /// Committed contents of the Controller Pak in port 2, 3 or 4 (`port`
@@ -193,6 +221,9 @@ impl Machine {
     /// is empty, `Some(Some(cartridge))` with the Game Boy cartridge in it,
     /// and `None` without a Transfer Pak there. The cartridge's
     /// [`GameBoyCartridge::save`] holds its committed battery-backed RAM.
+    /// Its clock, if any, has counted up to its last update; call
+    /// [`GameBoyCartridge::clock_at`] with the machine's time to read it, and
+    /// [`GameBoyCartridge::settle_clock`] on a copy before inserting it.
     pub fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
         self.cartridge_si.as_ref()?.extra_transfer_pak(port)
     }

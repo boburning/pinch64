@@ -245,6 +245,15 @@ impl Vi {
 }
 
 impl crate::Machine {
+    /// Whether the cartridge VI uses the PAL clock selected at boot.
+    /// Direct-load diagnostics use NTSC. Guest VI programming still determines
+    /// the actual interval between cartridge fields.
+    pub fn uses_pal_video_clock(&self) -> bool {
+        self.vi
+            .as_ref()
+            .is_some_and(|vi| vi.clock_hz == m1::PAL_VIDEO_HZ)
+    }
+
     /// Cartridge VI register readback in address order, `VI_CTRL` through
     /// `VI_Y_SCALE`. Observation has no guest effect. `None` without a cartridge VI.
     pub fn video_registers(&self) -> Option<[u32; REGISTER_COUNT]> {
@@ -252,17 +261,40 @@ impl crate::Machine {
     }
 
     pub(crate) fn run_to_vi_field(&mut self, instruction_budget: u64) -> Option<crate::RunReport> {
+        self.run_to_vi_field_with(instruction_budget, Self::run)
+    }
+
+    /// Run a cartridge to the next VI field with the opt-in CPU engine.
+    #[cfg(feature = "native-cpu")]
+    pub fn run_native_to_vi_field(
+        &mut self,
+        instruction_budget: u64,
+        engine: &mut crate::NativeCpu,
+    ) -> Option<crate::RunReport> {
+        self.run_to_vi_field_with(instruction_budget, |machine, request| {
+            machine.run_native(request, engine)
+        })
+    }
+
+    fn run_to_vi_field_with(
+        &mut self,
+        instruction_budget: u64,
+        mut run: impl FnMut(&mut Self, crate::RunRequest) -> crate::RunReport,
+    ) -> Option<crate::RunReport> {
         self.vi.as_ref()?;
         let mut retired = 0;
         loop {
             // Line starts are scheduled a line ahead, so stopping at each
             // one observes every field start without a second clock.
             let at = self.vi.as_ref().expect("cartridge VI").next_line_tick();
-            let report = self.run(crate::RunRequest {
-                stop_at: None,
-                instruction_budget: instruction_budget - retired,
-                event_at: Some(crate::GuestTime::from_ticks(at)),
-            });
+            let report = run(
+                self,
+                crate::RunRequest {
+                    stop_at: None,
+                    instruction_budget: instruction_budget - retired,
+                    event_at: Some(crate::GuestTime::from_ticks(at)),
+                },
+            );
             retired += report.retired;
             let field = matches!(report.exit, crate::ExecutionExit::EventDue { .. })
                 && self.vi.as_ref().expect("cartridge VI").field_started_at(at);

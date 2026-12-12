@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+// Synchronous, GUI-thread-only ABI for crates/pinch64-qt. The handle belongs to
+// create/destroy. PinchText, view pixels and menu commands are borrowed for the duration of
+// their call or callback. Callbacks must not reenter Rust.
+// Frame-ready callbacks run on the session worker. They must return promptly
+// and may only schedule GUI work. The context stays valid through destroy,
+// which joins the worker.
+extern "C" {
+struct PinchPlayer;
+struct PinchText {
+    const std::uint8_t *data;
+    std::size_t size;
+};
+struct PinchKeys { std::uint8_t codes[18]; };
+enum class PinchKeyChange : std::uint32_t { Saved, Invalid, Failed, Unsynced };
+enum class PinchCardImport : std::uint32_t { Imported, Invalid, Full, Storage, Unconfirmed };
+PinchCardImport pinch_import_card(PinchText profile, PinchText source, std::uint8_t *number);
+bool pinch_setup_load(PinchPlayer *, PinchText profile);
+PinchKeyChange pinch_setup_save(PinchPlayer *, PinchText profile);
+bool pinch_setup_reset(PinchPlayer *);
+bool pinch_stick_load(PinchPlayer *, PinchText profile);
+std::int32_t pinch_stick_value(const PinchPlayer *, std::size_t port, bool full);
+PinchKeyChange pinch_stick_change(PinchPlayer *, PinchText profile, std::size_t port, std::uint8_t dead, std::uint8_t full);
+bool pinch_pad_load(PinchPlayer *, PinchText profile);
+std::int32_t pinch_pad_source(const PinchPlayer *, std::size_t port, std::size_t action);
+PinchKeyChange pinch_pad_change(PinchPlayer *, PinchText profile, std::size_t port, bool reset, std::size_t action, std::uint8_t source);
+bool pinch_keyboard_load(PinchText profile, PinchKeys *);
+PinchKeyChange pinch_keyboard_change(PinchText profile, PinchKeys *, bool reset, std::size_t index, std::uint8_t code);
+struct PinchPullHealth {
+    std::uint64_t requests;
+    std::uint64_t lowAfterPull;
+    std::uint64_t shortPulls;
+    std::uint64_t missingFrames;
+};
+struct PinchAudioHealth {
+    std::uint64_t batches;
+    std::uint64_t dryRestarts;
+    std::uint64_t droppedFrames;
+    std::uint64_t peakFrames;
+    std::uint64_t unavailableBatches;
+    PinchPullHealth pulls;
+    std::uint64_t lowAtStepStart;
+};
+struct PinchPacingHealth {
+    std::uint64_t requests;
+    std::uint64_t lateRequests;
+    std::uint64_t rebases;
+    std::uint64_t maxLateNs;
+    std::uint64_t workNs;
+    std::uint64_t requestedWaitNs;
+    std::uint64_t elapsedWaitNs;
+};
+struct PinchView {
+    std::uint32_t phase;
+    std::uint32_t pending;
+    std::uint32_t problem;
+    std::size_t menuCommandCount;
+    const std::uint32_t *menuCommands;
+    bool controllerPauseAvailable;
+    bool saveBlocked;
+    std::uint32_t conflicts;
+    std::uint8_t saveDigest[32];
+    bool audioUnavailable;
+    PinchAudioHealth audioHealth;
+    PinchPacingHealth pacingHealth;
+    bool frameChanged;
+    bool pauseOnDisconnect;
+    bool expansionRequested;
+    bool expansionActive;
+    bool cartridgeSave;
+    std::uint32_t presence[4];
+    std::uint32_t requestedPaks[4];
+    std::uint8_t cards[4];
+    std::uint32_t installedPaks[4];
+    std::uint32_t gamepadRevision;
+    std::uint32_t movingGamepadSticks;
+    std::uint32_t missingGamepads;
+    std::uint32_t reconnectPort;
+    bool hasState;
+    std::uint32_t stateResult;
+    std::uint32_t pakResult;
+    std::uint32_t copyNumber;
+    bool copyFailed;
+    std::uint64_t fields;
+    std::uint64_t guestTicks;
+    std::uint32_t width;
+    std::uint32_t height;
+    const std::uint8_t *rgba;
+};
+PinchPlayer *pinch_player_create(void *context, void (*frameReady)(void *));
+void pinch_player_destroy(PinchPlayer *);
+bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile);
+bool pinch_player_select_game(PinchPlayer *, std::size_t row);
+bool pinch_player_cancel_open(PinchPlayer *);
+void pinch_player_archive_labels(const PinchPlayer *, void *context, void (*receive)(void *, PinchText));
+void pinch_player_pause_on_disconnect(PinchPlayer *, bool enabled);
+void pinch_player_expansion_pak(PinchPlayer *, bool requested);
+void pinch_player_presence(PinchPlayer *, std::size_t port, std::uint32_t mode);
+bool pinch_player_copy_saves(PinchPlayer *, PinchText folder);
+bool pinch_player_change_pak(PinchPlayer *, std::size_t port, std::uint32_t requested, std::size_t card);
+void pinch_player_pak(PinchPlayer *, std::size_t port, std::uint32_t requested);
+bool pinch_player_gamepad_name(const PinchPlayer *, std::size_t port, void *context, void (*receive)(void *, PinchText));
+bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t second, std::uint32_t revision);
+bool pinch_player_reconnect_gamepad(PinchPlayer *, std::int32_t port, std::uint32_t revision);
+bool pinch_player_pause(PinchPlayer *);
+bool pinch_player_resume(PinchPlayer *);
+bool pinch_player_return(PinchPlayer *);
+bool pinch_player_capture_state(PinchPlayer *);
+bool pinch_player_load_state(PinchPlayer *);
+void pinch_player_keys(PinchPlayer *, std::uint32_t keys, bool active, bool windowFocused);
+void pinch_player_poll(PinchPlayer *, bool serviceIo, void *context, void (*receive)(void *, const PinchView *));
+}

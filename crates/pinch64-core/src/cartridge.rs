@@ -5,9 +5,10 @@ use std::fmt;
 
 /// Size of the standard physical cartridge ROM aperture, 0x10000000–0x1FBFFFFF.
 pub const CARTRIDGE_ROM_MAX_BYTES: usize = 0x0fc0_0000;
+/// The minimum image holds a cartridge header and IPL3.
+pub const CARTRIDGE_ROM_MIN_BYTES: usize = 0x1000;
 pub(crate) const CARTRIDGE_ROM_BASE: u32 = 0x1000_0000;
 pub(crate) const CARTRIDGE_ROM_END: u32 = CARTRIDGE_ROM_BASE + CARTRIDGE_ROM_MAX_BYTES as u32;
-const HEADER_AND_IPL3_BYTES: usize = 0x1000;
 pub(crate) const EEPROM_4K_BYTES: usize = 512;
 pub(crate) const EEPROM_16K_BYTES: usize = 2048;
 pub(crate) const SRAM_BYTES: usize = 32 * 1024;
@@ -76,22 +77,8 @@ impl CartridgeImage {
     /// and normalize the bytes in place. Images with other PI timing words
     /// fall outside automatic detection. IPL3 and the game have not been run.
     pub fn from_bytes(mut bytes: Vec<u8>) -> Result<Self, CartridgeImageError> {
-        if bytes.len() < HEADER_AND_IPL3_BYTES {
-            return Err(CartridgeImageError::TruncatedBootArea);
-        }
-        if bytes.len() > CARTRIDGE_ROM_MAX_BYTES {
-            return Err(CartridgeImageError::OutsideRomAperture);
-        }
-
-        let unit = match bytes[..4] {
-            [0x80, 0x37, 0x12, 0x40] => 1,
-            [0x37, 0x80, 0x40, 0x12] => 2,
-            [0x40, 0x12, 0x37, 0x80] => 4,
-            _ => return Err(CartridgeImageError::UnknownSignature),
-        };
-        if !bytes.len().is_multiple_of(unit) {
-            return Err(CartridgeImageError::PartialSwapUnit);
-        }
+        let signature = bytes.first_chunk::<4>().copied().unwrap_or_default();
+        let unit = Self::layout(signature, bytes.len())?;
         if unit > 1 {
             for group in bytes.chunks_exact_mut(unit) {
                 group.reverse();
@@ -102,6 +89,31 @@ impl CartridgeImage {
             sha256: Sha256::digest(&bytes).into(),
             bytes,
         })
+    }
+
+    /// Check raw image length and byte order before buffering a cartridge.
+    /// The caller still has to read and verify the entire image.
+    pub fn check_layout(signature: [u8; 4], len: usize) -> Result<(), CartridgeImageError> {
+        Self::layout(signature, len).map(|_| ())
+    }
+
+    fn layout(signature: [u8; 4], len: usize) -> Result<usize, CartridgeImageError> {
+        if len < CARTRIDGE_ROM_MIN_BYTES {
+            return Err(CartridgeImageError::TruncatedBootArea);
+        }
+        if len > CARTRIDGE_ROM_MAX_BYTES {
+            return Err(CartridgeImageError::OutsideRomAperture);
+        }
+        let unit = match signature {
+            [0x80, 0x37, 0x12, 0x40] => 1,
+            [0x37, 0x80, 0x40, 0x12] => 2,
+            [0x40, 0x12, 0x37, 0x80] => 4,
+            _ => return Err(CartridgeImageError::UnknownSignature),
+        };
+        if !len.is_multiple_of(unit) {
+            return Err(CartridgeImageError::PartialSwapUnit);
+        }
+        Ok(unit)
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -131,6 +143,12 @@ impl CartridgeImage {
         self.sha256
     }
 
+    /// Capacity of the supported save board this normalized image declares.
+    /// Launch still validates the boot code and the supplied save bytes.
+    pub fn save_capacity(&self) -> Option<usize> {
+        self.configured_save().map(|board| board.byte_count())
+    }
+
     pub(crate) fn configured_save(&self) -> Option<SaveConfiguration> {
         if self.bytes[0x3c..0x3e] == *b"ED" {
             return match self.bytes[0x3f] >> 4 {
@@ -152,7 +170,7 @@ impl CartridgeImage {
     /// The six-byte checksum IPL2 computes over the canonical IPL3 bootcode
     /// using the CIC's IPL2 seed.
     pub fn ipl2_checksum(&self, seed: u8) -> [u8; 6] {
-        let ipl3 = self.bytes[0x40..HEADER_AND_IPL3_BYTES]
+        let ipl3 = self.bytes[0x40..CARTRIDGE_ROM_MIN_BYTES]
             .try_into()
             .expect("validated IPL3");
         crate::ipl2_checksum::checksum(ipl3, seed)

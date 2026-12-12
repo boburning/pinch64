@@ -12,8 +12,11 @@ use pinch64_core::{
 };
 use pinch64_host::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeLoadError,
-    CartridgeSession, Halt, LaunchHardware, RestoreError,
+    CartridgeSession, GameBoyCartridge, Halt, LaunchHardware, RestoreError,
 };
+
+#[path = "cartridge/pak_change.rs"]
+mod pak_change;
 
 const COMPAT_IPL3: &[u8; 4096] =
     include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
@@ -1008,6 +1011,53 @@ mod rendered {
     }
 
     #[test]
+    fn rendering_while_vi_is_blank_reaches_the_first_field() {
+        let mut guest = Guest::default().fill(0xf800_f801);
+        let submit = guest.code.clone();
+        let blank_wait = [
+            0x3c0c_000b, // t4 = 750,000 iterations, three retirements each.
+            0x358c_71b0,
+            0x258c_ffff,
+            0x1580_fffe,
+            0,
+        ];
+        guest.code.extend(blank_wait);
+        guest.code.push(0x3c08_a000); // Uncached RDRAM.
+        guest.code.extend(store(RDP_LIST + 7 * 4, 0x003e_003f)); // Replace only the fill color.
+        guest.code.extend(submit);
+        guest.code.extend(blank_wait);
+        let mut session = guest.video().idle().boot();
+        let renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+
+        for expected in [[0xf8, 0x00, 0xf8, 0x01], [0x00, 0x3e, 0x00, 0x3f]] {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::NoField
+            );
+            assert!(session.frame().is_none());
+            let machine = session.machine();
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(FB), expected.len()),
+                Some(expected.as_slice())
+            );
+            let mut hidden = [9; 4];
+            assert!(machine.read_hidden_rdram_for_rdp(FB, &mut hidden));
+            assert_eq!(hidden, [0, 3, 0, 3]);
+        }
+
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let frame = session.frame().unwrap();
+        assert_eq!((frame.width, frame.height), (640, 240));
+        let [r, g, b, _] = frame.pixel(321, 120);
+        assert_eq!([r >> 3, g >> 3, b >> 3], [0, 0, 31]);
+    }
+
+    #[test]
     fn the_fill_writes_hidden_rdram_into_the_machine() {
         // FILL stores each pixel's color LSB as both ninth bits of its halfword
         // (see pinch64-rdp's guest_submission.rs). Power-on hidden RDRAM has them set.
@@ -1168,6 +1218,477 @@ mod rendered {
         );
     }
 
+    #[test]
+    fn offset_texture_load_reads_the_preceding_framebuffer_fill() {
+        // Command fields and the 16-bit fill pattern follow N64brew RDP
+        // Commands rev. 5947, as in pinch64-rdp's fill and texture fixtures.
+        // The texture image starts four texels before FB. Load Tile's s=4..7
+        // reads FB..FB+8 into the first TMEM word. Both submissions run in
+        // one field, with no SyncFull between them to publish the fill.
+        let fill = [
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA16, width 640
+            FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
+            0x009f_c3c0,
+            0x2f30_0000, // SET_OTHER_MODES, FILL cycle
+            0,
+            0x3700_0000, // SET_FILL_COLOR, even red and odd green
+            0xf801_07c0,
+            0x3600_c000, // FILL_RECTANGLE (0, 0) to (3, 0)
+            0,
+        ];
+        let load = [
+            0x2700_0000, // SYNC_PIPE
+            0,
+            0x3d10_027f, // SET_TEXTURE_IMAGE RGBA16, width 640
+            FB - 8,
+            0x3510_0200, // SET_TILE RGBA16, line 1, TMEM word 0, tile 0
+            0,
+            0x3401_0000, // LOAD_TILE tile 0, (4, 0) to (7, 0)
+            0x0001_c000,
+        ];
+
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a010); // lui t0, uncached FB
+        for offset in [0xfff8, 0xfffc, 0, 4, 8, 12] {
+            guest.code.extend(store(offset, 0x5a5a_5a5a));
+        }
+        guest.code.push(0x3c08_a410); // lui t0, DPC
+        let second_list = RDP_LIST + 4 * fill.len() as u32;
+        for (address, words) in [(RDP_LIST, fill.as_slice()), (second_list, load.as_slice())] {
+            guest.code.extend(store(0, address)); // DPC_START
+            guest
+                .code
+                .extend(store(4, address + 4 * words.len() as u32)); // DPC_END
+            guest.data.push((address, words.to_vec()));
+        }
+
+        let mut session = guest.idle().boot();
+        let renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let pixels = [0xf8, 0x01, 0x07, 0xc0, 0xf8, 0x01, 0x07, 0xc0];
+        let mut guarded_color = [0x5a; 24];
+        guarded_color[8..16].copy_from_slice(&pixels);
+        let machine = session.machine();
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(FB - 8), guarded_color.len()),
+            Some(guarded_color.as_slice()),
+            "fill and the surrounding guard pixels"
+        );
+        assert_eq!(
+            machine.rdp_state().unwrap().tmem[..8],
+            pixels,
+            "the texture load sees the fill at its source coordinates"
+        );
+    }
+
+    #[test]
+    fn rsp_dpc_end_cutoff_preserves_copy_draws_and_sync_full() {
+        const STRIDE: u32 = 640 * 2;
+        const LOWER_ROW: u32 = 10;
+        const TEX: u32 = 0x0020_0000;
+        const SYNC_MARKER: u32 = 0xaf0;
+        const GUARDS: [u32; 4] = [
+            12,
+            LOWER_ROW * STRIDE + 12,
+            STRIDE,
+            (LOWER_ROW + 1) * STRIDE,
+        ];
+
+        let mut list = vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA16, width 640.
+            FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (639, 16).
+            0x009f_c040,
+            0x2f20_0000, // SET_OTHER_MODES, COPY cycle.
+            0,
+        ];
+        let after_state = list.len();
+        let copy_row = |row, texture| {
+            [
+                0x2700_0000, // SYNC_PIPE before changing texture state.
+                0,
+                0x3d10_0003, // SET_TEXTURE_IMAGE RGBA16, width 4.
+                texture,
+                0x3510_0200, // SET_TILE tile 0, one TMEM word per line.
+                0,
+                0x3400_0000, // LOAD_TILE tile 0, (0, 0) through (3, 0).
+                0x0000_c000,
+                0x2600_0000, // SYNC_LOAD.
+                0,
+                0x2400_0000 | (row * 4), // COPY includes both bounds, one texel.
+                row * 4,
+                0,           // s = t = 0.
+                0x1000_0400, // dsdx = 4, dtdy = 1.
+            ]
+        };
+        list.extend(copy_row(0, TEX));
+        let after_first_draw = list.len();
+        list.extend(copy_row(LOWER_ROW, TEX + 16));
+        list.extend([0x2900_0000, 0]); // The only SYNC_FULL.
+        let final_end = RDP_LIST + 4 * list.len() as u32;
+
+        // Both RSP programs submit the same words. One first END stops at the
+        // state prefix. The other also includes the first texture copy. The
+        // CPU leaves the sources and destinations alone until SYNC_FULL.
+        for (label, early_words) in [("packed", after_state), ("split", after_first_draw)] {
+            let first_end = RDP_LIST + 4 * early_words as u32;
+            let rsp = [
+                0x3401_0000 | RDP_LIST,  // ori at, zero, RDP_LIST.
+                0x4081_4000,             // mtc0 at, DPC_START.
+                0x3401_0000 | first_end, // ori at, zero, first_end.
+                0x4081_4800,             // mtc0 at, DPC_END.
+                0x3401_0000 | final_end, // ori at, zero, final_end.
+                0x4081_4800,             // mtc0 at, DPC_END.
+                0x0000_000d,             // break.
+            ];
+            let mut guest = Guest::default().video();
+            guest.code.push(0x3c08_a020); // Uncached textures.
+            for offset in [0, 4] {
+                guest.code.extend(store(offset, 0xf801_f801)); // Red RGBA5551.
+                guest.code.extend(store(offset + 16, 0x003f_003f)); // Blue RGBA5551.
+            }
+            guest.code.push(0x3c08_a010); // Uncached framebuffer.
+            for offset in GUARDS {
+                guest.code.extend(store(offset, 0x5a5a_5a5a));
+            }
+            guest.code.push(0x3c08_a400); // SP IMEM at offset 0x1000.
+            for (index, word) in rsp.into_iter().enumerate() {
+                guest.code.extend(store(0x1000 + 4 * index as u32, word));
+            }
+            guest.code.push(0x3c08_a430); // MI.
+            guest.code.extend(store(0, 0x0800)); // Clear any previous DP interrupt.
+            guest.code.extend([
+                0x3c08_a408, // SP PC = 0.
+                0xad00_0000,
+                0x3c08_a404,
+                0x3409_0005, // CLR_HALT | CLR_BROKE.
+                0xad09_0010,
+                0x3c08_a430, // MI.
+                0x8d09_0008, // Poll MI_INTR for DP interrupt.
+                0x3129_0020,
+                0x1120_fffd,
+                0,
+                0x3c08_a000, // Uncached guest marker.
+            ]);
+            guest.code.extend(store(SYNC_MARKER, 1));
+            guest.data.push((RDP_LIST, list.clone()));
+
+            let mut session = guest.idle().boot();
+            let renderer = Renderer::new().unwrap();
+            eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+            assert!(session.attach_renderer(renderer));
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field,
+                "{label}"
+            );
+            let machine = session.machine();
+            let read = |at, len| machine.observe_bytes(PhysicalAddress(at), len);
+            assert_eq!(
+                read(SYNC_MARKER, 4),
+                Some([0, 0, 0, 1].as_slice()),
+                "{label}"
+            );
+            assert_eq!(read(FB, 2), Some([0xf8, 0x01].as_slice()), "{label}");
+            assert_eq!(
+                read(FB + LOWER_ROW * STRIDE, 2),
+                Some([0, 0x3f].as_slice()),
+                "{label}"
+            );
+            for offset in GUARDS {
+                assert_eq!(read(FB + offset, 4), Some([0x5a; 4].as_slice()), "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn rsp_draws_preserve_framebuffer_and_dma_feedback() {
+        const STRIDE: u32 = 32 * 2;
+        const DMA_ROW: u32 = 68 * STRIDE;
+        const DMA_PIXELS: u32 = 0x003e_f801; // Blue (LSB 0) and red (LSB 1).
+        const BLEND_LIST: u32 = RDP_LIST + 0x40;
+        const LOAD_LIST: u32 = RDP_LIST + 0x80;
+        let fill = [
+            0x3f10_001f,
+            FB, // RGBA16 color image, width 32.
+            0x3e00_0000,
+            FB + 144 * STRIDE, // Depth starts at the second draw's exclusive scissor bound.
+            0x2d00_0000,
+            0x0007_c030, // Scissor (0, 0) to (31, 12).
+            0x2f30_0000,
+            0, // FILL cycle.
+            0x3700_0000,
+            0xf801_f801, // Red.
+            0x3600_c01c,
+            0, // Fill (0, 0) through (3, 7).
+        ];
+        let blend = [
+            0x2700_0000,
+            0, // SyncPipe.
+            0x2d00_0000,
+            0x0007_c240, // Extend the scissor to row 144.
+            0x2f00_00f0,
+            0xf550_4040, // 1-cycle, no dither, force blend fog with memory color.
+            0x3cff_ffff,
+            0xfffd_f6fb, // Combiner returns primitive color and alpha.
+            0x3a00_0000,
+            0x0000_00ff,
+            0x3800_0000,
+            0x00f8_0080, // Green fog at half alpha, B = 1 - A.
+            0x3601_c120,
+            0x0000_0004, // Rectangle from (0, 1) to (7, 72).
+        ];
+        for (dma, expected_dma_row) in [
+            (FB + 0x6000, [0x03c0, 0x03c0]),      // Outside both draw footprints.
+            (FB + DMA_ROW + 8, [0x03de, 0x7bc0]), // Read by the blend only.
+        ] {
+            let load = [
+                0x2700_0000,
+                0, // SyncPipe.
+                0x3d10_0003,
+                dma + 8, // RGBA16, width 4. Source is the second DMA beat.
+                0x3510_0200,
+                0, // RGBA16 tile 0 at TMEM 0, one word per line.
+                0x3400_0000,
+                0x0000_c000, // Load tile 0, (0, 0) through (3, 0).
+            ];
+            let mut rsp = vec![
+                0x2403_0020, // Give the CPU time to warm its cached loop.
+                0x2463_ffff,
+                0x1460_fffe,
+                0,
+            ];
+            let move_to_cop0 = |rsp: &mut Vec<u32>, register: u32, value: u32| {
+                rsp.extend([
+                    0x3c01_0000 | value >> 16,
+                    0x3421_0000 | value & 0xffff,
+                    0x4081_0000 | register << 11,
+                ]);
+            };
+            let submit = |rsp: &mut Vec<u32>, address, words: usize| {
+                move_to_cop0(rsp, 8, address); // DPC_START.
+                move_to_cop0(rsp, 9, address + 4 * words as u32); // DPC_END.
+            };
+            submit(&mut rsp, RDP_LIST, fill.len());
+            rsp.extend([
+                0x3c05_0000 | DMA_PIXELS >> 16,
+                0x34a5_0000 | DMA_PIXELS & 0xffff,
+            ]);
+            for offset in [0x20, 0x24, 0x28, 0x2c] {
+                rsp.push(0xac05_0000 | offset); // Put two RDRAM beats in SP DMEM.
+            }
+            move_to_cop0(&mut rsp, 0, 0x20); // SP_MEM_ADDR.
+            move_to_cop0(&mut rsp, 1, dma); // SP_DRAM_ADDR.
+            move_to_cop0(&mut rsp, 3, 15); // SP_WR_LEN, two eight-byte beats.
+            submit(&mut rsp, BLEND_LIST, blend.len());
+            submit(&mut rsp, LOAD_LIST, load.len());
+            rsp.push(0x0000_000d); // BREAK.
+
+            let mut guest = Guest::default().video();
+            guest.code.push(0x3c08_a010); // Uncached framebuffer.
+            for offset in [4 * STRIDE + 4, 4 * STRIDE + 12, DMA_ROW + 8] {
+                guest.code.extend(store(offset, 0x0001_0001)); // Black inputs.
+            }
+            guest.code.extend(store(4 * STRIDE + 20, 0x003f_003f)); // Blue guard.
+            guest.code.push(0x3c08_a400); // SP IMEM at offset 0x1000.
+            for (index, word) in rsp.into_iter().enumerate() {
+                guest.code.extend(store(0x1000 + 4 * index as u32, word));
+            }
+            guest.code.extend([
+                0x3c08_a408, // Set SP_PC to 0.
+                0xad00_0000,
+                0x3c08_a404,
+                0x3409_0005, // CLR_HALT | CLR_BROKE.
+                0xad09_0010,
+                0x240a_0080, // The CPU runs a register loop while SP runs.
+                0x254a_ffff,
+                0x1540_fffe,
+                0,
+            ]);
+            guest.data.push((RDP_LIST, fill.to_vec()));
+            guest.data.push((BLEND_LIST, blend.to_vec()));
+            guest.data.push((LOAD_LIST, load.to_vec()));
+
+            let mut session = guest.idle().boot();
+            let renderer = Renderer::new().unwrap();
+            eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+            assert!(session.attach_renderer(renderer));
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+            let machine = session.machine();
+            let pixel = |row: u32, x: u32| {
+                let bytes = machine
+                    .observe_bytes(PhysicalAddress(FB + row * STRIDE + 2 * x), 2)
+                    .unwrap();
+                u16::from_be_bytes(bytes.try_into().unwrap()) & !1
+            };
+            // Both the manual blend formula and the 5-bit weights produce 15
+            // for a half-weight full channel (see pinch64-rdp's blend_depth.rs).
+            assert_eq!(pixel(4, 2), 0x7bc0, "red fill under green fog");
+            assert_eq!(pixel(4, 6), 0x03c0, "black beside the fill under green fog");
+            assert_eq!(pixel(4, 10), 0x003e, "blue guard outside both rectangles");
+            assert_eq!(
+                [pixel(68, 4), pixel(68, 5)],
+                expected_dma_row,
+                "memory color at the second draw's DMA-sensitive pixels"
+            );
+            let untouched_dma = [0x00, 0x3e, 0xf8, 0x01, 0x00, 0x3e, 0xf8, 0x01];
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(dma + 8), 8),
+                Some(untouched_dma.as_slice())
+            );
+            let mut hidden = [9; 4];
+            assert!(machine.read_hidden_rdram_for_rdp(dma + 8, &mut hidden));
+            assert_eq!(hidden, [0, 3, 0, 3], "DMA halfword LSBs");
+            assert_eq!(machine.rdp_state().unwrap().tmem[..8], untouched_dma);
+        }
+    }
+
+    #[test]
+    fn a_texture_load_and_following_draw_observe_ordered_depth_versions() {
+        const TEX: u32 = 0x0020_0000;
+        const STRIDE: u32 = 32 * 2;
+        const BLEND_LIST: u32 = RDP_LIST + 0x40;
+        const DMA_DEPTH: u32 = 4 * STRIDE + 8;
+        const RED: u32 = 0xf801_f801;
+        const BLUE: u32 = 0x003f_003f;
+        const FAR_Z: u32 = 0xfffc_fffc;
+        let load = [
+            0x3f10_001f,
+            FB, // RGBA16 color image, width 32.
+            0x3e00_0000,
+            0x0080_0000, // Addresses the depth plane at 0 in the pinned renderer.
+            0x2d00_0000,
+            0x0007_c030, // Scissor (0, 0) to (31, 12).
+            0x3d10_0003,
+            TEX, // RGBA16 texture image, width 4.
+            0x3510_0200,
+            0, // RGBA16 tile 0 at TMEM 0, one word per line.
+            0x3400_0000,
+            0x0000_c000, // Load tile 0, (0, 0) through (3, 0).
+        ];
+        let blend = [
+            0x2700_0000,
+            0, // SyncPipe.
+            0x2f00_0cf0,
+            0x0550_4054, // 1-cycle RGB, blend with memory and compare primitive Z.
+            0x3cff_ffff,
+            0xfffc_f279, // Combiner returns TEXEL0 color and alpha.
+            0x3800_0000,
+            0x0000_0080, // Fog alpha supplies the half weight.
+            0x2e00_0000,
+            0x2000_0001, // Primitive Z between the near DMA and far initial values.
+            0x2401_c020,
+            0x0000_0004, // Texture rectangle from (0, 1) to (7, 8).
+            0,
+            0, // All pixels sample the first texel at s = t = 0.
+        ];
+        for (dma, dma_value, color) in [(TEX, BLUE, 0x7800), (DMA_DEPTH, 0, 0)] {
+            let mut rsp = vec![
+                0x2403_0020, // Let the CPU warm its cached loop.
+                0x2463_ffff,
+                0x1460_fffe,
+                0,
+            ];
+            let move_to_cop0 = |rsp: &mut Vec<u32>, register: u32, value: u32| {
+                rsp.extend([
+                    0x3c01_0000 | value >> 16,
+                    0x3421_0000 | value & 0xffff,
+                    0x4081_0000 | register << 11,
+                ]);
+            };
+            let submit = |rsp: &mut Vec<u32>, address, words: usize| {
+                move_to_cop0(rsp, 8, address); // DPC_START.
+                move_to_cop0(rsp, 9, address + 4 * words as u32); // DPC_END.
+            };
+            submit(&mut rsp, RDP_LIST, load.len());
+            rsp.extend([
+                0x3c05_0000 | dma_value >> 16,
+                0x34a5_0000 | dma_value & 0xffff,
+                0xac05_0020,
+                0xac05_0024,
+            ]);
+            move_to_cop0(&mut rsp, 0, 0x20); // SP_MEM_ADDR.
+            move_to_cop0(&mut rsp, 1, dma); // SP_DRAM_ADDR.
+            move_to_cop0(&mut rsp, 3, 7); // SP_WR_LEN, one eight-byte beat.
+            submit(&mut rsp, BLEND_LIST, blend.len());
+            rsp.push(0x0000_000d); // BREAK.
+
+            let mut guest = Guest::default().video();
+            guest.code.push(0x3c08_a020); // Uncached texture source.
+            guest.code.extend(store(0, RED));
+            guest.code.extend(store(4, RED));
+            for (base, value) in [(0x3c08_a010, 0x0001_0001), (0x3c08_a000, FAR_Z)] {
+                guest.code.push(base);
+                for offset in [4, 8, 12] {
+                    guest.code.extend(store(4 * STRIDE + offset, value));
+                }
+            }
+            guest.code.push(0x3c08_a010); // Uncached framebuffer.
+            guest.code.extend(store(4 * STRIDE + 20, 0x07c1_07c1)); // Green guard.
+            guest.code.push(0x3c08_a400); // SP IMEM at offset 0x1000.
+            for (index, word) in rsp.into_iter().enumerate() {
+                guest.code.extend(store(0x1000 + 4 * index as u32, word));
+            }
+            guest.code.extend([
+                0x3c08_a408, // Set SP_PC to 0.
+                0xad00_0000,
+                0x3c08_a404,
+                0x3409_0005, // CLR_HALT | CLR_BROKE.
+                0xad09_0010,
+                0x240a_0080,
+                0x254a_ffff,
+                0x1540_fffe,
+                0,
+            ]);
+            guest.data.push((RDP_LIST, load.to_vec()));
+            guest.data.push((BLEND_LIST, blend.to_vec()));
+            let mut session = guest.idle().boot();
+            let renderer = Renderer::new().unwrap();
+            eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+            assert!(session.attach_renderer(renderer));
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+
+            let machine = session.machine();
+            let pixel = |x: u32| {
+                let bytes = machine
+                    .observe_bytes(PhysicalAddress(FB + 4 * STRIDE + 2 * x), 2)
+                    .unwrap();
+                u16::from_be_bytes(bytes.try_into().unwrap()) & !1
+            };
+            // The red tile was loaded before DMA. A half-weight saturated
+            // channel blends to 15 in RGB555. The nearer DMA Z rejects the
+            // affected pixel when the draw reads the normalized depth plane.
+            assert_eq!(pixel(2), 0x7800, "red texel over black");
+            assert_eq!(pixel(4), color, "color at the DMA-sensitive pixel");
+            assert_eq!(pixel(10), 0x07c0, "outside the texture rectangle");
+            let bytes = dma_value.to_be_bytes().repeat(2);
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(dma), bytes.len()),
+                Some(bytes.as_slice())
+            );
+            let mut hidden = [9; 4];
+            assert!(machine.read_hidden_rdram_for_rdp(DMA_DEPTH, &mut hidden));
+            assert_eq!(hidden, [0; 4], "depth halfwords preserve their low bits");
+            assert_eq!(
+                machine.rdp_state().unwrap().tmem[..8],
+                [0xf8, 1, 0xf8, 1, 0xf8, 1, 0xf8, 1],
+                "TMEM has the pre-DMA texture"
+            );
+        }
+    }
+
     /// Boot a guest that submits `list` once, then idles.
     fn submit_once(list: Vec<u32>) -> CartridgeSession {
         let mut guest = Guest::default().video();
@@ -1184,6 +1705,78 @@ mod rendered {
             CartridgeField::Field
         );
         session
+    }
+
+    #[test]
+    fn a_triangle_publishes_both_partial_scanlines() {
+        const WIDTH: u32 = 640;
+        const FIRST: u32 = 2 * (10 * WIDTH + 16);
+        const ABOVE: u32 = FIRST - 2 * WIDTH;
+        const LAST: u32 = 2 * (26 * WIDTH + 16);
+        const BELOW: u32 = LAST + 2 * WIDTH;
+        let list = vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA16, width 640
+            FB,
+            0x2d00_0029, // SET_SCISSOR (0, 10.25) to (32, 32)
+            0x0008_0080,
+            0x2f00_00f0, // SET_OTHER_MODES, one cycle, no dither
+            0x0000_0208, // AA_EN and CVG_DST_ZAP
+            0x3cff_ffff, // SET_COMBINE, primitive color and alpha
+            0xfffd_f6fb,
+            0x3a00_0000, // SET_PRIM_COLOR, red
+            0xff00_00ff,
+            // FILL_TRIANGLE edges as in pinch64-rdp/tests/triangle.rs's flat
+            // bottom case, with vertices (16, -0.75), (4, 26.75), (28, 26.75).
+            // The major and upper minor slopes are +12/27.5 and -12/27.5.
+            0x0800_006b, // right major, YL = 26.75
+            0x006b_3ffd, // YM = 26.75, YH = -0.75
+            0x0004_0000, // XL = 4
+            0,
+            0x0010_0000, // XH = 16
+            0x0000_6fb5,
+            0x0010_0000, // XM = 16
+            0xffff_904b,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a010); // t0 = uncached FB
+        guest.code.extend(store(ABOVE, 0x1234_1234));
+        guest.code.extend(store(FIRST, 0x1234_1234));
+        guest.code.push(0x3508_8000); // t0 = uncached FB + 0x8000
+        guest.code.extend(store(LAST - 0x8000, 0x1234_1234));
+        guest.code.extend(store(BELOW - 0x8000, 0x1234_1234));
+        guest.code.push(0x3c08_a410); // lui t0, DPC
+        guest.code.extend(store(0x00, RDP_LIST));
+        guest
+            .code
+            .extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
+        guest.data.push((RDP_LIST, list));
+
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let machine = session.machine();
+        // At x = 16 both partial scanlines cover three quarter rows across
+        // the full pixel. The covered samples write red. CVG_DST_ZAP stores
+        // the high coverage bit with the color and the other two in hidden RAM.
+        for (offset, color, coverage) in [
+            (ABOVE, [0x12, 0x34], 0),
+            (FIRST, [0xf8, 0x01], 3),
+            (LAST, [0xf8, 0x01], 3),
+            (BELOW, [0x12, 0x34], 0),
+        ] {
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(FB + offset), 2),
+                Some(color.as_slice())
+            );
+            let mut hidden = [9];
+            assert!(machine.read_hidden_rdram_for_rdp(FB + offset, &mut hidden));
+            assert_eq!(hidden, [coverage]);
+        }
     }
 
     #[test]
@@ -1247,11 +1840,235 @@ mod rendered {
         assert_eq!(session.restore(&rendered), Ok(()));
     }
 
+    #[test]
+    fn restoring_a_renderer_replays_vi_gamma_dither() {
+        // All three channels hold the same midrange value, 15 in RGBA5551.
+        // Turn on VI gamma dither without the gamma curve (VI control bit 2,
+        // N64brew "Video Interface" revision 5791).
+        let mut guest = Guest::default().video().fill(0x7bdf_7bdf);
+        guest.code.push(0x3c08_a440); // t0 = VI
+        guest.code.extend(store(0x00, 0x3306));
+        let mut session = guest.idle().boot();
+        let renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+
+        let field = |session: &mut CartridgeSession| {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+        };
+        for _ in 0..3 {
+            field(&mut session);
+        }
+        let previous = session.frame().unwrap().clone();
+        let snapshot = session.snapshot().unwrap();
+        field(&mut session);
+
+        let expected = session.frame().unwrap().clone();
+        let digest = session.machine().state_digest();
+        assert_eq!((expected.width, expected.height), (640, 240));
+        let mut changed = false;
+        // Check the actual color and temporal variation well inside the
+        // active image. There is no guest framebuffer write between fields.
+        for y in 100..120 {
+            for x in 300..320 {
+                let before = previous.pixel(x, y);
+                let after = expected.pixel(x, y);
+                for channel in 0..3 {
+                    assert_eq!(before[channel] >> 3, 15);
+                    assert_eq!(after[channel] >> 3, 15);
+                    changed |= before[channel] != after[channel];
+                }
+            }
+        }
+        assert!(changed, "VI gamma dither varies across fields");
+
+        session.restore(&snapshot).unwrap();
+        field(&mut session);
+        assert_eq!(session.machine().state_digest(), digest);
+        let actual = session.frame().unwrap();
+        assert_eq!(
+            (actual.width, actual.height),
+            (expected.width, expected.height)
+        );
+        assert!(
+            actual.rgba == expected.rgba,
+            "restored VI gamma dither differs"
+        );
+    }
+
+    #[test]
+    fn a_render_halt_cannot_replace_a_valid_snapshot() {
+        let mut guest = Guest::default().video().fill_red();
+        guest.code.extend([
+            0x3c0a_000f, // t2 = 1,000,000: about 2.5 fields of delay
+            0x354a_4240,
+            0x254a_ffff, // loop: addiu t2, t2, -1
+            0x1540_fffe, // bne t2, zero, loop
+            0,
+            0x3c08_a400, // copy the next code into SP DMEM
+        ]);
+        for (index, word) in [
+            0x3c08_a470, // t0 = RI
+            0x2409_0001, // select an RI mode that disables the chip bus
+            0xad09_0000,
+            0x1000_ffff, // wait for the next VI field without accessing RDRAM
+            0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            guest.code.extend(store(0x200 + 4 * index as u32, word));
+        }
+        guest.code.extend([0x3508_0200, 0x0100_0008, 0]); // jump to DMEM
+        let mut session = guest.boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let checkpoint = session.snapshot().unwrap();
+
+        let mut result = CartridgeField::Field;
+        for _ in 0..6 {
+            result = session.run_field(ControllerState::default());
+            if result != CartridgeField::Field {
+                break;
+            }
+        }
+        assert_eq!(
+            result,
+            CartridgeField::Halted(Halt::Render(pinch64_host::RenderError::UnmappedRdram))
+        );
+        assert!(!session.machine().rdp_output_pending());
+        assert!(session.snapshot().is_none());
+
+        session.restore(&checkpoint).unwrap();
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        assert!(session.snapshot().is_some());
+    }
+
+    #[test]
+    fn restoring_a_renderer_replays_rdp_rgb_dither() {
+        const LIST: u32 = RDP_LIST + 0x60;
+        const WIDTH: u32 = 640;
+        const EDGE: u32 = 24;
+        const INSET: u32 = EDGE + 2;
+        const END: u32 = EDGE + 16;
+        const INNER: usize = (END - 2 - INSET) as usize;
+        // The first primitive fills the framebuffer. The second uses the
+        // same binding and scissor after the checkpoint. RGB dither is
+        // random (selector 2), alpha dither off (selector 3). The 1-cycle
+        // blender uses the fully covered primitive and writes full coverage.
+        // Command fields follow N64brew "Reality Display Processor/Commands"
+        // revision 5947.
+        let (lower, upper) = (EDGE * 4, END * 4);
+        let list = vec![
+            0x2f00_00b0, // SET_OTHER_MODES: 1-cycle, random RGB dither
+            0x0000_0208, // coverage zap and antialias enable
+            0x3cff_ffff, // SET_COMBINE: primitive color and alpha
+            0xfffd_f6fb,
+            0x3a00_0000, // SET_PRIM_COLOR: 100 in each RGB channel
+            0x6464_64ff,
+            0x3600_0000 | upper << 12 | upper, // FILL_RECTANGLE
+            lower << 12 | lower,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let mut guest = Guest::default().video().fill(0x0001_0001);
+        guest.code.extend([
+            0x3c0a_000f, // t2 = 1,000,000: about 2.5 fields of delay
+            0x354a_4240,
+            0x254a_ffff, // loop: addiu t2, t2, -1
+            0x1540_fffe, // bne t2, zero, loop
+            0,
+            0x3c08_a410, // t0 = DPC
+        ]);
+        guest.code.extend(store(0x00, LIST));
+        guest.code.extend(store(0x04, LIST + 4 * list.len() as u32));
+        guest.data.push((LIST, list));
+        let mut session = guest.idle().boot();
+        let renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+
+        let field = |session: &mut CartridgeSession| {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+        };
+        let pixel = |session: &CartridgeSession, x: u32, y: u32| {
+            let address = PhysicalAddress(FB + 2 * (y * WIDTH + x));
+            let bytes = session.machine().observe_bytes(address, 2).unwrap();
+            u16::from_be_bytes(bytes.try_into().unwrap())
+        };
+        field(&mut session);
+        assert_eq!(pixel(&session, INSET, INSET), 1, "before the second draw");
+        let snapshot = session.snapshot().unwrap();
+        let mut fields = 0;
+        while pixel(&session, INSET, INSET) == 1 {
+            field(&mut session);
+            fields += 1;
+            assert!(fields < 6, "the second draw ran");
+        }
+        assert_eq!(pixel(&session, EDGE - 2, INSET), 1, "outside the draw");
+
+        let observe = |session: &CartridgeSession| {
+            let mut pixels = Vec::with_capacity(INNER * INNER);
+            let mut hidden = Vec::with_capacity(INNER * INNER);
+            for y in INSET..END - 2 {
+                for x in INSET..END - 2 {
+                    pixels.push(pixel(session, x, y));
+                }
+                let mut row = [0; INNER];
+                assert!(
+                    session
+                        .machine()
+                        .read_hidden_rdram_for_rdp(FB + 2 * (y * WIDTH + INSET), &mut row)
+                );
+                hidden.extend(row);
+            }
+            (pixels, hidden)
+        };
+        let (expected, expected_hidden) = observe(&session);
+        let digest = session.machine().state_digest();
+        // A channel of 100 dithers to the adjacent 5-bit levels 12 and 13.
+        // No particular noise pattern is required for the first run.
+        let mut levels = [false; 2];
+        for &word in &expected {
+            for channel in [word >> 11, word >> 6 & 31, word >> 1 & 31] {
+                assert!((12..=13).contains(&channel), "color word {word:#06x}");
+                levels[(channel - 12) as usize] = true;
+            }
+            assert_eq!(word & 1, 1, "color coverage bit");
+        }
+        assert_eq!(levels, [true; 2], "RDP RGB dither uses both levels");
+        assert_eq!(expected_hidden, vec![0b11; INNER * INNER]);
+
+        session.restore(&snapshot).unwrap();
+        for _ in 0..fields {
+            field(&mut session);
+        }
+        let (actual, actual_hidden) = observe(&session);
+        assert_eq!(actual_hidden, expected_hidden);
+        assert!(
+            actual == expected,
+            "restored RDP RGB dither differs in RDRAM"
+        );
+        assert_eq!(session.machine().state_digest(), digest);
+    }
+
     /// A state taken between two submissions restores into another session
     /// with a fresh renderer, which then draws the second submission exactly
-    /// as the uninterrupted session does. The second submission is only a
-    /// COPY-mode texture rectangle: it relies on the first one's color image,
-    /// scissor, other modes, tile and the texel its Load Tile put in TMEM.
+    /// as the uninterrupted session does. The second submission uses two
+    /// COPY-mode texture rectangles. They rely on the first submission's
+    /// color image, scissor, modes, tile coordinates and loaded TMEM.
     /// Command fields follow N64brew "Reality Display Processor/Commands"
     /// rev. 5947, as in `each_submission_reads_what_the_cpu_wrote_since_the_last`.
     #[test]
@@ -1272,15 +2089,25 @@ mod rendered {
             0,
             0x3400_0000, // LOAD_TILE tile 0, (0, 0) to (1, 0)
             0x0000_4000,
+            0x3510_0200, // SET_TILE tile 1, same RGBA16 TMEM as tile 0
+            0x0100_0000,
+            0x3200_0000, // SET_TILE_SIZE tile 1, (0, 0) to (1, 0)
+            0x0100_4000,
+            0x3400_4000, // LOAD_TILE tile 1, (1, 0) to (0, 0): no texels
+            0x0100_0000,
             0x2900_0000, // SYNC_FULL
             0,
         ];
         let second = vec![
-            0x2400_0000 | (LINE * 4 + 4), // TEXTURE_RECTANGLE to (0, LINE + 1)
-            LINE * 4,                     // tile 0 from (0, LINE)
-            0,                            // s = t = 0
-            0x1000_0400,                  // dsdx 4.0 (COPY), dtdy 1.0
-            0x2900_0000,                  // SYNC_FULL
+            0x2400_0000 | (LINE * 4 + 4),   // TEXTURE_RECTANGLE to (0, LINE + 1)
+            LINE * 4,                       // tile 0 from (0, LINE)
+            0,                              // s = t = 0
+            0x1000_0400,                    // dsdx 4.0 (COPY), dtdy 1.0
+            0x2400_0000 | ((LINE + 3) * 4), // TEXTURE_RECTANGLE to (0, LINE + 3)
+            0x0100_0000 | ((LINE + 2) * 4), // tile 1 from (0, LINE + 2)
+            0x0020_0000,                    // s = 1, t = 0
+            0x1000_0400,                    // dsdx 4.0 (COPY), dtdy 1.0
+            0x2900_0000,                    // SYNC_FULL
             0,
         ];
         let submit = |code: &mut Vec<u32>, list: u32, words: usize| {
@@ -1290,7 +2117,7 @@ mod rendered {
         };
         let mut guest = Guest::default().video();
         guest.code.push(0x3c08_a020); // lui t0, uncached TEX
-        guest.code.extend(store(0, 0xf801_f801));
+        guest.code.extend(store(0, 0xf801_07c1)); // red at S=0, green at S=1
         submit(&mut guest.code, RDP_LIST, first.len());
         guest.code.extend([
             0x3c0a_000f, // t2 = 1,000,000: about 2.5 fields of delay
@@ -1308,6 +2135,12 @@ mod rendered {
             session
                 .machine()
                 .observe_bytes(PhysicalAddress(FB + 2 * 640 * LINE), 2)
+                .map(<[u8]>::to_vec)
+        };
+        let moved_origin_pixel = |session: &CartridgeSession| {
+            session
+                .machine()
+                .observe_bytes(PhysicalAddress(FB + 2 * 640 * (LINE + 2)), 2)
                 .map(<[u8]>::to_vec)
         };
         let field = |session: &mut CartridgeSession| {
@@ -1333,6 +2166,9 @@ mod rendered {
             assert!(after < 6, "the second submission ran");
         }
         assert_eq!(pixel(&session), Some(vec![0xf8, 0x01]), "the loaded texel");
+        // Tile 1's empty load moved SL to 1. At image S=1 the ordinary and
+        // restored renderers must both sample its original red TMEM texel.
+        assert_eq!(moved_origin_pixel(&session), Some(vec![0xf8, 0x01]));
         let frame = session.frame().unwrap().pixel(0, LINE);
 
         let mut restored = guest.boot();
@@ -1343,6 +2179,7 @@ mod rendered {
             field(&mut restored);
         }
         assert_eq!(pixel(&restored), Some(vec![0xf8, 0x01]));
+        assert_eq!(moved_origin_pixel(&restored), Some(vec![0xf8, 0x01]));
         assert_eq!(
             restored.machine().state_digest(),
             session.machine().state_digest()
@@ -1530,7 +2367,7 @@ mod rendered {
             CartridgeField::Field
         );
         let first = session.machine().state_digest();
-        assert!(session.frame().is_some());
+        let frame = session.frame().unwrap().clone();
         session.reset();
         // Fresh RDP state: no frame until the next field start.
         assert!(session.frame().is_none());
@@ -1539,6 +2376,7 @@ mod rendered {
             CartridgeField::Field
         );
         assert_eq!(session.machine().state_digest(), first);
+        assert_eq!(session.frame(), Some(&frame));
     }
 }
 
@@ -1741,6 +2579,144 @@ fn ports_2_to_4_keep_their_accessories_across_resets() {
         CartridgeField::Field
     );
     assert_eq!(session.extra_rumble(1), Some(false));
+}
+
+#[test]
+fn snapshot_keeps_each_extra_controller_paks_contents() {
+    let guest = Guest::default().video().idle();
+    let pak = |byte| Box::new([byte; CONTROLLER_PAK_BYTES]);
+    let mut session = CartridgeSession::boot_with_controller_pak(
+        guest.image(),
+        None,
+        LaunchHardware::default(),
+        pak(0x10),
+    )
+    .unwrap();
+    let contents = [pak(0x21), pak(0x32), pak(0x43)];
+    for (index, bytes) in contents.iter().enumerate() {
+        assert!(
+            session.set_extra_accessory(index + 1, Some(Accessory::ControllerPak(bytes.clone())))
+        );
+    }
+    let snapshot = session.snapshot().unwrap();
+
+    let replacement = pak(0x54);
+    assert!(session.set_extra_accessory(1, Some(Accessory::ControllerPak(replacement.clone()))));
+    assert!(session.set_extra_accessory(2, None));
+    assert!(session.set_extra_accessory(3, Some(Accessory::RumblePak)));
+    let later_snapshot = session.snapshot().unwrap();
+
+    for (index, bytes) in contents.iter().enumerate() {
+        assert_eq!(
+            snapshot.extra_controller_pak(index + 1),
+            Some(bytes.as_ref())
+        );
+    }
+    assert_eq!(snapshot.extra_controller_pak(0), None);
+    assert_eq!(snapshot.extra_controller_pak(4), None);
+    assert_eq!(
+        later_snapshot.extra_controller_pak(1),
+        Some(replacement.as_ref())
+    );
+    assert_eq!(later_snapshot.extra_controller_pak(2), None);
+    assert_eq!(later_snapshot.extra_controller_pak(3), None);
+}
+
+/// An MBC5 Game Boy cartridge with 32 KiB of ROM and 8 KiB of
+/// battery-backed RAM holding `fill`.
+fn game_boy(fill: u8) -> GameBoyCartridge {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0x1b; // MBC5+RAM+BATTERY
+    rom[0x149] = 0x02; // 8 KiB
+    GameBoyCartridge::new(rom.into(), Some(vec![fill; 0x2000].into())).unwrap()
+}
+
+fn game_boy_fill(cartridge: Option<Option<&GameBoyCartridge>>) -> Option<Option<u8>> {
+    cartridge.map(|cartridge| cartridge.map(|cartridge| cartridge.save().unwrap()[0]))
+}
+
+#[test]
+fn transfer_paks_and_their_cartridges_stay_across_resets() {
+    let guest = Guest::default().video().idle();
+    let mut session = CartridgeSession::boot_with_accessory(
+        guest.image(),
+        None,
+        LaunchHardware::default(),
+        Some(Accessory::TransferPak(Some(game_boy(0x11)))),
+    )
+    .unwrap();
+    assert!(session.set_extra_accessory(2, Some(Accessory::TransferPak(None))));
+    assert!(session.set_extra_accessory(3, Some(Accessory::TransferPak(Some(game_boy(0x44))))));
+    assert_eq!(game_boy_fill(session.transfer_pak()), Some(Some(0x11)));
+    assert_eq!(game_boy_fill(session.extra_transfer_pak(1)), None);
+    assert_eq!(game_boy_fill(session.extra_transfer_pak(2)), Some(None));
+    assert_eq!(
+        game_boy_fill(session.extra_transfer_pak(3)),
+        Some(Some(0x44))
+    );
+    assert_eq!((session.rumble(), session.controller_pak()), (None, None));
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    let digest = |session: &CartridgeSession| session.machine().state_digest();
+    let snapshot = session.snapshot().unwrap();
+    let before = digest(&session);
+
+    // A reset keeps every Transfer Pak and Game Boy cartridge.
+    session.reset();
+    assert_eq!(game_boy_fill(session.transfer_pak()), Some(Some(0x11)));
+    assert_eq!(game_boy_fill(session.extra_transfer_pak(2)), Some(None));
+    assert_eq!(
+        game_boy_fill(session.extra_transfer_pak(3)),
+        Some(Some(0x44))
+    );
+    session.restore(&snapshot).unwrap();
+    assert_eq!(digest(&session), before);
+
+    // Port 1 can change to another cartridge or to no accessory.
+    session.reset_with_accessory(Some(Accessory::TransferPak(Some(game_boy(0x22)))));
+    assert_eq!(game_boy_fill(session.transfer_pak()), Some(Some(0x22)));
+    session.reset_with_accessory(None);
+    assert_eq!(session.transfer_pak(), None);
+    assert_eq!(
+        game_boy_fill(session.extra_transfer_pak(3)),
+        Some(Some(0x44))
+    );
+}
+
+#[test]
+fn a_reset_keeps_the_time_a_game_boy_timer_counted() {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0x0f; // MBC3+TIMER+BATTERY
+    let timer = GameBoyCartridge::new(rom.into(), None).unwrap();
+    let guest = Guest::default().video().idle();
+    let mut session = CartridgeSession::boot_with_accessory(
+        guest.image(),
+        None,
+        LaunchHardware::default(),
+        Some(Accessory::TransferPak(Some(timer))),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+    }
+    let now = |session: &CartridgeSession| session.machine().observe_cpu().time;
+    let clock = |session: &CartridgeSession| {
+        session
+            .transfer_pak()
+            .unwrap()
+            .unwrap()
+            .clock_at(now(session))
+            .unwrap()
+    };
+    let counted = clock(&session);
+    assert!(counted.subsecond_ticks > 0);
+    session.reset();
+    assert_eq!(clock(&session), counted);
 }
 
 /// Timer and VI interrupt counts the idle-loop handler keeps.

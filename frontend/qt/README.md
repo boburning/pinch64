@@ -1,0 +1,351 @@
+# Pinch64 Qt player
+
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the first
+standalone player. See the [product design and brand handoff](../../docs/FRONTEND.md#product-design-and-brand-sources).
+
+## Build and stage
+
+Use the repository's Rust toolchain, CMake 3.24 or newer, a C++17 compiler and
+Qt 6.12.1 or a later qualified patch in the Qt 6.12 series. Use the open-source
+SDK for your native compiler (`gcc_64` on Linux, `msvc2022_64` for x64 Windows
+in a Visual Studio Developer shell). Linux x64 building and staging were
+exercised on Ubuntu 24.04 (glibc 2.39). Include the SDK's ICU archive when
+installing Qt manually on Linux.
+Use the Qt runtime dependencies for your platform plugin, such as the XCB
+libraries for an X11 session. The emulator needs a working Vulkan loader and
+device regardless of the Qt scene-graph backend.
+
+See the [Qt supported configurations](https://doc.qt.io/qt-6.12/supported-platforms.html)
+and [Qt 6.12.1 release announcement](https://www.qt.io/blog/qt-6.12.1-released).
+
+Install the [source-built SDL prerequisites](../../crates/pinch64-desktop/README.md#building)
+and, on Debian/Ubuntu, the OpenGL development files (`libgl-dev`) used by Qt
+SDK discovery, including for the software scene-graph test.
+
+From the repository root, set `QtSdk` to the Qt installation prefix and run:
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+cmake -S frontend/qt -B target/qt -DCMAKE_PREFIX_PATH="$QtSdk" -DCMAKE_BUILD_TYPE=Release
+cmake --build target/qt --config Release --parallel
+cmake --install target/qt --config Release --prefix "$PWD/target/qt-stage"
+```
+
+Give each checkout its own CMake build and stage directories. CMake selects
+the native Rust target and keeps its Cargo intermediates and archive in the
+configured build tree.
+
+Use `$env:QtSdk` in PowerShell. Launch `target/qt-stage/bin/pinch64`
+(`pinch64.exe` on Windows) from any working directory. A local cartridge can be
+selected in the file picker, dropped on Home as a single copy-capable local
+file, or passed as a positional path. The picker, drop target and positional
+argument accept raw cartridges and standard single-volume ZIPs using Store or
+Deflate. A ZIP with one game opens immediately. Use the chooser for multiple
+games, including entries with the same name. With controller 1, use the D-pad
+to highlight a game, the bottom face button to open it, and Back to cancel.
+Release the confirming button before using it in the game. Press Cancel to
+abandon preparation or selection. Game data stays in memory and the original
+ZIP stays in place.
+Raw and ZIP aliases use the same canonical save. The supported envelope uses a
+classic directory followed immediately by its ZIP end record. ZIP64 directories,
+split and password-protected ZIPs, and other archive formats are outside this
+build's scope.
+
+**Game setup** on Home controls memory, solo pause, controller connections and Pak
+choices for games opened in this window. Choose **Save as defaults** to
+reuse them across launches in this profile, including positional startup.
+**Use built-in setup** selects 4 MiB, Auto connections, no accessories
+and solo pause off. Save again to make those the profile defaults. Neither
+action changes saves, cards, keyboard or gamepad bindings.
+
+Turn on **Pause if the gamepad on port 1 disconnects during solo play** to
+pause on a new loss of that pad. Port 1 must be present and ports 2–4
+empty in the game. An explicitly connected controller or a reserved
+multiplayer seat still counts as present. Open **Controllers** to reconnect
+or resume with the keyboard. The same missing pad won't pause play again.
+The option is off by default. It leaves cards and controller assignments intact.
+
+The standalone profile stores these choices in `setup.bin`. Version 1
+uses the six bytes `P64SET`, a version byte, the expansion flag, four
+connection codes (Auto, Connected, Empty) and four accessory codes (none,
+Controller, Rumble). Flags are 0 or 1 and codes start at 0 in the order
+listed. Enabling solo pause writes version 2 with the same fields and
+one trailing byte set to 1. Disabling it and saving writes version 1.
+Older players reject version 2 and leave the file untouched.
+Empty ports retain their accessory choice for later use. An
+unreadable or incompatible record stays untouched and disables saving
+defaults until restart. A competing edit requires reopening the player.
+The pause overlay shows the active memory and whether the cartridge has an
+ordinary save. Exact-title automatic selection remains under
+[M4-01 / #34](https://github.com/boburning/pinch64/issues/34).
+Pass `--profile <directory>` to isolate validation data. To evaluate the
+unpublished v3.1 artwork privately, pass `--brand-dir <production/runtime>`.
+The staged package is a local verification artifact. Release notices, any
+official icons, installer and update evidence belong to
+[M5-05 / #41](https://github.com/boburning/pinch64/issues/41).
+
+To run the focused native workflow test, configure with
+`-DPINCH64_QT_TESTS=ON`, build, and run
+`ctest --test-dir target/qt -C Release --output-on-failure`. It uses a generated
+libdragon IPL3 fixture with Pinch64-authored guest code, the real renderer and
+normal QML controls. It checks the rendered response to a guest button,
+focus and accessible actions, fullscreen and hide/show, save failure and
+retry, and non-silent PCM delivery into SDL's disk sink. Linux also checks
+for continued PCM while the Qt thread is blocked. On Windows the disk sink
+holds an exclusive write handle, so the test reads the samples after close.
+The test uses an isolated save profile. On Linux a developer can use
+`QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software` for Qt-side software
+presentation while the guest renderer still requires Vulkan. The software
+scene graph retains resources on hide, so that run checks the restored view
+and leaves destruction/recreation evidence to the native scene graph.
+The workflow uses Qt Quick's in-process picker for synthetic accept and
+cancel actions. Exercise the packaged platform picker through native UI.
+
+## Edit and check QML
+
+Use the tools from the same SDK as the configured player. Qt's CMake module
+generates lint targets that load the project's imports and C++ type metadata.
+From the repository root, using the configured build directory above:
+
+```sh
+cmake --build target/qt --config Release --target pinch64_qmllint
+cmake --build target/qt --config Release --target pinch64_qmllint_json
+```
+
+The JSON report is `target/qt/pinch64_qmllint.json`. Inspect each file's
+`success` and `warnings` fields as well as the command status. A successful
+build of the JSON target can still report QML warnings. The first run can
+build native prerequisites to generate QML type information. A warmed Ninja
+build can repeat the lint without relinking the player.
+
+For editor completion and navigation, select the SDK's `qmlls` executable and
+use `--build-dir` with the absolute path to the configured build directory.
+Build the lint target once so Qt writes its module metadata. Use
+`--no-cmake-calls` if you want to control rebuilds yourself, and rerun the
+CMake target after changing QML types exposed by C++. With Ninja or Makefiles,
+configure with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` and point clangd at the
+same directory for C++ navigation and diagnostics. To preview formatting,
+run the SDK's `qmlformat` on the edited file without `--inplace`.
+
+These are local iteration checks. Run the native workflow for behavior that
+depends on the player, renderer, or integration with Qt and SDL.
+[Qt lint targets](https://doc.qt.io/qt-6/qt-add-qml-module.html#linting-qml-sources)
+· [QML Language Server](https://doc.qt.io/qt-6/qtqml-tooling-qmlls.html)
+
+## Boundaries and qualification
+
+Qt owns the window, native dialogs, keyboard focus and its scene graph.
+`pinch64-sdl` provides keyboard bindings, gamepad and audio-device services. `pinch64-host`
+provides guest-field pacing and save-file writes. Qt's thread owns SDL
+event pumping and the audio stream lifetime. The session worker owns PCM rate
+conversion and a bounded queue, and SDL's device callback consumes it without
+a Qt timer. Playback stays available through Pause and closes when the game
+returns successfully or fails to open. The next game opens the current default
+device. If a callback write fails or SDL reports loss of the last playback
+endpoint, the player drops queued PCM and checks for a usable output once
+per second while the game stays open. SDL handles migration between live
+outputs. The worker also owns the shared cartridge session, host pacing,
+renderer and ordinary cartridge save.
+It accepts a single pending operation and publishes completion at a session
+boundary. A save failure keeps the session open for retry. The first profile
+layout stores ordinary save bytes under `saves/<canonical-image-sha256>.sav`.
+This early layout is subject to M4-03's protection and compatibility work
+before public release.
+
+The current graphics path starts the existing Vulkan renderer on the session
+worker. The synchronized CPU scanout moves into a latest-frame handoff. Qt
+copies those bytes into its own image memory and uploads the image into the
+scene graph as needed. Publication queues a coalesced GUI wake to read the
+latest frame. The GUI poll still pumps SDL device events and observes session
+status. The view presents the N64 4:3 display aperture with black gutters. A VI scanout can
+contain only one field's rows and need not have 4:3 sample dimensions. A Qt
+scene-graph recreation can upload the retained frame without changing guest
+or renderer state. This path includes GPU readback and the Qt-owned image copy. Vulkan image
+sharing would need qualified shared device and queue ownership, producer and
+consumer synchronization, and a tested per-surface lifecycle.
+
+Use `Esc` to pause or resume and `F11` to toggle fullscreen. The pause overlay
+offers Resume, Fullscreen and End session above the keyboard reference. The
+gamepad on controller port 1 can use Back to pause or resume, the D-pad to
+move between actions, and the bottom face button to activate the focused
+action. A menu button held when play resumes must be released before it
+can affect gameplay. Qt
+clears held gameplay input on loss of focus and waits for window activation
+before restoring gameplay focus after the chooser. The
+[SDL diagnostic](../../crates/pinch64-desktop/README.md#agent-control) owns its
+existing agent endpoint. See the [evidence and limits](../../docs/TESTING.md#frontend-integration-qualification)
+for the Qt controls, packaging and platform scope.
+
+By default on all four ports, the player ignores a circular resting zone
+of 12 signed stick units (about 9% of travel) to suppress small pad drift.
+Beyond it, travel scales linearly to radius 85. A full cardinal reaches 85
+and a full diagonal reaches about 60 on each axis. A keyboard direction
+overrides that axis at full travel, with the same circular limit after
+combining directions. Releasing the stick to the resting zone yields zero.
+The controller chooser still detects a half tilt on the raw sample. SDL
+diagnostic inputs, recordings and direct-load libretro diagnostics retain
+their original values. Libretro cartridge gameplay uses the same radial
+limits after the frontend processes RetroPad input.
+
+The range follows [libdragon’s documented approximate reach for an OEM stick
+in good condition](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/include/joypad.h#L242-L275).
+The [SDK’s smaller recommended game input ranges](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContGetReadData.html)
+describe what games can expect to use. The circular gate and resting zone are
+player defaults. Exact gate geometry, individual device calibration and
+hardware origin reset require separate qualification.
+
+Open **Controllers…** in Pause to see all four current assignments. Tilt a
+gamepad's left stick to see which controller it drives. Select two connected
+gamepads to swap their ports. Use the same D-pad
+and bottom face button as the Pause menu, or use the keyboard or pointer.
+If a device connects or disconnects during selection, choose again. Keyboard
+input stays on controller port 1. Swaps apply to the current connections.
+
+In Pause, open **Gamepad controls…** and choose a controller. Press the
+dead zone button to cycle through 0%, 9% (default) and 19%. Increase it
+if the character moves at rest. If the stick cannot reach full tilt,
+reduce the travel threshold from 100% to 87% or 75%. These rounded
+percentages correspond to radii 0/12/24 and 127/111/95 in signed stick
+units. The guest maximum stays at 85. Restore default stick settings
+leaves button choices intact.
+
+The profile stores these choices separately in `sticks.bin` with the
+six bytes `P64STK`, version byte 1 and four dead zone / full travel
+byte pairs in port order. Invalid or unknown records use defaults with
+a warning and remain untouched. Close the player and move the file aside
+to start over. Each edit checks for external changes before replacement.
+
+In Pause, open **Gamepad controls…** to set the digital controls for each
+port. Choose an action and a physical input. Assigning an input already
+in use swaps the two actions. The four right-stick directions, triggers,
+face buttons, D-pad, shoulders and Start are available. The left stick
+still drives movement. Menu actions keep their standard positions.
+
+Button settings follow the controller port when gamepads move or reconnect.
+They apply on resume and persist across launches in the profile’s
+`gamepads.bin`. Resetting one port leaves the others intact. If the file
+is invalid, the player uses defaults and leaves the file in place. A stale
+editor cannot replace changes from another window.
+
+In Pause, choose **Keyboard…** to change controller 1’s keys. Select a
+control, then press a letter, digit, arrow, Space or Enter without modifiers.
+Escape cancels capture. Choosing a key already in use swaps the two bindings.
+**Reset all keys** restores the complete default layout. The Pause reference
+shows the current assignments. Changes apply on resume and persist across
+games and restarts in the profile’s `keyboard.bin`. If that file cannot be
+read at startup, the player uses defaults and reports the problem in the
+keyboard editor. A failed replacement leaves the current bindings in effect. If the file was replaced but directory sync failed, the editor reports that the active change still needs confirmation.
+
+Open **Game progress…** in Pause to save or load one temporary state for the
+current session. It is stored in memory and clears when the session ends.
+The load stays paused and refuses to replace changed or uncommitted cartridge
+or Controller Pak progress. If graphics stop during a load, use **Recover current game** when
+offered to rebuild the live session before attempting another load.
+
+In **Game setup**, choose how each of the four ports appears to the game.
+**Auto** uses the keyboard on port 1 and assigned gamepads on any port.
+**Connected** keeps a controller present with neutral input when no source
+is available. **Empty** hides the controller and accessory from the game,
+even on port 1. Menu controls still work.
+
+Choose No accessory, Controller Pak or Rumble Pak per port. These choices
+apply to games opened in this window. Accessories stay with their ports
+when pads change. Auto reserves a selected card even without a pad.
+Empty remembers the choice without opening the card. A Rumble Pak vibrates the assigned gamepad when the game starts
+its motor and the gamepad supports vibration. Pause, focus loss and End
+session stop vibration. The virtual Controller Pak is shared across games within the
+profile and has one writer at a time. New cards are blank and can be initialized
+from supported games. Each card uses `paks/controller-N.mpk` (N = 1–4) under the
+profile. The player requires regular files for cartridge saves, cards and
+their locks, so a link cannot redirect a write to other progress. The progress
+panel shows when the card is attached.
+
+To change a Pak during play, open **Paks…** in Pause. Remove the current
+Pak, resume so the game can see the empty slot, then pause again to insert
+the next one. Choose any free card by number. For example, removing card 1
+from controller 1 lets you insert it on controller 4. Saves and copies still
+use `controller-1.mpk`. On launch each Controller Pak uses the card with
+the same number as its port. If the game is communicating with the controller, resume
+briefly before trying again. Changes last only for this session. Game setup
+still controls the next launch. Resolve save errors before changing Paks.
+A temporary state needs the same cards and Pak types on the same ports, with unchanged bytes to load.
+
+On Home, **Game setup → Import card…** copies one raw 32 KiB Controller
+Pak file into the first unused, unlocked card slot. Use a closed, stable
+source such as a card from a completed recovery copy. The player copies
+the bytes exactly, including unformatted or damaged data. It does not
+validate individual notes or convert combined save files. The source and
+existing cards stay untouched. The message identifies the new card.
+Select it from Pause or choose Controller Pak on its matching port.
+Import needs hard link support in the profile directory. On Unix the
+player also checks directory synchronization after publishing the card.
+
+In Pause, **Copy saves…** writes a separate copy of the current cartridge
+save and all installed Controller Paks to a local folder you choose. Cards
+can contain saves from other games. It also works when a profile write is
+blocked. A copy does not clear the error or change your active files.
+The new `Pinch64-copy-N` folder uses the original raw profile filenames.
+It includes a `complete` file after every save has been written and flushed.
+Keep earlier copies and ignore incomplete folders after a failed attempt.
+Temporary states and game images are excluded.
+
+If another program replaces a cartridge save or card while you play, Pinch64
+checks the existing file against its last known bytes before writing changed
+progress. A conflict keeps the game open. Pause, move the listed files to a
+safe location outside the profile, then choose **Retry save and end session**
+or resume to retry. A missing destination can be recreated. Other cards can
+still save. The file list stays out of diagnostic reports.
+
+Use a local profile. Pinch64 coordinates its own writers with advisory locks.
+An external edit during the check and replacement can still race the writer.
+Keep cloud sync and external save editors idle during play.
+
+In Pause or after an open failure, **Diagnostics…** previews a
+report before you choose a new `.json` file. The JSON includes the executable
+hash, Qt and renderer information, and the current session or failure
+category. It omits game names, private paths, and game and save bytes.
+
+The diagnostic report’s `worker_pacing` section counts guest execution
+requests, including requests that produce no field. `late_requests` counts
+finishes past the cumulative guest-time deadline. `max_late_ns` includes
+lag before a restart of the schedule (`rebases`), which occurs beyond four
+current request periods. `work_ns` measures wall time in those steps,
+including rendering, save synchronization, output handoff and any stalls.
+`requested_wait_ns` and `elapsed_wait_ns` total the positive timeouts and
+actual time spent waiting for a command or the next step. A command can
+shorten the wait and host scheduling can extend it. Paused idle time and
+opening a game are excluded. Totals last until the session ends. These
+worker deadlines do not measure display presentation or input latency.
+
+During a game, the diagnostic report includes the session’s `audio_producer`
+totals. `batches` counts processed guest audio batches. `unavailable_batches`
+counts those skipped because the output was unavailable or reset during
+conversion. `peak_queued_frames` measures the largest queue after a delivery,
+including startup silence. `dropped_frames` counts output discarded at the
+queue limit. Both use 48 kHz stereo frames.
+
+A `dry_restarts` event means the producer saw fewer than 16 frames before a
+continuing batch. The first batch after a pause, guest audio gap, state load
+or device reset starts a new interval. Session totals survive these breaks
+and clear on End session. These observations cover the player queue before
+SDL conversion. They cannot establish audible gaps or device latency.
+
+The separate `audio_callback` totals cover positive SDL pull requests
+during active playback. After a pull, the queue has low reserve if it
+cannot satisfy another request of the same size. The worker reads this
+advisory flag without locking at the start of a step. A refill updates it
+using the last request size. It does not change pacing or guest work.
+
+- `requests` counts measured pulls. `low_after_pull` includes full pulls
+  that leave too little reserve and all short pulls.
+- `short_pulls` counts requests larger than the available queue.
+  `missing_frames` totals their deficits in 48 kHz stereo frames.
+- `low_at_step_start` counts worker steps that sampled low reserve.
+  Several steps can observe one low period, or a refill can end it before
+  the next step.
+
+Measurement starts with the first queued batch, including startup silence.
+Pause, a gap in guest batches, a state load or a device reset disarms the
+signal until new output. The counters survive those breaks and reset for
+a new game. These are queue observations before SDL stream submission.
+Device write failures and actual endpoint timing are separate.

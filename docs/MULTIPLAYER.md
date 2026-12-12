@@ -1,6 +1,6 @@
 # Multiplayer delivery
 
-[D24 in the plan](IMPLEMENTATION_PLAN.md#3-decision-register) defines the
+[D24](DECISIONS.md#d24-delivery-boundaries) defines the
 delivery boundary. [The audit](MULTIPLAYER_RESEARCH.md) records the inspected
 revision, upstream comparisons and unresolved choices. [Qualification](TESTING.md#multiplayer-qualification)
 defines the evidence needed for claims. Issues and [Project #3](https://github.com/users/boburning/projects/3)

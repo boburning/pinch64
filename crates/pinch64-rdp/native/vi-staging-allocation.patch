@@ -1,0 +1,75 @@
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -187,7 +187,8 @@
+ 
+ 	Vulkan::ImageHandle scanout(const ScanoutOptions &opts = {});
+ 	void scanout_sync(std::vector<RGBA> &colors, unsigned &width, unsigned &height, const ScanoutOptions &opts = {});
+-	void scanout_async_buffer(VIScanoutBuffer &buffer, const ScanoutOptions &opts = {});
++	// A blank scanout succeeds. Returns false if readback staging allocation fails.
++	bool scanout_async_buffer(VIScanoutBuffer &buffer, const ScanoutOptions &opts = {});
+ 
+ 	// Support for modifying certain registers per-scanline.
+ 	// The idea is that before we scanout(), we use set_vi_register() to
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -1132,7 +1132,7 @@
+ 	}
+ }
+ 
+-void CommandProcessor::scanout_async_buffer(VIScanoutBuffer &buffer, const ScanoutOptions &opts)
++bool CommandProcessor::scanout_async_buffer(VIScanoutBuffer &buffer, const ScanoutOptions &opts)
+ {
+ 	auto handle = scanout(opts, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+ 	if (!handle)
+@@ -1140,18 +1140,26 @@
+ 		buffer.width = 0;
+ 		buffer.height = 0;
+ 		buffer.fence.reset();
+-		return;
+-	}
+-
+-	buffer.width = handle->get_width();
+-	buffer.height = handle->get_height();
++		return true;
++	}
++
++	const unsigned width = handle->get_width();
++	const unsigned height = handle->get_height();
+ 
+ 	Vulkan::BufferCreateInfo info = {};
+-	info.size = buffer.width * buffer.height * sizeof(uint32_t);
++	info.size = size_t(width) * height * sizeof(uint32_t);
+ 	info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+ 	info.domain = Vulkan::BufferDomain::CachedHost;
+ 	if (!buffer.buffer || buffer.buffer->get_create_info().size < info.size)
+-		buffer.buffer = device.create_buffer(info);
++	{
++		auto staging = device.create_buffer(info);
++		if (!staging)
++			return false;
++		buffer.buffer = std::move(staging);
++	}
++
++	buffer.width = width;
++	buffer.height = height;
+ 
+ 	auto cmd = device.request_command_buffer();
+ 	cmd->copy_image_to_buffer(*buffer.buffer, *handle, 0, {}, { buffer.width, buffer.height, 1 }, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 });
+@@ -1160,15 +1168,14 @@
+ 
+ 	buffer.fence.reset();
+ 	device.submit(cmd, &buffer.fence);
++	return true;
+ }
+ 
+ void CommandProcessor::scanout_sync(std::vector<RGBA> &colors, unsigned &width, unsigned &height,
+                                     const ScanoutOptions &opts)
+ {
+ 	VIScanoutBuffer scanout;
+-	scanout_async_buffer(scanout, opts);
+-
+-	if (!scanout.width || !scanout.height)
++	if (!scanout_async_buffer(scanout, opts) || !scanout.width || !scanout.height)
+ 	{
+ 		width = 0;
+ 		height = 0;

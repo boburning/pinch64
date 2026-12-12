@@ -57,6 +57,8 @@ pub fn parse_memory_range(text: &str) -> Result<MemoryRange, String> {
 pub struct RunOptions<'a> {
     pub image: &'a Path,
     pub fields: u32,
+    #[cfg(feature = "native-cpu")]
+    pub native_cpu: bool,
     pub render: bool,
     pub memory: &'a [MemoryRange],
     pub scanout: Option<&'a PathBuf>,
@@ -120,21 +122,28 @@ struct Scanout {
 }
 
 pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
+    let inputs: Vec<_> = [
+        options.save.map(|p| ("--save", p)),
+        Some(("cartridge image", options.image)),
+        options.input.map(|p| ("--input", p)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let outputs: Vec<_> = [
+        options.save_out.map(|p| ("--save-out", p)),
+        options.scanout.map(|p| ("--scanout", p.as_path())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    pinch64_host::check_output_paths(&inputs, &outputs)?;
     let bytes = crate::case::read_bounded(
         options.image,
         pinch64_core::CARTRIDGE_ROM_MAX_BYTES as u64,
         "cartridge image",
     )
     .map_err(|error| error.to_string())?;
-    if let (Some(save), Some(out)) = (options.save, options.save_out)
-        && same_file(save, out)
-    {
-        // Truncating the output would destroy the only input before the write.
-        return Err(format!(
-            "--save and --save-out both name {}: write the save to another file",
-            out.display()
-        ));
-    }
     let save = match options.save {
         Some(path) => Some(
             crate::case::read_bounded(path, SAVE_READ_LIMIT, "save file")
@@ -171,6 +180,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None
     };
 
+    #[cfg(feature = "native-cpu")]
+    let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     let mut fields = Vec::new();
     let mut halt = None;
     // Each field keeps only its digest; the latest image is kept for --scanout.
@@ -182,13 +193,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
     for index in 0..options.fields {
-        let outcome = match &script {
+        let run_reference = |session: &mut CartridgeSession| match &script {
             Some(script) => {
                 let field = u64::from(index);
                 session.run_field_with_controllers(script.state_at(field), script.ports_at(field))
             }
             None => session.run_field(ControllerState::default()),
         };
+        #[cfg(feature = "native-cpu")]
+        let outcome = if let Some(cpu) = &mut native {
+            let field = u64::from(index);
+            let (input, others) = script.as_ref().map_or_else(
+                || (ControllerState::default(), [None; 3]),
+                |script| (script.state_at(field), script.ports_at(field)),
+            );
+            session.run_native_field_with_controllers(input, others, cpu)
+        } else {
+            run_reference(&mut session)
+        };
+        #[cfg(not(feature = "native-cpu"))]
+        let outcome = run_reference(&mut session);
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
         let audio = batches.last().map(|last| {
@@ -387,6 +411,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             println!("State digest {state_digest}");
+            #[cfg(feature = "native-cpu")]
+            if let Some(cpu) = &native {
+                println!("Engine native: {:?}", cpu.stats());
+            }
             match &save {
                 Some(save) => println!(
                     "Save {} {} bytes initial {} final {}",
@@ -469,6 +497,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "state_digest": state_digest,
                 "expansion_pak": options.hardware.expansion_pak,
             });
+            #[cfg(feature = "native-cpu")]
+            if let Some(cpu) = &native {
+                json["execution"] = crate::result::native_execution(cpu.stats());
+            }
             if options.hardware.is_viewer {
                 json["is_viewer"] = serde_json::json!({
                     "output": String::from_utf8_lossy(&output.bytes),
@@ -626,19 +658,9 @@ fn save_board(session: &CartridgeSession) -> Option<(&'static str, &[u8])> {
     Some((kind, bytes))
 }
 
-/// Whether two paths name one existing file, links resolved.
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
 fn write_save(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let error = |error: std::io::Error| format!("--save-out {}: {error}", path.display());
-    let mut file = std::fs::File::create(path).map_err(error)?;
-    file.write_all(bytes).map_err(error)?;
-    file.sync_all().map_err(error)
+    pinch64_host::write_state(path, bytes)
+        .map_err(|error| format!("--save-out {}: {error}", path.display()))
 }
 
 /// Binary PPM (P6): a header, then exactly the bytes `rgb_sha256` covers.

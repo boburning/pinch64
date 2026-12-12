@@ -48,18 +48,21 @@ struct p64_rdp_device_info
 // `rdram_size` must be a power of two; the allocation must cover it rounded up
 // to `rdram_alignment`, and `rdram` must be aligned to it.
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
-                   p64_rdp **out, struct p64_rdp_device_info *info);
+                   unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out, struct p64_rdp_device_info *info);
 void p64_rdp_destroy(p64_rdp *rdp);
 
 // Enqueues one complete RDP command: an even count of 2 to 44 words (two per 64-bit
 // command doubleword). Opcodes 0x00-0x07 are rejected: upstream reserves 0x01-0x04 for
 // host meta-operations, and the guest-visible NOPs must not reach them.
 int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num_words);
+// Enqueues a pass flush without waiting for its work to complete.
+int p64_rdp_flush_commands(p64_rdp *rdp);
 
 // Waits until every enqueued command has completed and its RDRAM writes are
 // visible in the host buffer, then permits host reads and writes of RDRAM.
 int p64_rdp_begin_host_access(p64_rdp *rdp);
-// Publishes host RDRAM writes before further commands.
+// Publishes host RDRAM writes before further commands. Retire the renderer
+// if this fails. Host access stays active to block later commands.
 int p64_rdp_end_host_access(p64_rdp *rdp);
 
 // Copies `size` values of hidden RDRAM from value `offset` (one byte of
@@ -68,13 +71,33 @@ int p64_rdp_end_host_access(p64_rdp *rdp);
 int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *out, size_t size);
 // Replaces `size` values of hidden RDRAM from value `offset`, in the same
 // representation, after a full wait. The range must lie within hidden RDRAM.
+// A failed flush leaves the renderer closed to commands until destruction.
 int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uint8_t *in, size_t size);
 
 // Copies the 4 KiB TMEM in upstream's representation after a full wait.
 int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size);
 
+// Scratch diagnostics from completed work. Does not drain queued commands.
+int p64_rdp_host_block_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied);
+int p64_rdp_host_tile_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied);
+
+// Scalar continuation for the current scanout options. No Vulkan resources.
+struct p64_rdp_continuation
+{
+	uint32_t primitive_index;
+	uint32_t vi_frame_count;
+	uint32_t vi_previous_frame_blank;
+};
+// Drain the command processor before transferring continuation. Read only at a
+// published guest boundary; set only on a rebuilt processor before new drawing.
+int p64_rdp_read_continuation(p64_rdp *rdp, struct p64_rdp_continuation *out);
+int p64_rdp_set_continuation(p64_rdp *rdp, const struct p64_rdp_continuation *state);
+
 // VI register indices follow RDP::VIRegister.
 int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t value);
+
+// Rotate Granite's frame context after a completed rendering request without VI.
+int p64_rdp_rotate_frame_context(p64_rdp *rdp);
 
 // Synchronously scans out with upstream default options; `out_rgba` receives
 // width * height RGBA8 pixels when `capacity` bytes suffice.

@@ -11,31 +11,17 @@ name = "pinch64-desktop"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "derive"] }
+clap.workspace = true
 pinch64-core = { path = "../pinch64-core" }
-pinch64-host = { path = "../pinch64-host" }
-# SDL 3.4.22 compiled from the vendored sdl3-src sources and linked statically:
-# Ubuntu 24.04 ships no SDL3 package, and a static build needs no runtime SDL.
-# The --control protocol's JSON requests and replies; the workspace already
-# uses both through pinch64-headless.
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.157"
-sdl3 = { version = "=0.23.0", features = ["build-from-source-static"] }
-# Only for feature selection: build SDL without the subsystems this adapter does
-# not use, so their native code and build inputs stay out until a first real
-# use. The joystick and HIDAPI subsystems back gamepads. Same version as sdl3
-# resolves.
-sdl3-sys = { version = "=0.7.4", features = [
-    "no-sdl-camera",
-    "no-sdl-dialog",
-    "no-sdl-gpu",
-    "no-sdl-haptic",
-    "no-sdl-power",
-    "no-sdl-sensor",
-    "no-sdl-tray",
-] }
+pinch64-host = { path = "../pinch64-host", features = ["archive-content"] }
+pinch64-sdl = { path = "../pinch64-sdl" }
+sdl3.workspace = true
+# The --control protocol's JSON requests and replies.
+serde.workspace = true
+serde_json.workspace = true
 
 [features]
+native-cpu = ["pinch64-host/native-cpu"]
 # Draw cartridge RDP work and scanout with paraLLEl-RDP. Needs the
 # parallel-rdp-standalone submodule, a C++17 compiler and, at run time, Vulkan.
 rdp = ["pinch64-host/rdp"]

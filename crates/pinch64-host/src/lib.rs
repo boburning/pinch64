@@ -8,29 +8,41 @@
 //! (load, reset, one guest field per request, halting), its saved-state
 //! envelope, the RGBA5551 → XRGB8888 host conversion, the cartridge
 //! session ([`CartridgeSession`]), host audio resampling with queue steering
-//! ([`Resampler`], [`QueueSteering`]) and per-field controller scripts
-//! ([`script`]).
+//! ([`Resampler`], [`QueueSteering`]), per-field controller scripts ([`script`]),
+//! and shared desktop helpers for field pacing and writing save bytes.
 //! It has no host-platform dependencies except, with the optional `rdp` feature,
-//! paraLLEl-RDP and Vulkan through `pinch64-rdp`. Pacing, presentation, the audio
-//! device and its queue, input devices and where state or saves are stored stay with each
-//! adapter.
+//! paraLLEl-RDP and Vulkan through `pinch64-rdp`. Adapters choose when to pace,
+//! own presentation and I/O devices, and choose where to store state and saves.
 
 #![forbid(unsafe_code)]
 
 mod audio;
 mod cartridge;
+#[cfg(feature = "archive-content")]
+pub mod content;
+mod input;
+mod pacing;
 #[cfg(feature = "rdp")]
 mod render;
 pub mod script;
+mod storage;
 
 pub use audio::{OUTPUT_RATE, QueueSteering, Resampler};
 pub use cartridge::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
     CartridgeSnapshot, ControllerPak, GUEST_TICKS_PER_SECOND, Halt, LaunchHardware, RestoreError,
 };
-pub use pinch64_core::CONTROLLER_PAK_BYTES;
+pub use input::{StickTravel, gameplay_input};
+pub use pacing::{PaceDecision, Pacer, pace_for};
+pub use pinch64_core::{
+    CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
+};
+pub use pinch64_core::{PakChange, PakChangeError};
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
+pub use storage::{
+    WriteStateError, check_output_paths, create_owned_state, write_owned_state, write_state,
+};
 
 use pinch64_core::{
     AudioBatch, ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, SnapshotError,

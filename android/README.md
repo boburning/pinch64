@@ -69,7 +69,70 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 
 The `cargoNdk` task builds `libpinch64_android.so` for `arm64-v8a` and
 `x86_64` with `cargo ndk -P 26 build --locked --release -p pinch64-android`,
-and the APK packages them.
+and the APK packages them. It places Cargo intermediates and final libraries
+in `app/build/cargo-ndk/target/`, under this checkout's Gradle build directory.
+
+## Updating Gradle dependencies
+
+Gradle locks the resolved build-plugin classpath and the app's compile, runtime,
+lint and test configurations. Ordinary builds use the checked-in lockfiles.
+Run from `android/` with the installed SDK and NDK:
+
+```sh
+./gradlew buildEnvironment :app:dependencies :app:assembleDebug :app:assembleRelease \
+    :app:testDebugUnitTest :app:lintDebug --write-locks
+```
+
+Building, testing and running lint resolve configurations AGP creates during
+task execution. For a narrowly scoped update, replace `--write-locks` with
+`--update-locks 'group:module,group:module'` using the affected coordinates.
+Include aligned transitives when an updated version requires them. For example,
+the coroutines runtime and test libraries can require a new Kotlin standard
+library on the same classpaths. Review the lockfile diff and check the
+resolved classpaths before accepting additional changes. Use Gradle's
+`dependencyInsight` on `debugRuntimeClasspath`,
+`releaseRuntimeClasspath`, and `debugUnitTestRuntimeClasspath` to confirm that
+the APK and JVM tests use the same coroutines runtime. When updating the
+wrapper, verify the distribution and committed wrapper JAR against Gradle's
+[published release checksums](https://gradle.org/release-checksums/).
+
+When Renovate reports an artifact regeneration failure, inspect its log. A
+registry rate limit can stop Gradle before it reaches any Android task. In a
+separate checkout of the proposed update, use the command above with the
+project SDK and NDK and the [metadata-writing flag below](#verifying-artifacts).
+An already populated Gradle cache can regenerate the candidate locks and
+checksums offline if all candidate inputs are present. Keep the artifact
+failure visible until the locks and hashes have been reviewed and strict
+validation passes.
+[Gradle dependency locking](https://docs.gradle.org/current/userguide/dependency_locking.html)
+
+### Verifying artifacts
+
+Gradle checks SHA-256 for downloaded build plugins, dependencies, and
+resolution metadata. When updating dependencies, append
+`--write-verification-metadata sha256` to the update command to generate
+candidate entries. Confirm new hashes against a publisher's SHA-256 or SHA-512,
+a publisher signature with a known trusted key, or bytes from an independently
+trusted archive. Record the source in each checksum's `origin` field. Review
+bot-generated checksums the same way.
+
+When AGP changes its selected AAPT2 version, verify the `linux`, `windows`, and
+`osx` classifier JARs for that exact version. Run the metadata-generation build
+on each host, or resolve the three explicit classifiers and add their reviewed
+publisher checksums to the artifact entries. A local build selects its host's
+JAR. Rerun the locked APK builds, JVM tests and `:app:lintDebug` in strict mode
+without the metadata-writing flag.
+[Gradle dependency verification](https://docs.gradle.org/current/userguide/dependency_verification.html)
+
+The initial records use publisher checksums or Gradle module metadata,
+Google Cloud's Maven Central mirror, and the AndroidX prebuilts at
+`5acb50e3bc4b36b9a50b4828d7fc32bfca328228`. For four older AndroidX POMs,
+Google Maven and Aliyun's Google Maven mirror agree on the bytes. Their
+canonical Maven models match the AndroidX archive after XML formatting and
+comments are discarded. The AAPT2 entries cover Linux, Windows, and macOS.
+[Google Cloud's Maven Central mirror example](https://maven-central.storage-download.googleapis.com/maven2/junit/junit/4.13.2/junit-4.13.2.pom)
+· [Aliyun's Maven mirrors](https://developer.aliyun.com/mvn/guide)
+· [AndroidX prebuilts](https://android.googlesource.com/platform/prebuilts/androidx/internal/+/5acb50e3bc4b36b9a50b4828d7fc32bfca328228)
 
 ## Checks
 

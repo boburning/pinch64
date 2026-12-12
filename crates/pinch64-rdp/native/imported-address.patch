@@ -1,0 +1,19 @@
+--- a/vulkan/device.cpp
++++ b/vulkan/device.cpp
+@@ -4379,6 +4379,16 @@
+ 		return BufferHandle{};
+ 	}
+ 
++	// VK_EXT_external_memory_host permits a mapping at another address.
++	// Pinch64 accesses the original pages directly, so use the mirror instead.
++	if (allocation.host_base != host_buffer)
++	{
++		table->vkUnmapMemory(device, memory);
++		table->vkFreeMemory(device, memory, nullptr);
++		table->vkDestroyBuffer(device, buffer, nullptr);
++		return BufferHandle{};
++	}
++
+ 	if (table->vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS)
+ 	{
+ 		{

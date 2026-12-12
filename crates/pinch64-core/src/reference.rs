@@ -25,6 +25,15 @@ use crate::{
 };
 use std::ops::Range;
 
+#[cfg(test)]
+mod active_idle_tests;
+#[cfg(feature = "native-cpu")]
+pub(crate) mod native;
+#[cfg(feature = "rdp-output-window")]
+mod rdp_window;
+#[cfg(feature = "rdp-output-window")]
+pub use rdp_window::RdpDrawProgress;
+
 enum InstructionFlow {
     Sequential,
     Delayed(DelaySlot),
@@ -36,18 +45,43 @@ enum InstructionFlow {
     },
 }
 
+const IDLE_BRANCH: u32 = 0x1000_ffff; // beq $zero, $zero, .
+
 impl Machine {
     /// Execute covered instructions until the first requested stop or fault.
     pub fn run(&mut self, request: RunRequest) -> RunReport {
-        self.run_engine::<false>(request).run
+        self.run_engine::<false, false>(
+            request,
+            #[cfg(feature = "native-cpu")]
+            None,
+        )
+        .run
     }
 
     /// Run a request using integer IR where covered and reference execution otherwise.
     pub fn run_integer_ir(&mut self, request: RunRequest) -> IntegerIrReport {
-        self.run_engine::<true>(request)
+        self.run_engine::<true, false>(
+            request,
+            #[cfg(feature = "native-cpu")]
+            None,
+        )
     }
 
-    fn run_engine<const INTEGER_IR: bool>(&mut self, request: RunRequest) -> IntegerIrReport {
+    #[cfg(feature = "native-cpu")]
+    pub fn run_native(&mut self, request: RunRequest, engine: &mut native::NativeCpu) -> RunReport {
+        let before = engine.stats().retired;
+        let report = self.run_engine::<false, true>(request, Some(engine)).run;
+        engine.record_reference(report.retired - (engine.stats().retired - before));
+        report
+    }
+
+    fn run_engine<const INTEGER_IR: bool, const NATIVE: bool>(
+        &mut self,
+        request: RunRequest,
+        #[cfg(feature = "native-cpu")] mut native: Option<&mut native::NativeCpu>,
+    ) -> IntegerIrReport {
+        #[cfg(feature = "native-cpu")]
+        let mut observed_edge = None;
         let mut retired = 0;
         let mut ir_retired = 0;
         // The host may have changed devices between requests, and a restore
@@ -88,17 +122,7 @@ impl Machine {
                     continue;
                 }
             }
-            if let Some(stall) = self.cpu_stall.as_mut().filter(|stall| stall.pending > 0) {
-                // A stall tick: no instruction issues and no interrupt is
-                // taken, but timers, devices and the RSP advance.
-                stall.pending -= 1;
-                let time = self
-                    .cpu
-                    .time
-                    .checked_next()
-                    .expect("the request boundary checked the next tick");
-                self.cpu.time = time;
-                self.advance_tick(time, false);
+            if self.advance_cpu_stall() {
                 if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
                 }
@@ -125,12 +149,46 @@ impl Machine {
             }
             if !INTEGER_IR && self.idle_hint && self.cpu.delay_slot.is_none() {
                 self.idle_hint = false;
-                retired += self.skip_idle_loop(&request, retired);
+                if self.rsp_or_dma_active() {
+                    let (count, exit) = self.retire_active_rsp_idle(&request, retired);
+                    retired += count;
+                    if let Some(exit) = exit {
+                        break exit;
+                    }
+                    if count != 0 {
+                        continue;
+                    }
+                } else {
+                    retired += self.skip_idle_loop(&request, retired);
+                }
             }
-            match self.step::<INTEGER_IR>() {
+            #[cfg(feature = "native-cpu")]
+            if NATIVE
+                && let Some(edge) = observed_edge.take()
+                && let Some(count) = self.try_native_loop(
+                    &request,
+                    retired,
+                    edge,
+                    native.as_deref_mut().expect("native engine"),
+                )
+            {
+                retired += count;
+                continue;
+            }
+            #[cfg(feature = "native-cpu")]
+            let prior_slot = if NATIVE { self.cpu.delay_slot } else { None };
+            match self.step::<INTEGER_IR, false>() {
                 Ok(used_ir) => {
                     retired += 1;
                     ir_retired += u64::from(used_ir);
+                    #[cfg(feature = "native-cpu")]
+                    if NATIVE {
+                        observed_edge = prior_slot.filter(|slot| {
+                            self.cpu.delay_slot.is_none()
+                                && self.cpu.pc == slot.resume_pc
+                                && slot.resume_pc.0 < slot.branch_pc.0
+                        });
+                    }
                 }
                 Err(exit) => {
                     let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
@@ -158,7 +216,9 @@ impl Machine {
         }
     }
 
-    fn step<const INTEGER_IR: bool>(&mut self) -> Result<bool, ExecutionExit> {
+    fn step<const INTEGER_IR: bool, const DRAW_PENDING: bool>(
+        &mut self,
+    ) -> Result<bool, ExecutionExit> {
         self.stall_accrued = 0;
         let time = self
             .cpu
@@ -308,13 +368,14 @@ impl Machine {
                 .restore_line(pc, line);
         }
         let (pc, delay_slot) = match flow? {
-            InstructionFlow::Sequential => {
-                (prior_slot.map_or(next_pc, |slot| slot.resume_pc), None)
-            }
-            InstructionFlow::Delayed(slot) => {
-                self.idle_hint |= slot.resume_pc == pc;
-                (next_pc, Some(slot))
-            }
+            InstructionFlow::Sequential => match prior_slot {
+                Some(slot) => {
+                    self.idle_hint = instruction == 0 && slot.resume_pc == slot.branch_pc;
+                    (slot.resume_pc, None)
+                }
+                None => (next_pc, None),
+            },
+            InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => (target, None),
             InstructionFlow::GeneralException {
                 code,
@@ -338,15 +399,28 @@ impl Machine {
         if let Some(stall) = self.cpu_stall.as_mut() {
             stall.pending = self.stall_accrued;
         }
-        if !self.rdp_output_pending() {
+        if DRAW_PENDING || !self.rdp_output_pending() {
             self.advance_tick(time, true);
         }
         Ok(used_ir)
     }
 
+    /// A stall tick issues no instruction or interrupt and still clocks the
+    /// timers and DMA. The caller checks the boundary and clocks the RSP.
+    fn advance_cpu_stall(&mut self) -> bool {
+        let Some(stall) = self.cpu_stall.as_mut().filter(|stall| stall.pending > 0) else {
+            return false;
+        };
+        stall.pending -= 1;
+        let time = self.cpu.time.checked_next().expect("checked the next tick");
+        self.cpu.time = time;
+        self.advance_tick(time, false);
+        true
+    }
+
     /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves
     /// can submit RDP commands, which the next loop iteration holds for.
-    fn advance_rsp_clock(&mut self) -> Result<(), ExecutionExit> {
+    fn advance_rsp_clock(&mut self) -> Result<bool, ExecutionExit> {
         let time = self.cpu.time;
         if self
             .rsp
@@ -354,25 +428,38 @@ impl Machine {
             .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
             && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
         {
-            return rsp.cpu_clock_tick(&mut dpc);
+            rsp.cpu_clock_tick(&mut dpc)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Advances timers, devices and DMA to `time` after the instruction there,
     /// or through a stall tick, which retires nothing and leaves Random.
+    #[inline(always)]
     fn advance_tick(&mut self, time: crate::GuestTime, retirement: bool) {
         if let Some(cop0) = self.cop0.as_mut() {
             cop0.advance(time, retirement);
-        }
-        if let Some(devices) = self.devices.as_mut() {
-            devices.advance(time, &mut self.ram);
         }
         if time.ticks() < self.device_deadline {
             debug_assert!(
                 !self.any_device_due(time),
                 "a device became due before its scheduled deadline at {time:?}"
             );
+            // Keep the device service frame off ordinary cartridge ticks.
+            if self.devices.is_none() && !self.rsp.as_ref().is_some_and(|rsp| rsp.dma_active()) {
+                return;
+            }
+        }
+        self.advance_devices(time);
+    }
+
+    #[inline(never)]
+    fn advance_devices(&mut self, time: crate::GuestTime) {
+        if let Some(devices) = self.devices.as_mut() {
+            devices.advance(time, &mut self.ram);
+        }
+        if time.ticks() < self.device_deadline {
             if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
                 let layout = self
                     .ri
@@ -458,7 +545,7 @@ impl Machine {
     #[cold]
     #[inline(never)]
     fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) -> u64 {
-        const IDLE_BRANCH: u32 = 0x1000_ffff; // beq $zero, $zero, .
+        debug_assert!(!self.rsp_or_dma_active());
         let pc = self.cpu.pc;
         let now = self.cpu.time;
         // Recomputed after the latest full tick; zero means not yet known.
@@ -469,32 +556,13 @@ impl Machine {
             || request
                 .stop_at
                 .is_some_and(|stop| stop == pc || stop == VirtualAddress(pc.0.wrapping_add(4)))
-            || self
-                .rsp
-                .as_ref()
-                .is_some_and(|rsp| !rsp.cpu_clock_idle() || rsp.dma_active())
         {
             return 0;
         }
         let Some(cop0) = self.cop0.as_ref() else {
             return 0;
         };
-        // Both words must be valid instruction-cache hits at cached kernel
-        // addresses whose fetch translation succeeds without side effects,
-        // so fetching them changes no state. Kernel mode also rules out
-        // reverse endianness, so `memory_lane` leaves the address as is.
-        if cop0.address_mode().0 != OperatingMode::Kernel || !pc.0.is_multiple_of(4) {
-            return 0;
-        }
-        debug_assert!(!cop0.reverse_endian());
-        let Some(icache) = self.icache.as_ref() else {
-            return 0;
-        };
-        let word = |address: VirtualAddress| {
-            let physical = Self::idle_fetch_physical(cop0, address)?;
-            icache.read(address, physical)
-        };
-        if word(pc) != Some(IDLE_BRANCH) || word(VirtualAddress(pc.0.wrapping_add(4))) != Some(0) {
+        if !self.cached_idle_loop(cop0, pc) {
             return 0;
         }
         // The first tick at which something other than time can change.
@@ -525,12 +593,161 @@ impl Machine {
         ticks
     }
 
-    /// The physical address a kernel-mode fetch at `address` reads through
-    /// the instruction cache, when `access_address` would return it without
-    /// side effects: cached KSEG0, or, with 32-bit addressing and ERL clear,
-    /// a valid cached TLB mapping in KUSEG, KSSEG or KSEG3. Anything else is
-    /// `None`.
-    fn idle_fetch_physical(cop0: &Cop0, address: VirtualAddress) -> Option<PhysicalAddress> {
+    fn rsp_or_dma_active(&self) -> bool {
+        self.rsp
+            .as_ref()
+            .is_some_and(|rsp| !rsp.cpu_clock_idle() || rsp.dma_active())
+    }
+
+    /// Both fetches are side-effect-free hits for the current kernel mapping.
+    /// RSP DMA can change backing RDRAM without modifying the cache lines.
+    fn cached_idle_loop(&self, cop0: &Cop0, pc: VirtualAddress) -> bool {
+        if cop0.address_mode().0 != OperatingMode::Kernel || !pc.0.is_multiple_of(4) {
+            return false;
+        }
+        debug_assert!(!cop0.reverse_endian());
+        let Some(icache) = self.icache.as_ref() else {
+            return false;
+        };
+        let word = |address: VirtualAddress| {
+            let physical = Self::cached_kernel_physical(cop0, address, Access::Fetch)?;
+            icache.read(address, physical)
+        };
+        word(pc) == Some(IDLE_BRANCH) && word(VirtualAddress(pc.0.wrapping_add(4))) == Some(0)
+    }
+
+    /// Retire the two idle CPU instructions without fetching or decoding them.
+    /// The caller has handled owed ticks, CPU stalls and pending interrupts.
+    #[inline(never)]
+    fn retire_active_rsp_idle(
+        &mut self,
+        request: &RunRequest,
+        retired_in_request: u64,
+    ) -> (u64, Option<ExecutionExit>) {
+        const MAX_TICKS: u64 = 4096;
+        let branch = self.cpu.pc;
+        let slot = VirtualAddress(branch.0.wrapping_add(4));
+        if self.devices.is_some()
+            || request
+                .stop_at
+                .is_some_and(|stop| stop == branch || stop == slot)
+        {
+            return (0, None);
+        }
+        let Some(cop0) = self.cop0.as_ref() else {
+            return (0, None);
+        };
+        if !self.cached_idle_loop(cop0, branch) {
+            return (0, None);
+        }
+        let now = self.cpu.time;
+        let rcp_interrupt_observable = cop0.rcp_interrupt_observable();
+        let mut limit = self.device_deadline.min(cop0.next_timer_tick(now));
+        if let Some(at) = request.event_at {
+            limit = limit.min(at.ticks());
+        }
+        // The run loop handles the next device, timer or request deadline.
+        let ticks = limit
+            .saturating_sub(now.ticks())
+            .saturating_sub(1)
+            .min(request.instruction_budget - retired_in_request)
+            .min(MAX_TICKS);
+        if ticks == 0 {
+            return (0, None);
+        }
+
+        let delay_slot = DelaySlot {
+            branch_pc: branch,
+            resume_pc: branch,
+        };
+        self.idle_hint = true;
+        self.stall_accrued = 0;
+        let project_local = self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::local_clock_ready);
+        let mut elapsed = 0;
+        while elapsed < ticks {
+            let remaining = ticks - elapsed;
+            if project_local && remaining >= 3 {
+                let (projected, exit) =
+                    self.project_idle_rsp_clocks(remaining, elapsed, delay_slot);
+                elapsed += projected;
+                if exit.is_some() || elapsed == ticks {
+                    return (elapsed, exit);
+                }
+            }
+
+            elapsed += 1;
+            self.set_idle_branch_phase(delay_slot, elapsed);
+            let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
+            self.cpu.time = time;
+            self.advance_tick(time, true);
+            // RSP issue is the only source of a new IRQ inside this window.
+            // Return before another CPU instruction when it asserts one or
+            // submits RDP work requiring host publication.
+            match self.advance_rsp_clock() {
+                Err(exit) => return (elapsed, Some(exit)),
+                Ok(true)
+                    if self.rdp_output_pending()
+                        || rcp_interrupt_observable && self.rcp_interrupt_requested() =>
+                {
+                    return (elapsed, None);
+                }
+                Ok(_) => {}
+            }
+            if !self.rsp_or_dma_active() {
+                return (elapsed, None);
+            }
+        }
+        (elapsed, None)
+    }
+
+    /// Commit a local RSP prefix inside an already-admitted idle window.
+    /// The caller bounded the window before every device, timer and request
+    /// deadline; until the first external RSP operation, nobody can observe
+    /// the individual idle CPU retirements.
+    fn project_idle_rsp_clocks(
+        &mut self,
+        limit: u64,
+        elapsed: u64,
+        delay_slot: DelaySlot,
+    ) -> (u64, Option<ExecutionExit>) {
+        let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.local_clock_ready()) else {
+            return (0, None);
+        };
+        let now = self.cpu.time;
+        let (projected, exit) = rsp.run_local_clocks(now, limit);
+        if projected != 0 {
+            self.cop0
+                .as_mut()
+                .expect("cached idle requires COP0")
+                .advance_without_timer(now, projected);
+            self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + projected);
+            self.set_idle_branch_phase(delay_slot, elapsed + projected);
+        }
+        (projected, exit)
+    }
+
+    fn set_idle_branch_phase(&mut self, delay_slot: DelaySlot, elapsed: u64) {
+        let in_slot = elapsed % 2 == 1;
+        self.cpu.pc = if in_slot {
+            VirtualAddress(delay_slot.branch_pc.0.wrapping_add(4))
+        } else {
+            delay_slot.resume_pc
+        };
+        self.cpu.delay_slot = in_slot.then_some(delay_slot);
+    }
+
+    /// Resolve a cached address in kernel mode without guest side effects.
+    /// Supports cached KSEG0 and, with 32-bit addressing and ERL clear,
+    /// valid cached mappings in KUSEG, KSSEG and KSEG3. The caller checks
+    /// alignment and access conditions other than translation.
+    fn cached_kernel_physical(
+        cop0: &Cop0,
+        address: VirtualAddress,
+        access: Access,
+    ) -> Option<PhysicalAddress> {
         // `access_address` translates compatibility KSEG0 and KSEG1 first.
         if address.is_kseg0() {
             return cop0
@@ -545,7 +762,7 @@ impl Machine {
         {
             return None;
         }
-        match cop0.tlb.translate(address, Access::Fetch) {
+        match cop0.tlb.translate(address, access) {
             Translation::Mapped(TranslatedAddress {
                 physical,
                 cached: true,
@@ -2355,7 +2572,6 @@ impl Machine {
         if self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
-        let layout = self.rdram_map();
         let line_start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
         let in_aperture = ri::in_register_aperture(line_start);
         if in_aperture && access == Access::Store {
@@ -2365,6 +2581,19 @@ impl Machine {
             // the RI bus state changes.
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
+        if !in_aperture
+            && self
+                .dcache
+                .as_ref()
+                .is_some_and(|cache| cache.miss_stall(address, physical) == 0)
+        {
+            return Ok(self
+                .dcache
+                .as_mut()
+                .and_then(|cache| cache.hit_mut(address, physical))
+                .expect("the data line is still resident"));
+        }
+        let layout = self.rdram_map();
         let register_fill = if in_aperture {
             self.chip_register_bytes::<{ dcache::LINE_BYTES }>(line_start)
         } else {

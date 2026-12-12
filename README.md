@@ -3,12 +3,22 @@
 A Rust N64 emulator being built around dependable defaults, deterministic guest
 execution, and one shared core for desktop, Android, libretro, and headless tools.
 
-The headless executable runs public diagnostic cases and bounded authenticated
-cartridge boot. It can also report memory and scanout digests from cartridge
-fields with the required renderer enabled. Desktop and libretro support covered
-cartridge sessions. See the project board for current acceptance and the
-[host verification scope](docs/TESTING.md#current-host-verification-scope)
-for platform and compatibility claims.
+The long-term goal is shared Pinch64-owned emulation, program analysis,
+recompilation and native execution technology. Knowledge recovered from games
+should improve the common compiler and diagnostics; native experiments should
+contribute reusable behavior and evidence back to the machine.
+
+| Interface | Implemented path |
+| --- | --- |
+| [Qt standalone](frontend/qt/README.md) | Load a local cartridge, play, pause/resume, end the session and save ordinary cartridge progress on the tested Linux and Windows configurations. |
+| [SDL desktop diagnostic](crates/pinch64-desktop/README.md) | Exercise covered cartridge sessions, input, renderer, audio and diagnostic control. |
+| [Libretro core](crates/pinch64-libretro/README.md) | Exercise covered cartridge sessions through the frontend's callbacks and save memory. |
+| [Android diagnostic](android/README.md) | Run the M1 diagnostic through the Kotlin/JNI APK. |
+| [Headless diagnostics](docs/TESTING.md#headless-cartridge-field-runs) | Run public cases, bounded authenticated boot and renderer-backed field checks. |
+
+See [host verification scope](docs/TESTING.md#current-host-verification-scope)
+and [Qt evidence](docs/TESTING.md#frontend-integration-qualification) for the
+tested boundaries.
 
 [Project board](https://github.com/users/boburning/projects/3) ·
 [Implementation issues](https://github.com/boburning/pinch64/issues) ·
@@ -51,23 +61,27 @@ creating new milestone or PC-release requirements.
 
 - One instance-owned Rust machine with explicit guest state, guest time, memory
   visibility, and resumable operations.
-- Reference CPU/RSP behavior and executable semantic IR before acceleration.
-  Cranelift is the first CPU native backend candidate.
+- Reference CPU/RSP behavior and executable semantic IR underpin acceleration.
+  Cranelift is the selected first CPU native backend.
 - paraLLEl-RDP and its existing shaders as the initial renderer. Retain
   paraLLEl-RSP as a comparator under D18.
-- Qt Quick/QML for the planned product frontend, shared Rust application/session
-  services, and a narrow native presentation boundary. Retain useful SDL3 services
+- Qt Quick/QML for the [standalone player](frontend/qt/README.md), shared Rust
+  application/session services, and a narrow native presentation boundary. Retain useful SDL3 services
   and the existing desktop/Android diagnostics; qualify shared QML for Android.
 - Optional compiled-code reuse and known-code preparation after native execution
-  qualifies. Broader AOT and native exports remain later experiments.
+  qualifies, using the same semantics and code-lifetime owner as demand JIT.
+- Scoped decompilation-assisted analysis and native specialization, plus an
+  early authored native-service experiment. Later native-game delivery must
+  demonstrate shared implementation across games and qualify its runtime contract.
 - Automatic performance and quality control using qualified host-side controls.
   It preserves guest timing and correctness, respects manual choices, and uses
   startup-only settings where live transitions are not qualified.
 
-These are approved directions, partly implemented. The machine, reference CPU/RSP
-behavior, executable CPU IR, paraLLEl-RDP, and the thin diagnostic adapters exist
-in early form. Native backends, code reuse, the Qt product frontend, and automatic
-quality control are not implemented yet.
+The machine, reference CPU/RSP, executable CPU IR, paraLLEl-RDP, Qt player and
+diagnostic adapters exist in early form. Headless and SDL cartridge diagnostics can
+[opt into guarded native CPU execution](docs/TESTING.md#opt-in-cranelift-cpu-diagnostic)
+on supported hosts. Production native qualification, persistent code reuse,
+native services and automatic quality control remain roadmap work.
 See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
 [frontend delivery plan](docs/FRONTEND.md), and
 [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
@@ -79,18 +93,19 @@ research gaps and which devices can share a protocol or host mapping.
 
 ## Roadmap
 
-The approved plan defines the work packages below. GitHub Issues and the linked
-Project own assignment, dependencies, evidence, and current status.
+The [approved plan](docs/IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
+defines milestone scope and work packages. GitHub Issues and the linked Project
+own assignment, dependencies, evidence, and current status.
 
-| Milestone | Intended outcome | Packages |
-| --- | --- | ---: |
-| M0 | Contracts, small workspace, deterministic diagnostics, and measurement | 5 |
-| M1 | PC desktop/libretro diagnostics and early portable host boundaries | 5 |
-| M2 | Coherent machine and reproducible gameplay | 7 |
-| M3 | Qualified accelerated execution and rendering | 9 |
-| M4 | Complete desktop/libretro workflows, followed by Android | 9 |
-| M5 | Compatibility evidence, performance qualification, and packages | 5 |
-| M6 | Optional player tools, standalone netplay and hardware expansion | 24 |
+| Milestone | Intended outcome |
+| --- | --- |
+| M0 | Contracts, small workspace, deterministic diagnostics, and measurement |
+| M1 | PC desktop/libretro diagnostics and early portable host boundaries |
+| M2 | Coherent machine and reproducible gameplay |
+| M3 | Qualified accelerated execution and rendering |
+| M4 | Complete desktop/libretro workflows, followed by Android |
+| M5 | Compatibility evidence, performance qualification, and packages |
+| M6 | Optional execution/native research, player tools, standalone netplay and hardware expansion |
 
 M3 includes two optional cache/preparation evaluations. Optional rewind/runahead
 and M6 work do not block beta. Four-port local play belongs to the beta path. [Multiplayer delivery](docs/MULTIPLAYER.md) also defines when frontend-owned online play can qualify. Full Android product qualification applies to
@@ -99,27 +114,23 @@ behavior; unverified hosts do not block that path. The [milestone exit criteria]
 define the evidence required. The [product roadmap](docs/PRODUCT_ROADMAP.md)
 links the measured outcomes and phased expansion.
 
+The [unified execution sequence](docs/IMPLEMENTATION_PLAN.md#unified-execution-delivery)
+allows analysis and bounded native-service research to begin on usable slices.
+M6 is an acceptance phase, not a requirement to wait for every M5 issue or the
+first release. Optional cache, analysis and native-runtime experiments add no
+beta gate.
+
 ### Current focus
 
-M2 aims at reproducible gameplay through normal boot, with M3-01/M3-02
-lowering covered CPU work into IR, and later native code, under the same
-machine contract. The [first implementation assignment](docs/IMPLEMENTATION_PLAN.md#14-first-implementation-assignment)
-records how M0 was bounded. GPU qualification, automatic-quality control, and
-complete frontend applications follow in their own milestones.
+See [Project #3](https://github.com/users/boburning/projects/3) for active slices
+and ready work. The plan's [unified execution sequence](docs/IMPLEMENTATION_PLAN.md#unified-execution-delivery)
+explains how gameplay and acceleration work build on the same machine contract.
 
 ## Development
 
-Read [AGENTS.md](AGENTS.md) for the shared agent policy and
-[DEVELOPMENT.md](docs/DEVELOPMENT.md) for review, CI, integration, and cleanup.
-The [portable development workflow](docs/DEVELOPMENT.md#portable-local-and-cloud-development)
-keeps setup and commands in the repository so local and cloud runners use the
-same checks. CLAUDE.md imports the same shared policy; no provider-specific
-handbook or owner-PC connection is required for ordinary work.
-Substantive changes require [independent technical review](docs/DEVELOPMENT.md#independent-review)
-at a depth proportional to the consequences and uncertainty, applicable checks,
-and a guarded PR merge.
-Testing must establish behavior with independent expectations and reproducible
-failures; arbitrary coverage targets and exhaustive per-PR matrices are excluded.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md), the [task index](docs/README.md),
+and the [shared agent instructions](AGENTS.md). Use the same documented setup
+and checks on capable local and cloud runners.
 
 From a fresh checkout with Rustup and the platform linker available, run
 `cargo build --locked -p pinch64-headless` and

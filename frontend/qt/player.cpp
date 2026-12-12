@@ -1,0 +1,858 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "player.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QDir>
+#include <QDropEvent>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeyEvent>
+#include <QMetaEnum>
+#include <QMimeData>
+#include <QQuickWindow>
+#include <QSGImageNode>
+#include <QSGRendererInterface>
+#include <QSysInfo>
+#include <QTemporaryFile>
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace {
+enum Problem : std::uint32_t {
+    NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
+    ReadControllerPak, ControllerPakInUse, ReadArchive, UnsupportedArchive, ArchiveLimit,
+    ArchiveNoGame, ArchiveChanged
+};
+
+PinchText borrowed(const QByteArray &text)
+{
+    return {reinterpret_cast<const std::uint8_t *>(text.constData()), std::size_t(text.size())};
+}
+
+struct FrameNode : QSGNode {
+    explicit FrameNode(QQuickWindow *window) : image(window->createImageNode())
+    {
+        image->setOwnsTexture(true);
+        image->setFiltering(QSGTexture::Linear);
+        appendChildNode(image);
+    }
+
+    QSGImageNode *image;
+    quint64 revision = 0;
+};
+}
+
+PlayerModel::PlayerModel(QString profile, QString brand)
+    : m_player(pinch_player_create(this, &PlayerModel::scheduleFrame), pinch_player_destroy),
+      m_keyboard(profile), m_profile(std::move(profile)), m_brand(std::move(brand))
+{
+    if (m_player) {
+        QStringList warnings;
+        if (!pinch_stick_load(m_player.get(), borrowed(m_profile.toUtf8())))
+            warnings.append(tr("Using default stick settings. Check sticks.bin in the profile folder."));
+        if (!pinch_pad_load(m_player.get(), borrowed(m_profile.toUtf8())))
+            warnings.append(tr("Using default buttons. Check gamepads.bin in the profile folder."));
+        m_padWarning = warnings.join(QLatin1Char(' '));
+        if (!pinch_setup_load(m_player.get(), borrowed(m_profile.toUtf8())))
+            m_setupWarning = tr("Using built-in game setup. Check setup.bin in the profile folder and restart before saving defaults.");
+        poll(false);
+    }
+    m_poll.setInterval(8);
+    m_poll.setTimerType(Qt::PreciseTimer);
+    connect(&m_poll, &QTimer::timeout, this, [this] { poll(true); });
+}
+
+PlayerModel::~PlayerModel()
+{
+    // Join the worker before it can outlive the context for queued Qt calls.
+    m_player.reset();
+}
+
+void PlayerModel::scheduleFrame(void *context) noexcept
+{
+    auto *self = static_cast<PlayerModel *>(context);
+    // There is one latest-frame slot and at most one waiting GUI call.
+    if (self->m_frameQueued.exchange(true))
+        return;
+    QMetaObject::invokeMethod(self, [self] {
+        // Clear before reading to give a later publication its own wakeup.
+        self->m_frameQueued = false;
+        self->poll(false);
+    }, Qt::QueuedConnection);
+}
+
+QString PlayerModel::diagnosticReport(QQuickWindow *window) const
+{
+    static constexpr std::array problems{
+        "none", "read_game", "boot", "renderer", "game_stopped",
+        "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use",
+        "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed"
+    };
+
+    QFile executable(QCoreApplication::applicationFilePath());
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    const auto buildHash = executable.open(QIODevice::ReadOnly) && hash.addData(&executable)
+        ? QJsonValue(QString::fromLatin1(hash.result().toHex())) : QJsonValue();
+
+    const auto *renderer = window && window->isSceneGraphInitialized()
+        ? window->rendererInterface() : nullptr;
+    const auto graphicsApi = renderer ? renderer->graphicsApi() : QSGRendererInterface::Unknown;
+    static constexpr std::array graphicsNames{
+        "unavailable", "software", "openvg", "opengl", "direct3d11",
+        "vulkan", "metal", "null", "direct3d12"
+    };
+
+    const auto issue = m_view.problem == NoProblem && saveBlocked()
+        ? static_cast<std::uint32_t>(WriteSave) : m_view.problem;
+    const QJsonObject build{
+        {QStringLiteral("executable_sha256"), buildHash},
+        {QStringLiteral("qt_runtime"), QString::fromLatin1(qVersion())},
+        {QStringLiteral("architecture"), QSysInfo::currentCpuArchitecture()},
+    };
+    const QJsonObject backend{
+        {QStringLiteral("window_system"), QGuiApplication::platformName()},
+        {QStringLiteral("qt_graphics"), QString::fromLatin1(
+            std::size_t(graphicsApi) < graphicsNames.size() ? graphicsNames[graphicsApi] : "unknown")},
+        {QStringLiteral("configured_guest_renderer"), QStringLiteral("parallel-rdp-vulkan")},
+    };
+    const auto accessories = [](const QList<int> &paks) {
+        QJsonArray names;
+        for (int pak : paks)
+            names.append(QString::fromLatin1(QMetaEnum::fromType<PakChoice>().valueToKey(pak)));
+        return names;
+    };
+    QJsonArray modes;
+    for (int mode : presence())
+        modes.append(QString::fromLatin1(QMetaEnum::fromType<Presence>().valueToKey(mode)));
+    QJsonObject session{
+        {QStringLiteral("controller_modes"), modes},
+        {QStringLiteral("requested_paks"), accessories(requestedPaks())},
+        {QStringLiteral("phase"), QString::fromLatin1(QMetaEnum::fromType<Phase>().valueToKey(phase()))},
+        {QStringLiteral("requested_memory_mib"), expansionRequested() ? 8 : 4},
+        {QStringLiteral("requested_controller_pak"), requestedPaks().first() == ControllerPak},
+        {QStringLiteral("requested_rumble_pak"), requestedPaks().first() == RumblePak},
+        {QStringLiteral("save_blocked"), saveBlocked()},
+        {QStringLiteral("primary_controller_pause"), controllerPauseAvailable()},
+    };
+    if (phase() != Home) {
+        const auto &audio = m_view.audioHealth;
+        session.insert(QStringLiteral("audio_producer"), QJsonObject{
+            {QStringLiteral("batches"), qint64(audio.batches)},
+            {QStringLiteral("dry_restarts"), qint64(audio.dryRestarts)},
+            {QStringLiteral("dropped_frames"), qint64(audio.droppedFrames)},
+            {QStringLiteral("peak_queued_frames"), qint64(audio.peakFrames)},
+            {QStringLiteral("unavailable_batches"), qint64(audio.unavailableBatches)},
+        });
+        session.insert(QStringLiteral("audio_callback"), QJsonObject{
+            {QStringLiteral("requests"), qint64(audio.pulls.requests)},
+            {QStringLiteral("low_after_pull"), qint64(audio.pulls.lowAfterPull)},
+            {QStringLiteral("short_pulls"), qint64(audio.pulls.shortPulls)},
+            {QStringLiteral("missing_frames"), qint64(audio.pulls.missingFrames)},
+            {QStringLiteral("low_at_step_start"), qint64(audio.lowAtStepStart)},
+        });
+        const auto &pacing = m_view.pacingHealth;
+        session.insert(QStringLiteral("worker_pacing"), QJsonObject{
+            {QStringLiteral("requests"), qint64(pacing.requests)},
+            {QStringLiteral("late_requests"), qint64(pacing.lateRequests)},
+            {QStringLiteral("rebases"), qint64(pacing.rebases)},
+            {QStringLiteral("max_late_ns"), qint64(pacing.maxLateNs)},
+            {QStringLiteral("work_ns"), qint64(pacing.workNs)},
+            {QStringLiteral("requested_wait_ns"), qint64(pacing.requestedWaitNs)},
+            {QStringLiteral("elapsed_wait_ns"), qint64(pacing.elapsedWaitNs)},
+        });
+        session.insert(QStringLiteral("active_paks"), accessories(installedPaks()));
+        session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
+        session.insert(QStringLiteral("cartridge_save"), cartridgeSave());
+        session.insert(QStringLiteral("active_controller_pak"), installedPaks().first() == ControllerPak);
+        session.insert(QStringLiteral("active_rumble_pak"), installedPaks().first() == RumblePak);
+        session.insert(QStringLiteral("temporary_state"), QString::fromLatin1(
+            QMetaEnum::fromType<StateResult>().valueToKey(stateResult())));
+    }
+    const bool stateFailure = stateResult() == LoadFailed || stateResult() == RecoverRenderer;
+    const auto failure = saveConflict() ? QStringLiteral("save_conflict")
+        : stateFailure ? QStringLiteral("load_state") : QString::fromLatin1(
+        issue < problems.size() ? problems[issue] : "unknown");
+
+    return QString::fromUtf8(QJsonDocument(QJsonObject{
+        {QStringLiteral("schema"), 1},
+        {QStringLiteral("scope"), QStringLiteral("pinch64-qt-player")},
+        {QStringLiteral("build"), build},
+        {QStringLiteral("backend"), backend},
+        {QStringLiteral("outcome"), issue == NoProblem && !stateFailure ? QStringLiteral("observed") : QStringLiteral("error")},
+        {QStringLiteral("failure_category"), failure},
+        {QStringLiteral("session"), session},
+    }).toJson());
+}
+
+PlayerModel::ReportSave PlayerModel::saveDiagnostic(const QUrl &file, const QString &report) const
+{
+    if (!file.isLocalFile() || report.isEmpty())
+        return ReportWriteError;
+    QFileInfo destination(file.toLocalFile());
+    if (destination.suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) != 0)
+        return ReportNeedsJson;
+    QTemporaryFile output(destination.absoluteDir().filePath(QStringLiteral(".pinch64-report-XXXXXX")));
+    const auto bytes = report.toUtf8();
+    if (!output.open() || output.write(bytes) != bytes.size() || !output.flush())
+        return ReportWriteError;
+    // Publish the complete file without replacing any existing destination.
+#ifdef Q_OS_WIN
+    if (output.rename(destination.absoluteFilePath())) {
+        output.setAutoRemove(false);
+        return ReportSaved;
+    }
+#else
+    // Qt 6.12's Unix rename can fall through to a replacing rename if the
+    // filesystem supports neither exclusive rename nor hard links.
+    std::error_code error;
+    std::filesystem::create_hard_link(
+        output.filesystemFileName(), destination.filesystemAbsoluteFilePath(), error);
+    if (!error)
+        return ReportSaved;
+#endif
+    destination.refresh();
+    return destination.exists() || destination.isSymLink() ? ReportAlreadyExists : ReportWriteError;
+}
+
+bool PlayerModel::returnFailed() const
+{
+    return m_view.problem == WriteSave;
+}
+
+QString PlayerModel::problem() const
+{
+    if (saveConflict()) {
+        QStringList files;
+        const QDir profile(m_profile);
+        if (m_view.conflicts & 1u) {
+            const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
+            files << profile.filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest.toHex())));
+        }
+        for (int card = 1; card <= 4; ++card) {
+            if (m_view.conflicts & (1u << card))
+                files << profile.filePath(QStringLiteral("paks/controller-%1.mpk").arg(card));
+        }
+        return tr("Progress changed outside Pinch64. Your game is still open. To keep both versions, "
+                  "move the following files to a safe place, then retry saving.\n%1")
+            .arg(QDir::toNativeSeparators(files.join(QLatin1Char('\n'))));
+    }
+    if (stateResult() == RecoverRenderer)
+        return tr("Graphics stopped during loading. Open Game progress to recover your current game.");
+    switch (m_view.problem) {
+    case NoProblem: return {};
+    case ReadGame: return tr("Pinch64 couldn’t read this file. Check that it’s accessible, then choose it again.");
+    case Boot: return tr("Pinch64 couldn’t start this cartridge. Try a supported N64 cartridge image or ZIP.");
+    case ReadArchive: return tr("This ZIP is damaged or incomplete. Try another copy.");
+    case UnsupportedArchive: return tr("Pinch64 can open standard ZIPs using Store or Deflate without a password.");
+    case ArchiveLimit: return tr("This game file exceeded the loading limits. Try the original cartridge image or a smaller ZIP.");
+    case ArchiveNoGame: return tr("This ZIP doesn’t contain a supported N64 cartridge image.");
+    case ArchiveChanged: return tr("The ZIP or its selection changed while opening. Choose the ZIP again.");
+    case Renderer:
+        if (expansionRequested())
+            return tr("Graphics couldn’t start. Try standard memory in Game setup or check your Vulkan graphics driver.");
+        return tr("Graphics couldn’t start. Check that your graphics driver supports Vulkan, then try again.");
+    case GameStopped: return tr("Pinch64 stopped running this cartridge. End this session to open another game.");
+    case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
+    case WriteSave: return tr("Game progress couldn’t be written. Free some space or reconnect the save drive, then retry. The game is still open.");
+    case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
+    case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
+    case ReadControllerPak:
+        return tr("Pinch64 couldn’t read the Controller Pak. Check the profile folder or turn off the Pak in Game setup.");
+    case ControllerPakInUse:
+        return tr("The Controller Pak is in use in another window. End that session or turn off the Pak in Game setup.");
+    default: return {};
+    }
+}
+
+void PlayerModel::openGame(const QUrl &file)
+{
+    if (!m_player || !file.isLocalFile())
+        return;
+    const auto path = file.toLocalFile().toUtf8();
+    const auto profile = m_profile.toUtf8();
+    if (pinch_player_open(m_player.get(), borrowed(path), borrowed(profile))) {
+        m_gameName = file.fileName();
+        emit openRequested();
+        emit statusChanged();
+        request(true);
+    }
+}
+
+void PlayerModel::selectGame(int row)
+{
+    if (m_player && row >= 0 && row < m_archiveGames.size()
+        && pinch_player_select_game(m_player.get(), std::size_t(row))) {
+        m_gameName = m_archiveGames.at(row);
+        emit statusChanged();
+        request(true);
+    }
+}
+
+void PlayerModel::cancelOpen()
+{
+    request(m_player && pinch_player_cancel_open(m_player.get()));
+}
+
+QString PlayerModel::importCard(const QUrl &source)
+{
+    if (!m_player || phase() != Home || pending() != None)
+        return tr("End the game before importing a card.");
+    if (!source.isLocalFile() || !source.host().isEmpty())
+        return tr("Choose a local Controller Pak file.");
+    std::uint8_t number = 0;
+    const auto path = source.toLocalFile().toUtf8();
+    switch (pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &number)) {
+    case PinchCardImport::Imported:
+        return tr("Copied to card %1. Choose Controller Pak on port %1 or insert the card from Pause.").arg(int(number));
+    case PinchCardImport::Invalid:
+        return tr("Choose a separate 32 KiB raw Controller Pak file. Check read access to the file and profile.");
+    case PinchCardImport::Full:
+        return tr("No unused card is available. Close other sessions or use another profile.");
+    case PinchCardImport::Unconfirmed:
+        return tr("Copied to card %1, but saving couldn’t be confirmed. Check the profile before trying again.").arg(int(number));
+    case PinchCardImport::Storage:
+        break;
+    }
+    return tr("Couldn’t import the card. Check profile space, permissions and hard link support.");
+}
+
+QString PlayerModel::saveSetup()
+{
+    if (m_player) {
+        switch (pinch_setup_save(m_player.get(), borrowed(m_profile.toUtf8()))) {
+        case PinchKeyChange::Saved: return tr("Saved as defaults for this profile.");
+        case PinchKeyChange::Invalid: return tr("End the session before saving defaults.");
+        case PinchKeyChange::Unsynced: return tr("Defaults changed, but saving couldn’t be confirmed. Try again.");
+        case PinchKeyChange::Failed: break;
+        }
+    }
+    return tr("Couldn’t save defaults. Check the profile folder and restart if another window changed them.");
+}
+
+void PlayerModel::resetSetup()
+{
+    if (m_player && pinch_setup_reset(m_player.get()))
+        poll(false);
+}
+
+void PlayerModel::setPauseOnDisconnect(bool enabled)
+{
+    if (m_player) {
+        pinch_player_pause_on_disconnect(m_player.get(), enabled);
+        poll(false);
+    }
+}
+
+void PlayerModel::setExpansionRequested(bool requested)
+{
+    if (m_player) {
+        pinch_player_expansion_pak(m_player.get(), requested);
+        poll(false);
+    }
+}
+
+QList<int> PlayerModel::presence() const
+{
+    return {std::begin(m_view.presence), std::end(m_view.presence)};
+}
+
+int PlayerModel::stickValue(int port, bool full) const
+{
+    return m_player && port >= 0 && port < 4
+        ? pinch_stick_value(m_player.get(), std::size_t(port), full) : -1;
+}
+
+QString PlayerModel::changeStick(int port, int dead, int full)
+{
+    if (!m_player || port < 0 || port >= 4 || dead < 0 || dead > 127 || full < 0 || full > 127)
+        return tr("Choose valid stick settings.");
+    const auto result = pinch_stick_change(m_player.get(), borrowed(m_profile.toUtf8()),
+        std::size_t(port), std::uint8_t(dead), std::uint8_t(full));
+    switch (result) {
+    case PinchKeyChange::Saved: return {};
+    case PinchKeyChange::Invalid: return tr("Pause the game and choose valid stick settings.");
+    case PinchKeyChange::Unsynced: return tr("The displayed stick settings are active. Saving couldn’t be confirmed.");
+    case PinchKeyChange::Failed: return tr("Stick unchanged. Check the profile folder and any other open windows.");
+    }
+    return tr("Couldn’t change the stick.");
+}
+
+int PlayerModel::padSource(int port, int action) const
+{
+    return m_player && port >= 0 && action >= 0
+        ? pinch_pad_source(m_player.get(), std::size_t(port), std::size_t(action)) : -1;
+}
+
+QString PlayerModel::bindPad(int port, int action, int source)
+{
+    return changePad(port, false, action, source);
+}
+
+QString PlayerModel::resetPad(int port)
+{
+    return changePad(port, true, 0, 0);
+}
+
+QString PlayerModel::changePad(int port, bool reset, int action, int source)
+{
+    if (!m_player || port < 0 || action < 0 || source < 0 || source > 16)
+        return tr("Choose a valid controller and button.");
+    const auto result = pinch_pad_change(m_player.get(), borrowed(m_profile.toUtf8()),
+        std::size_t(port), reset, std::size_t(action), std::uint8_t(source));
+    switch (result) {
+    case PinchKeyChange::Saved: return {};
+    case PinchKeyChange::Invalid: return tr("Pause the game and choose a valid button.");
+    case PinchKeyChange::Unsynced: return tr("Buttons changed, but saving couldn’t be confirmed. Try again.");
+    case PinchKeyChange::Failed: return tr("Buttons unchanged. Check the profile folder and any other open windows.");
+    }
+    return tr("Couldn’t change the buttons.");
+}
+
+void PlayerModel::setPresence(int port, Presence mode)
+{
+    if (m_player && port >= 0 && port < 4) {
+        pinch_player_presence(m_player.get(), std::size_t(port), static_cast<std::uint32_t>(mode));
+        poll(false);
+    }
+}
+
+QList<int> PlayerModel::requestedPaks() const
+{
+    return {std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks)};
+}
+
+QList<int> PlayerModel::cards() const
+{
+    return {std::begin(m_view.cards), std::end(m_view.cards)};
+}
+
+QList<int> PlayerModel::installedPaks() const
+{
+    return {std::begin(m_view.installedPaks), std::end(m_view.installedPaks)};
+}
+
+void PlayerModel::setRequestedPak(int port, PakChoice requested)
+{
+    if (m_player && port >= 0 && port < 4) {
+        pinch_player_pak(m_player.get(), std::size_t(port), static_cast<std::uint32_t>(requested));
+        poll(false);
+    }
+}
+
+bool PlayerModel::copySaves(const QUrl &folder)
+{
+    if (!m_player || !folder.isLocalFile() || !folder.host().isEmpty())
+        return false;
+    const auto path = folder.toLocalFile().toUtf8();
+    if (!pinch_player_copy_saves(m_player.get(), borrowed(path)))
+        return false;
+    request(true);
+    return true;
+}
+
+QString PlayerModel::copyFeedback() const
+{
+    if (m_view.copyFailed)
+        return tr("The copy couldn’t be completed. Choose another writable folder and try again.");
+    if (m_view.copyNumber)
+        return tr("Saved a copy in Pinch64-copy-%1. This does not change your profile saves.").arg(m_view.copyNumber);
+    return {};
+}
+
+void PlayerModel::changePak(int port, PakChoice choice, int card)
+{
+    if (m_player && port >= 0 && port < 4 && card >= 0 && card < 4)
+        request(pinch_player_change_pak(m_player.get(), std::size_t(port), static_cast<std::uint32_t>(choice),
+                                        std::size_t(card)));
+}
+
+QString PlayerModel::pakFeedback() const
+{
+    enum Result : std::uint32_t { Idle, Removed, Inserted, Busy, Unavailable, SavePendingPak, Locked, Unreadable };
+    switch (m_view.pakResult) {
+    case Removed: return tr("Pak removed. Resume so the game can detect the empty slot.");
+    case Inserted: return tr("Pak inserted. Resume to use it.");
+    case Busy: return tr("The game is communicating with a controller. Resume briefly, then pause and try again.");
+    case Unavailable: return tr("This slot can’t accept that change. Remove its current Pak first.");
+    case SavePendingPak: return tr("Progress hasn’t been saved. Resolve the save problem before changing Paks.");
+    case Locked: return tr("Another game is using this card. End that session and try again.");
+    case Unreadable: return tr("This card couldn’t be opened safely. Check the card file and profile folder.");
+    default: return {};
+    }
+}
+
+void PlayerModel::pause()
+{
+    request(m_player && pinch_player_pause(m_player.get()));
+}
+
+void PlayerModel::resume()
+{
+    request(m_player && pinch_player_resume(m_player.get()));
+}
+
+void PlayerModel::endSession()
+{
+    request(m_player && pinch_player_return(m_player.get()));
+}
+
+QStringList PlayerModel::gamepadNames() const
+{
+    QStringList names;
+    for (std::size_t port = 0; port < 4; ++port) {
+        QString name;
+        const bool connected = m_player && pinch_player_gamepad_name(m_player.get(), port, &name,
+            [](void *context, PinchText text) {
+                *static_cast<QString *>(context) = QString::fromUtf8(
+                    reinterpret_cast<const char *>(text.data), qsizetype(text.size));
+            });
+        names.append(connected && name.isEmpty() ? tr("Gamepad") : name);
+    }
+    return names;
+}
+
+bool PlayerModel::swapGamepads(int first, int second, quint32 revision)
+{
+    if (!m_player || first < 0 || second < 0)
+        return false;
+    const bool accepted = pinch_player_swap_gamepads(
+        m_player.get(), std::size_t(first), std::size_t(second), revision);
+    // A stale choice can still have consumed hotplug updates.
+    ++m_requestGeneration;
+    poll(true);
+    return accepted;
+}
+
+bool PlayerModel::reconnectGamepad(int port, quint32 revision)
+{
+    if (!m_player)
+        return false;
+    const bool accepted = pinch_player_reconnect_gamepad(m_player.get(), port, revision);
+    ++m_requestGeneration;
+    poll(false);
+    return accepted;
+}
+
+void PlayerModel::captureState()
+{
+    request(m_player && pinch_player_capture_state(m_player.get()));
+}
+
+void PlayerModel::loadState()
+{
+    request(m_player && pinch_player_load_state(m_player.get()));
+}
+
+void PlayerModel::keys(std::uint32_t keys, bool active, bool windowFocused)
+{
+    if (m_player)
+        pinch_player_keys(m_player.get(), keys, active && phase() == Playing && pending() == None, windowFocused);
+}
+
+void PlayerModel::request(bool accepted)
+{
+    if (accepted) {
+        ++m_requestGeneration;
+        m_poll.start();
+        poll(true);
+    }
+}
+
+void PlayerModel::poll(bool serviceIo)
+{
+    const auto old = m_view;
+    struct PollResult {
+        PlayerModel *player;
+        std::vector<std::uint32_t> menuCommands;
+    } result{this, {}};
+    pinch_player_poll(m_player.get(), serviceIo, &result, [](void *context, const PinchView *view) {
+        auto &result = *static_cast<PollResult *>(context);
+        auto *self = result.player;
+        self->m_view = *view;
+        self->m_view.rgba = nullptr;
+        self->m_view.menuCommands = nullptr;
+        self->m_view.menuCommandCount = 0;
+        if (view->menuCommandCount)
+            result.menuCommands.assign(view->menuCommands, view->menuCommands + view->menuCommandCount);
+        if (!view->frameChanged)
+            return;
+        if (!view->rgba) {
+            self->m_frame = {};
+            self->m_frameChanged = true;
+            return;
+        }
+        // The source belongs to a completed renderer field. Copy before the
+        // callback returns. The scene graph sees only Qt-owned image memory.
+        self->m_frame = QImage(view->rgba, int(view->width), int(view->height),
+                              qsizetype(view->width) * 4, QImage::Format_RGBA8888).copy();
+        self->m_frameChanged = true;
+    });
+    if (phase() == Home && pending() == None) {
+        m_poll.stop();
+        if (!m_frame.isNull()) {
+            m_frame = {};
+            m_frameChanged = true;
+        }
+    }
+    if (m_frameChanged) {
+        m_frameChanged = false;
+        emit frameChanged();
+    }
+    if (m_view.phase != old.phase)
+        emit phaseChanged();
+    if (m_view.pending != old.pending) {
+        m_archiveGames.clear();
+        if (pending() == Choosing) {
+            pinch_player_archive_labels(m_player.get(), &m_archiveGames, [](void *context, PinchText text) {
+                static_cast<QStringList *>(context)->append(QString::fromUtf8(
+                    reinterpret_cast<const char *>(text.data), qsizetype(text.size)));
+            });
+        }
+        emit pendingChanged();
+    }
+    if (m_view.gamepadRevision != old.gamepadRevision)
+        emit gamepadsChanged();
+    if (m_view.reconnectPort != old.reconnectPort)
+        emit reconnectPortChanged();
+    if (m_view.movingGamepadSticks != old.movingGamepadSticks)
+        emit gamepadActivityChanged();
+    if (m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
+        || m_view.saveBlocked != old.saveBlocked || m_view.conflicts != old.conflicts
+        || m_view.controllerPauseAvailable != old.controllerPauseAvailable
+        || m_view.pauseOnDisconnect != old.pauseOnDisconnect
+        || m_view.expansionRequested != old.expansionRequested
+        || m_view.expansionActive != old.expansionActive
+        || m_view.cartridgeSave != old.cartridgeSave
+        || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))
+        || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
+        || !std::equal(std::begin(m_view.cards), std::end(m_view.cards), std::begin(old.cards))
+        || !std::equal(std::begin(m_view.installedPaks), std::end(m_view.installedPaks), std::begin(old.installedPaks))
+        || m_view.copyNumber != old.copyNumber || m_view.copyFailed != old.copyFailed
+        || m_view.pakResult != old.pakResult
+        || m_view.hasState != old.hasState || m_view.stateResult != old.stateResult)
+        emit statusChanged();
+    if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)
+        emit progressChanged();
+    const auto commandPhase = phase();
+    const auto commandPending = pending();
+    const auto commandGeneration = m_requestGeneration;
+    for (auto command : result.menuCommands) {
+        emit controllerCommand(static_cast<MenuCommand>(command));
+        // A fast failed request can leave the phase and pending state unchanged.
+        if (m_requestGeneration != commandGeneration || phase() != commandPhase
+            || pending() != commandPending)
+            break;
+    }
+}
+
+QUrl PlayerModel::asset(const QString &relative) const
+{
+    if (m_brand.isEmpty())
+        return {};
+    const QString path = QDir(m_brand).absoluteFilePath(relative);
+    return QFileInfo(path).isFile() ? QUrl::fromLocalFile(path) : QUrl{};
+}
+
+QUrl PlayerModel::lightWordmark() const { return asset(QStringLiteral("wordmarks/pinch64-flat.svg")); }
+QUrl PlayerModel::darkWordmark() const { return asset(QStringLiteral("wordmarks/pinch64-flat-dark.svg")); }
+QUrl PlayerModel::mascot() const { return asset(QStringLiteral("illustrations/mascot-384.png")); }
+
+CartridgeDrop::CartridgeDrop(QQuickItem *parent) : QQuickItem(parent)
+{
+    connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
+        if (m_window)
+            m_window->removeEventFilter(this);
+        m_window = window;
+        if (m_window)
+            m_window->installEventFilter(this);
+        setContainsDrag(false);
+    });
+}
+
+void CartridgeDrop::setContainsDrag(bool containsDrag)
+{
+    if (m_containsDrag == containsDrag)
+        return;
+    m_containsDrag = containsDrag;
+    emit containsDragChanged();
+}
+
+bool CartridgeDrop::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched != m_window)
+        return false;
+    if (event->type() == QEvent::DragLeave) {
+        setContainsDrag(false);
+        return false;
+    }
+    if (event->type() != QEvent::DragEnter && event->type() != QEvent::DragMove
+        && event->type() != QEvent::Drop)
+        return false;
+
+    auto *drag = static_cast<QDropEvent *>(event);
+    const bool inside = isVisible() && isEnabled() && m_player
+        && contains(mapFromScene(drag->position()));
+    if (!inside) {
+        setContainsDrag(false);
+        return false;
+    }
+
+    const auto urls = drag->mimeData()->urls();
+    const bool canCopy = (drag->possibleActions() & Qt::CopyAction)
+        && urls.size() == 1 && urls.constFirst().isLocalFile();
+    const bool dropping = event->type() == QEvent::Drop;
+    setContainsDrag(canCopy && !dropping);
+    if (!canCopy) {
+        drag->ignore();
+        return true;
+    }
+
+    // The platform reports the original window event's action to the
+    // source. Qt Quick's translated enter/move events may leave it as Move.
+    drag->setDropAction(Qt::CopyAction);
+    drag->accept();
+    if (dropping)
+        m_player->openGame(urls.constFirst());
+    return true;
+}
+
+GameView::GameView(QQuickItem *parent) : QQuickItem(parent)
+{
+    setFlag(ItemHasContents);
+    connect(this, &QQuickItem::activeFocusChanged, this, &GameView::sendKeys);
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &GameView::windowFocusChanged);
+    connect(this, &QQuickItem::windowChanged, this, &GameView::windowFocusChanged);
+    connect(this, &GameView::windowFocusChanged, this, &GameView::sendKeys);
+}
+
+void GameView::setPlayer(PlayerModel *player)
+{
+    if (m_player == player)
+        return;
+    if (m_player)
+        disconnect(m_player, nullptr, this, nullptr);
+    m_player = player;
+    if (m_player) {
+        connect(m_player, &PlayerModel::frameChanged, this, &GameView::stageFrame);
+        connect(m_player, &PlayerModel::phaseChanged, this, &GameView::sendKeys);
+        connect(m_player, &PlayerModel::pendingChanged, this, &GameView::sendKeys);
+    }
+    stageFrame();
+    sendKeys();
+    emit playerChanged();
+}
+
+void GameView::stageFrame()
+{
+    m_frame = m_player ? m_player->frame() : QImage{};
+    ++m_revision;
+    update();
+}
+
+QSGNode *GameView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
+{
+    if (m_frame.isNull()) {
+        delete old;
+        return nullptr;
+    }
+    auto *node = static_cast<FrameNode *>(old);
+    if (!node)
+        node = new FrameNode(window());
+    if (!node->image->texture() || node->revision != m_revision) {
+        auto *texture = window()->createTextureFromImage(m_frame, QQuickWindow::TextureIsOpaque);
+        if (!texture) {
+            delete node;
+            return nullptr;
+        }
+        node->image->setTexture(texture);
+        node->revision = m_revision;
+    }
+    // The reference player presents the N64 aperture as 4:3. Scanout row
+    // count can be one field high and is no substitute for display geometry.
+    const QSizeF fitted = QSizeF(4, 3).scaled(boundingRect().size(), Qt::KeepAspectRatio);
+    node->image->setRect(QRectF(QPointF((width() - fitted.width()) / 2,
+                                       (height() - fitted.height()) / 2), fitted));
+    return node;
+}
+
+void GameView::geometryChange(const QRectF &geometry, const QRectF &oldGeometry)
+{
+    QQuickItem::geometryChange(geometry, oldGeometry);
+    if (geometry.size() != oldGeometry.size())
+        update();
+}
+
+bool GameView::windowFocused() const
+{
+    // Active window groups can include a transient that receives the keys.
+    return window() && QGuiApplication::focusWindow() == window();
+}
+
+QString PlayerModel::bindKey(int index, int key)
+{
+    if (phase() != Paused || pending() != None)
+        return tr("Pause the game before changing keys.");
+    const auto error = m_keyboard.bind(index, key);
+    emit keyLabelsChanged();
+    return error;
+}
+
+QString PlayerModel::resetKeys()
+{
+    if (phase() != Paused || pending() != None)
+        return tr("Pause the game before changing keys.");
+    const auto error = m_keyboard.reset();
+    emit keyLabelsChanged();
+    return error;
+}
+
+void GameView::sendKeys()
+{
+    const bool focused = windowFocused();
+    const bool active = m_player && focused && hasActiveFocus()
+        && m_player->phase() == PlayerModel::Playing && m_player->pending() == PlayerModel::None;
+    if (!active)
+        m_heldKeys.clear();
+    if (m_player) {
+        std::uint32_t mask = 0;
+        for (int bit : std::as_const(m_heldKeys))
+            mask |= std::uint32_t{1} << bit;
+        m_player->keys(mask, active, focused);
+    }
+}
+
+void GameView::handleKey(QKeyEvent *event, bool pressed)
+{
+    // A modifier change can change the logical key before release. Track
+    // physical presses when available, keeping keypad aliases independent.
+    const quint64 id = event->nativeScanCode()
+        ? (quint64{1} << 32) | event->nativeScanCode()
+        : quint64(event->key()) | (event->modifiers() & Qt::KeypadModifier);
+    const int bit = m_player ? m_player->keyBit(event->key()) : -1;
+    if (pressed ? bit < 0 || (event->modifiers() & ~Qt::KeypadModifier) : !m_heldKeys.contains(id)) {
+        event->ignore();
+        return;
+    }
+    if (!event->isAutoRepeat()) {
+        if (pressed)
+            m_heldKeys.insert(id, bit);
+        else
+            m_heldKeys.remove(id);
+        sendKeys();
+    }
+    event->accept();
+}
+
+void GameView::keyPressEvent(QKeyEvent *event) { handleKey(event, true); }
+void GameView::keyReleaseEvent(QKeyEvent *event) { handleKey(event, false); }

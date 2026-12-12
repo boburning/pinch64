@@ -179,7 +179,7 @@ pub fn clear_z(rdp: &mut Rdp, address: u32, pixels: u32) {
 }
 
 /// An RGBA 5/5/5/1 pixel without its coverage bit.
-pub fn rgb5(r: u16, g: u16, b: u16) -> u16 {
+pub const fn rgb5(r: u16, g: u16, b: u16) -> u16 {
     r << 11 | g << 6 | b << 1
 }
 

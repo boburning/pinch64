@@ -49,6 +49,12 @@ skipped.
 
 ## Reproduce
 
+Check the parser, round handling and host deadlines without building the ROM:
+
+```sh
+python3 -I -B -m unittest discover -s conformance/nemu64-test
+```
+
 Requirements: the nemu64-test toolchain (the nightly pinned in its
 `rust-toolchain.toml`, with `rust-src`), and `nust64` 0.4.1 on `PATH`
 (`cargo +stable install nust64 --version 0.4.1 --locked`). You also need a
@@ -64,8 +70,25 @@ python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch
 diff conformance/nemu64-test/baseline.json /tmp/nemu64-walk/baseline.json
 ```
 
-The walk also writes the ROM's full text to `output.txt` and the stops found
-so far to `skips.json`. `--resume` starts from that `skips.json`, so an
+Use a fresh output directory for each walk. Each readable report updates
+`output.txt` with the ROM's IS-Viewer text before checking the outcome.
+A failed rebuild or host timeout leaves that last report available.
+`skips.json` records attributed guest stops, including exhausted field
+budgets. Running a test already in the skip set ends the walk with a
+no-progress error. Build failures, malformed reports, renderer errors and
+host timeouts do not add guest skips. Only a completed walk produces a
+new baseline.
+
+Each locked Cargo build has a 600-second host deadline and each Pinch64
+invocation has 300 seconds. Set `--build-timeout` and `--run-timeout` in
+positive whole seconds for the host in use. The independent `--fields`
+budget is in guest execution requests. On timeout the walker reports the
+phase and the last 2 KiB of each captured stream. On POSIX it terminates
+the new process group. Windows requests tree termination with taskkill
+and falls back to stopping the leader. Windows cleanup and detached
+descendants remain unqualified.
+
+`--resume` starts from that `skips.json`, so an
 interrupted walk can continue, and a finished one can be parsed again in one
 round. Resume only with the same Pinch64 binary: a newer one may no longer
 stop at a recorded test, so a refresh is always a full walk.

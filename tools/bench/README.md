@@ -2,9 +2,9 @@
 
 Reproducible headless measurements of guest execution speed for the
 reference session ([M3-07 #10](https://github.com/boburning/pinch64/issues/10)).
-Full speed is about 59.83 NTSC fields per second: 3,094 VI clocks per line
-and 263 lines at 48,681,818 Hz, with about 1,567,040 guest ticks per field
-at 93.75 MHz.
+The guest clock runs at 93.75 MHz. The benchmark cartridges generate about
+59.83 NTSC VI fields per guest second (3,094 VI clocks per line and 263 lines
+at 48,681,818 Hz). Other VI configurations can produce different rates.
 
 ## Cartridges
 
@@ -26,27 +26,91 @@ build them.
 
 ## Compare builds
 
+Create a fresh directory for the fixture, binaries and results. Set
+`comparison` to its absolute path and keep it for both builds.
+
 ```sh
-python3 -I tools/bench/roms.py /tmp/bench
-cargo build --locked --release -p pinch64-headless
-cp target/release/pinch64 /tmp/candidate   # and a base build the same way
-python3 -I tools/bench/bench.py --runs 4 /tmp/bench/compute.z64 /tmp/base /tmp/candidate
+comparison=$(mktemp -d)
+python3 -I tools/bench/roms.py "$comparison"
 ```
 
-`bench.py` rotates the build order each round and reports each build's
-best wall time as fields/s, as a multiple of full speed and as guest
-ticks per second. A tick is one retired instruction, or one tick that
-idle-loop skipping passed over, so the idle image's tick rate is not an
-instruction rate. It exits with status 1 when any run's standard output
-differs from the first build's, so a change meant only for speed fails
-if it changes guest behavior. Pass more `cartridge run` options in the
-`--arg=` form, for example `--arg=--memory --arg=0x300000:8` on the idle
-image. The idle image finishes 120 fields in well under a second, so give
-it `--fields 3000` or more.
+Run this block from the root of each clean checkout. Set `label=base`
+in the base checkout and `label=candidate` in the candidate checkout.
+Explicitly select the native Rust target and anchor both Cargo output
+directories to the checkout. Keep each checkout and its build directories
+idle until its copy finishes.
 
-Shared and virtual hosts are noisy. Alternate builds, use the best of
-several runs, and treat differences under about 5% as noise. Record the
-host, OS, toolchain, both commits and the command with any result.
+```sh
+label=base
+(
+  set -eu
+  output="$comparison/$label"
+  mkdir "$output"
+  build_dir="$PWD/target/bench"
+  host=$(rustc --print host-tuple)
+  CARGO_BUILD_BUILD_DIR="$build_dir" cargo build --locked --release \
+    --target "$host" --target-dir "$build_dir" -p pinch64-headless --bin pinch64
+  cp "$build_dir/$host/release/pinch64" "$output/pinch64"
+  git rev-parse HEAD > "$output/commit"
+  (cd "$output" && sha256sum pinch64 > SHA256SUMS)
+)
+```
+
+The copy and its recorded checksum follow a successful build. After a
+failure or interruption, retry in a fresh comparison directory if the
+artifact directory already exists. Check both copies against the recorded
+checksums before comparing them.
+
+```sh
+(cd "$comparison/base" && sha256sum -c SHA256SUMS) &&
+(cd "$comparison/candidate" && sha256sum -c SHA256SUMS) &&
+python3 -I tools/bench/bench.py --runs 4 "$comparison/compute.z64" \
+  "$comparison/base/pinch64" "$comparison/candidate/pinch64"
+```
+
+`bench.py` rotates build order each round and uses the best wall time for
+each build. It counts completed VI fields and compares guest ticks per
+wall second to the nominal guest clock. Guest ticks include stalls and
+idle advancement. A request that ends without a field counts only
+toward the request total. This measures unpaced execution from boot.
+Presentation cadence and sustained gameplay need separate measurements.
+
+For unattended comparisons, save the per-round wall times and set a host
+timeout for each cartridge invocation.
+
+```sh
+python3 -I tools/bench/bench.py --fields 15 --runs 4 --timeout 30 --format json \
+  "$comparison/compute.z64" "$comparison/base/pinch64" \
+  "$comparison/candidate/pinch64" > "$comparison/compute-comparison.json"
+```
+
+The version 1 `pinch64-throughput-benchmark` result includes the common guest
+progress and each build's executable SHA-256, wall-clock seconds in round
+order, best time, and rates from that best time. Both modes interpret build
+arguments as file paths, including bare filenames in the current directory.
+They hash the executable files outside the measured interval and require the
+same hashes after the last sample. Use the staged copies for the entire run
+and match the reported hashes to the recorded build hashes. A changed
+executable, timeout, failed invocation, or different guest report exits nonzero
+and leaves no summary on stdout. Choose a host timeout for the workload.
+
+This command compares builds of the same reference workload. Builds must emit
+equivalent version 2 JSON cartridge reports with positive guest-time progress.
+For reference/native comparisons, use the
+[native CPU diagnostic](../../docs/TESTING.md#opt-in-cranelift-cpu-diagnostic).
+Native reports include engine counters and compilation timings, which this
+benchmark's equivalence check compares literally. The comparison excludes the executable version and host
+OS/architecture fields. The runner reserves `--format` for the report. A
+successful `--until-output` run can stop early, including on a request that
+found the marker and then halted. The benchmark reports that halt separately.
+Pass additional `cartridge run` options in the `--arg=` form, for example
+`--arg=--memory --arg=0x300000:8` on the idle image. The idle image finishes
+120 fields in well under a second, so give it `--fields 3000` or more.
+
+Shared and virtual hosts are noisy. Run the same executable twice under
+different build labels to estimate the spread before interpreting a difference.
+Alternate builds and retain the round samples. Record the host, OS, toolchain,
+both commits and the command with any result.
 
 Retail titles need rendering to get past their first RDP command:
 `--features rdp` on the build and `--render` on the run. Keep private ROMs
@@ -55,16 +119,253 @@ and raw retail output out of shared evidence, as the
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
 
+## Fixed-work RDPQ comparison
+
+Use the [fixed-work patch](rdpq-fixed-work.patch) to compare applications
+on a common rendered workload. It keeps libdragon's seeded tile atlas and
+sprite in one pose at 320×240 RGBA16. The guest completes 16 warmup draws
+and 240 measured draws. At the end of each phase it reads a known pixel from
+uncached guest RDRAM after the DP SyncFull interrupt. The expected RGBA5551
+values are `07c1` for green and `f801` for red. These literal checks catch a
+failure to render or to make the completed stamp visible to the guest.
+
+Use a fresh libdragon checkout and an installed SDK built from
+[`98154dafd5ac50e74ee09a5de1035d24a53f54f0`](https://github.com/n64brew/libdragon/tree/98154dafd5ac50e74ee09a5de1035d24a53f54f0).
+From the libdragon checkout, with `pinch64` set to the absolute path of this
+repository and `N64_INST` set to the SDK, run the existing example build.
+[Pinned SDK build script](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/tools/build-toolchain.sh)
+
+```sh
+(
+  set -eu
+  test "$(git rev-parse HEAD)" = 98154dafd5ac50e74ee09a5de1035d24a53f54f0
+  git apply --whitespace=error-all "$pinch64/tools/bench/rdpq-fixed-work.patch"
+  make -C examples/rdpqdemo N64_INST="$N64_INST"
+  sha256sum examples/rdpqdemo/rdpqdemo.z64
+)
+```
+
+The measured ROM built with the pinned SDK and GCC 16.2.0 had SHA-256
+`39f03e4236c5f1642205b3606989ad45d649c201239082b2cea4f14ecbefab20`.
+The original RDPQ Demo retains its upstream authorship and terms. The
+Pinch64 comparison additions are GPL-3.0-or-later. The checkout supplies
+the upstream example and its assets. [Example source](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/examples/rdpqdemo/rdpqdemo.c) ·
+[Upstream license](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/LICENSE.md)
+
+Build `pinch64` with the `rdp` feature and run it with a bounded request
+budget and the exact DONE marker. Supply the same generated image and
+8 MiB guest memory to each comparison participant.
+
+```sh
+pinch64 cartridge run examples/rdpqdemo/rdpqdemo.z64 \
+  --render --expansion-pak --fields 400 --is-viewer --format json \
+  --until-output 'P64 RDPQ DONE frames=240 sample=f801'
+```
+
+Require a completed run with no halt, zero `is_viewer.dropped`, and the
+following exact ordered lines starting with `P64 RDPQ ` in `is_viewer.output`.
+The retained upstream RDPQ debug instrumentation is part of the measured work
+and can emit its own lines between the markers.
+
+```text
+P64 RDPQ BOOT
+P64 RDPQ READY warmup=16 sample=07c1
+P64 RDPQ DONE frames=240 sample=f801
+```
+
+For a negative control, change only the warmup call's expected pixel to
+`0x07c0`. The ROM should emit `P64 RDPQ FAIL phase=warmup sample=07c1` before
+READY. A FAIL or missing DONE leaves the timing sample unqualified.
+
+Use a common monotonic clock and live marker capture to time READY to DONE.
+Record each application's effective renderer, memory and pacing settings.
+The headless command above returns the marker stream in its final report.
+Its whole-process timing includes boot and report assembly. The guest draw
+count describes the fixed work. Host presentation and endpoint latency
+require their own observations. [Qualified paced comparison](https://github.com/boburning/pinch64/issues/40#issuecomment-7636699719) ·
+[Headless renderer attribution](https://github.com/boburning/pinch64/issues/40#issuecomment-7637372559)
+
+## Profile-guided builds on Windows
+
+Use Rust host profile-guided optimization (PGO) to compare Windows x64 MSVC
+release builds of the rendered headless executable. Open a dedicated x64 Visual
+Studio Developer PowerShell in the checkout for all the blocks below. Close
+that shell before returning to ordinary builds. Initialize the renderer
+submodule and install `llvm-tools-preview` for the checkout's pinned Rust toolchain.
+The explicit Cargo target keeps instrumentation out of host build scripts.
+[Rust PGO workflow](https://doc.rust-lang.org/rustc/profile-guided-optimization.html)
+
+```powershell
+git submodule update --init third_party/parallel-rdp-standalone
+rustup component add llvm-tools-preview
+
+$target = 'x86_64-pc-windows-msvc'
+$profdata = Join-Path (rustc --print sysroot) "lib\rustlib\$target\bin\llvm-profdata.exe"
+$work = Join-Path (Resolve-Path .).Path ('target\pgo-' + [guid]::NewGuid().ToString('N'))
+$raw = Join-Path $work 'raw'
+[IO.Directory]::CreateDirectory($raw) | Out-Null
+$env:RUSTFLAGS = $null
+$env:LLVM_PROFILE_FILE = $null
+
+function Build-PgoArm([string] $name, [string[]] $profileFlags = @()) {
+    $env:CARGO_TARGET_DIR = Join-Path $work $name
+    $env:CARGO_BUILD_BUILD_DIR = $env:CARGO_TARGET_DIR
+    # Keep a nonempty encoded flag list so all arms use the same Cargo flag precedence.
+    $flags = @('--cfg=pinch64_host_pgo_bench') + $profileFlags
+    $env:CARGO_ENCODED_RUSTFLAGS = [string]::Join([char]31, $flags)
+    cargo build --locked --release --target $target -p pinch64-headless --features rdp
+    if ($LASTEXITCODE -ne 0) { throw "Build failed for $name" }
+}
+
+Build-PgoArm 'stock'
+Build-PgoArm 'instrumented' @("-Cprofile-generate=$raw")
+$stock = Join-Path $work "stock\$target\release\pinch64.exe"
+$instrumented = Join-Path $work "instrumented\$target\release\pinch64.exe"
+python -I tools/bench/roms.py (Join-Path $work 'roms')
+foreach ($name in 'compute', 'mapped', 'tone', 'idle') {
+    $env:LLVM_PROFILE_FILE = Join-Path $raw "$name-%m-%p.profraw"
+    $rom = Join-Path $work "roms\$name.z64"
+    python -I tools/bench/bench.py --runs 1 --fields 45 --arg=--memory --arg=0:4194304 $rom $stock $instrumented
+    if ($LASTEXITCODE -ne 0) { throw "Training comparison failed for $name" }
+}
+```
+
+The measured corpus also used `examples/rdpqdemo/rdpqdemo.z64` (52 requests)
+and `examples/audioplayer/audioplayer.z64` (85 requests) from the same
+[libdragon revision](https://github.com/n64brew/libdragon/commit/98154dafd5ac50e74ee09a5de1035d24a53f54f0).
+Compare stock and instrumented with `--arg=--render` and give each image its own
+`LLVM_PROFILE_FILE` pattern in the same directory. For Audio Player also pass
+`--arg=--input` and the path to this input script as a second `--arg`. The
+Audio Player run captured 42,014 PCM frames. [Fixture hashes and measurement record](https://github.com/boburning/pinch64/issues/10#issuecomment-7631067026)
+
+```text
+0 0x0000 0 0
+10 0x1000 0 0
+16 0x0000 0 0
+25 0x8000 0 0
+35 0x0000 0 0
+50 0x8000 0 0
+55 0x0000 0 0
+end 160
+```
+
+```powershell
+$env:LLVM_PROFILE_FILE = $null
+$merged = Join-Path $work 'merged.profdata'
+& $profdata merge -o $merged $raw
+if ($LASTEXITCODE -ne 0) { throw 'Profile merge failed' }
+& $profdata show --all-functions --counts $merged |
+    Select-String -Pattern 'Machine3run|VectorUnit7execute' -Context 0,3
+Build-PgoArm 'optimized' @("-Cprofile-use=$merged", '-Cllvm-args=-pgo-warn-missing-function')
+$optimized = Join-Path $work "optimized\$target\release\pinch64.exe"
+Get-FileHash -Algorithm SHA256 $stock, $optimized, $merged
+```
+
+Keep raw and merged profiles local. Time the stock and profile-use executables
+on inputs held out from training. Use `bench.py --fields 60 --arg=--render
+--arg=--memory --arg=0:4194304` with `examples/rspqdemo/rspqdemo.z64` from the
+same libdragon revision and the two executables. The training and holdout demo
+ROMs both have the header title `RSPQ Demo`. Match their paths and hashes
+before comparing. Record the profile and executable digests, workload,
+renderer, first-use cost and memory observations. Check the optimized executable
+with the training files absent. SDL and packaged Qt builds each need their
+own measurements.
+
+### Windows SDL profile training and holdout
+
+In a fresh shell and isolated benchmark checkout, apply the
+[startup and exit observation patch](sdl-pgo-observations.patch) before
+building any arms. Use the same patched runtime source for every arm.
+
+```powershell
+git apply --whitespace=error-all tools/bench/sdl-pgo-observations.patch
+if ($LASTEXITCODE -ne 0) { throw 'SDL observation patch did not apply' }
+$env:PINCH64_SDL_HOST_PROOF = '1'
+```
+
+Reuse the setup through the `Build-PgoArm` definition in a fresh work
+directory. Change its Cargo package to `pinch64-desktop`, keep
+`--features rdp` and the explicit MSVC target, and use
+`pinch64-desktop.exe` in each arm's release directory. Build the stock and
+instrumented arms with the same flags as above. The SDL build uses profiles
+collected on its own cartridge path.
+
+Stage copies of the same six public training inputs and use the request
+counts above. Use the original libdragon examples from the pinned revision.
+Pass `--input $audioInput` only for Audio Player, with `$audioInput` pointing
+to the script above. From a separate output directory for each run, launch
+the selected executable with `--cartridge --scale 1 --frames $requests $rom`.
+Use absolute executable, ROM, input and profile paths. Keep normal pacing
+and the same effective GPU, RDRAM mode, SDL presentation and audio drivers
+in every arm. The measured host used `SDL_VIDEO_DRIVER=windows` and
+`SDL_AUDIO_DRIVER=wasapi` with the host Block and Tile overrides unset.
+
+For every accepted launch, require a successful process exit,
+`p64-sdl-exit requests=$requests reason=frames`, and matching effective
+configuration in the `p64-sdl-window` and `p64-sdl-rdp` startup lines.
+Reject any guest halt or renderer or audio fallback, including during
+lean profile generation and timing.
+
+For a correctness pair on each input, add `--trace fields.trace
+--audio-dump guest.pcm --screenshot final.bmp` to both the stock and
+instrumented launches. Require exactly the requested number of trace rows
+and byte equality for all three artifacts. Direct profiles from these
+instrumented proof runs to a separate directory outside `$raw`. For each
+input, run the instrumented executable again at the same request limit
+with the capture flags omitted, and use a distinct `LLVM_PROFILE_FILE`
+pattern under `$raw` as above. Use the existing merge step with only those
+lean profiles. Check for live counts in `Machine::run`, the SDL cartridge
+entry, and `Sound::play` before building the profile-use arm.
+
+With the staged training inputs and profiles absent from their original
+paths and `LLVM_PROFILE_FILE` unset, repeat the stock and profile-use
+correctness pair on `examples/rspqdemo/rspqdemo.z64` from the same libdragon revision
+(SHA-256 `b8d8bc04465fcc1abcfdc2806928a4e0eb22e1507d1fade62e0fe798812dfe53`).
+Use `--cartridge --scale 1 --frames 60 $rom` with the same capture flags.
+In separate timing runs, use that 60-request invocation plus
+`--no-pacing`, with the capture flags omitted. Measure whole-process time
+with a monotonic clock. Include repeated stock/stock pairs and alternate
+the launch order of stock/profile-use pairs.
+
+The measured SDL builds used this patch. On the Radeon RX 9070 XT they used
+imported 4 MiB RDRAM, a 320×240 Direct3D 11 window and WASAPI. The 60-request
+holdout traces and final images matched exactly. Both holdout PCM dumps
+were empty. Median paired savings were 0.291 s stock-first and 0.311 s
+profile-use-first, with a maximum absolute stock/stock difference of
+0.021 s. These measurements cover unpaced public RSPQ whole-process time.
+Paced retail audio and presentation remain separate qualification.
+[Native SDL measurement and executable hashes](https://github.com/boburning/pinch64/issues/10#issuecomment-7638695294)
+
 ## Profile
 
-On Linux, `perf` works without hardware counters:
+First build a release executable with source line information.
 
 ```sh
 CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --locked --release -p pinch64-headless
-perf record -g -o compute.data target/release/pinch64 cartridge run --fields 60 /tmp/bench/compute.z64
-perf report -i compute.data --no-children --sort symbol
-perf report -i compute.data --no-children --sort srcline
 ```
 
-The reference loop inlines into `Machine::run`, so use `--sort srcline` to
-split it.
+On Linux with access to perf events, sample user-space CPU time with a software
+event and read the report in a terminal. The reference loop inlines into
+`Machine::run`. Sort by source line to break that total down. Use the profile to
+locate the cost and take throughput measurements in a separate unprofiled run.
+[perf record](https://man7.org/linux/man-pages/man1/perf-record.1.html)
+
+```sh
+perf record -e cpu-clock:u --call-graph dwarf -o /tmp/bench/compute.data -- \
+  target/release/pinch64 cartridge run --fields 60 /tmp/bench/compute.z64
+perf report --stdio -i /tmp/bench/compute.data --no-children --sort symbol
+perf report --stdio -i /tmp/bench/compute.data --no-children --sort srcline
+```
+
+If perf events are unavailable, as on some WSL and cloud hosts, GNU binutils
+`gprofng` can use clock sampling and print an offline function breakdown.
+This covers CPU time. Cache misses, GPU execution, and presentation latency
+need separate measurements. [GNU gprofng](https://www.sourceware.org/binutils/docs/gprofng.html)
+
+```sh
+gprofng collect app -o /tmp/bench/compute.er \
+  target/release/pinch64 cartridge run --fields 60 /tmp/bench/compute.z64
+gprofng display text -limit 15 -functions /tmp/bench/compute.er
+gprofng display text -source '<pinch64_core::machine::Machine>::run' \
+  /tmp/bench/compute.er > /tmp/bench/compute-source.txt
+```

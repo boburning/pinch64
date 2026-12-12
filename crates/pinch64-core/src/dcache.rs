@@ -41,6 +41,12 @@ impl DataLine {
         layout.unanswered(backing, LINE_BYTES).then_some(true)
     }
 
+    #[cfg(feature = "native-cpu")]
+    pub(crate) fn native_bytes(&mut self, written: bool) -> &mut [u8; LINE_BYTES] {
+        self.dirty |= written;
+        &mut self.data
+    }
+
     pub(crate) fn read<const WIDTH: usize>(&self, physical: PhysicalAddress) -> [u8; WIDTH] {
         self.read_bytes(physical, WIDTH)
             .try_into()
@@ -75,6 +81,15 @@ impl Default for DataCache {
 impl DataCache {
     fn index(address: VirtualAddress) -> usize {
         (address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
+    }
+
+    pub(crate) fn hit_mut(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+    ) -> Option<&mut DataLine> {
+        let line = &mut self.lines[Self::index(address)];
+        line.matches(physical).then_some(line)
     }
 
     /// The stall PClocks that [`Self::line`] incurs at `physical`: a fill on a

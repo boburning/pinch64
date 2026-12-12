@@ -1,11 +1,16 @@
 # Dependencies and provenance
 
-[Adopted inputs](#adopted-inputs) records what the M0 workspace actually uses:
-its Cargo graph and policy check, toolchain and native inputs, fixtures, and
-network requirements. The [development guide](DEVELOPMENT.md#bootstrap-and-build-inputs)
-owns the setup commands. The remaining sections describe the selection workflow,
-planned integrations, and candidates. [Updates and verification](#updates-and-verification)
-owns the standing maintenance workflow.
+This guide records dependency decisions, integration obligations, and provenance.
+Manifests and lockfiles own resolved versions. [Development](DEVELOPMENT.md#bootstrap-and-build-inputs)
+owns setup commands.
+
+| Task | Start here |
+| --- | --- |
+| Reuse or select a dependency | [Selection workflow](#agent-workflow), [integration ownership](#ownership-and-supported-integration) |
+| Check a build or fixture input | [Cargo graph](#cargo-graph), [toolchain and native inputs](#toolchain-and-inputs-outside-cargo), [fixture provenance](#fixtures-and-diagnostic-inputs) |
+| Change paraLLEl-RDP | [Pinned revision, build and boundary](#parallel-rdp-integration), [architecture contract](ARCHITECTURE.md#graphics-restore-and-persistence) |
+| Review an earlier evaluation | [Candidates and experiment records](#candidates-at-their-first-use) |
+| Review an update or alert | [Triage](#triage-and-ownership), [automation coverage](#automation-coverage), [verification](#research-improve-and-deliver) |
 
 Choose dependencies to reduce the engineering Pinch64 must own while preserving
 its machine, host, privacy, and distribution contracts. Evaluate maintenance,
@@ -60,7 +65,10 @@ Adapters should enforce meaningful domain policy, lifetimes, errors, bounds, or
 platform isolation. Direct use of a utility API is acceptable. Avoid wrappers
 that merely rename upstream APIs and speculative universal plugin frameworks.
 Guest timing, memory visibility, snapshot compatibility, execution exits, and
-safe code retirement remain Pinch64 responsibilities.
+safe code retirement remain Pinch64 responsibilities. Use workspace dependency declarations for versions
+and common features shared by multiple crates. Select dependencies in each owning
+crate and keep its optional integrations explicit. Cargo features are additive,
+so a shared feature declaration applies to every inheriting use.
 
 Apply [limits and change boundaries](ARCHITECTURE.md#limits-and-change-boundaries)
 when upstream types, enums, identifiers or capacities meet a shared domain,
@@ -79,8 +87,65 @@ do not enforce a dependency-count ceiling or treat every duplicate as a defect.
 ## Adopted inputs
 
 The manifests and `Cargo.lock` own resolved versions and crates.io checksums.
-This section adds what they do not record. It was assessed on the M0-04 graph
-(PR #56); update it with each adopted input.
+This section adds ownership, purpose, and provenance. The inventory began with
+the M0-04 graph (#56) and includes later adoptions. Dated graph observations
+apply to their recorded inputs.
+
+### Agent workflow inputs
+
+The instruction-only [repository skills](SKILLS.md) include a narrowed Qt QML
+adaptation. Its [source and license fingerprints](../tools/skills/provenance.json)
+pin the reviewed upstream revision; the complete BSD-3-Clause notice travels
+with both discovery copies. No upstream executable components are adopted.
+The [candidate assessment](audits/2026-12-11-agent-skills.md) records other
+dispositions. Use normal reviewed updates; skill instructions are not trusted
+merely because they come from an official or popular collection.
+
+### Standalone ZIP loading
+
+`pinch64-host` uses the MIT-licensed `zip` 9.9.0 iterator to walk the central
+directory without materializing it or collapsing duplicate names. Its unstable
+iterator API requires the exact version pin. The resolved path uses `flate2`
+and Rust `zlib-rs` for Deflate, with explicit stream-end and byte-count
+checks. `crc32fast` verifies each eligible cartridge's decoded CRC.
+Other compression methods and encryption
+features are disabled. The standalone Cargo targets enable this host capability
+by default. The headless diagnostic, libretro core and Android shell keep their
+existing delivery contracts. No native compression library or process is needed.
+See the [loading contract](ARCHITECTURE.md#local-cartridge-content-preparation).
+
+### Native Qt player
+
+The player uses the public Qt 6.12 SDK, starting at 6.12.1, for Qt Base
+(Core, GUI, Widgets and platform support) and Qt Declarative (QML, Quick,
+Quick Controls, Layouts and Dialogs). Qt SVG supports the optional local SVG
+wordmark. CMake owns Qt
+discovery, QML compilation/resources and the native deployment script. The
+default Cargo workspace, libretro and headless builds do not require a Qt SDK.
+See the [player build](../frontend/qt/README.md) for exact scope and commands.
+
+Use publicly available builds with an active security update path. The first
+player's Qt 6.8.3 evidence is historical at that SDK. Later patches in its LTS
+series require commercial access. The Qt Company publishes 6.12.1 for
+open-source use and lists fixes for affected Qt Base and Declarative components.
+Follow the [published security advisories](https://www.qt.io/security-advisories)
+and qualify the next public patch or series against the existing player workflow
+as maintenance coverage changes. Commercial LTS dates do not set the public
+patch availability for Pinch64.
+
+The player links ordinary Qt shared libraries and plugins. Qt provides LGPLv3
+terms for the applicable modules, subject to the terms and third-party notices
+of the exact redistributed files. M5-05 owns the corresponding Qt/application
+source and license delivery, replacement of shared libraries, third-party
+notices and runtime/plugin inventory for a public package. The local staging
+command is for integration testing. See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations).
+
+CXX-Qt's [CMake integration](https://kdab.github.io/cxx-qt/book/getting-started/5-cmake-integration.html)
+generates Rust-defined QObjects and binds Qt types. The first player keeps Qt
+objects and images in Qt and exchanges a small typed snapshot, commands and
+borrowed frame bytes with Rust. This uses the existing C ABI toolchains and
+keeps CXX-Qt off the build until a real Qt-bound Rust API needs it. Reassess if
+the boundary expands enough that generated bindings would remove manual code.
 
 ### Cargo graph
 
@@ -88,11 +153,12 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
+| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless`, `pinch64-desktop` | Typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result` and `pinch64-cartridge-run` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
-| `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard, gamepads and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
-| `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
+| `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
+| `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
@@ -108,7 +174,27 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   architecture-specific Rust intrinsics and inline assembly (for example
   `src/sha256/loongarch64_asm.rs`), compiled by `rustc` for the matching target.
   Command, encoding and UI crates stay in the adapter.
-- **SDL3 native build (desktop only).** `sdl3-sys` (`links = "SDL3"`) builds
+- **Core test dependency.** [Proptest](https://github.com/proptest-rs/proptest)
+  1.12 (MIT OR Apache-2.0) gives the cartridge normalization cases bounded
+  generation and shrinking. Only `pinch64-core` tests depend on it. Enable
+  `std` for the test runner and leave default process isolation, timeouts and
+  bit sets disabled. Its test graph includes Rand, regex syntax, and number
+  and array support. It is absent from normal and build dependency edges.
+- **Host file identity.** `pinch64-host` uses the previously locked
+  [same-file](https://github.com/BurntSushi/same-file) 1.0.6 crate (MIT or Apache-2.0)
+  to compare existing diagnostic files by identity, including hard links.
+  This adds a direct host edge and does not change the selected version.
+- **Opt-in CPU compilation.** `pinch64-native` uses Cranelift's module for
+  allocation, linking, finalization and executable-memory release. Pinch64
+  owns the generated function's signature and borrowed register/cache inputs.
+  The direct Cranelift family uses published commit
+  `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`; native build and runtime inputs
+  include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
+  platform allocation APIs and the Wasmtime instruction-cache coherence helper.
+  Keep the notices in each published package when redistributing the diagnostic.
+  The reference headless build uses neither the optional native crate nor the
+  Cranelift graph. No Wasmtime runtime or persistent cache is included.
+- **SDL3 native build (desktop diagnostic and Qt player).** `sdl3-sys` (`links = "SDL3"`) builds
   the SDL 3.4.22 sources vendored in `sdl3-src` with CMake through the `cmake`
   and `cc` crates. The binary links SDL's static library; CMake also produces
   the shared library and the `SDL3_test` archive there, which nothing links.
@@ -133,9 +219,12 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   [`ci.yml`](../.github/workflows/ci.yml) and prints SDL's effective
   configuration. Optional FriBidi, libthai and liburing support stays off
   because their headers are not installed. Ubuntu 24.04 has no SDL3 package,
-  so building from source is the supported route there. Only the desktop
-  adapter depends on this. The core, headless, host and libretro crates do not
-  link SDL.
+  so building from source is the supported route there. `pinch64-sdl` owns
+  the source build's feature selection and shared input and audio services.
+  Both desktop frontends depend on it. The Qt player resolves its own renderer
+  via `pinch64-host` and has no Cargo edge to the desktop diagnostic or its
+  CLI and JSON dependencies. The core, headless, host and libretro crates do
+  not link SDL.
 - **SDL3 vendored licenses.** SDL is Zlib. With this feature selection, the
   desktop binary links vendored `src/video/yuv2rgb` (BSD-3-Clause). SDL's
   SunPro-derived `src/libm` is compiled into a separate archive but not linked,
@@ -184,25 +273,23 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 - **Graphics boundary.** `pinch64-rdp` is a workspace member outside
   `default-members`. Only `pinch64-host`'s optional `rdp` feature depends on
   it, which the optional `rdp` features of `pinch64-desktop`,
-  `pinch64-headless` and `pinch64-libretro` forward; no workspace crate enables any of them by
-  default. Plain `cargo build` and `cargo test` therefore need no paraLLEl-RDP
-  submodule, C++ compiler or Vulkan; `--workspace`, `-p pinch64-rdp` and
-  `--features rdp` on any of these crates include it.
-- **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
-  (`Unlicense OR MIT`), `zmij` (`MIT`), `unicode-ident` (adds `Unicode-3.0`),
-  `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`), `rpkg-config` (adds
-  `Zlib`), `combine` and `bytes` (`MIT`), `walkdir`, `same-file` and
-  `winapi-util` (`Unlicense OR MIT`) and `rustc_apfloat`
-  (`Apache-2.0 WITH LLVM-exception`).
-  `r-efi` (UEFI targets only, via `cc` → `jobserver` → `getrandom`)
-  offers `MIT OR Apache-2.0 OR LGPL-2.1-or-later`.
-  The APFloat allowance is scoped to the adopted crate version.
+  `pinch64-headless` and `pinch64-libretro` forward; the Qt crate's opt-in
+  `player` feature also enables the host renderer. No workspace crate enables
+  these features by default. Plain `cargo build` and `cargo test` therefore
+  need no paraLLEl-RDP submodule, C++ compiler or Vulkan for the renderer;
+  `--workspace`, `-p pinch64-rdp`, the applicable `rdp` features, and the
+  Qt `player` feature include it.
+- **Licenses.** Use the resolved Cargo graph for package licenses and
+  [deny.toml](../deny.toml) for the Cargo license policy. The workspace uses
+  `GPL-3.0-or-later`. APFloat and applicable Cranelift/Wasmtime packages use
+  version-scoped `Apache-2.0 WITH LLVM-exception` allowances.
   [Apache-2.0 is compatible with GPLv3](https://www.gnu.org/licenses/license-list.html#apache2).
   The [LLVM exception](https://spdx.org/licenses/LLVM-exception.html)
   grants additional permissions for embedded code and GPLv2 linking.
   Preserve its license and notices with redistribution.
-  The workspace crates are GPL-3.0-or-later by contributor policy. No `[patch]`
-  or Cargo git source exists. Three files are derived.
+  M5-05 verifies the notices and corresponding source for the actual package,
+  including linked native code and runtime libraries. No `[patch]` or Cargo
+  git source exists. Three files are derived.
   `crates/pinch64-core/src/ipl2_checksum.rs` is described under
   [IPL2 bootcode checksum](#ipl2-bootcode-checksum).
   `crates/pinch64-libretro/src/sys.rs` holds bindgen declarations generated from the
@@ -216,15 +303,18 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   RTC and 64DD flags are dropped, the FlashRAM model names map to the one
   modeled device, and an `ED` declaration is checked first, with the same
   result as ares applying it afterwards.
-  The only third-party native source in the repository is the unpatched
-  paraLLEl-RDP submodule described below; cargo-deny does not scan it.
+  The paraLLEl-RDP submodule and its build-time patch are outside cargo-deny's
+  scan. See [paraLLEl-RDP integration](#parallel-rdp-integration).
 
 ### Policy check
 
 [`deny.toml`](../deny.toml) configures [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
 as the single advisory, license, source and ban check. It covers:
 
-- every target, not just the build host;
+- every target, not just the build host, with all workspace features enabled
+  (including the optional native CPU, renderer and Qt player integrations).
+  This checks the resolved Cargo graph; it does not qualify native binaries,
+  Qt modules, Android Gradle artifacts, or every feature combination;
 - RustSec vulnerability, unsound and unmaintained notices across the whole
   graph (`unsound` and `unmaintained` set to `all`; cargo-deny's default checks
   only direct dependencies), plus yanked crates;
@@ -238,7 +328,8 @@ as the single advisory, license, source and ban check. It covers:
   keeping path dependencies inside the workspace is contributor policy.
 
 Duplicate versions warn for investigation rather than being banned by count.
-The only license exception is the scoped APFloat expression above.
+The APFloat and Cranelift graphs use package-and-version exceptions for
+`Apache-2.0 WITH LLVM-exception` without a global allowance.
 Install the tool with
 `cargo install --locked cargo-deny@0.22.3` (MIT OR Apache-2.0) and run:
 
@@ -276,10 +367,11 @@ execution.
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
 | C++17 compiler (`g++`/`c++`) | Host packages (`build-essential`) | OS distribution | `pinch64-rdp` native build only |
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
+| Volk Vulkan loader | `vulkan-sdk-1.4.350.0` (`3ca312a`), MIT | Upstream release files committed in `crates/pinch64-rdp/native/volk` | Instance and device dispatch in `pinch64-rdp` |
 | Vulkan loader and driver | Runtime packages (`libvulkan1`, `mesa-vulkan-drivers` in CI) | OS distribution or GPU vendor | Running the `pinch64-rdp` fixtures; not needed to build |
 | JDK | 17 or later (OpenJDK 21.0.13 used) | OS distribution | Gradle and AGP for `android/`; Java 17 bytecode |
-| Gradle | Wrapper 9.9.3: `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256; the committed `gradle-wrapper.jar` matches the published `gradle-9.9.3-wrapper.jar.sha256` (`621008af…cdaf8`) | `services.gradle.org` | Building the Android app |
-| Android Gradle plugin, AndroidX, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; JUnit 4.13.2 and `kotlinx-coroutines-test` 1.9.0 for JVM tests (the coroutines version the AndroidX libraries bring, so the tests run the runtime the APK ships; when the AndroidX libraries bring a newer coroutines version, raise coroutines-test to match). Exact versions in `android/**/build.gradle.kts`; no Gradle lockfile yet | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
+| Gradle | Wrapper 9.9.4. `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256. The committed `gradle-wrapper.jar` matches the published `gradle-9.9.4-wrapper.jar.sha256` (`621008af…cdaf8`). | `services.gradle.org` | Building the Android app |
+| Android Gradle plugin, AndroidX, coroutines, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; `kotlinx-coroutines-android` and `kotlinx-coroutines-test` share one version declaration; JUnit 4.13.2 for JVM tests. Gradle locks the build-plugin and app dependency resolutions. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies). | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
 | Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries |
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
@@ -343,15 +435,117 @@ M2-05 ([#30](https://github.com/boburning/pinch64/issues/30)) owns this record.
 at `388d70f`, whose `COMMIT` file names upstream
 [parallel-rdp](https://github.com/Themaister/parallel-rdp/tree/1cecd042b2619bc505c12bfdc713808386f2b54d)
 `1cecd042b2619bc505c12bfdc713808386f2b54d` (2024-11-09, the latest upstream
-commit when pinned). The submodule is unpatched.
+commit when pinned). The submodule checkout stays at the export's pinned tree.
 
-- **Incorporated files.** The build compiles the sources named by the export's
+- **Incorporated files.** The build takes its source list from the export's
   `config.mk`: `parallel-rdp/*.cpp`, the listed Granite `vulkan/` and `util/`
-  files, and `volk/volk.c`, with the export's Khronos Vulkan headers. It embeds
+  files, and `volk/volk.c`. It uses the selected Volk files described below
+  with the export's Khronos Vulkan headers. It embeds
   the SPIR-V bank `crates/pinch64-rdp/generated/slangmosh.hpp`, regenerated
   from recorded inputs (see *Shader bank* below), not the export's own
   `parallel-rdp/shaders/slangmosh.hpp`. No `PARALLEL_RDP_SHADER_DIR` is
   defined, so no shader is compiled or loaded at run time.
+- **Continuation patch.** The Pinch64 renderer owner applies
+  [`continuation.patch`](../crates/pinch64-rdp/native/continuation.patch) with
+  Git to the staged export at build time. The three patched headers are
+  staged with LF line endings for Windows Git checkouts. The pinned API has
+  no way to carry the RDP primitive index, VI frame index and previous blank
+  flag across a rebuild. The patch exposes those values through the command
+  processor after draining the ring and excluding its idle callback. It changes no shader or
+  command semantics. Reassess it on each renderer pin update and remove it
+  when the selected upstream export can restore equivalent continuation.
+- **Texture-load tile state.** The build applies
+  [`texture-load-tile-state.patch`](../crates/pinch64-rdp/native/texture-load-tile-state.patch)
+  to the staged `rdp_renderer.cpp`. It records the tile bounds before texture
+  upload checks and keeps a single final descriptor for loads split into
+  multiple TMEM uploads. The canonical machine already records those bounds.
+  An authored COPY fixture checks the independently derived sampling origin
+  and unchanged TMEM after empty LoadTile, LoadBlock and LoadTLUT commands.
+  Reassess the patch on a pin update.
+  [Nintendo 64 Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
+- **Optional host import.** The staged
+  [host-import patch](../crates/pinch64-rdp/native/host-import.patch) lets
+  the shim disable import for a single processor when the device's import
+  alignment exceeds the caller's allocation guarantee. The upstream
+  mirror path still uses that caller's RDRAM. Compatible allocations
+  retain upstream import selection and its diagnostic environment option.
+- **Opt-in host texture uploads.** Load Block copies one aligned,
+  nonwrapping 16-bit zero-stride upload into TMEM, including the DXT word
+  swap. Load Tile copies aligned, nonwrapping RGBA16 uploads with at least
+  two rows, overlapping source spans and packed, disjoint TMEM rows. An odd
+  destination row exchanges the two 32-bit words in each group of four
+  texels. Both paths use the pinned renderer's normalized upload descriptor
+  and retain ordinary tile updates and FIFO publication. Each requires
+  native scale, imported coherent RDRAM, a coherent TMEM mapping and a
+  successful tracked GPU retirement since the last scanout, rebuild or
+  unknown work. Other cases use Vulkan.
+  `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE` independently select
+  the two paths. Mode `1` enables the named copy and mode `2` also reports
+  its count at renderer teardown. The default `0` uses Vulkan. Review the
+  normalized upload and retirement conditions on each renderer pin update.
+  [Block patch](../crates/pinch64-rdp/native/host-texture-block.patch) ·
+  [Tile patch](../crates/pinch64-rdp/native/host-tile-overlap.patch) ·
+  [Granite allocation patch](../crates/pinch64-rdp/native/host-texture-allocation.patch) ·
+  [RDP word interleave](https://hcs64.com/files/RDP_COMMANDS.pdf#page=9) ·
+  [Vulkan host-write ordering](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-submission-host-writes)
+- **VI staging allocation.** The pinned scanout helper can receive an empty
+  Vulkan staging handle. The
+  [staged patch](../crates/pinch64-rdp/native/vi-staging-allocation.patch)
+  reports allocation failure before submitting the readback copy. The shim
+  passes the failure through its existing allocation error. Blank scanout
+  still returns an empty successful frame. Remove the patch when the
+  selected export reports the same staging failure safely.
+- **Host readback invalidation.** The pinned Granite allocator ignores the
+  result of `vkInvalidateMappedMemoryRanges`. The
+  [checked readback patch](../crates/pinch64-rdp/native/checked-readback.patch)
+  lets VI staging and the [snapshot mappings](../crates/pinch64-rdp/native/snapshot-readback.patch)
+  return null on failure. The shim reports an internal renderer error before
+  copying pixels, reading TMEM or transferring hidden RDRAM in either direction.
+  The [visible RDRAM patch](../crates/pinch64-rdp/native/rdram-readback.patch)
+  checks imported pages directly and checks both data and mask for each
+  mirrored copy. A failed copy leaves a permanent error on that renderer.
+  The worker still releases page counters and signals the timeline so the
+  caller can retire the renderer. Optional upstream dump and debug reads
+  remain unchecked. Remove the patches when the export propagates these
+  failures to the host without blocking teardown.
+- **Host write publication.** The [flush patch](../crates/pinch64-rdp/native/host-flush.patch)
+  returns the result of `vkFlushMappedMemoryRanges` through Granite and the
+  command processor for imported RDRAM and hidden RDRAM host access.
+  The shim keeps guest commands blocked after a failed flush. Retire the
+  renderer because host writes may already have changed the mapped bytes.
+  Other internal upload paths still ignore the status. Remove the patch when
+  the pinned export reports host publication errors to both callers.
+- **Empty render-pass attachments.** The build stages Granite's Vulkan sources
+  and applies the
+  [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
+  It skips array copies at zero count, where Vulkan permits null color and
+  input attachment pointers. A native UBSan build reported the null input
+  pointer in the authored VI scanout fixture. Reassess the guards on a
+  Granite update. [Vulkan subpass contract](https://docs.vulkan.org/refpages/latest/refpages/source/VkSubpassDescription2.html) ·
+  [Finding](https://github.com/boburning/pinch64/issues/30#issuecomment-7607074509)
+- **Instance dispatch.** The export's Volk has a device dispatch table but
+  loads instance commands into process globals. A scoped Vulkan loader caught
+  early destruction and format queries reaching the wrong instance when two
+  standalone renderers were live. The selected Volk provides `VolkInstanceTable`.
+  The unmodified `volk.c`, `volk.h`, and MIT notice are from the official
+  `3ca312a4f38baa63d8006b6905abbeeb89c8087d` release commit. The build uses
+  them from the source tree. The pinned Vulkan headers and shader inputs stay
+  part of the standalone export and shader build respectively.
+  [Volk release](https://github.com/zeux/volk/releases/tag/vulkan-sdk-1.4.350.0)
+  · [License](../crates/pinch64-rdp/native/volk/LICENSE.md)
+  · [Vulkan dispatch contract](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetInstanceProcAddr.html)
+- **Granite instance table patch.** The
+  [staged patch](../crates/pinch64-rdp/native/instance-table.patch) moves
+  instance-dispatched Granite calls to the owning `Context`. The build stages
+  Granite's Vulkan sources and headers together so their class layouts agree
+  through quoted includes. The shim serializes loader initialization and
+  table construction because this Volk version uses a global
+  `vkGetDeviceProcAddr` while constructing a device table. Each context owns
+  its steady execution and teardown dispatch. The dispatch fixture resolves
+  distinct instance functions through actual lavapipe, checks scanout from
+  separate rendering threads, and exercises early retirement. Reassess the
+  native input and migration patch together on an export update. Frontend-owned
+  Vulkan loader, context, and queue negotiation are tracked under #33.
 - **Shader bank.** The export's bank (SHA-256
   `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`) came from
   an unrecorded `slangmosh`: the export history alternates between two header
@@ -360,20 +554,39 @@ commit when pinned). The submodule is unpatched.
   pinned Granite `cf71dee71fb00110749a9a3fcbd87b0297e49b6a`, reproduces every
   exported source and header byte for byte. The only differences are the bank
   and a stale, unreferenced `vulkan-headers/include/vulkan/vk_sdk_platform.h`
-  left in the export. The regenerated bank (SHA-256
-  `16d1f6c503980077dbbe5baadcaa18659a7cd6e60e56fffa6d490a467a47bf60`,
-  5,252,286 bytes) was identical across three runs and is committed as
-  `generated/slangmosh.hpp`. `build.rs` stages the export's `parallel-rdp/`
-  files with it in `OUT_DIR`, because upstream includes the bank relative to
-  each source file. With the export's bank replaced by `#error` the crate still
-  built and passed every fixture; with the committed bank replaced the build
-  failed. Its inputs are upstream's GLSL (MIT) and Granite's shader include
-  files (MIT). To reproduce it from a disposable directory:
+  left in the export. The current bank applies the MIT
+  [binning patch](../crates/pinch64-rdp/generated/binning-start-x.patch)
+  from [upstream PR #79](https://github.com/Themaister/parallel-rdp/pull/79)
+  at shader generation. The patch sign-extends the starting X before the
+  64-bit edge addition, keeping triangles starting left of the scissor from
+  exceeding the tile budget and losing framebuffer pixels. The
+  [generated bank record](../crates/pinch64-rdp/generated/README.md) gives
+  the current hash. `build.rs` stages the export's `parallel-rdp/` files in
+  `OUT_DIR` with the committed bank, because upstream includes it relative
+  to each source file. Earlier replacement with `#error` verified that the
+  export's bank is unused.
+
+  Granite pins SPIRV-Tools at `199038f10cbe56bf7cbfeb5472eb0a25af2f09f5`.
+  The generator applies the
+  [storage-only constants patch](../crates/pinch64-rdp/generated/spirv-tools-storage-only-constants.patch)
+  from [SPIRV-Tools #6990](https://github.com/KhronosGroup/SPIRV-Tools/pull/6990).
+  It prevents the optimizer from replacing legal storage conversions with
+  constants that need a shader arithmetic capability. The pinned API
+  checks 16-bit float types by width, as its validator does. The
+  [patch's license](../crates/pinch64-rdp/generated/LICENSE-SPIRV-Tools)
+  accompanies the patch source.
+
+  Set `Pinch64ShaderInputs` to the absolute path of
+  `crates/pinch64-rdp/generated` in this checkout, then reproduce the bank
+  from a disposable directory.
 
   ```sh
   git clone https://github.com/Themaister/parallel-rdp
   git -C parallel-rdp checkout 1cecd042b2619bc505c12bfdc713808386f2b54d
   git -C parallel-rdp submodule update --init --recursive
+  git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/binning-start-x.patch"
+  git -C parallel-rdp/Granite/third_party/spirv-tools apply --whitespace=error-all \
+    "$Pinch64ShaderInputs/spirv-tools-storage-only-constants.patch"
   cmake -S parallel-rdp -B build -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 '-DCMAKE_CXX_FLAGS=-include cstdint'
   cmake --build build --target slangmosh --parallel
@@ -382,34 +595,51 @@ commit when pinned). The submodule is unpatched.
   sha256sum slangmosh.hpp
   ```
 
-  This used CMake 4.2.3 and GCC 15.2.0; the SPIR-V comes from Granite's pinned
-  glslang and SPIRV-Tools, not from the host compiler. The hash has been
-  reproduced on that one host only; another host's reproduction is unverified.
+  The SPIR-V comes from Granite's pinned glslang and SPIRV-Tools. The
+  original regenerated bank (SHA-256
+  `16d1f6c503980077dbbe5baadcaa18659a7cd6e60e56fffa6d490a467a47bf60`)
+  was reproduced with CMake 4.2.3 and GCC 15.2.0.
 - **Licenses.** paraLLEl-RDP and the Granite subset (`vulkan/`, `util/`) are MIT;
-  volk is MIT (notice at the end of `volk.h`); the Khronos headers are
-  Apache-2.0. Notices stay in the submodule files, except for the committed
-  shader bank: its paraLLEl-RDP and Granite MIT notices sit beside it in
-  `crates/pinch64-rdp/generated/`. A redistributed binary must
-  carry these notices; packaging (M5-05) owns that.
+  Volk is MIT and the Khronos headers are Apache-2.0. Notices stay with their
+  source in the submodule, beside the selected Volk files in
+  `crates/pinch64-rdp/native/volk/`, and beside the committed shader bank in
+  `crates/pinch64-rdp/generated/`. Packaging (M5-05) carries those notices
+  with redistributed binaries.
 - **Build.** `cc` compiles C++17 (C for volk), with upstream warnings suppressed
   and `VK_USE_PLATFORM_WIN32_KHR` on Windows as `config.mk` specifies. Linux
   links `pthread` and `dl`. Built with GCC 15.2.0 and binutils 2.46 on Ubuntu
   26.04 x86-64 (about 30 s on 16 threads).
 - **Pin updates.** A submodule bump (manual or Renovate) must regenerate
   `generated/slangmosh.hpp` with the procedure above at the new upstream and
-  Granite revisions, update the revisions, hashes and license inventory in this
-  section, rerun the fixtures in both RDRAM modes, and reassess the open gaps
-  below.
+  Granite revisions, removing the binning patch once the selected source covers
+  its regression. Drop the optimizer patch when the selected generator
+  incorporates SPIRV-Tools #6990. Compare regenerated modules and
+  reflection, and validate the whole bank under the Vulkan 1.1 rules. Update
+  the revisions, hashes and license inventory, rerun the
+  fixtures in both RDRAM modes, and reassess the integration constraints and
+  evidence gaps below. Re-derive `WriteTargets` in
+  `pinch64-host/src/render.rs` from every upstream RDRAM/hidden-RDRAM writer,
+  deduced height, address indexing and wrap. Release builds cannot detect a
+  wrong readback bound. Run the rendered debug tests, which check that bound
+  on every submission, both with imported RDRAM and with
+  `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
 - **Runtime.** volk opens the system Vulkan loader. Upstream requires Vulkan 1.1,
   8/16-bit storage and, for zero-copy RDRAM, `VK_EXT_external_memory_host`;
-  without it upstream mirrors RDRAM in device memory. The shim rejects a device
-  whose import alignment exceeds the 64 KiB RDRAM allocation alignment, and
+  upstream mirrors RDRAM in device memory when import is unavailable,
+  including when the allocation cannot meet the device's alignment.
   `DeviceInfo::rdram_imported` reports the mode upstream actually chose: imported
   only when its RDRAM mapping is the crate's own allocation.
+  [Vulkan permits a different mapped address](https://docs.vulkan.org/spec/latest/appendices/extensions.html#VK_EXT_external_memory_host).
+  The [import patch](../crates/pinch64-rdp/native/imported-address.patch)
+  releases that mapping before binding and selects the existing mirror path.
+  Remove it when upstream guarantees access through the caller's address or
+  provides an equivalent fallback. See the
+  [capability and selection strategy](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
+  for the runtime profile and remaining qualification under #8.
 - **Creation flags.** The shim sets `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT`
   and `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT` so hidden RDRAM and TMEM can
   be read, and hidden RDRAM written. Each moves its buffer from
-  `BufferDomain::Device` to coherent host memory. Rasterization and depth/blend read TMEM from that buffer, so on a
+  `BufferDomain::Device` to host-visible memory, preferring coherent memory. Rasterization and depth/blend read TMEM from that buffer, so on a
   discrete GPU this may cost performance; it is unmeasured, and lavapipe cannot
   show it (its device memory is host-mappable even without the flag, so the
   fixtures pass either way). Whether the product path keeps these flags, or
@@ -427,94 +657,19 @@ commit when pinned). The submodule is unpatched.
   the timeline worker, so access deadlocked. Documented NOPs are therefore
   accepted and dropped, and the shim rejects any opcode below 0x08. Destruction
   idles the device before RDRAM is freed. Each scanout ends a Granite frame
-  context (`begin_frame_context`). Apart from `Device::wait_idle`, which the
-  shim calls only at destruction, Granite recycles command pools and staging
-  memory and destroys released objects only when a frame context rotates.
-  Renderer creation is serialized because volk and Granite publish Vulkan entry
-  points through process globals.
+  context (`begin_frame_context`). A cartridge request that publishes RDP effects
+  and returns without a field also rotates the context without scanning out.
+  In normal execution, rotation lets Granite recycle command pools and staging
+  memory and destroy released objects. The shim calls `Device::wait_idle` during
+  destruction to retire the remaining resources.
+  Renderer creation is serialized while Volk fills the instance and device
+  tables. Runtime dispatch and teardown use the tables owned by each context.
 
-**Local evidence (2026-12-07).** WSL2 on x86-64, Ubuntu 26.04, Mesa 26.0.8.
-This host exposes no D3D12-backed Vulkan driver, so every run used Mesa
-lavapipe: `llvmpipe (LLVM 21.1.8, 256 bits)`, Vulkan 1.4.335, a
-`VK_PHYSICAL_DEVICE_TYPE_CPU` device with RDRAM imported through
-`VK_EXT_external_memory_host`. This is real Vulkan execution of the upstream
-shaders, not GPU or PC-product qualification (M3-04). With
-`PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`, upstream's mirrored path passed the same
-fixtures and reported `rdram_imported = false`. `Required` CI runs the fixtures
-in both modes on the Ubuntu 24.04 runner's lavapipe (Mesa 25.2.8, LLVM 20.1.2,
-Vulkan 1.4.318 on the first run). CI installs Mesa unpinned from the Ubuntu
-archive and logs its version; a driver change can alter results without a
-repository change.
-
-- `cargo test -p pinch64-rdp` passed 14 fixtures. Command-boundary fixtures
-  submit every opcode 0x00–0x07 with zero and all-ones operand words, plus 0x10
-  and 0x31, before 200 full-framebuffer FILLs and require every pixel to be final
-  at host access, within a 120 s host bound. With the NOP filters removed, the
-  fixture failed: after NOP 0x01 host access did not complete. FILL fixtures
-  check inclusive rectangle edges, alternating 16-bit fill halves, fractional
-  upper-left rounding, scissor upper-left clipping, every pixel of the
-  framebuffer plus guard rows, host RDRAM writes ordered between two command batches, and
-  rejection of a truncated command before submission. VI
-  fixtures scan a 640×200 RGBA5551 window in REPLICATE mode, a FILL drawn into
-  the scanned framebuffer, and a steady TYPE 0 frame. Expectations come from
-  N64brew [Commands rev. 5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947)
-  and [Video Interface rev. 5791](https://n64brew.dev/wiki/Video_Interface?oldid=5791).
-- Texture fixtures read TMEM back in hardware byte order (`Rdp::tmem`; upstream
-  keeps TMEM, like RDRAM, as little-endian 32-bit words, per its sampling
-  shaders). After a full-TMEM pattern load, a 6×4 RGBA16 Load Tile must place
-  rows at the tile's `line` stride from its TMEM word, with the 32-bit halves of
-  each word swapped on odd lines, and leave all other TMEM unchanged; padding
-  bytes are unasserted. The odd-line swap under Load Tile is an inference: the
-  page states it in its Load Block section for sampling reasons, and its Load
-  Tile section only says Load Tile has "no issues with word-swapping". A COPY-mode
-  Texture Rectangle with `dsdx` 4.0 must copy an 8×4 texture verbatim, including
-  alpha-0 texels, into a sentinel-filled framebuffer. N64brew rev. 5947 supplies
-  the layout, swap and COPY rules. It does not say whether Load Tile's lower-right
-  texel is inclusive, and it labels `dsdx` both 5.10 and 10.5. libdragon
-  `98154dafd5ac50e74ee09a5de1035d24a53f54f0` (Unlicense; `rdpq.h` encodes an
-  exclusive API corner as `s1 - 4`, and `rdpq_rect.h` uses 10.5 s/t and 5.10
-  dsdx) resolves both. Removing the expected odd-line swap, or using `dsdx` 1.0,
-  made the respective fixture fail. The independent review of PR #122 also made
-  the fixtures fail with a short Load Tile corner, a 10.5 `dsdx` and wrong TMEM
-  byte mappings.
-- Two first drafts failed where they encoded an undocumented or conflicting
-  claim; the fixtures were narrowed and the questions are listed below. The
-  failures show that the comparisons detect output differences.
-- Guest-submission fixtures (`tests/guest_submission.rs`, a dev-dependency on
-  `pinch64-core`) run a cartridge test program that points DPC_START and
-  DPC_END at a recorded command list, with `RdpOutput::Host`. The END store
-  must retire and `run` must stop with `RdpOutputPending`. The fixture mirrors
-  the machine's RDRAM into the renderer, feeds the capture unchanged and
-  returns every changed byte run with `Machine::complete_rdp`. The guest then
-  continues and loads framebuffer words. The capture must equal the submitted words.
-  DPC_CURRENT must equal DPC_END, MI_INTR must show DP, and DPC_STATUS must
-  read CBUF_READY alone, as the pinned nemu64-test StatusFlagsDuringRun case
-  expects after SYNC_FULL. The sentinel framebuffer and guard rows are
-  seeded into the machine, not the renderer. The renderer's RDRAM must hold
-  the FILL rectangle's inclusive edges and alternating halves, with sentinel
-  guard rows. The guest's loads must return the corner pixel pair and the
-  untouched sentinel pair beside it.
-  A second fixture frames one command per opcode, with and without bits 63:62
-  set, padded to `command_doublewords`; the machine's capture must equal those
-  128 commands word for word; it completes with no writes and renders
-  nothing. Both tables derive from the same N64brew page,
-  so that check shows agreement between the two framers, not hardware
-  behavior.
-  A third fixture submits two FILL lists from one program, each rendered by a
-  new renderer that receives the machine's hidden RDRAM. Every filled
-  halfword's two ninth bits must equal its color LSB, and the bits outside the
-  framebuffer must stay at power-on. HailToDodongo's repeater64 "RDRAM 9th
-  Bit" demo depends on this behavior on hardware
-  ([HiddenBits.cpp](https://github.com/HailToDodongo/repeater64/blob/main/src/demos/HiddenBits.cpp), MIT).
-  The second renderer starts from upstream's cleared buffer, so the bits from
-  the first submission survive only if the upload works.
-- `tests/rsp_submission.rs` has RSP code store a FILL list in DMEM and submit
-  it over XBUS through COP0 $c11, $c8 and $c9, with `RdpOutput::Host`. The
-  DPC_END move must retire and `run_rsp` must stop with
-  `RspExit::RdpOutputPending`. The capture must equal the stored words, and
-  the RSP must reach its break only after completion. CPU loads must then
-  return the filled pair at two opposite corners and the sentinel pair beside
-  and below the rectangle.
+**Local evidence (2026-12-07).** The [initial renderer qualification record](https://github.com/boburning/pinch64/blob/709df5c37ed1aa3580ea7b4d06d31448795d6403/docs/DEPENDENCIES.md#parallel-rdp-integration)
+preserves the exact fixture expectations, comparator results, negative controls
+and their scope. The first local runs used WSL2, Ubuntu 26.04 and Mesa 26.0.8
+lavapipe, with both imported RDRAM and forced mirroring. `Required` exercises
+both selections on Ubuntu 24.04 and logs the actual device and memory mode.
 
 **Reused upstream facilities.** Evaluated by building upstream `1cecd04` with its
 own CMake and submodules (Granite `cf71dee71fb00110749a9a3fcbd87b0297e49b6a`,
@@ -558,50 +713,18 @@ standalone subset Pinch64 compiles.
   hardware evidence. Its README lists intentional deviations from that
   reference.
 
-**Open gaps for M2-05.**
+**Integration constraints.**
 
-- *Machine integration.* `pinch64-core` frames guest commands through its DPC
-  registers, raises the MI DP interrupt at SYNC_FULL (#269), and holds the
-  guest until a host completes the RDRAM writes of a submission that accesses
-  RDRAM ([proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)).
-  The `pinch64-host` session renderer and the fixtures act as that host. The
-  fixtures mirror all of RDRAM at each completion. The session renderer keeps
-  a copy of what its RDRAM holds and sends only what changed, comparing only
-  the pages the machine reports as written
-  (`Machine::take_rdram_writes_for_rdp`). It reads back
-  only the color and depth images that the submission's drawing commands can
-  write, as upstream bounds them (#428). Hidden RDRAM is machine state: hosts load it
-  into the renderer with RDRAM (`Rdp::set_hidden_rdram`, or by range with
-  `Rdp::write_hidden_rdram`) and return its changes
-  with `Machine::complete_rdp_with_hidden`, so coverage survives across
-  submissions, renderers and restores. CPU, cache and DMA writes update it as
-  ARCHITECTURE.md describes, so the renderer sees ninth bits that the guest
-  set without the RDP. The session renderer returns only the two ninth bits of
-  each value. Upstream's I4 color store writes back the alpha it loaded from
-  hidden RDRAM, or 0 in COPY mode, so a renderer that starts from the machine's values holds no
-  wider values; the session renderer still resends any it finds. The shim
-  writes only the unscaled hidden buffer, so enabling upscaling would also need
-  the upscaled one refreshed.
-  The machine's RAM is in guest byte order, while upstream addresses RDRAM as
-  little-endian 32-bit words (guest byte `a` at host byte `a ^ 3`; the crate
-  builds only for little-endian hosts). Zero-copy import needs a canonical word
-  layout or an explicit copy at synchronization points; the crate keeps the
-  upstream layout private and exposes guest byte order.
-- *Write bound on updates.* The session renderer reads back only the targets
-  `WriteTargets` (`pinch64-host/src/render.rs`) derives from upstream's render
-  pass writeback. Release builds cannot detect a wrong bound. A paraLLEl-RDP
-  update must re-derive it from the new source (every writer of RDRAM and
-  hidden RDRAM, deduced height, address indexing and wrap) and run the
-  rendered debug tests, where every submission checks it, both with imported
-  RDRAM and with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
-- *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
-  colors) inside `CommandProcessor` without a serialization API. Hidden RDRAM
-  is machine state now (see above). The machine also records the latest
-  state commands and the TMEM that `Rdp::tmem` returns at each completion
-  (`Machine::rdp_state`). On restore the host rebuilds a fresh renderer from
-  that record: TMEM through a 16-bit Load Block from the renderer's own RDRAM,
-  then the state commands replayed (see ARCHITECTURE.md). Host handles stay
-  outside guest state.
+The [cartridge host session](ARCHITECTURE.md#cartridge-host-session) owns the
+current mirroring, readback and renderer-restore description. The
+[DPC and hidden-RDRAM contract](ARCHITECTURE.md#mi-and-dpc) owns guest state,
+submission completion and visibility. Keep those descriptions current when
+the integration changes. The [host-completion proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)
+records the integration background.
+
+- *State API.* Upstream keeps RDP state inside `CommandProcessor` without a
+  serialization API. Reassess the linked state capture and reconstruction
+  when updating upstream.
 - *Timing.* Upstream completion is a host timeline. Guest-visible DP progress and
   interrupt timing must come from the machine's deterministic clock.
 - *Environment.* The compiled code reads `PARALLEL_RDP_*` variables (dump path,
@@ -610,6 +733,9 @@ standalone subset Pinch64 compiles.
   Granite's `GRANITE_VULKAN_DEVICE_INDEX`, `GRANITE_VULKAN_NO_VALIDATION` and
   `GRANITE_VULKAN_LIBRARY`, which names a library to `dlopen` as the loader.
   A session must control or record them.
+
+**Remaining evidence gaps.**
+
 - *Inherited, unverified VI behavior.* N64brew says the screen "remains blanked
   for several pixels" after H_START, even in REPLICATE mode, without a count.
   Upstream blanks the first 8 and last 7 pixels of an active window inside its
@@ -627,107 +753,25 @@ standalone subset Pinch64 compiles.
   there and also unasserted.
 - *Host-visible buffers.* See the creation-flag note above; readback on a
   device-local GPU buffer is unverified.
-- *Blending, depth and 2-cycle combining* (`blend_depth.rs`). Fixtures cover a
-  primitive-color combiner, a covered pixel without force blend taking P
-  unblended (cross-checked with angrylion-rdp-plus), forced blends at fog alpha
-  0xff (P: fog color) and 0 (M: blend color), and primitive-depth Z compare and
-  update ordered by `PixZ < MemZ`. Expectations avoid undocumented blender
-  rounding: channels `8k + 7` with `k` up to 27 and framebuffer memory of 3 per
-  5-bit channel at alpha 0xff, or alpha 0 where the result is exactly M.
-  Upstream, like angrylion's `+ 1` on the B weight, lets a small part of M
-  through when B is one minus a full A: white memory under fog `8k + 7` came out
-  one 5-bit step brighter (unasserted), while memory of 3 stays below a step and
-  still catches a B of one. Partial blends at fog alpha 0x80 and 0x40 over
-  memory must land within the 5-bit results of the documented formula and of the
-  5-bit weights with one added to B (paraLLEl-RDP `blender.h`, angrylion), for
-  either widening of memory; for red and green the bracket lies strictly between
-  P and M, and blue, equal in both, must stay put. In 2-cycle mode, the second
-  combiner cycle multiplies the first cycle's result (COMBINED, here the
-  primitive color) by the environment color, with products that are whole over
-  256 and stay in the same 5-bit step over 255 or with rounding; the blender
-  passes the color through both cycles. Equal depths, coverage bits, stored Z
-  values and 2-cycle blending are not asserted.
-- *Triangles* (`triangle.rs`). Fill Triangle (0x08) in 1-cycle mode with a
-  primitive-color combiner: left-major and right-major triangles with vertical
-  major edges, one with three slanted edges, and one with a flat bottom.
-  Expectations come from the vertices alone; only pixels at least one pixel
-  clear of every edge are asserted, inside and outside, because edge pixels
-  depend on subpixel coverage. Shade Triangle (0x0C) with a SHADE combiner
-  follows a shade plane given at the top vertex, with a vertical and a slanted
-  major edge, so DxDe is checked. Each channel may differ from the plane at the
-  pixel center by one pixel's change in X and Y plus one, since the sampling
-  point is undocumented; within that slack the DxDy words are not checked. Fill
-  Triangle with Z (0x09) draws a constant-depth red triangle, then a green one
-  whose depth plane crosses it, with pixel-Z compare and update: green must win
-  where its plane at the pixel center is clearly nearer (`PixZ < MemZ`), red
-  must stay where it is clearly farther, and pixels whose plane lies within
-  twice its change over one pixel in X and one scanline in Y of red's depth are
-  skipped. A slanted major edge checks DzDe. Stored Z values and their
-  compression, dz, the DzDy words, edge inclusion, coverage values and shade
-  alpha are not asserted. Texture Triangle (0x0A) samples an 8x8 RGBA 16-bit
-  texture with a TEXEL0 combiner, RGB filtering, point sampling and no
-  perspective, with S and T as 10.5 texels (libdragon scales by 32). Each texel
-  covers 8x8 pixels (a parallelogram of that area in the slanted fixture); only
-  pixels whose neighborhood, half a pixel beyond them on every side, selects one
-  texel are asserted, because the sampling point is undocumented. A slanted
-  major edge with S changing in Y checks DsDe. Only texels with S and T from 1
-  to 3 are reached, so each read stays in a row's first TMEM word and the tile
-  line is not discriminated here (`texture.rs` covers Load Tile rows).
-  Perspective, W, the DsDy and DtDy words, shifts of up to one pixel, filtering,
-  wrapping, clamping and mirroring are not asserted.
-- *Texel formats* (`texel_formats.rs`). 1-cycle texture rectangles with a
-  TEXEL0 combiner draw an 8x8 texture at one texel per pixel, and every pixel
-  of the framebuffer is checked. Load TLUT puts a 256-entry palette at TMEM
-  byte 0x800 through a 4-bit tile, as libdragon does. CI8 texels look up RGBA
-  16-bit entries and ignore the tile's palette number; with TLUT type IA 16 the
-  same entries show their high byte as intensity. CI4 texels read entry
-  `palette * 16 + index`, high nibble first, after a half-width 8-bit load. I8
-  texels put their byte in every channel and IA8 texels widen the high nibble
-  to `i << 4 | i`. Expectations follow angrylion-rdp-plus `fetch_texel` and
-  `fetch_texel_entlut_quadro_nearest`. Coverage bits, filtering, 4-bit I and
-  IA, 16-bit IA and CI, TLUT lookups of I and IA textures and palette loads
-  that start past entry 0 are not asserted.
-- *Stored Z* (`stored_z.rs`). Primitive-depth rectangles with Z update and
-  no compare store one 15.3 Z in each exponent's range of the Programming
-  Manual's 14-bit floating-point format (15.5.9: 3-bit exponent, 11-bit
-  mantissa, its decoding table read backwards with the mantissa truncated),
-  with Set Primitive Depth's z as `z << 3`. Power-of-two DeltaZ values, as
-  libdragon requires, are stored as `log2`: the top two bits in the
-  halfword's bits 1:0 and the low two as its hidden bits, the layout of
-  angrylion-rdp-plus `z_store`. Every encoding of both halves is used. Z from
-  triangles, partial coverage, DeltaZ other than a power of two (where
-  angrylion and paraLLEl-RDP OR the bit positions instead of encoding the
-  priority) and Z compare against stored values are not asserted.
-- *Not yet covered.* YUV, RGBA 32-bit and the other texel sizes, 2-cycle
-  texturing, 1-cycle filtering, texture shift, mask, clamp and mirror, blends
-  other than fog-alpha forced blends, triangle edges, perspective, coverage,
-  Z stored by triangles, other hidden-RDRAM contents, VI filters, interlace,
-  upscaling and per-scanline registers. Load Block has one fixture: a 16-bit load with `dxt`
-  0 copies 4 KiB unchanged (`texture.rs`).
+
+**Current fixture coverage.** The [renderer tests](../crates/pinch64-rdp/tests)
+own their format, pixel, memory and command expectations. The
+[cartridge integration tests](../crates/pinch64-host/tests/cartridge.rs)
+exercise renderer continuation, including RDP/VI dithering ([#544](https://github.com/boburning/pinch64/pull/544)),
+and ordered draw publication ([#545](https://github.com/boburning/pinch64/pull/545)).
+The [negative-X binning fixture](../crates/pinch64-rdp/tests/binning.rs) checks
+the current shader backport ([#554](https://github.com/boburning/pinch64/pull/554)).
+Use the [renderer fixture commands](DEVELOPMENT.md#parallel-rdp-fixtures) and
+[M3-04](https://github.com/boburning/pinch64/issues/8) for actual device scope.
 
 ## Planned adoption
 
-These approved starting choices and evaluations come from
-[Implementation Plan v1.5](IMPLEMENTATION_PLAN.md). Preserve their staged scope.
-Apply the [current host verification scope](TESTING.md#current-host-verification-scope):
-qualify integrations in capable authorized local/cloud environments and scope each
-result to the host actually exercised. The owner's PC remains the current
-hardware-specific product/performance reference; routine work needs no PC access.
-Follow the [portable setup contract](DEVELOPMENT.md#portable-local-and-cloud-development)
-and keep untested host claims pending without blocking unrelated work.
-
-| Component | Role | Adoption/qualification requirement |
-| --- | --- | --- |
-| Rust/Cargo | D02; machine, tools, shared host logic | Pin the stable toolchain, commit applicable lockfiles, and use locked verification. Keep diagnostic dependencies small. |
-| [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp) | D07/D09; initial production renderer and existing shaders | Qualify the selected renderer, Granite subset, shader inputs, and native build together. Reuse export/conformance/replay tools. Preserve source-memory visibility, completion, auxiliary state, VI, lifetime, and snapshots. |
-| Vulkan integration/tooling | D08; graphics host interface | Separate SDK version from runtime requirements. Inspect upstream profiles and fallback code, then exercise required/optional capabilities through the PC desktop/libretro paths. Qualify Android and other drivers separately when pursued. |
-| [Cranelift](https://cranelift.dev/) | D10; first native CPU backend | Select a compatible patched crate family. Evaluate existing module/JIT allocation, symbols, and relocation facilities before custom machinery. Qualify native execution, guest exits, code lifetime, and deployment cost. |
-| [paraLLEl-RSP](https://github.com/libretro/parallel-rsp) | D18; reuse evaluation | Inspect actual native inputs and reuse relevant instruction/fuzzer tools. Check exits, scheduling, DMA/status, state, invalidation, and debugging. A comparator remains a valid outcome. |
-| Qt Quick/QML and a narrow Rust bridge | Revised D13; product interface | Follow the [frontend plan](FRONTEND.md). Evaluate maintained integration such as CXX-Qt before custom glue. Pin a compatible Qt/module/bridge/native-build set; qualify Vulkan ownership, update compatibility, Android build limits, clean setup and packaged runtime/plugin loading. Record module licenses and redistribution obligations. No commercial tooling purchase is implied. Keep Qt out of core/headless/libretro dependencies. |
-| SDL3 | D13; implemented diagnostics and reusable input/audio services | Retain qualified services while Qt takes product window/event-loop ownership. Qualify event pumping, focus and device lifetimes together; do not add competing windows, swapchains or pacing loops. No intermediate egui product is required. |
-| Kotlin and Android native tooling | Implemented diagnostic shell and platform integration; shared Qt product direction subject to qualification | Select compatible AGP/Kotlin/Gradle/JDK/NDK and Qt/bridge inputs where used. Retain useful JNI/native services and avoid a parallel complete Android UI without a demonstrated need. Preserve early build/model checks; [Android Studio/AVD execution](TESTING.md#optional-android-development-on-the-pc) remains optional, without a PC setup/success gate. Physical-device and Android product claims require their own evidence. |
-| [Libretro headers/interfaces](https://github.com/libretro/libretro-common/blob/master/include/libretro.h) | D14; frontend adapter | Pin canonical interfaces actually used and verify wrapper/generated-binding coverage. Qualify ABI, callback/resource ownership, and Vulkan negotiation against a real frontend. |
-| [nemu64-test](https://github.com/thelemmy/nemu64-test), [libdragon](https://github.com/n64brew/libdragon) | Diagnostic/evidence candidates; nemu64-test `9a8b9f7` is adopted for the [tracked baseline](../conformance/nemu64-test/README.md) | Pin redistributable fixtures and their build inputs separately from the emulator toolchain. Reuse suitable diagnostic output and tests as behavior becomes implemented. |
+Use [Decisions](DECISIONS.md#register) for approved technology choices and
+the [implementation plan](IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
+for staged qualification. The [adopted inputs](#adopted-inputs) and
+[versions and patches](#versions-provenance-and-patches) describe what the
+repository actually consumes. For a candidate, start with the requirement and
+evidence below.
 
 ## Candidates at their first use
 
@@ -745,7 +789,7 @@ current releases, maintenance, features, and compatibility at adoption.
 | Commands and structured evidence | Clap; Serde/serde_json (adopted in M0-04; see [adopted inputs](#adopted-inputs)) | Command package and typed result/manifests. Define stable consumed schemas; do not grow a custom parser or report encoder unnecessarily. |
 | Errors, identity, observation | thiserror; BLAKE3; tracing | Add where useful. Preserve explicit guest outcomes, canonical bytes for digests, and bounded host logging separate from deterministic guest records. |
 | Compact snapshots | Postcard evaluation if a binary codec is needed | Check maintenance/advisories and optional features. The audit found Bincode unmaintained and Postcard defaults selecting an older heapless; reassess the actual graph. A codec does not define schema compatibility, bounded decoding, complete state, or canonical floating-point bits. |
-| Standalone save replacement | Desktop adapter writer (`write_state`); atomic-write-file evaluated and deferred; tempfile for fixtures | Qualify durability/recovery and platform semantics. Atomic rename alone does not establish durable storage; retain exactly one save owner per adapter. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests, but a failed `commit()` (for example a rename onto a directory) leaves its randomly named temporary file behind, which the caller cannot name to remove, and it adds `rand`, `chacha20`, `rand_core`, `nix` and `cfg_aliases` and a BSD-3-Clause license. Its directory-relative calls and mode/owner preservation do not outweigh that for one single-writer adapter. Reassess when a second standalone writer or a fixed release removes the leak. |
+| Standalone save replacement | Shared host writer (`write_state`) used by Qt and SDL. Evaluated and deferred atomic-write-file. | M4-03 qualifies ownership, durability and recovery across both callers and their filesystems. Qt holds a per-content lock and SDL requires exclusive explicit destinations. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests. A failed commit left a temporary file behind, and the candidate added native/transitive inputs. Reassess a maintained facility when reproduced failure, temporary-file lifetime, or platform semantics justify changing the shared writer. |
 | CPU floating-point reference | Berkeley SoftFloat/TestFloat; rustc_apfloat evaluation | Bounded M2 COP1 comparison/slow-path investigation. Check operation coverage, guest NaN/rounding/flag behavior, and instance state. These do not replace RSP vector semantics or require all runtime arithmetic in software. |
 | Focused testing and measurement | cargo test first; Proptest, cargo-fuzz, Criterion, or another tool at an actual need | Reuse generation/shrinking/benchmarks instead of custom frameworks. Preserve minimized regression inputs and independent expectations. Keep specialist toolchains separate when appropriate. |
 | Host audio queue | Existing host queue; rtrb only for a demonstrated SPSC gap | Preserve ownership and bounded full/empty/lifecycle behavior; avoid a second audio stack or a custom lock-free buffer. |
@@ -1235,7 +1279,11 @@ by hand while Renovate cannot associate its filename-free checksum with the
 release archive. CI verifies both archives before executing them. Confirm coverage
 and artifact updates in the live dashboard and actual diffs when coverage changes.
 
-Group SDL's Rust wrapper and native binding and the AndroidX Lifecycle modules.
+Group SDL's Rust wrapper and native binding, the exact Cranelift pins, and the
+AndroidX Lifecycle modules. On a Cranelift update, verify the resolved compiler
+family and its Wasmtime helpers, and re-evaluate the version-scoped license
+exceptions in `deny.toml`.
+
 Qualify compatibility sets together when the change requires it, including SDL's
 resolved native source, AGP/Gradle/JDK/SDK/NDK, and the AndroidX coroutines runtime
 with its JVM test dependency. Keep unrelated actions and tooling independently
@@ -1259,9 +1307,13 @@ that own them. Keep these inputs in the inventory and review their applicable
 upstream advisories. For wrapper updates verify the distribution SHA-256 and
 regenerated scripts/JAR against the official Gradle release. If the hosted app
 cannot regenerate them, run the supported wrapper task in an owned checkout and
-verify the published wrapper JAR hash before executing the new wrapper. Android
-has no Gradle lockfile today. Inspect its resolved graph when Android inputs
-change, using Gradle's dependency reports and `dependencyInsight` where needed.
+verify the published wrapper JAR hash before executing the new wrapper. Review
+the Android build-plugin and app lockfiles and independently verify new artifact
+checksums with each relevant update. If Renovate cannot refresh the locks or
+verification metadata with the required Android inputs, regenerate them with
+the configured SDK and NDK. Inspect the resolved classpaths with Gradle's
+dependency reports and `dependencyInsight`, and exercise the locked builds and
+tests. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies).
 
 ### Research, improve, and deliver
 

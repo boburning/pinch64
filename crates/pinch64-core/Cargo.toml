@@ -5,6 +5,14 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+native-cpu = ["dep:pinch64-native"]
+rdp-output-window = []
+
 [dependencies]
+pinch64-native = { path = "../pinch64-native", optional = true }
 rustc_apfloat = { version = "=0.2.3", default-features = false }
-sha2 = { version = "0.11.3", default-features = false }
+sha2.workspace = true
+
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }

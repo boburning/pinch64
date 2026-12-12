@@ -10,22 +10,14 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use support::{bmp_pixel, fill_list, pif_exchange, rom, store, vi_ntsc};
+use support::{
+    bmp_pixel, count_pak, count_sram, fill_list, pak_counter_frames, pif_exchange, pif_frame, rom,
+    store, vi_ntsc,
+};
 
 const SRAM_BYTES: usize = 32 * 1024;
 /// RDRAM buffer for the SRAM word, after the guest code at 0x400.
 const BUFFER: u32 = 0xc00;
-
-fn pi_wait() -> [u32; 6] {
-    [
-        0x8d0c_0010, // poll PI_STATUS.DMA_BUSY
-        0x318c_0001,
-        0x1580_fffd,
-        0,
-        0x340c_0002,
-        0xad0c_0010, // clear the PI interrupt
-    ]
-}
 
 /// Guest parts after boot, in order.
 #[derive(Clone, Copy)]
@@ -73,10 +65,10 @@ fn image() -> Vec<u8> {
 fn build(parts: Parts) -> Vec<u8> {
     let mut code = Vec::new();
     if parts.count {
-        code.extend(count_sram());
+        code.extend(count_sram(BUFFER));
     }
     if parts.pak {
-        code.extend(count_pak(parts.channel as u32));
+        code.extend(count_pak(parts.channel as u32, PAK_FRAMES, PIF_REPLY));
     }
     if parts.rumble {
         code.extend(pif_exchange(PAK_FRAMES, PIF_REPLY)); // status
@@ -102,75 +94,13 @@ fn build(parts: Parts) -> Vec<u8> {
     if parts.pak || parts.rumble {
         code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
         let channel = parts.channel;
-        code.extend(pif_frame(channel, &[1, 3, 0], 3)); // controller status
-        code.extend(pif_frame(channel, &[3, 33, 2, 0x7f, 0xec], 33)); // read the block
-        let mut write = [0; 37];
-        write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
-        code.extend(pif_frame(channel, &write, 1)); // write it back
+        code.extend(pak_counter_frames(channel));
         let mut motor = [1; 37];
         motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
         code.extend(pif_frame(channel, &motor, 1)); // run the Rumble Pak motor
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
     rom(code)
-}
-
-fn count_sram() -> Vec<u32> {
-    let mut code = vec![
-        0x3c08_a460,          // lui t0, PI
-        0x3c09_0800,          // t1 = SRAM, PI address 0x0800_0000
-        0x340a_0000 | BUFFER, // t2 = RDRAM buffer
-        0x340b_0003,          // t3 = four bytes minus one
-        0xad0a_0000,          // PI_DRAM_ADDR
-        0xad09_0004,          // PI_CART_ADDR
-        0xad0b_000c,          // PI_WR_LEN copies SRAM to RDRAM
-    ];
-    code.extend(pi_wait());
-    code.extend([
-        0x3c0d_a000,          // t5 = uncached RDRAM
-        0x8dae_0000 | BUFFER, // lw t6, buffer
-        0x25ce_0001,          // addiu t6, t6, 1
-        0xadae_0000 | BUFFER, // sw t6, buffer
-        0xad0a_0000,          // PI_DRAM_ADDR
-        0xad09_0004,          // PI_CART_ADDR
-        0xad0b_0008,          // PI_RD_LEN copies RDRAM to SRAM
-    ]);
-    code.extend(pi_wait());
-    code
-}
-
-/// A PIF frame for `channel`: a skip byte for each channel before it,
-/// `packet`, `reply` bytes, the end marker and the PIF configure bit, as
-/// big-endian words.
-fn pif_frame(channel: usize, packet: &[u8], reply: usize) -> Vec<u32> {
-    let mut frame = [0; 64];
-    frame[channel..channel + packet.len()].copy_from_slice(packet);
-    frame[channel + packet.len() + reply] = 0xfe;
-    frame[63] = 1;
-    frame
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .copied()
-        .map(u32::from_be_bytes)
-        .collect()
-}
-
-/// Ask controller `channel + 1` for its status, read the Pak block at
-/// `PAK_COUNTER`, and write it back with its first byte plus one and the rest
-/// zero.
-fn count_pak(channel: u32) -> Vec<u32> {
-    let (status, read, write) = (PAK_FRAMES, PAK_FRAMES + 0x40, PAK_FRAMES + 0x80);
-    let mut code = pif_exchange(status, PIF_REPLY);
-    code.extend(pif_exchange(read, PIF_REPLY));
-    code.extend([
-        0x3c0d_a000,                             // t5 = uncached RDRAM
-        0x91ae_0000 | (PIF_REPLY + channel + 5), // lbu t6, the block's first byte
-        0x25ce_0001,                             // addiu t6, t6, 1
-        0xa1ae_0000 | (write + channel + 5),     // sb t6, into the write frame
-    ]);
-    code.extend(pif_exchange(write, PIF_REPLY));
-    code
 }
 
 fn out_dir(name: &str) -> PathBuf {
@@ -197,6 +127,9 @@ fn desktop_in(mut command: Command, dir: &Path, args: &[&std::ffi::OsStr]) -> Ou
         .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "disk")
         .env("SDL_AUDIO_DISK_OUTPUT_FILE", dir.join("disk.raw"))
+        // A relative path that a regression accepts lands here, not in the
+        // source tree.
+        .current_dir(dir)
         .args(["--scale", "1", "--frames", "3", "--no-pacing"])
         .args(args)
         .output()
@@ -254,6 +187,12 @@ fn the_save_file_carries_the_guest_save_across_boots() {
         assert_eq!(mode & 0o777, 0o600);
     }
     assert!(!dir.join("counter.sav.partial").exists());
+    // Reopen the ordinary save with a stage left by an interrupted run.
+    let orphan = save.with_added_extension("partial");
+    std::fs::write(&orphan, b"unconfirmed stage").unwrap();
+    run();
+    assert_eq!(first_word(&save).0, 3);
+    assert_eq!(std::fs::read(&orphan).unwrap(), b"unconfirmed stage");
 }
 
 /// A session that is killed when dropped, so a failed assertion leaves no
@@ -351,8 +290,10 @@ fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
         committed = Some(after);
     }
     let committed = committed.unwrap();
-    // A normal run boots from the last committed save, whatever temporary
-    // file a kill left, and replaces it.
+    // A normal run boots from the last committed save. Any stage left by the
+    // killed writer remains untouched.
+    let partial = save.with_added_extension("partial");
+    let interrupted_stage = std::fs::read(&partial).ok();
     let output = desktop(
         &dir,
         &[
@@ -368,7 +309,7 @@ fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(first_word(&save).0 > committed);
-    assert!(!dir.join("loop.sav.partial").exists());
+    assert_eq!(std::fs::read(&partial).ok(), interrupted_stage);
 }
 
 /// A save whose temporary file cannot be created: a directory stands at its
@@ -1599,4 +1540,29 @@ fn a_port_pak_file_that_cannot_be_written_fails_the_session() {
         "{stderr}"
     );
     assert_eq!(std::fs::read(&pak).unwrap(), vec![0; PAK_BYTES]);
+}
+
+#[test]
+fn trace_cannot_truncate_a_cartridge_through_an_alias() {
+    let dir = out_dir("desktop-trace-alias");
+    let rom = dir.join("counter.z64");
+    let bytes = image();
+    std::fs::write(&rom, &bytes).unwrap();
+    let trace = dir.join("trace.jsonl");
+    std::fs::hard_link(&rom, &trace).unwrap();
+    let output = desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--trace".as_ref(),
+            trace.as_os_str(),
+            rom.as_os_str(),
+        ],
+    );
+    assert!(
+        std::fs::read(&rom).unwrap() == bytes,
+        "trace changed the cartridge"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--trace"));
 }

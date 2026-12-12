@@ -135,13 +135,11 @@ pub struct Machine {
     /// access reprograms a device. Derived scheduling state: never encoded,
     /// and reset to 0 (recompute) at every access that can change a device.
     pub(crate) device_deadline: u64,
-    /// In this request, the last retired instruction was a branch or jump to
-    /// itself (cleared at each request start), so the next
-    /// boundary at that branch may be an idle loop worth skipping. A hint
-    /// only: the skip re-checks everything.
+    /// A NOP completed the delay slot of a branch back to itself, or an
+    /// idle window left another iteration to qualify. Cleared at each request
+    /// start. The idle path always rechecks the cached instruction words.
     pub(crate) idle_hint: bool,
-    /// Host-side attribution, not guest state: ticks the reference retired
-    /// by skipping idle loops instead of interpreting them.
+    /// Host attribution for [`Self::idle_ticks_skipped`].
     pub(crate) idle_ticks_skipped: u64,
 }
 
@@ -206,9 +204,9 @@ impl Machine {
         }
     }
 
-    /// Ticks this instance retired by skipping guest idle loops rather than
-    /// interpreting them. A host-side cost attribution: it is not guest
-    /// state, so snapshots, restores and digests ignore it.
+    /// Event-free idle-loop retirements advanced in bulk, one tick per
+    /// retirement. The running instance keeps this counter across guest
+    /// snapshot restores.
     pub fn idle_ticks_skipped(&self) -> u64 {
         self.idle_ticks_skipped
     }

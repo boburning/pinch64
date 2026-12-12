@@ -6,7 +6,10 @@ use crate::{
 };
 use std::ops::Range;
 
-use super::joybus::RX_TIMEOUT;
+use super::joybus::{self, RX_TIMEOUT};
+
+/// The receive-length flag for a channel whose device sent no reply.
+const NO_RESPONSE: u8 = 0x80;
 
 const BLOCK_BYTES: usize = 8;
 const WRITE_TICKS: u64 = (crate::m1::CPU_HZ * 6 / 1_000) as u64;
@@ -72,6 +75,13 @@ impl Eeprom {
                     });
                 }
                 packet[12] = busy;
+            }
+            joybus::RTC_STATUS | joybus::RTC_READ | joybus::RTC_WRITE => {
+                // The EEPROM does not decode clock commands, and the board has
+                // no clock, so nothing answers: the PIF flags no response and
+                // leaves the receive bytes as they were (pinned ares
+                // `Cartridge::joybusComm` and `PIF::joyRun`).
+                packet[1] |= NO_RESPONSE;
             }
             _ => unreachable!("validated EEPROM command"),
         }

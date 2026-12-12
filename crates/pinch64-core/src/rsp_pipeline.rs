@@ -165,6 +165,27 @@ impl Pipeline {
         }
     }
 
+    pub(crate) fn empty_issues_ready(&self) -> bool {
+        self.idle == 0
+    }
+
+    pub(crate) fn commit_empty_issues(&mut self, issued: u64) {
+        debug_assert!(self.empty_issues_ready());
+        if issued == 0 {
+            return;
+        }
+        // Empty scalar operands have no interlock or late writes. The
+        // canonical issue shifts a default stage in and clears the paid bit.
+        if issued >= 3 {
+            self.previous = [Stage::default(); 3];
+        } else {
+            for _ in 0..issued {
+                Self::advance(&mut self.previous, Stage::default());
+            }
+        }
+        self.interlock_paid = false;
+    }
+
     /// Halting drops idle cycles that would elapse while halted.
     pub(crate) fn halt(&mut self) {
         self.idle = 0;

@@ -43,6 +43,12 @@ jobs:
       - name: Check repository whitespace
         shell: bash
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
+      - name: Check the conformance result parser
+        run: python3 -I -B -m unittest discover -s conformance/nemu64-test
+      - name: Check repository skills and generated discovery files
+        run: |
+          python3 -I tools/skills/maintain.py
+          python3 -I -B -m unittest discover -s tools/skills
       - name: Lint the GitHub Actions workflows
         shell: bash
         env:
@@ -120,11 +126,21 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint the workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Lint the host, desktop and headless renderer integration
-        run: cargo clippy --locked -p pinch64-host -p pinch64-desktop -p pinch64-headless -p pinch64-libretro --features pinch64-host/rdp,pinch64-desktop/rdp,pinch64-headless/rdp,pinch64-libretro/rdp --all-targets -- -D warnings
+      - name: Lint the renderer integrations and Qt player Rust adapter
+        # The Rust adapter does not need a Qt SDK. The native player workflow is
+        # qualified separately with CMake and Qt.
+        run: >-
+          cargo clippy --locked -p pinch64-host -p pinch64-desktop -p pinch64-headless
+          -p pinch64-libretro -p pinch64-qt
+          --features pinch64-host/rdp,pinch64-desktop/rdp,pinch64-headless/rdp,pinch64-libretro/rdp,pinch64-qt/player
+          --all-targets -- -D warnings
       - name: Lint headless with only the host renderer feature
         # Cargo unifies features: another crate can enable pinch64-host/rdp alone.
         run: cargo clippy --locked -p pinch64-headless --features pinch64-host/rdp --all-targets -- -D warnings
+      - name: Lint and execute the opt-in native CPU path
+        run: |
+          cargo clippy --locked -p pinch64-headless -p pinch64-core -p pinch64-desktop --features pinch64-headless/native-cpu,pinch64-desktop/native-cpu,pinch64-desktop/rdp --all-targets -- -D warnings
+          cargo test --locked -p pinch64-core --features native-cpu --lib reference::native::tests
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests
@@ -137,14 +153,33 @@ jobs:
         env:
           PARALLEL_RDP_ALLOW_EXTERNAL_HOST: "0"
         run: cargo test --locked -p pinch64-rdp -- --nocapture
+      - name: Qualify Vulkan dispatch across two live instances
+        shell: bash
+        run: |
+          dispatch_dir="$(mktemp -d)"
+          trap 'rm -rf "$dispatch_dir"' EXIT
+          loader="$dispatch_dir/loader.so"
+          c++ -std=c++17 -Wall -Wextra -Werror -fPIC -shared -pthread \
+            -Ithird_party/parallel-rdp-standalone/vulkan-headers/include \
+            crates/pinch64-rdp/tests/support/vulkan-instance-loader.cpp -ldl -o "$loader"
+          GRANITE_VULKAN_LIBRARY="$loader" cargo test --locked -p pinch64-rdp \
+            --test vi_scanout independent_vulkan_contexts -- --test-threads=1 --nocapture \
+            2>&1 | tee "$dispatch_dir/test.log"
+          # Granite falls back to the system loader if the scoped loader cannot open.
+          for slot in 0 1; do
+            grep -qE "^scoped instance $slot destroyed after [1-9][0-9]* format queries$" \
+              "$dispatch_dir/test.log"
+          done
       - name: Run the host cartridge sessions with paraLLEl-RDP
-        run: cargo test --locked -p pinch64-host --features rdp -- --nocapture
+        run: |
+          cargo test --locked -p pinch64-core --features rdp-output-window --lib
+          cargo test --locked -p pinch64-host --features rdp -- --nocapture
       - name: Run desktop cartridges with paraLLEl-RDP
-        run: cargo test --locked -p pinch64-desktop --features rdp --test cartridge --test control -- --nocapture
+        run: cargo test --locked -p pinch64-desktop --features rdp,native-cpu --test cartridge --test control -- --nocapture
       - name: Run libretro cartridges with the interim paraLLEl-RDP renderer
         run: cargo test --locked -p pinch64-libretro --features rdp --test cartridge -- --nocapture
       - name: Run headless cartridge fields with paraLLEl-RDP
-        run: cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- --nocapture
+        run: cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- --nocapture
       - name: Show the effective SDL configuration
         shell: bash
         run: |

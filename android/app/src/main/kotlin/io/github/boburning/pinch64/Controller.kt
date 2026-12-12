@@ -14,7 +14,7 @@ data class Controller(val buttons: Int = 0, val x: Int = 0, val y: Int = 0)
  * L1/R1, the left stick, and the right stick as the C buttons. Many gamepads
  * report the D-pad only as hat axes and L2 only as a trigger axis, so those
  * count too. A keyboard uses the desktop adapter's button keys
- * (crates/pinch64-desktop/src/input.rs) by key code, which follows the
+ * (crates/pinch64-sdl/src/input.rs) by key code, which follows the
  * keyboard's layout; its arrow keys arrive as D-pad key codes, so they press
  * the D-pad here rather than moving the stick.
  */

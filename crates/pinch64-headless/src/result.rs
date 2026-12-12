@@ -921,6 +921,31 @@ impl Report {
     }
 }
 
+#[cfg(feature = "native-cpu")]
+pub(crate) fn native_execution(stats: pinch64_core::NativeCpuStats) -> serde_json::Value {
+    serde_json::json!({
+        "engine": "native",
+        "entries": stats.entries,
+        "iterations": stats.iterations,
+        "side_exits": stats.side_exits,
+        "native_retired": stats.retired,
+        "reference_retired": stats.reference_retired,
+        "word_reads": stats.reads,
+        "word_writes": stats.writes,
+        "compiled_regions": stats.compiled_regions,
+        "compiled_bytes": stats.compiled_bytes,
+        "compilation_ns": stats.compilation_ns as u64,
+        "changed_code": stats.changed_code,
+        "fallback": {
+            "unsupported_region": stats.unsupported_region,
+            "instruction_view": stats.instruction_view,
+            "data_guard": stats.data_guard,
+            "observation_boundary": stats.observation_boundary,
+            "compile_failure": stats.compile_failure,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

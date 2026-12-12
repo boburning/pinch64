@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "adaptations": [
+    {
+      "skill": "pinch64-qml",
+      "upstream": "https://github.com/TheQtCompanyRnD/agent-skills",
+      "revision": "6b14b705c2cda548cf7d40d0473320ffea5bb642",
+      "source": "skills/qt-qml/SKILL.md",
+      "source_sha256": "ea01c49149b126609889832b98702c41a51bd90971318f783999d8a9c01e66fe",
+      "license": "BSD-3-Clause",
+      "license_source": "skills/qt-qml/LICENSE.txt",
+      "license_sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604",
+      "changes": "Narrowed to Pinch64 interactions and existing native tools; corrected readonly, clipping and opacity claims; removed blanket style, tooling, reporting and approval rules. No upstream executable components adopted."
+    }
+  ]
+}

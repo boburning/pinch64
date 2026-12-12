@@ -61,6 +61,12 @@
       "groupName": "SDL Rust bindings"
     },
     {
+      "description": "Update the exact Cranelift pins as one compatible release family.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["/^cranelift-/"],
+      "groupName": "Cranelift release family"
+    },
+    {
       "description": "Keep the app's AndroidX Lifecycle modules on the same release.",
       "matchManagers": ["gradle"],
       "matchPackageNames": ["androidx.lifecycle:lifecycle-runtime-ktx", "androidx.lifecycle:lifecycle-viewmodel-ktx"],
