@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `RETRO_MEMORY_SAVE_RAM` for cartridges: the frontend's save file.
+//! `RETRO_MEMORY_SAVE_RAM` for cartridges: the frontend's save file, and
+//! [`FrontendMemory`], the raw buffer it and the Game Boy save memory use.
 //!
 //! RetroArch keeps one `saves/<content>.srm` per game, shared by every N64
 //! core by default, and copies a file of another size in truncated or partly.

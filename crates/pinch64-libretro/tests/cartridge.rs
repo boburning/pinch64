@@ -2186,6 +2186,23 @@ fn a_file_of_ram_alone_starts_the_clock_at_day_0() {
 }
 
 #[test]
+fn a_save_without_a_clock_is_all_ram() {
+    // MBC1 with 8 KiB of RAM and a battery: the file is the RAM alone, and
+    // its last bytes are as much the save as its first.
+    let mut rom = game_boy_rom();
+    rom[0x147] = 0x03;
+    let mut core = Core::load_transfer_pak(&game_boy_counter(), &rom).unwrap();
+    let save = core.game_boy_save();
+    assert_eq!(save.len(), GB_RAM_BYTES);
+    save[GB_RAM_BYTES - 1] = 0x77;
+    core.run(RUNS);
+    let save = core.game_boy_save();
+    // The guest counts at Game Boy 0xA000 with MBC1's RAM enabled.
+    assert_eq!(save[0], 1);
+    assert_eq!(save[GB_RAM_BYTES - 1], 0x77);
+}
+
+#[test]
 fn the_transfer_pak_subsystem_refuses_what_it_cannot_load() {
     let n64 = game_boy_counter();
     // A Game Boy image shorter than its header declares.

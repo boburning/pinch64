@@ -15,7 +15,8 @@
 //!   or from its own threads while no `retro_run` is running (RetroArch's
 //!   autosave locks around `retro_run`), and not after unload. Rust code reaches
 //!   that memory only through its raw pointer, under the frontend lock
-//!   ([`SaveMemory`]), and writes it only in `retro_load_game` and `retro_run`.
+//!   ([`SaveMemory`]), and writes it only in `retro_load_game`,
+//!   `retro_load_game_special` and `retro_run`.
 //!   The Transfer Pak subsystem's Game Boy save memory
 //!   ([`GAME_BOY_SAVE_MEMORY`]) follows the same rules.
 //!
@@ -204,6 +205,9 @@ impl GameBoyMemory {
     }
 }
 
+/// The write time that ends a Game Boy clock footer.
+const GAME_BOY_WRITE_TIME_BYTES: usize = 8;
+
 /// Unix seconds now, for a Game Boy clock footer's write time.
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -385,7 +389,7 @@ struct Cartridge {
 // thread (module contract), so no such log is expected. A cold boot creates a
 // new device on its calling thread. Dropping the renderer idles and joins its
 // own threads from any thread. The rest of a `Cartridge` is `Send`
-// (`SaveMemory` states why).
+// (`FrontendMemory` states why).
 unsafe impl Send for Cartridge {}
 
 impl Cartridge {
@@ -516,10 +520,20 @@ impl Cartridge {
         // cartridge, so it goes in first.
         if let Some(game_boy) = &self.game_boy {
             let loaded = game_boy.memory.read(0..game_boy.memory.len());
-            // The same time as at load: only RAM and clock registers differ.
             let booted = self.session.game_boy_save_file(0, 0).unwrap_or_default();
-            let time = loaded.len().saturating_sub(8);
-            if loaded.get(..time) != booted.get(..time) {
+            // A clock footer ends with its write time, which mounting
+            // ignores; a file without one is all RAM.
+            let ram = self
+                .session
+                .transfer_pak()
+                .flatten()
+                .map_or(0, host::game_boy_save::ram_len);
+            let compared = if loaded.len() > ram {
+                loaded.len() - GAME_BOY_WRITE_TIME_BYTES
+            } else {
+                loaded.len()
+            };
+            if loaded.get(..compared) != booted.get(..compared) {
                 let cartridge = game_boy.mount();
                 self.session
                     .reset_with_accessory(Some(Accessory::TransferPak(Some(cartridge))));
