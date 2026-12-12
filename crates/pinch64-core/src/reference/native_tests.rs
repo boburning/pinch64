@@ -1344,3 +1344,134 @@ fn native_mapped_loop_observes_remapped_code_at_the_same_pc() {
     assert_eq!(machine.observe_word(DATA), Some(0x8000_00c0));
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
+
+#[test]
+fn generated_timer_callback_restores_inside_a_partially_completed_iteration() {
+    const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a000_1000);
+    const HANDLER: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
+    const RECEIVE: VirtualAddress = VirtualAddress(ENTRY.0 + 13 * 4);
+    const CALLBACK: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2000);
+    const MAILBOX: PhysicalAddress = PhysicalAddress(0x3000);
+    const RESULT: PhysicalAddress = PhysicalAddress(MAILBOX.0 + 4);
+    let main = [
+        0x4008_8000, // mfc0 t0, Config
+        0x3908_0001, // xori t0, t0, 1 (K0=2 to K0=3)
+        0x4088_8000, // mtc0 t0, Config
+        0,
+        0,
+        0x3c10_a000, // lui s0, $a000
+        0x3610_3000, // ori s0, s0, $3000 (uncached mailbox)
+        0x3c19_8000, // lui t9, $8000
+        0x3739_2000, // ori t9, t9, $2000 (cached callback)
+        0x3408_0020, // ori t0, zero, 32
+        0x4088_5800, // mtc0 t0, Compare
+        0x3408_8001, // ori t0, zero, $8001 (IP7 mask and IE)
+        0x4088_6000, // mtc0 t0, Status
+        0x8e04_0000, // receive: lw a0, 0(s0)
+        0x1080_fffe, // beq a0, zero, receive
+        0,           // nop
+        0xae00_0000, // sw zero, 0(s0) (consume message)
+        0x0320_f809, // jalr t9
+        0,           // nop
+        0xae02_0004, // sw v0, 4(s0) (publish result)
+        0,
+    ];
+    let handler = [
+        0x341a_0009, // ori k0, zero, 9
+        0xae1a_0000, // sw k0, 0(s0) (deliver message)
+        0x4080_5800, // mtc0 zero, Compare (acknowledge)
+        0x4200_0018, // eret
+    ];
+    let callback = [
+        0x340a_0008, // ori t2, zero, 8
+        0x3402_0000, // ori v0, zero, 0
+        0x0044_1021, // sum: addu v0, v0, a0
+        0x254a_ffff, // addiu t2, t2, -1
+        0x1540_fffd, // bne t2, zero, sum
+        0,           // nop
+        0x03e0_0008, // jr ra
+        0,           // nop
+    ];
+    let mut image = vec![0; 0x2020];
+    for (address, words) in [
+        (0x180, handler.as_slice()),
+        (0x1000, main.as_slice()),
+        (0x2000, callback.as_slice()),
+    ] {
+        for (bytes, word) in image[address..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(words)
+        {
+            *bytes = u32::to_be_bytes(*word);
+        }
+    }
+
+    let mut generated =
+        Machine::load_kernel_test_program(PhysicalAddress(0), ENTRY, &image).unwrap();
+    let stop_at = |pc| RunRequest {
+        stop_at: Some(pc),
+        ..budget(128)
+    };
+    assert_eq!(
+        generated.run(stop_at(RECEIVE)).exit,
+        ExecutionExit::ReachedPc
+    );
+    assert_eq!(generated.observe_word(MAILBOX), Some(0));
+    assert_eq!(
+        generated.run(budget(128)).exit,
+        ExecutionExit::InterruptDelivered
+    );
+    // The direct clock advances Count once per two retirements.
+    assert_eq!(generated.observe_cpu().time.ticks(), 64);
+    assert_eq!(generated.observe_cpu().pc, HANDLER);
+    assert_eq!(
+        generated.run(stop_at(VirtualAddress(HANDLER.0 + 12))).exit,
+        ExecutionExit::ReachedPc
+    );
+    assert_eq!(generated.observe_word(MAILBOX), Some(9));
+    assert_eq!(
+        generated.run(stop_at(RECEIVE)),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 1
+        }
+    );
+    assert_eq!(
+        generated.run(stop_at(CALLBACK)).exit,
+        ExecutionExit::ReachedPc
+    );
+    assert_eq!(generated.observe_word(MAILBOX), Some(0));
+    assert_eq!(generated.observe_cpu().register(4), Some(9));
+
+    let mut reference = copy(&generated);
+    let mut native = NativeCpu::default();
+    // Two setup instructions, three complete four-instruction iterations,
+    // then the fourth addition. Pausing here must not replay that addition.
+    let prefix = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 15,
+    };
+    assert_eq!(generated.run_native(budget(15), &mut native), prefix);
+    assert!(native.stats().retired > 0);
+    assert_eq!(reference.run(budget(15)), prefix);
+    assert_eq!(generated.state_digest(), reference.state_digest());
+    let cpu = generated.observe_cpu();
+    assert_eq!(cpu.pc, VirtualAddress(CALLBACK.0 + 12));
+    assert_eq!(cpu.register(2), Some(36)); // Four additions of nine.
+    assert_eq!(cpu.register(10), Some(5)); // Three decrements.
+    assert_eq!(generated.observe_word(RESULT), Some(0));
+
+    drop(native);
+    let mut resumed = copy(&generated);
+    let finish = stop_at(VirtualAddress(ENTRY.0 + 20 * 4));
+    let suffix = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 22, // Three remaining instructions, four loops, JR/slot and one store.
+    };
+    assert_eq!(resumed.run(finish), suffix);
+    assert_eq!(reference.run(finish), suffix);
+    assert_eq!(resumed.state_digest(), reference.state_digest());
+    assert_eq!(resumed.observe_word(RESULT), Some(72));
+}
