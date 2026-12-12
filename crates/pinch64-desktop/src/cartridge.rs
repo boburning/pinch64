@@ -126,7 +126,9 @@ fn conflict_path(path: &Path, reserved: &[(PathBuf, PathBuf)]) -> Result<PathBuf
 
 impl<'a> SaveFile<'a> {
     /// A file that held `existing` at boot (`None`: absent), whose session
-    /// starts from `starting` when it did not exist.
+    /// starts from `starting` when it did not exist. A Game Boy save sets
+    /// both itself: it compares the raw bytes it read but keeps them in the
+    /// form Pinch64 writes.
     fn new(
         what: &'static str,
         key: &'static str,
@@ -150,7 +152,7 @@ impl<'a> SaveFile<'a> {
         }
     }
 
-    /// The file to write: the `--save` or Pak file, or, once another program
+    /// The file to write: the `--save`, Controller Pak or Game Boy save file, or, once another program
     /// changed or created that file since this session last read or wrote
     /// it, a `.conflict` file beside it, so that file's contents are not
     /// replaced. The `.conflict` file is checked the same way and diverted
