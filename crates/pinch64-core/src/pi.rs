@@ -5,7 +5,7 @@ use crate::{
     cartridge::{
         CARTRIDGE_ROM_BASE, CARTRIDGE_ROM_END, LINEAR_SRAM_BYTES, ParallelSave, SRAM_BYTES,
     },
-    flash::Flash,
+    flash::{Flash, FlashRead},
     is_viewer::{BASE as IS_VIEWER_BASE, IsViewer},
     machine::RDRAM_ROW_BYTES,
     ri::RdramMap,
@@ -216,15 +216,29 @@ impl DmaBuffer {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-#[repr(u8)]
 enum DmaKind {
-    RomToRdram = 0,
-    SramToRdram = 1,
-    RdramToSram = 2,
-    FlashToRdram = 3,
-    RdramToFlash = 4,
-    OpenBusToRdram = 5,
-    RdramToOpenBus = 6,
+    RomToRdram,
+    SramToRdram,
+    RdramToSram,
+    FlashToRdram(FlashRead),
+    RdramToFlash,
+    OpenBusToRdram,
+    RdramToOpenBus,
+}
+
+impl DmaKind {
+    fn tag(self) -> u8 {
+        match self {
+            Self::RomToRdram => 0,
+            Self::SramToRdram => 1,
+            Self::RdramToSram => 2,
+            Self::FlashToRdram(FlashRead::Linear) => 3,
+            Self::RdramToFlash => 4,
+            Self::OpenBusToRdram => 5,
+            Self::RdramToOpenBus => 6,
+            Self::FlashToRdram(FlashRead::Wrapping { .. }) => 7,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -559,8 +573,14 @@ impl Pi {
                     {
                         DmaKind::SramToRdram
                     }
-                    (_, Some(ParallelSave::Flash(_))) if Flash::offset(self.cart).is_some() => {
-                        DmaKind::FlashToRdram
+                    (_, Some(ParallelSave::Flash(flash))) if Flash::offset(self.cart).is_some() => {
+                        let page_bytes = 1 << (self.domains[6] + 2);
+                        let Some(read) =
+                            flash.plan_read_dma(self.cart, length as usize, page_bytes)
+                        else {
+                            return false;
+                        };
+                        DmaKind::FlashToRdram(read)
                     }
                     (0x0c, _) if open_bus_end.is_some() => DmaKind::OpenBusToRdram,
                     _ => DmaKind::RomToRdram,
@@ -598,10 +618,7 @@ impl Pi {
                         u32::from(self.domains[6]) + 2,
                     )
                     .is_some(),
-                    (DmaKind::FlashToRdram, Some(ParallelSave::Flash(flash))) => {
-                        let page_bytes = 1 << (self.domains[6] + 2);
-                        flash.can_read_dma(self.cart, length as usize, page_bytes)
-                    }
+                    (DmaKind::FlashToRdram(_), _) => true, // planned above
                     (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                         flash.can_write_dma(self.cart, length as usize)
                     }
@@ -758,8 +775,8 @@ impl Pi {
                     span.write(sram, ram_bytes);
                 }
             }
-            (DmaKind::FlashToRdram, Some(ParallelSave::Flash(flash))) => {
-                ram_bytes.copy_from_slice(flash.read_dma(self.cart, length));
+            (DmaKind::FlashToRdram(read), Some(ParallelSave::Flash(flash))) => {
+                flash.read_dma(read, self.cart, 1 << (self.domains[6] + 2), ram_bytes);
             }
             (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                 flash.write_dma(self.cart, ram_bytes);
@@ -823,7 +840,7 @@ impl Pi {
         ]);
         match self.pending {
             Some(transfer) => {
-                hash.update([1, transfer.kind as u8]);
+                hash.update([1, transfer.kind.tag()]);
                 hash.update(transfer.remaining.to_be_bytes());
                 hash.update(transfer.buffer.fetched.to_be_bytes());
                 hash.update(transfer.buffer.published.to_be_bytes());
@@ -831,6 +848,9 @@ impl Pi {
                 hash.update(transfer.half_ticks.to_be_bytes());
                 if transfer.kind == DmaKind::OpenBusToRdram {
                     hash.update(transfer.open_bus_latch.to_be_bytes());
+                }
+                if let DmaKind::FlashToRdram(FlashRead::Wrapping { first_region }) = transfer.kind {
+                    hash.update([first_region]);
                 }
             }
             None => hash.update([0]),
@@ -857,6 +877,27 @@ impl Pi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_flash_selection_is_part_of_the_pi_fingerprint() {
+        let digest = |first_region| {
+            let mut pi = Pi::default();
+            pi.write_domain_field(6, 15);
+            pi.cart = 0x0801_0080;
+            pi.pending = Some(Dma {
+                kind: DmaKind::FlashToRdram(FlashRead::Wrapping { first_region }),
+                remaining: 8,
+                buffer: DmaBuffer::plan(8, 0, BUFFER_BYTES, false),
+                start: GuestTime::from_ticks(10),
+                half_ticks: 150,
+                open_bus_latch: 0,
+            });
+            let mut hash = Sha256::new();
+            pi.hash_state(&mut hash);
+            hash.finalize()
+        };
+        assert_ne!(digest(0), digest(1));
+    }
 
     #[test]
     fn pending_open_bus_latch_is_part_of_the_pi_fingerprint() {

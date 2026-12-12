@@ -2054,9 +2054,15 @@ advances past the two bus halfwords. The complete ID and status word must
 fit within their covered first 64 KiB views.
 Flash DMA requires even lengths and eight-byte-aligned RDRAM. It
 can read the eight-byte ID at `0x08000000` in a single PI page, read
-selected array bytes or write within the 128-byte page buffer. PI pages
-of 32 KiB or less can split an array transfer at the flash wrap boundary.
-Larger PI pages require the transfer to fit within a single 32-KiB region.
+selected array bytes or write within the 128-byte page buffer. An array
+read selects a 32 KiB region at the initial PI address and each new PI
+page. Within a burst the chip wraps to the start of that region, as in
+[N64brew Flash rev. 5773](https://n64brew.dev/wiki/Flash?oldid=5773)
+and the pinned [ares PI DMA strobes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L27-L45).
+PI pages of 32 KiB or less reselect at every wrap. Larger pages can
+continue reading the same region across multiple RDRAM buffer commits.
+The PI cursor advances linearly and the whole request must fit in the
+128 KiB aperture.
 The PI interrupt marks DMA completion. Resetting PI cancels its pending
 buffers. A flash program or erase continues on its separate deadline.
 Page-buffer writes clear bits, and page program clears bits in the selected
@@ -2070,9 +2076,9 @@ committed bytes. Snapshots retain the pending operation, deadline and
 page data. [Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/flash.cpp)
 corroborates the selected ID, bit-clearing buffer and status fields while
 applying array changes at issue. The reference publishes on completion.
-PIO addresses outside the covered modes, DMA bursts that wrap within a
-flash burst region, other chip variants such as the Macronix IDs on some retail
-boards, and physical PI I/O timing remain open.
+PIO addresses outside the covered modes, other chip variants such as
+the Macronix IDs on some retail boards, and physical PI I/O timing remain
+open.
 
 In the cartridge profile, uncached byte and halfword accesses to supported
 MI, AI, PI, RI and SI register words use the on-chip RCP lane rules. A
@@ -2366,12 +2372,15 @@ register address order, followed by the DRAM and cartridge address
 cursors (BE u32 each), idle length readback, the completion and error
 flags, and a pending-transfer flag (one byte each). A pending transfer
 appends its direction (one byte, ROM to RDRAM = 0, SRAM to RDRAM = 1,
-RDRAM to SRAM = 2, FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
-unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6),
+RDRAM to SRAM = 2, linear FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
+unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6,
+large-page FlashRAM array read crossing a 32 KiB boundary = 7),
 remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 guest tick and the cumulative deadline in half CPU ticks
 (BE u64 each). Direction 5 appends its current open-bus latch (BE u16).
+Direction 7 appends the initial flash region index (one byte, 0–3).
+The PI cursor and domain page size determine subsequent page selections.
 A pending ROM write appends `PIPW` and a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
 IS-Viewer write appends `PIIW`, a zero and the same address. Each
