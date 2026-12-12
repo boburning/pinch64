@@ -10,17 +10,28 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
+mod tests;
+
+struct Queue {
+    frames: VecDeque<[i16; 2]>,
+    reset: bool,
+}
+
 /// Stereo PCM for SDL's device thread. Neither the producer nor callback
 /// depends on Qt presenting a frame or processing a timer.
 pub(crate) struct AudioBuffer {
-    frames: Mutex<VecDeque<[i16; 2]>>,
+    queue: Mutex<Queue>,
     available: AtomicBool,
 }
 
 impl Default for AudioBuffer {
     fn default() -> Self {
         Self {
-            frames: Mutex::new(VecDeque::with_capacity(Sound::MAX_QUEUE as usize)),
+            queue: Mutex::new(Queue {
+                frames: VecDeque::with_capacity(Sound::MAX_QUEUE as usize),
+                reset: false,
+            }),
             available: AtomicBool::new(false),
         }
     }
@@ -32,8 +43,22 @@ impl AudioBuffer {
     }
 
     fn clear(&self) {
-        self.frames.lock().unwrap().clear();
+        let mut queue = self.queue.lock().unwrap();
+        queue.frames.clear();
+        queue.reset = true;
     }
+}
+
+/// Session totals measured by the producer, before SDL device conversion.
+/// A low queue at delivery does not prove an audible endpoint glitch.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub(crate) struct AudioHealth {
+    batches: u64,
+    dry_restarts: u64,
+    dropped_frames: u64,
+    peak_frames: u64,
+    unavailable_batches: u64,
 }
 
 /// Worker-owned rate conversion and buffering. Reuse the diagnostic's
@@ -42,6 +67,7 @@ pub(crate) struct Mixer {
     resampler: Resampler,
     output: Vec<[i16; 2]>,
     started: bool,
+    pub(crate) health: AudioHealth,
 }
 
 impl Default for Mixer {
@@ -50,6 +76,7 @@ impl Default for Mixer {
             resampler: Resampler::new(OUTPUT_RATE),
             output: Vec::with_capacity(Sound::MAX_QUEUE as usize),
             started: false,
+            health: AudioHealth::default(),
         }
     }
 }
@@ -66,7 +93,7 @@ impl Mixer {
     }
 
     pub(crate) fn deliver(&mut self, buffer: &AudioBuffer, batches: &[AudioBatch]) {
-        if !buffer.available() || batches.is_empty() {
+        if batches.is_empty() {
             self.guest_silent();
             return;
         }
@@ -75,15 +102,38 @@ impl Mixer {
             max_deviation: QueueSteering::DEFAULT_MAX_DEVIATION,
         };
         for batch in batches {
-            let queued = buffer.frames.lock().unwrap().len() as u32;
+            let queued = {
+                let mut queue = buffer.queue.lock().unwrap();
+                if !buffer.available() {
+                    self.health.unavailable_batches += 1;
+                    self.guest_silent();
+                    continue;
+                }
+                // Removal and reopen can both happen between guest fields.
+                if std::mem::take(&mut queue.reset) {
+                    self.guest_silent();
+                }
+                queue.frames.len() as u32
+            };
             let plan = QueuePlan::new(Some(queued), self.started, steering);
             self.output.clear();
             self.output.resize(plan.silence as usize, [0, 0]);
             self.resampler.process(batch, plan.ratio, &mut self.output);
-            let mut frames = buffer.frames.lock().unwrap();
+            let mut queue = buffer.queue.lock().unwrap();
+            if queue.reset || !buffer.available() {
+                // Never enqueue a conversion from before a device reset.
+                self.health.unavailable_batches += 1;
+                self.guest_silent();
+                continue;
+            }
+            let frames = &mut queue.frames;
             // The device may have taken more frames during conversion.
             let room = Sound::MAX_QUEUE as usize - frames.len();
             frames.extend(self.output.iter().take(room).copied());
+            self.health.batches += 1;
+            self.health.dry_restarts += u64::from(plan.underrun);
+            self.health.dropped_frames += self.output.len().saturating_sub(room) as u64;
+            self.health.peak_frames = self.health.peak_frames.max(frames.len() as u64);
             self.started = true;
         }
     }
@@ -96,7 +146,8 @@ struct Playback {
 
 impl AudioCallback<i16> for Playback {
     fn callback(&mut self, stream: &mut AudioStream, requested_samples: i32) {
-        let mut frames = self.buffer.frames.lock().unwrap();
+        let mut queue = self.buffer.queue.lock().unwrap();
+        let frames = &mut queue.frames;
         let requested_frames = (requested_samples.max(0) as usize) / 2;
         let count = requested_frames.min(frames.len());
         self.output.clear();

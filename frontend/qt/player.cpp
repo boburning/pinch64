@@ -135,6 +135,14 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         {QStringLiteral("primary_controller_pause"), controllerPauseAvailable()},
     };
     if (phase() != Home) {
+        const auto &audio = m_view.audioHealth;
+        session.insert(QStringLiteral("audio_producer"), QJsonObject{
+            {QStringLiteral("batches"), qint64(audio.batches)},
+            {QStringLiteral("dry_restarts"), qint64(audio.dryRestarts)},
+            {QStringLiteral("dropped_frames"), qint64(audio.droppedFrames)},
+            {QStringLiteral("peak_queued_frames"), qint64(audio.peakFrames)},
+            {QStringLiteral("unavailable_batches"), qint64(audio.unavailableBatches)},
+        });
         session.insert(QStringLiteral("active_paks"), accessories(installedPaks()));
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
         session.insert(QStringLiteral("cartridge_save"), cartridgeSave());

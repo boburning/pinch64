@@ -20,6 +20,13 @@ struct PinchKeys { std::uint8_t codes[18]; };
 enum class PinchKeyChange : std::uint32_t { Saved, Invalid, Failed, Unsynced };
 bool pinch_keyboard_load(PinchText profile, PinchKeys *);
 PinchKeyChange pinch_keyboard_change(PinchText profile, PinchKeys *, bool reset, std::size_t index, std::uint8_t code);
+struct PinchAudioHealth {
+    std::uint64_t batches;
+    std::uint64_t dryRestarts;
+    std::uint64_t droppedFrames;
+    std::uint64_t peakFrames;
+    std::uint64_t unavailableBatches;
+};
 struct PinchView {
     std::uint32_t phase;
     std::uint32_t pending;
@@ -31,6 +38,7 @@ struct PinchView {
     std::uint32_t conflicts;
     std::uint8_t saveDigest[32];
     bool audioUnavailable;
+    PinchAudioHealth audioHealth;
     bool frameChanged;
     bool expansionRequested;
     bool expansionActive;

@@ -450,6 +450,13 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(object.value("failure_category").toString(), QStringLiteral("write_save"));
     QCOMPARE(object.value("session").toObject().value("active_memory_mib").toInt(), 4);
     QVERIFY(object.value("session").toObject().value("save_blocked").toBool());
+    const auto audio = object.value("session").toObject().value("audio_producer").toObject();
+    QVERIFY(audio.value("batches").toInteger() > 0);
+    QVERIFY(audio.value("peak_queued_frames").toInteger() > 0);
+    QVERIFY(audio.value("peak_queued_frames").toInteger() <= 12000);
+    QCOMPARE(audio.value("unavailable_batches").toInteger(-1), 0);
+    QVERIFY(audio.value("dry_restarts").toInteger(-1) >= 0);
+    QVERIFY(audio.value("dropped_frames").toInteger(-1) >= 0);
     QFile executable(QCoreApplication::applicationFilePath());
     QVERIFY(executable.open(QIODevice::ReadOnly));
     const auto buildHash = QCryptographicHash::hash(executable.readAll(), QCryptographicHash::Sha256).toHex();
