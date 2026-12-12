@@ -236,18 +236,17 @@ fn local_vector_run_reads_live_words_across_imem_wrap() {
 
 #[test]
 fn local_vector_run_commits_partial_pipeline_history_after_a_paid_wait() {
-    use crate::rsp_pipeline::{Operands, Pipeline};
+    use crate::rsp_pipeline::Pipeline;
 
     let mut entry = Pipeline::default();
-    entry.issue(Operands::decode(0x8c01_0000), false); // lw r1, 0(r0)
-    assert!(!entry.wait(Operands::decode(VNOP))); // Marks the interlock paid.
+    entry = entry.prepare(0x8c01_0000, false).unwrap(); // lw r1, 0(r0)
+    assert!(entry.prepare(VNOP, false).is_some()); // Marks the interlock paid.
     assert!(!entry.is_idle());
     for issued in 0..=4 {
         let mut raw = entry.clone();
         let mut candidate = entry.clone();
         for _ in 0..issued {
-            assert!(!raw.wait(Operands::decode(VNOP)));
-            raw.issue(Operands::decode(VNOP), false);
+            raw = raw.prepare(VNOP, false).unwrap();
         }
         candidate.commit_empty_issues(issued);
         assert_eq!(candidate, raw);

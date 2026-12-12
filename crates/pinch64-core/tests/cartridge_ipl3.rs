@@ -1663,6 +1663,132 @@ fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
 }
 
 #[test]
+fn field_start_survives_a_same_tick_rsp_submission() {
+    check_field_submission(Machine::run_to_field);
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn native_field_start_survives_a_same_tick_rsp_submission() {
+    let mut engine = pinch64_core::NativeCpu::default();
+    check_field_submission(|machine, budget| machine.run_native_to_vi_field(budget, &mut engine));
+}
+
+fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunReport>) {
+    const SEGMENT: u64 = 0xffff_ffff_8000_2400;
+    const RUN_BUDGET: u64 = 2_000_000;
+    // The CPU-clocked RSP submits after the VI has advanced for that tick.
+    let rsp = [
+        0x3401_0002, // ori r1, zero, SET_XBUS
+        0x4081_5800, // mtc0 r1, DPC_STATUS
+        0x3401_0100, // ori r1, zero, $100
+        0x4081_4000, // mtc0 r1, DPC_START
+        0x3401_0110, // ori r1, zero, $110
+        0x4081_4800, // mtc0 r1, DPC_END
+        0x0000_000d, // break
+    ];
+    let mut payload = vec![
+        0x0000_000d, // trap before the ELF entry
+        0x3c08_a440, // t0 = VI registers
+        0x3c09_a400, // t1 = SP DMEM and IMEM
+        0x3c0a_a404, // t2 = SP registers
+        0x3c0b_a408, // t3 = SP_PC
+    ];
+    for (offset, word) in rsp.into_iter().enumerate() {
+        payload.extend([
+            0x3c0c_0000 | word >> 16,
+            0x358c_0000 | (word & 0xffff),
+            0xad2c_1000 | (4 * offset as u32), // sw t4, IMEM(t1)
+        ]);
+    }
+    payload.extend([
+        0x3c0c_3700, // SET_FILL_COLOR
+        0xad2c_0100,
+        0xad20_0104,
+        0x3c0c_3605, // FILL_RECTANGLE
+        0x358c_0028,
+        0xad2c_0108,
+        0xad20_010c,
+        0xad60_0000, // SP_PC = 0
+        0x340c_020d,
+        0xad0c_0018, // VI_V_SYNC
+        0x340c_0c15,
+        0xad0c_001c, // VI_H_SYNC
+        0xad0c_0020, // VI_H_SYNC_LEAP, low selected lane
+        0x3c0c_0025,
+        0x358c_01ff,
+        0xad0c_0028, // VI_V_VIDEO, active image starts at line 18
+        0x340c_3002,
+        0xad0c_0000, // VI_CTRL
+    ]);
+    let after_activation = VirtualAddress(SEGMENT + 4 * payload.len() as u64);
+    // This countdown aligns DPC_END with the first active image at tick 4,057,100.
+    payload.extend([
+        0x340d_caa8, // ori t5, zero, 51,880
+        0x15a0_ffff, // delay: bne t5, zero, delay
+        0x25ad_ffff, // addiu t5, t5, -1 (delay slot)
+        0x340c_0005, // CLR_HALT | CLR_BROKE
+        0xad4c_0010, // release the RSP
+        0x1000_ffff, // idle: beq zero, zero, idle
+        0,
+    ]);
+    let mut rom = production_ipl3_rom(&payload);
+    rom[0x3e] = b'E';
+    let mut machine =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    assert!(machine.set_rdp_output(RdpOutput::Host));
+    assert_eq!(
+        machine
+            .run(RunRequest {
+                stop_at: Some(after_activation),
+                instruction_budget: RUN_BUDGET,
+                event_at: None,
+            })
+            .exit,
+        ExecutionExit::ReachedPc
+    );
+    // The blank VI checks every 0x800 video clocks. Line 1 uses the
+    // 3093-clock leap. All other lines last 3094 clocks.
+    let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
+    let activated = machine.observe_cpu().time.ticks();
+    let first_line = (1..)
+        .map(|step| step * 0x800)
+        .find(|&clocks| ticks(clocks) >= activated)
+        .unwrap();
+    let field_clocks = first_line + 3093 + 16 * 3094;
+    let first_field = GuestTime::from_ticks(ticks(field_clocks));
+    let second_field = GuestTime::from_ticks(ticks(field_clocks + 3093 + 262 * 3094));
+
+    let held = run(&mut machine, RUN_BUDGET).unwrap();
+    assert_eq!(held.exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(machine.observe_cpu().time, first_field);
+    assert_eq!(machine.video_registers().unwrap()[4], 36);
+    #[cfg(feature = "rdp-output-window")]
+    assert!(!machine.can_extend_pending_draw());
+    assert_eq!(
+        run(&mut machine, 0).unwrap().exit,
+        ExecutionExit::RdpOutputPending
+    );
+    let capture = machine.take_rdp_commands().unwrap();
+    assert_eq!(capture.commands.len(), 2);
+    assert!(!capture.incomplete);
+    machine.complete_rdp(&[]).unwrap();
+
+    assert_eq!(
+        run(&mut machine, 0),
+        Some(RunReport {
+            exit: ExecutionExit::EventDue { at: first_field },
+            retired: 0,
+        })
+    );
+    assert_eq!(machine.observe_cpu().time, first_field);
+    assert_eq!(
+        run(&mut machine, RUN_BUDGET).unwrap().exit,
+        ExecutionExit::EventDue { at: second_field }
+    );
+}
+
+#[test]
 fn production_ipl3_guest_video_fields_follow_the_destination_clock() {
     // Libdragon `vi_ntsc_p` and `vi_pal_p` (src/vi.h at e356bf3f): VI_BURST,
     // V_SYNC, H_SYNC, H_SYNC_LEAP, H_VIDEO, V_VIDEO and V_BURST.

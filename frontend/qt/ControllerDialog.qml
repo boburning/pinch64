@@ -15,7 +15,8 @@ Dialog {
     readonly property var names: player.gamepadNames
     readonly property int connected: names.filter(name => name.length > 0).length
     readonly property bool canAssign: player.phase === PlayerModel.Paused && !window.busy
-    readonly property bool canSwap: connected >= 2 && canAssign
+    readonly property bool canReassign: canAssign && (connected >= 2
+        || (connected === 1 && names.some((name, port) => canMoveHere(port))))
     property int selected: -1
     property real selectedRevision: 0
     property string feedback: ""
@@ -23,6 +24,7 @@ Dialog {
     property int lastMovedSticks: 0
     readonly property string selectLabel: qsTr("Select")
     readonly property string selectedLabel: qsTr("Selected")
+    readonly property string moveLabel: qsTr("Move here")
     readonly property string swapLabel: qsTr("Swap here")
     readonly property string reconnectLabel: qsTr("Reconnect")
     readonly property string cancelLabel: qsTr("Cancel")
@@ -37,6 +39,11 @@ Dialog {
         return result
     }
 
+    function canMoveHere(port) {
+        return names[port].length === 0 && !(player.missingGamepads & (1 << port))
+            && player.presence[port] !== PlayerModel.Empty
+    }
+
     function choose(port) {
         if (selected === port) {
             selected = -1
@@ -46,10 +53,15 @@ Dialog {
             feedback = ""
         } else {
             const first = selected
+            const moving = canMoveHere(port)
             selected = -1
-            feedback = player.swapGamepads(first, port, selectedRevision)
-                ? qsTr("Controllers %1 and %2 swapped.").arg(first + 1).arg(port + 1)
-                : qsTr("Controllers changed. Select again.")
+            if (!player.swapGamepads(first, port, selectedRevision)) {
+                feedback = qsTr("Controllers changed. Select again.")
+                return
+            }
+            feedback = moving
+                ? qsTr("Gamepad moved to controller %1.").arg(port + 1)
+                : qsTr("Controllers %1 and %2 swapped.").arg(first + 1).arg(port + 1)
         }
     }
 
@@ -152,9 +164,10 @@ Dialog {
             Label {
                 id: stickHint
                 Layout.fillWidth: true
-                text: player.missingGamepads
-                    ? qsTr("Choose Reconnect for a disconnected controller.")
-                    : controllerDialog.canSwap ? qsTr("Tilt a left stick to find its gamepad. Select two to swap their ports.")
+                text: controllerDialog.selected === 0
+                    ? qsTr("Moving this gamepad leaves the keyboard on controller 1. Use the keyboard or mouse for menus and Esc to pause.")
+                    : player.missingGamepads ? qsTr("Choose Reconnect for a disconnected controller.")
+                    : controllerDialog.canReassign ? qsTr("Tilt a left stick to find its gamepad. Select it to move or swap. Paks stay in place.")
                     : controllerDialog.connected > 0 ? qsTr("Tilt a left stick to find its gamepad.")
                     : qsTr("Connect a gamepad to see its assignment.")
                 color: Theme.secondary
@@ -217,19 +230,23 @@ Dialog {
                     }
                     PlayerButton {
                         id: assignmentButton
+                        objectName: "controllerAssignment" + portRow.index
                         Layout.preferredWidth: leftPadding + rightPadding + Math.ceil(Math.max(
                             buttonMetrics.advanceWidth(controllerDialog.selectLabel),
                             buttonMetrics.advanceWidth(controllerDialog.selectedLabel),
                             buttonMetrics.advanceWidth(controllerDialog.swapLabel),
+                            buttonMetrics.advanceWidth(controllerDialog.moveLabel),
                             buttonMetrics.advanceWidth(controllerDialog.reconnectLabel),
                             buttonMetrics.advanceWidth(controllerDialog.cancelLabel)))
                         visible: portRow.missing ? controllerDialog.canAssign
-                            : controllerDialog.canSwap && portRow.gamepadName.length > 0
+                            : controllerDialog.canReassign && (portRow.gamepadName.length > 0
+                                || (controllerDialog.selected >= 0 && controllerDialog.canMoveHere(portRow.index)))
                         primary: portRow.reconnecting || controllerDialog.selected === portRow.index
                         text: portRow.missing
                             ? portRow.reconnecting ? controllerDialog.cancelLabel : controllerDialog.reconnectLabel
                             : primary ? controllerDialog.selectedLabel
-                            : controllerDialog.selected < 0 ? controllerDialog.selectLabel : controllerDialog.swapLabel
+                            : controllerDialog.selected < 0 ? controllerDialog.selectLabel
+                            : portRow.gamepadName.length ? controllerDialog.swapLabel : controllerDialog.moveLabel
                         Accessible.name: qsTr("%1, controller %2").arg(text).arg(portRow.index + 1)
                         onClicked: {
                             if (portRow.missing) {

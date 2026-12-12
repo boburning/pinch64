@@ -342,14 +342,13 @@ fn short_controller_pak_read_copies_only_the_requested_prefix() {
 }
 
 #[test]
-fn controller_pak_read_rejects_missing_or_unqualified_reply_sizes_before_si_starts() {
-    for receive in [0, 34] {
+fn controller_pak_rejects_zero_receive_sizes_before_si_starts() {
+    let read = [3, 0, 2, 0x02, 0x19];
+    let mut write = fill_write(0x0219, 0x80);
+    write[1] = 0;
+    for packet in [read.as_slice(), write.as_slice()] {
         let mut machine = with_pak(1, Box::new([0; PAK_BYTES]));
-        prepare(
-            &mut machine,
-            &[3, receive, 2, 0x02, 0x19],
-            usize::from(receive),
-        );
+        prepare(&mut machine, packet, 0);
         run(&mut machine, 5);
         let before = machine.state_digest();
         assert_eq!(
@@ -368,6 +367,65 @@ fn controller_pak_read_rejects_missing_or_unqualified_reply_sizes_before_si_star
         );
         assert_eq!(machine.state_digest(), before);
     }
+}
+
+#[test]
+fn long_controller_pak_read_returns_data_and_crc_before_receive_timeout() {
+    // Libdragon defines the wire reply as 32 data bytes and one CRC byte.
+    // SM5 stores each received byte before waiting for the next one.
+    let data: [u8; 32] = std::array::from_fn(|byte| byte as u8);
+    let mut contents = Box::new([0; PAK_BYTES]);
+    contents[0x200..0x220].copy_from_slice(&data);
+    let mut machine = with_pak(2, contents);
+    assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 3]);
+
+    let mut frame = [0; 64];
+    frame[..5].copy_from_slice(&[3, 35, 2, 0x02, 0x19]);
+    frame[38..41].copy_from_slice(&[0xc3, 0x7d, 0xfe]);
+    frame[63] = 1;
+    install_frame(&mut machine, frame);
+    run(&mut machine, TRANSFER.len() as u64);
+
+    frame[1] |= 0x40;
+    frame[5..37].copy_from_slice(&data);
+    frame[37] = 0x33; // CRC8 of the bytes 0 through 31.
+    frame[63] = 0;
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(frame.as_slice())
+    );
+}
+
+#[test]
+fn long_controller_pak_write_commits_and_replays_reply_with_receive_timeout() {
+    let mut machine = with_pak(2, Box::new([0; PAK_BYTES]));
+    assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 3]);
+
+    let mut packet = fill_write(0x7fec, 0x80);
+    packet[1] = 3;
+    let mut frame = [0; 64];
+    frame[..packet.len()].copy_from_slice(&packet);
+    frame[38..41].copy_from_slice(&[0xc3, 0x7d, 0xfe]);
+    frame[63] = 1;
+    install_frame(&mut machine, frame);
+    run(&mut machine, 11); // The Pak write committed at RD64B issue.
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+
+    frame[1] |= 0x40;
+    frame[37] = 0xb8; // CRC8 of 32 bytes of 0x80.
+    frame[63] = 0;
+    for candidate in [&mut machine, &mut replay] {
+        let committed = candidate.cartridge_controller_pak().unwrap();
+        assert_eq!(&committed[0x7fc0..0x7fe0], &[0; 32]);
+        assert_eq!(&committed[0x7fe0..], &packet[5..]);
+        run(candidate, 2);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(frame.as_slice())
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
 }
 
 #[test]

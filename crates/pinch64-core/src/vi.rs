@@ -47,7 +47,14 @@ pub(crate) struct Vi {
     /// CPU tick at which `next_clock` is reached.
     next_tick: u64,
     /// Tick of the latest active line at `V_VIDEO` start. Host pacing only.
-    field_start: Option<u64>,
+    field_start: Option<FieldStart>,
+}
+
+#[derive(Clone)]
+struct FieldStart {
+    tick: u64,
+    /// A field request stopped for RDP output before reporting this line.
+    interrupted: bool,
 }
 
 impl Vi {
@@ -169,7 +176,10 @@ impl Vi {
             self.leap_counter = (self.leap_counter + 1) % 5;
         }
         if self.vcounter == (self.v_video >> 17) as u16 {
-            self.field_start = Some(tick);
+            self.field_start = Some(FieldStart {
+                tick,
+                interrupted: false,
+            });
         }
         if self.coincides(progressive) {
             self.interrupt = true;
@@ -211,8 +221,17 @@ impl Vi {
         self.next_tick
     }
 
+    #[cfg(test)]
     pub(crate) fn field_started_at(&self, tick: u64) -> bool {
-        self.field_start == Some(tick)
+        self.field_start
+            .as_ref()
+            .is_some_and(|start| start.tick == tick)
+    }
+
+    pub(crate) fn interrupted_field_at(&self, tick: u64) -> bool {
+        self.field_start
+            .as_ref()
+            .is_some_and(|start| start.interrupted && start.tick == tick)
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
@@ -302,12 +321,20 @@ impl crate::Machine {
         instruction_budget: u64,
         mut run: impl FnMut(&mut Self, crate::RunRequest) -> crate::RunReport,
     ) -> Option<crate::RunReport> {
-        self.vi.as_ref()?;
         let mut retired = 0;
         loop {
             // Line starts are scheduled a line ahead, so stopping at each
             // one observes every field start without a second clock.
-            let at = self.vi.as_ref().expect("cartridge VI").next_line_tick();
+            // Publication can preempt EventDue after VI already advanced.
+            // Retry that boundary through the engine so any pending output
+            // still takes precedence, even with no retirements left.
+            let vi = self.vi.as_ref()?;
+            let now = self.cpu.time.ticks();
+            let at = if vi.interrupted_field_at(now) {
+                now
+            } else {
+                vi.next_line_tick()
+            };
             let report = run(
                 self,
                 crate::RunRequest {
@@ -317,14 +344,16 @@ impl crate::Machine {
                 },
             );
             retired += report.retired;
-            let field = matches!(report.exit, crate::ExecutionExit::EventDue { .. })
-                && self.vi.as_ref().expect("cartridge VI").field_started_at(at);
-            if field || !matches!(report.exit, crate::ExecutionExit::EventDue { .. }) {
-                return Some(crate::RunReport {
-                    exit: report.exit,
-                    retired,
-                });
+            let vi = self.vi.as_mut()?;
+            if let Some(start) = vi.field_start.as_mut().filter(|start| start.tick == at) {
+                start.interrupted = matches!(report.exit, crate::ExecutionExit::RdpOutputPending);
+            } else if matches!(report.exit, crate::ExecutionExit::EventDue { .. }) {
+                continue;
             }
+            return Some(crate::RunReport {
+                exit: report.exit,
+                retired,
+            });
         }
     }
 }

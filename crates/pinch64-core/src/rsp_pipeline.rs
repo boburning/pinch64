@@ -88,9 +88,22 @@ impl Operands {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct Stage {
-    load: bool,
-    late_writes: u32,
+struct Stage(u32);
+
+impl Stage {
+    // Register zero never receives a late result, so its bit is free for
+    // the load interlock, including a load that discards its result.
+    fn new(operands: Operands) -> Self {
+        Self(operands.late_writes | u32::from(operands.load))
+    }
+
+    fn load(self) -> bool {
+        self.0 & 1 != 0
+    }
+
+    fn late_writes(self) -> u32 {
+        self.0 & !1
+    }
 }
 
 /// Recent issue history and pending idle cycles.
@@ -110,9 +123,9 @@ impl Pipeline {
 
     /// Cycles `operands` waits before it can issue, given the history.
     fn interlock_with(previous: &mut [Stage; 3], operands: Operands) -> u8 {
-        let mut cycles = if operands.reads & previous[0].late_writes != 0 {
+        let mut cycles = if operands.reads & previous[0].late_writes() != 0 {
             2
-        } else if operands.reads & previous[1].late_writes != 0 {
+        } else if operands.reads & previous[1].late_writes() != 0 {
             1
         } else {
             0
@@ -121,7 +134,7 @@ impl Pipeline {
             Self::advance(previous, Stage::default());
         }
         if operands.store {
-            while previous[1].load {
+            while previous[1].load() {
                 Self::advance(previous, Stage::default());
                 cycles += 1;
             }
@@ -129,40 +142,30 @@ impl Pipeline {
         cycles
     }
 
-    /// Consume one RSP clock without issuing, if one is due. `operands`
-    /// describes the instruction waiting at the current PC.
-    pub(crate) fn wait(&mut self, operands: Operands) -> bool {
+    /// Prepare one CPU-clocked issue. Idle cycles and a paid interlock
+    /// survive a refused instruction, but issue history changes only on
+    /// success. A retry uses the live IMEM word to rebuild that history.
+    pub(crate) fn prepare(&mut self, word: u32, taken_slot: bool) -> Option<Self> {
         if self.idle > 0 {
             self.idle -= 1;
-            return true;
+            return None;
         }
-        if !self.interlock_paid {
-            self.interlock_paid = true;
-            let cycles = Self::interlock_with(&mut self.previous.clone(), operands);
-            if cycles > 0 {
-                self.idle = cycles - 1;
-                return true;
-            }
+        let operands = Operands::decode(word);
+        let mut previous = self.previous;
+        let cycles = Self::interlock_with(&mut previous, operands);
+        if !std::mem::replace(&mut self.interlock_paid, true) && cycles > 0 {
+            self.idle = cycles - 1;
+            return None;
         }
-        false
-    }
-
-    /// Record an issued instruction. `taken_slot` says it was the delay
-    /// slot of a taken branch.
-    pub(crate) fn issue(&mut self, operands: Operands, taken_slot: bool) {
-        Self::interlock_with(&mut self.previous, operands);
-        Self::advance(
-            &mut self.previous,
-            Stage {
-                load: operands.load,
-                late_writes: operands.late_writes,
-            },
-        );
-        self.interlock_paid = false;
+        Self::advance(&mut previous, Stage::new(operands));
         if taken_slot {
-            Self::advance(&mut self.previous, Stage::default());
-            self.idle = 1;
+            Self::advance(&mut previous, Stage::default());
         }
+        Some(Self {
+            previous,
+            idle: u8::from(taken_slot),
+            interlock_paid: false,
+        })
     }
 
     pub(crate) fn empty_issues_ready(&self) -> bool {
@@ -202,8 +205,8 @@ impl Pipeline {
 
     pub(crate) fn encode(&self, output: &mut impl Extend<u8>) {
         for stage in self.previous {
-            output.extend([u8::from(stage.load)]);
-            output.extend(stage.late_writes.to_be_bytes());
+            output.extend([u8::from(stage.load())]);
+            output.extend(stage.late_writes().to_be_bytes());
         }
         output.extend([self.idle, u8::from(self.interlock_paid)]);
     }
@@ -222,19 +225,22 @@ mod tests {
     const NOP: u32 = 0;
 
     /// Idle cycles before each word issues, for a straight-line run.
+    fn issue(pipeline: &mut Pipeline, word: u32, taken_slot: bool) -> u8 {
+        let mut waits = 0;
+        loop {
+            if let Some(issued) = pipeline.prepare(word, taken_slot) {
+                *pipeline = issued;
+                return waits;
+            }
+            waits += 1;
+        }
+    }
+
     fn waits(words: &[u32]) -> Vec<u8> {
         let mut pipeline = Pipeline::default();
         words
             .iter()
-            .map(|&word| {
-                let operands = Operands::decode(word);
-                let mut cycles = 0;
-                while pipeline.wait(operands) {
-                    cycles += 1;
-                }
-                pipeline.issue(operands, false);
-                cycles
-            })
+            .map(|&word| issue(&mut pipeline, word, false))
             .collect()
     }
 
@@ -280,18 +286,18 @@ mod tests {
     #[test]
     fn halting_drops_idle_cycles_and_a_new_pc_rechecks() {
         let mut pipeline = Pipeline::default();
-        pipeline.issue(Operands::decode(NOP), true);
+        pipeline = pipeline.prepare(NOP, true).unwrap();
         pipeline.halt();
-        assert!(!pipeline.wait(Operands::decode(NOP)));
+        assert!(pipeline.prepare(NOP, false).is_some());
 
         let mut pipeline = Pipeline::default();
-        pipeline.issue(Operands::decode(LW_1), false);
-        assert!(pipeline.wait(Operands::decode(ADDU_1)));
-        assert!(pipeline.wait(Operands::decode(ADDU_1)));
-        assert!(!pipeline.wait(Operands::decode(ADDU_1)), "paid once");
+        pipeline = pipeline.prepare(LW_1, false).unwrap();
+        assert!(pipeline.prepare(ADDU_1, false).is_none());
+        assert!(pipeline.prepare(ADDU_1, false).is_none());
+        assert!(pipeline.prepare(ADDU_1, false).is_some(), "paid once");
         pipeline.restart();
         assert!(
-            pipeline.wait(Operands::decode(ADDU_1)),
+            pipeline.prepare(ADDU_1, false).is_none(),
             "a new PC checks again"
         );
     }
@@ -333,15 +339,11 @@ mod tests {
                 (BNEZ_3, false),
                 (ADDI_5, true),
             ] {
-                let operands = Operands::decode(word);
-                while pipeline.wait(operands) {
-                    cycles += 1;
-                }
-                pipeline.issue(operands, taken_slot);
+                cycles += issue(&mut pipeline, word, taken_slot);
                 cycles += 1;
             }
         }
-        while pipeline.wait(Operands::default()) {
+        while pipeline.prepare(NOP, false).is_none() {
             cycles += 1;
         }
         assert_eq!(cycles, 4 * 7);

@@ -138,6 +138,42 @@ fn identify_finds_the_connected_ports_and_no_device_in_the_others() {
 }
 
 #[test]
+fn identify_and_reset_respect_each_receive_count_and_still_recenter() {
+    // The PIF counts received bytes. Identify and Reset both return a
+    // two-byte device ID and one status byte (libdragon joybus_commands.h).
+    let mut machine = machine(2);
+    let held = ControllerState {
+        buttons: 0x8000,
+        x: -35,
+        y: 42,
+    };
+    assert!(machine.set_controller(held));
+    assert!(machine.set_extra_controller(1, Some(held)));
+    assert!(machine.set_extra_controller(3, Some(held)));
+    let mut frame = [0; 64];
+    frame[..24].copy_from_slice(&[
+        1, 0xc1, 0xff, 0xaa, // short Reset still sets the origin
+        1, 4, 0, 0xbb, 0xbb, 0xbb, 0xbb, // long Identify
+        1, 4, 0, 0xcc, 0xcc, 0xcc, 0xcc, // empty port
+        1, 2, 0, 0xdd, 0xdd, // short Identify after the timeouts
+        0xfe,
+    ]);
+    frame[63] = 1;
+    let mut expected = [0; 64];
+    expected[..24].copy_from_slice(&[
+        1, 1, 0xff, 5, 1, 0x44, 0, 5, 0, 2, 0xbb, 1, 0x84, 0, 0xcc, 0xcc, 0xcc, 0xcc, 1, 2, 0, 5,
+        0, 0xfe,
+    ]);
+    assert_eq!(transfer(&mut machine, frame), expected);
+    assert_eq!(machine.last_controller_sample(), None);
+    let poll = transfer(&mut machine, every_port(&POLL, 4));
+    for (port, axes) in [(0, [0, 0]), (1, [221, 42]), (3, [221, 42])] {
+        let start = rx(port, 3, 4);
+        assert_eq!(&poll[start..start + 4], &[0x80, 0, axes[0], axes[1]]);
+    }
+}
+
+#[test]
 fn each_port_polls_its_own_input_and_restores_with_it() {
     let mut machine = machine(2);
     let inputs = [
@@ -193,9 +229,46 @@ fn each_port_polls_its_own_input_and_restores_with_it() {
             let at = rx(port, 3, 4);
             assert_eq!(reply[at - 2], 4, "port {}", port + 1);
             assert_eq!(&reply[at..at + 4], &expected, "port {}", port + 1);
+            assert_eq!(
+                candidate.last_cartridge_poll(port),
+                Some((GuestTime::from_ticks(READ_ISSUE), expected.as_slice()))
+            );
         }
     }
     assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn a_poll_reports_only_received_bytes_after_recenter() {
+    let mut machine = machine(3);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0,
+        x: 30,
+        y: 25,
+    }));
+    transfer(&mut machine, every_port(&RESET, 3));
+    assert_eq!(machine.last_cartridge_poll(0), None);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0x8010,
+        x: 21,
+        y: -7,
+    }));
+    transfer(&mut machine, every_port(&[1, 3, 1], 3));
+    let tick = GuestTime::from_ticks(TRANSFER.len() as u64 + READ_ISSUE);
+    assert_eq!(
+        machine.last_cartridge_poll(0),
+        Some((tick, &[0x80, 0x10, 247][..]))
+    );
+    assert_eq!(machine.last_cartridge_poll(1), None);
+    assert_eq!(machine.last_cartridge_poll(4), None);
+
+    // A fifth receive times out. The sentinel is not a controller byte.
+    transfer(&mut machine, every_port(&[1, 5, 1], 5));
+    let tick = GuestTime::from_ticks(2 * TRANSFER.len() as u64 + READ_ISSUE);
+    assert_eq!(
+        machine.last_cartridge_poll(0),
+        Some((tick, &[0x80, 0x10, 247, 224][..]))
+    );
 }
 
 #[test]

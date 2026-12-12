@@ -691,6 +691,9 @@ impl Player {
         if output.phase != Phase::Paused || output.pending != Pending::None {
             return false;
         }
+        let Some(&destination) = output.active_presence.get(second) else {
+            return false;
+        };
         drop(output);
         let Some(io) = self.sdl.as_mut() else {
             return false;
@@ -699,18 +702,23 @@ impl Player {
         // whole list before acting on the revision shown in the dialog.
         io.pump_events(None, true);
         self.sampled_menu = None;
-        if io.gamepad_revision != revision {
+        if io.gamepad_revision != revision || io.missing & (1 << second) != 0 {
             return false;
         }
         let Some(pads) = io.gamepads.as_mut() else {
             return false;
         };
+        // Swapping two pads keeps the same seats occupied. Only offer
+        // a new assignment where it can actually drive the guest.
+        if destination == Presence::Empty && pads.pad(second).is_none() {
+            return false;
+        }
         if first == 0 || second == 0 {
             // Reserve buttons against the old ownership before moving its
             // mask. A press can arrive between the last poll and this swap.
             mask_menu_buttons(&mut io.menu_buttons_held[0], true, &mut pads.states()[0]);
         }
-        if !pads.swap_connected(first, second) {
+        if !pads.move_or_swap(first, second) {
             return false;
         }
         io.gamepad_revision = io.gamepad_revision.wrapping_add(1);
@@ -2004,6 +2012,61 @@ mod tests {
             player.exchange.output.lock().unwrap().phase = Phase::Home;
             player.poll(true, |_| {});
         }
+        // A keyboard and one pad can play together without a second
+        // physical pad to swap with. Keep reserved seats out of the move.
+        let pad = attach();
+        let buttons = joysticks.open(pad.id()).unwrap();
+        let presence = [Auto, Auto, Empty, Connected];
+        {
+            let mut output = player.exchange.output.lock().unwrap();
+            output.phase = Phase::Paused;
+            output.active_presence = presence;
+        }
+        player.set_keys(0, false, true);
+        player.poll(true, |_| {});
+        let revision = player.sdl.as_ref().unwrap().gamepad_revision;
+        assert!(!player.swap_gamepads(0, 2, revision));
+        assert!(!player.swap_gamepads(0, 4, revision));
+        buttons.set_virtual_button(0, true).unwrap();
+        player.poll(true, |_| {});
+        assert!(player.swap_gamepads(0, 1, revision));
+        assert!(!player.swap_gamepads(1, 0, revision));
+        assert!(player.gamepad_name(0).is_none());
+        assert!(player.gamepad_name(1).is_some());
+        player.exchange.output.lock().unwrap().phase = Phase::Playing;
+        player.set_keys(0, true, true);
+        player.poll(true, |_| {});
+        let sample = || *player.exchange.input.lock().unwrap();
+        assert_eq!(sample().gameplay(presence)[1].unwrap().buttons, 0);
+        buttons.set_virtual_button(0, false).unwrap();
+        player.poll(true, |_| {});
+        buttons.set_virtual_button(0, true).unwrap();
+        player.poll(true, |_| {});
+        player.set_keys(1 << 9, true, true); // C maps to the N64 B button.
+        let input = *player.exchange.input.lock().unwrap();
+        assert_eq!(
+            input.gameplay(presence).map(|pad| pad.map(|p| p.buttons)),
+            [Some(0x4000), Some(0x8000), None, Some(0)]
+        );
+        let next = player.sdl.as_ref().unwrap().gamepad_revision;
+        assert!(!player.swap_gamepads(1, 0, next));
+        player.exchange.output.lock().unwrap().phase = Phase::Paused;
+        assert!(player.swap_gamepads(1, 0, next));
+        let other = attach();
+        player.poll(true, |_| {});
+        let both = player.sdl.as_ref().unwrap().gamepad_revision;
+        assert!(player.swap_gamepads(0, 1, both));
+        drop(other);
+        player.poll(true, |view| {
+            assert_eq!(view.missing_gamepads, 1);
+        });
+        let missing = player.sdl.as_ref().unwrap().gamepad_revision;
+        assert!(!player.swap_gamepads(1, 0, missing));
+        assert!(player.swap_gamepads(1, 3, missing));
+        drop(buttons);
+        drop(pad);
+        player.exchange.output.lock().unwrap().phase = Phase::Home;
+        player.poll(true, |_| {});
         player.requests = worker;
         player.sdl.take().unwrap()
     }

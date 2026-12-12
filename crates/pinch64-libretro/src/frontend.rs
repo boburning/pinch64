@@ -269,20 +269,27 @@ impl PakChoice {
     }
 }
 
-/// Start or stop controller `port + 1`'s vibration, if the frontend offers
-/// rumble. Called with no lock held.
-fn set_rumble(rumble: sys::retro_set_rumble_state_t, port: usize, on: bool) {
-    if let Some(set_rumble_state) = rumble {
-        // SAFETY: frontend callback from `RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE`,
-        // valid until replaced or until `retro_deinit` returns; `retro_deinit`
-        // calls it before returning.
-        unsafe {
-            set_rumble_state(
-                port as c_uint,
-                sys::retro_rumble_effect::RETRO_RUMBLE_STRONG,
-                if on { u16::MAX } else { 0 },
-            );
+/// Last frontend motor state, independent of the guest's Rumble Pak.
+#[derive(Clone, Copy)]
+enum Motor {
+    Off,
+    On,
+    // Unsupported pads can refuse every start. Wait for the next rising edge.
+    RefusedStart,
+}
+
+impl Motor {
+    fn request(&mut self, on: bool) -> Option<bool> {
+        match (*self, on) {
+            (Self::Off, true) => *self = Self::On,
+            (Self::On, false) => *self = Self::Off,
+            (Self::RefusedStart, false) => {
+                *self = Self::Off;
+                return None;
+            }
+            _ => return None,
         }
+        Some(on)
     }
 }
 
@@ -296,9 +303,23 @@ const _: () = assert!(PORTS == save::PAKS);
 /// Apply each port's vibration change: `Some(on)` where it changed. Called
 /// with no lock held.
 fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PORTS]) {
+    let Some(set) = rumble else { return };
     for (port, change) in changes.into_iter().enumerate() {
-        if let Some(on) = change {
-            set_rumble(rumble, port, on);
+        let Some(on) = change else { continue };
+        // SAFETY: the frontend supplied this interface for the loaded content.
+        // Even retro_deinit delivers final stops before returning.
+        let honored = unsafe {
+            set(
+                port as c_uint,
+                sys::retro_rumble_effect::RETRO_RUMBLE_STRONG,
+                if on { u16::MAX } else { 0 },
+            )
+        };
+        // Calls are serialized. Reacquire only after a refusal, never across
+        // the callback. A running motor still needs a stop on the next run,
+        // reset or unload. After teardown there is no interface to retry on.
+        if !honored && let Some(Content::Cartridge(cartridge)) = frontend().content.as_mut() {
+            cartridge.motors[port] = if on { Motor::RefusedStart } else { Motor::On };
         }
     }
 }
@@ -393,8 +414,7 @@ struct Cartridge {
     /// What each controller's Pak slot holds: controller 1's since the
     /// latest cold boot, the others' since they were last set.
     pak: [PakChoice; PORTS],
-    /// Whether the frontend was last told to vibrate each controller.
-    vibrating: [bool; PORTS],
+    motors: [Motor; PORTS],
     /// Converts guest PCM to [`CARTRIDGE_SAMPLE_RATE`] (see [`Self::audio`]).
     resampler: host::Resampler,
     /// Under the Transfer Pak subsystem, controller 1's Game Boy cartridge.
@@ -442,7 +462,7 @@ impl Cartridge {
             save_memory,
             started: false,
             pak,
-            vibrating: [false; PORTS],
+            motors: [Motor::Off; PORTS],
             resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
             game_boy,
         };
@@ -597,10 +617,8 @@ impl Cartridge {
         }
     }
 
-    /// Which controllers the frontend must be told to start or stop
-    /// vibrating: each motor's state, where it differs from what the frontend
-    /// was last told. A halted guest is stopped like a paused console, so it
-    /// stops vibrating.
+    /// Request each motor transition and retry any outstanding stops.
+    /// A halted guest asks every motor to stop.
     fn rumble_change(&mut self, halted: bool) -> [Option<bool>; PORTS] {
         std::array::from_fn(|port| {
             let motor = if port == 0 {
@@ -609,7 +627,7 @@ impl Cartridge {
                 self.session.extra_rumble(port)
             };
             let motor = !halted && motor.unwrap_or(false);
-            (motor != std::mem::replace(&mut self.vibrating[port], motor)).then_some(motor)
+            self.motors[port].request(motor)
         })
     }
 }
@@ -997,11 +1015,12 @@ pub unsafe extern "C" fn retro_deinit() {
 fn unload(state: &mut Frontend) -> [Option<bool>; PORTS] {
     ANNOUNCED_FPS.store(0, Ordering::Relaxed);
     ANNOUNCED_PAL.store(false, Ordering::Relaxed);
-    let vibrating = match state.content.take() {
-        Some(Content::Cartridge(cartridge)) => cartridge.vibrating,
-        _ => [false; PORTS],
-    };
-    vibrating.map(|on| on.then_some(false))
+    match state.content.take() {
+        Some(Content::Cartridge(cartridge)) => {
+            cartridge.motors.map(|mut motor| motor.request(false))
+        }
+        _ => [None; PORTS],
+    }
 }
 
 #[unsafe(no_mangle)]

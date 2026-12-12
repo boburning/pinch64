@@ -326,6 +326,7 @@ pub struct View<'a> {
     pub focus: bool,
     pub halted: Option<String>,
     pub audio: AudioView<'a>,
+    pub last_polls: Option<&'a Polls>,
     /// Each file the session writes, with its last write's error, built
     /// only when a request reports it.
     pub files: &'a dyn Fn() -> Value,
@@ -451,8 +452,29 @@ fn host_audio_json(audio: HostAudio) -> Value {
     })
 }
 
+/// Last reply per port issued during one field request. Reading the
+/// observation never drives the device or consumes the pending DMA.
+#[derive(serde::Serialize)]
+pub struct Polls {
+    field: u64,
+    ports: [Value; gamepad::PORTS],
+}
+
+impl Polls {
+    pub fn capture(session: &CartridgeSession, field: u64, start: u64) -> Self {
+        let ports = std::array::from_fn(|port| match session.machine().last_cartridge_poll(port) {
+            Some((time, bytes)) if time.ticks() >= start => {
+                json!({ "guest_ticks": time.ticks(), "bytes": bytes })
+            }
+            _ => Value::Null,
+        });
+        Self { field, ports }
+    }
+}
+
 /// One field a step ran.
-pub struct FieldRun {
+pub struct FieldRun<'a> {
+    pub polls: &'a Polls,
     /// The adapter will finish the session after this request.
     pub last: bool,
     pub timeline: u64,
@@ -775,6 +797,7 @@ impl Control {
                 reply["timeline"] = json!(view.timeline);
                 reply["max_step"] = json!(MAX_STEP);
                 reply["checkpoints"] = json!(true);
+                reply["controller_polls"] = json!(true);
                 reply["quit_completion"] = json!(true);
                 reply["engine"] = json!(view.engine());
                 reply["renderer"] = renderer_status(view.session);
@@ -1017,7 +1040,7 @@ impl Control {
     /// a halt.
     pub fn field_run(
         &mut self,
-        run: FieldRun,
+        run: FieldRun<'_>,
         readings: Value,
         gamepads: Option<&Gamepads>,
         focus: bool,
@@ -1046,6 +1069,7 @@ impl Control {
             "audio": run.audio.to_json(),
             "pads": readings,
             "ports": ports,
+            "polls": run.polls.ports,
             "rumble": rumble,
             "focus": focus,
             "files": files,
@@ -1195,6 +1219,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
         "image": view.image.map(|image| image.serial),
         "image_field": view.image.map(|image| image.field),
         "ports": ports_json(gamepads, pads),
+        "last_polls": view.last_polls,
         "pads": owned,
         "audio": {
             "guest": {

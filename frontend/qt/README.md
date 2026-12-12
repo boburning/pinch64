@@ -234,11 +234,16 @@ player defaults. Exact gate geometry, individual device calibration and
 hardware origin reset require separate qualification.
 
 Open **Controllers…** in Pause to see all four current assignments. Tilt a
-gamepad's left stick to see which controller it drives. Select two connected
-gamepads to swap their ports. Use the same D-pad
-and bottom face button as the Pause menu, or use the keyboard or pointer.
-If a device connects or disconnects during selection, choose again. Keyboard
-input stays on controller port 1. Swaps apply to the current connections.
+gamepad's left stick to see which controller it drives. Choose **Select**
+on a gamepad, then **Move here** on an unused Auto or Connected port.
+For two players sharing a keyboard and one gamepad, move the gamepad to
+controller 2. The keyboard stays on controller 1. Use Esc to pause and the
+keyboard or pointer for menus when controller 1 has no gamepad.
+
+Choose **Swap here** on a second gamepad to exchange their ports. Paks
+and button settings stay with their ports. Moves and swaps apply to the
+current connections. A disconnected seat stays reserved for **Reconnect**.
+If a device connects or disconnects during selection, choose again.
 
 In Pause, open **Gamepad controls…** and choose a controller. Press the
 dead zone button to cycle through 0%, 9% (default) and 19%. Increase it
