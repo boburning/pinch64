@@ -95,8 +95,9 @@ Pinch64's cartridge save memory uses Mupen64Plus-Next's combined
 [`save_memory_data` layout](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/libretro/libretro_memory.h).
 [ParaLLEl-N64's source](https://github.com/libretro/parallel-n64/blob/9c419e3bd0437bdc73430b3fca19a6a8aaf07081/libretro/libretro.c#L4636-L4650)
 exposes the same size for cartridges without a mounted 64DD disk. Its 64DD
-layout includes a disk suffix. A real frontend round trip is separate
-qualification.
+layout includes a disk suffix. The [RetroArch cold-copy test](https://github.com/boburning/pinch64/issues/13#issuecomment-7649858170)
+covered Pinch64 and Mupen64Plus-Next on Linux with 32 KiB SRAM and a
+Controller Pak. ParaLLEl-N64 needs separate qualification.
 
 | Offset | Bytes | Contents |
 | --- | --- | --- |
@@ -115,6 +116,17 @@ formatted every Controller Pak. A file written by a Pinch64 build before the
 Controller Pak was inserted holds an all-ones Pak 1, and one written before
 controllers 2–4 had Paks holds all-ones Paks 2–4; games also treat those as
 unformatted.
+
+**FlashRAM users should test a copy in a separate save directory.** Check
+that the receiving game loads the expected progress, then save, close and
+relaunch to verify the update. Keep the original even if RetroArch reports
+a successful write. Pinch64 models byte-addressed Matsushita FlashRAM.
+The Mupen64Plus-Next revision above [selects a Macronix chip](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/mupen64plus-core/src/main/main.c#L1393-L1394)
+that [reads in halfword address units](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/mupen64plus-core/src/device/cart/flashram.c#L199-L213).
+In a [Linux RetroArch round trip](https://github.com/boburning/pinch64/issues/13#issuecomment-7649889812),
+a test program that checked the chip ID updated one byte as intended.
+Assuming byte addressing on both cores made it read the wrong page and
+overwrite all 128 bytes of the target page. The file size stayed the same.
 
 The banked 96 KiB and linear 128 KiB SRAM boards do not fit this layout. Their
 bytes follow it, at `0x48800` in cartridge byte order. Mupen64Plus-Next treats
