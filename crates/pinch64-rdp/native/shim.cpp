@@ -398,6 +398,8 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
+		if (rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
 		unsigned w = 0, h = 0;
 		int status = P64_RDP_OK;
 		// Scanout and frame rotation can submit work, including on an error path.
@@ -411,6 +413,9 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 			if (scanout.width && scanout.height)
 			{
 				if (!scanout.buffer || !scanout.fence || !scanout.fence->wait_timeout(UINT64_MAX))
+					return P64_RDP_INTERNAL_ERROR;
+				// Resolving VI sources can overlap a failed mirror copy.
+				if (rdp->processor->mirror_read_failed())
 					return P64_RDP_INTERNAL_ERROR;
 				w = scanout.width;
 				h = scanout.height;
@@ -438,6 +443,8 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 		// destruction. RDP work submitted while no field starts still does not rotate.
 		rdp->processor->begin_frame_context();
 		rdp->processor->invalidate_host_block_retirement();
+		if (rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
 		*width = w;
 		*height = h;
 		return status;

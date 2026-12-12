@@ -55,6 +55,7 @@ fn main() {
         "native/empty-render-pass-attachments.patch",
         "native/instance-table.patch",
         "native/checked-readback.patch",
+        "native/imported-address.patch",
     ];
 
     let staging = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this"));
