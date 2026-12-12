@@ -123,8 +123,10 @@ fn native_control_runs_generated_code_in_the_rendered_session() {
             &image,
             &["--engine", engine, "--trace", trace.to_str().unwrap()],
         );
-        let (mut client, _) = desktop.client();
+        let (mut client, hello) = desktop.client();
         let initial = client.ok(json!({"op":"observe"}));
+        assert_eq!(hello["engine"], engine);
+        assert_eq!(initial["engine"], engine);
         if engine == "native" {
             assert_eq!(initial["execution"]["native_retired"], 0);
         } else {
@@ -796,9 +798,35 @@ fn a_step_reports_why_it_stopped() {
     let drawing = Desktop::launch(&dir, "draw", &probe(true, false), &[]);
     let (mut client, hello) = drawing.client();
     assert_eq!(hello["timeline"], 0);
+    let before = client.ok(json!({ "op": "observe" }));
+    assert_eq!(before["guest_ticks"], 0);
+    assert_eq!(hello["engine"], "reference");
+    assert_eq!(before["engine"], "reference");
+    assert_eq!(hello["renderer"], before["renderer"]);
+    let renderer = &hello["renderer"];
+    if cfg!(feature = "rdp") {
+        assert_eq!(renderer["status"], "attached");
+        assert_eq!(renderer["backend"], "parallel-rdp-vulkan");
+        assert!(renderer["rdram_imported"].is_boolean());
+        let device = &renderer["device"];
+        assert!(device["name"].is_string());
+        assert!(device["api_version"].as_u64().unwrap() > 0);
+        for key in [
+            "vendor_id",
+            "device_id",
+            "device_type",
+            "driver_id",
+            "driver_version",
+        ] {
+            assert!(device[key].is_u64(), "{device}");
+        }
+    } else {
+        assert_eq!(renderer, &json!({ "status": "not_built" }));
+    }
     let step = client.ok(json!({ "op": "step", "fields": 5 }));
     let observed = client.ok(json!({ "op": "observe" }));
     assert_eq!(observed["timeline"], 0);
+    assert_eq!(&observed["renderer"], renderer);
     for field in step["fields"].as_array().unwrap() {
         assert_eq!(field["timeline"], 0);
     }

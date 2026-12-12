@@ -319,6 +319,49 @@ pub struct View<'a> {
     pub screenshot: &'a mut dyn FnMut(&Path) -> Result<(), String>,
 }
 
+impl View<'_> {
+    fn engine(&self) -> &'static str {
+        #[cfg(feature = "native-cpu")]
+        if self.native.is_some() {
+            return "native";
+        }
+        "reference"
+    }
+}
+
+/// Read the current attachment on each request. A reset can replace the
+/// device and a failed rebuild can leave only a retained presentation frame.
+#[cfg(feature = "rdp")]
+fn renderer_status(session: &CartridgeSession) -> Value {
+    let Some(device) = session.renderer_device() else {
+        let status = if session.renderer_recovery_pending() {
+            "recovery_pending"
+        } else {
+            "unavailable"
+        };
+        return json!({ "status": status });
+    };
+    json!({
+        "status": "attached",
+        "backend": "parallel-rdp-vulkan",
+        "rdram_imported": device.rdram_imported,
+        "device": {
+            "name": device.device_name,
+            "api_version": device.api_version,
+            "vendor_id": device.vendor_id,
+            "device_id": device.device_id,
+            "device_type": device.device_type,
+            "driver_id": device.driver_id,
+            "driver_version": device.driver_version,
+        },
+    })
+}
+
+#[cfg(not(feature = "rdp"))]
+fn renderer_status(_: &CartridgeSession) -> Value {
+    json!({ "status": "not_built" })
+}
+
 /// Audio as `observe` reports it, by stage.
 pub struct AudioView<'a> {
     /// The last request that ran and the guest PCM it produced.
@@ -707,6 +750,8 @@ impl Control {
                 reply["timeline"] = json!(view.timeline);
                 reply["max_step"] = json!(MAX_STEP);
                 reply["quit_completion"] = json!(true);
+                reply["engine"] = json!(view.engine());
+                reply["renderer"] = renderer_status(view.session);
                 reply["ports"] = ports_json(view.gamepads.as_deref(), &client.pads);
                 reply["focus"] = json!(view.focus);
                 Ok(reply)
@@ -1050,6 +1095,8 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
         "field": view.field,
         "timeline": view.timeline,
         "guest_ticks": view.session.machine().observe_cpu().time.ticks(),
+        "engine": view.engine(),
+        "renderer": renderer_status(view.session),
         "focus": view.focus,
         "halted": view.halted,
         "image": view.image.map(|image| image.serial),
