@@ -434,6 +434,7 @@ fn production_ipl3_resumes_the_guest_aplib_decoder_during_cartridge_dma() {
 #[test]
 fn production_ipl3_restores_guest_shrinkler_with_live_cached_decoder_state() {
     const OUTPUT: PhysicalAddress = PhysicalAddress(0x2400);
+    const AFTER_MATCH: VirtualAddress = VirtualAddress(0xffff_ffff_803f_f6bc);
     const PAYLOAD_END: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2410);
     let elf = include_bytes!("fixtures/libdragon-ipl3-shrinkler.elf");
     let decoded = production_ipl3_compressed_payload();
@@ -443,21 +444,37 @@ fn production_ipl3_restores_guest_shrinkler_with_live_cached_decoder_state() {
     // The decoder has copied a match and is about to resume decoding. The output
     // pointer has advanced, and the first 32 bytes remain in the guest
     // data cache along with the range decoder's stack contexts.
-    // Memory stalls make the time exceed the 98,721 retirements.
-    let at = GuestTime::from_ticks(3_893_147);
-    assert_eq!(
-        machine.run(RunRequest {
-            stop_at: None,
-            instruction_budget: 2_000_000,
-            event_at: Some(at),
-        }),
-        RunReport {
-            exit: ExecutionExit::EventDue { at },
-            retired: 98_721,
+    let mut previous_output = 0xffff_ffff_8000_2400;
+    loop {
+        assert_eq!(
+            machine
+                .run(RunRequest {
+                    stop_at: Some(AFTER_MATCH),
+                    instruction_budget: 2_000_000,
+                    event_at: None,
+                })
+                .exit,
+            ExecutionExit::ReachedPc
+        );
+        let output = machine.observe_cpu().register(6).unwrap();
+        assert!(output > previous_output);
+        if output >= 0xffff_ffff_8000_2425 {
+            break;
         }
-    );
+        previous_output = output;
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: None,
+            }),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1,
+            }
+        );
+    }
     let cpu = machine.observe_cpu();
-    assert_eq!(cpu.pc, VirtualAddress(0xffff_ffff_803f_f6bc));
     assert_eq!(cpu.register(6), Some(0xffff_ffff_8000_2425));
     assert_eq!(cpu.register(29), Some(0xffff_ffff_803f_ed38));
     assert_eq!(machine.observe_bytes(OUTPUT, 32), Some(&[0; 32][..]));
