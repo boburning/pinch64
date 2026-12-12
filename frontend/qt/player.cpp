@@ -382,7 +382,7 @@ QString PlayerModel::changeStick(int port, int dead, int full)
     switch (result) {
     case PinchKeyChange::Saved: return {};
     case PinchKeyChange::Invalid: return tr("Pause the game and choose valid stick settings.");
-    case PinchKeyChange::Unsynced: return tr("Stick changed, but saving couldn’t be confirmed. Try again.");
+    case PinchKeyChange::Unsynced: return tr("The displayed stick settings are active. Saving couldn’t be confirmed.");
     case PinchKeyChange::Failed: return tr("Stick unchanged. Check the profile folder and any other open windows.");
     }
     return tr("Couldn’t change the stick.");
