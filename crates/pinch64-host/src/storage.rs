@@ -114,13 +114,39 @@ fn parent(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+/// Exclusive ownership of a save target or a profile lock file.
+#[derive(Debug)]
+pub struct SaveLock(File);
+
+impl SaveLock {
+    /// Acquire without waiting. Only a successful owner releases the lock.
+    pub fn acquire(file: File) -> io::Result<Self> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+
+    /// Read the exact file whose ownership was established.
+    pub fn file(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for SaveLock {
+    fn drop(&mut self) {
+        // A concurrent spawn can retain a duplicate until exec. Closing only
+        // our descriptor would keep the Unix lock alive past the next save.
+        // Close remains the fallback. Preserve the actual publication result.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Coordinate local Linux save writers without blocking a running session.
-/// Keep the returned file alive from before reading the destination through
+/// Keep the returned guard alive from before reading the destination through
 /// publication. Requires stable directories and links. A first publication
 /// briefly excludes all other first publications in this directory.
 /// The handle is the regular file itself, or its directory for a missing file.
 #[cfg(target_os = "linux")]
-pub fn lock_save_target(path: &Path) -> io::Result<File> {
+pub fn lock_save_target(path: &Path) -> io::Result<SaveLock> {
     use std::io::ErrorKind;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
@@ -137,15 +163,15 @@ pub fn lock_save_target(path: &Path) -> io::Result<File> {
                     "expected a regular save file",
                 ));
             }
-            file.try_lock()?;
+            let guard = SaveLock::acquire(file)?;
             // A concurrent rename between open and lock can leave us
             // holding a lock on a retired inode. Retry against the new one.
-            let locked = file.metadata()?;
+            let locked = guard.file().metadata()?;
             let named = fs::metadata(path)?;
             if (locked.dev(), locked.ino()) != (named.dev(), named.ino()) {
                 return Err(ErrorKind::WouldBlock.into());
             }
-            Ok(file)
+            Ok(guard)
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {
             // No inode to lock yet. Coordinate first publications (also
@@ -162,10 +188,8 @@ pub fn lock_save_target(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(target_os = "linux")]
-fn lock_save_directory(path: &Path) -> io::Result<File> {
-    let directory = File::open(parent(path))?;
-    directory.try_lock()?;
-    Ok(directory)
+fn lock_save_directory(path: &Path) -> io::Result<SaveLock> {
+    SaveLock::acquire(File::open(parent(path))?)
 }
 
 #[derive(Debug)]
@@ -423,6 +447,38 @@ fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_duplicate_held_until_exec_does_not_extend_save_ownership() {
+        let dir = std::env::temp_dir().join(format!("pinch64-spawn-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("progress");
+        for existing in [false, true] {
+            if existing {
+                fs::write(&path, b"saved").unwrap();
+            }
+            let owner = lock_save_target(&path).unwrap();
+            // try_clone shares the same open file description as an
+            // inherited descriptor between fork and exec.
+            let inherited = owner.file().try_clone().unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    lock_save_target(&path).unwrap_err().kind(),
+                    io::ErrorKind::WouldBlock
+                );
+            }
+            drop(owner);
+            let next = lock_save_target(&path).unwrap();
+            drop(inherited);
+            assert_eq!(
+                lock_save_target(&path).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            drop(next);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn creating_progress_never_replaces_a_destination_or_an_occupied_stage() {
