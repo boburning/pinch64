@@ -103,7 +103,16 @@ fn queue_limit_counts_only_frames_that_do_not_fit() {
 
 // Run inside the player's serialized SDL ownership test.
 impl DeviceOutput {
-    pub(crate) fn check_write_failure(&mut self) {
+    pub(crate) fn check_init_retry(&mut self, sdl: &Sdl) {
+        assert!(self.subsystem.is_none());
+        let deadline = self.retry_at;
+        self.poll(sdl, deadline - Duration::from_millis(1));
+        assert!(self.subsystem.is_none());
+        self.poll(sdl, deadline);
+        assert!(self.subsystem.is_some());
+    }
+
+    pub(crate) fn check_write_failure(&mut self, sdl: &Sdl) {
         let stream = &self.stream.as_ref().unwrap().0;
         stream.pause().unwrap();
         let source: sdl3::sys::audio::SDL_AudioSpec = AudioSpec {
@@ -125,7 +134,7 @@ impl DeviceOutput {
             std::thread::sleep(Duration::from_millis(2));
         }
         self.buffer.queue.lock().unwrap().frames.push_back([2, -2]);
-        self.poll(self.retry_at - Duration::from_millis(1));
+        self.poll(sdl, self.retry_at - Duration::from_millis(1));
         assert!(self.stream.is_none());
         let queue = self.buffer.queue.lock().unwrap();
         assert!(queue.reset && queue.frames.is_empty());

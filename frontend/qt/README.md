@@ -164,7 +164,9 @@ event pumping and the audio stream lifetime. The session worker owns PCM rate
 conversion and a bounded queue, and SDL's device callback consumes it without
 a Qt timer. Playback stays available through Pause and closes when the game
 returns successfully or fails to open. The next game opens the current default
-device. If a callback write fails or SDL reports loss of the last playback
+device. If the audio service is unavailable at launch, the player retries
+SDL audio initialization once per second while the game stays open.
+If a callback write fails or SDL reports loss of the last playback
 endpoint, the player drops queued PCM and checks for a usable output once
 per second while the game stays open. SDL handles migration between live
 outputs. The worker also owns the shared cartridge session, host pacing,
