@@ -123,23 +123,33 @@ describe; publish only cleared aggregates such as fields/s.
 ### Coordinate a shared Windows benchmark host
 
 When multiple runners share a PC, wrap the whole synchronous timing batch in a
-lease. Run this in Windows PowerShell, including `powershell.exe` from WSL.
-Cooperating launchers use the same Windows named mutex across checkouts. A
-lease request fails immediately by default. Use `-WaitSeconds` to wait for an
-active batch to finish. [Windows named mutexes](https://learn.microsoft.com/en-us/dotnet/standard/threading/mutexes)
+lease. Open Windows PowerShell with a policy that permits the trusted checkout
+script. The same command works from WSL. [PowerShell execution policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass
+```
+
+This flag applies to that PowerShell process. Cooperating launchers use the
+same Windows named mutex across checkouts. A lease request fails immediately
+by default. Use `-WaitSeconds` to wait for an active batch to finish.
+[Windows named mutexes](https://learn.microsoft.com/en-us/dotnet/standard/threading/mutexes)
 
 ```powershell
 . .\tools\bench\windows-lease.ps1
 Invoke-Pinch64Benchmark -WaitSeconds 120 -Run {
-    python tools/bench/bench.py --runs 4 $rom $stock $candidate
-    if ($LASTEXITCODE -ne 0) { throw 'Benchmark failed.' }
+    $ErrorActionPreference = 'Stop'
+    $python = Get-Command python.exe -CommandType Application -ErrorAction Stop
+    & $python.Source tools/bench/bench.py --runs 4 $rom $stock $candidate
+    if (-not $?) { throw 'Benchmark failed.' }
 }
 ```
 
 Set the three paths before starting. Include every run in the comparison
-inside the block and wait for its child processes to finish there. Preserve
-the idle-host checks for programs outside the lease and for any surviving
-child after a launcher failure.
+inside the block and wait for its child processes to finish there. After
+acquiring the lease, check that the host is idle before collecting timings.
+This check also covers programs outside the lease and any surviving child
+after a launcher failure.
 
 ## Fixed-work RDPQ comparison
 
