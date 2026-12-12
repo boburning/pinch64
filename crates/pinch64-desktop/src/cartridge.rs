@@ -131,45 +131,6 @@ struct SaveTarget {
     _lock: std::fs::File,
 }
 
-// Serialize each comparison and publication with other Linux desktop
-// writers. A busy lock follows normal field retry without blocking control.
-#[cfg(target_os = "linux")]
-fn lock_save_target(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::fs::{self, File};
-    use std::io::ErrorKind;
-    use std::os::unix::fs::MetadataExt;
-
-    match File::open(path) {
-        Ok(file) => {
-            file.try_lock()?;
-            // A concurrent rename between open and lock can leave us
-            // holding a lock on a retired inode. Retry against the new one.
-            let locked = file.metadata()?;
-            let named = fs::metadata(path)?;
-            if (locked.dev(), locked.ino()) != (named.dev(), named.ino()) {
-                return Err(ErrorKind::WouldBlock.into());
-            }
-            Ok(file)
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            // No inode to lock yet. Coordinate first publications (also
-            // new conflict files) in this directory, without a sidecar.
-            let parent = path
-                .parent()
-                .filter(|dir| !dir.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            let directory = File::open(parent)?;
-            directory.try_lock()?;
-            match fs::symlink_metadata(path) {
-                Err(error) if error.kind() == ErrorKind::NotFound => Ok(directory),
-                Err(error) => Err(error),
-                Ok(_) => Err(ErrorKind::WouldBlock.into()),
-            }
-        }
-        Err(error) => Err(error),
-    }
-}
-
 impl<'a> SaveFile<'a> {
     /// A file that held `existing` at boot (`None`: absent), whose session
     /// starts from `starting` when it did not exist. A Game Boy save sets
@@ -207,7 +168,7 @@ impl<'a> SaveFile<'a> {
         loop {
             let target = self.diverted.clone().unwrap_or_else(|| path.to_path_buf());
             #[cfg(target_os = "linux")]
-            let lock = lock_save_target(&target).map_err(|error| {
+            let lock = host::lock_save_target(&target).map_err(|error| {
                 format!(
                     "cannot write the {} to {}: cannot lock destination: {error}",
                     self.what,

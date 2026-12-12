@@ -114,6 +114,48 @@ fn parent(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+/// Coordinate local Linux save writers without blocking a running session.
+/// Keep the returned file alive from before reading the destination through
+/// publication. Requires stable directories and links. A first publication
+/// briefly excludes all other first publications in this directory.
+#[cfg(target_os = "linux")]
+pub fn lock_save_target(path: &Path) -> io::Result<File> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
+
+    match File::open(path) {
+        Ok(file) => {
+            file.try_lock()?;
+            // A concurrent rename between open and lock can leave us
+            // holding a lock on a retired inode. Retry against the new one.
+            let locked = file.metadata()?;
+            let named = fs::metadata(path)?;
+            if (locked.dev(), locked.ino()) != (named.dev(), named.ino()) {
+                return Err(ErrorKind::WouldBlock.into());
+            }
+            Ok(file)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            // No inode to lock yet. Coordinate first publications (also
+            // new conflict files) in this directory, without a sidecar.
+            let directory = lock_save_directory(path)?;
+            match fs::symlink_metadata(path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(directory),
+                Err(error) => Err(error),
+                Ok(_) => Err(ErrorKind::WouldBlock.into()),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn lock_save_directory(path: &Path) -> io::Result<File> {
+    let directory = File::open(parent(path))?;
+    directory.try_lock()?;
+    Ok(directory)
+}
+
 #[derive(Debug)]
 pub enum WriteStateError {
     /// The old destination still holds its previous bytes.
@@ -199,6 +241,10 @@ pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErro
 /// destination. Requires same-directory hard links. An interrupted cleanup
 /// can leave an extra staging name, which future writers never reuse.
 pub fn create_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
+    // A no-clobber link alone cannot stop a concurrent first save from
+    // replacing this import after it already checked for an absent file.
+    #[cfg(target_os = "linux")]
+    let _directory = lock_save_directory(path)?;
     publish_state_file(path, bytes, None, |stage| {
         fs::hard_link(stage, path)?;
         // Once linked, the destination exists. A leftover temporary name

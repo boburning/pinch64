@@ -137,7 +137,7 @@ state. Recording and tracing end before the first request after a renderer
 rebuild attempt retires the live renderer. This preserves a replayable prefix
 while the current game can continue after recovery.
 
-For ordinary save writes on Linux, cooperating SDL desktop sessions take a
+For ordinary save writes on Linux, SDL desktop and Qt profile writers take a
 nonblocking advisory lock before comparing bytes and hold it through
 publication. An existing file is locked by inode and checked against its
 current name. A first write locks the containing directory and rechecks
@@ -149,7 +149,7 @@ value after a failed write still requires a fresh check of the destination.
 Keep directories and links stable. Reserve staging names (`FILE.partial`
 and `.pinch64-*.partial`) for the writer across all sessions.
 This coordination was exercised on local Linux storage. Other platforms,
-Qt profile locks, external editors and network or synchronized storage do
+external editors and network or synchronized storage do
 not share this guarantee.
 
 File outputs must name distinct destinations. Before creating an output, the
