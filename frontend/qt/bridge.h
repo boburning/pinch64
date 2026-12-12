@@ -19,6 +19,7 @@ struct PinchText {
 struct PinchKeys { std::uint8_t codes[18]; };
 enum class PinchKeyChange : std::uint32_t { Saved, Invalid, Failed, Unsynced };
 enum class PinchCardImport : std::uint32_t { Imported, Invalid, Full, Storage, Unconfirmed };
+enum class PinchCardSpace : std::uint8_t { Unknown = 253, Blank = 254, Unavailable = 255 };
 PinchCardImport pinch_import_card(PinchText profile, PinchText source, std::uint8_t *number);
 PinchKeyChange pinch_game_port(PinchPlayer *, PinchText profile, std::size_t port, std::uint32_t mode);
 bool pinch_setup_load(PinchPlayer *, PinchText profile);
@@ -89,6 +90,8 @@ struct PinchView {
     std::uint32_t sessionPorts;
     std::uint32_t requestedPaks[4];
     std::uint8_t cards[4];
+    std::uint8_t freePages[4]; // Free block count or PinchCardSpace status.
+    std::uint8_t freeNotes[4]; // Free note slots when freePages is a count.
     std::uint32_t installedPaks[4];
     std::uint32_t gamepadRevision;
     std::uint32_t movingGamepadSticks;

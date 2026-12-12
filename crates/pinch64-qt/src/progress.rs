@@ -494,13 +494,19 @@ impl Progress {
     }
 }
 
-fn controller_pak(session: &CartridgeSession, port: usize) -> Option<&[u8]> {
+pub(crate) fn card_bytes(
+    session: &CartridgeSession,
+    port: usize,
+) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
     if port == 0 {
         session.controller_pak()
     } else {
         session.extra_controller_pak(port)
     }
-    .map(|bytes| bytes.as_slice())
+}
+
+fn controller_pak(session: &CartridgeSession, port: usize) -> Option<&[u8]> {
+    card_bytes(session, port).map(|bytes| bytes.as_slice())
 }
 
 impl SavePaths {

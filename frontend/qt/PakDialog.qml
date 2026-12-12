@@ -87,6 +87,16 @@ Dialog {
             wrapMode: Text.Wrap
             Accessible.role: Accessible.Heading
         }
+        Label {
+            objectName: "cardSpace" + (portSection.index + 1)
+            Layout.fillWidth: true
+            visible: !portSection.empty && text.length > 0
+            text: pakDialog.player.cardSpace[portSection.index]
+            color: Theme.secondary
+            wrapMode: Text.Wrap
+            Accessible.role: Accessible.Paragraph
+            Accessible.name: text
+        }
         Flow {
             Layout.fillWidth: true
             visible: !portSection.empty
