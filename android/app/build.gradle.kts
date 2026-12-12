@@ -82,7 +82,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // The activity and view model use coroutines directly. Keep the JVM test
     // tools on the same version as the runtime shipped with the APK.
-    val coroutinesVersion = "1.9.0"
+    val coroutinesVersion = "1.11.0"
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$coroutinesVersion")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:$coroutinesVersion")
 }
