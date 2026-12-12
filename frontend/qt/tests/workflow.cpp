@@ -374,6 +374,47 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(closeControllers));
     player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_VERIFY(visibleFocus(controllers));
+    auto *padButton = item(window, "gamepadButtonsButton");
+    press(padButton);
+    const auto padFocus = [&](QString name) {
+        QTRY_COMPARE(window->activeFocusItem()->objectName(), name);
+        QTRY_VERIFY(visibleFocus(window->activeFocusItem()));
+    };
+    padFocus(QStringLiteral("closeGamepadDialog"));
+    player.controllerCommand(PlayerModel::NextControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("gamepadPort2"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("gamepadBinding0"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("gamepadSource0"));
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("gamepadSource1"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("gamepadBinding0"));
+    QCOMPARE(player.padSource(1, 0), 1);
+    QCOMPARE(player.padSource(1, 1), 0);
+    QCOMPARE(player.padSource(0, 0), 0);
+    {
+        PlayerModel reopened(profile.path(), {});
+        QCOMPARE(reopened.padSource(1, 0), 1);
+        QCOMPARE(reopened.padSource(1, 1), 0);
+        QVERIFY(!reopened.resetPad(1).isEmpty()); // Home cannot edit a playing profile.
+    }
+    player.controllerCommand(PlayerModel::PreviousControl);
+    player.controllerCommand(PlayerModel::PreviousControl);
+    padFocus(QStringLiteral("resetGamepadButtons"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("gamepadBackButton"));
+    player.controllerCommand(PlayerModel::PreviousControl);
+    padFocus(QStringLiteral("confirmResetGamepadButtons"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("resetGamepadButtons"));
+    QCOMPARE(player.padSource(1, 0), 0);
+    QTest::keyClick(window, Qt::Key_Escape);
+    padFocus(QStringLiteral("gamepadPort2"));
+    player.controllerCommand(PlayerModel::TogglePause);
+    QTRY_VERIFY(visibleFocus(padButton));
     auto *keyboard = item(window, "keyboardButton");
     press(keyboard);
     auto *done = item(window, "closeKeyboard");

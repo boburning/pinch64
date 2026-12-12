@@ -287,3 +287,55 @@ unsafe extern "C" fn pinch_keyboard_change(
     keys.codes = next.0;
     result
 }
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_pad_load(player: &mut Player, profile: Text) -> bool {
+    let loaded = unsafe { profile.path() }
+        .and_then(|path| pinch64_sdl::pad_bindings::Bindings::load(&path).ok());
+    player.pad_bindings = loaded.unwrap_or_default();
+    loaded.is_some()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_pad_source(player: &Player, port: usize, action: usize) -> i32 {
+    player
+        .pad_bindings
+        .0
+        .get(port)
+        .and_then(|map| map.get(action))
+        .map_or(-1, |source| i32::from(*source))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_pad_change(
+    player: &mut Player,
+    profile: Text,
+    port: usize,
+    reset: bool,
+    action: usize,
+    source: u8,
+) -> KeyChange {
+    use pinch64_host::WriteStateError;
+    if !player.can_edit_pad() {
+        return KeyChange::Invalid;
+    }
+    let Some(path) = (unsafe { profile.path() }) else {
+        return KeyChange::Failed;
+    };
+    let current = player.pad_bindings;
+    let next = if reset {
+        current.reset(port)
+    } else {
+        current.bind(port, action, source)
+    };
+    let Some(next) = next else {
+        return KeyChange::Invalid;
+    };
+    let result = match next.save(&path, current) {
+        Ok(()) => KeyChange::Saved,
+        Err(WriteStateError::BeforeReplacement(_)) => return KeyChange::Failed,
+        Err(WriteStateError::DirectorySync(_)) => KeyChange::Unsynced,
+    };
+    player.pad_bindings = next;
+    result
+}

@@ -57,6 +57,8 @@ PlayerModel::PlayerModel(QString profile, QString brand)
     : m_player(pinch_player_create(this, &PlayerModel::scheduleFrame), pinch_player_destroy),
       m_keyboard(profile), m_profile(std::move(profile)), m_brand(std::move(brand))
 {
+    if (m_player && !pinch_pad_load(m_player.get(), borrowed(m_profile.toUtf8())))
+        m_padWarning = tr("Pinch64 used default buttons at startup. Check gamepads.bin in the profile folder.");
     m_poll.setInterval(8);
     m_poll.setTimerType(Qt::PreciseTimer);
     connect(&m_poll, &QTimer::timeout, this, [this] { poll(true); });
@@ -287,6 +289,37 @@ void PlayerModel::setExpansionRequested(bool requested)
 QList<int> PlayerModel::presence() const
 {
     return {std::begin(m_view.presence), std::end(m_view.presence)};
+}
+
+int PlayerModel::padSource(int port, int action) const
+{
+    return m_player && port >= 0 && action >= 0
+        ? pinch_pad_source(m_player.get(), std::size_t(port), std::size_t(action)) : -1;
+}
+
+QString PlayerModel::bindPad(int port, int action, int source)
+{
+    return changePad(port, false, action, source);
+}
+
+QString PlayerModel::resetPad(int port)
+{
+    return changePad(port, true, 0, 0);
+}
+
+QString PlayerModel::changePad(int port, bool reset, int action, int source)
+{
+    if (!m_player || port < 0 || action < 0 || source < 0 || source > 16)
+        return tr("Choose a valid controller and button.");
+    const auto result = pinch_pad_change(m_player.get(), borrowed(m_profile.toUtf8()),
+        std::size_t(port), reset, std::size_t(action), std::uint8_t(source));
+    switch (result) {
+    case PinchKeyChange::Saved: return {};
+    case PinchKeyChange::Invalid: return tr("Pause the game and choose a valid button.");
+    case PinchKeyChange::Unsynced: return tr("Buttons changed, but saving couldn’t be confirmed. Try again.");
+    case PinchKeyChange::Failed: return tr("Buttons unchanged. Check the profile folder and any other open windows.");
+    }
+    return tr("Couldn’t change the buttons.");
 }
 
 void PlayerModel::setPresence(int port, Presence mode)

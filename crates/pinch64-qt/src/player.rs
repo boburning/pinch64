@@ -12,7 +12,7 @@ use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
     CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, Pacer, Renderer, pace_for,
 };
-use pinch64_sdl::{gamepad, input};
+use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
 use sdl3::event::Event;
 use sdl3::gamepad::{Button, Gamepad};
 use sdl3::joystick::JoystickId;
@@ -312,6 +312,7 @@ impl InputSample {
 /// The handle stays on the Qt GUI thread. The emulated machine, renderer and
 /// save owner are constructed, used and dropped on the worker thread.
 pub(crate) struct Player {
+    pub(crate) pad_bindings: PadBindings,
     exchange: Arc<Exchange>,
     requests: Option<Sender<Action>>,
     worker: Option<JoinHandle<()>>,
@@ -337,6 +338,7 @@ impl Player {
             .spawn(move || run(&worker_exchange, &requests, &frame_ready))?;
         Ok(Self {
             exchange,
+            pad_bindings: PadBindings::default(),
             requests: Some(send),
             worker: Some(worker),
             sdl: None,
@@ -350,6 +352,11 @@ impl Player {
             sampled_menu: None,
             reserve_menu_buttons: false,
         })
+    }
+
+    pub(crate) fn can_edit_pad(&self) -> bool {
+        let output = self.exchange.output.lock().unwrap();
+        output.phase == Phase::Paused && output.pending == Pending::None
     }
 
     pub(crate) fn open(&mut self, game: PathBuf, profile: PathBuf) -> bool {
@@ -700,6 +707,8 @@ impl Player {
             view.menu_commands = menu_commands.as_ptr();
             if !active {
                 release_controls(&mut ports);
+            } else if let Some(io) = &self.sdl {
+                io.map_buttons(&mut ports, &self.pad_bindings);
             }
             self.exchange.input.lock().unwrap().gamepads = ports;
         }
@@ -954,6 +963,35 @@ impl DesktopIo {
             for (port, on) in motors.into_iter().enumerate() {
                 pads.rumble(port, on);
             }
+        }
+    }
+
+    // Remap only after masking physical menu buttons. Keyboard gameplay,
+    // navigation and reconnect identification keep their original meanings.
+    fn map_buttons(&self, ports: &mut Ports, bindings: &PadBindings) {
+        let Some(pads) = &self.gamepads else { return };
+        const BITS: [u16; 14] = [
+            0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0020, 0x0010, 0x0008,
+            0x0004, 0x0002, 0x0001,
+        ];
+        for (port, state) in ports.iter_mut().enumerate() {
+            let (Some(pad), Some(state)) = (pads.pad(port), state) else {
+                continue;
+            };
+            if self.missing & (1 << port) != 0 {
+                continue;
+            }
+            let pressed = |source: u8| match source {
+                14 => pad.button(Button::East),
+                15 => pad.button(Button::North),
+                16 => pad.axis(sdl3::gamepad::Axis::TriggerRight) > 0x4000,
+                _ => state.buttons & BITS[usize::from(source)] != 0,
+            };
+            state.buttons = bindings.0[port]
+                .into_iter()
+                .zip(BITS)
+                .filter(|(source, _)| pressed(*source))
+                .fold(0, |held, (_, bit)| held | bit);
         }
     }
 
@@ -1448,8 +1486,8 @@ mod tests {
                 .attach_virtual_joystick(
                     VirtualJoystickDescription::new()
                         .joystick_type(JoystickType::Gamepad)
-                        .with_buttons([Button::South, Button::DPadUp])
-                        .with_axes([Axis::LeftX, Axis::LeftY]),
+                        .with_buttons([Button::South, Button::East, Button::North, Button::DPadUp])
+                        .with_axes([Axis::LeftX, Axis::LeftY, Axis::TriggerRight]),
                 )
                 .unwrap()
         });
@@ -1513,6 +1551,28 @@ mod tests {
                 state(0, 0, 0),
             ]
         );
+
+        // Same physical South on seats 1 and 3, but only seat 1 maps it
+        // to C-right. East, North and right trigger can fill spare roles.
+        let bindings = PadBindings::default()
+            .bind(0, 13, 0)
+            .unwrap()
+            .bind(1, 10, 14)
+            .unwrap()
+            .bind(2, 11, 15)
+            .unwrap()
+            .bind(3, 12, 16)
+            .unwrap();
+        pads[1].set_virtual_button(1, true).unwrap();
+        pads[2].set_virtual_button(2, true).unwrap();
+        // SDL packs the three selected virtual axes in enumeration order.
+        pads[3].set_virtual_axis(2, i16::MAX).unwrap();
+        let mut mapped = io.pump(None, false, None, true).0;
+        io.map_buttons(&mut mapped, &bindings);
+        assert_eq!(mapped.map(|pad| pad.unwrap().buttons), [1, 8, 0x8004, 2]);
+        let mut masked = io.pump(None, true, None, true).0;
+        io.map_buttons(&mut masked, &bindings);
+        assert_eq!(masked[0].unwrap().buttons, 0);
 
         drop(pads);
         drop(connections);

@@ -172,8 +172,19 @@ gamepad's left stick to see which controller it drives. Select two connected
 gamepads to swap their ports. Use the same D-pad
 and bottom face button as the Pause menu, or use the keyboard or pointer.
 If a device connects or disconnects during selection, choose again. Keyboard
-input stays on controller port 1. Swaps apply to the current connections,
-while automatic reconnect and persistent gamepad remapping remain separate work.
+input stays on controller port 1. Swaps apply to the current connections.
+
+In Pause, open **Gamepad buttons…** to set the digital controls for each
+port. Choose an action and a physical input. Assigning an input already
+in use swaps the two actions. The four right-stick directions, triggers,
+face buttons, D-pad, shoulders and Start are available. The left stick
+still drives movement. Menu actions keep their standard positions.
+
+Button settings follow the controller port when gamepads move or reconnect.
+They apply on resume and persist across launches in the profile’s
+`gamepads.bin`. Resetting one port leaves the others intact. If the file
+is invalid, the player uses defaults and leaves the file in place. A stale
+editor cannot replace changes from another window.
 
 In Pause, choose **Keyboard…** to change controller 1’s keys. Select a
 control, then press a letter, digit, arrow, Space or Enter without modifiers.

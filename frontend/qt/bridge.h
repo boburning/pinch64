@@ -18,6 +18,9 @@ struct PinchText {
 };
 struct PinchKeys { std::uint8_t codes[18]; };
 enum class PinchKeyChange : std::uint32_t { Saved, Invalid, Failed, Unsynced };
+bool pinch_pad_load(PinchPlayer *, PinchText profile);
+std::int32_t pinch_pad_source(const PinchPlayer *, std::size_t port, std::size_t action);
+PinchKeyChange pinch_pad_change(PinchPlayer *, PinchText profile, std::size_t port, bool reset, std::size_t action, std::uint8_t source);
 bool pinch_keyboard_load(PinchText profile, PinchKeys *);
 PinchKeyChange pinch_keyboard_change(PinchText profile, PinchKeys *, bool reset, std::size_t index, std::uint8_t code);
 struct PinchAudioHealth {
