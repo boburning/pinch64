@@ -405,6 +405,7 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     let full = client.error(json!({ "op": "attach", "pad": "p5" }));
     assert!(full.contains("all four controller ports"), "{full}");
     let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed.get("last_polls"), Some(&Value::Null));
     assert_eq!(observed["ports"][3]["pad"], "p4");
     assert_eq!(observed["ports"][3]["sdl"]["left_trigger"], 0);
     // An occupied port has the same keys as an empty one; an SDL virtual
@@ -452,8 +453,11 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     let field = &step["fields"][0];
     assert_eq!(field["field"], 0);
     assert_eq!(field["focus"], true, "the offscreen window has focus");
+    let polls = field["polls"].as_array().expect("poll receipts");
+    assert_eq!(polls.len(), 4);
     for (index, (buttons, x, y)) in expected.into_iter().enumerate() {
         assert_eq!(field["ports"][index], port(buttons, x, y), "{field}");
+        assert_eq!(polls[index]["bytes"], json!(read(buttons, x, y)));
     }
     // SDL's gamepad layer reported exactly what was set, triggers included.
     for (pad, axis, value) in [
@@ -471,6 +475,14 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     assert_eq!(field["pads"]["p2"]["port"], 2);
     // Each port reports its pad's SDL state.
     let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(
+        observed["last_polls"],
+        json!({ "field": 0, "ports": polls })
+    );
+    for poll in polls {
+        let ticks = poll["guest_ticks"].as_u64().unwrap();
+        assert!(ticks > 0 && ticks <= observed["guest_ticks"].as_u64().unwrap());
+    }
     for (index, pad) in ["p1", "p2", "p3", "p4"].into_iter().enumerate() {
         assert_eq!(
             observed["ports"][index]["sdl"], observed["pads"][pad]["sdl"],
@@ -594,6 +606,11 @@ fn a_disconnected_pad_empties_its_port_and_a_new_one_takes_the_lowest_free_port(
     let ports = &step["fields"][0]["ports"];
     assert_eq!(ports[1], Value::Null);
     assert_eq!(ports[2], port(0x1000, 0, 0));
+    let polls = step["fields"][0]["polls"].as_array().unwrap();
+    assert_eq!(polls.len(), 4);
+    assert_eq!(polls[1], Value::Null);
+    assert_eq!(polls[2]["bytes"], json!(read(0x1000, 0, 0)));
+    assert_eq!(polls[3], Value::Null);
     assert_eq!(
         client.guest_ports(),
         [read(0, 0, 0), None, read(0x1000, 0, 0), None]
@@ -996,6 +1013,66 @@ fn slot_request(op: &str, state: &Value, revision: u64, request: u64) -> Value {
         "op": op, "session": state["session"], "timeline": state["timeline"],
         "field": state["field"], "revision": revision, "request": request,
     })
+}
+
+#[test]
+fn poll_receipts_follow_each_field_and_clear_on_restore_and_reset() {
+    // One Joybus exchange at startup leaves the pad connected and held
+    // during later fields without any further controller reads.
+    let mut code = vi_ntsc(FB);
+    code.extend(pif_exchange(FRAMES, REPLY));
+    code.extend([0x1000_ffff, 0]); // b .
+    code.resize(((FRAMES - 0x400) / 4) as usize, 0);
+    code.extend(frame(&[(&[1, 4, 1], 4)]));
+
+    let dir = out_dir("desktop-control-poll-receipts");
+    let desktop = Desktop::launch(&dir, "once", &rom(code), &[]);
+    let (mut client, _) = desktop.client();
+    let observe = json!({ "op": "observe" });
+    let initial = client.ok(observe.clone());
+    assert_eq!(initial.get("last_polls"), Some(&Value::Null));
+    client.ok(slot_request("checkpoint", &initial, 0, 41));
+    client.attach("p1", 1);
+    client.ok(json!({ "op": "set", "pads": { "p1": { "buttons": ["south"] } } }));
+
+    let first = client.step(1);
+    let polls = &first["fields"][0]["polls"];
+    let ticks = polls[0]["guest_ticks"].as_u64().unwrap();
+    assert_eq!(
+        *polls,
+        json!([{ "guest_ticks": ticks, "bytes": [0x80, 0, 0, 0] }, null, null, null])
+    );
+    assert_eq!(
+        client.ok(observe.clone())["last_polls"],
+        json!({ "field": 0, "ports": polls })
+    );
+
+    let second = client.step(1);
+    let no_polls = json!([null, null, null, null]);
+    assert_eq!(second["fields"][0]["ports"][0], port(0x8000, 0, 0));
+    assert_eq!(second["fields"][0]["polls"], no_polls);
+    let before = client.ok(observe.clone());
+    assert_eq!(
+        before["last_polls"],
+        json!({ "field": 1, "ports": no_polls })
+    );
+
+    client.ok(slot_request("restore", &before, 1, 42));
+    assert_eq!(
+        client.ok(observe.clone()).get("last_polls"),
+        Some(&Value::Null)
+    );
+    let replay = client.step(1);
+    assert_eq!(replay["fields"][0]["polls"], *polls);
+    let before = client.ok(observe.clone());
+    assert_eq!(before["last_polls"], json!({ "field": 2, "ports": polls }));
+
+    client.ok(json!({
+        "op": "reset", "session": before["session"], "timeline": before["timeline"],
+        "request": 43,
+    }));
+    assert_eq!(client.ok(observe).get("last_polls"), Some(&Value::Null));
+    desktop.quit(&mut client);
 }
 
 #[test]

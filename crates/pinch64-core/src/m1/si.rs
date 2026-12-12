@@ -86,8 +86,18 @@ struct Controller {
     address_error: bool,
 }
 
+#[derive(Clone)]
+struct Poll {
+    time: GuestTime,
+    reply: [u8; 4],
+    received: usize,
+}
+
 #[derive(Clone, Default)]
 struct CartridgeJoybus {
+    // Diagnostic history only. Like the sampled input it follows in-memory
+    // snapshots, but it cannot affect continuation and is not fingerprinted.
+    last_polls: [Option<Poll>; joybus::PORTS],
     eeprom: Option<Eeprom>,
     controller_pak: Option<ControllerPak>,
     controller_address_error: bool,
@@ -160,6 +170,7 @@ struct Port<'a> {
     time: GuestTime,
     input: ControllerState,
     origin: &'a mut [i8; 2],
+    last_poll: &'a mut Option<Poll>,
     address_error: &'a mut bool,
     pak: Option<&'a mut ControllerPak>,
 }
@@ -170,7 +181,12 @@ impl Port<'_> {
     fn exchange(self, packet: &mut [u8], reply: &[u8; 4]) -> bool {
         match packet[2] {
             1 => {
-                Self::receive(packet, reply);
+                let received = Self::receive(packet, reply);
+                *self.last_poll = Some(Poll {
+                    time: self.time,
+                    reply: *reply,
+                    received,
+                });
                 *self.address_error = false;
                 return true;
             }
@@ -193,13 +209,14 @@ impl Port<'_> {
     // For a one-byte command the response starts just after the two
     // counts and opcode. The controller acts even if the PIF stops
     // receiving early. A timeout leaves the unwritten suffix intact.
-    fn receive(packet: &mut [u8], reply: &[u8]) {
+    fn receive(packet: &mut [u8], reply: &[u8]) -> usize {
         let requested = packet.len() - 3;
         let received = requested.min(reply.len());
         packet[3..3 + received].copy_from_slice(&reply[..received]);
         if received < requested {
             packet[1] |= joybus::RX_TIMEOUT;
         }
+        received
     }
 }
 
@@ -840,6 +857,14 @@ impl Si {
         }
     }
 
+    pub(super) fn last_poll(&self, port: usize) -> Option<(GuestTime, &[u8])> {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            return None;
+        };
+        let poll = cartridge.last_polls.get(port)?.as_ref()?;
+        Some((poll.time, &poll.reply[..poll.received]))
+    }
+
     pub(super) fn last_sample(&self) -> Option<GuestTime> {
         self.sampled_at
     }
@@ -940,6 +965,7 @@ impl Si {
                     }
                     let port = Port {
                         time,
+                        last_poll: &mut cartridge.last_polls[channel],
                         input: self.controller,
                         origin: &mut cartridge.controller_origin,
                         address_error: &mut cartridge.controller_address_error,
@@ -956,6 +982,7 @@ impl Si {
                     };
                     let port = Port {
                         time,
+                        last_poll: &mut cartridge.last_polls[channel],
                         input: controller.input,
                         origin: &mut controller.origin,
                         address_error: &mut controller.address_error,

@@ -966,6 +966,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                     image: output.image,
                     focus,
                     halted: session.halted().map(|halt| format!("{halt:?}")),
+                    last_polls: output.last_polls.as_ref(),
                     audio: control::AudioView {
                         last: output
                             .last_audio
@@ -1130,8 +1131,13 @@ pub fn run(options: &Options) -> Result<(), String> {
             }
             canvas.present();
             if let (Some(control), Some(readings)) = (control.as_mut(), readings) {
+                let polls =
+                    output
+                        .last_polls
+                        .insert(control::Polls::capture(&session, run - 1, before));
                 control.field_run(
                     control::FieldRun {
+                        polls,
                         last,
                         field: run - 1,
                         timeline: output.generation,
@@ -1240,6 +1246,7 @@ struct TimelineOutput {
     serial: u64,
     image: Option<control::Image>,
     last_audio: Option<(u64, control::GuestAudio)>,
+    last_polls: Option<control::Polls>,
 }
 
 impl TimelineOutput {
@@ -1247,6 +1254,7 @@ impl TimelineOutput {
         self.generation += 1;
         self.image = None;
         self.last_audio = None;
+        self.last_polls = None;
     }
 
     fn new_image(&mut self, field: u64) {

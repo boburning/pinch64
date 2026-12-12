@@ -414,8 +414,15 @@ A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
 - `focus`;
 - `pads`: each pad's `port` and the `sdl` state read just before the field
   sampled its input;
-- `ports`: the controller state that each N64 port received, as
+- `ports`: the controller state offered to each N64 port, as
   `{"buttons":"0x8000","x":0,"y":0}`, or `null` for an empty port;
+- `polls`: when `hello.controller_polls` is true, four entries in port order.
+  Each gives the last successful controller poll during this request, or
+  `null` if the guest did not poll a connected controller on that port.
+  For example, `{"guest_ticks":12345,"bytes":[128,0,247]}` records the
+  RD64B issue time and the three bytes received by the PIF (A held, X −9
+  after recentering, Y not requested). A timeout suffix is excluded.
+  This records sampling, not whether the game used the reply;
 - `rumble`: for each port with a pad, `on` (the adapter asked SDL to vibrate
   it) and `refused` (SDL refused the last request);
 - `files`: each file the session writes, after this field's writes (see
@@ -424,6 +431,10 @@ A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
   processing: `frames`, `incomplete` (the capture lost frames), and one
   `segments` entry per AI rate the guest used, in order, with its `frames`,
   `clock_hz` and `clocks_per_sample`. A silent request has no segments.
+
+`observe.last_polls` holds the latest request’s `field` and the same four
+entries under `ports`. It is `null` before the first request and after
+a reset or restore until the next request.
 
 `observe` reports `audio` by stage, so a silent guest and a starved host
 output are told apart:
