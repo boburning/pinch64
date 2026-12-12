@@ -49,7 +49,12 @@ class Session:
         self._socket = socket.create_connection((host, int(port)), timeout=timeout)
         self._reader = self._socket.makefile("r", encoding="utf-8")
         self._next = 0
-        self.hello = self.call("hello", token=info["token"])
+        self.pending = False
+        try:
+            self.hello = self.call("hello", token=info["token"])
+        except BaseException:
+            self.close()
+            raise
 
     def __enter__(self):
         return self
@@ -64,13 +69,25 @@ class Session:
     def send(self, request):
         """Send one request (a dict) and return its reply, raising
         ControlError if it was refused."""
+        if self.pending:
+            raise ControlError("a previous request was interrupted")
         self._next += 1
         request = dict(request, id=self._next)
-        self._socket.sendall((json.dumps(request) + "\n").encode())
+        message = (json.dumps(request) + "\n").encode()
+        # A cancelled send or read can leave a reply on the stream. Do not
+        # mistake it for completion of a later request, including quit.
+        self.pending = True
+        self._socket.sendall(message)
         line = self._reader.readline()
         if not line:
             raise ControlError("the session closed the connection")
         reply = json.loads(line)
+        if reply.get("id") is None and reply.get("ok") is False:
+            # Busy and framing errors precede decoding a request ID.
+            raise ControlError(reply.get("error", line.strip()))
+        if reply.get("id") != self._next:
+            raise ControlError(f"expected a reply to request {self._next}")
+        self.pending = False
         if not reply.get("ok"):
             raise ControlError(reply.get("error", line.strip()))
         return reply
