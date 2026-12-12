@@ -506,6 +506,17 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(audio.value("unavailable_batches").toInteger(-1) >= 0);
     QVERIFY(audio.value("dry_restarts").toInteger(-1) >= 0);
     QVERIFY(audio.value("dropped_frames").toInteger(-1) >= 0);
+    const auto pulls = session.value("audio_callback").toObject();
+    QCOMPARE(pulls.size(), 5);
+    const auto shortPulls = pulls.value("short_pulls").toInteger(-1);
+    QVERIFY(shortPulls >= 0);
+    QVERIFY(pulls.value("missing_frames").toInteger(-1) >= shortPulls);
+    QVERIFY(pulls.value("low_after_pull").toInteger(-1) >= shortPulls);
+    QVERIFY(pulls.value("requests").toInteger(-1) >= pulls.value("low_after_pull").toInteger());
+#ifndef Q_OS_WIN
+    QVERIFY(pulls.value("requests").toInteger() > 0);
+#endif
+    QVERIFY(pulls.value("low_at_step_start").toInteger(-1) >= 0);
     const auto pacing = session.value("worker_pacing").toObject();
     QCOMPARE(pacing.size(), 7);
     for (const auto *key : {"requests", "late_requests", "rebases", "max_late_ns", "work_ns",

@@ -150,6 +150,13 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("peak_queued_frames"), qint64(audio.peakFrames)},
             {QStringLiteral("unavailable_batches"), qint64(audio.unavailableBatches)},
         });
+        session.insert(QStringLiteral("audio_callback"), QJsonObject{
+            {QStringLiteral("requests"), qint64(audio.pulls.requests)},
+            {QStringLiteral("low_after_pull"), qint64(audio.pulls.lowAfterPull)},
+            {QStringLiteral("short_pulls"), qint64(audio.pulls.shortPulls)},
+            {QStringLiteral("missing_frames"), qint64(audio.pulls.missingFrames)},
+            {QStringLiteral("low_at_step_start"), qint64(audio.lowAtStepStart)},
+        });
         const auto &pacing = m_view.pacingHealth;
         session.insert(QStringLiteral("worker_pacing"), QJsonObject{
             {QStringLiteral("requests"), qint64(pacing.requests)},

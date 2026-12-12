@@ -28,12 +28,20 @@ std::int32_t pinch_pad_source(const PinchPlayer *, std::size_t port, std::size_t
 PinchKeyChange pinch_pad_change(PinchPlayer *, PinchText profile, std::size_t port, bool reset, std::size_t action, std::uint8_t source);
 bool pinch_keyboard_load(PinchText profile, PinchKeys *);
 PinchKeyChange pinch_keyboard_change(PinchText profile, PinchKeys *, bool reset, std::size_t index, std::uint8_t code);
+struct PinchPullHealth {
+    std::uint64_t requests;
+    std::uint64_t lowAfterPull;
+    std::uint64_t shortPulls;
+    std::uint64_t missingFrames;
+};
 struct PinchAudioHealth {
     std::uint64_t batches;
     std::uint64_t dryRestarts;
     std::uint64_t droppedFrames;
     std::uint64_t peakFrames;
     std::uint64_t unavailableBatches;
+    PinchPullHealth pulls;
+    std::uint64_t lowAtStepStart;
 };
 struct PinchPacingHealth {
     std::uint64_t requests;

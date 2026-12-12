@@ -1305,6 +1305,7 @@ impl Active {
 
     fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Instant {
         let start = Instant::now();
+        self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
         let input = *exchange.input.lock().unwrap();
         let ports = input.gameplay(self.presence);
         let before = self.session.machine().observe_cpu().time.ticks();
@@ -1456,6 +1457,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.cartridge_save = session.session.save().is_some();
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.cards = session.progress.cards();
+                        exchange.audio.begin_session();
                         active = Some(session);
                         deadline = Instant::now();
                         output.phase = Phase::Playing;
@@ -1468,6 +1470,9 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     active.mixer.clear(&exchange.audio);
                 }
                 let mut output = exchange.output.lock().unwrap();
+                if let Some(active) = &active {
+                    output.audio_health = active.mixer.health;
+                }
                 if output.phase == Phase::Playing {
                     output.phase = Phase::Paused;
                 }
@@ -1564,6 +1569,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     if output.phase == Phase::Playing {
                         output.phase = Phase::Paused;
                     }
+                    output.audio_health = active.as_ref().unwrap().mixer.health;
                     output.problem = Problem::WriteSave;
                     output.rumble_motors.fill(false);
                     output.save_blocked = true;

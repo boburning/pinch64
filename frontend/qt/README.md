@@ -315,3 +315,23 @@ continuing batch. The first batch after a pause, guest audio gap, state load
 or device reset starts a new interval. Session totals survive these breaks
 and clear on End session. These observations cover the player queue before
 SDL conversion. They cannot establish audible gaps or device latency.
+
+The separate `audio_callback` totals cover positive SDL pull requests
+during active playback. After a pull, the queue has low reserve if it
+cannot satisfy another request of the same size. The worker reads this
+advisory flag without locking at the start of a step. A refill updates it
+using the last request size. It does not change pacing or guest work.
+
+- `requests` counts measured pulls. `low_after_pull` includes full pulls
+  that leave too little reserve and all short pulls.
+- `short_pulls` counts requests larger than the available queue.
+  `missing_frames` totals their deficits in 48 kHz stereo frames.
+- `low_at_step_start` counts worker steps that sampled low reserve.
+  Several steps can observe one low period, or a refill can end it before
+  the next step.
+
+Measurement starts with the first queued batch, including startup silence.
+Pause, a gap in guest batches, a state load or a device reset disarms the
+signal until new output. The counters survive those breaks and reset for
+a new game. These are queue observations before SDL stream submission.
+Device write failures and actual endpoint timing are separate.
