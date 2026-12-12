@@ -5,14 +5,14 @@
 //! The adapter samples input once per guest field, so a script is keyed by
 //! field index: each line `FIELD BUTTONS X Y` holds that state from that field
 //! on. `BUTTONS` is `0x`-prefixed hexadecimal; `X` and `Y` are signed stick
-//! bytes. `#` starts a comment. Field indices must increase strictly.
+//! bytes. `#` starts a comment.
 //!
-//! These lines are controller 1. Controllers 2–4 have their own lines:
-//! `FIELD port P BUTTONS X Y` connects controller `P` (2 to 4) with that
-//! state from that field on, and `FIELD port P none` empties it. They start
-//! empty. Each controller's fields increase strictly, and all change lines
-//! come in field order. A run that replays a script takes all four
-//! controllers from it.
+//! Controller 1 starts connected with nothing pressed. `FIELD none` empties
+//! it, and `FIELD BUTTONS X Y` connects it with that state. Controllers 2–4
+//! start empty. `FIELD port P BUTTONS X Y` connects controller `P` (2 to 4)
+//! with that state, and `FIELD port P none` empties it. Each controller's
+//! fields increase strictly, and all change lines come in field order.
+//! A run that replays a script takes all four controllers from it.
 //!
 //! Two optional lines, before the first change, say what the sequence applies
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
@@ -116,9 +116,8 @@ impl std::fmt::Display for Start {
 pub struct Script {
     program: Option<String>,
     start: Option<Start>,
-    changes: Vec<(u64, ControllerState)>,
-    /// Controllers 2–4: from each field on, connected with this state or empty.
-    ports: [Vec<(u64, Option<ControllerState>)>; 3],
+    /// Each controller's changes, to a connected state or to empty.
+    ports: [Vec<(u64, Option<ControllerState>)>; 4],
     end: Option<u64>,
 }
 
@@ -151,8 +150,7 @@ impl Script {
     /// Parse a script, or return an error that names the offending line.
     pub fn parse(text: &str) -> Result<Self, String> {
         let (mut program, mut start) = (None, None);
-        let mut changes: Vec<(u64, ControllerState)> = Vec::new();
-        let mut ports: [Vec<(u64, Option<ControllerState>)>; 3] = Default::default();
+        let mut ports: [Vec<(u64, Option<ControllerState>)>; 4] = Default::default();
         // The latest change line's field, on any controller.
         let mut latest: Option<u64> = None;
         let mut end = None;
@@ -251,7 +249,7 @@ impl Script {
             }
             let bad = || {
                 format!(
-                    "line {}: expected `FIELD 0xBUTTONS X Y`, `FIELD port P 0xBUTTONS X Y` or `FIELD port P none`: {raw}",
+                    "line {}: expected `FIELD 0xBUTTONS X Y`, `FIELD none`, `FIELD port P 0xBUTTONS X Y` or `FIELD port P none`: {raw}",
                     index + 1
                 )
             };
@@ -264,35 +262,30 @@ impl Script {
                     index + 1
                 ));
             }
-            let repeated = || format!("line {}: field {field} does not increase", index + 1);
-            match fields[1..] {
-                ["port", port, ref rest @ ..] => {
-                    let port = match port {
-                        "2" => 0,
-                        "3" => 1,
-                        "4" => 2,
+            let (port, input) = match &fields[1..] {
+                ["port", port, rest @ ..] => {
+                    let port = match *port {
+                        "2" => 1,
+                        "3" => 2,
+                        "4" => 3,
                         _ => return Err(bad()),
                     };
-                    let state = match *rest {
-                        ["none"] => None,
-                        [buttons, x, y] => Some(controller(buttons, x, y).ok_or_else(bad)?),
-                        _ => return Err(bad()),
-                    };
-                    if ports[port].last().is_some_and(|(last, _)| *last >= field) {
-                        return Err(repeated());
-                    }
-                    ports[port].push((field, state));
+                    (port, rest)
                 }
-                // After the port forms, so `port P none` is not read as a state.
-                [buttons, x, y] => {
-                    let state = controller(buttons, x, y).ok_or_else(bad)?;
-                    if changes.last().is_some_and(|(last, _)| *last >= field) {
-                        return Err(repeated());
-                    }
-                    changes.push((field, state));
-                }
+                input => (0, input),
+            };
+            let state = match input {
+                ["none"] => None,
+                [buttons, x, y] => Some(controller(buttons, x, y).ok_or_else(bad)?),
                 _ => return Err(bad()),
+            };
+            if ports[port].last().is_some_and(|(last, _)| *last >= field) {
+                return Err(format!(
+                    "line {}: field {field} does not increase",
+                    index + 1
+                ));
             }
+            ports[port].push((field, state));
             latest = Some(field);
         }
         if let (Some(end), Some(start)) = (end, &start)
@@ -303,7 +296,6 @@ impl Script {
         Ok(Self {
             program,
             start,
-            changes,
             ports,
             end,
         })
@@ -336,23 +328,23 @@ impl Script {
         }
     }
 
-    /// The state held during `field`: the latest change at or before it, or
-    /// nothing pressed before the first change.
-    pub fn state_at(&self, field: u64) -> ControllerState {
-        held(&self.changes, field).unwrap_or_default()
-    }
-
     /// Whether any line is for controllers 2–4.
     pub fn has_ports(&self) -> bool {
-        self.ports.iter().any(|changes| !changes.is_empty())
+        self.ports[1..].iter().any(|changes| !changes.is_empty())
     }
 
-    /// Controllers 2–4 during `field`: each connected with its latest state,
-    /// or empty before its first line or after `none`.
-    pub fn ports_at(&self, field: u64) -> [Option<ControllerState>; 3] {
-        self.ports
-            .each_ref()
-            .map(|changes| held(changes, field).flatten())
+    /// Whether any line disconnects controller 1.
+    pub fn disconnects_primary(&self) -> bool {
+        self.ports[0].iter().any(|(_, state)| state.is_none())
+    }
+
+    /// Controllers 1–4 during `field`, holding the latest change for each.
+    /// Before their first change, controller 1 is neutral and 2–4 are empty.
+    pub fn ports_at(&self, field: u64) -> [Option<ControllerState>; 4] {
+        std::array::from_fn(|port| {
+            held(&self.ports[port], field)
+                .unwrap_or_else(|| (port == 0).then(ControllerState::default))
+        })
     }
 }
 
@@ -360,9 +352,8 @@ impl Script {
 /// one line per change.
 pub struct Recorder {
     text: String,
-    last: Option<ControllerState>,
-    /// Controllers 2–4 as last recorded; they start empty.
-    ports: [Option<ControllerState>; 3],
+    /// The last recorded state per port, including explicit absence.
+    last: [Option<Option<ControllerState>>; 4],
 }
 
 impl Recorder {
@@ -370,35 +361,29 @@ impl Recorder {
     pub fn new(program: &str, start: &Start) -> Self {
         Self {
             text: format!("program {program}\n{start}\n"),
-            last: None,
-            ports: [None; 3],
+            // Always write controller 1 on the first field. Controllers 2–4
+            // are already empty until explicitly connected.
+            last: [None, Some(None), Some(None), Some(None)],
         }
     }
 
-    /// Record the field's controllers: controller 1's state and 2–4's.
-    pub fn record(
-        &mut self,
-        field: u64,
-        state: ControllerState,
-        ports: [Option<ControllerState>; 3],
-    ) {
-        if self.last != Some(state) {
-            let ControllerState { buttons, x, y } = state;
-            let _ = writeln!(self.text, "{field} 0x{buttons:04X} {x} {y}");
-            self.last = Some(state);
-        }
-        for (index, (last, now)) in self.ports.iter_mut().zip(ports).enumerate() {
-            if *last == now {
+    /// Record the field's controllers in port order.
+    pub fn record(&mut self, field: u64, ports: [Option<ControllerState>; 4]) {
+        for (index, (last, now)) in self.last.iter_mut().zip(ports).enumerate() {
+            if *last == Some(now) {
                 continue;
             }
-            let port = index + 2;
+            let _ = write!(self.text, "{field}");
+            if index != 0 {
+                let _ = write!(self.text, " port {}", index + 1);
+            }
             let _ = match now {
                 Some(ControllerState { buttons, x, y }) => {
-                    writeln!(self.text, "{field} port {port} 0x{buttons:04X} {x} {y}")
+                    writeln!(self.text, " 0x{buttons:04X} {x} {y}")
                 }
-                None => writeln!(self.text, "{field} port {port} none"),
+                None => writeln!(self.text, " none"),
             };
-            *last = now;
+            *last = Some(now);
         }
     }
 
@@ -422,11 +407,23 @@ mod tests {
         let script =
             Script::parse("# fixture inputs\n0 0x8800 32 -16\n\n1 0x4021 0 127 # sample 2\n")
                 .unwrap();
-        assert_eq!(script.state_at(0), state(0x8800, 32, -16));
-        assert_eq!(script.state_at(1), state(0x4021, 0, 127));
-        assert_eq!(script.state_at(500), state(0x4021, 0, 127));
+        assert_eq!(script.ports_at(0)[0], Some(state(0x8800, 32, -16)));
+        assert_eq!(script.ports_at(1)[0], Some(state(0x4021, 0, 127)));
+        assert_eq!(script.ports_at(500)[0], Some(state(0x4021, 0, 127)));
         let late = Script::parse("3 0x1000 0 0").unwrap();
-        assert_eq!(late.state_at(2), ControllerState::default());
+        assert_eq!(late.ports_at(2)[0], Some(ControllerState::default()));
+    }
+
+    #[test]
+    fn controller_1_can_disconnect_and_reconnect() {
+        let script = Script::parse("2 none # unplugged\n5 0x0000 0 0\n").unwrap();
+        let neutral = [Some(ControllerState::default()), None, None, None];
+        assert_eq!(script.ports_at(1), neutral);
+        assert_eq!(script.ports_at(2), [None; 4]);
+        assert_eq!(script.ports_at(4), [None; 4]);
+        assert_eq!(script.ports_at(5), neutral);
+        assert!(script.disconnects_primary());
+        assert!(!script.has_ports());
     }
 
     #[test]
@@ -437,7 +434,18 @@ mod tests {
             "0 0x8800 128 0",
             "-1 0x0 0 0",
             "2 0x0 0 0\n2 0x1 0 0",
+            "0 none 0",
+            "0 none 0 0",
+            "0 NONE",
+            "2 none\n2 none",
+            "2 none\n2 0x0 0 0",
+            "2 0x0 0 0\n2 none",
+            "3 none\n2 port 4 none",
+            "3 port 2 none\n2 none",
+            "2 none\nend 2",
+            "0 none\nstart boot",
             "0 port 1 0x0 0 0",
+            "0 port 1 none",
             "0 port 5 0x0 0 0",
             "0 port 2",
             "0 port 2 none 0",
@@ -460,35 +468,39 @@ mod tests {
             "0 0x8000 0 0\n2 port 3 0x0010 5 -5\n2 port 2 0x0001 0 0\n4 0x0 0 0\n6 port 3 none\n",
         )
         .unwrap();
-        assert_eq!(script.ports_at(0), [None; 3]);
-        assert_eq!(script.ports_at(1), [None; 3]);
-        let both = [Some(state(0x0001, 0, 0)), Some(state(0x0010, 5, -5)), None];
-        assert_eq!(script.ports_at(2), both);
-        assert_eq!(script.ports_at(5), both);
-        assert_eq!(script.ports_at(6), [Some(state(0x0001, 0, 0)), None, None]);
-        assert_eq!(script.state_at(3), state(0x8000, 0, 0));
-        assert_eq!(script.state_at(4), state(0, 0, 0));
+        let primary = Some(state(0x8000, 0, 0));
+        let neutral = Some(ControllerState::default());
+        let second = Some(state(0x0001, 0, 0));
+        let third = Some(state(0x0010, 5, -5));
+        assert_eq!(script.ports_at(0), [primary, None, None, None]);
+        assert_eq!(script.ports_at(1), [primary, None, None, None]);
+        assert_eq!(script.ports_at(2), [primary, second, third, None]);
+        assert_eq!(script.ports_at(5), [neutral, second, third, None]);
+        assert_eq!(script.ports_at(6), [neutral, second, None, None]);
         assert!(script.has_ports());
-        // A script without port lines leaves them empty throughout.
-        let alone = Script::parse("0 0x8000 0 0").unwrap();
-        assert_eq!(alone.ports_at(9), [None; 3]);
+        assert!(!script.disconnects_primary());
+        let alone = Script::parse("").unwrap();
+        assert_eq!(alone.ports_at(9), [neutral, None, None, None]);
         assert!(!alone.has_ports());
+        assert!(!alone.disconnects_primary());
     }
 
     #[test]
     fn a_recording_of_four_controllers_replays_them() {
         let pad = |buttons| Some(state(buttons, 1, -1));
+        let neutral = Some(ControllerState::default());
+        let active = Some(state(0x0010, 3, 4));
         let used = [
-            (state(0, 0, 0), [None, None, None]),
-            (state(0, 0, 0), [pad(0x8000), None, None]),
-            (state(0x0010, 3, 4), [pad(0x8000), None, pad(0x1000)]),
-            (state(0x0010, 3, 4), [None, pad(0x0001), pad(0x1000)]),
-            (state(0x0010, 3, 4), [None, pad(0x0001), pad(0x1000)]),
+            [neutral, None, None, None],
+            [neutral, pad(0x8000), None, None],
+            [active, pad(0x8000), None, pad(0x1000)],
+            [active, None, pad(0x0001), pad(0x1000)],
+            [active, None, pad(0x0001), pad(0x1000)],
         ];
         let program = "ab".repeat(32);
         let mut recorder = Recorder::new(&program, &Start::Fresh);
-        for (field, (first, others)) in used.iter().enumerate() {
-            recorder.record(field as u64, *first, *others);
+        for (field, ports) in used.into_iter().enumerate() {
+            recorder.record(field as u64, ports);
         }
         let text = recorder.finish(used.len() as u64);
         let expected = format!(
@@ -497,10 +509,48 @@ mod tests {
         );
         assert_eq!(text, expected);
         let script = Script::parse(&text).unwrap();
-        for (field, (first, others)) in used.iter().enumerate() {
-            assert_eq!(script.state_at(field as u64), *first);
-            assert_eq!(script.ports_at(field as u64), *others);
+        for (field, ports) in used.into_iter().enumerate() {
+            assert_eq!(script.ports_at(field as u64), ports);
         }
+    }
+
+    #[test]
+    fn a_recording_preserves_a_missing_primary_and_neutral_reconnect() {
+        let neutral = Some(ControllerState::default());
+        let second = Some(state(0x8000, 1, -1));
+        let fourth = Some(state(0x1000, 0, 0));
+        let used = [
+            [None, second, None, None],
+            [None, second, None, None],
+            [neutral, None, None, fourth],
+            [None, None, None, fourth],
+            [neutral, None, None, None],
+        ];
+        let program = "ab".repeat(32);
+        let start = Start::Boot {
+            save: None,
+            pak: None,
+            ports: Default::default(),
+        };
+        let mut recorder = Recorder::new(&program, &start);
+        for (field, ports) in used.into_iter().enumerate() {
+            recorder.record(field as u64, ports);
+        }
+        let text = recorder.finish(used.len() as u64);
+        assert_eq!(
+            text,
+            format!(
+                "program {program}\nstart boot\n0 none\n0 port 2 0x8000 1 -1\n\
+                 2 0x0000 0 0\n2 port 2 none\n2 port 4 0x1000 0 0\n3 none\n\
+                 4 0x0000 0 0\n4 port 4 none\nend 5\n"
+            )
+        );
+        let script = Script::parse(&text).unwrap();
+        for (field, ports) in used.into_iter().enumerate() {
+            assert_eq!(script.ports_at(field as u64), ports);
+        }
+        assert!(script.disconnects_primary());
+        assert!(script.has_ports());
     }
 
     #[test]
@@ -515,14 +565,14 @@ mod tests {
         let program = "ab".repeat(32);
         let mut recorder = Recorder::new(&program, &Start::Fresh);
         for (field, input) in used.iter().enumerate() {
-            recorder.record(field as u64, *input, [None; 3]);
+            recorder.record(field as u64, [Some(*input), None, None, None]);
         }
         let text = recorder.finish(used.len() as u64);
         // Identity, three changes, and the end.
         assert_eq!(text.lines().count(), 2 + 3 + 1);
         let script = Script::parse(&text).unwrap();
         for (field, input) in used.iter().enumerate() {
-            assert_eq!(script.state_at(field as u64), *input);
+            assert_eq!(script.ports_at(field as u64)[0], Some(*input));
         }
         assert_eq!(script.end(), Some(5));
         assert_eq!(script.check(&program, &Start::Fresh), Ok(()));

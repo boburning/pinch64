@@ -292,16 +292,14 @@ impl Gamepads {
     }
 }
 
-/// One field's controller input: port 1's state and ports 2–4.
-///
-/// A playing script supplies all four ports. Otherwise port 1 is the
-/// keyboard combined with port 1's pad, and ports 2–4 are their pads.
+/// A script supplies all four ports, including any explicit empty port.
+/// With live input the keyboard keeps controller 1 connected.
 pub fn field_input(
-    script: Option<(ControllerState, [Option<ControllerState>; PORTS - 1])>,
+    script: Option<[Option<ControllerState>; PORTS]>,
     keyboard: ControllerState,
     pads: [Option<ControllerState>; PORTS],
-) -> (ControllerState, [Option<ControllerState>; PORTS - 1]) {
-    script.unwrap_or_else(|| (combine(keyboard, pads[0]), [pads[1], pads[2], pads[3]]))
+) -> [Option<ControllerState>; PORTS] {
+    script.unwrap_or_else(|| [Some(combine(keyboard, pads[0])), pads[1], pads[2], pads[3]])
 }
 
 #[cfg(test)]
@@ -425,13 +423,15 @@ mod tests {
         ];
         assert_eq!(
             field_input(None, keyboard, pads),
-            (
-                state(0x8010),
-                [Some(state(0x0020)), None, Some(state(0x1000))]
-            )
+            [
+                Some(state(0x8010)),
+                Some(state(0x0020)),
+                None,
+                Some(state(0x1000))
+            ]
         );
         // A script replaces every port, keyboard and pads alike.
-        let scripted = (state(0x0001), [None, Some(state(0x0002)), None]);
+        let scripted = [None, None, Some(state(0x0002)), None];
         assert_eq!(field_input(Some(scripted), keyboard, pads), scripted);
     }
 

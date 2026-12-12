@@ -1212,7 +1212,7 @@ fn refs(args: &[std::ffi::OsString]) -> Vec<&std::ffi::OsStr> {
 }
 
 #[test]
-fn a_recording_replays_controllers_2_to_4() {
+fn a_recording_replays_controller_connections() {
     let dir = out_dir("desktop-cartridge-ports");
     let z64 = image();
     let rom = dir.join("counter.z64");
@@ -1258,6 +1258,16 @@ fn a_recording_replays_controllers_2_to_4() {
     assert_ne!(ports_digests[1], alone_digests[1]);
     // The recording replays to the same trace.
     assert_eq!(run("ports.record", None, "replay.trace"), ports);
+
+    let reconnect = "0 none\n1 0x0000 0 0\n";
+    std::fs::write(path("empty.script"), reconnect).unwrap();
+    let empty = run("empty.script", Some("empty.record"), "empty.trace");
+    assert_ne!(digests(&empty)[0], alone_digests[0]);
+    assert_eq!(
+        std::fs::read_to_string(path("empty.record")).unwrap(),
+        format!("program {program}\nstart boot\n{reconnect}end 3\n")
+    );
+    assert_eq!(run("empty.record", None, "empty-replay.trace"), empty);
 }
 
 /// Hold controller 1 and connect controller `port`, both at rest, from the

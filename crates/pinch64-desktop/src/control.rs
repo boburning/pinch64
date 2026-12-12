@@ -493,11 +493,8 @@ pub struct FieldRun<'a> {
     /// `field`, `no_field` or `halted`.
     pub outcome: &'static str,
     pub halt: Option<String>,
-    /// Controller 1's state and controllers 2–4, as the field received them.
-    pub ports: (
-        ControllerState,
-        [Option<ControllerState>; gamepad::PORTS - 1],
-    ),
+    /// Each port as the field received it, including an absent controller 1.
+    pub ports: [Option<ControllerState>; gamepad::PORTS],
     /// A new image this field's request presented.
     pub image: Option<u64>,
     /// The guest PCM this field's request produced.
@@ -1062,12 +1059,8 @@ impl Control {
         let Some(step) = client.step.as_mut() else {
             return;
         };
-        let (port1, others) = run.ports;
         let files = run.files;
-        let ports: Vec<Value> = std::iter::once(Some(port1))
-            .chain(others)
-            .map(port_json)
-            .collect();
+        let ports = run.ports.map(port_json);
         let rumble: Vec<Value> = (0..gamepad::PORTS)
             .map(|port| rumble_json(gamepads, port))
             .collect();

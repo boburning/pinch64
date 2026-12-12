@@ -277,7 +277,7 @@ fn libretro(script: &script::Script, steps: &[Step]) -> Libretro {
             match step {
                 Step::Run(count) => {
                     for _ in 0..*count {
-                        *PAD.lock().unwrap() = retropad(script.state_at(field));
+                        *PAD.lock().unwrap() = retropad(script.ports_at(field)[0].unwrap());
                         retro_run();
                         let video = VIDEO.lock().unwrap().take();
                         let pcm = std::mem::take(&mut *AUDIO.lock().unwrap());
@@ -332,7 +332,7 @@ fn android(
             saved = Some(instance.save_state());
         }
         assert!(!matches!(
-            instance.run_field(script.state_at(field)),
+            instance.run_field(script.ports_at(field)[0].unwrap()),
             pinch64_android::Field::Halted(_)
         ));
         trace.push_str(&instance.trace_line(field));
@@ -697,4 +697,25 @@ fn the_diagnostic_ignores_lines_for_controllers_2_to_4_with_a_note() {
         stderr.contains("the diagnostic reads controller 1 only"),
         "{stderr}"
     );
+}
+
+#[test]
+fn the_diagnostic_rejects_an_absent_first_controller_before_recording() {
+    let script = scratch("absent.script");
+    let record = scratch("absent.record");
+    std::fs::write(&script, "1 none\nend 2\n").unwrap();
+    std::fs::write(&record, "original").unwrap();
+    let output = run_desktop(&[
+        "--input".as_ref(),
+        script.as_os_str(),
+        "--record".as_ref(),
+        record.as_os_str(),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("an empty controller 1 requires --cartridge"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(record).unwrap(), "original");
 }

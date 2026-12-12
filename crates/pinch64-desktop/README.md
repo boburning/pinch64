@@ -67,7 +67,11 @@ recording; a run that ends otherwise, or runs no field, says it took none. Use
 writes the controller input actually used. It does not record F1/F5/F7. A
 script line `FIELD 0xBUTTONS X Y` holds that state from field `FIELD` on.
 Fields are counted from 0, and `#` starts a comment. Those lines are
-controller 1. `FIELD port P 0xBUTTONS X Y` connects controller `P` (2 to 4)
+controller 1, which starts connected at rest. In cartridge runs, `FIELD none`
+disconnects controller 1 until its next state line. For example, `0 none`
+followed by `2 0x0000 0 0` leaves it absent for two fields and then reconnects
+it at rest. The direct-load diagnostic rejects a disconnect.
+`FIELD port P 0xBUTTONS X Y` connects controller `P` (2 to 4)
 with that state from field `FIELD` on, and `FIELD port P none` empties it;
 controllers 2–4 start empty, so a script without such lines leaves them empty.
 Each controller's fields increase strictly, and change lines come in field

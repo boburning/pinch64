@@ -1331,6 +1331,19 @@ fn an_input_script_drives_controllers_per_field() {
         );
     }
 
+    // No Device differs from a neutral read even when the reply buffer is zero.
+    std::fs::write(&input, "0 none\n0 port 3 0x8000 5 -7\n1 0x0000 0 0\n").unwrap();
+    let mut primary = expected;
+    primary[3..7].fill(0);
+    for (fields, rx) in [("1", 0x84), ("2", 4)] {
+        primary[1] = rx;
+        let mut replay = args;
+        replay[1] = fields;
+        let (output, json) = run_json(&rom, &replay);
+        assert!(output.status.success(), "{json}");
+        assert_eq!(json["memory"][0]["sha256"], sha256_hex(&primary).as_str());
+    }
+
     // Without a script every port but the first is empty and nothing is held.
     let (output, json) = run_json(&rom, &["--fields", "1", "--memory", &range]);
     assert!(output.status.success(), "{json}");
