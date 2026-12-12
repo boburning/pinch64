@@ -38,6 +38,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool expansionRequested READ expansionRequested WRITE setExpansionRequested NOTIFY statusChanged)
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
+    Q_PROPERTY(QList<int> gamePorts READ gamePorts NOTIFY statusChanged)
+    Q_PROPERTY(quint32 sessionPorts READ sessionPorts NOTIFY statusChanged)
     Q_PROPERTY(QList<int> presence READ presence NOTIFY statusChanged)
     Q_PROPERTY(QList<int> requestedPaks READ requestedPaks NOTIFY statusChanged)
     Q_PROPERTY(QList<int> cards READ cards NOTIFY statusChanged)
@@ -105,6 +107,9 @@ public:
     bool expansionRequested() const { return m_view.expansionRequested; }
     bool expansionActive() const { return m_view.expansionActive; }
     bool cartridgeSave() const { return m_view.cartridgeSave; }
+    QList<int> gamePorts() const;
+    quint32 sessionPorts() const { return m_view.sessionPorts; }
+    Q_INVOKABLE QString saveGamePort(int port, int mode);
     QList<int> presence() const;
     Q_INVOKABLE void setPresence(int port, Presence mode);
     QList<int> requestedPaks() const;

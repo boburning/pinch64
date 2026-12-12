@@ -866,7 +866,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 Layout.topMargin: Theme.space
-                                text: qsTr("Changes apply to games opened in this window. Save as defaults to use this setup every time.")
+                                text: qsTr("Choices made here take priority in this window. Save as defaults for games without their own settings.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }

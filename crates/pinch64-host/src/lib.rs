@@ -22,6 +22,7 @@ mod cartridge;
 pub mod content;
 mod input;
 mod pacing;
+mod ports;
 #[cfg(feature = "rdp")]
 mod render;
 pub mod script;
@@ -38,6 +39,7 @@ pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
 pub use pinch64_core::{PakChange, PakChangeError};
+pub use ports::PortPresence;
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
 pub use storage::{
