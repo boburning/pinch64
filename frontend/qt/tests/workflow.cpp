@@ -16,10 +16,12 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QSet>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
 #include <algorithm>
+#include <limits>
 
 namespace {
 QQuickItem *item(QQuickWindow *window, const char *name)
@@ -64,6 +66,27 @@ QString center(QQuickWindow *window, QQuickItem *view)
     const auto point = view->mapToScene(QPointF(view->width() / 2, view->height() / 2));
     const auto color = frame.pixelColor((point * frame.devicePixelRatio()).toPoint());
     return QStringLiteral("%1,%2,%3").arg(color.red() >> 3).arg(color.green() >> 3).arg(color.blue() >> 3);
+}
+
+void verifyGuestVulkan(const QJsonObject &report)
+{
+    const auto guest = report.value("backend").toObject().value("guest_vulkan");
+    QVERIFY(guest.isObject());
+    const auto vulkan = guest.toObject();
+    for (const auto *key : {"api_version", "vendor_id", "device_id", "driver_id", "driver_version"}) {
+        const auto value = vulkan.value(QLatin1StringView(key)).toInteger(-1);
+        QVERIFY2(value >= 0 && value <= std::numeric_limits<quint32>::max(), key);
+    }
+    // Vulkan packs the major version into bits 28 through 22.
+    QVERIFY(((vulkan.value("api_version").toInteger() >> 22) & 0x7f) > 0);
+    const QStringList types{QStringLiteral("cpu"), QStringLiteral("integrated_gpu"),
+        QStringLiteral("discrete_gpu"), QStringLiteral("virtual_gpu"), QStringLiteral("other"),
+        QStringLiteral("unknown")};
+    QVERIFY(types.contains(vulkan.value("device_type").toString()));
+    const auto rdram = vulkan.value("rdram").toString();
+    QVERIFY(rdram == QStringLiteral("imported") || rdram == QStringLiteral("mirrored"));
+    if (qEnvironmentVariable("PARALLEL_RDP_ALLOW_EXTERNAL_HOST") == QStringLiteral("0"))
+        QCOMPARE(rdram, QStringLiteral("mirrored"));
 }
 }
 
@@ -623,6 +646,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(object.value("scope").toString(), QStringLiteral("pinch64-qt-player"));
     QCOMPARE(object.value("outcome").toString(), QStringLiteral("error"));
     QCOMPARE(object.value("failure_category").toString(), QStringLiteral("write_save"));
+    verifyGuestVulkan(object);
     const auto session = object.value("session").toObject();
     QCOMPARE(session.value("active_memory_mib").toInt(), 4);
     QVERIFY(session.value("save_blocked").toBool());
@@ -713,6 +737,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(!player.saveConflict());
     const auto homeReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
     QVERIFY(!homeReport.value("session").toObject().contains("worker_pacing"));
+    const auto homeBackend = homeReport.value("backend");
+    QVERIFY(homeBackend.isObject());
+    QVERIFY(!homeBackend.toObject().contains("guest_vulkan"));
     QFile externalFile(preserved);
     QVERIFY(externalFile.open(QIODevice::ReadOnly));
     QCOMPARE(externalFile.readAll(), external);
@@ -862,7 +889,10 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(preview->hasActiveFocus());
     const auto observed = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
     QCOMPARE(observed.value("outcome").toString(), QStringLiteral("observed"));
-    const auto producer = observed.value("session").toObject().value("audio_producer").toObject();
+    verifyGuestVulkan(observed);
+    const auto expandedSession = observed.value("session").toObject();
+    QCOMPARE(expandedSession.value("active_memory_mib").toInt(), 8);
+    const auto producer = expandedSession.value("audio_producer").toObject();
     QVERIFY(producer.value("batches").toInteger() > 0);
     press(item(window, "reportCloseButton"));
     QTRY_VERIFY(visibleFocus(diagnostics));
@@ -888,6 +918,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE_WITH_TIMEOUT(player.stateResult(), PlayerModel::Loaded, 15000);
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.guestTicks(), capturedTicks);
+    verifyGuestVulkan(QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object());
     press(closeProgress);
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);

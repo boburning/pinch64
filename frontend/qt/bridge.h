@@ -56,6 +56,15 @@ struct PinchPacingHealth {
     std::uint64_t requestedWaitNs;
     std::uint64_t elapsedWaitNs;
 };
+struct PinchVulkanDevice {
+    std::uint32_t apiVersion;
+    std::uint32_t vendorId;
+    std::uint32_t deviceId;
+    std::uint32_t deviceType;
+    std::uint32_t driverId;
+    std::uint32_t driverVersion;
+    bool rdramImported;
+};
 struct PinchView {
     std::uint32_t phase;
     std::uint32_t pending;
@@ -69,6 +78,7 @@ struct PinchView {
     bool audioUnavailable;
     PinchAudioHealth audioHealth;
     PinchPacingHealth pacingHealth;
+    PinchVulkanDevice vulkan;
     bool frameChanged;
     bool pauseOnDisconnect;
     bool expansionRequested;

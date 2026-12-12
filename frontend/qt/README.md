@@ -352,6 +352,11 @@ In Pause or after an open failure, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure
 category. It omits game names, private paths, and game and save bytes.
+When a guest renderer is attached, `backend.guest_vulkan` identifies its
+device type, numeric vendor, device and driver IDs, raw Vulkan API and driver
+versions, and whether RDRAM is imported or mirrored. This is independent of
+Qt’s window graphics API. The player omits this object at Home and while
+waiting for renderer recovery. It never exports device or driver name strings.
 
 The diagnostic report’s `worker_pacing` section counts guest execution
 requests, including requests that produce no field. `late_requests` counts

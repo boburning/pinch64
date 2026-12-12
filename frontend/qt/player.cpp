@@ -120,12 +120,29 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         {QStringLiteral("qt_runtime"), QString::fromLatin1(qVersion())},
         {QStringLiteral("architecture"), QSysInfo::currentCpuArchitecture()},
     };
-    const QJsonObject backend{
+    QJsonObject backend{
         {QStringLiteral("window_system"), QGuiApplication::platformName()},
         {QStringLiteral("qt_graphics"), QString::fromLatin1(
             std::size_t(graphicsApi) < graphicsNames.size() ? graphicsNames[graphicsApi] : "unknown")},
         {QStringLiteral("configured_guest_renderer"), QStringLiteral("parallel-rdp-vulkan")},
     };
+    const auto &device = m_view.vulkan;
+    if (device.apiVersion) {
+        // VkPhysicalDeviceType is independent of the Qt scene graph API.
+        static constexpr std::array deviceTypes{
+            "other", "integrated_gpu", "discrete_gpu", "virtual_gpu", "cpu"
+        };
+        backend.insert(QStringLiteral("guest_vulkan"), QJsonObject{
+            {QStringLiteral("api_version"), qint64(device.apiVersion)},
+            {QStringLiteral("vendor_id"), qint64(device.vendorId)},
+            {QStringLiteral("device_id"), qint64(device.deviceId)},
+            {QStringLiteral("device_type"), QString::fromLatin1(
+                device.deviceType < deviceTypes.size() ? deviceTypes[device.deviceType] : "unknown")},
+            {QStringLiteral("driver_id"), qint64(device.driverId)},
+            {QStringLiteral("driver_version"), qint64(device.driverVersion)},
+            {QStringLiteral("rdram"), device.rdramImported ? QStringLiteral("imported") : QStringLiteral("mirrored")},
+        });
+    }
     const auto accessories = [](const QList<int> &paks) {
         QJsonArray names;
         for (int pak : paks)

@@ -153,6 +153,37 @@ fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
     }
 }
 
+// Publish only the numeric Vulkan properties, never driver-provided strings.
+// Vulkan requires a nonzero API version. Zero denotes no attached device.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct VulkanDevice {
+    api_version: u32,
+    vendor_id: u32,
+    device_id: u32,
+    device_type: u32,
+    driver_id: u32,
+    driver_version: u32,
+    rdram_imported: bool,
+}
+
+impl VulkanDevice {
+    fn attached(session: &CartridgeSession) -> Self {
+        let Some(device) = session.renderer_device() else {
+            return Self::default();
+        };
+        Self {
+            api_version: device.api_version,
+            vendor_id: device.vendor_id,
+            device_id: device.device_id,
+            device_type: device.device_type,
+            driver_id: device.driver_id,
+            driver_version: device.driver_version,
+            rdram_imported: device.rdram_imported,
+        }
+    }
+}
+
 #[repr(C)]
 pub(crate) struct View {
     phase: u32,
@@ -167,6 +198,7 @@ pub(crate) struct View {
     audio_unavailable: bool,
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    vulkan: VulkanDevice,
     frame_changed: bool,
     pause_on_disconnect: bool,
     expansion_requested: bool,
@@ -303,6 +335,7 @@ impl PacingHealth {
 struct Output {
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    vulkan: VulkanDevice,
     phase: Phase,
     pending: Pending,
     problem: Problem,
@@ -728,6 +761,10 @@ impl Player {
             return false;
         }
         output.pending = pending;
+        if pending == Pending::LoadingState {
+            // The worker may retire this device before the next GUI poll.
+            output.vulkan = VulkanDevice::default();
+        }
         drop(output);
         if let Some(io) = &mut self.sdl {
             io.reconnect_port = None;
@@ -837,6 +874,7 @@ impl Player {
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
+                    vulkan: output.vulkan,
                     frame_changed: std::mem::take(&mut output.frame_changed),
                     pause_on_disconnect: self.pause_on_disconnect,
                     expansion_requested: self.launch_hardware.expansion_pak,
@@ -1585,6 +1623,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 }
                 match result {
                     Ok((session, game_ports)) => {
+                        output.vulkan = VulkanDevice::attached(&session.session);
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
                         output.expansion_active = session.session.hardware().expansion_pak;
@@ -1685,6 +1724,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         active.mixer.clear(&exchange.audio);
                     }
                     let mut output = exchange.output.lock().unwrap();
+                    output.vulkan = VulkanDevice::attached(&active.session);
                     output.has_state = active.state.is_some();
                     output.state_result = result;
                     if matches!(result, StateResult::Loaded | StateResult::Recovered) {
