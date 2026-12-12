@@ -345,6 +345,25 @@ against the live bytes.
 Keep earlier copies and ignore incomplete folders after a failed attempt.
 Temporary states and game images are excluded.
 
+When Qt replaces an existing cartridge save or Controller Pak with changed
+bytes, it keeps the preceding raw file in a folder beside the active file.
+For example, look in `paks/controller-1.mpk.previous/` for card 1 or in
+`saves/<canonical-image-sha256>.sav.previous/` for a game. Reserve these
+folders for the player. A normal save leaves one `pinch64-<sha256>.raw`
+file named for the SHA-256 of its contents. Rotation can temporarily need
+space for both generations of the active file and both recovery copies.
+After an interrupted save or failed cleanup, you may see extra copies.
+Only complete files matching their digest are recovery candidates. A copy
+identical to the active file may come from an interrupted replacement.
+The player always opens the active file.
+
+To recover, close both players. Copy the active file and the entire
+`.previous` folder somewhere safe before changing anything. Check the
+chosen copy's SHA-256 against its name. Move the active file aside and
+copy the selected raw bytes back under that exact active filename.
+Restoring a card rolls back every game on it. Keep separate copies for
+longer history or before starting a game that might format a card.
+
 When saving needs attention, pause to see which cartridge save or card
 needs help. Free space on the profile drive if it is full. If a replacement
 could not be confirmed, the new file may already be visible. Keep the drive

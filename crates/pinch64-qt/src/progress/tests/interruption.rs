@@ -63,6 +63,10 @@ fn interrupted_commit_retains_progress_and_allows_retry() {
     progress.sync(&session).unwrap();
     drop(progress);
     assert_eq!(fs::read(stage).unwrap(), partial);
+    let previous = save
+        .with_added_extension("previous")
+        .join(format!("pinch64-{}.raw", pinch64_host::sha256_hex(&old)));
+    assert_eq!(fs::read(previous).unwrap(), old);
     assert_eq!(fs::read(save).unwrap(), new);
     assert_eq!(open(&scratch.0).0.save(), Some(new.as_slice()));
     assert_eq!(fs::read(game).unwrap(), cartridge_bytes(0x30));

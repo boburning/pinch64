@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -222,6 +222,17 @@ pub fn write_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
 /// Publish progress in an adapter-owned profile. The final path component is
 /// never followed, so a substituted link cannot redirect a save to other media.
 pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
+    write_owned_save(path, bytes, None)
+}
+
+/// Replace profile progress while retaining the supplied, previously confirmed
+/// raw bytes. The caller owns the profile and checks the destination under its
+/// publication lock. Pass None when there is no prior file to preserve.
+pub fn write_owned_save(
+    path: &Path,
+    bytes: &[u8],
+    previous: Option<&[u8]>,
+) -> Result<(), WriteStateError> {
     let permissions = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
         Ok(_) => {
@@ -234,7 +245,94 @@ pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErro
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    publish_state_file(path, bytes, permissions, |stage| fs::rename(stage, path))
+    let previous = previous.filter(|old| *old != bytes && permissions.is_some());
+    let mut retained = None;
+    publish_state_file(path, bytes, permissions, |stage| {
+        // Stage first. A full disk or failed flush must leave both the active
+        // save and the last recovery copy alone.
+        if let Some(old) = previous {
+            retained = Some(retain_previous(path, old)?);
+        }
+        fs::rename(stage, path)
+    })?;
+    if let Some(copy) = retained {
+        prune_previous(&copy, bytes.len());
+    }
+    Ok(())
+}
+
+fn generation_name(bytes: &[u8]) -> String {
+    format!("pinch64-{}.raw", crate::sha256_hex(bytes))
+}
+
+fn read_generation(path: &Path, size: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(size as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+// Content names let a retry reuse a complete copy without overwriting a
+// different one. A failure here is always before the primary replacement.
+fn retain_previous(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let directory = path.with_added_extension("previous");
+    match fs::create_dir(&directory) {
+        Ok(()) => {}
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&directory)?.is_dir() => {}
+        Err(error) => return Err(error),
+    }
+    let copy = directory.join(generation_name(bytes));
+    match fs::symlink_metadata(&copy) {
+        Ok(metadata)
+            if metadata.is_file()
+                && metadata.len() == bytes.len() as u64
+                && read_generation(&copy, bytes.len())? == bytes =>
+        {
+            #[cfg(unix)]
+            File::open(&directory)?.sync_all()?;
+        }
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "occupied recovery file",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // This private directory is covered by the same lifetime
+            // profile lock. Use ordinary staging so autosave continues to
+            // work on filesystems without hard links.
+            write_owned_state(&copy, bytes).map_err(|error| match error {
+                WriteStateError::BeforeReplacement(e) | WriteStateError::DirectorySync(e) => e,
+            })?;
+        }
+        Err(error) => return Err(error),
+    }
+    #[cfg(unix)]
+    File::open(parent(path))?.sync_all()?;
+    Ok(copy)
+}
+
+// Only after confirmation. Leave interrupted stages, links, unrelated files
+// and edited copies alone. Failed cleanup costs space, not a failed save.
+fn prune_previous(retained: &Path, size: usize) {
+    let Ok(entries) = fs::read_dir(parent(retained)) else {
+        return;
+    };
+    for entry in entries.take(16).flatten() {
+        let path = entry.path();
+        if path != retained
+            && path.extension().is_some_and(|ext| ext == "raw")
+            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size as u64)
+            && let Ok(bytes) = read_generation(&path, size)
+            && bytes.len() == size
+            && path == retained.with_file_name(generation_name(&bytes))
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 /// Publish a complete new profile file without replacing even a racing
