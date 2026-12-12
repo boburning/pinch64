@@ -29,6 +29,19 @@ QQuickItem *item(QQuickWindow *window, const char *name)
     return window->findChild<QQuickItem *>(QString::fromLatin1(name));
 }
 
+// QML Repeater delegates belong to the visual tree, which can differ
+// from the QObject ownership tree searched by item().
+QQuickItem *visualItem(QQuickItem *root, const QString &name)
+{
+    if (root->objectName() == name)
+        return root;
+    for (auto *child : root->childItems()) {
+        if (auto *found = visualItem(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
 bool visibleFocus(QQuickItem *control)
 {
     const auto *ring = control->findChild<QQuickItem *>(QStringLiteral("focusRing"));
@@ -990,9 +1003,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     auto *closePaks = item(window, "closePakDialog");
     QTRY_VERIFY(closePaks && visibleFocus(closePaks));
     // The fixture writes only to card 1. Card 2 remains blank, and port 3 uses Rumble Pak.
-    auto *unknownSpace = item(window, "cardSpace1");
-    auto *blankSpace = item(window, "cardSpace2");
-    auto *rumbleSpace = item(window, "cardSpace3");
+    auto *unknownSpace = visualItem(window->contentItem(), QStringLiteral("cardSpace1"));
+    auto *blankSpace = visualItem(window->contentItem(), QStringLiteral("cardSpace2"));
+    auto *rumbleSpace = visualItem(window->contentItem(), QStringLiteral("cardSpace3"));
     QVERIFY(unknownSpace && unknownSpace->isVisible());
     QVERIFY(blankSpace && blankSpace->isVisible());
     QVERIFY(rumbleSpace && !rumbleSpace->isVisible());
