@@ -40,6 +40,9 @@ pub(crate) struct ImageRegisters {
     pub(crate) color: Option<(u32, u32, u32)>,
     /// Set Z Image address. Upstream starts it at 0.
     pub(crate) depth: u32,
+    /// The raw 24-bit color and depth image addresses, which upstream
+    /// compares to decide whether the images share storage.
+    pub(crate) raw_bases: (u32, u32),
     /// Set Scissor's lower bound in quarter lines. Upstream starts it at 0.
     pub(crate) scissor_yh: u32,
     /// Set Texture Image: address, width in texels and size code (0 = 4-bit).
@@ -60,8 +63,12 @@ impl ImageRegisters {
                 let bytes = [1, 1, 2, 4][(high >> 19 & 3) as usize];
                 let address = (low & 0xff_ffff) & !(bytes - 1);
                 self.color = Some((address, (high & 1023) + 1, bytes));
+                self.raw_bases.0 = low & 0xff_ffff;
             }
-            0x3e => self.depth = low & 0xff_fffe,
+            0x3e => {
+                self.depth = low & 0xff_fffe;
+                self.raw_bases.1 = low & 0xff_ffff;
+            }
             0x2d => self.scissor_yh = low & 0xfff,
             0x3d => self.texture = (low & 0xff_ffff, (high & 1023) + 1, high >> 19 & 3),
             0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
@@ -71,7 +78,12 @@ impl ImageRegisters {
                     let depth = (u64::from(self.depth), pixels * 2);
                     footprint.add(Access::Write, color.0, color.1);
                     footprint.add(Access::Write, depth.0, depth.1);
-                    footprint.aliased |= address != self.depth && footprint.overlap(color, depth);
+                    footprint.draws = true;
+                    // Upstream shares one copy of the two images only for
+                    // equal raw bases and 16-bit color; otherwise a pass
+                    // keeps separate copies of overlapping images.
+                    let shared = self.raw_bases.0 == self.raw_bases.1 && bytes == 2;
+                    footprint.aliased |= !shared && footprint.overlap(color, depth);
                 }
             }
             0x30 | 0x33 | 0x34 => {
@@ -124,8 +136,10 @@ pub(crate) struct RdpFootprint {
     ram_bytes: usize,
     read: Vec<u64>,
     write: Vec<u64>,
-    /// A draw's color and depth images overlap at unequal raw bases, which
-    /// a render pass keeps apart.
+    /// Some draw writes an image.
+    draws: bool,
+    /// Some draw's color and depth images overlap but are not shared
+    /// storage, so a render pass keeps separate copies of them.
     aliased: bool,
 }
 
@@ -136,6 +150,7 @@ impl RdpFootprint {
             ram_bytes,
             read: vec![0; words],
             write: vec![0; words],
+            draws: false,
             aliased: false,
         }
     }
@@ -199,15 +214,20 @@ impl RdpFootprint {
     /// Whether `later` commands, in a separate submission, depend on these
     /// in a way the renderer orders only across publications. They read
     /// pages these write: it checks texture feedback only against declared
-    /// bases. Or both draw with color and depth aliased at unequal raw bases:
-    /// a pass keeps the two apart, and only an image change (which flushes)
-    /// would order them otherwise. Writes to pages these read are split too,
-    /// as a margin.
+    /// bases. Or either side draws with overlapping color and depth images
+    /// that are not shared storage and the other side draws too: without an
+    /// image change, which flushes, both share a pass whose separate copies
+    /// of the images were loaded before either side's writes. The image
+    /// registers are fixed within a pass and both images grow with the
+    /// scissor, so any overlap between one side's color and the other's
+    /// depth makes the taller side overlap itself. Writes to pages these
+    /// read are split too, as a margin.
     pub(crate) fn feeds(&self, later: &Self) -> bool {
         let meets = |a: &[u64], b: &[u64]| a.iter().zip(b).any(|(a, b)| a & b != 0);
         meets(&self.write, &later.read)
             || meets(&self.read, &later.write)
-            || self.aliased && later.aliased
+            || self.aliased && later.draws
+            || later.aliased && self.draws
     }
 
     /// Add the pages `other` touches.
@@ -220,6 +240,7 @@ impl RdpFootprint {
                 *page |= more;
             }
         }
+        self.draws |= other.draws;
         self.aliased |= other.aliased;
     }
 
@@ -440,39 +461,67 @@ mod tests {
         assert!(draw.blocks(&(0x30_0000..0x30_0001), Access::Write));
     }
 
-    /// Draws whose color and depth images alias at unequal raw bases need a
-    /// publication between submissions. A Z clear through the color image
-    /// followed by draws using it as depth does not: the image change orders
-    /// it.
+    /// A batch and a later submission sharing a pass need a publication
+    /// between them when either side's color and depth images overlap
+    /// without being shared storage. A Z clear through the color image
+    /// followed by draws using it as depth does not: the image change
+    /// flushes.
     #[test]
-    fn aliased_color_and_depth_across_draws_are_feedback() {
-        let draw = |color: u32, depth: u32| {
+    fn overlapping_color_and_depth_draws_split_from_other_draws() {
+        // 320-pixel images; `lines` is the scissor height.
+        let submit = |registers: &mut ImageRegisters, commands: &[[u32; 2]]| {
             let mut footprint = RdpFootprint::new(4 * MIB);
-            let mut registers = ImageRegisters::default();
-            observe(
-                &mut registers,
-                &mut footprint,
-                &[
-                    [0x3f10_013f, color],
-                    [0x3e00_0000, depth],
-                    [0x2d00_0000, 0x0000_03c0],
-                    [0x3600_0000, 0],
-                ],
-            );
+            observe(registers, &mut footprint, commands);
             footprint
         };
-        // Depth at 5 MiB wraps onto the 4 MiB RDRAM's color image.
-        let aliased = draw(0x10_0000, 0x50_0000);
-        assert!(aliased.feeds(&aliased.clone()));
-        // A Z clear, then a draw using that image as depth.
-        let clear = draw(0x20_0000, 0x20_0000);
-        let normal = draw(0x10_0000, 0x20_0000);
-        assert!(!clear.feeds(&normal));
-        assert!(!normal.feeds(&clear));
-        assert!(!aliased.feeds(&normal));
-        // Overlap partway into the image also counts.
-        assert!(draw(0x10_0000, 0x50_1000).feeds(&draw(0x10_0000, 0x50_1000)));
-        assert!(!draw(0x10_0000, 0x52_6000).feeds(&draw(0x10_0000, 0x52_6000)));
+        let images = |size: u32, color: u32, depth: u32| {
+            [[0x3f00_013f | size << 19, color], [0x3e00_0000, depth]]
+        };
+        let scissor = |lines: u32| [0x2d00_0000, (lines - 1) << 2];
+        let fill = [0x3600_0000, 0];
+
+        // Depth at 5 MiB + 4 KiB wraps 4 KiB into the 4 MiB RDRAM's color
+        // image: one line does not reach it, 240 do, with no image change
+        // between the submissions.
+        let mut registers = ImageRegisters::default();
+        let short = submit(
+            &mut registers,
+            &[
+                images(2, 0x10_0000, 0x50_1000)[0],
+                images(2, 0x10_0000, 0x50_1000)[1],
+                scissor(1),
+                fill,
+            ],
+        );
+        let tall = submit(&mut registers, &[scissor(240), fill]);
+        assert!(short.feeds(&tall) && tall.feeds(&short));
+        assert!(
+            !tall.feeds(&submit(&mut registers, &[scissor(1)])),
+            "state only"
+        );
+
+        // Equal raw bases share storage only for 16-bit color.
+        for (size, shared) in [(2, true), (3, false), (1, false)] {
+            let mut registers = ImageRegisters::default();
+            let [color, depth] = images(size, 0x20_0000, 0x20_0000);
+            let first = submit(&mut registers, &[color, depth, scissor(240), fill]);
+            let second = submit(&mut registers, &[fill]);
+            assert_eq!(first.feeds(&second), !shared, "size {size}");
+        }
+        // Raw bases one byte apart are not shared, though both round to the
+        // same pixel.
+        let mut registers = ImageRegisters::default();
+        let [color, depth] = images(2, 0x20_0000, 0x20_0001);
+        let first = submit(&mut registers, &[color, depth, scissor(240), fill]);
+        assert!(first.feeds(&submit(&mut registers, &[fill])));
+
+        // A Z clear, then draws using that image as depth.
+        let mut registers = ImageRegisters::default();
+        let [z_color, z_depth] = images(2, 0x20_0000, 0x20_0000);
+        let clear = submit(&mut registers, &[z_color, z_depth, scissor(240), fill]);
+        let [color, _] = images(2, 0x10_0000, 0x20_0000);
+        let draw = submit(&mut registers, &[color, fill]);
+        assert!(!clear.feeds(&draw) && !draw.feeds(&clear));
     }
 
     #[test]
