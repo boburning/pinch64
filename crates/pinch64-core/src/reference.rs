@@ -2324,7 +2324,7 @@ impl Machine {
             pi.advance_pio_cursor(address);
             return Some(word);
         }
-        match self.cartridge_save.as_ref()? {
+        match self.cartridge_save.as_mut()? {
             ParallelSave::Sram(sram) => pi.read_sram_word(address, sram),
             ParallelSave::Flash(flash) if pi.dma_idle() => {
                 let word = flash.read_word(address)?;

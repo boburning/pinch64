@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::flash::Model;
 use sha2::{Digest, Sha256};
 use std::fmt;
 
@@ -25,14 +26,14 @@ pub(crate) enum ParallelSave {
 pub(crate) enum SaveConfiguration {
     Eeprom(usize),
     Sram(usize),
-    Flash,
+    Flash(Model),
 }
 
 impl SaveConfiguration {
     pub(crate) fn byte_count(&self) -> usize {
         match *self {
             Self::Eeprom(bytes) | Self::Sram(bytes) => bytes,
-            Self::Flash => crate::flash::FLASH_BYTES,
+            Self::Flash(_) => crate::flash::FLASH_BYTES,
         }
     }
 }
@@ -159,7 +160,7 @@ impl CartridgeImage {
                 2 => Some(SaveConfiguration::Eeprom(EEPROM_16K_BYTES)),
                 3 => Some(SaveConfiguration::Sram(SRAM_BYTES)),
                 4 => Some(SaveConfiguration::Sram(BANKED_SRAM_BYTES)),
-                5 => Some(SaveConfiguration::Flash),
+                5 => Some(SaveConfiguration::Flash(Model::Matsushita)),
                 6 => Some(SaveConfiguration::Sram(LINEAR_SRAM_BYTES)),
                 _ => None,
             };
@@ -184,6 +185,32 @@ impl CartridgeImage {
             entry_word: u32::from_be_bytes(self.bytes[8..12].try_into().expect("validated header")),
             game_code: self.bytes[0x3b..0x3f].try_into().expect("validated header"),
             version: self.bytes[0x3f],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flash_boards_select_a_model_and_keep_the_same_save_capacity() {
+        for (game_code, version, model) in [
+            (b"NEDJ", 0x50, Model::Matsushita),
+            (b"NMQE", 0, Model::Matsushita),
+            (b"NZSE", 0, Model::Mx29l1100),
+        ] {
+            let mut bytes = vec![0; CARTRIDGE_ROM_MIN_BYTES];
+            bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+            bytes[0x3b..0x3f].copy_from_slice(game_code);
+            bytes[0x3f] = version;
+            let cartridge = CartridgeImage::from_bytes(bytes).unwrap();
+
+            assert_eq!(
+                cartridge.configured_save(),
+                Some(SaveConfiguration::Flash(model))
+            );
+            assert_eq!(cartridge.save_capacity(), Some(128 * 1024));
         }
     }
 }

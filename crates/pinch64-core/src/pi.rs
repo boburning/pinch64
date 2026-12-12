@@ -237,6 +237,7 @@ impl DmaKind {
             Self::OpenBusToRdram => 5,
             Self::RdramToOpenBus => 6,
             Self::FlashToRdram(FlashRead::Wrapping { .. }) => 7,
+            Self::FlashToRdram(FlashRead::WordIndexed { .. }) => 8,
         }
     }
 }
@@ -851,6 +852,9 @@ impl Pi {
                 }
                 if let DmaKind::FlashToRdram(FlashRead::Wrapping { first_region }) = transfer.kind {
                     hash.update([first_region]);
+                }
+                if let DmaKind::FlashToRdram(FlashRead::WordIndexed { start }) = transfer.kind {
+                    hash.update(start.to_be_bytes());
                 }
             }
             None => hash.update([0]),

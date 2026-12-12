@@ -321,10 +321,10 @@ the boundary expands enough that generated bindings would remove manual code.
   from [ares `mia/medium/nintendo-64.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749) at commit
   `99a40a48677075c4b6b120ef69c656fe48fbed98`
   (SHA-256 `78dd779ccf6d7adcfc3fdcbf7dbf6016093b20b5390ce18c573f6773e8b73d4d`).
-  It keeps the ares ISC notice in the file. Only the save type is kept. Pak,
-  RTC and 64DD flags are dropped, the FlashRAM model names map to the one
-  modeled device, and an `ED` declaration is checked first, with the same
-  result as ares applying it afterwards.
+  It keeps the ares ISC notice, save types and eight explicit MX29L1100
+  assignments. It drops Pak, RTC and 64DD flags. Boards marked Unknown
+  for FlashRAM use the Matsushita model. An `ED` declaration takes
+  precedence and selects Matsushita for FlashRAM.
   The paraLLEl-RDP submodule and its build-time patch are outside cargo-deny's
   scan. See [paraLLEl-RDP integration](#parallel-rdp-integration).
 

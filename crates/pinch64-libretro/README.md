@@ -136,7 +136,12 @@ unformatted.
 **FlashRAM users should test a copy in a separate save directory.** Check
 that the receiving game loads the expected progress, then save, close and
 relaunch to verify the update. Keep the original even if RetroArch reports
-a successful write. Pinch64 models byte-addressed Matsushita FlashRAM.
+a successful write. Pinch64 uses halfword-indexed Macronix MX29L1100 for
+[eight identified boards](../pinch64-core/src/save_boards.rs) and
+byte-addressed Matsushita for other supported FlashRAM boards, including
+the homebrew ED declaration. Earlier builds used Matsushita for all boards.
+The 128 KiB data stays in place. Back up older saves before playing on a
+new build, since a chip change can affect which data the game reads.
 The Mupen64Plus-Next revision above [selects a Macronix chip](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/mupen64plus-core/src/main/main.c#L1393-L1394)
 that [reads in halfword address units](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/mupen64plus-core/src/device/cart/flashram.c#L199-L213).
 In a [Linux RetroArch round trip](https://github.com/boburning/pinch64/issues/13#issuecomment-7649889812),
