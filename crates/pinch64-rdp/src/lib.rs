@@ -363,9 +363,8 @@ impl Rdp {
 
     /// Submits one RDP command of the length its opcode requires (two words per doubleword).
     ///
-    /// Documented NOPs are accepted and not forwarded: upstream reserves opcodes
-    /// 0x01–0x04 for host meta-operations (timeline signal, flush, idle, quirks), which
-    /// a guest command must never trigger.
+    /// Documented NOPs are accepted and not forwarded. The command worker
+    /// reserves 0x01–0x05 for host-only operations.
     pub fn command(&mut self, words: &[u32]) -> Result<(), CommandError> {
         let opcode = words.first().map_or(0, |w| (w >> 24) as u8 & 0x3f);
         let expected = command_doublewords(opcode);
@@ -497,11 +496,21 @@ impl Rdp {
         Ok((capable != 0, copied))
     }
 
-    /// Enqueues a render-pass flush before the next commands without waiting.
-    /// The usual host memory access still waits for all enqueued work.
+    /// Enqueues a render-pass flush and GPU submission before the next
+    /// commands. The usual host memory access waits for enqueued work.
     pub fn flush_commands(&mut self) -> Result<(), RdpError> {
+        self.queue_pass_boundary(true)
+    }
+
+    /// Ends the current pass at this point in the worker queue. The
+    /// renderer's existing limits decide when pending work is submitted.
+    pub fn seal_render_pass(&mut self) -> Result<(), RdpError> {
+        self.queue_pass_boundary(false)
+    }
+
+    fn queue_pass_boundary(&mut self, submit: bool) -> Result<(), RdpError> {
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
-        check(unsafe { ffi::p64_rdp_flush_commands(self.raw.as_ptr()) })
+        check(unsafe { ffi::p64_rdp_flush_commands(self.raw.as_ptr(), u8::from(submit)) })
     }
 
     /// Read continuation after the current commands have been published.

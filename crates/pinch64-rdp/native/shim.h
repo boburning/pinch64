@@ -60,11 +60,12 @@ int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_
 void p64_rdp_destroy(p64_rdp *rdp);
 
 // Enqueues one complete RDP command: an even count of 2 to 44 words (two per 64-bit
-// command doubleword). Opcodes 0x00-0x07 are rejected: upstream reserves 0x01-0x04 for
+// command doubleword). Opcodes 0x00-0x07 are rejected: the command worker uses 0x01-0x05 for
 // host meta-operations, and the guest-visible NOPs must not reach them.
 int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num_words);
-// Enqueues a pass flush without waiting for its work to complete.
-int p64_rdp_flush_commands(p64_rdp *rdp);
+// Ends the current pass in FIFO order. With submit set, the worker also
+// submits its pending work to the GPU. Neither mode waits for completion.
+int p64_rdp_flush_commands(p64_rdp *rdp, uint8_t submit);
 
 // Waits until every enqueued command has completed and its RDRAM writes are
 // visible in the host buffer, then permits host reads and writes of RDRAM.
