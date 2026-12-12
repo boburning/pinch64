@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `RETRO_MEMORY_SAVE_RAM` for cartridges: the frontend's save file.
+//! `RETRO_MEMORY_SAVE_RAM` for cartridges: the frontend's save file, and
+//! [`FrontendMemory`], the raw buffer it and the Game Boy save memory use.
 //!
 //! RetroArch keeps one `saves/<content>.srm` per game, shared by every N64
 //! core by default, and copies a file of another size in truncated or partly.
@@ -122,31 +123,29 @@ impl Layout {
     }
 }
 
-/// Save memory with a fixed address until dropped.
+/// Frontend-persisted memory with a fixed address until dropped.
 ///
 /// The frontend keeps the address from `retro_get_memory_data` and reads and
 /// writes the bytes itself (RetroArch's autosave thread reads them between
 /// runs). Rust code therefore never borrows them as a slice: it reads and
 /// writes only through the raw pointer, while holding the frontend lock.
-pub struct SaveMemory {
+pub struct FrontendMemory {
     data: *mut u8,
     len: usize,
-    layout: Layout,
 }
 
 // SAFETY: the memory is owned, like a `Box<[u8]>`; the raw pointer is only
 // dereferenced by the methods below, which the frontend lock serializes.
-unsafe impl Send for SaveMemory {}
+unsafe impl Send for FrontendMemory {}
 
-impl SaveMemory {
-    /// Erased memory (all ones, as erased EEPROM, SRAM and FlashRAM read) of
-    /// the layout's size.
-    pub fn new(layout: Layout) -> Self {
-        let data: *mut [u8] = Box::into_raw(vec![0xff; layout.size()].into_boxed_slice());
+impl FrontendMemory {
+    /// Memory that starts as `bytes`.
+    pub fn new(bytes: Box<[u8]>) -> Self {
+        let len = bytes.len();
+        let data: *mut [u8] = Box::into_raw(bytes);
         Self {
             data: data.cast::<u8>(),
-            len: layout.size(),
-            layout,
+            len,
         }
     }
 
@@ -159,32 +158,12 @@ impl SaveMemory {
         self.len
     }
 
-    /// The board's bytes, in cartridge byte order, as the frontend left them.
-    pub fn board(&self) -> Option<Vec<u8>> {
-        let (range, swapped) = self.layout.region()?;
-        let mut bytes = self.read(range);
-        if swapped {
-            reverse_words(&mut bytes);
-        }
-        Some(bytes)
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
-    /// The bytes of the Controller Pak of controller `port + 1`, as the
-    /// frontend left them.
-    pub fn pak(&self, port: usize) -> Box<[u8; CONTROLLER_PAK_BYTES]> {
-        self.read(pak_region(port))
-            .into_boxed_slice()
-            .try_into()
-            .expect("a Pak region holds one Pak")
-    }
-
-    /// Store the committed bytes of the Controller Pak of controller
-    /// `port + 1`.
-    pub fn publish_pak(&mut self, port: usize, pak: &[u8; CONTROLLER_PAK_BYTES]) {
-        self.write(pak_region(port).start, pak);
-    }
-
-    fn read(&self, range: Range<usize>) -> Vec<u8> {
+    /// A copy of the bytes in `range`, as the frontend left them.
+    pub fn read(&self, range: Range<usize>) -> Vec<u8> {
         assert!(range.start <= range.end && range.end <= self.len);
         let mut bytes = vec![0; range.len()];
         // SAFETY: `range` lies within the `len` bytes this owns.
@@ -198,7 +177,8 @@ impl SaveMemory {
         bytes
     }
 
-    fn write(&mut self, offset: usize, bytes: &[u8]) {
+    /// Store `bytes` at `offset`.
+    pub fn write(&mut self, offset: usize, bytes: &[u8]) {
         assert!(
             offset
                 .checked_add(bytes.len())
@@ -208,6 +188,65 @@ impl SaveMemory {
         unsafe {
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(offset), bytes.len());
         }
+    }
+}
+
+impl Drop for FrontendMemory {
+    fn drop(&mut self) {
+        // SAFETY: `data` and `len` came from `Box::into_raw` in `new`.
+        drop(unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(self.data, self.len)) });
+    }
+}
+
+/// Save memory: [`FrontendMemory`] in the combined layout.
+pub struct SaveMemory {
+    memory: FrontendMemory,
+    layout: Layout,
+}
+
+impl SaveMemory {
+    /// Erased memory (all ones, as erased EEPROM, SRAM and FlashRAM read) of
+    /// the layout's size.
+    pub fn new(layout: Layout) -> Self {
+        Self {
+            memory: FrontendMemory::new(vec![0xff; layout.size()].into_boxed_slice()),
+            layout,
+        }
+    }
+
+    /// The address the frontend uses.
+    pub fn as_ptr(&mut self) -> *mut u8 {
+        self.memory.as_ptr()
+    }
+
+    pub fn len(&self) -> usize {
+        self.memory.len()
+    }
+
+    /// The board's bytes, in cartridge byte order, as the frontend left them.
+    pub fn board(&self) -> Option<Vec<u8>> {
+        let (range, swapped) = self.layout.region()?;
+        let mut bytes = self.memory.read(range);
+        if swapped {
+            reverse_words(&mut bytes);
+        }
+        Some(bytes)
+    }
+
+    /// The bytes of the Controller Pak of controller `port + 1`, as the
+    /// frontend left them.
+    pub fn pak(&self, port: usize) -> Box<[u8; CONTROLLER_PAK_BYTES]> {
+        self.memory
+            .read(pak_region(port))
+            .into_boxed_slice()
+            .try_into()
+            .expect("a Pak region holds one Pak")
+    }
+
+    /// Store the committed bytes of the Controller Pak of controller
+    /// `port + 1`.
+    pub fn publish_pak(&mut self, port: usize, pak: &[u8; CONTROLLER_PAK_BYTES]) {
+        self.memory.write(pak_region(port).start, pak);
     }
 
     /// Store the board's committed bytes, in cartridge byte order; the rest of
@@ -221,14 +260,7 @@ impl SaveMemory {
         if swapped {
             reverse_words(&mut bytes);
         }
-        self.write(range.start, &bytes);
-    }
-}
-
-impl Drop for SaveMemory {
-    fn drop(&mut self) {
-        // SAFETY: `data` and `len` came from `Box::into_raw` in `new`.
-        drop(unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(self.data, self.len)) });
+        self.memory.write(range.start, &bytes);
     }
 }
 
