@@ -137,6 +137,13 @@ state. Recording and tracing end before the first request after a renderer
 rebuild attempt retires the live renderer. This preserves a replayable prefix
 while the current game can continue after recovery.
 
+If an ordinary cartridge, Controller Pak or Game Boy write failed, F7
+keeps the current session and saved state intact. Resolve the file error
+and let the session retry on a field request before pressing F7 again.
+Recovering a stopped renderer is still possible. A successful state load
+can rewind ordinary save files. Keep a separate copy before loading if
+you want to keep newer progress.
+
 For ordinary save writes on Linux, SDL desktop and Qt profile writers take a
 nonblocking advisory lock before comparing bytes and hold it through
 publication. An existing file is locked by inode and checked against its
