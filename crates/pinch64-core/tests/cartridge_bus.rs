@@ -604,6 +604,110 @@ fn xkphys_upper_pi_linked_word_uses_open_bus_and_records_the_translated_address(
 }
 
 #[test]
+fn absent_save_probe_drives_the_pi_but_does_not_create_storage() {
+    // libdragon 98154daf src/libcart/cart.c ed_init probes an absent
+    // EverDrive with a key store and version read. Like upper PI probes,
+    // busy reads get the word latch. Once idle the address drives the bus.
+    let mut reference = pio_program(&[
+        0x3c08_a804, // t0 = absent save window
+        0x3c09_a460, // t1 = PI
+        0x240a_1234,
+        0xad0a_0020, // sw t2, ED_KEY_REG
+        0xad00_0028, // another store while IO_BUSY cannot displace the key
+        0x8d22_0010, // PI_STATUS
+        0x8d23_0004, // PI_CART_ADDR
+        0x9d04_002c, // pending latch
+        0x8d25_0010, // PI_STATUS
+        0x9d06_002c, // idle ED_VER_REG
+        0x9d07_0020, // idle key address, no device retained the data
+        0x8d30_0004, // cursor after the last read
+    ]);
+    assert_eq!(run(&mut reference, 4).exit, ExecutionExit::BudgetExhausted);
+    let snapshot = reference.snapshot();
+    let request = RunRequest {
+        instruction_budget: 8,
+        stop_at: None,
+        event_at: None,
+    };
+    let expected = reference.run(request);
+    assert_eq!(expected.exit, ExecutionExit::BudgetExhausted);
+    for (register, value) in [
+        (2, 2),
+        (3, 0x0804_0024),
+        (4, 0x1234),
+        (5, 0),
+        (6, 0x002c_002c),
+        (7, 0x0020_0020),
+        (16, 0x0804_0024),
+    ] {
+        assert_eq!(reference.observe_cpu().register(register), Some(value));
+    }
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&snapshot);
+    assert_eq!(restored.run_integer_ir(request).run, expected);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn empty_save_stores_use_sysad_lanes_and_require_two_unpopulated_halfwords() {
+    for (store, cursor, word) in [
+        (0xa10c_0001, 0x0800_0004, 0x1234_0000), // sb byte lane 1
+        (0xa50c_0002, 0x0800_0006, 0x1234),      // sh starts on the second halfword
+        (0xfd0a_0000, 0x0800_0004, 0x91ab_d225), // sd drives the upper word
+    ] {
+        let mut machine = pio_program(&[
+            0x3c08_a800,
+            0x3c09_a460,
+            0x3c0b_a000,
+            0xdd6a_0200,
+            0x240c_1234,
+            store,
+            0x8d22_0004,
+            0x9d03_0020,
+        ]);
+        assert_eq!(run(&mut machine, 8).exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(machine.observe_cpu().register(2), Some(cursor));
+        assert_eq!(machine.observe_cpu().register(3), Some(word));
+    }
+
+    let mut machine = pio_program(&[0x3c08_b000, 0xa500_fffe]); // sh zero, -2(t0)
+    assert_eq!(run(&mut machine, 1).retired, 1);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1).exit,
+        ExecutionExit::UnsupportedAddress {
+            address: VirtualAddress(0xffff_ffff_afff_fffe),
+            access: Access::Store,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
+fn absent_save_store_expires_on_domain_two_timing() {
+    // Domain 2 LAT = 10, PWD and RLS = 0. (15+10+2*2)*3/2 rounds
+    // up to 44 ticks. Domain 1 defaults would expire after 29.
+    let mut program = vec![
+        0x3c08_a804,
+        0x3c09_a460,
+        0x240a_000a,
+        0xad2a_0024, // PI_BSD_DOM2_LAT
+        0xad0a_0020,
+    ];
+    program.extend(std::iter::repeat_n(0, 42));
+    program.extend([0x8d22_0010, 0x8d23_0010, 0x9d04_002c]);
+    let mut machine = pio_program(&program);
+    assert_eq!(
+        run(&mut machine, program.len() as u64).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(2));
+    assert_eq!(cpu.register(3), Some(0));
+    assert_eq!(cpu.register(4), Some(0x002c_002c));
+}
+
+#[test]
 fn upper_cartridge_pio_write_latches_once_and_has_no_device_recipient() {
     let program = [
         0x3c08_bfff, // t0 = upper PI aperture, no attached device
