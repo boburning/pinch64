@@ -141,6 +141,9 @@ pub struct Machine {
     pub(crate) idle_hint: bool,
     /// Host attribution for [`Self::idle_ticks_skipped`].
     pub(crate) idle_ticks_skipped: u64,
+    /// Host-side attribution, not guest state: owed stall ticks the
+    /// reference passed at once instead of one at a time.
+    pub(crate) stall_ticks_skipped: u64,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -201,6 +204,7 @@ impl Machine {
             device_deadline: 0,
             idle_hint: false,
             idle_ticks_skipped: 0,
+            stall_ticks_skipped: 0,
         }
     }
 
@@ -209,6 +213,13 @@ impl Machine {
     /// snapshot restores.
     pub fn idle_ticks_skipped(&self) -> u64 {
         self.idle_ticks_skipped
+    }
+
+    /// Owed memory stall ticks this instance passed at once rather than one
+    /// at a time. Like [`Self::idle_ticks_skipped`], a host-side attribution
+    /// that snapshots, restores and digests ignore.
+    pub fn stall_ticks_skipped(&self) -> u64 {
+        self.stall_ticks_skipped
     }
 
     /// The CPU's explicit fields at the current instruction boundary.

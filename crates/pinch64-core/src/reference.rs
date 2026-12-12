@@ -122,6 +122,11 @@ impl Machine {
                     continue;
                 }
             }
+            // The integer IR engine steps every stall tick, so it stays an
+            // oracle for this skip.
+            if !INTEGER_IR && self.skip_stall_ticks(&request) {
+                continue;
+            }
             if self.advance_cpu_stall() {
                 if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
@@ -591,6 +596,47 @@ impl Machine {
             "a device became due inside a skipped idle loop"
         );
         ticks
+    }
+
+    /// Passes owed stall ticks at once while each would change nothing but
+    /// time: no device is due before the deadline, Count does not reach
+    /// Compare, the request's event is not passed and the RSP neither runs
+    /// nor moves DMA. Returns whether any ticks passed. The loop steps the
+    /// limiting tick itself and may skip again after it.
+    fn skip_stall_ticks(&mut self, request: &RunRequest) -> bool {
+        let pending = self.cpu_stall.map_or(0, |stall| stall.pending);
+        // Recomputed after the latest full tick; zero means not yet known.
+        if pending < 2 || self.device_deadline == 0 || self.rsp_or_dma_active() {
+            return false;
+        }
+        let now = self.cpu.time;
+        // Stall ticks leave Random, so only the timer limits COP0.
+        let mut limit = self.device_deadline.min(
+            self.cop0
+                .as_ref()
+                .map_or(u64::MAX, |cop0| cop0.next_timer_tick(now)),
+        );
+        if let Some(at) = request.event_at {
+            // A stall tick may end at the event; the next boundary stops there.
+            limit = limit.min(at.ticks().saturating_add(1));
+        }
+        let ticks = limit
+            .saturating_sub(now.ticks() + 1)
+            .min(u64::from(pending));
+        if ticks < 2 {
+            return false;
+        }
+        self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + ticks);
+        if let Some(stall) = self.cpu_stall.as_mut() {
+            stall.pending -= ticks as u32;
+        }
+        self.stall_ticks_skipped += ticks;
+        // `due` is monotonic, so the window's last tick covers all of it.
+        debug_assert!(
+            !self.any_device_due(self.cpu.time),
+            "a device became due inside skipped stall ticks"
+        );
+        true
     }
 
     fn rsp_or_dma_active(&self) -> bool {
