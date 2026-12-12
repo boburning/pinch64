@@ -309,6 +309,12 @@ struct Client {
 }
 
 impl Client {
+    fn disconnect(mut self) {
+        // Wait for the server to close its side before reconnecting.
+        self.writer.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(self.reader.read_line(&mut String::new()).unwrap(), 0);
+    }
+
     fn call(&mut self, mut request: Value) -> Value {
         self.next += 1;
         request["id"] = json!(self.next);
@@ -888,6 +894,10 @@ const PCM: u32 = 0x2000;
 /// A guest that starts the VI, plays `AUDIO_FRAMES` of PCM once through the
 /// AI, then spins. AI registers per N64brew "Audio Interface".
 fn audio_probe() -> Vec<u8> {
+    audio_probe_with(|_| 0x1000_2000)
+}
+
+fn audio_probe_with(sample: impl Fn(u32) -> u32) -> Vec<u8> {
     let mut code = vi_ntsc(FB);
     code.push(0x3c08_a450); // lui t0, AI
     for (offset, value) in [
@@ -901,7 +911,7 @@ fn audio_probe() -> Vec<u8> {
     }
     code.extend([0x1000_ffff, 0]); // b .
     code.resize(((PCM - 0x400) / 4) as usize, 0);
-    code.extend(std::iter::repeat_n(0x1000_2000, AUDIO_FRAMES as usize));
+    code.extend((0..AUDIO_FRAMES).map(sample));
     rom(code)
 }
 
@@ -938,9 +948,7 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
         "guest_ticks": 0, "halted": null,
     });
     assert_eq!(client.ok(reset.clone())["reset"], receipt);
-    // Wait for the server to close its side before opening a new connection.
-    client.writer.shutdown(std::net::Shutdown::Write).unwrap();
-    assert_eq!(client.reader.read_line(&mut String::new()).unwrap(), 0);
+    client.disconnect();
     let (mut client, hello) = desktop.client();
     assert_eq!(hello["session"], session);
     assert_eq!(hello["timeline"], 1);
@@ -981,6 +989,157 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
         assert_eq!(fresh["timeline"], 1);
     }
     desktop.quit(&mut client);
+}
+
+fn slot_request(op: &str, state: &Value, revision: u64, request: u64) -> Value {
+    json!({
+        "op": op, "session": state["session"], "timeline": state["timeline"],
+        "field": state["field"], "revision": revision, "request": request,
+    })
+}
+
+#[test]
+fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() {
+    let dir = out_dir("desktop-control-checkpoints");
+    let pcm = dir.join("guest.pcm");
+    let desktop = Desktop::launch(
+        &dir,
+        "audio",
+        &audio_probe_with(|i| (i << 16) | (0x2000 + i)),
+        &["--audio-dump", pcm.to_str().unwrap()],
+    );
+    let (mut client, hello) = desktop.client();
+    let session = &hello["session"];
+    assert_eq!(hello["checkpoints"], true);
+    let observe = json!({ "op": "observe" });
+    let initial = client.ok(observe.clone());
+    assert_eq!(initial.get("checkpoint"), Some(&Value::Null));
+    assert_eq!(initial.get("last_restore"), Some(&Value::Null));
+    client.error(slot_request("restore", &initial, 0, 40));
+
+    let first = slot_request("checkpoint", &initial, 0, 41);
+    let first_receipt = json!({
+        "session": session, "request": 41, "field": 0, "timeline": 0,
+        "guest_ticks": 0, "revision": 1,
+    });
+    assert_eq!(client.ok(first.clone())["checkpoint"], first_receipt);
+    client.disconnect();
+    let (mut client, _) = desktop.client();
+    assert_eq!(client.ok(observe.clone())["checkpoint"], first_receipt);
+    client.error(first);
+    assert_eq!(client.ok(observe.clone())["checkpoint"], first_receipt);
+
+    // Replace the boot checkpoint midway through the AI transfer.
+    client.step(1);
+    let split = client.ok(observe.clone());
+    assert!(split["guest_ticks"].as_u64().unwrap() > 0, "{split}");
+    let played = split["audio"]["guest"]["total_frames"].as_u64().unwrap() as u32;
+    assert!((1..AUDIO_FRAMES).contains(&played));
+    let total = AUDIO_FRAMES + (AUDIO_FRAMES - played);
+    let second_receipt = json!({
+        "session": session, "request": 42, "field": 1, "timeline": 0,
+        "guest_ticks": split["guest_ticks"], "revision": 2,
+    });
+    let second = slot_request("checkpoint", &split, 1, 42);
+    assert_eq!(client.ok(second)["checkpoint"], second_receipt);
+
+    let uninterrupted = client.step(4);
+    let before = client.ok(observe.clone());
+    assert_eq!(before["field"], 5);
+    assert_eq!(before["audio"]["guest"]["total_frames"], AUDIO_FRAMES);
+    assert_eq!(before["checkpoint"], second_receipt);
+    assert_eq!(before["last_restore"], Value::Null);
+
+    // Every selector must identify this paused boundary and this slot revision.
+    for op in ["checkpoint", "restore"] {
+        for (key, wrong) in [
+            ("session", json!("different-session")),
+            ("timeline", json!(1)),
+            ("field", split["field"].clone()),
+            ("revision", first_receipt["revision"].clone()),
+        ] {
+            let mut request = slot_request(op, &before, 2, 43);
+            request[key] = wrong;
+            client.error(request);
+        }
+    }
+    let unchanged = client.ok(observe.clone());
+    for key in [
+        "field",
+        "timeline",
+        "guest_ticks",
+        "halted",
+        "image",
+        "image_field",
+        "checkpoint",
+        "last_restore",
+    ] {
+        assert_eq!(unchanged[key], before[key], "{key}: {unchanged}");
+    }
+    assert_eq!(unchanged["audio"]["guest"], before["audio"]["guest"]);
+
+    let restore = slot_request("restore", &before, 2, 44);
+    let receipt = json!({
+        "session": session, "request": 44, "field": 5, "timeline": 1,
+        "guest_ticks": split["guest_ticks"], "revision": 2, "halted": null,
+    });
+    assert_eq!(client.ok(restore.clone())["restore"], receipt);
+    client.disconnect();
+
+    let (mut client, reconnected) = desktop.client();
+    assert_eq!(&reconnected["session"], session);
+    assert_eq!(reconnected["timeline"], 1);
+    assert_eq!(reconnected["field"], 5);
+    client.error(restore);
+    client.error(slot_request("checkpoint", &before, 2, 45));
+    let paused = client.ok(observe.clone());
+    assert_eq!(paused["last_restore"], receipt);
+    assert_eq!(paused["checkpoint"], second_receipt);
+    for key in ["field", "timeline", "guest_ticks", "halted"] {
+        assert_eq!(paused[key], receipt[key], "{key}: {paused}");
+    }
+    assert_eq!(paused["image"], Value::Null);
+    assert_eq!(paused["image_field"], Value::Null);
+    assert_eq!(
+        paused["audio"]["guest"],
+        json!({ "field": null, "last": null, "total_frames": AUDIO_FRAMES })
+    );
+    assert_eq!(paused["audio"]["host"]["queued_frames"], 0);
+    let shot = json!({ "op": "screenshot", "path": dir.join("restored.bmp") });
+    let error = client.error(shot.clone());
+    assert!(error.contains("no image"), "{error}");
+
+    let replay = client.step(4);
+    for (i, (original, restored)) in uninterrupted["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(replay["fields"].as_array().unwrap())
+        .enumerate()
+    {
+        assert_eq!(restored["field"], 5 + i);
+        assert_eq!(restored["timeline"], 1);
+        assert_eq!(restored["outcome"], original["outcome"]);
+        assert_eq!(restored["audio"], original["audio"]);
+    }
+    let continued = client.ok(observe);
+    assert_eq!(continued["field"], 9);
+    assert_eq!(continued["guest_ticks"], before["guest_ticks"]);
+    assert_eq!(continued["audio"]["guest"]["total_frames"], total);
+    if let Some(old_image) = before["image"].as_u64() {
+        let fresh = client.ok(shot);
+        assert!(fresh["image"].as_u64().unwrap() > old_image, "{fresh}");
+        assert_eq!(fresh["timeline"], 1);
+    }
+    desktop.quit(&mut client);
+
+    // The ROM submits an ascending stereo ramp once. After restoring,
+    // the dump must repeat only the suffix from the in-flight AI transfer.
+    let expected: Vec<_> = (0..AUDIO_FRAMES)
+        .chain(played..AUDIO_FRAMES)
+        .flat_map(|i| [i as u8, 0, i as u8, 0x20])
+        .collect();
+    assert_eq!(std::fs::read(pcm).unwrap(), expected);
 }
 
 #[test]
@@ -1132,6 +1291,50 @@ fn blocked_save(dir: &Path) -> PathBuf {
 
 fn first_save_word(save: &Path) -> u32 {
     u32::from_be_bytes(std::fs::read(save).unwrap()[..4].try_into().unwrap())
+}
+
+#[test]
+fn a_restore_leaves_pending_save_progress_available_for_retry() {
+    let dir = out_dir("desktop-control-restore-pending");
+    let save = blocked_save(&dir);
+    let desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(false),
+        &["--save", save.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+    let observe = json!({ "op": "observe" });
+    let initial = client.ok(observe.clone());
+    let checkpoint = client.ok(slot_request("checkpoint", &initial, 0, 50));
+    let step = client.step(1);
+    assert!(step["files"][0]["error"].is_string(), "{step}");
+
+    let before = client.ok(observe.clone());
+    let error = client.error(slot_request("restore", &before, 1, 51));
+    assert!(error.contains("pending"), "{error}");
+    let refused = client.ok(observe.clone());
+    assert_eq!(refused["last_restore"], Value::Null);
+    assert_eq!(refused["checkpoint"], checkpoint["checkpoint"]);
+    for key in ["field", "timeline", "guest_ticks", "files"] {
+        assert_eq!(refused[key], before[key], "{key}: {refused}");
+    }
+    assert_eq!(first_save_word(&save), 0xffff_ffff);
+
+    // Once the file path is clear, the live guest's original write survives.
+    std::fs::remove_dir(save.with_added_extension("partial")).unwrap();
+    let step = client.step(1);
+    assert_eq!(step["files"][0]["error"], Value::Null, "{step}");
+    assert_eq!(first_save_word(&save), SAVED);
+    let current = client.ok(observe);
+    let restored = client.ok(slot_request("restore", &current, 1, 52));
+    assert_eq!(restored["restore"]["timeline"], 1);
+    assert_eq!(restored["restore"]["field"], 2);
+    assert_eq!(restored["restore"]["guest_ticks"], 0);
+    // As for F7, the restored bytes are committed on the next field or exit.
+    assert_eq!(first_save_word(&save), SAVED);
+    desktop.quit(&mut client);
+    assert_eq!(std::fs::read(save).unwrap(), vec![0xff; 32 * 1024]);
 }
 
 #[cfg(target_os = "linux")]
