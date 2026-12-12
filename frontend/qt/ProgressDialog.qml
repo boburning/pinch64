@@ -230,7 +230,7 @@ Dialog {
                         case PlayerModel.CaptureUnavailable: return qsTr("A state couldn’t be saved here. Resume and try again.")
                         case PlayerModel.SavePending: return progressDialog.player.saveConflict
                             ? qsTr("Close Game progress to see which files changed outside Pinch64.")
-                            : qsTr("Game progress hasn’t been saved yet. Make the profile folder writable and resume to retry.")
+                            : qsTr("Close Game progress for save recovery steps in the pause menu.")
                         case PlayerModel.ProtectProgress: return qsTr("Loading would replace your cartridge progress. Save a new temporary state to keep your current progress.")
                         case PlayerModel.DifferentPaks: return qsTr("Use the same cards and Paks on the same controllers as when you saved this state.")
                         case PlayerModel.ProtectControllerPak: return qsTr("Loading would replace Controller Pak progress. Save a new temporary state to keep your current progress.")

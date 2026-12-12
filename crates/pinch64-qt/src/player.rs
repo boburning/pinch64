@@ -26,7 +26,7 @@ use sdl3::{EventPump, Sdl};
 
 use crate::FrameReady;
 use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer};
-use crate::progress::{Progress, card_bytes};
+use crate::progress::{Progress, WriteStatus, card_bytes};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u32)]
@@ -197,6 +197,7 @@ pub(crate) struct View {
     controller_pause_available: bool,
     save_blocked: bool,
     conflicts: u32,
+    writes: WriteStatus,
     save_digest: [u8; 32],
     audio_unavailable: bool,
     audio_health: AudioHealth,
@@ -343,6 +344,7 @@ struct Output {
     problem: Problem,
     save_blocked: bool,
     conflicts: u32,
+    writes: WriteStatus,
     save_digest: [u8; 32],
     expansion_active: bool,
     cartridge_save: bool,
@@ -899,6 +901,7 @@ impl Player {
                     controller_pause_available: self.controller_pause_available,
                     save_blocked: output.save_blocked,
                     conflicts: output.conflicts,
+                    writes: output.writes,
                     save_digest: output.save_digest,
                     audio_unavailable: false,
                     audio_health: output.audio_health,
@@ -1362,6 +1365,7 @@ struct Active {
     pacer: Pacer,
     save_blocked: bool,
     conflicts: u32,
+    writes: WriteStatus,
     mixer: Mixer,
 }
 
@@ -1414,6 +1418,7 @@ impl Active {
                 pacer: Pacer::new(60.0),
                 save_blocked: false,
                 conflicts: 0,
+                writes: WriteStatus::default(),
                 mixer: Mixer::default(),
             },
             game_ports,
@@ -1479,6 +1484,10 @@ impl Active {
             report_error!("write game progress: {error:?}");
         }
         self.conflicts = result.as_ref().err().map_or(0, |failure| failure.conflicts);
+        self.writes = result
+            .as_ref()
+            .err()
+            .map_or(WriteStatus::default(), |failure| failure.status);
         self.save_blocked = result.is_err();
         !self.save_blocked
     }
@@ -1520,6 +1529,7 @@ impl Active {
         });
         output.save_blocked = self.save_blocked;
         output.conflicts = self.conflicts;
+        output.writes = self.writes;
         match outcome {
             CartridgeField::Halted(halt) => {
                 report_error!("session stopped: {halt:?}");
@@ -1750,6 +1760,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 let mut output = exchange.output.lock().unwrap();
                 output.save_blocked = active.save_blocked;
                 output.conflicts = active.conflicts;
+                output.writes = active.writes;
                 output.installed_paks = PakChoice::installed(&active.session);
                 output.cards = active.progress.cards();
                 output.inspect_cards(&active.session);
@@ -1830,6 +1841,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     output.rumble_motors.fill(false);
                     output.save_blocked = true;
                     output.conflicts = game.conflicts;
+                    output.writes = game.writes;
                     output.pending = Pending::None;
                 }
             }

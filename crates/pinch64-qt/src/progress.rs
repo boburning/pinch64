@@ -48,15 +48,46 @@ pub(crate) enum RecoveryError {
 
 #[derive(Debug, Default)]
 pub(crate) struct SyncFailure {
-    // Bit 0 is the cartridge, bits 1–4 are the profile card numbers.
+    // All masks use bit 0 for the cartridge and bits 1–4 for profile cards.
     pub(crate) conflicts: u32,
+    pub(crate) status: WriteStatus,
     write: Option<WriteStateError>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct WriteStatus {
+    pub(crate) full: u32,
+    pub(crate) unconfirmed: u32,
+    pub(crate) other: u32,
 }
 
 #[derive(Debug)]
 enum FileFailure {
     Conflict,
     Write(WriteStateError),
+}
+
+impl SyncFailure {
+    fn record(&mut self, slot: usize, error: FileFailure) {
+        let bit = 1 << slot;
+        match error {
+            FileFailure::Conflict => self.conflicts |= bit,
+            FileFailure::Write(error) => {
+                let mask = match &error {
+                    WriteStateError::DirectorySync(_) => &mut self.status.unconfirmed,
+                    WriteStateError::BeforeReplacement(error)
+                        if error.kind() == io::ErrorKind::StorageFull =>
+                    {
+                        &mut self.status.full
+                    }
+                    WriteStateError::BeforeReplacement(_) => &mut self.status.other,
+                };
+                *mask |= bit;
+                self.write.get_or_insert(error);
+            }
+        }
+    }
 }
 
 impl From<io::Error> for FileFailure {
@@ -470,14 +501,11 @@ impl Progress {
 
     pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), SyncFailure> {
         let mut failure = SyncFailure::default();
-        let mut save =
-            |slot: usize, file: &mut SaveFile, bytes: Option<&[u8]>| match file.sync(bytes) {
-                Err(FileFailure::Conflict) => failure.conflicts |= 1 << slot,
-                Err(FileFailure::Write(error)) => {
-                    failure.write.get_or_insert(error);
-                }
-                Ok(()) => {}
-            };
+        let mut save = |slot, file: &mut SaveFile, bytes| {
+            if let Err(error) = file.sync(bytes) {
+                failure.record(slot, error);
+            }
+        };
         if let Some(file) = &mut self.cartridge {
             save(0, file, session.save());
         }
@@ -674,6 +702,7 @@ mod tests {
     mod conflicts;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     mod interruption;
+    mod write_status;
     use super::*;
     use crate::guest;
     use crate::player::changed_paks;
@@ -1356,7 +1385,9 @@ mod tests {
         assert!(session.set_extra_accessory(1, Some(Accessory::ControllerPak(Box::new(pending)))));
         let external = [0x66; CONTROLLER_PAK_BYTES];
         fs::write(&fourth_path, external).unwrap();
-        assert_eq!(progress.sync(&session).unwrap_err().conflicts, 1 << 4);
+        let failure = progress.sync(&session).unwrap_err();
+        assert_eq!(failure.conflicts, 1 << 4);
+        assert_eq!(failure.status, WriteStatus::default());
         assert_eq!(fs::read(&fourth_path).unwrap(), external);
 
         assert_eq!(progress.copy_saves(&session, &scratch.0).unwrap(), 1);
@@ -1366,10 +1397,23 @@ mod tests {
         assert_eq!(fs::read(copy.join("controller-4.mpk")).unwrap(), pending);
         assert!(!copy.join("controller-2.mpk").exists());
 
-        fs::rename(&fourth_path, fourth_path.with_extension("external")).unwrap();
+        let aside = fourth_path.with_extension("external");
+        fs::rename(&fourth_path, &aside).unwrap();
+        fs::create_dir(&fourth_path).unwrap();
+        let failure = progress.sync(&session).unwrap_err();
+        assert_eq!(failure.conflicts, 0);
+        assert_eq!(
+            failure.status,
+            WriteStatus {
+                other: 1 << 4,
+                ..WriteStatus::default()
+            }
+        );
+        fs::remove_dir(&fourth_path).unwrap();
         progress.sync(&session).unwrap();
         assert_eq!(fs::read(&first_path).unwrap(), first);
         assert_eq!(fs::read(&fourth_path).unwrap(), pending);
+        assert_eq!(fs::read(aside).unwrap(), external);
         assert!(!profile.join("paks/controller-2.mpk").exists());
     }
 
@@ -1545,7 +1589,12 @@ mod tests {
             progress.sync(&session),
             Err(SyncFailure {
                 write: Some(WriteStateError::BeforeReplacement(_)),
-                conflicts: 0
+                conflicts: 0,
+                status: WriteStatus {
+                    other: 0b01001,
+                    full: 0,
+                    unconfirmed: 0
+                },
             })
         ));
         for port in [0, 1, 3] {
