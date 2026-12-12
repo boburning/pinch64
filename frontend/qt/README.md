@@ -321,6 +321,20 @@ ends the session without retrying the profile write. Home shows the new
 folder number. Keep that folder safe. Opening the game again still uses
 the profile files. This action does not preserve temporary states.
 
+To bring a cartridge save back, end all sessions using the game. Keep a
+backup of any existing profile save and move it out of the profile first.
+On Home, choose **Game setup → Import cartridge save…**. Select the original
+`.sav` from a completed copy, then select its matching game. For a ZIP with
+several games, choose the exact entry. The player stays on Home. Open the
+game normally after a successful import. Import cards separately.
+
+Import checks the canonical game digest in the filename, the expected
+save size and the empty `complete` file beside the save. Use a trusted,
+unchanged copy. These checks cannot detect edits to the raw save bytes.
+Import never replaces an existing save. It uses the profile save lock and
+requires hard link support just like card import. Keep the copy if storage
+confirmation fails and check the profile before playing.
+
 If another program replaces a cartridge save or card while you play, Pinch64
 checks the existing file against its last known bytes before writing changed
 progress. A conflict keeps the game open. Pause, move the listed files to a
