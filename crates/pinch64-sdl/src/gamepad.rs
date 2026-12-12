@@ -88,11 +88,10 @@ pub fn combine(keyboard: ControllerState, pad: Option<ControllerState>) -> Contr
 /// events, so a stall inside a field does not stop the pad.
 const RUMBLE_MS: u32 = 250;
 
-/// The SDL request, `(strength, milliseconds)` for both motors, that moves a
-/// pad last asked to vibrate (`rumbling`) or not to `on`: a renewal while on,
-/// a stop once, and nothing for a pad already stopped.
-fn rumble_request(rumbling: bool, on: bool) -> Option<(u16, u32)> {
-    match (rumbling, on) {
+/// SDL retains the previous motor strength when a driver refuses a stop.
+/// Keep asking for zero until SDL accepts it or vibration resumes.
+fn rumble_request((rumbling, refused): (bool, bool), on: bool) -> Option<(u16, u32)> {
+    match (rumbling || refused, on) {
         (_, true) => Some((u16::MAX, RUMBLE_MS)),
         (true, false) => Some((0, 0)),
         (false, false) => None,
@@ -123,13 +122,15 @@ impl Gamepads {
     }
 
     /// Vibrate `port`'s pad (0 for port 1) at full strength or stop it. A
-    /// running motor is renewed on each call; a stopped one is sent once.
+    /// running motor is renewed on each call; an accepted stop is sent once.
     /// Returns whether `port` has a pad; without one this does nothing.
     pub fn rumble(&mut self, port: usize, on: bool) -> bool {
         let Some(pad) = self.ports[port].as_mut() else {
             return false;
         };
-        let Some((strength, duration)) = rumble_request(self.rumbling[port], on) else {
+        let Some((strength, duration)) =
+            rumble_request((self.rumbling[port], self.refused[port]), on)
+        else {
             return true;
         };
         self.rumbling[port] = on;
@@ -224,8 +225,9 @@ impl Gamepads {
         }
         for port in [first, second] {
             self.rumble(port, false);
-            self.refused[port] = false;
         }
+        // A pending stop belongs to the device, even across reassignment.
+        self.refused.swap(first, second);
         self.ports.swap(first, second);
         for port in [first, second] {
             if let Some(pad) = &self.ports[port] {
@@ -434,12 +436,14 @@ mod tests {
     }
 
     #[test]
-    fn a_running_motor_renews_and_a_stop_is_sent_once() {
+    fn a_running_motor_renews_and_only_an_accepted_stop_is_final() {
         // A nonzero duration makes SDL stop the pad when it is closed.
-        assert_eq!(rumble_request(false, true), Some((u16::MAX, 250)));
-        assert_eq!(rumble_request(true, true), Some((u16::MAX, 250)));
-        assert_eq!(rumble_request(true, false), Some((0, 0)));
-        assert_eq!(rumble_request(false, false), None);
+        assert_eq!(rumble_request((false, false), true), Some((u16::MAX, 250)));
+        assert_eq!(rumble_request((true, false), true), Some((u16::MAX, 250)));
+        assert_eq!(rumble_request((true, false), false), Some((0, 0)));
+        assert_eq!(rumble_request((false, true), false), Some((0, 0)));
+        assert_eq!(rumble_request((false, true), true), Some((u16::MAX, 250)));
+        assert_eq!(rumble_request((false, false), false), None);
     }
 
     #[test]
@@ -533,6 +537,11 @@ mod tests {
         assert_eq!(pads.rumbling, [true, false, false, false]);
         pads.stop_rumble();
         assert_eq!(pads.rumbling, [false; PORTS]);
+        // Simulate a refused zero on a stopped virtual pad. SDL accepts
+        // the retry, so the refusal must clear on the next off request.
+        pads.refused[0] = true;
+        pads.stop_rumble();
+        assert_eq!(pads.rumble_state(0), (false, false));
         assert!(pads.rumble(0, true));
 
         // A disconnected pad frees its port; a refused pad waits for a
