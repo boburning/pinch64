@@ -23,6 +23,7 @@ pub mod content;
 pub mod game_boy_save;
 mod input;
 mod pacing;
+mod pak_space;
 mod ports;
 #[cfg(feature = "rdp")]
 mod render;
@@ -36,6 +37,7 @@ pub use cartridge::{
 };
 pub use input::{StickTravel, gameplay_input};
 pub use pacing::{PaceDecision, Pacer, pace_for};
+pub use pak_space::{PakSpace, pak_space};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };

@@ -506,6 +506,34 @@ QList<int> PlayerModel::cards() const
     return {std::begin(m_view.cards), std::end(m_view.cards)};
 }
 
+QStringList PlayerModel::cardSpace() const
+{
+    QStringList space;
+    space.resize(std::size(m_view.freePages));
+    for (qsizetype port = 0; port < space.size(); ++port) {
+        if (m_view.installedPaks[port] != ControllerPak)
+            continue;
+        const int blocks = m_view.freePages[port];
+        const int notes = m_view.freeNotes[port];
+        switch (static_cast<PinchCardSpace>(m_view.freePages[port])) {
+        case PinchCardSpace::Unavailable:
+            break;
+        case PinchCardSpace::Blank:
+            space[port] = tr("Blank card. A game can format it for saving.");
+            break;
+        case PinchCardSpace::Unknown:
+            space[port] = tr("Card space unknown. Use Copy saves in Pause before formatting the card in a game.");
+            break;
+        default:
+            space[port] = blocks == 0 || notes == 0
+                ? tr("Card full. Free blocks: %1. Free note slots: %2.").arg(blocks).arg(notes)
+                : tr("Free blocks: %1. Free note slots: %2.").arg(blocks).arg(notes);
+            break;
+        }
+    }
+    return space;
+}
+
 QList<int> PlayerModel::installedPaks() const
 {
     return {std::begin(m_view.installedPaks), std::end(m_view.installedPaks)};
@@ -710,6 +738,8 @@ void PlayerModel::poll(bool serviceIo)
         || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))
         || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
         || !std::equal(std::begin(m_view.cards), std::end(m_view.cards), std::begin(old.cards))
+        || !std::equal(std::begin(m_view.freePages), std::end(m_view.freePages), std::begin(old.freePages))
+        || !std::equal(std::begin(m_view.freeNotes), std::end(m_view.freeNotes), std::begin(old.freeNotes))
         || !std::equal(std::begin(m_view.installedPaks), std::end(m_view.installedPaks), std::begin(old.installedPaks))
         || m_view.copyNumber != old.copyNumber || m_view.copyFailed != old.copyFailed
         || m_view.pakResult != old.pakResult

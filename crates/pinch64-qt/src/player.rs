@@ -12,7 +12,7 @@ pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
     CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, PaceDecision, Pacer,
-    Renderer, pace_for,
+    PakSpace, Renderer, pace_for, pak_space,
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
@@ -26,7 +26,7 @@ use sdl3::{EventPump, Sdl};
 
 use crate::FrameReady;
 use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer};
-use crate::progress::Progress;
+use crate::progress::{Progress, card_bytes};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u32)]
@@ -209,6 +209,8 @@ pub(crate) struct View {
     session_ports: u32,
     requested_paks: [u32; gamepad::PORTS],
     cards: [u8; gamepad::PORTS],
+    free_pages: [u8; gamepad::PORTS],
+    free_notes: [u8; gamepad::PORTS],
     installed_paks: [u32; gamepad::PORTS],
     gamepad_revision: u32,
     moving_gamepad_sticks: u32,
@@ -239,12 +241,7 @@ pub(crate) enum PakChoice {
 impl PakChoice {
     fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
         std::array::from_fn(|port| {
-            let memory = if port == 0 {
-                session.controller_pak()
-            } else {
-                session.extra_controller_pak(port)
-            };
-            if memory.is_some() {
+            if card_bytes(session, port).is_some() {
                 Self::Controller
             } else if motor(session, port).is_some() {
                 Self::Rumble
@@ -347,6 +344,7 @@ struct Output {
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
     cards: [u8; gamepad::PORTS],
+    space: [Option<PakSpace>; gamepad::PORTS],
     installed_paks: [PakChoice; gamepad::PORTS],
     rumble_motors: [bool; gamepad::PORTS],
     has_state: bool,
@@ -359,6 +357,14 @@ struct Output {
     frame: Option<Frame>,
     frame_changed: bool,
     archive_labels: Vec<String>,
+}
+
+impl Output {
+    // Only inspect the live bytes at stopped boundaries. The profile can
+    // be behind guest progress, especially after a save failure.
+    fn inspect_cards(&mut self, session: &CartridgeSession) {
+        self.space = std::array::from_fn(|port| card_bytes(session, port).map(pak_space));
+    }
 }
 
 #[derive(Default)]
@@ -887,6 +893,16 @@ impl Player {
                     session_ports: self.session_ports,
                     requested_paks: self.requested_paks.map(|pak| pak as u32),
                     cards: output.cards,
+                    free_pages: output.space.map(|space| match space {
+                        None => 255,
+                        Some(PakSpace::Blank) => 254,
+                        Some(PakSpace::Unknown) => 253,
+                        Some(PakSpace::Formatted { free_pages, .. }) => free_pages,
+                    }),
+                    free_notes: output.space.map(|space| match space {
+                        Some(PakSpace::Formatted { free_notes, .. }) => free_notes,
+                        _ => 0,
+                    }),
                     installed_paks: output.installed_paks.map(|pak| pak as u32),
                     gamepad_revision: 0,
                     moving_gamepad_sticks: 0,
@@ -1483,6 +1499,7 @@ impl Active {
         match outcome {
             CartridgeField::Halted(halt) => {
                 report_error!("session stopped: {halt:?}");
+                output.inspect_cards(&self.session);
                 output.phase = Phase::Interrupted;
                 output.problem = Problem::GameStopped;
             }
@@ -1645,6 +1662,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 }
                 let mut output = exchange.output.lock().unwrap();
                 if let Some(active) = &active {
+                    output.inspect_cards(&active.session);
                     output.audio_health = active.mixer.health;
                 }
                 if output.phase == Phase::Playing {
@@ -1659,6 +1677,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 }
                 deadline = Instant::now();
                 let mut output = exchange.output.lock().unwrap();
+                output.space.fill(None);
                 output.phase = Phase::Playing;
                 output.problem = Problem::None;
                 output.state_result = StateResult::Idle;
@@ -1708,6 +1727,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.conflicts = active.conflicts;
                 output.installed_paks = PakChoice::installed(&active.session);
                 output.cards = active.progress.cards();
+                output.inspect_cards(&active.session);
                 if matches!(result, PakResult::Inserted | PakResult::Removed) {
                     output.save_copy = None;
                 }
@@ -1757,11 +1777,13 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     if output.phase == Phase::Playing {
                         output.phase = Phase::Paused;
                     }
-                    output.audio_health = active.as_ref().unwrap().mixer.health;
+                    let game = active.as_ref().unwrap();
+                    output.inspect_cards(&game.session);
+                    output.audio_health = game.mixer.health;
                     output.problem = Problem::WriteSave;
                     output.rumble_motors.fill(false);
                     output.save_blocked = true;
-                    output.conflicts = active.as_ref().unwrap().conflicts;
+                    output.conflicts = game.conflicts;
                     output.pending = Pending::None;
                 }
             }

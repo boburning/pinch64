@@ -989,6 +989,23 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(paks);
     auto *closePaks = item(window, "closePakDialog");
     QTRY_VERIFY(closePaks && visibleFocus(closePaks));
+    // The fixture writes only to card 1. Card 2 remains blank, and port 3 uses Rumble Pak.
+    auto *unknownSpace = item(window, "cardSpace1");
+    auto *blankSpace = item(window, "cardSpace2");
+    auto *rumbleSpace = item(window, "cardSpace3");
+    QVERIFY(unknownSpace && unknownSpace->isVisible());
+    QVERIFY(blankSpace && blankSpace->isVisible());
+    QVERIFY(rumbleSpace && !rumbleSpace->isVisible());
+    const auto unknownText = unknownSpace->property("text").toString();
+    QVERIFY(unknownText.startsWith(QStringLiteral("Card space unknown.")));
+    QVERIFY(unknownText.contains(QStringLiteral("Copy saves")));
+    QVERIFY(blankSpace->property("text").toString().startsWith(QStringLiteral("Blank card.")));
+    for (auto *label : {unknownSpace, blankSpace}) {
+        const auto *accessible = QAccessible::queryAccessibleInterface(label);
+        QVERIFY(accessible);
+        QCOMPARE(accessible->role(), QAccessible::Paragraph);
+        QCOMPARE(accessible->text(QAccessible::Name), label->property("text").toString());
+    }
     const auto choosePak = [&](int steps, QString name, int expected) {
         for (int i = 0; i < steps; ++i)
             player.controllerCommand(PlayerModel::NextControl);
@@ -1055,6 +1072,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(paks);
     QTRY_VERIFY(visibleFocus(closePaks));
     choosePak(1, QStringLiteral("removePak1"), PlayerModel::NoPak);
+    QTRY_VERIFY(!unknownSpace->isVisible());
     QCOMPARE(player.guestTicks(), beforeRemoval);
     QCOMPARE(readPak(), expectedPak);
     press(closePaks);
@@ -1082,6 +1100,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     thirdCard.close();
     choosePak(2, QStringLiteral("insertCard3Port1"), PlayerModel::ControllerPak);
     QCOMPARE(player.cards(), QList<int>({3, 2, 0, 4}));
+    QTRY_VERIFY(unknownSpace->isVisible());
+    QCOMPARE(unknownSpace->property("text").toString(), unknownText);
     const auto beforeWrongCard = player.guestTicks();
     QVERIFY(player.stateResult() != PlayerModel::DifferentPaks);
     press(closePaks);

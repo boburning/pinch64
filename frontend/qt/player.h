@@ -43,6 +43,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QList<int> presence READ presence NOTIFY statusChanged)
     Q_PROPERTY(QList<int> requestedPaks READ requestedPaks NOTIFY statusChanged)
     Q_PROPERTY(QList<int> cards READ cards NOTIFY statusChanged)
+    Q_PROPERTY(QStringList cardSpace READ cardSpace NOTIFY statusChanged)
     Q_PROPERTY(QList<int> installedPaks READ installedPaks NOTIFY statusChanged)
     Q_PROPERTY(QStringList gamepadNames READ gamepadNames NOTIFY gamepadsChanged)
     Q_PROPERTY(quint32 gamepadRevision READ gamepadRevision NOTIFY gamepadsChanged)
@@ -116,6 +117,7 @@ public:
     Q_INVOKABLE void setPresence(int port, Presence mode);
     QList<int> requestedPaks() const;
     QList<int> cards() const;
+    QStringList cardSpace() const;
     QList<int> installedPaks() const;
     bool selectingSave() const { return m_view.recovery == Selecting; }
     QString recoveryFeedback() const;

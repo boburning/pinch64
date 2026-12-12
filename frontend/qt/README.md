@@ -298,6 +298,14 @@ use `controller-1.mpk`. On launch each Controller Pak uses the card with
 the same number as its port. If the game is communicating with the controller, resume
 briefly before trying again. Changes last only for this session. Game setup
 still controls the next launch. Resolve save errors before changing Paks.
+The Paks panel shows free blocks and note slots on an installed card
+when its standard one-bank directory and allocation tables agree. A game
+needs both a slot and enough blocks to create a note. Blank means the
+entire card is zero. If free space is unknown, the card may use another
+layout or the game may still be updating it. Use **Copy saves…** before
+letting a game format a card. The panel reads the current session's
+bytes without changing them or checking the contents of individual saves.
+
 A temporary state needs the same cards and Pak types on the same ports, with unchanged bytes to load.
 
 On Home, **Game setup → Import card…** copies one raw 32 KiB Controller
