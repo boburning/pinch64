@@ -158,8 +158,11 @@ the boundary expands enough that generated bindings would remove manual code.
 | `serde` | `pinch64-headless`, `pinch64-desktop` | Typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result` and `pinch64-cartridge-run` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
-| `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
+| `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
+| `sdl3-src` 3.4.22 (build) | `pinch64-sdl` | Pinned SDL source for Linux | Default | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
+| `cmake` 0.1.58 (build) | `pinch64-sdl` | Build the staged SDL source on Linux | Default | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
+| `rpkg-config` 0.1.2 (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file | Default | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://github.com/maia-s/rpkg-config-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
 - **Core boundary.** `pinch64-core` depends on `sha2` and `rustc_apfloat`.
@@ -194,11 +197,23 @@ the boundary expands enough that generated bindings would remove manual code.
   Keep the notices in each published package when redistributing the diagnostic.
   The reference headless build uses neither the optional native crate nor the
   Cranelift graph. No Wasmtime runtime or persistent cache is included.
-- **SDL3 native build (desktop diagnostic and Qt player).** `sdl3-sys` (`links = "SDL3"`) builds
-  the SDL 3.4.22 sources vendored in `sdl3-src` with CMake through the `cmake`
-  and `cc` crates. The binary links SDL's static library; CMake also produces
-  the shared library and the `SDL3_test` archive there, which nothing links.
-  The `sdl3-sys` features above turn off the GPU, camera, haptic, power,
+- **SDL3 native build (desktop diagnostic and Qt player).**
+  Both desktop frontends link a static SDL from the pinned `sdl3-src` crate.
+  On Linux the [shared SDL build script](../crates/pinch64-sdl/build.rs)
+  stages the source under Cargo’s output directory and uses Git to apply
+  the [PulseAudio correction](../crates/pinch64-sdl/pulse-default.patch).
+  PulseAudio can report
+  no default sink or source after unplugging the last device. SDL 3.4.22
+  compares the absent name with a remembered path and can crash the process.
+  Pinch64 clears that direction’s path and pending change on absence so
+  reconnecting the same name is visible. The device lookup also skips
+  disconnected defaults that SDL retains during replacement. Keep the Zlib notice with the
+  modified source. Remove the staging and Linux `no-link` override once
+  upstream handles both absent names and same-name reconnection. Recheck
+  live migration, unplug and return on a version change.
+  Linux uses the same CMake and static link metadata reader as `sdl3-sys`
+  and omits the unused shared library. Other targets retain the original
+  `sdl3-sys` build. Both builds turn off GPU, camera, haptic, power,
   sensor, dialog and tray subsystems, so their native code and build inputs
   stay out until a first real use; audio, video, render, joystick and HIDAPI
   remain. Joystick backs the desktop's gamepads. HIDAPI adds SDL's HID drivers
@@ -211,8 +226,8 @@ the boundary expands enough that generated bindings would remove manual code.
   `sdl3`'s build script generates Rust metadata from `sdl3-sys` and, on Linux
   and the BSDs, adds `/usr/local/lib` to the link search path. The static
   `SDL3` from the build output is what links, but a host library there remains
-  visible to the linker. `pkg-config`, `rpkg-config` and `vcpkg` are compiled
-  as build-script inputs and not used by this feature selection. SDL loads
+  visible to the linker. The build reads the staged `sdl3.pc` with
+  `rpkg-config` to link SDL and its private dependencies. SDL loads
   X11, Wayland, ALSA, PulseAudio, PipeWire, JACK, sndio, D-Bus and udev at run
   time. Building needs CMake, a C compiler and those development headers
   (SDL's `docs/README-linux.md`); `Required` installs the Ubuntu 24.04 list in

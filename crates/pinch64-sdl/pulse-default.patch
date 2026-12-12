@@ -1,0 +1,51 @@
+--- a/src/audio/pulseaudio/SDL_pulseaudio.c
++++ b/src/audio/pulseaudio/SDL_pulseaudio.c
+@@ -882,7 +882,12 @@
+ {
+     //SDL_Log("PULSEAUDIO ServerInfoCallback!");
+ 
+-    if (!default_sink_path || (SDL_strcmp(default_sink_path, i->default_sink_name) != 0)) {
++    // Modified by Pinch64 for absent PulseAudio defaults.
++    if (!i || !i->default_sink_name) {
++        SDL_free(default_sink_path);
++        default_sink_path = NULL;
++        default_sink_changed = false;
++    } else if (!default_sink_path || (SDL_strcmp(default_sink_path, i->default_sink_name) != 0)) {
+         char *str = SDL_strdup(i->default_sink_name);
+         if (str) {
+             SDL_free(default_sink_path);
+@@ -891,7 +896,12 @@
+         }
+     }
+ 
+-    if (!default_source_path || (SDL_strcmp(default_source_path, i->default_source_name) != 0)) {
++    // Modified by Pinch64 for absent PulseAudio defaults.
++    if (!i || !i->default_source_name) {
++        SDL_free(default_source_path);
++        default_source_path = NULL;
++        default_source_changed = false;
++    } else if (!default_source_path || (SDL_strcmp(default_source_path, i->default_source_name) != 0)) {
+         char *str = SDL_strdup(i->default_source_name);
+         if (str) {
+             SDL_free(default_source_path);
+@@ -914,7 +924,8 @@
+ {
+     const char *path = (const char *) userdata;
+     const PulseDeviceHandle *handle = (const PulseDeviceHandle *) device->handle;
+-    return (SDL_strcmp(handle->device_path, path) == 0);
++    // Pinch64: a disconnected default can outlive its replacement.
++    return !SDL_GetAtomicInt(&device->zombie) && (SDL_strcmp(handle->device_path, path) == 0);
+ }
+ 
+ // This is called when PulseAudio has a device connected/removed/changed.
+@@ -1000,8 +1011,8 @@
+         SDL_free(current_default_source);
+ 
+         // set these to true if we didn't handle the change OR there was _another_ change while we were working unlocked.
+-        default_sink_changed = (default_sink_changed || check_default_sink);
+-        default_source_changed = (default_source_changed || check_default_source);
++        default_sink_changed = default_sink_path && (default_sink_changed || check_default_sink);
++        default_source_changed = default_source_path && (default_source_changed || check_default_source);
+     }
+ 
+     if (op) {
