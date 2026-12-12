@@ -1241,6 +1241,126 @@ mod rendered {
     }
 
     #[test]
+    fn rsp_dpc_end_cutoff_preserves_copy_draws_and_sync_full() {
+        const STRIDE: u32 = 640 * 2;
+        const LOWER_ROW: u32 = 10;
+        const TEX: u32 = 0x0020_0000;
+        const SYNC_MARKER: u32 = 0xaf0;
+        const GUARDS: [u32; 4] = [
+            12,
+            LOWER_ROW * STRIDE + 12,
+            STRIDE,
+            (LOWER_ROW + 1) * STRIDE,
+        ];
+
+        let mut list = vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA16, width 640.
+            FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (639, 16).
+            0x009f_c040,
+            0x2f20_0000, // SET_OTHER_MODES, COPY cycle.
+            0,
+        ];
+        let after_state = list.len();
+        let copy_row = |row, texture| {
+            [
+                0x2700_0000, // SYNC_PIPE before changing texture state.
+                0,
+                0x3d10_0003, // SET_TEXTURE_IMAGE RGBA16, width 4.
+                texture,
+                0x3510_0200, // SET_TILE tile 0, one TMEM word per line.
+                0,
+                0x3400_0000, // LOAD_TILE tile 0, (0, 0) through (3, 0).
+                0x0000_c000,
+                0x2600_0000, // SYNC_LOAD.
+                0,
+                0x2400_0000 | (row * 4), // COPY includes both bounds, one texel.
+                row * 4,
+                0,           // s = t = 0.
+                0x1000_0400, // dsdx = 4, dtdy = 1.
+            ]
+        };
+        list.extend(copy_row(0, TEX));
+        let after_first_draw = list.len();
+        list.extend(copy_row(LOWER_ROW, TEX + 16));
+        list.extend([0x2900_0000, 0]); // The only SYNC_FULL.
+        let final_end = RDP_LIST + 4 * list.len() as u32;
+
+        // Both RSP programs submit the same words. One first END stops at the
+        // state prefix. The other also includes the first texture copy. The
+        // CPU leaves the sources and destinations alone until SYNC_FULL.
+        for (label, early_words) in [("packed", after_state), ("split", after_first_draw)] {
+            let first_end = RDP_LIST + 4 * early_words as u32;
+            let rsp = [
+                0x3401_0000 | RDP_LIST,  // ori at, zero, RDP_LIST.
+                0x4081_4000,             // mtc0 at, DPC_START.
+                0x3401_0000 | first_end, // ori at, zero, first_end.
+                0x4081_4800,             // mtc0 at, DPC_END.
+                0x3401_0000 | final_end, // ori at, zero, final_end.
+                0x4081_4800,             // mtc0 at, DPC_END.
+                0x0000_000d,             // break.
+            ];
+            let mut guest = Guest::default().video();
+            guest.code.push(0x3c08_a020); // Uncached textures.
+            for offset in [0, 4] {
+                guest.code.extend(store(offset, 0xf801_f801)); // Red RGBA5551.
+                guest.code.extend(store(offset + 16, 0x003f_003f)); // Blue RGBA5551.
+            }
+            guest.code.push(0x3c08_a010); // Uncached framebuffer.
+            for offset in GUARDS {
+                guest.code.extend(store(offset, 0x5a5a_5a5a));
+            }
+            guest.code.push(0x3c08_a400); // SP IMEM at offset 0x1000.
+            for (index, word) in rsp.into_iter().enumerate() {
+                guest.code.extend(store(0x1000 + 4 * index as u32, word));
+            }
+            guest.code.push(0x3c08_a430); // MI.
+            guest.code.extend(store(0, 0x0800)); // Clear any previous DP interrupt.
+            guest.code.extend([
+                0x3c08_a408, // SP PC = 0.
+                0xad00_0000,
+                0x3c08_a404,
+                0x3409_0005, // CLR_HALT | CLR_BROKE.
+                0xad09_0010,
+                0x3c08_a430, // MI.
+                0x8d09_0008, // Poll MI_INTR for DP interrupt.
+                0x3129_0020,
+                0x1120_fffd,
+                0,
+                0x3c08_a000, // Uncached guest marker.
+            ]);
+            guest.code.extend(store(SYNC_MARKER, 1));
+            guest.data.push((RDP_LIST, list.clone()));
+
+            let mut session = guest.idle().boot();
+            let renderer = Renderer::new().unwrap();
+            eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+            assert!(session.attach_renderer(renderer));
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field,
+                "{label}"
+            );
+            let machine = session.machine();
+            let read = |at, len| machine.observe_bytes(PhysicalAddress(at), len);
+            assert_eq!(
+                read(SYNC_MARKER, 4),
+                Some([0, 0, 0, 1].as_slice()),
+                "{label}"
+            );
+            assert_eq!(read(FB, 2), Some([0xf8, 0x01].as_slice()), "{label}");
+            assert_eq!(
+                read(FB + LOWER_ROW * STRIDE, 2),
+                Some([0, 0x3f].as_slice()),
+                "{label}"
+            );
+            for offset in GUARDS {
+                assert_eq!(read(FB + offset, 4), Some([0x5a; 4].as_slice()), "{label}");
+            }
+        }
+    }
+
+    #[test]
     fn rsp_draws_preserve_framebuffer_and_dma_feedback() {
         const STRIDE: u32 = 32 * 2;
         const DMA_ROW: u32 = 68 * STRIDE;
