@@ -133,3 +133,49 @@ impl DeviceOutput {
         self.retry_at = Instant::now();
     }
 }
+
+#[test]
+fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    let mut output = Vec::new();
+    let mut pull = |request| {
+        buffer.pull(&mut buffer.queue.lock().unwrap(), request, &mut output);
+        output.len()
+    };
+
+    assert_eq!(pull(3), 0); // not yet producing
+    mixer.deliver(&buffer, &[batch()]);
+    buffer.queue.lock().unwrap().frames.truncate(12);
+    assert_eq!(pull(6), 6);
+    assert!(!buffer.low_reserve(), "exactly one more pull");
+    assert_eq!(pull(4), 4);
+    assert!(buffer.low_reserve(), "two frames remain after a full pull");
+    assert_eq!(pull(0), 0);
+    assert!(buffer.low_reserve());
+    assert_eq!(pull(5), 2);
+    mixer.deliver(&buffer, &[batch()]);
+    assert!(!buffer.low_reserve());
+    let health = mixer.health.pulls;
+    assert_eq!(health.requests, 3);
+    assert_eq!(health.low_after_pull, 2);
+    assert_eq!(health.short_pulls, 1);
+    assert_eq!(health.missing_frames, 3);
+
+    for end in 0..3 {
+        mixer.deliver(&buffer, &[batch()]);
+        pull(13000);
+        assert!(buffer.low_reserve());
+        match end {
+            0 => mixer.deliver(&buffer, &[]),
+            1 => buffer.clear(),
+            _ => mixer.clear(&buffer),
+        }
+        assert!(!buffer.low_reserve());
+        pull(1);
+        assert!(!buffer.low_reserve());
+    }
+    assert_eq!(mixer.health.pulls.requests, 6);
+    buffer.begin_session();
+    assert_eq!(buffer.queue.lock().unwrap().pulls.requests, 0);
+}

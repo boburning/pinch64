@@ -17,6 +17,9 @@ mod tests;
 struct Queue {
     frames: VecDeque<[i16; 2]>,
     reset: bool,
+    active: bool,
+    last_request: usize,
+    pulls: PullHealth,
 }
 
 /// Stereo PCM for SDL's device thread. Neither the producer nor callback
@@ -24,6 +27,7 @@ struct Queue {
 pub(crate) struct AudioBuffer {
     queue: Mutex<Queue>,
     available: AtomicBool,
+    low: AtomicBool,
 }
 
 impl Default for AudioBuffer {
@@ -32,8 +36,12 @@ impl Default for AudioBuffer {
             queue: Mutex::new(Queue {
                 frames: VecDeque::with_capacity(Sound::MAX_QUEUE as usize),
                 reset: false,
+                active: false,
+                last_request: 0,
+                pulls: PullHealth::default(),
             }),
             available: AtomicBool::new(false),
+            low: AtomicBool::new(false),
         }
     }
 }
@@ -43,11 +51,56 @@ impl AudioBuffer {
         self.available.load(Ordering::Relaxed)
     }
 
-    fn clear(&self) {
-        let mut queue = self.queue.lock().unwrap();
-        queue.frames.clear();
-        queue.reset = true;
+    /// Advisory only. No queue lock or SDL call on the worker's decision path.
+    pub(crate) fn low_reserve(&self) -> bool {
+        self.available() && self.low.load(Ordering::Relaxed)
     }
+
+    fn finish_interval(&self, discard: bool) -> PullHealth {
+        let mut queue = self.queue.lock().unwrap();
+        if discard {
+            queue.frames.clear();
+            queue.reset = true;
+        }
+        queue.active = false;
+        queue.last_request = 0;
+        self.low.store(false, Ordering::Relaxed);
+        queue.pulls
+    }
+
+    fn clear(&self) {
+        self.finish_interval(true);
+    }
+
+    pub(crate) fn begin_session(&self) {
+        self.queue.lock().unwrap().pulls = PullHealth::default();
+    }
+
+    fn pull(&self, queue: &mut Queue, requested: usize, output: &mut Vec<[i16; 2]>) {
+        let supplied = requested.min(queue.frames.len());
+        output.clear();
+        output.extend(queue.frames.drain(..supplied));
+        if !queue.active || requested == 0 {
+            return;
+        }
+        queue.last_request = requested;
+        let low = queue.frames.len() < requested;
+        queue.pulls.requests += 1;
+        queue.pulls.low_after_pull += u64::from(low);
+        queue.pulls.short_pulls += u64::from(supplied < requested);
+        queue.pulls.missing_frames += (requested - supplied) as u64;
+        self.low.store(low, Ordering::Relaxed);
+    }
+}
+
+/// Positive SDL requests while the producer is feeding a continuous interval.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct PullHealth {
+    requests: u64,
+    low_after_pull: u64,
+    short_pulls: u64,
+    missing_frames: u64,
 }
 
 /// Session totals measured by the producer, before SDL device conversion.
@@ -60,6 +113,8 @@ pub(crate) struct AudioHealth {
     dropped_frames: u64,
     peak_frames: u64,
     unavailable_batches: u64,
+    pulls: PullHealth,
+    pub(crate) low_at_step_start: u64,
 }
 
 /// Worker-owned rate conversion and buffering. Reuse the diagnostic's
@@ -89,12 +144,15 @@ impl Mixer {
     }
 
     pub(crate) fn clear(&mut self, buffer: &AudioBuffer) {
-        buffer.clear();
+        self.health.pulls = buffer.finish_interval(true);
         self.guest_silent();
     }
 
     pub(crate) fn deliver(&mut self, buffer: &AudioBuffer, batches: &[AudioBatch]) {
         if batches.is_empty() {
+            if self.started {
+                self.health.pulls = buffer.finish_interval(false);
+            }
             self.guest_silent();
             return;
         }
@@ -105,6 +163,7 @@ impl Mixer {
         for batch in batches {
             let queued = {
                 let mut queue = buffer.queue.lock().unwrap();
+                self.health.pulls = queue.pulls;
                 if !buffer.available() {
                     self.health.unavailable_batches += 1;
                     self.guest_silent();
@@ -135,6 +194,10 @@ impl Mixer {
             self.health.dry_restarts += u64::from(plan.underrun);
             self.health.dropped_frames += self.output.len().saturating_sub(room) as u64;
             self.health.peak_frames = self.health.peak_frames.max(frames.len() as u64);
+            queue.active = true;
+            buffer
+                .low
+                .store(queue.frames.len() < queue.last_request, Ordering::Relaxed);
             self.started = true;
         }
     }
@@ -151,11 +214,9 @@ impl AudioCallback<i16> for Playback {
             return;
         }
         let mut queue = self.buffer.queue.lock().unwrap();
-        let frames = &mut queue.frames;
         let requested_frames = (requested_samples.max(0) as usize) / 2;
-        let count = requested_frames.min(frames.len());
-        self.output.clear();
-        self.output.extend(frames.drain(..count));
+        self.buffer
+            .pull(&mut queue, requested_frames, &mut self.output);
         // SDL fills the remainder with silence if the producer is late.
         if !self.output.is_empty() && stream.put_data_i16(self.output.as_flattened()).is_err() {
             self.buffer.available.store(false, Ordering::Relaxed);
