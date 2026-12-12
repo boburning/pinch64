@@ -113,3 +113,34 @@ fn unchanged_media_are_neither_created_nor_replaced_on_sync() {
         assert!(!profile.join(format!("paks/controller-{port}.mpk")).exists());
     }
 }
+
+#[test]
+fn returning_to_the_original_guest_bytes_does_not_clear_a_conflict() {
+    let scratch = scratch("reverted-conflict");
+    let game = scratch.0.join("game.z64");
+    let profile = scratch.0.join("profile");
+    fs::write(&game, cartridge_bytes(0x30)).unwrap();
+    let hardware = LaunchHardware::default();
+    let (mut session, mut progress) = boot(&game, &profile, hardware, NO_PAKS).unwrap();
+    let path = progress.cartridge.as_ref().unwrap().path.clone();
+    let original = vec![1; 32 * 1024];
+    session
+        .reset_with_save(original.clone().into_boxed_slice())
+        .unwrap();
+    progress.sync(&session).unwrap();
+    let external = vec![2; original.len()];
+    fs::write(&path, &external).unwrap();
+    session
+        .reset_with_save(vec![3; original.len()].into_boxed_slice())
+        .unwrap();
+    assert_eq!(progress.sync(&session).unwrap_err().conflicts, 1);
+    session
+        .reset_with_save(original.clone().into_boxed_slice())
+        .unwrap();
+    assert_eq!(progress.sync(&session).unwrap_err().conflicts, 1);
+    let aside = profile.join("external.sav");
+    fs::rename(&path, &aside).unwrap();
+    progress.sync(&session).unwrap();
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert_eq!(fs::read(aside).unwrap(), external);
+}

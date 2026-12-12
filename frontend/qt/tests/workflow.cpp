@@ -502,9 +502,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QVERIFY(!player.saveConflict());
-    QFile other(preserved);
-    QVERIFY(other.open(QIODevice::ReadOnly));
-    QCOMPARE(other.readAll(), external);
+    QFile externalFile(preserved);
+    QVERIFY(externalFile.open(QIODevice::ReadOnly));
+    QCOMPARE(externalFile.readAll(), external);
     // On Windows SDL opens the disk sink exclusively. Returning Home must
     // release it while the player remains available for another game.
     QVERIFY(nonzeroAudioBytes(pcm) > 0);

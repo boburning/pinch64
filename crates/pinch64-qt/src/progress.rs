@@ -268,6 +268,9 @@ impl SaveFile {
                     || Some(read_file(&self.path, bytes.len())?.as_slice())
                         != self.committed.as_deref()
                 {
+                    // A later guest field can revert to the old baseline before
+                    // retry. Keep checking until the conflict is resolved.
+                    self.retry_sync = true;
                     return Err(FileFailure::Conflict);
                 }
             }
