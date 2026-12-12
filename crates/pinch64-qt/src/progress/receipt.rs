@@ -3,7 +3,7 @@
 //! Qt Copy saves receipts. Verify only the selected medium so that a lost
 //! sibling does not prevent recovery. Never use a receipt entry as a path.
 
-use super::{PORTS, read_file};
+use super::{ImportError, PORTS, read_file};
 use pinch64_host::{previous_save_name, sha256_hex};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -98,22 +98,51 @@ pub(super) fn verify(source: &Path, bytes: &[u8]) -> Option<PathBuf> {
     }
 }
 
-pub(super) fn check_card(source: &Path, bytes: &[u8]) -> Option<()> {
-    let directory = source.parent()?;
+pub(super) fn check_card(source: &Path, bytes: &[u8]) -> Result<(), ImportError> {
+    // The picker can reach an incomplete copy or retained generation
+    // through a directory shortcut. Check both names before taking a slot.
+    check_card_path(source, bytes)?;
+    let resolved = fs::canonicalize(source).map_err(|_| ImportError::Invalid)?;
+    if resolved != source {
+        check_card_path(&resolved, bytes)?;
+    }
+    Ok(())
+}
+
+fn check_card_path(source: &Path, bytes: &[u8]) -> Result<(), ImportError> {
+    let directory = source.parent().ok_or(ImportError::Invalid)?;
     let folder = directory
         .file_name()
         .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let name = source
+        .file_name()
+        .and_then(|s| s.to_str())
         .unwrap_or_default();
+    // 32 KiB SRAM has the same length as a card. Only reserve the
+    // player's digest-based names, never infer a type from raw bytes.
+    if folder.strip_suffix(".sav.previous").is_some_and(is_digest)
+        || name
+            .to_ascii_lowercase()
+            .strip_suffix(".sav")
+            .is_some_and(is_digest)
+    {
+        return Err(ImportError::Cartridge);
+    }
     if folder.ends_with(".mpk.previous") {
-        return (fs::symlink_metadata(directory).ok()?.is_dir()
-            && source == source.with_file_name(previous_save_name(bytes)))
-        .then_some(());
-    }
-    if folder.starts_with("Pinch64-copy-") || regular(&directory.join(NAME)).ok()? {
-        if !card_name(source.file_name()?.to_str()?) {
-            return None;
+        if !fs::symlink_metadata(directory).is_ok_and(|m| m.is_dir())
+            || source != source.with_file_name(previous_save_name(bytes))
+        {
+            return Err(ImportError::Invalid);
         }
-        verify(source, bytes)?;
+    } else if folder.starts_with("pinch64-copy-")
+        || regular(&directory.join(NAME)).map_err(|_| ImportError::Invalid)?
+    {
+        if !card_name(name) {
+            return Err(ImportError::Invalid);
+        }
+        verify(source, bytes).ok_or(ImportError::Invalid)?;
     }
-    Some(())
+    Ok(())
 }

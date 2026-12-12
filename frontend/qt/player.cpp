@@ -444,6 +444,7 @@ QString PlayerModel::createCard()
         return tr("No unused card is available. Close other sessions or use another profile.");
     case PinchCardImport::Unconfirmed:
         return tr("Created card %1, but saving couldn’t be confirmed. Check the profile before trying again.").arg(int(number));
+    case PinchCardImport::Cartridge:
     case PinchCardImport::Invalid:
     case PinchCardImport::Storage:
         break;
@@ -462,6 +463,8 @@ QString PlayerModel::importCard(const QUrl &source)
     switch (pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &number)) {
     case PinchCardImport::Imported:
         return tr("Copied to card %1. Choose Controller Pak on port %1 or insert the card from Pause.").arg(int(number));
+    case PinchCardImport::Cartridge:
+        return tr("This looks like a cartridge save. Choose Import cartridge save… for a recovery copy, or select a Controller Pak file.");
     case PinchCardImport::Invalid:
         return tr("Choose a separate 32 KiB raw Controller Pak file. Keep recovery files unchanged in their original folders. Check read access to the file and profile.");
     case PinchCardImport::Full:

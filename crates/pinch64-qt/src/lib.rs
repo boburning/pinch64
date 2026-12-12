@@ -485,6 +485,7 @@ enum CardImport {
     Full,
     Storage,
     Unconfirmed,
+    Cartridge,
 }
 
 #[unsafe(no_mangle)]
@@ -512,6 +513,7 @@ fn card_result(result: Result<u8, progress::ImportError>, number: &mut u8) -> Ca
             CardImport::Imported
         }
         Err(ImportError::Invalid) => CardImport::Invalid,
+        Err(ImportError::Cartridge) => CardImport::Cartridge,
         Err(ImportError::Full) => CardImport::Full,
         Err(ImportError::Storage) => CardImport::Storage,
         Err(ImportError::Unconfirmed(card)) => {

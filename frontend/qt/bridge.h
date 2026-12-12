@@ -19,7 +19,7 @@ struct PinchText {
 };
 struct PinchKeys { std::uint8_t codes[18]; };
 enum class PinchKeyChange : std::uint32_t { Saved, Invalid, Failed, Unsynced };
-enum class PinchCardImport : std::uint32_t { Imported, Invalid, Full, Storage, Unconfirmed };
+enum class PinchCardImport : std::uint32_t { Imported, Invalid, Full, Storage, Unconfirmed, Cartridge };
 enum class PinchCardSpace : std::uint8_t { Unknown = 253, Blank = 254, Unavailable = 255 };
 PinchCardImport pinch_create_card(PinchText profile, std::uint64_t serial, std::uint8_t *number);
 PinchCardImport pinch_import_card(PinchText profile, PinchText source, std::uint8_t *number);
