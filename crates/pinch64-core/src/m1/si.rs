@@ -181,7 +181,7 @@ impl Port<'_> {
     fn exchange(self, packet: &mut [u8], reply: &[u8; 4]) -> bool {
         match packet[2] {
             1 => {
-                let received = Self::receive(packet, reply);
+                let received = joybus::receive(packet, reply);
                 *self.last_poll = Some(Poll {
                     time: self.time,
                     reply: *reply,
@@ -197,26 +197,13 @@ impl Port<'_> {
                 }
                 let status = self.pak.map_or(2, ControllerPak::status);
                 let address_error = std::mem::take(self.address_error);
-                Self::receive(
+                joybus::receive(
                     packet,
                     &[0x05, 0x00, status | (u8::from(address_error) << 2)],
                 );
             }
         }
         false
-    }
-
-    // For a one-byte command the response starts just after the two
-    // counts and opcode. The controller acts even if the PIF stops
-    // receiving early. A timeout leaves the unwritten suffix intact.
-    fn receive(packet: &mut [u8], reply: &[u8]) -> usize {
-        let requested = packet.len() - 3;
-        let received = requested.min(reply.len());
-        packet[3..3 + received].copy_from_slice(&reply[..received]);
-        if received < requested {
-            packet[1] |= joybus::RX_TIMEOUT;
-        }
-        received
     }
 }
 
