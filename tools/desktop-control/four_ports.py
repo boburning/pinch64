@@ -143,7 +143,8 @@ def run(args, report, directory):
                 try:
                     exercise(session, report)
                 finally:
-                    if session.hello.get("quit_completion") and child.poll() is None:
+                    if (not session.pending and session.hello.get("quit_completion")
+                            and child.poll() is None):
                         # Allow ordinary pad release and endpoint cleanup even on
                         # a failed comparison, a missing capability or cancel.
                         require(session.call("quit")["files"] == [], "unexpected persistence")

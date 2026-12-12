@@ -275,7 +275,10 @@ input or presentation. Missing required protocol capabilities are
 `unsupported`. A guest field budget or the host deadline gives `timed_out`
 with different reasons. Startup or control errors give `error`. All non-pass
 outcomes exit 1. `--timeout` bounds each process in seconds (default 60).
-A stalled desktop is killed and reaped with its private directory removed.
+Cancellation between replies allows an orderly quit. An interrupted exchange
+leaves its result unknown, so the runner closes the connection without another
+request. It kills and reaps a stalled or unfinished desktop and removes its
+private directory. Check `quit_completed` separately from the exit status.
 
 ### Local protocol
 
