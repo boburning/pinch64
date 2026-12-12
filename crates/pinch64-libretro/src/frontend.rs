@@ -751,12 +751,8 @@ fn larger_max(max: (u16, u16), size: (u16, u16)) -> Option<(u16, u16)> {
 /// `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`. They are recorded first, so a
 /// re-entrant `retro_get_system_av_info` during the frontend's driver
 /// reinitialisation already reports them, and restored if the frontend refuses.
-fn announce_av(
-    environment: sys::retro_environment_t,
-    rate: Option<(u32, u16)>,
-    max: (u16, u16),
-) -> bool {
-    let Some(environment) = environment else {
+fn announce_av(current: &mut Callbacks, rate: Option<(u32, u16)>, max: (u16, u16)) -> bool {
+    let Some(environment) = current.environment else {
         return false;
     };
     let previous = (announced_rate(), ANNOUNCED_MAX.load(Ordering::Relaxed));
@@ -770,6 +766,9 @@ fn announce_av(
             (&raw mut info).cast(),
         )
     };
+    // Reinitializing drivers may replace the registered callbacks even
+    // before this run delivers its audio and video.
+    *current = *callbacks();
     if !accepted {
         announce_rate(previous.0);
         ANNOUNCED_MAX.store(previous.1, Ordering::Relaxed);
@@ -1201,9 +1200,7 @@ pub unsafe extern "C" fn retro_run() {
     if let Some(fps) = cadence {
         // As for audio and geometry, reentrant AV queries see the proposal.
         let old = ANNOUNCED_FPS.swap(fps.to_bits(), Ordering::Relaxed);
-        let accepted = announce_av(callbacks.environment, announced_rate(), announced_max());
-        // Driver reinitialization may have replaced the callbacks.
-        callbacks = *self::callbacks();
+        let accepted = announce_av(&mut callbacks, announced_rate(), announced_max());
         if !accepted {
             ANNOUNCED_FPS.store(old, Ordering::Relaxed);
             warn(
@@ -1213,15 +1210,14 @@ pub unsafe extern "C" fn retro_run() {
         }
     }
     if let Some(batch) = audio {
-        let deliver = callbacks.audio_batch.filter(|_| outputs & AUDIO != 0);
-        submit_audio(callbacks.environment, deliver, &batch);
+        submit_audio(&mut callbacks, outputs & AUDIO != 0, &batch);
     }
     // A new frame larger than the announced maximum is presented only once
     // the frontend accepts a maximum that fits it.
     let new = fresh.filter(|&size| match larger_max(announced_max(), size) {
         None => true,
         Some(max) => {
-            let accepted = announce_av(callbacks.environment, announced_rate(), max);
+            let accepted = announce_av(&mut callbacks, announced_rate(), max);
             if !accepted && !REPORTED_SIZE_REFUSAL.swap(true, Ordering::Relaxed) {
                 warn(callbacks.log, SIZE_REFUSED);
             }
@@ -1464,19 +1460,15 @@ fn read_pad(
     }
 }
 
-fn submit_audio(
-    environment: sys::retro_environment_t,
-    audio_batch: sys::retro_audio_sample_batch_t,
-    batch: &AudioBatch,
-) {
+fn submit_audio(current: &mut Callbacks, enabled: bool, batch: &AudioBatch) {
     if batch.samples.is_empty() {
         return;
     }
     let rate = (batch.clock_hz, batch.clocks_per_sample);
     if announced_rate() != Some(rate) && batch.clocks_per_sample != 0 {
-        announce_av(environment, Some(rate), announced_max());
+        announce_av(current, Some(rate), announced_max());
     }
-    let Some(audio_batch) = audio_batch else {
+    let Some(audio_batch) = current.audio_batch.filter(|_| enabled) else {
         return;
     };
     let mut frames = batch.samples.as_flattened();
@@ -1886,6 +1878,12 @@ mod tests {
     static SERIALIZE_SIZE: AtomicUsize = AtomicUsize::new(0);
     static VIDEO_FRAMES: AtomicUsize = AtomicUsize::new(0);
     static AUDIO_FRAMES: AtomicUsize = AtomicUsize::new(0);
+    static INITIAL_AUDIO_FRAMES: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn initial_audio(_: *const i16, frames: usize) -> usize {
+        INITIAL_AUDIO_FRAMES.fetch_add(frames, Ordering::SeqCst);
+        frames
+    }
 
     /// Re-enters the core from inside `SET_SYSTEM_AV_INFO`, as RetroArch 1.18
     /// does while reinitialising its drivers.
@@ -1895,6 +1893,7 @@ mod tests {
                 // SAFETY: test frontend; a writable struct is passed.
                 unsafe {
                     retro_set_environment(Some(environment));
+                    retro_set_audio_sample_batch(Some(audio));
                     let mut info = av_info();
                     retro_get_system_av_info(&raw mut info);
                     ANNOUNCED_SAMPLE_RATE
@@ -2001,6 +2000,8 @@ mod tests {
                     // SAFETY: the core passes a `retro_system_av_info`.
                     let info = unsafe { &*data.cast::<sys::retro_system_av_info>() };
                     ACCEPTED_MAX_WIDTH.store(info.geometry.max_width, Ordering::SeqCst);
+                    // SAFETY: the new driver accepts the negotiated width.
+                    unsafe { retro_set_video_refresh(Some(checked_video)) };
                 } else {
                     REFUSED_AV_INFO.fetch_add(1, Ordering::SeqCst);
                 }
@@ -2009,6 +2010,19 @@ mod tests {
             sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
             | sys::RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
             _ => false,
+        }
+    }
+
+    unsafe extern "C" fn initial_video(
+        data: *const c_void,
+        width: c_uint,
+        height: c_uint,
+        pitch: usize,
+    ) {
+        // Only the replacement driver can display a wider frame.
+        if width <= MAX_WIDTH {
+            // SAFETY: forward the original frontend callback arguments.
+            unsafe { checked_video(data, width, height, pitch) };
         }
     }
 
@@ -2071,7 +2085,7 @@ mod tests {
         // the documented order with valid arguments.
         let announced = unsafe {
             retro_set_environment(Some(negotiating_environment));
-            retro_set_video_refresh(Some(checked_video));
+            retro_set_video_refresh(Some(initial_video));
             retro_set_audio_sample_batch(Some(audio));
             retro_set_input_poll(Some(poll));
             retro_set_input_state(Some(input));
@@ -2608,7 +2622,12 @@ mod tests {
     fn frontend_callbacks_may_reenter_the_core() {
         let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
         // This test's own counts, whatever ran before it.
-        for counter in [&SERIALIZE_SIZE, &VIDEO_FRAMES, &AUDIO_FRAMES] {
+        for counter in [
+            &SERIALIZE_SIZE,
+            &VIDEO_FRAMES,
+            &AUDIO_FRAMES,
+            &INITIAL_AUDIO_FRAMES,
+        ] {
             counter.store(0, Ordering::SeqCst);
         }
         ANNOUNCED_SAMPLE_RATE.store(0, Ordering::SeqCst);
@@ -2619,7 +2638,7 @@ mod tests {
             unsafe {
                 retro_set_environment(Some(environment));
                 retro_set_video_refresh(Some(video));
-                retro_set_audio_sample_batch(Some(audio));
+                retro_set_audio_sample_batch(Some(initial_audio));
                 retro_set_input_poll(Some(poll));
                 retro_set_input_state(Some(input));
                 retro_init();
@@ -2642,6 +2661,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(60))
             .expect("four runs complete: no lock is held across a frontend callback");
         assert_eq!(VIDEO_FRAMES.load(Ordering::SeqCst), 4);
+        assert_eq!(INITIAL_AUDIO_FRAMES.load(Ordering::SeqCst), 0);
         assert!(AUDIO_FRAMES.load(Ordering::SeqCst) > 0);
         assert!(SERIALIZE_SIZE.load(Ordering::SeqCst) > 0);
         // cases/m1-input-video-audio: clock_hz 48,681,818 and 1,521 clocks per sample.
