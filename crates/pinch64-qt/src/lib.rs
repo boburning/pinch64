@@ -203,3 +203,57 @@ extern "C" fn pinch_player_poll(
 ) {
     player.poll(service_io, |view| receive(context, view));
 }
+
+// The adapter keeps a copy for key events. Rust owns defaults, validation,
+// conflicts and profile storage. No Qt enum value enters the profile.
+#[repr(C)]
+struct Keys {
+    codes: [u8; 18],
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_keyboard_load(profile: Text, keys: &mut Keys) -> bool {
+    let loaded = unsafe { profile.path() }
+        .and_then(|path| pinch64_sdl::keyboard::Bindings::load(&path).ok());
+    keys.codes = loaded.unwrap_or_default().0;
+    loaded.is_some()
+}
+
+#[repr(u32)]
+enum KeyChange {
+    Saved,
+    Invalid,
+    Failed,
+    Unsynced,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_keyboard_change(
+    profile: Text,
+    keys: &mut Keys,
+    reset: bool,
+    index: usize,
+    code: u8,
+) -> KeyChange {
+    use pinch64_host::WriteStateError;
+    use pinch64_sdl::keyboard::Bindings;
+
+    let Some(path) = (unsafe { profile.path() }) else {
+        return KeyChange::Failed;
+    };
+    let current = Bindings(keys.codes);
+    let next = if reset {
+        Bindings::default()
+    } else if let Some(next) = current.bind(index, code) {
+        next
+    } else {
+        return KeyChange::Invalid;
+    };
+    let result = match next.save(&path, current) {
+        Ok(()) => KeyChange::Saved,
+        Err(WriteStateError::BeforeReplacement(_)) => return KeyChange::Failed,
+        Err(WriteStateError::DirectorySync(_)) => KeyChange::Unsynced,
+    };
+    keys.codes = next.0;
+    result
+}

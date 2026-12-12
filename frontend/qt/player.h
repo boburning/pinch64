@@ -2,7 +2,9 @@
 #pragma once
 
 #include "bridge.h"
+#include "keyboard.h"
 
+#include <QHash>
 #include <QImage>
 #include <QObject>
 #include <QPointer>
@@ -19,6 +21,8 @@ class PlayerModel final : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_UNCREATABLE("The application owns its player")
+    Q_PROPERTY(QStringList keyLabels READ keyLabels NOTIFY keyLabelsChanged)
+    Q_PROPERTY(QString keyboardWarning READ keyboardWarning CONSTANT)
     Q_PROPERTY(Phase phase READ phase NOTIFY phaseChanged)
     Q_PROPERTY(Pending pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
@@ -63,6 +67,11 @@ public:
 
     PlayerModel(QString profile, QString brand);
     ~PlayerModel() override;
+    int keyBit(int key) const { return m_keyboard.bit(key); }
+    QStringList keyLabels() const { return m_keyboard.labels(); }
+    QString keyboardWarning() const { return m_keyboard.warning(); }
+    Q_INVOKABLE QString bindKey(int index, int key);
+    Q_INVOKABLE QString resetKeys();
     bool ready() const { return bool(m_player); }
     Phase phase() const { return static_cast<Phase>(m_view.phase); }
     Pending pending() const { return static_cast<Pending>(m_view.pending); }
@@ -109,6 +118,7 @@ public:
     void keys(std::uint32_t keys, bool active, bool windowFocused);
 
 signals:
+    void keyLabelsChanged();
     void openRequested();
     void phaseChanged();
     void pendingChanged();
@@ -128,6 +138,7 @@ private:
 
     std::atomic_bool m_frameQueued{false};
     std::unique_ptr<PinchPlayer, decltype(&pinch_player_destroy)> m_player;
+    Keyboard m_keyboard;
     QString m_profile;
     QString m_brand;
     QString m_gameName;
@@ -190,6 +201,6 @@ private:
     void handleKey(QKeyEvent *event, bool pressed);
     PlayerModel *m_player = nullptr;
     QImage m_frame;
-    std::uint32_t m_keys = 0;
+    QHash<quint64, int> m_heldKeys;
     quint64 m_revision = 0;
 };

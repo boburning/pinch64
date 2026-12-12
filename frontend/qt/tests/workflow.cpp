@@ -15,6 +15,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -78,11 +79,47 @@ public:
     }
 
 private slots:
+    void keyboardProfile();
     void playPauseAndReturn();
 
 private:
     void exercise(const QTemporaryDir &profile, const QString &pcm);
 };
+
+void Workflow::keyboardProfile()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    {
+        Keyboard keys(profile.path());
+        QCOMPARE(keys.bit(Qt::Key_X), 8);
+        QCOMPARE(keys.bit(Qt::Key_Enter), 17);
+        QVERIFY(!keys.bind(8, Qt::Key_Escape).isEmpty());
+        QVERIFY(!keys.bind(18, Qt::Key_U).isEmpty());
+        QVERIFY(keys.bind(8, Qt::Key_Enter).isEmpty());
+        QCOMPARE(keys.bit(Qt::Key_Return), 8);
+        QCOMPARE(keys.bit(Qt::Key_X), 17);
+    }
+    Keyboard reopened(profile.path());
+    Keyboard stale(profile.path());
+    QCOMPARE(reopened.bit(Qt::Key_Enter), 8);
+    QCOMPARE(reopened.bit(Qt::Key_X), 17);
+    QVERIFY(reopened.reset().isEmpty());
+    QVERIFY(!stale.bind(8, Qt::Key_Q).isEmpty());
+    QCOMPARE(Keyboard(profile.path()).bit(Qt::Key_X), 8);
+
+    QFile file(profile.filePath(QStringLiteral("keyboard.bin")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QByteArray future = "P64KEY\x02" "<>v^TGFHXCASZIKJL\r";
+    QCOMPARE(file.write(future), future.size());
+    file.close();
+    Keyboard unknown(profile.path());
+    QVERIFY(!unknown.warning().isEmpty());
+    QVERIFY(!unknown.bind(8, Qt::Key_U).isEmpty());
+    QCOMPARE(unknown.bit(Qt::Key_X), 8);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), future);
+}
 
 void Workflow::playPauseAndReturn()
 {
@@ -337,8 +374,43 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(closeControllers));
     player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_VERIFY(visibleFocus(controllers));
+    auto *keyboard = item(window, "keyboardButton");
+    press(keyboard);
+    auto *done = item(window, "closeKeyboard");
+    QTRY_VERIFY(done && visibleFocus(done));
+    // Repeater delegates are visual children. Navigate through the menu.
+    QSet<QQuickItem *> visited;
+    do {
+        visited.insert(window->activeFocusItem());
+        player.controllerCommand(PlayerModel::NextControl);
+        QVERIFY(window->activeFocusItem() && !visited.contains(window->activeFocusItem()));
+    } while (window->activeFocusItem()->objectName() != QStringLiteral("keyboardBinding8"));
+    press(window->activeFocusItem());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(visibleFocus(window->activeFocusItem()));
+    press(window->activeFocusItem());
+    QTest::keyClick(window, Qt::Key_C);
+    QTRY_COMPARE(player.keyBit(Qt::Key_C), 8);
+    QCOMPARE(player.keyBit(Qt::Key_X), 9);
+    QCOMPARE(Keyboard(profile.path()).bit(Qt::Key_C), 8);
+    press(done);
+    QTRY_VERIFY(visibleFocus(keyboard));
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyPress(window, Qt::Key_C);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    QTest::keyRelease(window, Qt::Key_C);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(visibleFocus(resume));
+    press(keyboard);
+    QTRY_VERIFY(visibleFocus(done));
+    press(item(window, "resetKeys"));
+    QTRY_COMPARE(player.keyBit(Qt::Key_X), 8);
+    press(done);
+    QTRY_VERIFY(visibleFocus(keyboard));
+    press(resume);
     QTRY_VERIFY(view->hasActiveFocus());
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);

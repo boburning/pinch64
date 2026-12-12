@@ -24,6 +24,7 @@
 #include <array>
 #include <filesystem>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -53,7 +54,7 @@ struct FrameNode : QSGNode {
 
 PlayerModel::PlayerModel(QString profile, QString brand)
     : m_player(pinch_player_create(this, &PlayerModel::scheduleFrame), pinch_player_destroy),
-      m_profile(std::move(profile)), m_brand(std::move(brand))
+      m_keyboard(profile), m_profile(std::move(profile)), m_brand(std::move(brand))
 {
     m_poll.setInterval(8);
     m_poll.setTimerType(Qt::PreciseTimer);
@@ -556,33 +557,56 @@ bool GameView::windowFocused() const
     return window() && QGuiApplication::focusWindow() == window();
 }
 
+QString PlayerModel::bindKey(int index, int key)
+{
+    if (phase() != Paused || pending() != None)
+        return tr("Pause the game before changing keys.");
+    const auto error = m_keyboard.bind(index, key);
+    emit keyLabelsChanged();
+    return error;
+}
+
+QString PlayerModel::resetKeys()
+{
+    if (phase() != Paused || pending() != None)
+        return tr("Pause the game before changing keys.");
+    const auto error = m_keyboard.reset();
+    emit keyLabelsChanged();
+    return error;
+}
+
 void GameView::sendKeys()
 {
     const bool focused = windowFocused();
     const bool active = m_player && focused && hasActiveFocus()
         && m_player->phase() == PlayerModel::Playing && m_player->pending() == PlayerModel::None;
     if (!active)
-        m_keys = 0;
-    if (m_player)
-        m_player->keys(m_keys, active, focused);
+        m_heldKeys.clear();
+    if (m_player) {
+        std::uint32_t mask = 0;
+        for (int bit : std::as_const(m_heldKeys))
+            mask |= std::uint32_t{1} << bit;
+        m_player->keys(mask, active, focused);
+    }
 }
 
 void GameView::handleKey(QKeyEvent *event, bool pressed)
 {
-    // Modifier shortcuts and native focus traversal belong to Qt controls.
-    static constexpr std::array keys{
-        Qt::Key_Left, Qt::Key_Right, Qt::Key_Down, Qt::Key_Up, Qt::Key_T,
-        Qt::Key_G, Qt::Key_F, Qt::Key_H, Qt::Key_X, Qt::Key_C, Qt::Key_A, Qt::Key_S,
-        Qt::Key_Z, Qt::Key_I, Qt::Key_K, Qt::Key_J, Qt::Key_L, Qt::Key_Return, Qt::Key_Enter
-    };
-    const auto match = std::find(keys.begin(), keys.end(), event->key());
-    if (match == keys.end() || (pressed && (event->modifiers() & ~Qt::KeypadModifier))) {
+    // A modifier change can change the logical key before release. Track
+    // physical presses when available, keeping keypad aliases independent.
+    const quint64 id = event->nativeScanCode()
+        ? (quint64{1} << 32) | event->nativeScanCode()
+        : quint64(event->key()) | (event->modifiers() & Qt::KeypadModifier);
+    const int bit = m_player ? m_player->keyBit(event->key()) : -1;
+    if (pressed ? bit < 0 || (event->modifiers() & ~Qt::KeypadModifier) : !m_heldKeys.contains(id)) {
         event->ignore();
         return;
     }
     if (!event->isAutoRepeat()) {
-        const std::uint32_t bit = std::uint32_t{1} << (match - keys.begin());
-        m_keys = pressed ? m_keys | bit : m_keys & ~bit;
+        if (pressed)
+            m_heldKeys.insert(id, bit);
+        else
+            m_heldKeys.remove(id);
         sendKeys();
     }
     event->accept();

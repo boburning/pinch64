@@ -16,6 +16,10 @@ struct PinchText {
     const std::uint8_t *data;
     std::size_t size;
 };
+struct PinchKeys { std::uint8_t codes[18]; };
+enum class PinchKeyChange : std::uint32_t { Saved, Invalid, Failed, Unsynced };
+bool pinch_keyboard_load(PinchText profile, PinchKeys *);
+PinchKeyChange pinch_keyboard_change(PinchText profile, PinchKeys *, bool reset, std::size_t index, std::uint8_t code);
 struct PinchView {
     std::uint32_t phase;
     std::uint32_t pending;
