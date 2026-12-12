@@ -1245,8 +1245,8 @@ impl Active {
         }
         // Publish the final step even if the guest halted. Keep the Qt
         // notification outside the lock and charge it against any wait.
-        let decision = self.pacer.advance(pace_for(ticks - before));
         let end = Instant::now();
+        let decision = self.pacer.advance_at(pace_for(ticks - before), end);
         output
             .pacing_health
             .step(decision, end.duration_since(start));

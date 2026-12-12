@@ -58,15 +58,13 @@ impl Pacer {
     /// Advance the schedule and return the wait without blocking. This lets
     /// an adapter wait for host commands and its deadline together.
     pub fn next_delay(&mut self, period: Duration) -> Duration {
-        self.advance(period).delay
+        self.advance_at(period, Instant::now()).delay
     }
 
-    /// Like next_delay, also exposing lag hidden by a zero delay.
-    pub fn advance(&mut self, period: Duration) -> PaceDecision {
-        self.advance_at(period, Instant::now())
-    }
-
-    fn advance_at(&mut self, period: Duration, now: Instant) -> PaceDecision {
+    /// Advance using the completion time on the same host clock as the
+    /// schedule. Add the returned delay to this instant to wait until the
+    /// next step without charging intervening work twice.
+    pub fn advance_at(&mut self, period: Duration, now: Instant) -> PaceDecision {
         self.period = period;
         self.next += self.period;
         let late = now.saturating_duration_since(self.next);
