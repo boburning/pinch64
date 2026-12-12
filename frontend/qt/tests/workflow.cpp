@@ -938,6 +938,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Tab);
     auto *clearOverrides = item(window, "clearControllerOverridesButton");
     QTRY_VERIFY(clearOverrides && visibleFocus(clearOverrides));
+    const auto fitsSetup = [&] {
+        const auto rect = clearOverrides->boundingRect();
+        return clearOverrides->parentItem()->boundingRect().contains(clearOverrides->mapRectToItem(clearOverrides->parentItem(), rect))
+            && window->contentItem()->boundingRect().contains(clearOverrides->mapRectToScene(rect));
+    };
+    QTRY_VERIFY(fitsSetup());
     QVERIFY(player.sessionPorts() && player.sessionPaks());
     QTest::keyClick(window, Qt::Key_Space);
     QTRY_COMPARE(player.sessionPorts(), 0u);
@@ -946,7 +952,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.requestedPaks(), configured);
     QVERIFY(player.expansionRequested());
     QVERIFY(player.pauseOnDisconnect());
-    QTRY_VERIFY(visibleFocus(clearOverrides));
+    QTRY_VERIFY(visibleFocus(clearOverrides) && fitsSetup());
     QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(visibleFocus(importButton));
     for (bool accept : {false, true}) {

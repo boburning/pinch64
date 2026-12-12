@@ -921,7 +921,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 Layout.topMargin: Theme.space
-                                text: qsTr("Home choices take priority in this window. Clear controller overrides to use saved connections and Paks for all four ports.")
+                                text: qsTr("Home choices take priority in this window. Clear port overrides to use saved connections and Paks for all four ports.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -956,7 +956,7 @@ ApplicationWindow {
                                 PlayerButton {
                                     id: clearControllerOverridesButton
                                     objectName: "clearControllerOverridesButton"
-                                    text: qsTr("Clear controller overrides")
+                                    text: qsTr("Clear port overrides")
                                     Accessible.description: qsTr("Discard this window’s connection and Pak choices for all four ports. Use saved game settings and profile defaults.")
                                     enabled: window.canOpen
                                     onClicked: window.setupFeedback = window.player.clearControllerOverrides()
