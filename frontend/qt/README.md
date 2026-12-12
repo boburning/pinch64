@@ -275,6 +275,13 @@ The load stays paused and refuses to replace changed or uncommitted cartridge
 or Controller Pak progress. If graphics stop during a load, use **Recover current game** when
 offered to rebuild the live session before attempting another load.
 
+Choose **Restart game…** in **Game progress…** to start over using the
+mounted game without reopening its file. Confirming discards unsaved play
+and keeps cartridge saves, mounted Paks and the temporary state. The game
+stays paused until you resume. If a save is blocked, resolve it before
+restarting. If graphics cannot start after restart, end the session and
+open the game again.
+
 In **Game setup**, choose how each of the four ports appears to the game.
 **Auto** uses the keyboard on port 1 and assigned gamepads on any port.
 **Connected** keeps a controller present with neutral input when no source

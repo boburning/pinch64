@@ -129,6 +129,7 @@ bool pinch_player_resume(PinchPlayer *);
 bool pinch_player_return(PinchPlayer *);
 bool pinch_player_capture_state(PinchPlayer *);
 bool pinch_player_load_state(PinchPlayer *);
+bool pinch_player_restart(PinchPlayer *);
 void pinch_player_keys(PinchPlayer *, std::uint32_t keys, bool active, bool windowFocused);
 void pinch_player_poll(PinchPlayer *, bool serviceIo, void *context, void (*receive)(void *, const PinchView *));
 }

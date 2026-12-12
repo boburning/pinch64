@@ -70,14 +70,14 @@ public:
     Q_ENUM(PakChoice)
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)
-    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing, ChangingPak, CopyingSaves, Recovering };
+    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing, ChangingPak, CopyingSaves, Recovering, Restarting };
     Q_ENUM(Pending)
     enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl };
     Q_ENUM(MenuCommand)
     enum ReportSave { ReportSaved, ReportNeedsJson, ReportAlreadyExists, ReportWriteError };
     Q_ENUM(ReportSave)
     enum StateResult { Idle, Captured, Loaded, CaptureUnavailable, SavePending, ProtectProgress, LoadFailed,
-                       RecoverRenderer, Recovered, ProtectControllerPak, DifferentPaks };
+                       RecoverRenderer, Recovered, ProtectControllerPak, DifferentPaks, Restarted, RestartFailed };
     Q_ENUM(StateResult)
 
     PlayerModel(QString profile, QString brand);
@@ -153,6 +153,7 @@ public:
     Q_INVOKABLE void endSession();
     Q_INVOKABLE void captureState();
     Q_INVOKABLE void loadState();
+    Q_INVOKABLE bool restartGame();
     Q_INVOKABLE QString diagnosticReport(QQuickWindow *window) const;
     Q_INVOKABLE ReportSave saveDiagnostic(const QUrl &file, const QString &report) const;
     Q_INVOKABLE bool swapGamepads(int first, int second, quint32 revision);

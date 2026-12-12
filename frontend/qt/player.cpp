@@ -196,8 +196,10 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         session.insert(QStringLiteral("temporary_state"), QString::fromLatin1(
             QMetaEnum::fromType<StateResult>().valueToKey(stateResult())));
     }
-    const bool stateFailure = stateResult() == LoadFailed || stateResult() == RecoverRenderer;
+    const bool stateFailure = stateResult() == LoadFailed || stateResult() == RecoverRenderer
+        || stateResult() == RestartFailed;
     const auto failure = saveConflict() ? QStringLiteral("save_conflict")
+        : stateResult() == RestartFailed ? QStringLiteral("restart_game")
         : stateFailure ? QStringLiteral("load_state") : QString::fromLatin1(
         issue < problems.size() ? problems[issue] : "unknown");
 
@@ -270,6 +272,8 @@ QString PlayerModel::problem() const
     }
     if (stateResult() == RecoverRenderer)
         return tr("Graphics stopped during loading. Open Game progress to recover your current game.");
+    if (stateResult() == RestartFailed)
+        return tr("Graphics couldn’t start. End the session and open the game again.");
     switch (m_view.problem) {
     case NoProblem: return {};
     case ReadGame: return tr("Pinch64 couldn’t read this file. Check that it’s accessible, then choose it again.");
@@ -651,6 +655,18 @@ void PlayerModel::captureState()
 void PlayerModel::loadState()
 {
     request(m_player && pinch_player_load_state(m_player.get()));
+}
+
+bool PlayerModel::restartGame()
+{
+    if (!m_player || phase() != Paused || pending() != None || saveBlocked())
+        return false;
+    if (!pinch_player_restart(m_player.get())) {
+        poll(false);
+        return false;
+    }
+    request(true);
+    return true;
 }
 
 void PlayerModel::keys(std::uint32_t keys, bool active, bool windowFocused)
