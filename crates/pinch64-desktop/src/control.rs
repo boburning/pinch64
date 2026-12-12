@@ -259,13 +259,14 @@ pub struct Quit {
 }
 
 impl Quit {
-    pub fn complete(mut self, files: Value, failures: &[String]) {
+    pub fn complete(mut self, files: Value, cartridge_save_busy: bool, failures: &[String]) {
         let mut reply = if failures.is_empty() {
             json!({ "id": self.id, "ok": true })
         } else {
             failure(self.id, failures.join("\n"))
         };
         reply["files"] = files;
+        reply["cartridge_save_busy"] = json!(cartridge_save_busy);
         self.client.send(reply);
     }
 }
@@ -500,6 +501,7 @@ pub struct FieldRun<'a> {
     pub image: Option<u64>,
     /// The guest PCM this field's request produced.
     pub audio: GuestAudio,
+    pub cartridge_save_busy: bool,
     /// Each file the session writes, after this field's writes.
     pub files: Value,
 }
@@ -1144,6 +1146,7 @@ impl Control {
             "pacing": run.pacing,
             "rumble": rumble,
             "focus": focus,
+            "cartridge_save_busy": run.cartridge_save_busy,
             "files": files,
         }));
         step.remaining -= 1;
@@ -1302,6 +1305,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
             },
             "host": host_audio_json((view.audio.host)()),
         },
+        "cartridge_save_busy": view.session.machine().cartridge_save_busy(),
         "files": (view.files)(),
     });
     #[cfg(feature = "native-cpu")]

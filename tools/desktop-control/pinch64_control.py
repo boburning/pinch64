@@ -24,7 +24,11 @@ DEFAULT_TIMEOUT = 60.0
 
 
 class ControlError(Exception):
-    """A request the session refused, or a session that went away."""
+    """A refused request or lost session. Only matched failures have a reply."""
+
+    def __init__(self, message, *, reply=None):
+        super().__init__(message)
+        self.reply = reply
 
 
 def read_control_file(path, timeout=DEFAULT_TIMEOUT):
@@ -89,7 +93,7 @@ class Session:
             raise ControlError(f"expected a reply to request {self._next}")
         self.pending = False
         if not reply.get("ok"):
-            raise ControlError(reply.get("error", line.strip()))
+            raise ControlError(reply.get("error", line.strip()), reply=reply)
         return reply
 
     def call(self, op, **fields):
@@ -126,7 +130,13 @@ def run(control_file, scenario, timeout):
             try:
                 reply = session.send(request)
             except ControlError as error:
-                raise ControlError(f"line {number} ({request.get('op')}): {error}") from None
+                if (request.get("op") == "quit" and error.reply is not None
+                        and "files" in error.reply):
+                    # Exit completed even though finalizing an output failed.
+                    print(json.dumps(error.reply), flush=True)
+                raise ControlError(
+                    f"line {number} ({request.get('op')}): {error}", reply=error.reply
+                ) from None
             print(json.dumps(reply), flush=True)
             if request.get("op") == "quit":
                 break

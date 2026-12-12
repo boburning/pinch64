@@ -1602,6 +1602,25 @@ fn saving_probe(revert: bool) -> Vec<u8> {
     rom(code)
 }
 
+/// A guest that starts the VI, issues a FlashRAM chip erase, and polls status.
+fn flash_erase_probe() -> Vec<u8> {
+    let mut code = vi_ntsc(0x2000);
+    code.extend([
+        0x3c08_a801, // lui t0, FlashRAM command port
+        0x3c09_3c00, // lui t1, chip erase setup
+        0xad09_0000, // sw t1, 0(t0)
+        0x3c09_7800, // lui t1, execute erase
+        0xad09_0000, // sw t1, 0(t0)
+        0x3c08_a800, // lui t0, FlashRAM status port
+        0x8d0a_0000, // poll: lw t2, 0(t0)
+        0x1000_fffe, // b poll
+        0,           // delay slot
+    ]);
+    let mut image = rom(code);
+    image[0x3f] = 0x50; // libdragon header extension for Matsushita FlashRAM
+    image
+}
+
 /// A save file of all 0xff whose temporary `.partial` path is blocked by a
 /// directory, so each write fails until the directory is removed.
 fn blocked_save(dir: &Path) -> PathBuf {
@@ -1825,6 +1844,83 @@ fn a_failed_save_write_is_reported_to_the_client_until_it_succeeds() {
     let log = desktop.quit(&mut client);
     assert_eq!(log.matches("cannot write the save").count(), 1, "{log}");
     assert!(log.contains("the save is up to date again"), "{log}");
+}
+
+#[test]
+fn control_reports_flash_erase_progress_through_quit() {
+    let dir = out_dir("desktop-control-flash-erase");
+    let save = dir.join("flash.sav");
+    let seed = vec![0x31; 128 * 1024];
+    std::fs::write(&save, &seed).unwrap();
+    let image = flash_erase_probe();
+    let options = ["--save", save.to_str().unwrap()];
+    let files = json!([{ "file": "save", "path": save, "error": null, "conflict": null }]);
+
+    let mut desktop = Desktop::launch(&dir, "unfinished", &image, &options);
+    let (mut client, _) = desktop.client();
+    let initial = client.ok(json!({ "op": "observe" }));
+    assert_eq!(initial["cartridge_save_busy"], false, "{initial}");
+
+    let step = client.step(1);
+    let field = &step["fields"][0];
+    assert_eq!(field["cartridge_save_busy"], true, "{field}");
+    assert_eq!(field["files"], files);
+    let observe = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observe["cartridge_save_busy"], true, "{observe}");
+    assert_eq!(observe["files"], files);
+    assert_eq!(std::fs::read(&save).unwrap(), seed);
+
+    let quit = client.ok(json!({ "op": "quit" }));
+    assert_eq!(quit["cartridge_save_busy"], true, "{quit}");
+    assert_eq!(quit["files"], files);
+    let log = desktop.wait();
+    assert!(log.contains("unfinished cartridge save"), "{log}");
+    assert_eq!(std::fs::read(&save).unwrap(), seed);
+
+    // An independent output failure must still report the lost operation.
+    let record = dir.join("missing").join("inputs");
+    let mut desktop = Desktop::launch(
+        &dir,
+        "failed-recording",
+        &image,
+        &[
+            "--save",
+            save.to_str().unwrap(),
+            "--record",
+            record.to_str().unwrap(),
+        ],
+    );
+    let (mut client, _) = desktop.client();
+    client.step(1);
+    let quit = client.call(json!({ "op": "quit" }));
+    assert_eq!(quit["ok"], false, "{quit}");
+    assert!(
+        quit["error"]
+            .as_str()
+            .unwrap()
+            .contains(record.to_str().unwrap())
+    );
+    assert_eq!(quit["cartridge_save_busy"], true, "{quit}");
+    assert_eq!(quit["files"], files);
+    desktop.wait_for_exit(1);
+    assert_eq!(std::fs::read(&save).unwrap(), seed);
+
+    let mut desktop = Desktop::launch(&dir, "completed", &image, &options);
+    let (mut client, _) = desktop.client();
+    let step = client.step(30); // The 300 ms erase fits within 30 NTSC fields.
+    assert_eq!(step["fields"][0]["cartridge_save_busy"], true, "{step}");
+    let field = &step["fields"][29];
+    assert_eq!(field["cartridge_save_busy"], false, "{field}");
+    assert_eq!(field["files"], files);
+    let observe = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observe["cartridge_save_busy"], false, "{observe}");
+    assert_eq!(std::fs::read(&save).unwrap(), vec![0xff; seed.len()]);
+
+    let quit = client.ok(json!({ "op": "quit" }));
+    assert_eq!(quit["cartridge_save_busy"], false, "{quit}");
+    assert_eq!(quit["files"], files);
+    let log = desktop.wait();
+    assert!(!log.contains("unfinished cartridge save"), "{log}");
 }
 
 #[test]

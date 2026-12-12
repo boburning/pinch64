@@ -1227,6 +1227,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                             .filter(|image| started && image.field == run - 1)
                             .map(|image| image.serial),
                         audio: guest_audio.clone(),
+                        cartridge_save_busy: session.machine().cartridge_save_busy(),
                         files: files.status(),
                     },
                     readings,
@@ -1255,6 +1256,10 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     // Every file is tried, whichever fails, before a control client's
     // step is answered. A failed write does not change that answer; it
     // fails the session afterwards.
+    let cartridge_save_busy = session.machine().cartridge_save_busy();
+    if cartridge_save_busy {
+        diagnostic!("ending with an unfinished cartridge save; only completed writes can be saved");
+    }
     let mut failures = files.finish(&session);
     match looped {
         // The step in progress is answered, and the trace and recording are
@@ -1291,7 +1296,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     }
     if let Some(request) = quit {
         drop(control);
-        request.complete(files.status(), &failures);
+        request.complete(files.status(), cartridge_save_busy, &failures);
     }
     if !failures.is_empty() {
         return Err(last_failure(failures));

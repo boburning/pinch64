@@ -586,6 +586,15 @@ These are the desktop's own counters, read without waiting on the device.
 They show delivery to SDL, not what reached the speakers: under SDL's `dummy`
 or `disk` drivers, or without pacing, they do not qualify real-time audio.
 
+`cartridge_save_busy` in `observe`, each field of a step and the completed
+`quit` reply reports an accepted EEPROM or FlashRAM operation still in
+progress. This is separate from host file errors. To retain that write,
+step the running guest until the flag clears before quitting. Check for a
+halt and bound the wait. The flag does not cover earlier command setup or
+predict future writes. Older adapters omit it. Exit never advances guest
+time to finish a write. A true flag at exit means the unfinished operation
+was lost, even if `quit` succeeded. The adapter also warns on stderr.
+
 `files` lists each file this session writes, in order: the `--save` file
 (`"file": "save"`), then each Controller Pak or Game Boy save file by its
 controller (`controller_pak_1` to `controller_pak_4`, `game_boy_save_1` to
@@ -621,7 +630,10 @@ and control file cleanup attempt. Playback drain is best effort and skipped
 on unbounded quit. The reply includes final `files` even on failure.
 If a write or flush fails, the reply
 has `"ok": false` and an `error` describing the failures. The run has ended
-and the Python scenario client exits with an error. Allow time for storage
+and the Python scenario client prints that completed reply before exiting
+with an error. In Python, catch `ControlError` and check `error.reply` for
+the matching failure reply. It is `None` without a matched response.
+Allow time for storage
 in the client timeout. A lost reply leaves the outcome unknown. Supervisors
 should still wait for the process and check its exit status. Older adapters
 without this flag acknowledge only receipt of `quit`.
