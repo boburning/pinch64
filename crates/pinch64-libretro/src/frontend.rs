@@ -612,7 +612,7 @@ struct Frontend {
     /// frame is presented. `retro_run` moves it out (not its heap buffer)
     /// while the frontend reads it.
     shown: Vec<u32>,
-    /// Size of `shown`.
+    /// Size of `shown` when it can be replayed on this timeline.
     presented: Option<(u16, u16)>,
     /// Allocations a later scanout outgrew, kept until load, unload or deinit.
     ///
@@ -1041,6 +1041,7 @@ pub unsafe extern "C" fn retro_reset() {
             }
             None => return,
         };
+        state.presented = None;
         state.reported_halt = false;
         rumble
     };
@@ -1149,15 +1150,22 @@ pub unsafe extern "C" fn retro_run() {
     let (shown, (width, height)) = {
         let mut state = frontend();
         let state = &mut *state;
-        if let Some(size) = new {
+        let frame = new.or_else(|| {
+            if state.presented.is_some() {
+                return None;
+            }
+            // No accepted scanout since load, reset or restore. Publish black
+            // through the usual buffers: a frontend may still hold a pointer
+            // from the previous timeline, even across a successful restore.
+            let pixels = (BASE_WIDTH * BASE_HEIGHT) as usize;
+            reserve(pixels, &mut state.pending, &mut state.retired);
+            state.pending.clear();
+            state.pending.resize(pixels, 0);
+            Some((BASE_WIDTH as u16, BASE_HEIGHT as u16))
+        });
+        if let Some(size) = frame {
             std::mem::swap(&mut state.pending, &mut state.shown);
             state.presented = Some(size);
-        } else if state.presented.is_none() {
-            // Nothing was passed since load, so `shown` holds no allocation a
-            // frontend could have kept.
-            state.shown.clear();
-            state.shown.resize((BASE_WIDTH * BASE_HEIGHT) as usize, 0);
-            state.presented = Some((BASE_WIDTH as u16, BASE_HEIGHT as u16));
         }
         let size = state.presented.expect("set above");
         (std::mem::take(&mut state.shown), size)
@@ -1424,6 +1432,7 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         };
         let result = session.restore_state(input);
         if result.is_ok() {
+            state.presented = None;
             state.reported_halt = false;
         }
         result
@@ -2116,6 +2125,62 @@ mod tests {
             .lock()
             .unwrap()
             .push((data.is_null(), width, height, black));
+    }
+
+    #[test]
+    fn reset_and_restore_cannot_replay_scanouts_from_a_later_field() {
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // Run the spin loop before enabling VI. After the blank first field,
+        // the guest scans its own nonzero program words from 0x1000.
+        let mut scanouts = NARROW_THEN_WIDE;
+        // H_VIDEO 128..288, narrower than the nominal black fallback.
+        scanouts[2] = 0x3508_0120;
+        let program: Vec<_> = scanouts[16..20]
+            .iter()
+            .chain(&scanouts)
+            .flat_map(|word| word.to_be_bytes())
+            .collect();
+        FRAMES.lock().unwrap().clear();
+        // SAFETY: single-threaded frontend, live program and correctly sized
+        // snapshot buffers. No frontend callback retains a borrowed slice.
+        unsafe {
+            retro_set_environment(Some(plain_environment));
+            retro_set_video_refresh(Some(recorded_video));
+            retro_init();
+            let game = sys::retro_game_info {
+                path: core::ptr::null(),
+                data: program.as_ptr().cast(),
+                size: program.len(),
+                meta: core::ptr::null(),
+            };
+            assert!(retro_load_game(&raw const game));
+            let mut state = vec![0; retro_serialize_size()];
+            assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+            for _ in 0..12 {
+                retro_run();
+            }
+            // By now the frontend refuses 800-wide frames. A failed restore
+            // must keep replaying the accepted image of this same timeline.
+            assert!(!retro_unserialize(state.as_ptr().cast(), 1));
+            retro_run();
+            retro_reset();
+            for _ in 0..12 {
+                retro_run();
+            }
+            assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
+            retro_run();
+            retro_unload_game();
+            retro_deinit();
+        }
+        let frames = FRAMES.lock().unwrap().clone();
+        let black = (false, BASE_WIDTH, BASE_HEIGHT, true);
+        let visible = (false, 160, 240, false);
+        assert_eq!(frames.len(), 26);
+        assert_eq!(frames[0], black);
+        assert_eq!(frames[11], visible);
+        assert_eq!(frames[12], visible);
+        assert_eq!(frames[24], visible);
+        assert_eq!([frames[13], frames[25]], [black; 2]);
     }
 
     #[test]

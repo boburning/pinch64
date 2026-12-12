@@ -1266,12 +1266,13 @@ fn a_drawing_guest_is_rendered_into_the_software_frame() {
         let state = [0u8; 64];
         assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
     }
-    // After a reset the guest counts again, and the frame passed is still red
-    // (fresh or retained).
+    // After a reset the guest counts again. The new boot repeats the
+    // original presentation sequence, including any initial blank fields.
     FRAMES.lock().unwrap().clear();
     core.reset();
     core.run(RUNS);
     assert_eq!(core.first_word(), 1);
+    assert_eq!(*FRAMES.lock().unwrap(), frames);
     let &(width, height, _, centre) = FRAMES.lock().unwrap().last().unwrap();
     assert_eq!((width, height), (640, 240));
     let [b, g, r, _] = centre.to_le_bytes();
