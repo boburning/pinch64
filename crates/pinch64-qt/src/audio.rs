@@ -268,7 +268,7 @@ impl DeviceOutput {
         if self
             .subsystem
             .as_ref()
-            .is_some_and(|audio| audio.current_audio_driver() == "pulseaudio")
+            .is_some_and(|audio| matches!(audio.current_audio_driver(), "pulseaudio" | "pipewire"))
         {
             self.subsystem = None;
         }

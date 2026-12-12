@@ -1,0 +1,52 @@
+--- a/src/audio/pipewire/SDL_pipewire.c
++++ b/src/audio/pipewire/SDL_pipewire.c
+@@ -405,18 +405,35 @@
+ // Core sync points
+ static void core_events_hotplug_init_callback(void *object, uint32_t id, int seq)
+ {
+-    if (id == PW_ID_CORE && seq == hotplug_init_seq_val) {
+-        // This core listener is no longer needed.
+-        spa_hook_remove(&hotplug_core_listener);
+-
++    // Pinch64: keep listening for a broken server connection after enumeration.
++    if (!hotplug_init_complete && id == PW_ID_CORE && seq == hotplug_init_seq_val) {
+         // Signal that the initial I/O list is populated
+         hotplug_init_complete = true;
+         PIPEWIRE_pw_thread_loop_signal(hotplug_loop, false);
++    }
++}
++
++// Pinch64: a dead server cannot send individual registry removals.
++static void core_events_hotplug_error_callback(void *data, uint32_t id, int seq, int res, const char *message)
++{
++    if (id == PW_ID_CORE && (res == -EPIPE || res == -ECONNRESET)) {
++        struct io_node *node, *temp;
++        spa_list_for_each_safe (node, temp, &hotplug_io_list, link) {
++            io_list_remove(node->id);
++        }
++        if (!hotplug_init_complete) {
++            hotplug_init_complete = true;
++            PIPEWIRE_pw_thread_loop_signal(hotplug_loop, false);
++        }
+     }
+ }
+ 
+ static void core_events_hotplug_info_callback(void *data, const struct pw_core_info *info)
+ {
++    // Pinch64: initialization reads the version outside the loop lock.
++    if (hotplug_init_complete) {
++        return;
++    }
+     if (SDL_sscanf(info->version, "%d.%d.%d", &pipewire_version_major, &pipewire_version_minor, &pipewire_version_patch) < 3) {
+         pipewire_version_major = 0;
+         pipewire_version_minor = 0;
+@@ -451,8 +468,8 @@
+     }
+ }
+ 
+-static const struct pw_core_events hotplug_init_core_events = { PW_VERSION_CORE_EVENTS, .info = core_events_hotplug_info_callback, .done = core_events_hotplug_init_callback };
++static const struct pw_core_events hotplug_init_core_events = { PW_VERSION_CORE_EVENTS, .info = core_events_hotplug_info_callback, .done = core_events_hotplug_init_callback, .error = core_events_hotplug_error_callback };
+ static const struct pw_core_events interface_core_events = { PW_VERSION_CORE_EVENTS, .done = core_events_interface_callback };
+ static const struct pw_core_events metadata_core_events = { PW_VERSION_CORE_EVENTS, .done = core_events_metadata_callback };
+ 
+ static void hotplug_core_sync(struct node_object *node)

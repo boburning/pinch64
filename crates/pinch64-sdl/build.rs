@@ -17,17 +17,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         .arg(&source)
         .status()?;
     assert!(status.success(), "could not stage SDL");
-    let patch = "pulse-default.patch";
-    println!("cargo:rerun-if-changed={patch}");
-    let status = Command::new("git")
-        .current_dir(&source)
-        .env("GIT_CEILING_DIRECTORIES", source.parent().unwrap())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .args(["apply", "--no-index", "--whitespace=error-all"])
-        .arg(Path::new(&env::var_os("CARGO_MANIFEST_DIR").unwrap()).join(patch))
-        .status()?;
-    assert!(status.success(), "recheck SDL PulseAudio patch");
+    for patch in ["pulse-default.patch", "pipewire-disconnect.patch"] {
+        println!("cargo:rerun-if-changed={patch}");
+        let status = Command::new("git")
+            .current_dir(&source)
+            .env("GIT_CEILING_DIRECTORIES", source.parent().unwrap())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .args(["apply", "--no-index", "--whitespace=error-all"])
+            .arg(Path::new(&env::var_os("CARGO_MANIFEST_DIR").unwrap()).join(patch))
+            .status()?;
+        assert!(status.success(), "recheck SDL {patch}");
+    }
 
     let mut config = cmake::Config::new(source);
     config

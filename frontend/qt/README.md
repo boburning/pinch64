@@ -173,6 +173,9 @@ outputs. If PulseAudio retains a removed output alongside other sinks,
 the player allows one second for migration before reconnecting. On Linux,
 failed playback opens retry driver selection so an empty PipeWire server
 or unusable ALSA fallback cannot prevent recovery when PulseAudio returns.
+If the native PipeWire connection breaks, the player releases the
+disconnected devices and retries playback. A temporary gap in requests
+alone does not restart audio.
 
 The worker also owns the shared cartridge session, host pacing,
 renderer and ordinary cartridge save.
