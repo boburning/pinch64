@@ -106,6 +106,22 @@ impl Snapshot {
         cartridge_save_bytes(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())
     }
 
+    /// Compare committed cartridge bytes and programming or erase operations
+    /// already accepted by the save device, including their completion ticks.
+    /// Bus transfers and command setup are guest execution state. This does
+    /// not establish image identity or compare controller accessories.
+    pub fn matches_cartridge_save(&self, machine: &Machine) -> bool {
+        match (&self.cartridge_save, &machine.cartridge_save) {
+            (Some(ParallelSave::Sram(saved)), Some(ParallelSave::Sram(live))) => saved == live,
+            (Some(ParallelSave::Flash(saved)), Some(ParallelSave::Flash(live))) => {
+                saved.same_progress(live)
+            }
+            (None, None) => matches!((&self.cartridge_si, &machine.cartridge_si),
+                (Some(saved), Some(live)) if saved.same_eeprom_progress(live)),
+            _ => false,
+        }
+    }
+
     /// Whether both cartridge machines have matching Pak hardware and
     /// Game Boy ROMs on every port. Storage bindings belong to the adapter.
     pub fn matches_cartridge_paks(&self, machine: &Machine) -> bool {

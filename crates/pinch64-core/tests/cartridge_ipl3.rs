@@ -1087,6 +1087,7 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
         x: -93,
         y: 70,
     }));
+    let erased = first.snapshot();
     let before_commit = first.run(RunRequest {
         stop_at: Some(busy),
         ..request
@@ -1107,7 +1108,13 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
     );
 
     let mut replay = Machine::new(VirtualAddress(0));
-    replay.restore(&first.snapshot());
+    let programming = first.snapshot();
+    assert_eq!(erased.cartridge_save_bytes(), first.cartridge_save_bytes());
+    assert!(!erased.matches_cartridge_save(&first));
+    replay.restore(&erased);
+    assert!(!programming.matches_cartridge_save(&replay));
+    replay.restore(&programming);
+    assert!(programming.matches_cartridge_save(&replay));
     assert!(first.set_controller(ControllerState::default()));
     assert!(replay.set_controller(ControllerState::default()));
     let first_run = first.run(request);

@@ -292,7 +292,14 @@ current session. It is stored in memory and clears when the session ends.
 The first save is immediate. To replace it, choose **Replace temporary
 state…** and confirm **Replace state**. Cancel keeps the previous point.
 The load stays paused and refuses to replace changed or uncommitted cartridge
-or Controller Pak progress. If graphics stop during a load, use **Recover current game** when
+or Controller Pak progress. Even with identical save bytes, a load is
+blocked if it would discard, introduce or change an EEPROM write or a
+FlashRAM program or erase operation already accepted by the cartridge.
+Resume to let a live operation finish. Save a new temporary state to keep
+the resulting progress. This check starts when the save device accepts the
+operation. Earlier bus transfers and command setup rewind with gameplay.
+
+If graphics stop during a load, use **Recover current game** when
 offered to rebuild the live session before attempting another load.
 
 Choose **Restart game…** in **Game progress…** to start over using the

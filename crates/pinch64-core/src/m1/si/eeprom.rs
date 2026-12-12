@@ -14,14 +14,14 @@ const NO_RESPONSE: u8 = 0x80;
 const BLOCK_BYTES: usize = 8;
 const WRITE_TICKS: u64 = (crate::m1::CPU_HZ * 6 / 1_000) as u64;
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 struct Write {
     due: GuestTime,
     block: u8,
     bytes: [u8; BLOCK_BYTES],
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub(super) struct Eeprom {
     bytes: Box<[u8]>,
     pending: Option<Write>,

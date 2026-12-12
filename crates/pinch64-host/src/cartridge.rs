@@ -144,6 +144,13 @@ impl CartridgeSnapshot {
         self.machine.cartridge_save_bytes()
     }
 
+    /// Whether loading would preserve committed cartridge bytes and any
+    /// programming or erase operation accepted by the save device. Image,
+    /// hardware and accessory compatibility are separate restore checks.
+    pub fn matches_save(&self, session: &CartridgeSession) -> bool {
+        self.machine.matches_cartridge_save(&session.machine)
+    }
+
     /// Controller 1's memory Pak contents included in the checkpoint.
     pub fn controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         self.machine.cartridge_controller_pak()

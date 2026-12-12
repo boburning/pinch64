@@ -1527,7 +1527,7 @@ impl Active {
         if self.save_blocked {
             return StateResult::SavePending;
         }
-        if self.session.save() != state.save() {
+        if !state.matches_save(&self.session) {
             return StateResult::ProtectProgress;
         }
         if *paks != PakChoice::installed(&self.session) || *cards != self.progress.cards() {
@@ -1945,6 +1945,8 @@ fn content_problem(error: content::Error) -> Problem {
 
 #[cfg(test)]
 mod presence_tests;
+#[cfg(test)]
+mod progress_tests;
 
 #[cfg(test)]
 mod tests {
