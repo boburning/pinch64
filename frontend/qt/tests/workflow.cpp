@@ -489,15 +489,29 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(object.value("scope").toString(), QStringLiteral("pinch64-qt-player"));
     QCOMPARE(object.value("outcome").toString(), QStringLiteral("error"));
     QCOMPARE(object.value("failure_category").toString(), QStringLiteral("write_save"));
-    QCOMPARE(object.value("session").toObject().value("active_memory_mib").toInt(), 4);
-    QVERIFY(object.value("session").toObject().value("save_blocked").toBool());
-    const auto audio = object.value("session").toObject().value("audio_producer").toObject();
+    const auto session = object.value("session").toObject();
+    QCOMPARE(session.value("active_memory_mib").toInt(), 4);
+    QVERIFY(session.value("save_blocked").toBool());
+    const auto audio = session.value("audio_producer").toObject();
     QVERIFY(audio.value("batches").toInteger() > 0);
     QVERIFY(audio.value("peak_queued_frames").toInteger() > 0);
     QVERIFY(audio.value("peak_queued_frames").toInteger() <= 12000);
     QVERIFY(audio.value("unavailable_batches").toInteger(-1) >= 0);
     QVERIFY(audio.value("dry_restarts").toInteger(-1) >= 0);
     QVERIFY(audio.value("dropped_frames").toInteger(-1) >= 0);
+    const auto pacing = session.value("worker_pacing").toObject();
+    QCOMPARE(pacing.size(), 7);
+    for (const auto *key : {"requests", "late_requests", "rebases", "max_late_ns", "work_ns",
+                           "requested_wait_ns", "elapsed_wait_ns"}) {
+        QVERIFY2(pacing.value(QLatin1StringView(key)).toInteger(-1) >= 0, key);
+    }
+    const auto requests = pacing.value("requests").toInteger();
+    const auto lateRequests = pacing.value("late_requests").toInteger();
+    QVERIFY(player.fields() > 0);
+    QVERIFY(qulonglong(requests) >= player.fields());
+    QVERIFY(requests >= lateRequests);
+    QVERIFY(lateRequests >= pacing.value("rebases").toInteger());
+    QVERIFY(pacing.value("work_ns").toInteger() > 0);
     QFile executable(QCoreApplication::applicationFilePath());
     QVERIFY(executable.open(QIODevice::ReadOnly));
     const auto buildHash = QCryptographicHash::hash(executable.readAll(), QCryptographicHash::Sha256).toHex();
@@ -524,6 +538,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.phase(), PlayerModel::Paused);
     player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
+    const auto reopenedReport = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
+    QCOMPARE(reopenedReport.value("session").toObject().value("worker_pacing").toObject(), pacing);
     player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_VERIFY(visibleFocus(diagnostics));
     QCOMPARE(player.phase(), PlayerModel::Paused);
@@ -550,6 +566,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QVERIFY(!player.saveConflict());
+    const auto homeReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+    QVERIFY(!homeReport.value("session").toObject().contains("worker_pacing"));
     QFile externalFile(preserved);
     QVERIFY(externalFile.open(QIODevice::ReadOnly));
     QCOMPARE(externalFile.readAll(), external);

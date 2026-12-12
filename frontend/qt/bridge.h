@@ -30,6 +30,15 @@ struct PinchAudioHealth {
     std::uint64_t peakFrames;
     std::uint64_t unavailableBatches;
 };
+struct PinchPacingHealth {
+    std::uint64_t requests;
+    std::uint64_t lateRequests;
+    std::uint64_t rebases;
+    std::uint64_t maxLateNs;
+    std::uint64_t workNs;
+    std::uint64_t requestedWaitNs;
+    std::uint64_t elapsedWaitNs;
+};
 struct PinchView {
     std::uint32_t phase;
     std::uint32_t pending;
@@ -42,6 +51,7 @@ struct PinchView {
     std::uint8_t saveDigest[32];
     bool audioUnavailable;
     PinchAudioHealth audioHealth;
+    PinchPacingHealth pacingHealth;
     bool frameChanged;
     bool expansionRequested;
     bool expansionActive;

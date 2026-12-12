@@ -254,6 +254,18 @@ report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure
 category. It omits game names, private paths, and game and save bytes.
 
+The diagnostic report’s `worker_pacing` section counts guest execution
+requests, including requests that produce no field. `late_requests` counts
+finishes past the cumulative guest-time deadline. `max_late_ns` includes
+lag before a restart of the schedule (`rebases`), which occurs beyond four
+current request periods. `work_ns` measures wall time in those steps,
+including rendering, save synchronization, output handoff and any stalls.
+`requested_wait_ns` and `elapsed_wait_ns` total the positive timeouts and
+actual time spent waiting for a command or the next step. A command can
+shorten the wait and host scheduling can extend it. Paused idle time and
+opening a game are excluded. Totals last until the session ends. These
+worker deadlines do not measure display presentation or input latency.
+
 During a game, the diagnostic report includes the session’s `audio_producer`
 totals. `batches` counts processed guest audio batches. `unavailable_batches`
 counts those skipped because the output was unavailable or reset during

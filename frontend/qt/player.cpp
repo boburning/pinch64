@@ -145,6 +145,16 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("peak_queued_frames"), qint64(audio.peakFrames)},
             {QStringLiteral("unavailable_batches"), qint64(audio.unavailableBatches)},
         });
+        const auto &pacing = m_view.pacingHealth;
+        session.insert(QStringLiteral("worker_pacing"), QJsonObject{
+            {QStringLiteral("requests"), qint64(pacing.requests)},
+            {QStringLiteral("late_requests"), qint64(pacing.lateRequests)},
+            {QStringLiteral("rebases"), qint64(pacing.rebases)},
+            {QStringLiteral("max_late_ns"), qint64(pacing.maxLateNs)},
+            {QStringLiteral("work_ns"), qint64(pacing.workNs)},
+            {QStringLiteral("requested_wait_ns"), qint64(pacing.requestedWaitNs)},
+            {QStringLiteral("elapsed_wait_ns"), qint64(pacing.elapsedWaitNs)},
+        });
         session.insert(QStringLiteral("active_paks"), accessories(installedPaks()));
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
         session.insert(QStringLiteral("cartridge_save"), cartridgeSave());
