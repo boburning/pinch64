@@ -385,6 +385,9 @@ unsafe extern "C" fn pinch_import_card(profile: Text, source: Text, number: &mut
         Err(ImportError::Invalid) => CardImport::Invalid,
         Err(ImportError::Full) => CardImport::Full,
         Err(ImportError::Storage) => CardImport::Storage,
-        Err(ImportError::Unconfirmed) => CardImport::Unconfirmed,
+        Err(ImportError::Unconfirmed(card)) => {
+            *number = card;
+            CardImport::Unconfirmed
+        }
     }
 }

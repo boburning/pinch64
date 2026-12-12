@@ -35,7 +35,7 @@ pub(crate) enum ImportError {
     Invalid,
     Full,
     Storage,
-    Unconfirmed,
+    Unconfirmed(u8),
 }
 
 #[derive(Debug, Default)]
@@ -116,8 +116,11 @@ pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportErr
         match create_owned_state(&paths.data, &bytes) {
             Ok(()) => return Ok((card + 1) as u8),
             Err(WriteStateError::BeforeReplacement(error))
-                if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(WriteStateError::DirectorySync(_)) => return Err(ImportError::Unconfirmed),
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&paths.data).is_ok() => {}
+            Err(WriteStateError::DirectorySync(_)) => {
+                return Err(ImportError::Unconfirmed((card + 1) as u8));
+            }
             Err(WriteStateError::BeforeReplacement(_)) => return Err(ImportError::Storage),
         }
     }
@@ -696,6 +699,20 @@ mod tests {
         assert_eq!(import_card(&profile, &source), Ok(2));
         assert_eq!(import_card(&profile, &source), Err(ImportError::Full));
         assert_eq!(fs::read(&second).unwrap(), expected);
+    }
+
+    #[test]
+    fn blocked_import_stage_reports_storage_instead_of_full() {
+        let scratch = scratch("import-stage");
+        let source = scratch.0.join("backup.mpk");
+        fs::write(&source, [0x52; CONTROLLER_PAK_BYTES]).unwrap();
+        let first = SavePaths::pak(&scratch.0, 0).data;
+        fs::create_dir_all(first.with_added_extension("partial")).unwrap();
+        for card in 1..PORTS {
+            fs::write(SavePaths::pak(&scratch.0, card).data, b"occupied").unwrap();
+        }
+        assert_eq!(import_card(&scratch.0, &source), Err(ImportError::Storage));
+        assert!(!first.exists());
     }
 
     #[test]

@@ -305,11 +305,11 @@ QString PlayerModel::importCard(const QUrl &source)
     case PinchCardImport::Imported:
         return tr("Copied to card %1. Choose Controller Pak on port %1 or insert the card from Pause.").arg(int(number));
     case PinchCardImport::Invalid:
-        return tr("Choose a readable 32 KiB raw Controller Pak file outside the active cards.");
+        return tr("Choose a separate 32 KiB raw Controller Pak file. Check read access to the file and profile.");
     case PinchCardImport::Full:
         return tr("No unused card is available. Close other sessions or use another profile.");
     case PinchCardImport::Unconfirmed:
-        return tr("The card was copied, but saving couldn’t be confirmed. Check the profile before trying again.");
+        return tr("Copied to card %1, but saving couldn’t be confirmed. Check the profile before trying again.").arg(int(number));
     case PinchCardImport::Storage:
         break;
     }
