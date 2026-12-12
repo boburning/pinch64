@@ -515,6 +515,22 @@ No raw pixels are added to the report. Hashing large ranges costs host time.
 A `no_field` or `halted` request never repeats a previous probe. Without the
 option the v2 report is unchanged.
 
+Add `--render --rdp-draws` to compare that address with the submitted
+work. Every request (even `no_field` or `halted`) then includes `rdp_draws`.
+Its `targets` list groups `triangles`, `texture_rectangles` (including flipped)
+and `fill_rectangles` by pixel-aligned `physical` color base before wrapping,
+pixel `width` and renderer `bytes_per_pixel`. The color binding persists
+between requests. Counts start fresh each request and cover only commands
+accepted by the renderer. The first 16 distinct targets drawn to are listed
+in order of first use. `omitted` counts draws to further targets and
+`unassigned` counts draws without a known binding.
+
+Look back over preceding requests for a draw to the displayed buffer.
+VI_ORIGIN can point inside an image, and the guest can display an earlier
+image while drawing the next. Clipped commands still count. CPU writes,
+pixel coverage, completion and actual memory changes cannot be inferred
+from command counts alone.
+
 Each field request also drains the guest audio the AI read from RDRAM during
 it, before any host resampling. A request with captured audio reports its
 frame count, the AI clock (`clock_hz`) and `clocks_per_sample` (DACRATE + 1)

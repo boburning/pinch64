@@ -99,6 +99,7 @@ pub struct Renderer {
     /// on all three. Cleared while an exchange that can fail midway is in progress.
     synced: bool,
     targets: WriteTargets,
+    draws: Option<Box<crate::RdpDraws>>,
     frame: Option<Scanout>,
 }
 
@@ -123,8 +124,19 @@ impl Renderer {
             hidden_masked: vec![0; bytes / 2],
             synced: false,
             targets: WriteTargets::default(),
+            draws: None,
             frame: None,
         })
+    }
+
+    /// Start a fresh submitted-draw count for this renderer. Rebuilding
+    /// the renderer discards diagnostics along with the old instance.
+    pub fn enable_draw_counts(&mut self) {
+        self.draws = Some(Box::default());
+    }
+
+    pub(crate) fn take_draw_counts(&mut self) -> Option<crate::RdpDraws> {
+        self.draws.as_deref_mut().map(std::mem::take)
     }
 
     pub(crate) fn rdram_bytes(&self) -> usize {
@@ -376,6 +388,9 @@ impl Renderer {
         for command in &capture.commands {
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
+            if let Some(draws) = &mut self.draws {
+                draws.observe((command[0] >> 24) & 0x3f, self.targets.color);
+            }
         }
         Ok(self.targets.take(self.rdram.len()))
     }

@@ -20,6 +20,8 @@ mod audio;
 mod cartridge;
 #[cfg(feature = "archive-content")]
 pub mod content;
+#[cfg(feature = "rdp")]
+mod draws;
 pub mod game_boy_save;
 mod input;
 mod pacing;
@@ -35,6 +37,8 @@ pub use cartridge::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
     CartridgeSnapshot, ControllerPak, GUEST_TICKS_PER_SECOND, Halt, LaunchHardware, RestoreError,
 };
+#[cfg(feature = "rdp")]
+pub use draws::{DrawTarget, RdpDraws};
 pub use input::{StickTravel, gameplay_input};
 pub use pacing::{PaceDecision, Pacer, pace_for};
 pub use pak_space::{PakSpace, pak_space};

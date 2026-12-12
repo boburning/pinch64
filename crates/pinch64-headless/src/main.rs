@@ -107,6 +107,9 @@ enum CartridgeAction {
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
         render: bool,
+        /// Count submitted draw commands by color image per request.
+        #[arg(long, requires = "render")]
+        rdp_draws: bool,
         /// After the last request, report the SHA-256 of this guest physical
         /// range, written PHYSICAL:LENGTH (hexadecimal with 0x, or decimal).
         /// RDRAM is read as devices see it: dirty CPU data-cache lines are
@@ -267,6 +270,7 @@ fn main() -> ExitCode {
                     #[cfg(feature = "native-cpu")]
                     engine,
                     render,
+                    rdp_draws,
                     memory,
                     vi_memory,
                     scanout,
@@ -283,6 +287,7 @@ fn main() -> ExitCode {
                     #[cfg(feature = "native-cpu")]
                     native_cpu: matches!(engine, FieldEngine::Native),
                     render,
+                    rdp_draws,
                     memory: &memory,
                     vi_memory,
                     scanout: scanout.as_ref(),

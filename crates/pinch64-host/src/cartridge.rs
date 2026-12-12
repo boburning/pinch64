@@ -885,6 +885,12 @@ impl CartridgeSession {
         self.recover_renderer_with(Renderer::rebuild)
     }
 
+    /// Drain successful command submissions since enabling counts or the
+    /// previous drain. Returns None without a live counting renderer.
+    pub fn take_rdp_draws(&mut self) -> Option<crate::RdpDraws> {
+        self.renderer.as_mut()?.take_draw_counts()
+    }
+
     /// The device attached to the live renderer. A retained recovery frame
     /// does not imply an attached device while a renderer rebuild is pending.
     pub fn renderer_device(&self) -> Option<&pinch64_rdp::DeviceInfo> {
