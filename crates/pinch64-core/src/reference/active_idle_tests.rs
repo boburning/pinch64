@@ -547,8 +547,10 @@ fn local_rsp_prefix_carries_a_faulting_tick_through_ordinary_retry() {
 }
 
 /// Owed stall ticks with a local RSP: the reference projects the RSP through
-/// the stall window, and the integer IR engine steps each tick. From every
-/// start phase they agree after a fault, a BREAK stop and the retry.
+/// the stall window, and the integer IR engine steps each tick. The first
+/// stall tick is stepped while the device deadline is unknown, so the windows
+/// start at ticks 31 to 33, one of each RSP clock phase. They agree after a
+/// fault, a BREAK stop and the retry, and a fault on an event's tick wins.
 #[test]
 fn stalled_cpu_carries_local_rsp_stops_and_faults_like_stepped_ticks() {
     const UNKNOWN: u32 = 0xfc00_0000; // Unassigned primary opcode, outside COP0.
@@ -559,6 +561,7 @@ fn stalled_cpu_carries_local_rsp_stops_and_faults_like_stepped_ticks() {
         0x2421_0001, // addiu $1, $1, 1
         0xac01_0004, // sw $1, 4($0)
     ];
+    let run_engine_reference = |machine: &mut Machine, request| machine.run(request);
     for stop in [UNKNOWN, BREAK] {
         for start in 30..33 {
             let microcode: Vec<u32> = body.into_iter().chain([stop, 0, 0]).collect();
@@ -568,7 +571,8 @@ fn stalled_cpu_carries_local_rsp_stops_and_faults_like_stepped_ticks() {
             machine.cpu_stall = Some(crate::cpu_stall::CpuStall { pending: 40 });
             let label = format!("stop {stop:#x}, start {start}");
 
-            let [mut control, mut candidate] = variants(&machine.snapshot());
+            let snapshot = machine.snapshot();
+            let [mut control, mut candidate] = variants(&snapshot);
             for budget in [1, 3] {
                 let skipped = run(&mut candidate, budget);
                 let stepped = run_unbatched(&mut control, request(budget));
@@ -588,10 +592,36 @@ fn stalled_cpu_carries_local_rsp_stops_and_faults_like_stepped_ticks() {
                 assert_eq!(candidate.cpu_stall, control.cpu_stall, "{label}");
                 assert_eq!(candidate.state_digest(), control.state_digest(), "{label}");
             }
-            // The stall window ran the RSP locally up to its stop.
-            assert!(candidate.stall_ticks_skipped() >= 5, "{label}");
             let rsp = candidate.rsp.as_ref().unwrap();
-            assert_eq!(rsp.read_local_word(PhysicalAddress(0x0400_0004)), Some(12));
+            assert_eq!(
+                rsp.read_local_word(PhysicalAddress(0x0400_0004)),
+                Some(12),
+                "{label}"
+            );
+            if stop != UNKNOWN {
+                continue;
+            }
+            // The owed faulting tick keeps the RSP from being local-ready, so
+            // every skipped tick came from the local window.
+            assert!(candidate.stall_ticks_skipped() >= 5, "{label}");
+            // An event due at the faulting tick: the fault still ends the
+            // request, because the window breaks with it before the boundary.
+            let fault_at = control.cpu.time;
+            let [mut control, mut candidate] = variants(&snapshot);
+            let at_fault = RunRequest {
+                event_at: Some(fault_at),
+                ..request(u64::MAX)
+            };
+            let skipped = run_engine_reference(&mut candidate, at_fault);
+            assert_eq!(skipped, run_unbatched(&mut control, at_fault), "{label}");
+            assert!(
+                matches!(
+                    skipped.exit,
+                    ExecutionExit::RspUnsupportedInstruction { .. }
+                ),
+                "{label}: {skipped:?}"
+            );
+            assert_eq!(candidate.state_digest(), control.state_digest(), "{label}");
         }
     }
 }
