@@ -1,6 +1,14 @@
 --- a/video_interface.cpp
 +++ b/video_interface.cpp
-@@ -1351,31 +1351,31 @@
+@@ -26,6 +26,7 @@
+ #include "luts.hpp"
+ #include "bitops.hpp"
+ #include <cmath>
++#include <new>
+ 
+ #ifndef PARALLEL_RDP_SHADER_DIR
+ #include "shaders/slangmosh.hpp"
+@@ -1351,31 +1352,31 @@
  		divot_image = std::move(aa_image);
  
  	// Scale pass
@@ -40,3 +48,16 @@
  	{
  		cmd->image_barrier(*scale_image, src_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
  		                   layout_to_stage(src_layout), layout_to_access(src_layout),
+@@ -1420,6 +1421,12 @@
+ 	}
+ 
+ 	device->submit(cmd);
++
++	// Blank fields returned before recording the scale pass. A missing
++	// target here means allocation failed, not a successful blank scanout.
++	if (!scale_image)
++		throw std::bad_alloc{};
++
+ 	scanout = std::move(scale_image);
+ 	frame_count++;
+ 	return scanout;

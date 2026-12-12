@@ -564,6 +564,9 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   downscaling and deinterlacing independently so the existing shader
   reconstructs full height with the current field's sampling offset. It
   needs no previous field. Progressive output keeps its original pass order.
+  A missing final render target after recording the scale pass reaches the
+  shim's allocation error after command submission. Valid blank fields
+  return earlier.
   Recheck both parities and progressive return in `vi_scanout` on pin
   changes. Remove the patch when upstream runs that pass at native scale.
 - **VI staging allocation.** The pinned scanout helper can receive an empty
