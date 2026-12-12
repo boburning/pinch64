@@ -123,6 +123,72 @@ fn signed_arithmetic_overflow_preserves_destination_and_does_not_retire() {
     }
 }
 
+fn check_arithmetic(
+    word: u32,
+    left: u64,
+    right: u64,
+    expected: Option<i64>,
+) -> proptest::test_runner::TestCaseResult {
+    let (exit, retired, pc, destination) = match expected {
+        Some(value) => (ExecutionExit::BudgetExhausted, 1, ENTRY + 20, value as u64),
+        None => (ExecutionExit::ArithmeticOverflowDelivered, 0, VECTOR, 42),
+    };
+    let program = [SET_UP.as_slice(), &[word]].concat();
+    for use_ir in [false, true] {
+        let mut machine = load(&program, &READ_COP0, left, right);
+        prop_assert_eq!(run(&mut machine, 4).retired, 4);
+        let before = machine.observe_cpu();
+        let expected_run = RunReport { exit, retired };
+        if use_ir {
+            let accelerated = run_ir(&mut machine, 1);
+            prop_assert_eq!(accelerated.run, expected_run, "opcode {:08x}", word);
+            prop_assert_eq!(accelerated.ir_retired, retired);
+        } else {
+            prop_assert_eq!(run(&mut machine, 1), expected_run, "opcode {:08x}", word);
+        }
+        let cpu = machine.observe_cpu();
+        prop_assert_eq!(
+            cpu.register(2),
+            Some(destination),
+            "opcode {:08x}, IR {}",
+            word,
+            use_ir
+        );
+        prop_assert_eq!(cpu.pc, VirtualAddress(pc));
+        prop_assert_eq!(cpu.time.ticks(), before.time.ticks() + retired);
+        if retired == 0 {
+            prop_assert_eq!(run(&mut machine, 4).retired, 4);
+            let handler = machine.observe_cpu();
+            prop_assert_eq!(handler.register(3), Some(12 << 2)); // Cause.ExcCode
+            prop_assert_eq!(handler.register(4), Some(ENTRY + 16)); // EPC
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn signed_immediates_reach_and_cross_each_overflow_boundary() {
+    // NEC ADDI/DADDI sign-extend the 16-bit immediate. Solve for the
+    // source that lands exactly on the limit, then move one step past it.
+    // Exercise each magnitude bit in both directions and the two extremes.
+    let immediates = (0..15)
+        .flat_map(|bit| [1_i16 << bit, -(1_i16 << bit)])
+        .chain([i16::MIN, i16::MAX, -0x1234]);
+    for immediate in immediates {
+        let step = i64::from(immediate.signum());
+        for (opcode, min, max) in [
+            (0x2122_0000, i64::from(i32::MIN), i64::from(i32::MAX)),
+            (0x6122_0000, i64::MIN, i64::MAX),
+        ] {
+            let word = opcode | u32::from(immediate as u16);
+            let limit = if step < 0 { min } else { max };
+            let left = limit - i64::from(immediate);
+            check_arithmetic(word, left as u64, 0, Some(limit)).unwrap();
+            check_arithmetic(word, (left + step) as u64, 0, None).unwrap();
+        }
+    }
+}
+
 #[test]
 fn generated_doubleword_arithmetic_traps_only_outside_the_signed_range() {
     fn operand() -> impl Strategy<Value = i64> {
@@ -147,34 +213,12 @@ fn generated_doubleword_arithmetic_traps_only_outside_the_signed_range() {
                 // NEC DADD/DSUB trap if their mathematical result does not
                 // fit in a signed doubleword. Widen first so host overflow
                 // cannot decide what the guest should observe.
-                let (exit, retired, pc, destination) = match i64::try_from(mathematical) {
-                    Ok(value) => (ExecutionExit::BudgetExhausted, 1, ENTRY + 20, value as u64),
-                    Err(_) => (ExecutionExit::ArithmeticOverflowDelivered, 0, VECTOR, 42),
-                };
-                let program = [SET_UP.as_slice(), &[word]].concat();
-                for use_ir in [false, true] {
-                    let mut machine = load(&program, &READ_COP0, left as u64, right as u64);
-                    prop_assert_eq!(run(&mut machine, 4).retired, 4);
-                    let before = machine.observe_cpu();
-                    let expected_run = RunReport { exit, retired };
-                    if use_ir {
-                        let accelerated = run_ir(&mut machine, 1);
-                        prop_assert_eq!(accelerated.run, expected_run, "opcode {:08x}", word);
-                        prop_assert_eq!(accelerated.ir_retired, retired);
-                    } else {
-                        prop_assert_eq!(run(&mut machine, 1), expected_run, "opcode {:08x}", word);
-                    }
-                    let cpu = machine.observe_cpu();
-                    prop_assert_eq!(cpu.register(2), Some(destination));
-                    prop_assert_eq!(cpu.pc, VirtualAddress(pc));
-                    prop_assert_eq!(cpu.time.ticks(), before.time.ticks() + retired);
-                    if retired == 0 {
-                        prop_assert_eq!(run(&mut machine, 4).retired, 4);
-                        let handler = machine.observe_cpu();
-                        prop_assert_eq!(handler.register(3), Some(12 << 2)); // Cause.ExcCode
-                        prop_assert_eq!(handler.register(4), Some(ENTRY + 16)); // EPC
-                    }
-                }
+                check_arithmetic(
+                    word,
+                    left as u64,
+                    right as u64,
+                    i64::try_from(mathematical).ok(),
+                )?;
             }
             Ok(())
         })
