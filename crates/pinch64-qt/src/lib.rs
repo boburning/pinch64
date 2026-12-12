@@ -3,6 +3,10 @@
 #![cfg(feature = "player")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(test)]
+#[path = "../../pinch64-desktop/tests/support/mod.rs"]
+mod guest;
+
 mod audio;
 mod player;
 mod progress;
@@ -107,6 +111,17 @@ extern "C" fn pinch_player_archive_labels(
 #[unsafe(no_mangle)]
 extern "C" fn pinch_player_expansion_pak(player: &mut Player, requested: bool) {
     player.set_expansion_pak(requested);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_presence(player: &mut Player, port: usize, mode: u32) {
+    let mode = match mode {
+        0 => player::Presence::Auto,
+        1 => player::Presence::Connected,
+        2 => player::Presence::Empty,
+        _ => return,
+    };
+    player.set_presence(port, mode);
 }
 
 #[unsafe(no_mangle)]

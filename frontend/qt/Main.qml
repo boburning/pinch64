@@ -37,50 +37,73 @@ ApplicationWindow {
     property Item focusRestoreTarget: null
     property bool gameSetupOpen: false
 
-    component PakSelector: ColumnLayout {
+    component PortChoice: Basic.ComboBox {
+        id: field
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        palette.button: Theme.raised
+        palette.buttonText: Theme.text
+        palette.dark: Theme.secondary
+        palette.mid: Theme.controlLine
+        palette.highlight: Theme.selection
+        palette.highlightedText: Theme.text
+        textRole: "label"
+        valueRole: "choice"
+        background: Rectangle {
+            implicitHeight: 42
+            color: field.down ? Theme.hover : Theme.raised
+            border.color: field.visualFocus ? Theme.focusRing : Theme.controlLine
+            border.width: field.visualFocus ? 2 : 1
+            radius: Theme.corner
+        }
+    }
+
+    component PortSetup: ColumnLayout {
         id: selector
         required property int port
         required property PlayerModel player
+        property alias mode: presenceChoice
         property alias control: pakChoice
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        spacing: 0
-        Label {
-            id: pakLabel
+        Layout.bottomMargin: Theme.space
+        spacing: Theme.space
+        Basic.Label {
             Layout.fillWidth: true
             color: Theme.text
-            text: qsTr("Controller %1 accessory").arg(selector.port + 1)
+            text: qsTr("Controller %1").arg(selector.port + 1)
             wrapMode: Text.WordWrap
         }
-        ComboBox {
-            id: pakChoice
-            objectName: "controllerPakChoice" + (selector.port + 1)
+        GridLayout {
             Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            Layout.topMargin: Theme.space
-            Layout.bottomMargin: Theme.space
-            Accessible.name: pakLabel.text
-            palette.button: Theme.raised
-            palette.buttonText: Theme.text
-            palette.dark: Theme.secondary
-            palette.mid: Theme.controlLine
-            palette.highlight: Theme.selection
-            palette.highlightedText: Theme.text
-            textRole: "label"
-            valueRole: "choice"
-            model: [
-                {label: qsTr("None"), choice: PlayerModel.NoPak},
-                {label: qsTr("Controller Pak"), choice: PlayerModel.ControllerPak},
-                {label: qsTr("Rumble Pak"), choice: PlayerModel.RumblePak}
-            ]
-            currentValue: selector.player.requestedPaks[selector.port]
-            onActivated: index => selector.player.setRequestedPak(selector.port, valueAt(index))
-            background: Rectangle {
-                implicitHeight: 42
-                color: pakChoice.down ? Theme.hover : Theme.raised
-                border.color: pakChoice.visualFocus ? Theme.focusRing : Theme.controlLine
-                border.width: pakChoice.visualFocus ? 2 : 1
-                radius: Theme.corner
+            columns: width >= 32 * selectorFont.height ? 2 : 1
+            columnSpacing: Theme.space
+            rowSpacing: Theme.space
+            FontMetrics { id: selectorFont; font: presenceChoice.font }
+            PortChoice {
+                id: presenceChoice
+                objectName: "controllerPresence" + (selector.port + 1)
+                Accessible.name: qsTr("Controller %1 connection").arg(selector.port + 1)
+                model: [
+                    {label: qsTr("Auto"), choice: PlayerModel.Auto},
+                    {label: qsTr("Connected"), choice: PlayerModel.Connected},
+                    {label: qsTr("Empty"), choice: PlayerModel.Empty}
+                ]
+                currentValue: selector.player.presence[selector.port]
+                onActivated: index => selector.player.setPresence(selector.port, valueAt(index))
+            }
+            PortChoice {
+                id: pakChoice
+                objectName: "controllerPakChoice" + (selector.port + 1)
+                Accessible.name: qsTr("Controller %1 accessory").arg(selector.port + 1)
+                enabled: presenceChoice.currentValue !== PlayerModel.Empty
+                model: [
+                    {label: qsTr("No accessory"), choice: PlayerModel.NoPak},
+                    {label: qsTr("Controller Pak"), choice: PlayerModel.ControllerPak},
+                    {label: qsTr("Rumble Pak"), choice: PlayerModel.RumblePak}
+                ]
+                currentValue: presenceChoice.currentValue === PlayerModel.Empty ? PlayerModel.NoPak : selector.player.requestedPaks[selector.port]
+                onActivated: index => selector.player.setRequestedPak(selector.port, valueAt(index))
             }
         }
     }
@@ -625,8 +648,8 @@ ApplicationWindow {
 
         function revealFocusedAction() {
             const focused = window.activeFocusItem
-            if (window.home && [openButton, gameSetupButton, expansionPak, slot1.control, slot2.control,
-                                slot3.control, slot4.control, homeDiagnosticButton].includes(focused))
+            if (window.home && [openButton, gameSetupButton, expansionPak, slot1.mode, slot1.control, slot2.mode, slot2.control,
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -736,10 +759,17 @@ ApplicationWindow {
                                     wrapMode: Text.Wrap
                                 }
                             }
-                            PakSelector { id: slot1; port: 0; player: window.player; enabled: window.canOpen }
-                            PakSelector { id: slot2; port: 1; player: window.player; enabled: window.canOpen }
-                            PakSelector { id: slot3; port: 2; player: window.player; enabled: window.canOpen }
-                            PakSelector { id: slot4; port: 3; player: window.player; enabled: window.canOpen }
+                            Basic.Label {
+                                Layout.fillWidth: true
+                                Layout.bottomMargin: Theme.space
+                                color: Theme.secondary
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Auto uses the keyboard on port 1 and assigned gamepads. Connected keeps a controller present without a gamepad. Empty disconnects the controller and its accessory.")
+                            }
+                            PortSetup { id: slot1; port: 0; player: window.player; enabled: window.canOpen }
+                            PortSetup { id: slot2; port: 1; player: window.player; enabled: window.canOpen }
+                            PortSetup { id: slot3; port: 2; player: window.player; enabled: window.canOpen }
+                            PortSetup { id: slot4; port: 3; player: window.player; enabled: window.canOpen }
                             Label {
                                 Layout.fillWidth: true
                                 text: qsTr("Applies to games opened in this window.")

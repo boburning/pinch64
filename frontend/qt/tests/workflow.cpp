@@ -516,6 +516,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     auto *pakChoice = item(window, "controllerPakChoice1");
     QVERIFY(pakChoice && pakChoice->isVisible() && pakChoice->isEnabled());
     QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("controllerPresence1"));
+    QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(pakChoice->hasActiveFocus());
     QTRY_VERIFY(pakChoice->mapRectToScene(pakChoice->boundingRect()).right() <= window->width());
     QTRY_VERIFY(pakChoice->mapRectToScene(pakChoice->boundingRect()).bottom() <= window->height());
@@ -525,11 +527,17 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     for (int port = 1; port < 4; ++port) {
         QTest::keyClick(window, Qt::Key_Tab);
         QTRY_COMPARE(window->activeFocusItem()->objectName(),
+                     QStringLiteral("controllerPresence%1").arg(port + 1));
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(window->activeFocusItem()->objectName(),
                      QStringLiteral("controllerPakChoice%1").arg(port + 1));
         QTest::keyClick(window, Qt::Key_Down);
         if (port == 2)
             QTest::keyClick(window, Qt::Key_Down);
     }
+    const QList<int> modes{0, 1, 1, 1};
+    QTRY_COMPARE(player.presence(), modes);
     const QList<int> configured{1, 1, 2, 1};
     QTRY_COMPARE(player.requestedPaks(), configured);
     QVERIFY(window->setProperty("font", originalFont));
@@ -539,6 +547,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(player.expansionActive());
     QVERIFY(player.cartridgeSave());
     QCOMPARE(player.installedPaks(), configured);
+    player.setPresence(1, PlayerModel::Empty);
+    QCOMPARE(player.presence(), modes);
     player.setRequestedPak(1, PlayerModel::NoPak);
     QCOMPARE(player.requestedPaks(), configured);
     const auto readPak = [&] {
@@ -651,6 +661,26 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QCOMPARE(readPak(), expectedPak);
+
+    auto *fourth = item(window, "controllerPresence4");
+    QVERIFY(fourth && fourth->isEnabled());
+    fourth->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(player.presence().last(), PlayerModel::Empty);
+    auto *accessory = item(window, "controllerPakChoice4");
+    QVERIFY(accessory && !accessory->isEnabled());
+    QCOMPARE(player.requestedPaks().last(), PlayerModel::ControllerPak);
+    player.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.installedPaks().last(), PlayerModel::NoPak);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(returnButton);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    fourth->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Up);
+    QTRY_VERIFY(accessory->isEnabled());
+    QTRY_COMPARE(accessory->property("currentValue").toInt(), int(PlayerModel::ControllerPak));
 
     player.openGame(fixture);
     // Close immediately after requesting a real open. The normal close

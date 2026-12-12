@@ -131,6 +131,7 @@ pub(crate) struct View {
     expansion_requested: bool,
     expansion_active: bool,
     cartridge_save: bool,
+    presence: [u32; gamepad::PORTS],
     requested_paks: [u32; gamepad::PORTS],
     installed_paks: [u32; gamepad::PORTS],
     gamepad_revision: u32,
@@ -182,6 +183,16 @@ fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
     }
 }
 
+/// A guest controller is independent of the current physical input source.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Presence {
+    #[default]
+    Auto,
+    Connected,
+    Empty,
+}
+
 pub(crate) enum Action {
     Open(OpenGame),
     Select(usize),
@@ -197,6 +208,7 @@ pub(crate) struct OpenGame {
     game: PathBuf,
     profile: PathBuf,
     hardware: LaunchHardware,
+    presence: [Presence; gamepad::PORTS],
     requested_paks: [PakChoice; gamepad::PORTS],
 }
 
@@ -249,12 +261,21 @@ struct InputSample {
 }
 
 impl InputSample {
-    fn gameplay(self) -> (ControllerState, [Option<ControllerState>; 3]) {
-        let [first, a, b, c] = self.gamepads;
-        let primary = gamepad::gameplay(first.unwrap_or_default(), self.keyboard);
-        let others = [a, b, c]
-            .map(|pad| pad.map(|state| gamepad::gameplay(state, ControllerState::default())));
-        (primary, others)
+    fn gameplay(self, presence: [Presence; gamepad::PORTS]) -> Ports {
+        std::array::from_fn(|port| {
+            let pad = self.gamepads[port];
+            match presence[port] {
+                Presence::Empty => return None,
+                Presence::Auto if port != 0 && pad.is_none() => return None,
+                Presence::Connected | Presence::Auto => {}
+            }
+            let keyboard = if port == 0 {
+                self.keyboard
+            } else {
+                ControllerState::default()
+            };
+            Some(gamepad::gameplay(pad.unwrap_or_default(), keyboard))
+        })
     }
 }
 
@@ -268,6 +289,7 @@ pub(crate) struct Player {
     controller_pause_available: bool,
     moving_gamepad_sticks: u32,
     launch_hardware: LaunchHardware,
+    presence: [Presence; gamepad::PORTS],
     requested_paks: [PakChoice; gamepad::PORTS],
     input_active: bool,
     window_focused: bool,
@@ -291,6 +313,7 @@ impl Player {
             controller_pause_available: false,
             moving_gamepad_sticks: 0,
             launch_hardware: LaunchHardware::default(),
+            presence: [Presence::Auto; gamepad::PORTS],
             requested_paks: [PakChoice::NoPak; gamepad::PORTS],
             input_active: false,
             window_focused: false,
@@ -304,6 +327,7 @@ impl Player {
             game,
             profile,
             hardware: self.launch_hardware,
+            presence: self.presence,
             requested_paks: self.requested_paks,
         }))
     }
@@ -336,6 +360,16 @@ impl Player {
         let output = self.exchange.output.lock().unwrap();
         if output.phase == Phase::Home && output.pending == Pending::None {
             self.launch_hardware.expansion_pak = requested;
+        }
+    }
+
+    pub(crate) fn set_presence(&mut self, port: usize, mode: Presence) {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase == Phase::Home
+            && output.pending == Pending::None
+            && let Some(slot) = self.presence.get_mut(port)
+        {
+            *slot = mode;
         }
     }
 
@@ -554,6 +588,7 @@ impl Player {
                     expansion_requested: self.launch_hardware.expansion_pak,
                     expansion_active: output.expansion_active,
                     cartridge_save: output.cartridge_save,
+                    presence: self.presence.map(|mode| mode as u32),
                     requested_paks: self.requested_paks.map(|pak| pak as u32),
                     installed_paks: output.installed_paks.map(|pak| pak as u32),
                     gamepad_revision: 0,
@@ -929,6 +964,7 @@ pub(crate) fn changed_paks(session: &CartridgeSession, state: &CartridgeSnapshot
 }
 
 struct Active {
+    presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
     progress: Progress,
     state: Option<CartridgeSnapshot>,
@@ -944,7 +980,15 @@ impl Active {
             &request.game,
             &request.profile,
             request.hardware,
-            request.requested_paks,
+            // Retain the setup choice without locking a card for a port
+            // explicitly disabled for the whole session.
+            std::array::from_fn(|port| {
+                if request.presence[port] == Presence::Empty {
+                    PakChoice::NoPak
+                } else {
+                    request.requested_paks[port]
+                }
+            }),
         )?;
         let renderer = if session.hardware().expansion_pak {
             Renderer::with_expansion_pak()
@@ -959,6 +1003,7 @@ impl Active {
             return Err(Problem::Renderer);
         }
         Ok(Self {
+            presence: request.presence,
             session,
             progress,
             state: None,
@@ -1025,9 +1070,9 @@ impl Active {
 
     fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Duration {
         let input = *exchange.input.lock().unwrap();
-        let (primary, others) = input.gameplay();
+        let ports = input.gameplay(self.presence);
         let before = self.session.machine().observe_cpu().time.ticks();
-        let outcome = self.session.run_field_with_controllers(primary, others);
+        let outcome = self.session.run_field_with_ports(ports);
         let ticks = self.session.machine().observe_cpu().time.ticks();
         self.sync_save();
         let batches = self.session.take_audio();
@@ -1255,8 +1300,48 @@ fn content_problem(error: content::Error) -> Problem {
 }
 
 #[cfg(test)]
+mod presence_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_preserves_sources_and_reserved_seats() {
+        use Presence::{Auto, Connected, Empty};
+        let neutral = ControllerState::default();
+        let held = ControllerState {
+            buttons: 0x4000,
+            ..neutral
+        };
+        let sample = InputSample {
+            keyboard: ControllerState {
+                buttons: 0x8000,
+                ..neutral
+            },
+            gamepads: [Some(held), None, Some(neutral), Some(held)],
+        };
+        let combined = ControllerState {
+            buttons: 0xc000,
+            ..neutral
+        };
+        assert_eq!(
+            sample.gameplay([Auto; 4]),
+            [Some(combined), None, Some(neutral), Some(held)]
+        );
+        assert_eq!(
+            sample.gameplay([Empty, Connected, Auto, Empty]),
+            [None, Some(neutral), Some(neutral), None]
+        );
+        assert_eq!(
+            sample.gameplay([Connected; 4]),
+            [Some(combined), Some(neutral), Some(neutral), Some(held)]
+        );
+        assert_eq!(
+            InputSample::default().gameplay([Auto; 4]),
+            [Some(neutral), None, None, None]
+        );
+    }
 
     fn check_gameplay_stick_range(io: &mut DesktopIo) {
         use sdl3::gamepad::Axis;
@@ -1293,12 +1378,11 @@ mod tests {
 
         let state = |x, y, buttons| Some(ControllerState { buttons, x, y });
         let gameplay = |gamepads| {
-            let (primary, [second, third, fourth]) = InputSample {
+            InputSample {
                 gamepads,
                 ..InputSample::default()
             }
-            .gameplay();
-            [Some(primary), second, third, fourth]
+            .gameplay([Presence::Auto; 4])
         };
         let (ports, _, _) = io.pump(None, false, None, true);
         assert_eq!(

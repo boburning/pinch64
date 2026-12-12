@@ -190,10 +190,16 @@ The load stays paused and refuses to replace changed or uncommitted cartridge
 or Controller Pak progress. If graphics stop during a load, use **Recover current game** when
 offered to rebuild the live session before attempting another load.
 
-In **Game setup**, choose None, Controller Pak or Rumble Pak independently
-for each of the four ports. Choices apply to games opened in this window.
-Each accessory stays with the guest port when pads change. An empty port
-keeps its slot, and the accessory responds when the controller is present. A Rumble Pak vibrates the assigned gamepad when the game starts
+In **Game setup**, choose how each of the four ports appears to the game.
+**Auto** uses the keyboard on port 1 and assigned gamepads on any port.
+**Connected** keeps a controller present with neutral input when no source
+is available. **Empty** hides the controller and accessory from the game,
+even on port 1. Menu controls still work.
+
+Choose No accessory, Controller Pak or Rumble Pak per port. These choices
+apply to games opened in this window. Accessories stay with their ports
+when pads change. Auto reserves a selected card even without a pad.
+Empty remembers the choice without opening the card. A Rumble Pak vibrates the assigned gamepad when the game starts
 its motor and the gamepad supports vibration. Pause, focus loss and End
 session stop vibration. The virtual Controller Pak is shared across games within the
 profile and has one writer at a time. New cards are blank and can be initialized
