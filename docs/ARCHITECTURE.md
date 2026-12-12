@@ -2886,6 +2886,12 @@ A blank VI, or one whose V_VIDEO start lies past the field's last line, never
 reaches a field start, so the budget then ends the call. The
 host renderer owns scanout, filtering and presentation.
 
+`Machine::cartridge_field_rate` reports the ratio of fields to seconds
+implied by steady VI programming. Ten fields span five pairs of V_SYNC + 1
+lines each and two full leap patterns. The estimate excludes blank modes,
+modes that cannot reach the active start on both parities, and counters
+without a regular leap line or wrap. It has no effect on guest scheduling.
+
 The in-memory snapshot copies the VI. The fingerprint appends a VI presence
 byte after the AI fields. When present it appends CTRL, ORIGIN, WIDTH, V_INTR,
 BURST, V_SYNC, H_SYNC, H_SYNC_LEAP, H_VIDEO, V_VIDEO, V_BURST, X_SCALE and

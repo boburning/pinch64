@@ -443,7 +443,7 @@ unsafe extern "C" {
 
 /// `struct retro_system_av_info` from libretro.h.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct AvInfo {
     base_width: c_uint,
     base_height: c_uint,
@@ -493,8 +493,18 @@ type DeclaredSubsystem = (String, String, c_uint, Vec<DeclaredRom>);
 
 static SUBSYSTEMS: Mutex<Vec<DeclaredSubsystem>> = Mutex::new(Vec::new());
 
-/// The sample rate of every `SET_SYSTEM_AV_INFO` the core sent.
-static ANNOUNCED_RATES: Mutex<Vec<f64>> = Mutex::new(Vec::new());
+/// Each `SET_SYSTEM_AV_INFO` proposal and the AV info read during the callback.
+static AV_ANNOUNCEMENTS: Mutex<Vec<(AvInfo, AvInfo)>> = Mutex::new(Vec::new());
+static ACCEPT_AV_INFO: Mutex<bool> = Mutex::new(true);
+static RESTARTED_FRAMES: Mutex<usize> = Mutex::new(0);
+
+unsafe extern "C" fn restarted_video(_: *const c_void, _: c_uint, _: c_uint, _: usize) {
+    *RESTARTED_FRAMES.lock().unwrap() += 1;
+}
+
+fn take_av_announcements() -> Vec<(AvInfo, AvInfo)> {
+    std::mem::take(&mut *AV_ANNOUNCEMENTS.lock().unwrap())
+}
 
 /// `struct retro_game_info` from libretro.h.
 #[repr(C)]
@@ -764,10 +774,20 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             true
         }
         ENVIRONMENT_SET_SYSTEM_AV_INFO => {
-            // SAFETY: the core passes a valid `retro_system_av_info`.
-            let rate = unsafe { (*data.cast::<AvInfo>()).sample_rate };
-            ANNOUNCED_RATES.lock().unwrap().push(rate);
-            true
+            let mut queried = AvInfo::default();
+            // SAFETY: the core passes a valid `retro_system_av_info`, and
+            // `queried` is writable during the reentrant query.
+            let proposed = unsafe {
+                retro_get_system_av_info(&mut queried);
+                *data.cast::<AvInfo>()
+            };
+            AV_ANNOUNCEMENTS.lock().unwrap().push((proposed, queried));
+            let accepted = *ACCEPT_AV_INFO.lock().unwrap();
+            if accepted {
+                // SAFETY: the replacement driver has the libretro video signature.
+                unsafe { retro_set_video_refresh(Some(restarted_video)) };
+            }
+            accepted
         }
         ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => {
             *AUDIO_VIDEO_QUERIES.lock().unwrap() += 1;
@@ -866,13 +886,14 @@ impl Core {
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
         *EXPANSION_OPTION.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
+        *ACCEPT_AV_INFO.lock().unwrap() = true;
         *AUDIO_VIDEO_QUERIES.lock().unwrap() = 0;
         *INPUT_POLLS.lock().unwrap() = 0;
         configure();
         FRAMES.lock().unwrap().clear();
         AUDIO.lock().unwrap().clear();
         AUDIO_BATCHES.lock().unwrap().clear();
-        ANNOUNCED_RATES.lock().unwrap().clear();
+        take_av_announcements();
         RUMBLE.lock().unwrap().clear();
         DECLARED.lock().unwrap().clear();
         PORT_TYPES.lock().unwrap().clear();
@@ -2003,7 +2024,7 @@ fn cartridge_timing_follows_the_loaded_region() {
     check_timing(REGION_PAL, 50.0, 48_000.0);
     core.run(RUNS);
     assert_eq!(FRAMES.lock().unwrap().len(), RUNS);
-    assert!(ANNOUNCED_RATES.lock().unwrap().is_empty());
+    assert!(take_av_announcements().is_empty());
     check_timing(REGION_PAL, 50.0, 48_000.0);
     core.reset();
     check_timing(REGION_PAL, 50.0, 48_000.0);
@@ -2016,6 +2037,84 @@ fn cartridge_timing_follows_the_loaded_region() {
     check_timing(REGION_NTSC, ntsc_fps, 32_000.0);
     assert!(core.load_content(None, &ntsc));
     check_timing(REGION_NTSC, ntsc_fps, 48_000.0);
+}
+
+fn interlaced_pal() -> Vec<u8> {
+    let mut code = vec![0x3c08_a440]; // lui t0, VI
+    for (offset, value) in [
+        (0x18, 524),         // V_SYNC: 263 lines in one parity, 262 in the other
+        (0x1c, 0x0016_0c15), // H_SYNC: pattern 10110 and 3094 ordinary clocks
+        (0x20, 0x0c27_0c0f), // H_SYNC_LEAP: 3111 or 3087 clocks on line one
+        (0x28, 0x0025_01ff), // V_VIDEO: active start on line 18
+        (0x00, 0x42),        // CONTROL: interlaced 16-bit output
+    ] {
+        code.extend(store(offset, value));
+    }
+    code.extend([0x1000_ffff, 0]); // idle
+    let mut rom = compatibility_rom(code, false);
+    rom[0x3e] = b'P';
+    rom
+}
+
+// The PAL video clock divided by the mean field length. Over ten fields,
+// five parity pairs each have 523 ordinary lines, with six long leap lines
+// and four short ones in total.
+const INTERLACED_PAL_FPS: f64 =
+    10.0 * 49_656_530.0 / (5.0 * 523.0 * 3094.0 + 6.0 * 3111.0 + 4.0 * 3087.0);
+
+#[test]
+fn cartridge_vi_cadence_settles_and_is_visible_during_the_callback() {
+    let core = Core::load(&interlaced_pal()).unwrap();
+    *RESTARTED_FRAMES.lock().unwrap() = 0;
+    let nominal = core.av_info();
+    assert_eq!((nominal.fps, nominal.sample_rate), (50.0, 48_000.0));
+
+    core.run(9);
+    assert!(take_av_announcements().is_empty());
+    core.reset();
+    core.run(9);
+    assert!(take_av_announcements().is_empty());
+    assert_eq!(core.av_info(), nominal);
+
+    let expected = AvInfo {
+        fps: INTERLACED_PAL_FPS,
+        ..nominal
+    };
+    core.run(1);
+    assert_eq!(take_av_announcements(), [(expected, expected)]);
+    assert_eq!(*RESTARTED_FRAMES.lock().unwrap(), 1);
+    assert_eq!(core.av_info(), expected);
+
+    core.reset();
+    assert_eq!(core.av_info(), expected);
+    core.run(10);
+    assert!(take_av_announcements().is_empty());
+
+    // SAFETY: this test holds the core's turn and content is loaded.
+    unsafe { retro_unload_game() };
+    let unloaded = core.av_info();
+    assert_eq!(unloaded.fps, 48_681_818.0 / (3_094.0 * 263.0));
+    assert_eq!(unloaded.sample_rate, 32_000.0);
+}
+
+#[test]
+fn cartridge_vi_cadence_refusal_restores_timing_without_retrying() {
+    let core = Core::load_with(&interlaced_pal(), || {
+        *ACCEPT_AV_INFO.lock().unwrap() = false
+    })
+    .unwrap();
+    let nominal = core.av_info();
+    let expected = AvInfo {
+        fps: INTERLACED_PAL_FPS,
+        ..nominal
+    };
+    core.run(10);
+    assert_eq!(take_av_announcements(), [(expected, expected)]);
+    assert_eq!(core.av_info(), nominal);
+
+    core.run(10);
+    assert!(take_av_announcements().is_empty());
+    assert_eq!(core.av_info(), nominal);
 }
 
 #[test]
@@ -2034,7 +2133,7 @@ fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
     core.run(RUNS);
     // The guest played at two rates, but the frontend was never asked to
     // change its audio rate.
-    assert_eq!(*ANNOUNCED_RATES.lock().unwrap(), Vec::<f64>::new());
+    assert!(take_av_announcements().is_empty());
     let pcm = AUDIO.lock().unwrap().clone();
     // 64 frames at 48,681,818 / 1523 Hz, then 64 at 48,681,818 / 2208 Hz,
     // each scaled to 48 kHz: 96.1 + 139.3 output frames.
@@ -2291,6 +2390,7 @@ impl Core {
         *EXPANSION_OPTION.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
+        *ACCEPT_AV_INFO.lock().unwrap() = true;
         SUBSYSTEMS.lock().unwrap().clear();
         // SAFETY: the callbacks keep libretro's signatures.
         unsafe {

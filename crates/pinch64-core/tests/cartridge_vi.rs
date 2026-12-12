@@ -365,6 +365,20 @@ fn interrupt_enters_the_guest_vector_and_a_v_current_store_acknowledges() {
 }
 
 #[test]
+fn field_rate_requires_a_leap_line_and_an_active_start_in_each_field() {
+    let rate = |sync, start: u32| {
+        let mut machine = load(&preset(sync, start << 17));
+        run_until(&mut machine, 24);
+        machine.cartridge_field_rate()
+    };
+    // Two progressive lines, one ordinary and one leap.
+    assert_eq!(rate(3, 1), Some((10 * 48_681_818, 10 * (3094 + 3093))));
+    assert_eq!(rate(2, 0), None); // short parity skips line one
+    assert_eq!(rate(524, 262), None); // short parity misses active start
+    assert_eq!(rate(1022, 1), None); // line counter wraps before comparison
+}
+
+#[test]
 fn interlaced_fields_alternate_parity_and_length() {
     // vi_ntsc_i: V_SYNC 0x20c and V_VIDEO start 0x23, so line 17.
     let mut machine = load(&polling_program_with(0x20c, 0x0023_01fd));
@@ -381,6 +395,10 @@ fn interlaced_fields_alternate_parity_and_length() {
         );
         let field = index as u32 & 1;
         assert_eq!(machine.video_registers().unwrap()[4], 34 | field);
+        assert_eq!(
+            machine.cartridge_field_rate(),
+            Some((10 * 48_681_818, 5 * (813_721 + 810_627)))
+        );
     }
 }
 
@@ -540,6 +558,10 @@ fn line_1_follows_the_five_step_leap_pattern() {
                 at: GuestTime::from_ticks(ticks(clocks + line_1 + 16 * 3094))
             },
             "field {field}"
+        );
+        assert_eq!(
+            machine.cartridge_field_rate(),
+            Some((10 * 48_681_818, 10 * 813_721 + 2 * 11))
         );
         clocks += line_1 + 262 * 3094;
     }

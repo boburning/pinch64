@@ -254,6 +254,27 @@ impl crate::Machine {
             .is_some_and(|vi| vi.clock_hz == m1::PAL_VIDEO_HZ)
     }
 
+    /// Mean fields per second as a ratio for a steady cartridge VI mode.
+    /// Ten fields cover both interlace parities and the five-field leap pattern.
+    /// No estimate for a blank VI or a mode without regular active starts.
+    pub fn cartridge_field_rate(&self) -> Option<(u32, u32)> {
+        let vi = self.vi.as_ref()?;
+        let sync = u32::from(vi.v_sync);
+        // The 9-bit line counter must pass V_SYNC before it wraps. Each
+        // parity must reach line one (the leap) and the active start.
+        if !vi.active() || !(3..=1021).contains(&sync) || vi.v_video >> 17 >= sync.div_ceil(2) {
+            return None;
+        }
+        // Progressive fields have (sync + 1)/2 lines. Interlaced pairs
+        // have sync/2 + 1 lines then sync/2. Line one takes the selected
+        // leap count directly, all other lines take H_SYNC + 1.
+        let ordinary_lines = 5 * (sync + 1) - 10;
+        let high = ((vi.h_sync >> 16) & 31).count_ones();
+        let leaps = high * (vi.h_sync_leap >> 16) + (5 - high) * (vi.h_sync_leap & 0xfff);
+        let clocks = ordinary_lines * ((vi.h_sync & 0xfff) + 1) + 2 * leaps;
+        Some((10 * vi.clock_hz, clocks))
+    }
+
     /// Cartridge VI register readback in address order, `VI_CTRL` through
     /// `VI_Y_SCALE`. Observation has no guest effect. `None` without a cartridge VI.
     pub fn video_registers(&self) -> Option<[u32; REGISTER_COUNT]> {
