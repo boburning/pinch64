@@ -566,7 +566,7 @@ fn a_disconnected_pad_empties_its_port_and_a_new_one_takes_the_lowest_free_port(
 fn control_pacing_resumes_on_the_guest_clock_and_stops_at_the_frame_limit() {
     let dir = out_dir("desktop-control-pacing");
     let mut desktop =
-        Desktop::launch_paced(&dir, "paced", &probe(false, false), &["--frames", "4"]);
+        Desktop::launch_paced(&dir, "paced", &probe(false, false), &["--frames", "5"]);
     let (mut client, hello) = desktop.client();
     let before = client.ok(json!({ "op": "observe" }))["guest_ticks"]
         .as_u64()
@@ -591,6 +591,10 @@ fn control_pacing_resumes_on_the_guest_clock_and_stops_at_the_frame_limit() {
     // Two independently rounded requests at 93.75 MHz. Do not depend on
     // the scheduler meeting deadlines on the test machine.
     assert!(total.abs_diff(((after - before) * 32 + 1) / 3) <= 1);
+
+    // The synchronous observe finished before we sent this step. The
+    // server exhausts that input batch and goes idle between them.
+    assert_eq!(client.step(1)["fields"][0]["pacing"]["resumed"], true);
 
     client.ok(json!({
         "op": "reset", "session": hello["session"], "timeline": 0, "request": 1
