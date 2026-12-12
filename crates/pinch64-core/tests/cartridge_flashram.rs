@@ -377,10 +377,11 @@ fn flash_array_dma_wrap_survives_rdram_buffer_commit_and_restore() {
         let destination = PhysicalAddress(0x200);
         run(&mut machine, before_first);
         assert_eq!(machine.observe_bytes(destination, 136), Some(&[0; 136][..]));
-        run(&mut machine, 2);
+        run(&mut machine, 1);
         let mut partial = [0; 136];
         partial[..128].copy_from_slice(&expected[..128]);
         assert_eq!(machine.observe_bytes(destination, 136), Some(&partial[..]));
+        run(&mut machine, 1);
         assert_eq!(machine.observe_cpu().register(16), Some(1));
 
         let mut restored = Machine::new(VirtualAddress(0));
@@ -436,13 +437,20 @@ fn flash_array_dma_relatches_at_the_configured_pi_page_boundary() {
         contents[0xfffc..0x1_0000].copy_from_slice(&prefix);
         contents[0x1_0000..0x1_0004].copy_from_slice(&third_region);
         let mut machine = load(&program, contents);
-        run(&mut machine, program.len() as u64);
+        // The final two instructions read status and the PI cursor.
+        run(&mut machine, program.len() as u64 - 3);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x200), 8),
+            Some(&[0; 8][..])
+        );
+        run(&mut machine, 1);
         let expected = [prefix, suffix].concat();
         assert_eq!(
             machine.observe_bytes(PhysicalAddress(0x200), 8),
             Some(expected.as_slice()),
             "PGS {pgs}"
         );
+        run(&mut machine, 2);
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.register(16), Some(8), "PGS {pgs}");
         assert_eq!(cpu.register(17), Some(u64::from(FLASH + start + 8)));
