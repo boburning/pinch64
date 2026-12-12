@@ -8,6 +8,7 @@ const ENTRY: u64 = 0xffff_ffff_a000_1000;
 const HANDLER: u64 = 0xffff_ffff_8000_0180;
 const RETURN_FROM_INTERRUPT: u64 = HANDLER + 15 * 4;
 const RECEIVE_WAIT: u64 = ENTRY + 10 * 4;
+const RECEIVE_BRANCH: u64 = RECEIVE_WAIT + 4;
 const SECOND_RECEIVE: u64 = ENTRY + 19 * 4;
 const FINISH: u64 = ENTRY + 25 * 4;
 const CALLBACK: u64 = 0xffff_ffff_a000_2000;
@@ -113,6 +114,10 @@ fn timer_fifo_and_indirect_callback_survive_ordinary_continuation() {
         reference.run(request(None)).exit,
         ExecutionExit::InterruptDelivered
     );
+    // The direct test clock advances Count every two retired instructions.
+    // Main reads Count=3 at tick 7 and programs Compare=21. The first handler
+    // reads Count=25 at tick 51 and programs Compare=43 for the second expiry.
+    assert_eq!(reference.observe_cpu().time.ticks(), 42);
     assert_eq!(reference.observe_cpu().pc, VirtualAddress(HANDLER));
     assert_eq!(
         reference.run(request(Some(RETURN_FROM_INTERRUPT))).exit,
@@ -120,11 +125,16 @@ fn timer_fifo_and_indirect_callback_survive_ordinary_continuation() {
     );
     assert_eq!(queue(&reference), [1, 0x40, 0, 0, 0, 0]);
 
-    // The first message is committed, the next expiry is pending, and
+    // The first message is committed, the next expiry is scheduled, and
     // kernel exception return has yet to resume the blocked receiver.
     let mut ir = Machine::new(VirtualAddress(0));
     ir.restore(&reference.snapshot());
     for (stop, exit, expected) in [
+        (
+            Some(RECEIVE_BRANCH),
+            ExecutionExit::ReachedPc,
+            [1, 0x40, 0, 0, 0, 0],
+        ),
         (
             None,
             ExecutionExit::InterruptDelivered,
@@ -132,6 +142,11 @@ fn timer_fifo_and_indirect_callback_survive_ordinary_continuation() {
         ),
         (
             Some(RETURN_FROM_INTERRUPT),
+            ExecutionExit::ReachedPc,
+            [2, 0x40, 0x41, 0, 0, 0],
+        ),
+        (
+            Some(RECEIVE_WAIT),
             ExecutionExit::ReachedPc,
             [2, 0x40, 0x41, 0, 0, 0],
         ),
@@ -168,18 +183,30 @@ fn timer_fifo_and_indirect_callback_survive_ordinary_continuation() {
         assert_eq!(translated.run, ordinary);
         assert_eq!(queue(&reference), expected);
         assert_eq!(ir.state_digest(), reference.state_digest());
-        if stop == Some(CALLBACK) {
-            let argument = if expected[3] == 1 { 0x40 } else { 0x41 };
-            assert_eq!(reference.observe_cpu().register(4), Some(argument));
-        }
-        if stop == Some(CALLBACK_RETURN) {
-            assert_eq!(reference.observe_cpu().register(2), Some(0x140));
-            assert_eq!(reference.observe_cpu().register(18), Some(1));
-            assert_eq!(translated.ir_retired, 2);
-            // Resume after the count changed, with the guest return address live.
-            let snapshot = reference.snapshot();
-            reference = Machine::new(VirtualAddress(0));
-            reference.restore(&snapshot);
+        match stop {
+            Some(RECEIVE_BRANCH | RECEIVE_WAIT) => {
+                // The first interrupt preempts the branch delay slot; the second
+                // preempts the load. ERET must reach the corresponding PC directly.
+                assert_eq!(ordinary.retired, 1);
+            }
+            None => {
+                assert_eq!(reference.observe_cpu().time.ticks(), 86);
+                assert_eq!(reference.observe_cpu().pc, VirtualAddress(HANDLER));
+            }
+            Some(CALLBACK) => {
+                let argument = if expected[3] == 1 { 0x40 } else { 0x41 };
+                assert_eq!(reference.observe_cpu().register(4), Some(argument));
+            }
+            Some(CALLBACK_RETURN) => {
+                assert_eq!(reference.observe_cpu().register(2), Some(0x140));
+                assert_eq!(reference.observe_cpu().register(18), Some(1));
+                assert_eq!(translated.ir_retired, 2);
+                // Resume after the count changed, with the guest return address live.
+                let snapshot = reference.snapshot();
+                reference = Machine::new(VirtualAddress(0));
+                reference.restore(&snapshot);
+            }
+            _ => {}
         }
     }
     assert_eq!(reference.observe_cpu().register(18), Some(2));
