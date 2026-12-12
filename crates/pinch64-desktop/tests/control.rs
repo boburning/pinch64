@@ -187,10 +187,25 @@ impl Desktop {
 
     /// As `launch`, paced by guest time unless `extra` says otherwise.
     fn launch_paced(dir: &Path, name: &str, image: &[u8], extra: &[&str]) -> Self {
+        Self::launch_with_stderr(dir, name, image, extra, false)
+    }
+
+    fn launch_with_stderr(
+        dir: &Path,
+        name: &str,
+        image: &[u8],
+        extra: &[&str],
+        pipe_stderr: bool,
+    ) -> Self {
         let rom = dir.join(format!("{name}.z64"));
         std::fs::write(&rom, image).unwrap();
         let control = dir.join(format!("{name}.control"));
         let stderr = dir.join(format!("{name}.stderr"));
+        let stderr_output = if pipe_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::from(std::fs::File::create(&stderr).unwrap())
+        };
         let child = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
             .env("SDL_VIDEO_DRIVER", "offscreen")
             // A host's own gamepads stay out of the run; virtual pads have
@@ -206,7 +221,7 @@ impl Desktop {
             .args(extra)
             .arg(&rom)
             .stdin(Stdio::null())
-            .stderr(std::fs::File::create(&stderr).unwrap())
+            .stderr(stderr_output)
             .spawn()
             .unwrap();
         let mut desktop = Self {
@@ -1355,6 +1370,45 @@ fn a_guest_that_restores_the_files_bytes_clears_the_error() {
         "{log}"
     );
     assert_eq!(first_save_word(&save), 0xffff_ffff);
+}
+
+#[test]
+fn a_closed_stderr_pipe_allows_save_retry_and_recording_on_quit() {
+    let dir = out_dir("desktop-control-closed-stderr");
+    let save = blocked_save(&dir);
+    let record = dir.join("inputs.script");
+    let mut desktop = Desktop::launch_with_stderr(
+        &dir,
+        "saving",
+        &saving_probe(false),
+        &[
+            "--no-pacing",
+            "--save",
+            save.to_str().unwrap(),
+            "--record",
+            record.to_str().unwrap(),
+        ],
+        true,
+    );
+    let (mut client, _) = desktop.client();
+    client.attach("p1", 1);
+    drop(desktop.child.stderr.take().unwrap());
+
+    let step = client.step(1);
+    assert!(
+        step["files"][0]["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("cannot write the save to ")),
+        "{step}"
+    );
+    assert_eq!(first_save_word(&save), 0xffff_ffff);
+    std::fs::remove_dir(save.with_added_extension("partial")).unwrap();
+
+    desktop.quit(&mut client);
+    assert_eq!(first_save_word(&save), SAVED);
+    let recording = std::fs::read_to_string(record).unwrap();
+    assert!(recording.contains("\nstart boot save "), "{recording}");
+    assert!(recording.ends_with("end 1\n"), "{recording}");
 }
 
 #[test]

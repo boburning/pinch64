@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::diagnostic;
 use pinch64_core::AudioBatch;
 use pinch64_host as host;
 use sdl3::AudioSubsystem;
@@ -258,7 +259,7 @@ impl Sound {
             let stream = opened
                 .inspect_err(|e| {
                     if !std::mem::replace(&mut self.reported, true) {
-                        eprintln!("cannot open audio output ({e}); continuing without sound");
+                        diagnostic!("cannot open audio output ({e}); continuing without sound");
                     }
                 })
                 .ok();
@@ -299,7 +300,7 @@ impl Sound {
             Err(e) => {
                 self.stats.failed_writes += 1;
                 if !std::mem::replace(&mut self.reported, true) {
-                    eprintln!("audio output failed ({e}); continuing without sound");
+                    diagnostic!("audio output failed ({e}); continuing without sound");
                 }
             }
         }
@@ -349,7 +350,7 @@ impl Sound {
         self.stats.outputs_lost += 1;
         // A reopen that fails is reported, so this is not the last word.
         self.reported = false;
-        eprintln!("audio output device removed; reopening at the next guest audio");
+        diagnostic!("audio output device removed; reopening at the next guest audio");
     }
 
     /// Drop queued output, so a reset or restore does not play the old timeline.
@@ -398,7 +399,7 @@ impl Sound {
             ..
         } = self.stats;
         if underruns > 0 || dropped_frames > 0 {
-            eprintln!(
+            diagnostic!(
                 "audio output: {underruns} underruns, {dropped_frames} frames dropped at the queue bound"
             );
         }

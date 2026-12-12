@@ -25,7 +25,7 @@
 use crate::gamepad::{self, Gamepads};
 use pinch64_core::{AudioBatch, ControllerState, PhysicalAddress};
 use pinch64_host::CartridgeSession;
-use pinch64_sdl::HostAudio;
+use pinch64_sdl::{HostAudio, diagnostic};
 use sdl3::JoystickSubsystem;
 use sdl3::gamepad::{Axis, Button};
 use sdl3::joystick::{
@@ -532,7 +532,7 @@ impl Endpoint {
                 let _ = std::fs::remove_file(file);
                 format!("cannot write {}: {e}", file.display())
             })?;
-        eprintln!("control: listening on {address} (see {})", file.display());
+        diagnostic!("control: listening on {address} (see {})", file.display());
         Ok(Self {
             listener,
             file: file.to_path_buf(),
@@ -573,7 +573,7 @@ impl Control {
         if let Some(client) = self.client.as_mut()
             && !client.read()
         {
-            eprintln!("control: the client disconnected");
+            diagnostic!("control: the client disconnected");
             self.disconnect(view.gamepads.as_deref_mut(), "disconnected");
             // Its pads leave SDL at the next event pump.
             return Next::Pump;
@@ -632,7 +632,7 @@ impl Control {
                 Ok((stream, _)) => stream,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return,
                 Err(e) => {
-                    eprintln!("control: cannot accept a client: {e}");
+                    diagnostic!("control: cannot accept a client: {e}");
                     return;
                 }
             };
@@ -656,7 +656,7 @@ impl Control {
                 ));
                 continue;
             }
-            eprintln!("control: a client connected");
+            diagnostic!("control: a client connected");
             self.client = Some(client);
         }
     }
@@ -971,7 +971,7 @@ impl Control {
         let count = client.pads.len();
         client.pads.clear();
         if count > 0 {
-            eprintln!("control: detached {count} virtual pad(s) ({why})");
+            diagnostic!("control: detached {count} virtual pad(s) ({why})");
         }
         Some(client)
     }
