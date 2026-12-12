@@ -214,7 +214,7 @@ fn narrow_register_writes_start_and_acknowledge_guest_pi_and_si_dma() {
 fn unsupported_pi_source_and_cpu_narrow_access_preserve_state() {
     for (word, offset, access) in [
         (0xad00_000c, 0x0c, Access::Store), // sw zero, PI_WR_LEN, no cartridge source programmed
-        (0x9102_0037, 0x37, Access::Load),  // lbu v0, uncovered PI register lane
+        (0x9102_003f, 0x3f, Access::Load),  // lbu v0, uncovered PI register lane
     ] {
         let mut machine = load(&[0x3c08_a460, word]);
         assert_eq!(run(&mut machine, None, 1).retired, 1);

@@ -120,6 +120,7 @@ fn outbound_pi_transfer_to_an_unselected_device_completes_and_replays() {
                 0xad09_0010, // sw t1, PI_STATUS (acknowledge PI)
                 0x3c09_a430, // lui t1, $a430
                 0x8d31_0008, // lw s1, MI_INTR(t1)
+                0x8d12_0034, // lw s2, last outbound halfword in both lanes
             ],
         ]
         .concat();
@@ -159,6 +160,7 @@ fn outbound_pi_transfer_to_an_unselected_device_completes_and_replays() {
                 (6, 0x7f),
                 (16, 0x10),
                 (17, 0),
+                (18, 0x2322_2322), // [134, 135] XOR 0xa5
             ] {
                 assert_eq!(cpu.register(register), Some(expected), "r{register}");
             }
@@ -1521,5 +1523,28 @@ fn without_an_is_viewer_board_its_window_is_unpopulated_rom_space() {
             "source {source:#x}"
         );
         assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn pi_data_latch_includes_the_last_fetched_halfword_even_when_discarded() {
+    // With DRAM misaligned by two, a five-byte request publishes three
+    // bytes. Even a one-byte request still strobes a complete halfword.
+    for (length, expected) in [(5, 0x4567_4567), (1, 0x0123_0123)] {
+        let start = start_open_bus(0x1000_1800, 0x782, length, 6);
+        let program = [start.as_slice(), &WAIT_AND_READ, &[0x8d07_0034]].concat();
+        let mut machine = fixture_with_payload(&program, &[1, 0x23, 2, 3, 0x45, 0x67]);
+        let report = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(ENTRY + 4 * program.len() as u64)),
+            instruction_budget: 300,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+        assert_eq!(machine.observe_cpu().register(7), Some(expected));
+        let bytes = if length == 5 { [1, 0x23, 2, 0] } else { [0; 4] };
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x782), 4),
+            Some(bytes.as_slice())
+        );
     }
 }
