@@ -6,6 +6,7 @@
 
 pub mod gamepad;
 pub mod input;
+pub mod keyboard;
 mod sound;
 
 pub use sound::{HostAudio, QueuePlan, Sound};

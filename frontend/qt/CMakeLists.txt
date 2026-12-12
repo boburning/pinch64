@@ -56,8 +56,8 @@ function(add_player_ui target output_path)
     qt_add_qml_module(${target}
         URI Pinch64.Player
         OUTPUT_DIRECTORY "${output_path}/Pinch64/Player"
-        QML_FILES Main.qml ControllerDialog.qml PlayerButton.qml ProgressDialog.qml Theme.qml
-        SOURCES bridge.h player.cpp player.h
+        QML_FILES Main.qml KeyboardDialog.qml ControllerDialog.qml PlayerButton.qml ProgressDialog.qml Theme.qml
+        SOURCES keyboard.cpp keyboard.h bridge.h player.cpp player.h
     )
 endfunction()
 

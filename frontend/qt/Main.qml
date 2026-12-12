@@ -53,7 +53,7 @@ ApplicationWindow {
 
     function restoreFocus() {
         if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible
-            || reportDialog.visible || archiveDialog.visible || controllerDialog.visible || progressDialog.visible || busy)
+            || reportDialog.visible || archiveDialog.visible || controllerDialog.visible || progressDialog.visible || keyboardDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
         const target = preferred && preferred.visible && preferred.enabled ? preferred
@@ -161,13 +161,13 @@ ApplicationWindow {
             }
             if (window.busy)
                 return
-            const menu = controllerDialog.visible ? controllerDialog : progressDialog.visible ? progressDialog : null
+            const menu = keyboardDialog.visible ? keyboardDialog : controllerDialog.visible ? controllerDialog : progressDialog.visible ? progressDialog : null
             if (menu) {
                 if (command === PlayerModel.TogglePause)
                     menu.close()
                 else
-                    window.navigateActions(command, menu === controllerDialog
-                        ? controllerDialog.actions() : progressDialog.actions())
+                    window.navigateActions(command, menu === keyboardDialog ? keyboardDialog.actions()
+                        : menu === controllerDialog ? controllerDialog.actions() : progressDialog.actions())
                 return
             }
             if (reportDialog.visible) {
@@ -448,6 +448,19 @@ ApplicationWindow {
         }
     }
 
+    KeyboardDialog {
+        id: keyboardDialog
+        player: window.player
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(550, window.width - 4 * Theme.space)
+        height: Math.min(750, window.height - 4 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = keyboardButton
+            window.requestFocusRestore()
+        }
+    }
+
     ControllerDialog {
         id: controllerDialog
         player: window.player
@@ -478,7 +491,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "F11"
-        enabled: !window.home && !reportDialog.visible && !controllerDialog.visible && !progressDialog.visible
+        enabled: !window.home && !reportDialog.visible && !controllerDialog.visible && !progressDialog.visible && !keyboardDialog.visible
         onActivated: window.toggleFullscreen()
     }
 
@@ -843,7 +856,7 @@ ApplicationWindow {
         closePolicy: Popup.NoAutoClose
 
         function actions() {
-            return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, pauseDiagnosticButton]
+            return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, keyboardButton, pauseDiagnosticButton]
         }
 
         function revealFocusedAction() {
@@ -968,6 +981,14 @@ ApplicationWindow {
                         onClicked: controllerDialog.open()
                     }
                     PlayerButton {
+                        id: keyboardButton
+                        objectName: "keyboardButton"
+                        text: qsTr("Keyboard…")
+                        visible: resumeButton.visible
+                        enabled: !window.busy
+                        onClicked: keyboardDialog.open()
+                    }
+                    PlayerButton {
                         id: pauseDiagnosticButton
                         objectName: "pauseDiagnosticButton"
                         text: qsTr("Diagnostics…")
@@ -1004,7 +1025,13 @@ ApplicationWindow {
                 Label {
                     visible: resumeButton.visible
                     Layout.fillWidth: true
-                    text: qsTr("Stick: arrow keys · Start: Enter · A/B/Z: X/C/Z\nL/R: A/S · D-pad ↑←↓→: T/F/G/H\nC buttons ↑←↓→: I/J/K/L")
+                    text: {
+                        const k = window.player.keyLabels
+                        const group = indices => indices.map(i => k[i]).join("/")
+                        return qsTr("Stick ↑←↓→: %1 · Start: %2 · A/B/Z: %3\nL/R: %4 · D-pad ↑←↓→: %5\nC buttons ↑←↓→: %6")
+                            .arg(group([3,0,2,1])).arg(k[17]).arg(group([8,9,12])).arg(group([10,11]))
+                            .arg(group([4,6,5,7])).arg(group([13,15,14,16]))
+                    }
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                     Accessible.role: Accessible.Paragraph

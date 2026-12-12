@@ -621,7 +621,7 @@ impl Drop for Player {
 
 // Order agrees with the Qt key adapter. SDL keyboard policy (opposing stick
 // directions and guest button assignment) stays in the shared Rust mapper.
-const KEY_ORDER: [Scancode; 19] = [
+const KEY_ORDER: [Scancode; 18] = [
     Scancode::Left,
     Scancode::Right,
     Scancode::Down,
@@ -640,7 +640,6 @@ const KEY_ORDER: [Scancode; 19] = [
     Scancode::J,
     Scancode::L,
     Scancode::Return,
-    Scancode::KpEnter,
 ];
 
 struct DesktopIo {

@@ -113,7 +113,7 @@ depends on the player, renderer, or integration with Qt and SDL.
 ## Boundaries and qualification
 
 Qt owns the window, native dialogs, keyboard focus and its scene graph.
-`pinch64-sdl` provides shared gamepad and audio-device services. `pinch64-host`
+`pinch64-sdl` provides keyboard bindings, gamepad and audio-device services. `pinch64-host`
 provides guest-field pacing and save-file writes. Qt's thread owns SDL
 event pumping and the audio stream lifetime. The session worker owns PCM rate
 conversion and a bounded queue, and SDL's device callback consumes it without
@@ -157,7 +157,16 @@ gamepads to swap their ports. Use the same D-pad
 and bottom face button as the Pause menu, or use the keyboard or pointer.
 If a device connects or disconnects during selection, choose again. Keyboard
 input stays on controller port 1. Swaps apply to the current connections,
-while automatic reconnect and persistent remapping remain separate work.
+while automatic reconnect and persistent gamepad remapping remain separate work.
+
+In Pause, choose **Keyboard…** to change controller 1’s keys. Select a
+control, then press a letter, digit, arrow, Space or Enter without modifiers.
+Escape cancels capture. Choosing a key already in use swaps the two bindings.
+**Reset all keys** restores the complete default layout. The Pause reference
+shows the current assignments. Changes apply on resume and persist across
+games and restarts in the profile’s `keyboard.bin`. If that file cannot be
+read at startup, the player uses defaults and reports the problem in the
+keyboard editor. A failed replacement leaves the current bindings in effect. If the file was replaced but directory sync failed, the editor reports that the active change still needs confirmation.
 
 Open **Game progress…** in Pause to save or load one temporary state for the
 current session. It is stored in memory and clears when the session ends.
