@@ -124,6 +124,26 @@
           ]
         },
         {
+          "id": "jam-64beats-retroarch",
+          "origin": "project",
+          "build": "e62d1bd08389b2dfdb9272768d672b8e5c574858",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "RetroArch 1.20.0 b2ceb50, GL on Xvfb, libretro rdp, audio output and vsync off",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot from erased EEPROM. Auto memory, four RetroPads, all accessories set to none. Replay from startup with no initial state.",
+          "scenario": "For fun! Join all four players together and score in 64Beats with C-Down on two ports at a time.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Players 1 and 3 scored 62 each. Moving the second input to port 2 moved the score there. Both final scanouts and EEPROM matched SDL. A separate instrumented run for players 1 and 3 matched all 1,896 SDL requests for machine digest, scanout and guest PCM.",
+          "limits": "Scripted input only. No cartridge state loading, physical controller, host audio, speed, other minigame or completion qualification. See jam-restart for the progress issue.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7658683099",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7657885730"
+          ],
+          "compared_with": "jam-64beats-four-players"
+        },
+        {
           "id": "jam-restart",
           "origin": "project",
           "build": "e7f8c4e146d0f6f28b9fe23cd238befdcf752380",
