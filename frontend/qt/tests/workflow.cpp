@@ -376,6 +376,13 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(controllers));
     auto *padButton = item(window, "gamepadButtonsButton");
     press(padButton);
+    QTRY_VERIFY(!resume->isEnabled());
+    auto *covered = QAccessible::queryAccessibleInterface(resume);
+    QVERIFY(covered && covered->state().disabled);
+    if (auto *action = covered->actionInterface())
+        action->doAction(QAccessibleActionInterface::pressAction());
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
     const auto padFocus = [&](QString name) {
         QTRY_COMPARE(window->activeFocusItem()->objectName(), name);
         QTRY_VERIFY(visibleFocus(window->activeFocusItem()));

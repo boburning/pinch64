@@ -29,6 +29,8 @@ ApplicationWindow {
     readonly property bool busy: player.pending !== PlayerModel.None
     readonly property bool canOpen: home && !busy && !gamePicker.visible && !reportDialog.visible
     readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
+    readonly property bool pauseCovered: saveCopyPicker.visible || reportDialog.visible || controllerDialog.visible
+        || pakDialog.visible || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible
     readonly property bool fullscreen: visibility === Window.FullScreen
     readonly property real inset: width < 640 ? 2 * Theme.space : 4 * Theme.space
     property int windowedVisibility: Window.Windowed
@@ -123,9 +125,8 @@ ApplicationWindow {
     }
 
     function restoreFocus() {
-        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || saveCopyPicker.visible
-            || reportDialog.visible || archiveDialog.visible || controllerDialog.visible || pakDialog.visible
-            || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible || busy)
+        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || pauseCovered
+            || archiveDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
         const target = preferred && preferred.visible && preferred.enabled ? preferred
@@ -628,8 +629,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "F11"
-        enabled: !window.home && !saveCopyPicker.visible && !reportDialog.visible && !controllerDialog.visible && !pakDialog.visible
-            && !progressDialog.visible && !keyboardDialog.visible && !gamepadDialog.visible
+        enabled: !window.home && !window.pauseCovered
         onActivated: window.toggleFullscreen()
     }
 
@@ -988,7 +988,9 @@ ApplicationWindow {
 
         contentItem: ScrollView {
             id: pauseScroll
-            Keys.enabled: player.phase === PlayerModel.Paused && !window.busy && !pakDialog.visible && !saveCopyPicker.visible && !gamepadDialog.visible
+            // Modal pointer grabs do not block accessibility Press actions.
+            enabled: !window.pauseCovered
+            Keys.enabled: enabled && player.phase === PlayerModel.Paused && !window.busy
             Keys.onEscapePressed: (event) => {
                 event.accepted = event.modifiers === Qt.NoModifier
                 if (event.accepted && !event.isAutoRepeat)
