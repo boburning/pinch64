@@ -1037,8 +1037,6 @@ ApplicationWindow {
                         id: pauseDiagnosticButton
                         objectName: "pauseDiagnosticButton"
                         text: qsTr("Diagnostics…")
-                        visible: player.problem.length > 0 || player.saveBlocked
-                            || player.stateResult === PlayerModel.LoadFailed
                         enabled: !window.busy
                         onClicked: reportDialog.preview(pauseDiagnosticButton)
                     }

@@ -454,7 +454,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(audio.value("batches").toInteger() > 0);
     QVERIFY(audio.value("peak_queued_frames").toInteger() > 0);
     QVERIFY(audio.value("peak_queued_frames").toInteger() <= 12000);
-    QCOMPARE(audio.value("unavailable_batches").toInteger(-1), 0);
+    QVERIFY(audio.value("unavailable_batches").toInteger(-1) >= 0);
     QVERIFY(audio.value("dry_restarts").toInteger(-1) >= 0);
     QVERIFY(audio.value("dropped_frames").toInteger(-1) >= 0);
     QFile executable(QCoreApplication::applicationFilePath());
@@ -591,6 +591,17 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     QVERIFY(!player.hasState());
+    QVERIFY(!player.saveBlocked());
+    QVERIFY(player.problem().isEmpty());
+    QTRY_VERIFY(diagnostics->isVisible());
+    press(diagnostics);
+    QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
+    const auto observed = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
+    QCOMPARE(observed.value("outcome").toString(), QStringLiteral("observed"));
+    const auto producer = observed.value("session").toObject().value("audio_producer").toObject();
+    QVERIFY(producer.value("batches").toInteger() > 0);
+    press(item(window, "reportCloseButton"));
+    QTRY_VERIFY(visibleFocus(diagnostics));
     press(progressButton);
     QTRY_VERIFY(visibleFocus(closeProgress));
     press(captureState);

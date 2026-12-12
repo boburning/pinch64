@@ -219,7 +219,7 @@ Use a local profile. Pinch64 coordinates its own writers with advisory locks.
 An external edit during the check and replacement can still race the writer.
 Keep cloud sync and external save editors idle during play.
 
-When opening, running or saving a game fails, **Diagnostics…** previews a
+In Pause or after an open failure, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure
 category. It omits game names, private paths, and game and save bytes.
