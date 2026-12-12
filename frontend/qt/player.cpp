@@ -293,6 +293,29 @@ void PlayerModel::cancelOpen()
     request(m_player && pinch_player_cancel_open(m_player.get()));
 }
 
+QString PlayerModel::importCard(const QUrl &source)
+{
+    if (!m_player || phase() != Home || pending() != None)
+        return tr("End the game before importing a card.");
+    if (!source.isLocalFile() || !source.host().isEmpty())
+        return tr("Choose a local Controller Pak file.");
+    std::uint8_t number = 0;
+    const auto path = source.toLocalFile().toUtf8();
+    switch (pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &number)) {
+    case PinchCardImport::Imported:
+        return tr("Copied to card %1. Choose Controller Pak on port %1 or insert the card from Pause.").arg(int(number));
+    case PinchCardImport::Invalid:
+        return tr("Choose a separate 32 KiB raw Controller Pak file. Check read access to the file and profile.");
+    case PinchCardImport::Full:
+        return tr("No unused card is available. Close other sessions or use another profile.");
+    case PinchCardImport::Unconfirmed:
+        return tr("Copied to card %1, but saving couldn’t be confirmed. Check the profile before trying again.").arg(int(number));
+    case PinchCardImport::Storage:
+        break;
+    }
+    return tr("Couldn’t import the card. Check profile space, permissions and hard link support.");
+}
+
 QString PlayerModel::saveSetup()
 {
     if (m_player) {

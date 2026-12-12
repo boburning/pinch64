@@ -155,7 +155,7 @@ pub fn write_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    replace_state_file(path, bytes, permissions)
+    publish_state_file(path, bytes, permissions, |stage| fs::rename(stage, path))
 }
 
 /// Publish progress in an adapter-owned profile. The final path component is
@@ -173,13 +173,27 @@ pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErro
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    replace_state_file(path, bytes, permissions)
+    publish_state_file(path, bytes, permissions, |stage| fs::rename(stage, path))
 }
 
-fn replace_state_file(
+/// Publish a complete new profile file without replacing even a racing
+/// destination. Requires same-directory hard links. An interrupted cleanup
+/// can leave an extra staging name, which future writers never reuse.
+pub fn create_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
+    publish_state_file(path, bytes, None, |stage| {
+        fs::hard_link(stage, path)?;
+        // Once linked, the destination exists. A leftover temporary name
+        // is not a failed publication and must not trigger another import.
+        let _ = fs::remove_file(stage);
+        Ok(())
+    })
+}
+
+fn publish_state_file(
     path: &Path,
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
+    publish: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<(), WriteStateError> {
     #[cfg(unix)]
     let dir = File::open(parent(path))?;
@@ -194,7 +208,7 @@ fn replace_state_file(
         file.sync_all()
     })();
     drop(file);
-    if let Err(e) = written.and_then(|()| fs::rename(&partial, path)) {
+    if let Err(e) = written.and_then(|()| publish(&partial)) {
         let _ = fs::remove_file(&partial);
         return Err(e.into());
     }
@@ -233,6 +247,24 @@ fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn creating_progress_never_replaces_a_destination_or_an_occupied_stage() {
+        let dir = std::env::temp_dir().join(format!("pinch64-create-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("card");
+        let stage = path.with_added_extension("partial");
+        fs::write(&stage, b"interrupted").unwrap();
+        create_owned_state(&path, b"first").unwrap();
+        assert!(matches!(
+            create_owned_state(&path, b"second"),
+            Err(WriteStateError::BeforeReplacement(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        assert_eq!(fs::read(&stage).unwrap(), b"interrupted");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn output_identity_covers_new_names_and_existing_symbolic_links() {

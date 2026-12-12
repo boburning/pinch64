@@ -80,6 +80,7 @@ public:
     QStringList keyLabels() const { return m_keyboard.labels(); }
     QString setupWarning() const { return m_setupWarning; }
     Q_INVOKABLE QString saveSetup();
+    Q_INVOKABLE QString importCard(const QUrl &source);
     Q_INVOKABLE void resetSetup();
     QString padWarning() const { return m_padWarning; }
     Q_INVOKABLE int padSource(int port, int action) const;

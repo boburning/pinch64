@@ -246,6 +246,16 @@ briefly before trying again. Changes last only for this session. Game setup
 still controls the next launch. Resolve save errors before changing Paks.
 A temporary state needs the same cards and Pak types on the same ports, with unchanged bytes to load.
 
+On Home, **Game setup → Import card…** copies one raw 32 KiB Controller
+Pak file into the first unused, unlocked card slot. Use a closed, stable
+source such as a card from a completed recovery copy. The player copies
+the bytes exactly, including unformatted or damaged data. It does not
+validate individual notes or convert combined save files. The source and
+existing cards stay untouched. The message identifies the new card.
+Select it from Pause or choose Controller Pak on its matching port.
+Import needs hard link support in the profile directory. On Unix the
+player also checks directory synchronization after publishing the card.
+
 In Pause, **Copy saves…** writes a separate copy of the current cartridge
 save and all installed Controller Paks to a local folder you choose. Cards
 can contain saves from other games. It also works when a profile write is

@@ -18,6 +18,8 @@ struct PinchText {
 };
 struct PinchKeys { std::uint8_t codes[18]; };
 enum class PinchKeyChange : std::uint32_t { Saved, Invalid, Failed, Unsynced };
+enum class PinchCardImport : std::uint32_t { Imported, Invalid, Full, Storage, Unconfirmed };
+PinchCardImport pinch_import_card(PinchText profile, PinchText source, std::uint8_t *number);
 bool pinch_setup_load(PinchPlayer *, PinchText profile);
 PinchKeyChange pinch_setup_save(PinchPlayer *, PinchText profile);
 bool pinch_setup_reset(PinchPlayer *);

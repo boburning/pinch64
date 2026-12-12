@@ -360,3 +360,34 @@ unsafe extern "C" fn pinch_setup_save(player: &mut Player, profile: Text) -> Key
 extern "C" fn pinch_setup_reset(player: &mut Player) -> bool {
     player.apply_setup(Default::default())
 }
+
+#[repr(u32)]
+enum CardImport {
+    Imported,
+    Invalid,
+    Full,
+    Storage,
+    Unconfirmed,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_import_card(profile: Text, source: Text, number: &mut u8) -> CardImport {
+    use progress::ImportError;
+    let (Some(profile), Some(source)) = (unsafe { profile.path() }, unsafe { source.path() })
+    else {
+        return CardImport::Invalid;
+    };
+    match progress::import_card(&profile, &source) {
+        Ok(card) => {
+            *number = card;
+            CardImport::Imported
+        }
+        Err(ImportError::Invalid) => CardImport::Invalid,
+        Err(ImportError::Full) => CardImport::Full,
+        Err(ImportError::Storage) => CardImport::Storage,
+        Err(ImportError::Unconfirmed(card)) => {
+            *number = card;
+            CardImport::Unconfirmed
+        }
+    }
+}

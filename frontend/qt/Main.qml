@@ -27,7 +27,7 @@ ApplicationWindow {
 
     readonly property bool home: player.phase === PlayerModel.Home
     readonly property bool busy: player.pending !== PlayerModel.None
-    readonly property bool canOpen: home && !busy && !gamePicker.visible && !reportDialog.visible
+    readonly property bool canOpen: home && !busy && !gamePicker.visible && !cardPicker.visible && !reportDialog.visible
     readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
     readonly property bool pauseCovered: saveCopyPicker.visible || reportDialog.visible || controllerDialog.visible
         || pakDialog.visible || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible
@@ -128,7 +128,7 @@ ApplicationWindow {
     }
 
     function restoreFocus() {
-        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || pauseCovered
+        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || cardPicker.visible || pauseCovered
             || archiveDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
@@ -286,6 +286,18 @@ ApplicationWindow {
                 reportCloseButton.forceActiveFocus(Qt.TabFocusReason)
         }
 
+    }
+
+    FileDialog {
+        id: cardPicker
+        objectName: "cardPicker"
+        title: qsTr("Copy a 32 KiB Controller Pak into an unused card")
+        nameFilters: [qsTr("Raw Controller Paks (*.mpk *.MPK)"), qsTr("All files (*)")]
+        onAccepted: window.setupFeedback = window.player.importCard(selectedFile)
+        onVisibleChanged: if (!visible) {
+            window.focusRestoreTarget = importCardButton
+            window.requestFocusRestore()
+        }
     }
 
     FileDialog {
@@ -719,7 +731,7 @@ ApplicationWindow {
         function revealFocusedAction() {
             const focused = window.activeFocusItem
             if (window.home && [openButton, gameSetupButton, expansionPak, slot1.mode, slot1.control, slot2.mode, slot2.control,
-                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, homeDiagnosticButton].includes(focused))
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, importCardButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -873,6 +885,16 @@ ApplicationWindow {
                                     onClicked: {
                                         window.player.resetSetup()
                                         window.setupFeedback = qsTr("Using built-in setup in this window.")
+                                    }
+                                }
+                                PlayerButton {
+                                    id: importCardButton
+                                    objectName: "importCardButton"
+                                    text: qsTr("Import card…")
+                                    enabled: window.canOpen
+                                    onClicked: {
+                                        window.setupFeedback = ""
+                                        cardPicker.open()
                                     }
                                 }
                             }
