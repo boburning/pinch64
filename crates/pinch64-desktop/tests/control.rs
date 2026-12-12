@@ -775,9 +775,16 @@ fn a_rumble_pak_in_controller_2_is_requested_of_its_own_virtual_pad() {
 fn a_step_reports_why_it_stopped() {
     let dir = out_dir("desktop-control-stops");
     let drawing = Desktop::launch(&dir, "draw", &probe(true, false), &[]);
-    let (mut client, _) = drawing.client();
+    let (mut client, hello) = drawing.client();
+    assert_eq!(hello["timeline"], 0);
     let step = client.ok(json!({ "op": "step", "fields": 5 }));
     let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["timeline"], 0);
+    for field in step["fields"].as_array().unwrap() {
+        assert_eq!(field["timeline"], 0);
+    }
+    let memory = client.ok(json!({ "op": "read_memory", "address": FB, "length": 2 }));
+    assert_eq!(memory["timeline"], 0);
     if cfg!(feature = "rdp") {
         assert_eq!(step["stop"], "fields", "the renderer drew: {step}");
         // A renderer drew the field: a screenshot shows that new image.
@@ -797,6 +804,7 @@ fn a_step_reports_why_it_stopped() {
         assert_eq!(refused["ok"], false, "{refused}");
         let shot = client.ok(json!({ "op": "screenshot", "path": dir.join("draw.bmp") }));
         assert_eq!(shot["image"], json!(image));
+        assert_eq!(shot["timeline"], 0);
         // The middle of the picture is the guest's 5-bit red fill.
         let (_, _, [r, g, b]) = bmp_pixel(&std::fs::read(dir.join("draw.bmp")).unwrap(), 160, 120);
         assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0]);

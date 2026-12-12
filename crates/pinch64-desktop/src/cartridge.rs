@@ -795,8 +795,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         None => None,
     };
     let keyboard_focus = sdl.keyboard();
-    // The latest new image presented, for the control client.
-    let mut image: Option<control::Image> = None;
+    let mut output = TimelineOutput::default();
     // Why the loop ended, for a control client's step in progress.
     let mut stop = "quit";
     let mut reported_no_pad_rumble = [false; gamepad::PORTS];
@@ -806,9 +805,6 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut reported = Reported::default();
     let mut run = 0u64;
     let mut screenshot_taken = false;
-    // The last request's guest PCM, and all guest PCM frames, for the
-    // control client.
-    let mut last_audio: Option<(u64, control::GuestAudio)> = None;
     let mut guest_frames = 0u64;
 
     // The fields run in a closure so that the save and Pak are written below
@@ -856,6 +852,11 @@ pub fn run(options: &Options) -> Result<(), String> {
                                 *engine = pinch64_core::NativeCpu::default();
                             }
                             sound.clear();
+                            output.replace_timeline();
+                            texture = None;
+                            // A paused control client may not request another field.
+                            draw(&mut canvas, None)?;
+                            canvas.present();
                             // The next field's motor state decides, from the new timeline.
                             if let Some(gamepads) = gamepads.as_mut() {
                                 gamepads.stop_rumble();
@@ -897,11 +898,15 @@ pub fn run(options: &Options) -> Result<(), String> {
                     #[cfg(feature = "native-cpu")]
                     native: native.as_ref(),
                     field: run,
-                    image,
+                    timeline: output.generation,
+                    image: output.image,
                     focus,
                     halted: session.halted().map(|halt| format!("{halt:?}")),
                     audio: control::AudioView {
-                        last: last_audio.as_ref().map(|(field, audio)| (*field, audio)),
+                        last: output
+                            .last_audio
+                            .as_ref()
+                            .map(|(field, audio)| (*field, audio)),
                         total_frames: guest_frames,
                         host: &|| sound.host_audio(),
                     },
@@ -1009,10 +1014,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                     let narrow =
                         |side: u32| u16::try_from(side).expect("a VI scanout side fits u16");
                     scanout = Some((narrow(size.0), narrow(size.1)));
-                    image = Some(control::Image {
-                        serial: image.map_or(1, |image| image.serial + 1),
-                        field: run,
-                    });
+                    output.new_image(run);
                 }
                 if texture.as_ref().is_none_or(|(_, current)| *current != size) {
                     let mut created = creator
@@ -1060,10 +1062,12 @@ pub fn run(options: &Options) -> Result<(), String> {
                 control.field_run(
                     control::FieldRun {
                         field: run - 1,
+                        timeline: output.generation,
                         outcome: outcome_name,
                         halt: field_halt,
                         ports: (state, others),
-                        image: image
+                        image: output
+                            .image
                             .filter(|image| started && image.field == run - 1)
                             .map(|image| image.serial),
                         audio: guest_audio.clone(),
@@ -1074,7 +1078,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                     focus,
                 );
             }
-            last_audio = Some((run - 1, guest_audio));
+            output.last_audio = Some((run - 1, guest_audio));
             if last {
                 stop = "frames";
                 break;
@@ -1150,6 +1154,32 @@ fn last_failure(mut failures: Vec<String>) -> String {
         eprintln!("{e}");
     }
     returned
+}
+
+/// Only observations from the current timeline may be served to a client.
+/// Field numbers, image serials and audio totals span the adapter's lifetime.
+#[derive(Default)]
+struct TimelineOutput {
+    generation: u64,
+    serial: u64,
+    image: Option<control::Image>,
+    last_audio: Option<(u64, control::GuestAudio)>,
+}
+
+impl TimelineOutput {
+    fn replace_timeline(&mut self) {
+        self.generation += 1;
+        self.image = None;
+        self.last_audio = None;
+    }
+
+    fn new_image(&mut self, field: u64) {
+        self.serial += 1;
+        self.image = Some(control::Image {
+            serial: self.serial,
+            field,
+        });
+    }
 }
 
 /// Draw the latest image, letterboxed, into the canvas's back buffer.
@@ -1263,6 +1293,21 @@ fn command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_replacement_retires_output_without_reusing_image_serials() {
+        let mut output = TimelineOutput::default();
+        output.new_image(4);
+        output.last_audio = Some((4, control::GuestAudio::default()));
+        output.replace_timeline();
+        assert!(output.image.is_none());
+        assert!(output.last_audio.is_none());
+        output.replace_timeline();
+        assert_eq!(output.generation, 2);
+        output.new_image(5);
+        let image = output.image.unwrap();
+        assert_eq!((image.serial, image.field), (2, 5));
+    }
 
     #[test]
     fn a_refused_f7_leaves_the_current_timeline_in_place() {

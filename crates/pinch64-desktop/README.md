@@ -259,6 +259,15 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run, as Esc does. |
 
+Successful `hello`, `observe`, `read_memory` and `screenshot` replies and each
+field in a `step` report a session-local `timeline` starting at zero. F1 reset
+and successful F7 state loads advance it, including during a multi-field step.
+Saving a slot and a refused load leave it unchanged. Compare observations
+within the same session and timeline. After replacement the window goes black,
+`image`, `image_field` and the last guest audio field and data become null,
+and screenshots are refused until a new image is presented. Field numbers,
+image serials and cumulative audio counters continue across timelines.
+
 A pad `STATE` names the held buttons by position and gives axes in SDL's
 gamepad ranges. Anything not named is released or centered:
 `{"buttons":["south","start"],"left_x":32767,"left_y":-32768,"left_trigger":16385}`.
