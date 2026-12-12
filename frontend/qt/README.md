@@ -51,18 +51,28 @@ classic directory followed immediately by its ZIP end record. ZIP64 directories,
 split and password-protected ZIPs, and other archive formats are outside this
 build's scope.
 
-**Game setup** on Home controls memory, controller connections and Pak
+**Game setup** on Home controls memory, solo pause, controller connections and Pak
 choices for games opened in this window. Choose **Save as defaults** to
 reuse them across launches in this profile, including positional startup.
-**Use built-in setup** selects 4 MiB, Auto connections and no accessories
-in this window. Save again to make those the profile defaults. Neither
+**Use built-in setup** selects 4 MiB, Auto connections, no accessories
+and solo pause off. Save again to make those the profile defaults. Neither
 action changes saves, cards, keyboard or gamepad bindings.
+
+Turn on **Pause if the gamepad on port 1 disconnects during solo play** to
+pause on a new loss of that pad. Port 1 must be present and ports 2–4
+empty in the game. An explicitly connected controller or a reserved
+multiplayer seat still counts as present. Open **Controllers** to reconnect
+or resume with the keyboard. The same missing pad won't pause play again.
+The option is off by default. It leaves cards and controller assignments intact.
 
 The standalone profile stores these choices in `setup.bin`. Version 1
 uses the six bytes `P64SET`, a version byte, the expansion flag, four
 connection codes (Auto, Connected, Empty) and four accessory codes (none,
 Controller, Rumble). Flags are 0 or 1 and codes start at 0 in the order
-listed. Empty ports retain their accessory choice for later use. An
+listed. Enabling solo pause writes version 2 with the same fields and
+one trailing byte set to 1. Disabling it and saving writes version 1.
+Older players reject version 2 and leave the file untouched.
+Empty ports retain their accessory choice for later use. An
 unreadable or incompatible record stays untouched and disables saving
 defaults until restart. A competing edit requires reopening the player.
 The pause overlay shows the active memory and whether the cartridge has an

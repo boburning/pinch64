@@ -335,6 +335,14 @@ void PlayerModel::resetSetup()
         poll(false);
 }
 
+void PlayerModel::setPauseOnDisconnect(bool enabled)
+{
+    if (m_player) {
+        pinch_player_pause_on_disconnect(m_player.get(), enabled);
+        poll(false);
+    }
+}
+
 void PlayerModel::setExpansionRequested(bool requested)
 {
     if (m_player) {
@@ -590,6 +598,7 @@ void PlayerModel::poll(bool serviceIo)
     if (m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || m_view.saveBlocked != old.saveBlocked || m_view.conflicts != old.conflicts
         || m_view.controllerPauseAvailable != old.controllerPauseAvailable
+        || m_view.pauseOnDisconnect != old.pauseOnDisconnect
         || m_view.expansionRequested != old.expansionRequested
         || m_view.expansionActive != old.expansionActive
         || m_view.cartridgeSave != old.cartridgeSave

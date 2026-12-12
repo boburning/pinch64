@@ -14,12 +14,10 @@ pub(crate) struct SettingsFile {
 impl SettingsFile {
     /// Read a complete record into the default payload, if the file exists.
     pub fn load(&self, profile: &Path, payload: &mut [u8]) -> io::Result<()> {
-        let path = self.path(profile)?;
-        if !self.check_entry(&path, Metadata::is_file)? {
+        let Some(mut file) = self.open(profile)? else {
             return Ok(());
-        }
+        };
 
-        let mut file = File::open(path)?;
         let mut header = [0; 7];
         file.read_exact(&mut header)?;
         file.read_exact(payload)?;
@@ -27,6 +25,14 @@ impl SettingsFile {
             return Err(self.invalid());
         }
         Ok(())
+    }
+
+    pub fn open(&self, profile: &Path) -> io::Result<Option<File>> {
+        let path = self.path(profile)?;
+        if !self.check_entry(&path, Metadata::is_file)? {
+            return Ok(None);
+        }
+        File::open(path).map(Some)
     }
 
     pub fn save(

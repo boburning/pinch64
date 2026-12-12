@@ -606,6 +606,15 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(expansion->hasActiveFocus());
     QTest::keyClick(window, Qt::Key_Space);
     QTRY_VERIFY(player.expansionRequested());
+    QVERIFY(!player.pauseOnDisconnect());
+    QTest::keyClick(window, Qt::Key_Tab);
+    auto *disconnectPause = item(window, "disconnectPause");
+    QTRY_VERIFY(disconnectPause && disconnectPause->hasActiveFocus());
+    QTRY_VERIFY(disconnectPause->property("visualFocus").toBool());
+    QTRY_VERIFY(window->contentItem()->boundingRect().contains(
+        disconnectPause->mapRectToScene(disconnectPause->boundingRect())));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(player.pauseOnDisconnect());
     auto *pakChoice = item(window, "controllerPakChoice1");
     QVERIFY(pakChoice && pakChoice->isVisible() && pakChoice->isEnabled());
     QTest::keyClick(window, Qt::Key_Tab);
@@ -643,10 +652,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         PlayerModel reopened(profile.path(), {});
         QVERIFY(reopened.ready() && reopened.setupWarning().isEmpty());
         QVERIFY(reopened.expansionRequested());
+        QVERIFY(reopened.pauseOnDisconnect());
         QCOMPARE(reopened.presence(), modes);
         QCOMPARE(reopened.requestedPaks(), configured);
         reopened.resetSetup();
         QVERIFY(!reopened.expansionRequested());
+        QVERIFY(!reopened.pauseOnDisconnect());
         QCOMPARE(reopened.presence(), QList<int>({0, 0, 0, 0}));
         QCOMPARE(reopened.requestedPaks(), QList<int>({0, 0, 0, 0}));
     }

@@ -109,6 +109,11 @@ extern "C" fn pinch_player_archive_labels(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_pause_on_disconnect(player: &mut Player, enabled: bool) {
+    player.set_pause_on_disconnect(enabled);
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_expansion_pak(player: &mut Player, requested: bool) {
     player.set_expansion_pak(requested);
 }

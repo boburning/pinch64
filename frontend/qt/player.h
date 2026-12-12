@@ -34,6 +34,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool saveConflict READ saveConflict NOTIFY statusChanged)
     Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
     Q_PROPERTY(bool controllerPauseAvailable READ controllerPauseAvailable NOTIFY statusChanged)
+    Q_PROPERTY(bool pauseOnDisconnect READ pauseOnDisconnect WRITE setPauseOnDisconnect NOTIFY statusChanged)
     Q_PROPERTY(bool expansionRequested READ expansionRequested WRITE setExpansionRequested NOTIFY statusChanged)
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
@@ -119,6 +120,8 @@ public:
     quint32 movingGamepadSticks() const { return m_view.movingGamepadSticks; }
     bool hasState() const { return m_view.hasState; }
     StateResult stateResult() const { return static_cast<StateResult>(m_view.stateResult); }
+    bool pauseOnDisconnect() const { return m_view.pauseOnDisconnect; }
+    void setPauseOnDisconnect(bool enabled);
     void setExpansionRequested(bool requested);
     bool audioUnavailable() const { return m_view.audioUnavailable; }
     qulonglong fields() const { return m_view.fields; }
