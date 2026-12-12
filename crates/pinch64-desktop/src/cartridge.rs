@@ -1413,7 +1413,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pinch64-f7-pak-{}", std::process::id()));
         let path = dir.join("four.mpk");
         let blocked = path.with_added_extension("partial");
-        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
         let mut files = SaveFiles {
             save: SaveFile::new("save", "save", "--save", None, None, None),
             paks: Default::default(),
@@ -1443,7 +1444,8 @@ mod tests {
             CommandOutcome::TimelineChanged
         );
         assert_eq!(session.extra_controller_pak(3).unwrap()[0], 0x11);
-        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
