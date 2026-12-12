@@ -201,16 +201,23 @@ the boundary expands enough that generated bindings would remove manual code.
   Both desktop frontends link a static SDL from the pinned `sdl3-src` crate.
   On Linux the [shared SDL build script](../crates/pinch64-sdl/build.rs)
   stages the source under Cargo’s output directory and uses Git to apply
-  the [PulseAudio correction](../crates/pinch64-sdl/pulse-default.patch).
+  the [PulseAudio](../crates/pinch64-sdl/pulse-default.patch) and
+  [PipeWire](../crates/pinch64-sdl/pipewire-disconnect.patch) corrections.
   PulseAudio can report
   no default sink or source after unplugging the last device. SDL 3.4.22
   compares the absent name with a remembered path and can crash the process.
   Pinch64 clears that direction’s path and pending change on absence so
   reconnecting the same name is visible. The device lookup also skips
-  disconnected defaults that SDL retains during replacement. Keep the Zlib notice with the
-  modified source. Remove the staging and Linux `no-link` override once
-  upstream handles both absent names and same-name reconnection. Recheck
-  live migration, unplug and return on a version change.
+  disconnected defaults that SDL retains during replacement.
+  On PipeWire, SDL removes its core listener after enumeration. A server
+  disconnect then leaves stale devices without callbacks. Keep that
+  listener and use the ordinary node removal path on a broken core
+  connection. A temporarily suspended server must not trigger a new
+  synchronous connection on the UI thread. Keep the Zlib notice with
+  modified source. Retire each correction when upstream handles its
+  cases, then remove staging and the Linux `no-link` override. Recheck
+  live migration, last-device unplug, same-name return, server restart
+  and suspended-service UI responsiveness on a version change.
   Linux uses the same CMake and static link metadata reader as `sdl3-sys`
   and omits the unused shared library. Other targets retain the original
   `sdl3-sys` build. Both builds turn off GPU, camera, haptic, power,

@@ -18,32 +18,6 @@ fn available_buffer() -> AudioBuffer {
 }
 
 #[test]
-fn stall_detection_requires_pending_audio_without_a_pull() {
-    let buffer = available_buffer();
-    let mut mixer = Mixer::default();
-    let mut output = Vec::new();
-    assert!(!buffer.playback_stalled());
-    mixer.deliver(&buffer, &[batch()]);
-    assert!(!buffer.playback_stalled());
-    buffer.pull(&mut buffer.queue.lock().unwrap(), 1, &mut output);
-    assert!(
-        !buffer.playback_stalled(),
-        "a positive request made progress"
-    );
-    mixer.deliver(&buffer, &[]);
-    mixer.deliver(&buffer, &[batch()]);
-    assert!(!buffer.playback_stalled(), "new interval after silence");
-    mixer.clear(&buffer);
-    mixer.deliver(&buffer, &[batch()]);
-    assert!(!buffer.playback_stalled(), "new interval after pause");
-    buffer.pull(&mut buffer.queue.lock().unwrap(), 0, &mut output);
-    assert!(buffer.playback_stalled(), "zero demand left PCM untouched");
-    buffer.pull(&mut buffer.queue.lock().unwrap(), 65536, &mut output);
-    assert!(!buffer.playback_stalled());
-    assert!(!buffer.playback_stalled(), "drained queue");
-}
-
-#[test]
 fn dry_restart_requires_continuous_playback() {
     let buffer = available_buffer();
     let mut mixer = Mixer::default();
@@ -194,25 +168,6 @@ impl DeviceOutput {
         assert!(self.stream.is_none());
         self.poll(sdl, self.retry_at);
         assert!(self.buffer.available());
-    }
-
-    pub(crate) fn check_stalled_playback(&mut self, sdl: &Sdl) {
-        // Simulate the PipeWire driver no longer calling SDL after a
-        // previously successful open. Use synthetic poll times, no sleeps.
-        let stream = &self.stream.as_ref().unwrap().0;
-        stream.pause().unwrap();
-        let original = stream.device_id().unwrap();
-        Mixer::default().deliver(&self.buffer, &[batch()]);
-        let first = self.retry_at;
-        self.pipewire_check = Some(first);
-        self.poll(sdl, first);
-        self.poll(sdl, first + Duration::from_millis(999));
-        assert_eq!(self.stream.as_ref().unwrap().0.device_id(), Some(original));
-        self.poll(sdl, first + Duration::from_secs(1));
-        assert!(self.buffer.available());
-        assert_ne!(self.stream.as_ref().unwrap().0.device_id(), Some(original));
-        assert!(self.pipewire_check.is_none(), "reopened with dummy");
-        assert!(self.buffer.queue.lock().unwrap().frames.is_empty());
     }
 
     pub(crate) fn check_write_failure(&mut self, sdl: &Sdl) {

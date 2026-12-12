@@ -22,7 +22,7 @@ sdl3-sys = { version = "=0.7.4", features = [
     "no-sdl-tray",
 ] }
 
-# Stage a Linux-only PulseAudio correction before CMake compiles SDL.
+# Stage Linux audio corrections before CMake compiles SDL.
 [target.'cfg(target_os = "linux")'.dependencies]
 sdl3-sys = { version = "=0.7.4", features = ["no-link"] }
 
