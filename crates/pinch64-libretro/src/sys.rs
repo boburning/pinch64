@@ -35,6 +35,7 @@ pub const RETRO_ENVIRONMENT_SET_VARIABLES: u32 = 16;
 pub const RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE: u32 = 23;
 pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 pub const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: u32 = 32;
+pub const RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO: u32 = 34;
 pub const RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: u32 = 35;
 pub const RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK: u32 = 62;
 pub const RETRO_ENVIRONMENT_GET_THROTTLE_STATE: u32 = 65607;
@@ -405,3 +406,55 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn retro_get_memory_size(id: core::ffi::c_uint) -> usize;
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_subsystem_memory_info {
+    pub extension: *const core::ffi::c_char,
+    pub type_: core::ffi::c_uint,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_subsystem_memory_info"]
+        [::core::mem::size_of::<retro_subsystem_memory_info>() - 16usize];
+    ["Offset of field: retro_subsystem_memory_info::type_"]
+        [::core::mem::offset_of!(retro_subsystem_memory_info, type_) - 8usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_subsystem_rom_info {
+    pub desc: *const core::ffi::c_char,
+    pub valid_extensions: *const core::ffi::c_char,
+    pub need_fullpath: bool,
+    pub block_extract: bool,
+    pub required: bool,
+    pub memory: *const retro_subsystem_memory_info,
+    pub num_memory: core::ffi::c_uint,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_subsystem_rom_info"]
+        [::core::mem::size_of::<retro_subsystem_rom_info>() - 40usize];
+    ["Offset of field: retro_subsystem_rom_info::required"]
+        [::core::mem::offset_of!(retro_subsystem_rom_info, required) - 18usize];
+    ["Offset of field: retro_subsystem_rom_info::memory"]
+        [::core::mem::offset_of!(retro_subsystem_rom_info, memory) - 24usize];
+    ["Offset of field: retro_subsystem_rom_info::num_memory"]
+        [::core::mem::offset_of!(retro_subsystem_rom_info, num_memory) - 32usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_subsystem_info {
+    pub desc: *const core::ffi::c_char,
+    pub ident: *const core::ffi::c_char,
+    pub roms: *const retro_subsystem_rom_info,
+    pub num_roms: core::ffi::c_uint,
+    pub id: core::ffi::c_uint,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_subsystem_info"][::core::mem::size_of::<retro_subsystem_info>() - 32usize];
+    ["Offset of field: retro_subsystem_info::num_roms"]
+        [::core::mem::offset_of!(retro_subsystem_info, num_roms) - 24usize];
+    ["Offset of field: retro_subsystem_info::id"]
+        [::core::mem::offset_of!(retro_subsystem_info, id) - 28usize];
+};

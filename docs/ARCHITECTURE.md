@@ -2609,7 +2609,10 @@ does not advance the clock and replays stay deterministic.
 `CartridgeSession::game_boy_save_file` gives a mounted cartridge's file at the
 machine's current time. The desktop adapter's `--transfer-pak` and
 `--port-transfer-pak` options and the `transfer` part of a recording's start
-line are described in its README. See #398 for the remaining slices.
+line are described in its README. The libretro adapter's "N64 Transfer Pak"
+subsystem puts a Game Boy cartridge in controller 1 and exposes its save file
+as subsystem memory for the frontend to persist; see its README. See #398 for
+the remaining slices.
 
 Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
 The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11
