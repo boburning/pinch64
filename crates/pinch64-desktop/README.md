@@ -602,19 +602,21 @@ controller (`controller_pak_1` to `controller_pak_4`, `game_boy_save_1` to
 UTF-8), `error` and `conflict`. `conflict` is `null`, or the `.conflict` file
 the session writes instead once another program changed the file (see the Save
 row above); `error` then describes writes to, or checks of, that file. `error`
-is the message of the file's last failed write or pre-write check, or `null`
-when no write is pending: the file being written (the `.conflict` file after a
-diversion) holds the guest's committed bytes, or the guest has not changed them
-since boot (a new file is written only at the first change). It is updated at
-each field boundary and at exit, so after F7 loads a state it can be stale until
-the next field. A failed write is retried at the end of each later field, so
-`error` clears when one succeeds or when the guest puts back the bytes the file
-holds. A file the session does not write, such as the save without `--save` or
-for an image with no save board, is not listed. The step reply's own `files` is
-the state when it was answered: after its last field, or, when the run ends
-inside the step, after the exit writes. A non-null `error` there means the
-session may fail at exit; a session that fails at exit because of a write had
-one.
+is the last failed write or check, or `null` when no write is pending.
+A new file is written only at the first change. The adapter updates status
+at each field boundary and at exit. After F7 loads a state, status can be
+stale until the next field. A failed write is retried after each later field.
+The error clears when the write succeeds or the guest puts back the bytes
+confirmed on disk. Files the session cannot write, such as a save without
+`--save` or for an image with no save board, are omitted.
+
+At exit the adapter rechecks files it wrote, including diverted files,
+even if the guest has made no further changes. A missing output is written
+again. Files only read at boot are left alone. A step reports the status
+when it was answered. If the run ends inside that step, the reply includes
+the exit checks and writes. Otherwise a later edit or lock can cause a new
+`conflict` path or `error` even after a clean step. Check the final `quit`
+reply when ending a paused session.
 
 `stop` is `fields` when all N fields ran, `halted` when the guest stopped,
 `frames` when `--frames` ended the run, and `quit` when the window was closed.

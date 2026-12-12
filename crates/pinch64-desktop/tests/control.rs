@@ -1961,6 +1961,54 @@ fn quit_reports_the_exit_retry_and_recording_before_replying() {
 }
 
 #[test]
+fn quit_recovers_a_published_save_changed_while_paused() {
+    let dir = out_dir("desktop-control-quit-save-conflict");
+    let save = dir.join("saving.sav");
+    let mut ours = [0xff; 32 * 1024];
+    std::fs::write(&save, ours).unwrap();
+    let mut desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(false),
+        &["--save", save.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+    let step = client.step(1);
+    assert_eq!(
+        step["files"],
+        json!([{ "file": "save", "path": save, "error": null, "conflict": null }]),
+        "{step}"
+    );
+    ours[..4].copy_from_slice(&SAVED.to_be_bytes());
+    assert_eq!(std::fs::read(&save).unwrap(), ours);
+
+    // No guest field runs between the external edit and quit.
+    let theirs = [0x53; 32 * 1024];
+    std::fs::write(&save, theirs).unwrap();
+    let conflict = save.with_added_extension("conflict");
+    let reply = client.ok(json!({ "op": "quit" }));
+    assert_eq!(
+        reply["files"],
+        json!([{ "file": "save", "path": save, "error": null, "conflict": conflict }]),
+        "{reply}"
+    );
+    assert_eq!(std::fs::read(&save).unwrap(), theirs);
+    assert_eq!(std::fs::read(&conflict).unwrap(), ours);
+    let log = desktop.wait();
+    assert!(
+        log.contains(&format!(
+            "{} was changed by another program",
+            save.display()
+        )),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!("the session's save is in {}", conflict.display())),
+        "{log}"
+    );
+}
+
+#[test]
 fn quit_reports_both_failed_save_and_recording() {
     let dir = out_dir("desktop-control-quit-error");
     let save = blocked_save(&dir);
@@ -2329,6 +2377,47 @@ fn a_conflict_file_changed_by_another_program_is_diverted_again() {
     assert_eq!(
         log.matches("was changed by another program").count(),
         2,
+        "{log}"
+    );
+}
+
+#[test]
+fn quit_recovers_a_diverted_save_changed_while_paused() {
+    let dir = out_dir("desktop-control-quit-save-conflict-again");
+    let (mut desktop, save, theirs) = launch_with_their_save(&dir, &[]);
+    let (mut client, _) = desktop.client();
+    let first = save.with_added_extension("conflict");
+    let step = client.step(1);
+    assert_eq!(
+        step["files"],
+        json!([{ "file": "save", "path": save, "error": null, "conflict": first }]),
+        "{step}"
+    );
+    let mut ours = [0xff; 32 * 1024];
+    ours[..4].copy_from_slice(&SAVED.to_be_bytes());
+    assert_eq!(std::fs::read(&first).unwrap(), ours);
+
+    std::fs::write(&first, b"also theirs").unwrap();
+    let second = save.with_added_extension("conflict-2");
+    let reply = client.ok(json!({ "op": "quit" }));
+    assert_eq!(
+        reply["files"],
+        json!([{ "file": "save", "path": save, "error": null, "conflict": second }]),
+        "{reply}"
+    );
+    assert_eq!(std::fs::read(&save).unwrap(), theirs);
+    assert_eq!(std::fs::read(&first).unwrap(), b"also theirs");
+    assert_eq!(std::fs::read(&second).unwrap(), ours);
+    let log = desktop.wait();
+    assert!(
+        log.contains(&format!(
+            "{} was changed by another program",
+            first.display()
+        )),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!("the session's save is in {}", second.display())),
         "{log}"
     );
 }

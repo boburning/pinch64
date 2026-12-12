@@ -65,6 +65,9 @@ struct SaveFile<'a> {
     /// The bytes of the file being written, as this session last read or
     /// wrote them (`None`: absent).
     on_disk: Option<Vec<u8>>,
+    /// Check our last publication at exit, even after a clean final field.
+    /// A file only read at boot remains the user's input.
+    published: bool,
     /// Where the session writes instead, once another program changed the
     /// file.
     diverted: Option<PathBuf>,
@@ -154,6 +157,7 @@ impl<'a> SaveFile<'a> {
             error: None,
             steady: None,
             on_disk: existing,
+            published: false,
             diverted: None,
             reserved: Vec::new(),
         }
@@ -234,7 +238,7 @@ impl SaveFile<'_> {
             .as_deref()
             .and_then(|bytes| bytes.get(..compared));
         let unchanged = persisted == current.get(..compared);
-        if unchanged && self.error.is_none() {
+        if unchanged && self.error.is_none() && !(at_exit && self.published) {
             return Ok(());
         }
         match self.path {
@@ -254,6 +258,7 @@ impl SaveFile<'_> {
                 // sync after the replacement failed.
                 if !matches!(written, Err(host::WriteStateError::BeforeReplacement(_))) {
                     self.on_disk = Some(current.to_vec());
+                    self.published = true;
                 }
                 if let Err(e) = written {
                     if matches!(e, host::WriteStateError::DirectorySync(_)) {
@@ -1636,6 +1641,7 @@ mod tests {
             error: None,
             steady: Some(4),
             on_disk: None,
+            published: false,
             diverted: None,
             reserved: Vec::new(),
         };
@@ -1678,6 +1684,7 @@ mod tests {
             error: Some("directory sync failed".into()),
             steady: None,
             on_disk: None,
+            published: false,
             diverted: None,
             reserved: Vec::new(),
         };
