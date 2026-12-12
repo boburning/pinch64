@@ -2491,9 +2491,15 @@ A connected controller returns `05 00 02` on Info without a Controller Pak.
 Reset/Info (`ff` in the payload) returns the same device status and
 makes the held stick position neutral at RD64B issue. A poll samples the
 held buttons and stick displacement from that origin at RD64B issue.
-It returns the requested prefix of the four-byte wire reply. A requested
-displacement outside the signed wire byte takes a precise unsupported
-exit before executing the frame. A nonzero origin adds `JORI`, a zero
+It returns the requested prefix of the four-byte wire reply. For a longer
+receive, the PIF writes all four bytes, sets RX timeout bit 6 and leaves
+the remaining receive bytes unchanged. An absent controller still sets
+bit 7 instead. See [the standard controller reply](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942),
+[PIF receive timeout](https://n64brew.dev/wiki/PIF-NUS?oldid=5759#Joybus_frame_(controller_and_EEPROM_communication))
+and the SM5 [byte receive loop](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L683-L703)
+and [error handling](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L445-L460).
+A requested displacement outside the signed wire byte takes a precise
+unsupported exit before executing the frame. A nonzero origin adds `JORI`, a zero
 byte, and the signed X and Y bytes after the Controller Pak fields in
 the cartridge fingerprint. `Machine::set_cartridge_controller` connects,
 updates or removes a standard controller in any of the four ports at

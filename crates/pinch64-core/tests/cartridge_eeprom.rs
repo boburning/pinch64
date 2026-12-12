@@ -389,7 +389,7 @@ fn controller_displacement_outside_the_wire_byte_stops_before_the_poll() {
 
 #[test]
 fn cartridge_controller_poll_samples_at_read_issue_and_restores_the_reply() {
-    for receive_bytes in 1..=4 {
+    for receive_bytes in 1..=5 {
         check_controller_poll_reply(receive_bytes);
     }
 }
@@ -422,9 +422,14 @@ fn check_controller_poll_reply(receive_bytes: usize) {
             y: 34
         }));
         run(candidate, 1);
+        let header = if receive_bytes == 5 {
+            0x45
+        } else {
+            receive_bytes as u8
+        };
         assert_eq!(
             candidate.observe_bytes(PhysicalAddress(REPLY + 1), 2 + receive_bytes),
-            Some(&[receive_bytes as u8, 1, 0x85, 0x11, 127, 137][..2 + receive_bytes])
+            Some(&[header, 1, 0x85, 0x11, 127, 137, 0x55][..2 + receive_bytes])
         );
         assert_eq!(
             candidate.observe_bytes(PhysicalAddress(REPLY + next as u32), 7),
@@ -433,7 +438,7 @@ fn check_controller_poll_reply(receive_bytes: usize) {
         run(candidate, 4);
         assert_eq!(
             candidate.observe_bytes(PhysicalAddress(REPLY + 3), receive_bytes),
-            Some(&[0x20, 0x40, 249, 34][..receive_bytes])
+            Some(&[0x20, 0x40, 249, 34, 0x55][..receive_bytes])
         );
         assert_eq!(
             candidate.observe_bytes(PhysicalAddress(REPLY + next as u32), 7),
@@ -448,33 +453,29 @@ fn check_controller_poll_reply(receive_bytes: usize) {
 }
 
 #[test]
-fn controller_poll_rejects_reply_sizes_outside_the_wire_response() {
-    for receive_bytes in [0u8, 5] {
-        let mut machine =
-            Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
-        let mut request = [0x55; 64];
-        request[..3].copy_from_slice(&[1, receive_bytes, 1]);
-        request[3 + usize::from(receive_bytes)] = 0xfe;
-        request[63] = 1;
-        write_frame(&mut machine, request);
-        run(&mut machine, 5);
-        let before = machine.state_digest();
-        assert_eq!(
-            machine.run(RunRequest {
-                instruction_budget: 1,
-                stop_at: None,
-                event_at: None
-            }),
-            RunReport {
-                exit: ExecutionExit::UnsupportedAddress {
-                    address: VirtualAddress(0xffff_ffff_a480_0010),
-                    access: Access::Store,
-                },
-                retired: 0,
-            }
-        );
-        assert_eq!(machine.state_digest(), before);
-    }
+fn controller_poll_without_a_receive_buffer_stops_before_si_starts() {
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
+    let mut request = [0x55; 64];
+    request[..4].copy_from_slice(&[1, 0, 1, 0xfe]);
+    request[63] = 1;
+    write_frame(&mut machine, request);
+    run(&mut machine, 5);
+    let before = machine.state_digest();
+    assert_eq!(
+        machine.run(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None
+        }),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a480_0010),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
 }
 
 #[test]
