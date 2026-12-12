@@ -825,6 +825,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut output = TimelineOutput::default();
     // Why the loop ended, for a control client's step in progress.
     let mut stop = "quit";
+    let mut quit = None;
     let mut reported_no_pad_rumble = [false; gamepad::PORTS];
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(60.0);
@@ -968,7 +969,10 @@ pub fn run(options: &Options) -> Result<(), String> {
                         std::thread::sleep(Duration::from_millis(2));
                         continue 'fields;
                     }
-                    control::Next::Quit => break 'fields,
+                    control::Next::Quit(request) => {
+                        quit = Some(request);
+                        break 'fields;
+                    }
                 }
             }
             let readings = control
@@ -1109,6 +1113,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             if let (Some(control), Some(readings)) = (control.as_mut(), readings) {
                 control.field_run(
                     control::FieldRun {
+                        last,
                         field: run - 1,
                         timeline: output.generation,
                         outcome: outcome_name,
@@ -1180,6 +1185,10 @@ pub fn run(options: &Options) -> Result<(), String> {
     #[cfg(feature = "native-cpu")]
     if let Some(engine) = native.as_ref() {
         eprintln!("Native CPU {}", control::native_execution(engine));
+    }
+    if let Some(request) = quit {
+        drop(control);
+        request.complete(files.status(), &failures);
     }
     if !failures.is_empty() {
         return Err(last_failure(failures));

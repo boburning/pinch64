@@ -259,6 +259,10 @@ impl Desktop {
     }
 
     fn wait(&mut self) -> String {
+        self.wait_for_exit(0)
+    }
+
+    fn wait_for_exit(&mut self, code: i32) -> String {
         let started = Instant::now();
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
@@ -268,7 +272,7 @@ impl Desktop {
             std::thread::sleep(Duration::from_millis(20));
         };
         let log = self.log();
-        assert!(status.success(), "{log}");
+        assert_eq!(status.code(), Some(code), "{log}");
         assert!(!self.control.exists(), "the control file is removed");
         log
     }
@@ -1214,6 +1218,73 @@ fn a_failed_save_write_is_reported_to_the_client_until_it_succeeds() {
 }
 
 #[test]
+fn quit_reports_the_exit_retry_and_recording_before_replying() {
+    let dir = out_dir("desktop-control-quit-save");
+    let save = blocked_save(&dir);
+    let record = dir.join("inputs");
+    let mut desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(false),
+        &[
+            "--save",
+            save.to_str().unwrap(),
+            "--record",
+            record.to_str().unwrap(),
+        ],
+    );
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["quit_completion"], true);
+    client.attach("last", 1);
+    assert!(client.step(1)["files"][0]["error"].is_string());
+    std::fs::remove_dir(save.with_added_extension("partial")).unwrap();
+
+    let reply = client.ok(json!({ "op": "quit" }));
+    assert_eq!(
+        reply["files"],
+        json!([{"file":"save", "path":save, "error":null, "conflict":null}])
+    );
+    assert_eq!(first_save_word(&save), SAVED);
+    assert!(
+        std::fs::read_to_string(record)
+            .unwrap()
+            .ends_with("end 1\n")
+    );
+    assert!(!desktop.control.exists());
+    assert!(desktop.wait().contains("detached 1 virtual pad"));
+}
+
+#[test]
+fn quit_reports_both_failed_save_and_recording() {
+    let dir = out_dir("desktop-control-quit-error");
+    let save = blocked_save(&dir);
+    let record = dir.join("missing").join("inputs");
+    let mut desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(false),
+        &[
+            "--save",
+            save.to_str().unwrap(),
+            "--record",
+            record.to_str().unwrap(),
+        ],
+    );
+    let (mut client, _) = desktop.client();
+    client.step(1);
+    let reply = client.call(json!({ "op": "quit" }));
+    assert_eq!(reply["ok"], false, "{reply}");
+    let error = reply["error"].as_str().unwrap();
+    assert!(error.contains("cannot write the save"), "{reply}");
+    assert!(error.contains(record.to_str().unwrap()), "{reply}");
+    assert!(error.contains(reply["files"][0]["error"].as_str().unwrap()));
+    assert_eq!(first_save_word(&save), 0xffff_ffff);
+    assert!(!record.exists());
+    assert!(!desktop.control.exists());
+    desktop.wait_for_exit(1);
+}
+
+#[test]
 fn a_save_write_that_fails_at_exit_is_in_the_last_steps_reply() {
     let dir = out_dir("desktop-control-save-exit");
     let save = blocked_save(&dir);
@@ -1224,9 +1295,9 @@ fn a_save_write_that_fails_at_exit_is_in_the_last_steps_reply() {
         &["--save", save.to_str().unwrap(), "--frames", "2"],
     );
     let (mut client, _) = desktop.client();
-    // `--frames` ends the run inside the step; the reply comes after the
-    // exit write, which fails too.
-    let step = client.ok(json!({ "op": "step", "fields": 10 }));
+    // The step and the run end together. The reply still comes after
+    // the exit write, which fails too.
+    let step = client.ok(json!({ "op": "step", "fields": 2 }));
     assert_eq!((&step["stop"], &step["ran"]), (&json!("frames"), &json!(2)));
     let error = &step["files"][0]["error"];
     assert!(
@@ -1239,15 +1310,7 @@ fn a_save_write_that_fails_at_exit_is_in_the_last_steps_reply() {
         assert_eq!(field["files"][0]["error"], *error, "{step}");
     }
     // The session then fails, and the save is unchanged.
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = desktop.child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(started.elapsed() < TIMEOUT, "did not exit");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert_eq!(status.code(), Some(1), "{}", desktop.log());
+    desktop.wait_for_exit(1);
     assert_eq!(first_save_word(&save), 0xffff_ffff);
 }
 
