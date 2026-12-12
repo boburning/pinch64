@@ -97,7 +97,7 @@ fn supported(
     match channel {
         port if port < PORTS && controllers[port] => matches!(
             (tx, rx, command),
-            (1, 3, 0 | RESET_INFO) | (1, 1..=4, 1) | (3, 1..=33, 2) | (35, 1, 3)
+            (1, 3, 0 | RESET_INFO) | (1, 1.., 1) | (3, 1..=33, 2) | (35, 1, 3)
         ),
         EEPROM_CHANNEL if has_eeprom => {
             matches!(

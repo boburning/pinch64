@@ -170,8 +170,12 @@ impl Port<'_> {
     fn exchange(self, packet: &mut [u8], reply: &[u8; 4]) -> bool {
         match packet[2] {
             1 => {
-                let reply_bytes = packet.len() - 3;
-                packet[3..].copy_from_slice(&reply[..reply_bytes]);
+                let requested = packet.len() - 3;
+                let received = requested.min(reply.len());
+                packet[3..3 + received].copy_from_slice(&reply[..received]);
+                if received < requested {
+                    packet[1] |= joybus::RX_TIMEOUT;
+                }
                 *self.address_error = false;
                 return true;
             }

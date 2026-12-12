@@ -951,6 +951,66 @@ fn port_1_frame(start: usize, packet: &[u8], reply_bytes: usize, configure: bool
 }
 
 #[test]
+fn a_long_poll_times_out_after_four_bytes_and_preserves_the_tail() {
+    // SM5 receives a byte at a time. The standard controller stops
+    // after two button bytes and two signed axes. Even the largest
+    // receive ending immediately before the control byte leaves its
+    // unwritten suffix in PIF RAM.
+    for len in [5, 60] {
+        let mut machine = machine(2);
+        let mut request = port_1_frame(0, &[1, len | 0xc0, 1], usize::from(len), false);
+        request[3..3 + usize::from(len)].fill(0xa7);
+        rewrite_after_configure(&mut machine, port_1_frame(0, &POLL, 4, true), request);
+        assert!(machine.set_controller(ControllerState {
+            buttons: 0x8020,
+            x: -7,
+            y: 45,
+        }));
+        run(&mut machine, 1);
+        assert_eq!(
+            machine.last_controller_sample(),
+            Some(GuestTime::from_ticks(TRANSFER.len() as u64 + READ_ISSUE))
+        );
+        let mut expected = request;
+        expected[1] = len | 0x40;
+        expected[3..7].copy_from_slice(&[0x80, 0x20, 0xf9, 45]);
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            assert!(candidate.set_controller(ControllerState::default()));
+            run(candidate, 2);
+            assert_eq!(
+                candidate.observe_bytes(PhysicalAddress(REPLY), 64),
+                Some(&expected[..])
+            );
+        }
+    }
+}
+
+#[test]
+fn a_long_poll_distinguishes_timeout_from_no_device_and_keeps_later_ports() {
+    let mut machine = machine(1);
+    assert!(machine.set_extra_controller(
+        2,
+        Some(ControllerState {
+            buttons: 0x4000,
+            x: 1,
+            y: -1,
+        })
+    ));
+    let frame = every_port(&[1, 5, 1], 5);
+    let reply = transfer(&mut machine, frame);
+    let mut expected = frame;
+    expected[63] = 0;
+    for (port, flags) in [0x45, 0x85, 0x45, 0x85].into_iter().enumerate() {
+        expected[rx(port, 3, 5) - 2] = flags;
+    }
+    expected[4..8].fill(0);
+    expected[22..26].copy_from_slice(&[0x40, 0, 1, 0xff]);
+    assert_eq!(reply, expected);
+}
+
+#[test]
 fn a_rewrite_runs_only_at_the_offsets_the_configure_prepared() {
     // A re-parse of each rewrite would find an Identify and answer it. The
     // PIF instead keeps what the configure prepared, so none of these
