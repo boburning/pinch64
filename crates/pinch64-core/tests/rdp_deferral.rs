@@ -352,14 +352,15 @@ fn a_load_of_deferred_draw_output_waits_for_it() {
 }
 
 /// Output deferred by an earlier request is published before a request
-/// without deferral runs anything, since nothing then checks its pages.
+/// without deferral runs anything, even an unrelated access: such a request
+/// would not check later DPC writes against it.
 #[test]
 fn disabling_deferral_publishes_deferred_output_first() {
     let mut p = Program::new();
     let mut commands = IMAGES.to_vec();
     commands.push(FILL_RECTANGLE);
     let end = p.submit(&commands);
-    p.lw(COLOR, 4);
+    p.lw(T0, 0x3000);
 
     let mut machine = p.machine(true);
     let report = run_once(&mut machine, end + 1);

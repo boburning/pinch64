@@ -2303,10 +2303,11 @@ submissions join the same deferred batch and extend its footprint, unless
 they read pages the batch writes: paraLLEl-RDP checks such feedback only
 against declared image bases, so that DPC write is refused, the batch is
 published, and the write retries after publication. Writes to pages the
-batch reads are split the same way as a margin, and so are draws whose
-color image lies on pages the batch uses as depth, or the reverse: a pass
-keeps the two apart unless their raw bases are equal, so a wrapped alias
-would read stale bytes. Feedback within one DPC write is unchanged and
+batch reads are split the same way as a margin. A submission is also
+split from a batch when both contain a draw whose color and depth images
+overlap at unequal raw bases (a wrapped alias): a pass keeps the two images
+apart, and without an image change, which flushes, the later draw would read
+stale bytes. Feedback within one DPC write is unchanged and
 behaves as under immediate publication. Every
 guest access to RDRAM checks the footprint before it has an effect:
 instruction and data cache fills and victim writes, uncached loads and

@@ -91,8 +91,9 @@ impl Machine {
         // Native code reaches cached RDRAM without these checks.
         self.rdp_defer_active = self.rdp_deferral && !NATIVE;
         if !self.rdp_defer_active {
-            // Without deferral no access checks a footprint, so output an
-            // earlier request deferred is published before anything runs.
+            // Without deferral, DPC writes, RSP DMA and native code do not
+            // check a footprint, so output an earlier request deferred is
+            // published before anything runs.
             self.publish_rdp_output();
         }
         let exit = loop {
