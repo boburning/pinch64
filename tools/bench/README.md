@@ -120,6 +120,37 @@ and raw retail output out of shared evidence, as the
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
 
+### Coordinate a shared Windows benchmark host
+
+When multiple runners share a PC, wrap the whole synchronous timing batch in a
+lease. Open Windows PowerShell with a policy that permits the trusted checkout
+script. The same command works from WSL. [PowerShell execution policy](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)
+
+```text
+powershell.exe -NoProfile -ExecutionPolicy Bypass
+```
+
+This flag applies to that PowerShell process. Cooperating launchers use the
+same Windows named mutex across checkouts. A lease request fails immediately
+by default. Use `-WaitSeconds` to wait for an active batch to finish.
+[Windows named mutexes](https://learn.microsoft.com/en-us/dotnet/standard/threading/mutexes)
+
+```powershell
+. .\tools\bench\windows-lease.ps1
+Invoke-Pinch64Benchmark -WaitSeconds 120 -Run {
+    $ErrorActionPreference = 'Stop'
+    $python = Get-Command python.exe -CommandType Application -TotalCount 1 -ErrorAction Stop
+    & $python.Source tools/bench/bench.py --runs 4 $rom $stock $candidate
+    if (-not $?) { throw 'Benchmark failed.' }
+}
+```
+
+Set the three paths before starting. Include every run in the comparison
+inside the block and wait for its child processes to finish there. After
+acquiring the lease, check that the host is idle before collecting timings.
+This check also covers programs outside the lease and any surviving child
+after a launcher failure.
+
 ## Fixed-work RDPQ comparison
 
 Use the [fixed-work patch](rdpq-fixed-work.patch) to compare applications
