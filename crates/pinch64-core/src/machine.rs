@@ -135,6 +135,9 @@ pub struct Machine {
     /// access reprograms a device. Derived scheduling state: never encoded,
     /// and reset to 0 (recompute) at every access that can change a device.
     pub(crate) device_deadline: u64,
+    /// Derived SI, AI, VI and PI interrupt bits between register writes and
+    /// scheduled device advances. Rebuilt at each run request and never encoded.
+    pub(crate) scheduled_device_interrupts: Option<u8>,
     /// A NOP completed the delay slot of a branch back to itself, or an
     /// idle window left another iteration to qualify. Cleared at each request
     /// start. The idle path always rechecks the cached instruction words.
@@ -206,6 +209,7 @@ impl Machine {
             cpu_stall: None,
             stall_accrued: 0,
             device_deadline: 0,
+            scheduled_device_interrupts: None,
             idle_hint: false,
             idle_ticks_skipped: 0,
             stall_ticks_skipped: 0,
