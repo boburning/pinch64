@@ -2537,7 +2537,7 @@ CRC. Identify reports a bad address CRC in the previous controller command
 using status bit 2. A skipped PIF handshake leaves that status alone.
 Writes update the Pak at RD64B issue. `cartridge_controller_pak` exposes
 committed bytes for a subsequent launch. Ports 2–4 have their own slots,
-described with the controller ports above. Formatting, port-1 Pak hotplug, accessories
+described with the controller ports above. Formatting, accessories
 other than the Rumble Pak below, and adapter persistence are outside this
 profile.
 
