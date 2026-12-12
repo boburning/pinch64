@@ -390,6 +390,7 @@ unsafe extern "C" {
     fn retro_get_memory_data(id: c_uint) -> *mut c_void;
     fn retro_get_memory_size(id: c_uint) -> usize;
     fn retro_get_system_av_info(info: *mut AvInfo);
+    fn retro_get_region() -> c_uint;
 }
 
 /// `struct retro_system_av_info` from libretro.h.
@@ -429,6 +430,8 @@ const RUMBLE_STRONG: c_uint = 0;
 const ENVIRONMENT_SET_CONTROLLER_INFO: c_uint = 35;
 const DEVICE_NONE: c_uint = 0;
 const DEVICE_JOYPAD: c_uint = 1;
+const REGION_NTSC: c_uint = 0;
+const REGION_PAL: c_uint = 1;
 const JOYPAD_B: c_uint = 0;
 const JOYPAD_START: c_uint = 3;
 const JOYPAD_L: c_uint = 10;
@@ -706,25 +709,35 @@ impl Core {
         PORT_TYPES.lock().unwrap().clear();
         DESCRIBED_PORTS.lock().unwrap().clear();
         *READ_PORTS.lock().unwrap() = [false; 4];
-        let game = GameInfo {
-            path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
-            data: content.as_ptr().cast(),
-            size: content.len(),
-            meta: std::ptr::null(),
-        };
-        // SAFETY: the callbacks keep libretro's signatures; `game` and its data
-        // outlive the call.
-        let loaded = unsafe {
+        // SAFETY: the callbacks keep libretro's signatures.
+        unsafe {
             retro_set_environment(Some(environment));
             retro_set_video_refresh(Some(video));
             retro_set_audio_sample_batch(Some(audio));
             retro_set_input_poll(Some(poll));
             retro_set_input_state(Some(input));
             retro_init();
-            retro_load_game(&game)
-        };
+        }
         let core = Self { _turn: turn };
-        loaded.then_some(core)
+        core.load_content(path, content).then_some(core)
+    }
+
+    fn load_content(&self, path: Option<&std::ffi::CStr>, content: &[u8]) -> bool {
+        let game = GameInfo {
+            path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
+            data: content.as_ptr().cast(),
+            size: content.len(),
+            meta: std::ptr::null(),
+        };
+        // SAFETY: the core is initialized; `game` and its data outlive the call.
+        unsafe { retro_load_game(&game) }
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let mut info = AvInfo::default();
+        // SAFETY: this test holds the core's turn, and `info` is writable.
+        unsafe { retro_get_system_av_info(&mut info) };
+        info
     }
 
     fn run(&self, times: usize) {
@@ -1625,6 +1638,41 @@ fn every_port_has_a_controller_until_the_frontend_says_otherwise() {
 }
 
 #[test]
+fn cartridge_timing_follows_the_loaded_region() {
+    // N64brew ROM Header (rev. 5943): destination at 0x3e, P for Europe
+    // and E for North America. The two cartridges have the same guest code.
+    let ntsc = counter();
+    let mut pal = ntsc.clone();
+    pal[0x3e] = b'P';
+    let core = Core::load(&pal).unwrap();
+    let check_timing = |region, fps, sample_rate| {
+        // SAFETY: this test holds the core's turn.
+        assert_eq!(unsafe { retro_get_region() }, region);
+        let info = core.av_info();
+        assert_eq!(info.fps, fps);
+        assert_eq!(info.sample_rate, sample_rate);
+    };
+    // Nominal PAL as reported by Mupen64Plus-Next's `vi_controller.c`
+    // at 8623e490; cartridge audio is fixed at 48 kHz.
+    check_timing(REGION_PAL, 50.0, 48_000.0);
+    core.run(RUNS);
+    assert_eq!(FRAMES.lock().unwrap().len(), RUNS);
+    assert!(ANNOUNCED_RATES.lock().unwrap().is_empty());
+    check_timing(REGION_PAL, 50.0, 48_000.0);
+    core.reset();
+    check_timing(REGION_PAL, 50.0, 48_000.0);
+
+    // Preserve Pinch64's existing NTSC profile: 3094 clocks per line,
+    // 263 lines per field, and a 48,681,818 Hz clock.
+    let ntsc_fps = 48_681_818.0 / (3_094.0 * 263.0);
+    // SAFETY: PAL content is loaded and this test holds the core's turn.
+    unsafe { retro_unload_game() };
+    check_timing(REGION_NTSC, ntsc_fps, 32_000.0);
+    assert!(core.load_content(None, &ntsc));
+    check_timing(REGION_NTSC, ntsc_fps, 48_000.0);
+}
+
+#[test]
 fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
     let rom = build(Parts {
         count: false,
@@ -1636,10 +1684,7 @@ fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
         replay: false,
     });
     let core = Core::load(&rom).unwrap();
-    let mut info = AvInfo::default();
-    // SAFETY: content is loaded; `info` is writable.
-    unsafe { retro_get_system_av_info(&mut info) };
-    assert_eq!(info.sample_rate, 48_000.0);
+    assert_eq!(core.av_info().sample_rate, 48_000.0);
     core.run(RUNS);
     // The guest played at two rates, but the frontend was never asked to
     // change its audio rate.

@@ -245,6 +245,15 @@ impl Vi {
 }
 
 impl crate::Machine {
+    /// Whether the cartridge VI uses the PAL clock selected at boot.
+    /// Direct-load diagnostics use NTSC. Guest VI programming still determines
+    /// the actual interval between cartridge fields.
+    pub fn uses_pal_video_clock(&self) -> bool {
+        self.vi
+            .as_ref()
+            .is_some_and(|vi| vi.clock_hz == m1::PAL_VIDEO_HZ)
+    }
+
     /// Cartridge VI register readback in address order, `VI_CTRL` through
     /// `VI_Y_SCALE`. Observation has no guest effect. `None` without a cartridge VI.
     pub fn video_registers(&self) -> Option<[u32; REGISTER_COUNT]> {

@@ -19,9 +19,8 @@
 //! `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO` while it reinitialises its drivers.
 //! So no lock is held while a frontend callback runs. The callbacks live in
 //! [`CALLBACKS`], copied out under a brief lock; the session and its buffers
-//! live in [`FRONTEND`], released before any callback; and the announced audio
-//! rate and maximum frame size are atomics, [`ANNOUNCED_RATE`] and
-//! [`ANNOUNCED_MAX`].
+//! live in [`FRONTEND`], released before any callback; and the announced AV
+//! parameters use atomics so driver reinitialisation can query them.
 //!
 //! A panic that reaches any entry point aborts the host process, because
 //! unwinding out of an `extern "C"` function aborts. Core invariant failures
@@ -487,6 +486,9 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     reported_halt: false,
 });
 
+/// Keep region queries and every AV announcement on the same boot profile.
+static ANNOUNCED_PAL: AtomicBool = AtomicBool::new(false);
+
 /// Audio rate announced to the frontend, packed as
 /// `clock_hz << 16 | clocks_per_sample`: a direct-load program's guest rate
 /// (0 until its audio first arrives), or [`CARTRIDGE_SAMPLE_RATE`] from a
@@ -768,6 +770,7 @@ pub unsafe extern "C" fn retro_deinit() {
 
 /// Drop the content; a stop for each controller it left vibrating.
 fn unload(state: &mut Frontend) -> [Option<bool>; PORTS] {
+    ANNOUNCED_PAL.store(false, Ordering::Relaxed);
     let vibrating = match state.content.take() {
         Some(Content::Cartridge(cartridge)) => cartridge.vibrating,
         _ => [false; PORTS],
@@ -817,7 +820,13 @@ fn av_info() -> sys::retro_system_av_info {
             aspect_ratio: 4.0 / 3.0,
         },
         timing: sys::retro_system_timing {
-            fps: host::field_rate(),
+            // Nominal PAL cadence, as in Mupen64Plus-Next 8623e490
+            // (vi_expected_refresh_rate_from_tv_standard).
+            fps: if ANNOUNCED_PAL.load(Ordering::Relaxed) {
+                50.0
+            } else {
+                host::field_rate()
+            },
             sample_rate: audio_rate.map_or(PROVISIONAL_SAMPLE_RATE, |(clock, per_sample)| {
                 f64::from(clock) / f64::from(per_sample)
             }),
@@ -1337,7 +1346,14 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             let mut state = frontend();
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
-            let rate = matches!(content, Content::Cartridge(_)).then_some(CARTRIDGE_SAMPLE_RATE);
+            let (pal, rate) = match &content {
+                Content::Cartridge(cart) => (
+                    cart.session.machine().uses_pal_video_clock(),
+                    Some(CARTRIDGE_SAMPLE_RATE),
+                ),
+                Content::Program(_) => (false, None),
+            };
+            ANNOUNCED_PAL.store(pal, Ordering::Relaxed);
             state.content = Some(content);
             state.reported_audio_gap = false;
             state.reported_halt = false;
@@ -1455,7 +1471,11 @@ pub unsafe extern "C" fn retro_unload_game() {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_get_region() -> c_uint {
-    sys::RETRO_REGION_NTSC
+    if ANNOUNCED_PAL.load(Ordering::Relaxed) {
+        sys::RETRO_REGION_PAL
+    } else {
+        sys::RETRO_REGION_NTSC
+    }
 }
 
 /// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, which the frontend
