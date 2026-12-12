@@ -45,6 +45,26 @@ enum Joybus {
     Cartridge(Box<CartridgeJoybus>),
 }
 
+/// One explicit action on a standard controller slot. Insertion borrows
+/// the source so a refused action never consumes the caller's card.
+#[derive(Clone, Copy)]
+pub enum PakChange<'a> {
+    Remove,
+    InsertController(&'a [u8; CONTROLLER_PAK_BYTES]),
+    InsertRumble,
+}
+
+/// The slot and all pending guest operations are unchanged on refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PakChangeError {
+    InvalidPort,
+    Unavailable,
+    Busy,
+    Occupied,
+    Empty,
+    TransferPak,
+}
+
 /// An accessory for a controller's Pak slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Accessory {
@@ -315,6 +335,41 @@ impl Si {
             }
         }
         true
+    }
+
+    pub(crate) fn change_pak(
+        &mut self,
+        port: usize,
+        change: PakChange<'_>,
+    ) -> Result<Option<Box<[u8; CONTROLLER_PAK_BYTES]>>, PakChangeError> {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            return Err(PakChangeError::Unavailable);
+        };
+        if self.pending.is_some() || cartridge.word_write.is_some() {
+            return Err(PakChangeError::Busy);
+        }
+        let slot = match port {
+            0 => &mut cartridge.controller_pak,
+            _ => cartridge
+                .paks
+                .get_mut(port - 1)
+                .ok_or(PakChangeError::InvalidPort)?,
+        };
+        if slot.as_ref().is_some_and(ControllerPak::is_transfer_pak) {
+            return Err(PakChangeError::TransferPak);
+        }
+        match change {
+            PakChange::Remove => {
+                let old = slot.take().ok_or(PakChangeError::Empty)?;
+                return Ok(old.into_contents());
+            }
+            _ if slot.is_some() => return Err(PakChangeError::Occupied),
+            PakChange::InsertController(bytes) => {
+                *slot = Some(ControllerPak::new(Box::new(*bytes)))
+            }
+            PakChange::InsertRumble => *slot = Some(ControllerPak::rumble()),
+        }
+        Ok(None)
     }
 
     /// Insert, replace or remove the accessory in port 2, 3 or 4 (`port`
@@ -1015,6 +1070,87 @@ impl Si {
 mod tests {
     use super::{GuestTime, RdramMap, Si};
     use crate::m1::codec::Reader;
+
+    #[test]
+    fn changing_a_pak_waits_for_si_and_preserves_the_sampled_reply() {
+        use super::{PIF_RAM_ADDRESS, PakChange, PakChangeError};
+        use crate::PhysicalAddress;
+        let mut si = Si::cartridge(None);
+        si.change_pak(0, PakChange::InsertRumble).unwrap();
+        let mut ram = vec![0; 128];
+        let layout = RdramMap::Linear(ram.len());
+        ram[..7].copy_from_slice(&[1, 3, 0, 0, 0, 0, 0xfe]);
+        ram[63] = 1;
+        let at = GuestTime::from_ticks;
+        let busy = |si: &mut Si| {
+            let encode = |si: &Si| {
+                let mut state = Vec::new();
+                si.encode(&mut state);
+                si.encode_cartridge(&mut state);
+                state
+            };
+            let before = encode(si);
+            assert_eq!(
+                si.change_pak(0, PakChange::Remove),
+                Err(PakChangeError::Busy)
+            );
+            assert_eq!(
+                si.change_pak(3, PakChange::InsertRumble),
+                Err(PakChangeError::Busy)
+            );
+            assert_eq!(encode(si), before);
+        };
+        assert!(si.write(0x10, 0x7c0, at(0), &ram, layout));
+        busy(&mut si);
+        si.advance(at(2), &mut ram, None, layout);
+        assert!(si.write(0, 64, at(3), &ram, layout));
+        assert!(si.write(4, 0x7c0, at(4), &ram, layout));
+        busy(&mut si);
+        si.advance(at(6), &mut ram, None, layout);
+        assert_eq!(&ram[67..70], &[5, 0, 3]);
+        assert!(si.write_pif_word(PhysicalAddress(PIF_RAM_ADDRESS), 0, at(7)));
+        busy(&mut si);
+        si.advance(at(9), &mut ram, None, layout);
+        assert_eq!(si.change_pak(0, PakChange::Remove), Ok(None));
+        assert_eq!(si.rumble_motor(), None);
+    }
+
+    #[test]
+    fn standard_changes_never_replace_an_occupied_slot_or_a_transfer_pak() {
+        use super::{Accessory, CONTROLLER_PAK_BYTES, PakChange, PakChangeError};
+        let mut si = Si::cartridge(None);
+        assert_eq!(
+            si.change_pak(4, PakChange::Remove),
+            Err(PakChangeError::InvalidPort)
+        );
+        for port in 0..4 {
+            assert_eq!(
+                si.change_pak(port, PakChange::Remove),
+                Err(PakChangeError::Empty)
+            );
+            let original = [port as u8 + 1; CONTROLLER_PAK_BYTES];
+            si.change_pak(port, PakChange::InsertController(&original))
+                .unwrap();
+            assert_eq!(
+                si.change_pak(port, PakChange::InsertRumble),
+                Err(PakChangeError::Occupied)
+            );
+        }
+        for port in (0..4).rev() {
+            let saved = si.change_pak(port, PakChange::Remove).unwrap().unwrap();
+            assert_eq!(*saved, [port as u8 + 1; CONTROLLER_PAK_BYTES]);
+        }
+        assert!(si.set_extra_pak(
+            2,
+            Some(Accessory::TransferPak(None)),
+            GuestTime::from_ticks(0)
+        ));
+        assert_eq!(
+            si.change_pak(2, PakChange::Remove),
+            Err(PakChangeError::TransferPak)
+        );
+        assert!(si.extra_transfer_pak(2).is_some());
+    }
 
     #[test]
     fn pending_read_requires_the_issued_sample_and_programmed_destination() {

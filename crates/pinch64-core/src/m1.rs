@@ -12,7 +12,7 @@ pub use si::ControllerState;
 pub(crate) use si::Si;
 pub use si::{
     Accessory, CONTROLLER_PAK_BYTES, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
-    GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
+    GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
 pub use vi::{VideoError, VideoFrame};
 
@@ -171,6 +171,22 @@ impl Machine {
         self.cartridge_si
             .as_mut()
             .is_some_and(|si| si.set_cartridge_controller(port, input))
+    }
+
+    /// Change one standard cartridge controller slot at a finished tick with
+    /// idle SI. Ports are zero-based. Removal returns any outgoing card bytes.
+    pub fn change_pak(
+        &mut self,
+        port: usize,
+        change: PakChange<'_>,
+    ) -> Result<Option<Box<[u8; CONTROLLER_PAK_BYTES]>>, PakChangeError> {
+        if self.input_closed() {
+            return Err(PakChangeError::Busy);
+        }
+        self.cartridge_si
+            .as_mut()
+            .ok_or(PakChangeError::Unavailable)?
+            .change_pak(port, change)
     }
 
     /// Insert, replace or remove the accessory in the Pak slot of port 2, 3

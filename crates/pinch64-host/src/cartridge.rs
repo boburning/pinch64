@@ -387,6 +387,22 @@ impl CartridgeSession {
             .expect("a booted image boots again");
     }
 
+    /// Remove or insert a standard Pak on port 0–3 between guest requests.
+    /// Remove first, then let the guest poll the empty slot before inserting
+    /// to observe both transitions. Busy SI work must finish before retrying.
+    /// An adapter owns durable storage and haptics. Preserve a removed card's
+    /// returned bytes and stop the host motor on successful removal.
+    pub fn change_pak(
+        &mut self,
+        port: usize,
+        change: crate::PakChange<'_>,
+    ) -> Result<Option<ControllerPak>, crate::PakChangeError> {
+        if self.halted.is_some() {
+            return Err(crate::PakChangeError::Unavailable);
+        }
+        self.machine.change_pak(port, change)
+    }
+
     /// Insert, replace or remove the accessory in the Pak slot of port 2, 3
     /// or 4 (`port` 1–3, as `Machine::set_extra_controller` numbers them),
     /// at the boundary between requests, as plugging a Pak into that
