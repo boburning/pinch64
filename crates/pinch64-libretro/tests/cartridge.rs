@@ -19,7 +19,7 @@
 //! is kept bytewise in the *n*th Pak region, new as all zeros.
 
 use pinch64_libretro::retro;
-use std::ffi::{c_char, c_uint, c_void};
+use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::sync::{Mutex, MutexGuard};
 
 const COMPAT_IPL3: &[u8; 4096] =
@@ -79,15 +79,17 @@ struct Parts {
     rumble: bool,
     /// Poll all four controller ports and copy the 32-byte reply to SRAM.
     ports: bool,
-    /// Play [`AUDIO_FRAMES`] through AI at [`FIRST_DACRATE`], wait for the
-    /// buffer to finish, then play them again at [`SECOND_DACRATE`].
+    /// Play through AI at [`FIRST_DACRATE`], wait for the buffer to finish,
+    /// then play it again at [`SECOND_DACRATE`].
     audio: bool,
     /// After `audio`, stay silent for more than a field, then play the
     /// buffer once more at [`FIRST_DACRATE`].
     replay: bool,
 }
 
-/// The audio guest's buffer: 64 stereo frames at `PAK_FRAMES`.
+/// RDRAM address of the stereo buffer, after the PIF exchange buffers.
+const AUDIO_BUFFER: u32 = 0x1000;
+/// Number of stereo frames in the short audio guest's buffer.
 const AUDIO_FRAMES: u32 = 64;
 /// About 31.96 kHz, then about 22.05 kHz (DACRATE + 1 VI clocks per sample
 /// of 48,681,818 Hz).
@@ -95,14 +97,14 @@ const FIRST_DACRATE: u32 = 1522;
 const SECOND_DACRATE: u32 = 2207;
 
 /// Program AI to play the buffer once at `dacrate` and wait until it is done.
-fn play_buffer(dacrate: u32) -> Vec<u32> {
+fn play_buffer(dacrate: u32, frames: u32) -> Vec<u32> {
     let mut code = vec![0x3c08_a450]; // lui t0, AI
     for (offset, value) in [
         (0x10, dacrate),
         (0x14, 15), // AI_BITRATE
         (0x08, 1),  // AI_CONTROL: DMA enable
-        (0x00, PAK_FRAMES),
-        (0x04, 4 * AUDIO_FRAMES), // AI_LEN starts the buffer
+        (0x00, AUDIO_BUFFER),
+        (0x04, 4 * frames), // AI_LEN starts the buffer
     ] {
         code.extend(store(offset, value));
     }
@@ -121,6 +123,10 @@ fn build(parts: Parts) -> Vec<u8> {
 /// `build`, with the Pak and rumble frames addressed to controller
 /// `channel + 1`.
 fn build_on(parts: Parts, channel: usize) -> Vec<u8> {
+    build_guest(parts, channel, AUDIO_FRAMES)
+}
+
+fn build_guest(parts: Parts, channel: usize, audio_frames: u32) -> Vec<u8> {
     let mut code = Vec::new();
     if parts.count {
         code.extend([
@@ -213,9 +219,8 @@ fn build_on(parts: Parts, channel: usize) -> Vec<u8> {
         code.extend(pi_wait());
     }
     if parts.audio {
-        // Both within one field request: the rate changes inside it.
-        code.extend(play_buffer(FIRST_DACRATE));
-        code.extend(play_buffer(SECOND_DACRATE));
+        code.extend(play_buffer(FIRST_DACRATE, audio_frames));
+        code.extend(play_buffer(SECOND_DACRATE, audio_frames));
     }
     if parts.replay {
         // About 5.2 million CPU cycles: more than three NTSC fields (about
@@ -227,7 +232,7 @@ fn build_on(parts: Parts, channel: usize) -> Vec<u8> {
             0x1580_fffe, // bnez t4, back one
             0,
         ]);
-        code.extend(play_buffer(FIRST_DACRATE));
+        code.extend(play_buffer(FIRST_DACRATE, audio_frames));
     }
     code.extend([0x1000_ffff, 0]); // idle
     assert!(0x400 + 4 * code.len() as u32 <= BUFFER);
@@ -270,8 +275,8 @@ fn build_on(parts: Parts, channel: usize) -> Vec<u8> {
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
     if parts.audio {
-        code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
-        code.extend((0..AUDIO_FRAMES).map(|n| 0x1000_0000 | n << 8));
+        code.resize(((AUDIO_BUFFER - 0x400) / 4) as usize, 0);
+        code.extend((0..audio_frames).map(|n| 0x1000_0000 | n << 8));
     }
     compatibility_rom(code, parts.count || parts.ports)
 }
@@ -511,6 +516,9 @@ const ENVIRONMENT_GET_RUMBLE_INTERFACE: c_uint = 23;
 const RUMBLE_STRONG: c_uint = 0;
 const ENVIRONMENT_SET_CONTROLLER_INFO: c_uint = 35;
 const ENVIRONMENT_SET_SUBSYSTEM_INFO: c_uint = 34;
+const ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: c_uint = 47 | 0x1_0000;
+const AV_VIDEO: c_int = 1;
+const AV_AUDIO: c_int = 2;
 const DEVICE_NONE: c_uint = 0;
 const DEVICE_JOYPAD: c_uint = 1;
 const DEVICE_ANALOG: c_uint = 5;
@@ -617,6 +625,9 @@ static INSTANCE: Mutex<()> = Mutex::new(());
 /// Per video call: its width and height, whether every pixel was black, and
 /// the centre pixel (XRGB8888).
 static FRAMES: Mutex<Vec<(c_uint, c_uint, bool, u32)>> = Mutex::new(Vec::new());
+/// `None` means the frontend does not support this environment command.
+static AUDIO_VIDEO_ENABLE: Mutex<Option<c_int>> = Mutex::new(None);
+static AUDIO_VIDEO_QUERIES: Mutex<usize> = Mutex::new(0);
 
 unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
     match command {
@@ -758,12 +769,21 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             ANNOUNCED_RATES.lock().unwrap().push(rate);
             true
         }
+        ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => {
+            *AUDIO_VIDEO_QUERIES.lock().unwrap() += 1;
+            let Some(enabled) = *AUDIO_VIDEO_ENABLE.lock().unwrap() else {
+                return false;
+            };
+            // SAFETY: libretro requires writable `int` storage for this query.
+            unsafe { *data.cast::<c_int>() = enabled };
+            true
+        }
         _ => command == ENVIRONMENT_SET_PIXEL_FORMAT,
     }
 }
 
 unsafe extern "C" fn video(data: *const c_void, width: c_uint, height: c_uint, pitch: usize) {
-    assert!(!data.is_null(), "the core passes a frame every run");
+    assert!(!data.is_null(), "video callbacks carry pixels");
     assert_eq!(pitch, width as usize * 4);
     // SAFETY: the core passes `height` rows of `pitch` bytes, alive for the call.
     let pixels =
@@ -789,7 +809,11 @@ unsafe extern "C" fn audio(data: *const i16, frames: usize) -> usize {
     frames
 }
 
-unsafe extern "C" fn poll() {}
+static INPUT_POLLS: Mutex<usize> = Mutex::new(0);
+
+unsafe extern "C" fn poll() {
+    *INPUT_POLLS.lock().unwrap() += 1;
+}
 
 /// The joypad buttons held on each port, as `RETRO_DEVICE_ID_JOYPAD_*` bits.
 static HELD: Mutex<[u16; 4]> = Mutex::new([0; 4]);
@@ -837,10 +861,13 @@ impl Core {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Start with idle pads and no Expansion Pak option override.
+        // Start with idle pads and no option or output override.
         *HELD.lock().unwrap() = [0; 4];
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
         *EXPANSION_OPTION.lock().unwrap() = None;
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
+        *AUDIO_VIDEO_QUERIES.lock().unwrap() = 0;
+        *INPUT_POLLS.lock().unwrap() = 0;
         configure();
         FRAMES.lock().unwrap().clear();
         AUDIO.lock().unwrap().clear();
@@ -1277,6 +1304,28 @@ fn a_drawing_guest_is_rendered_into_the_software_frame() {
     assert_eq!((width, height), (640, 240));
     let [b, g, r, _] = centre.to_le_bytes();
     assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0]);
+}
+
+#[cfg(feature = "rdp")]
+#[test]
+fn declined_video_keeps_drawing_and_restores_the_rendered_frame() {
+    let mut core = Core::load_with(&filling_counter(), || {
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO);
+    })
+    .unwrap();
+    core.run(RUNS);
+    assert!(FRAMES.lock().unwrap().is_empty());
+    assert_eq!(core.first_word(), 0);
+
+    *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO | AV_VIDEO);
+    core.run(1);
+    let frames = FRAMES.lock().unwrap();
+    assert_eq!(frames.len(), 1);
+    let (width, height, black, centre) = frames[0];
+    // The guest submitted its only RDP fill during the declined runs.
+    assert_eq!((width, height, black), (640, 240, false));
+    let [b, g, r, _] = centre.to_le_bytes();
+    assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0], "{centre:#010x}");
 }
 
 #[test]
@@ -2053,6 +2102,107 @@ fn audio_after_a_guest_gap_starts_afresh() {
     );
 }
 
+#[test]
+fn declined_audio_drops_only_that_runs_pcm() {
+    let rom = build_guest(
+        Parts {
+            count: false,
+            fill: false,
+            pak: false,
+            rumble: false,
+            ports: false,
+            audio: true,
+            replay: false,
+        },
+        0,
+        1024, // Play across several fields, with a rate change in flight.
+    );
+    let reference: Vec<_> = {
+        let core = Core::load(&rom).unwrap();
+        // The frontend leaves the query unsupported for the reference run.
+        let pcm = (0..2 * RUNS)
+            .map(|_| {
+                core.run(1);
+                std::mem::take(&mut *AUDIO.lock().unwrap())
+            })
+            .collect();
+        assert_eq!(FRAMES.lock().unwrap().len(), 2 * RUNS);
+        pcm
+    };
+    // Mute a field between two points on the uninterrupted guest stream.
+    let muted = reference
+        .windows(3)
+        .position(|runs| runs.iter().all(|pcm| !pcm.is_empty()))
+        .expect("the guest plays across three consecutive runs")
+        + 1;
+    let core = Core::load(&rom).unwrap();
+    for (run, expected) in reference.into_iter().enumerate() {
+        let enabled = if run == muted {
+            Some(AV_VIDEO)
+        } else if run == muted + 1 {
+            Some(AV_AUDIO)
+        } else {
+            None
+        };
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = enabled;
+        let before = FRAMES.lock().unwrap().len();
+        AUDIO_BATCHES.lock().unwrap().clear();
+        core.run(1);
+        assert_eq!(*AUDIO_VIDEO_QUERIES.lock().unwrap(), run + 1);
+        assert_eq!(
+            FRAMES.lock().unwrap().len() - before,
+            usize::from(enabled != Some(AV_AUDIO)),
+        );
+        let pcm = std::mem::take(&mut *AUDIO.lock().unwrap());
+        if run == muted {
+            assert!(AUDIO_BATCHES.lock().unwrap().is_empty());
+            assert!(pcm.is_empty());
+        } else {
+            assert!(pcm == expected, "stereo PCM differs on run {}", run + 1);
+        }
+    }
+}
+
+#[test]
+fn declined_audio_and_video_keep_input_and_save_progress() {
+    let rom = build(Parts {
+        count: false,
+        fill: false,
+        pak: false,
+        rumble: false,
+        ports: true,
+        audio: true,
+        replay: false,
+    });
+    let mut core = Core::load_with(&rom, || {
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(0);
+        *HELD.lock().unwrap() = [1 << JOYPAD_B, 0, 0, 1 << JOYPAD_START];
+    })
+    .unwrap();
+    let sentinel = 0x1234_5678u32.to_le_bytes();
+    core.save_ram()[SRAM][32..36].copy_from_slice(&sentinel);
+    core.run(RUNS);
+    assert!(FRAMES.lock().unwrap().is_empty());
+    assert!(AUDIO_BATCHES.lock().unwrap().is_empty());
+    assert_eq!(*INPUT_POLLS.lock().unwrap(), RUNS);
+    assert_eq!(*READ_PORTS.lock().unwrap(), [true; 4]);
+    assert_eq!(
+        polled(&mut core),
+        [
+            0xff, 1, 4, 1, 0x80, 0, 0, 0, // port 1: N64 A
+            0xff, 1, 4, 1, 0, 0, 0, 0, // port 2
+            0xff, 1, 4, 1, 0, 0, 0, 0, // port 3
+            0xff, 1, 4, 1, 0x10, 0, 0, 0, // port 4: Start
+        ]
+    );
+    assert_eq!(core.save_ram()[SRAM][32..36], sentinel);
+
+    *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO | AV_VIDEO);
+    core.run(1);
+    assert_eq!(FRAMES.lock().unwrap().len(), 1);
+    assert!(AUDIO_BATCHES.lock().unwrap().is_empty());
+}
+
 // The Transfer Pak subsystem.
 
 const SUBSYSTEM_TRANSFER_PAK: c_uint = 1;
@@ -2140,6 +2290,7 @@ impl Core {
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
         *EXPANSION_OPTION.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         SUBSYSTEMS.lock().unwrap().clear();
         // SAFETY: the callbacks keep libretro's signatures.
         unsafe {

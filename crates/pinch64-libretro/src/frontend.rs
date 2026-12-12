@@ -608,7 +608,11 @@ struct Frontend {
     content: Option<Content>,
     /// The latest scanout, converted; it becomes `shown` once presented.
     pending: Vec<u32>,
-    /// The frame passed to the frontend on every run, replaced only when a new
+    /// Keep accepted but declined pixels separate from both the last delivered
+    /// frame (which the frontend may redraw) and a possibly refused next one.
+    deferred: Vec<u32>,
+    deferred_size: Option<(u16, u16)>,
+    /// The frame passed to the frontend on enabled runs, replaced only when a new
     /// frame is presented. `retro_run` moves it out (not its heap buffer)
     /// while the frontend reads it.
     shown: Vec<u32>,
@@ -645,6 +649,8 @@ struct Frontend {
 static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     content: None,
     pending: Vec::new(),
+    deferred: Vec::new(),
+    deferred_size: None,
     shown: Vec::new(),
     presented: None,
     retired: Vec::new(),
@@ -1041,11 +1047,32 @@ pub unsafe extern "C" fn retro_reset() {
             }
             None => return,
         };
-        state.presented = None;
+        state.invalidate_frames();
         state.reported_halt = false;
         rumble
     };
     set_rumbles(callbacks.rumble, rumble);
+}
+
+const VIDEO: sys::retro_av_enable_flags = sys::retro_av_enable_flags_RETRO_AV_ENABLE_VIDEO;
+const AUDIO: sys::retro_av_enable_flags = sys::retro_av_enable_flags_RETRO_AV_ENABLE_AUDIO;
+
+fn requested_outputs(environment: sys::retro_environment_t) -> sys::retro_av_enable_flags {
+    let mut flags = VIDEO | AUDIO;
+    // SAFETY: no locks held. The pinned command writes a retro_av_enable_flags
+    // for this run only. Ignore any output from an unsupported query.
+    if let Some(query) = environment
+        && unsafe {
+            query(
+                sys::RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE,
+                (&raw mut flags).cast(),
+            )
+        }
+    {
+        flags
+    } else {
+        VIDEO | AUDIO
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1055,7 +1082,8 @@ pub unsafe extern "C" fn retro_run() {
         pacing::observe();
         current = *callbacks();
     }
-    let callbacks = current;
+    let outputs = requested_outputs(current.environment);
+    let callbacks = *callbacks();
     let ports = read_pads(callbacks.input_poll, callbacks.input_state)
         .map(|pad| pad.map(retro::controller));
     let (audio, audio_gap, halted, fresh, rumble) = {
@@ -1130,7 +1158,8 @@ pub unsafe extern "C" fn retro_run() {
         );
     }
     if let Some(batch) = audio {
-        submit_audio(callbacks.environment, callbacks.audio_batch, &batch);
+        let deliver = callbacks.audio_batch.filter(|_| outputs & AUDIO != 0);
+        submit_audio(callbacks.environment, deliver, &batch);
     }
     // A new frame larger than the announced maximum is presented only once
     // the frontend accepts a maximum that fits it.
@@ -1144,13 +1173,25 @@ pub unsafe extern "C" fn retro_run() {
             accepted
         }
     });
-    // Every run passes a frame: the new one, else the frame passed last, or
+    // Every video-enabled run passes a frame: the new one, else the frame passed last, or
     // black of the nominal size before the first, as libretro expects a frame
     // from every `retro_run`. No dupes: see `Frontend::retired`.
     let (shown, (width, height)) = {
         let mut state = frontend();
         let state = &mut *state;
+        if outputs & VIDEO == 0 {
+            if let Some(size) = new {
+                std::mem::swap(&mut state.pending, &mut state.deferred);
+                state.deferred_size = Some(size);
+            }
+            return;
+        }
+        let deferred = state.deferred_size.take();
         let frame = new.or_else(|| {
+            if let Some(size) = deferred {
+                std::mem::swap(&mut state.pending, &mut state.deferred);
+                return Some(size);
+            }
             if state.presented.is_some() {
                 return None;
             }
@@ -1273,13 +1314,19 @@ fn attach_renderer(_: &mut CartridgeSession) -> Option<String> {
 }
 
 impl Frontend {
+    fn invalidate_frames(&mut self) {
+        self.presented = None;
+        self.deferred_size = None;
+    }
+
     /// Free every frame allocation; only where frontends drop the frames
     /// they keep (load, unload, deinit).
     fn release_frames(&mut self) {
         self.pending = Vec::new();
         self.shown = Vec::new();
         self.retired = Vec::new();
-        self.presented = None;
+        self.deferred = Vec::new();
+        self.invalidate_frames();
     }
 }
 
@@ -1432,7 +1479,7 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         };
         let result = session.restore_state(input);
         if result.is_ok() {
-            state.presented = None;
+            state.invalidate_frames();
             state.reported_halt = false;
         }
         result
@@ -2127,19 +2174,89 @@ mod tests {
             .push((data.is_null(), width, height, black));
     }
 
-    #[test]
-    fn reset_and_restore_cannot_replay_scanouts_from_a_later_field() {
-        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+    fn delayed_scanouts() -> Vec<u8> {
         // Run the spin loop before enabling VI. After the blank first field,
         // the guest scans its own nonzero program words from 0x1000.
         let mut scanouts = NARROW_THEN_WIDE;
         // H_VIDEO 128..288, narrower than the nominal black fallback.
         scanouts[2] = 0x3508_0120;
-        let program: Vec<_> = scanouts[16..20]
+        scanouts[16..20]
             .iter()
             .chain(&scanouts)
             .flat_map(|word| word.to_be_bytes())
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn declined_scanouts_survive_a_refusal_but_not_a_timeline_change() {
+        static ENABLED: AtomicBool = AtomicBool::new(false);
+        unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
+            if command == sys::RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE {
+                // SAFETY: per-run writable flags, re-enter without a held core lock.
+                unsafe {
+                    let _ = retro_serialize_size();
+                    data.cast::<sys::retro_av_enable_flags>().write(
+                        if ENABLED.load(Ordering::SeqCst) {
+                            VIDEO
+                        } else {
+                            0
+                        },
+                    );
+                }
+                return true;
+            }
+            // SAFETY: forwarding the same frontend request and buffer.
+            unsafe { plain_environment(command, data) }
+        }
+
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        let program = delayed_scanouts();
+        FRAMES.lock().unwrap().clear();
+        // SAFETY: one frontend thread, live image and state buffers for each call.
+        unsafe {
+            retro_set_environment(Some(environment));
+            retro_set_video_refresh(Some(recorded_video));
+            retro_init();
+            let game = sys::retro_game_info {
+                path: core::ptr::null(),
+                data: program.as_ptr().cast(),
+                size: program.len(),
+                meta: core::ptr::null(),
+            };
+            assert!(retro_load_game(&raw const game));
+            let mut state = vec![0; retro_serialize_size()];
+            assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+            for action in 0..3 {
+                ENABLED.store(false, Ordering::SeqCst);
+                for _ in 0..12 {
+                    retro_run();
+                }
+                assert!(FRAMES.lock().unwrap().is_empty());
+                match action {
+                    0 => assert!(!retro_unserialize(state.as_ptr().cast(), 1)),
+                    1 => retro_reset(),
+                    _ => assert!(retro_unserialize(state.as_ptr().cast(), state.len())),
+                }
+                ENABLED.store(true, Ordering::SeqCst);
+                retro_run();
+                let expected = if action == 0 {
+                    // The current 800-wide image is refused. Replay the hidden 160-wide one.
+                    (false, 160, 240, false)
+                } else {
+                    (false, BASE_WIDTH, BASE_HEIGHT, true)
+                };
+                assert_eq!(std::mem::take(&mut *FRAMES.lock().unwrap()), [expected]);
+                retro_reset();
+            }
+            retro_unload_game();
+            retro_deinit();
+        }
+    }
+
+    #[test]
+    fn reset_and_restore_cannot_replay_scanouts_from_a_later_field() {
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        let program = delayed_scanouts();
         FRAMES.lock().unwrap().clear();
         // SAFETY: single-threaded frontend, live program and correctly sized
         // snapshot buffers. No frontend callback retains a borrowed slice.
