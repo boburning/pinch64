@@ -327,3 +327,62 @@ fn stepped_mfc0_at_the_imem_wrap_preserves_the_read_and_pc_until_retry() {
     run_cpu(&mut machine, 1);
     assert_eq!(machine.observe_cpu().register(17), Some(1));
 }
+
+#[test]
+fn halted_pc_write_replaces_the_slot_but_keeps_a_taken_redirect() {
+    // Like the v78 console probe, replace IMEM and restart at zero.
+    // Also make the first replacement instruction visible at the old target.
+    for (branch, steps, redirected) in [
+        (0x1420_ffff, 2, false), // stopped before bnez
+        (0x1020_ffff, 3, false), // untaken beq has no redirect
+        (0x1420_ffff, 3, true),  // stopped at the taken bnez slot
+    ] {
+        let words = [0x2401_0001, 0, branch, 0x0000_000d];
+        let cpu = [
+            0x240b_0002,
+            0xad2b_0010, // SET_HALT
+            0x8d4c_0000, // old SP_PC
+            0x3c0b_2401,
+            0x356b_0042,
+            0xad0b_1000, // 0: addiu r1, zero, 0x42
+            0x240b_000d,
+            0xad0b_1004, // 4: break on a clean restart
+            0x3c0b_ac01,
+            0xad0b_1008, // 8: sw r1, 0(zero) before the break at 12
+            0xad40_0000, // SP_PC = 0
+            0x8d4d_0000, // rewritten SP_PC
+            0x240b_0001,
+            0xad2b_0010, // CLR_HALT
+            0x8d4e_0000, // SP_PC after break
+            0x8d0f_0000, // DMEM marker
+        ];
+        let (mut machine, initial) = fixture(&words, &cpu);
+        run_cpu(&mut machine, initial);
+        run_rsp(&mut machine, steps, RspExit::BudgetExhausted, steps);
+        run_cpu(&mut machine, 12);
+        run_rsp(&mut machine, 1, RspExit::Halted, 0);
+        let halted = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            run_cpu(&mut machine, 2);
+            run_rsp(
+                &mut machine,
+                4,
+                RspExit::Break,
+                if redirected { 3 } else { 2 },
+            );
+            run_cpu(&mut machine, 2);
+            let observed = machine.observe_cpu();
+            assert_eq!(observed.register(12), Some(4 * steps));
+            assert_eq!(observed.register(13), Some(0));
+            assert_eq!(observed.register(14), Some(if redirected { 16 } else { 8 }));
+            assert_eq!(
+                observed.register(15),
+                Some(if redirected { 0x42 } else { 0x55 })
+            );
+            let after = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(after), after);
+            machine.restore(&halted);
+        }
+    }
+}
