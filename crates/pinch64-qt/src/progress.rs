@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use crate::player::{PakChoice, PakResult, Problem};
 
+mod receipt;
+
 /// Own the ordinary cartridge save and each mounted Controller Pak.
 pub(crate) struct Progress {
     image_path: PathBuf,
@@ -116,7 +118,7 @@ pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportErr
         return Err(ImportError::Invalid);
     }
     let bytes = read_file(source, CONTROLLER_PAK_BYTES).map_err(|_| ImportError::Invalid)?;
-    if bytes.len() != CONTROLLER_PAK_BYTES {
+    if bytes.len() != CONTROLLER_PAK_BYTES || receipt::check_card(source, &bytes).is_none() {
         return Err(ImportError::Invalid);
     }
 
@@ -184,14 +186,12 @@ pub(crate) fn recover_cartridge(
 
     // An export identifies the game by filename and needs a receipt. A
     // retained generation identifies it by the enclosing directory instead.
+    let bytes = read_file(source, capacity).map_err(|_| RecoveryError::Invalid)?;
+    if bytes.len() != capacity {
+        return Err(RecoveryError::Invalid);
+    }
     let receipt = if source.file_name() == paths.data.file_name() {
-        let receipt = source.with_file_name("complete");
-        if !fs::symlink_metadata(&receipt)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0)
-        {
-            return Err(RecoveryError::Invalid);
-        }
-        Some(receipt)
+        Some(receipt::verify(source, &bytes).ok_or(RecoveryError::Invalid)?)
     } else {
         let directory = source.parent().ok_or(RecoveryError::Invalid)?;
         if directory.file_name() != paths.data.with_added_extension("previous").file_name()
@@ -227,10 +227,8 @@ pub(crate) fn recover_cartridge(
     protected.push(lock_path);
     check_output_paths(&protected, &recovery_files).map_err(|_| RecoveryError::Invalid)?;
 
-    let bytes = read_file(source, capacity).map_err(|_| RecoveryError::Invalid)?;
-    if bytes.len() != capacity
-        || (receipt.is_none()
-            && source != source.with_file_name(pinch64_host::previous_save_name(&bytes)))
+    if receipt.is_none()
+        && source != source.with_file_name(pinch64_host::previous_save_name(&bytes))
     {
         return Err(RecoveryError::Invalid);
     }
@@ -499,7 +497,7 @@ impl Progress {
             }
             // The caller may release the only live copy on success. Verify
             // all files together before publishing the completion receipt.
-            for (file, bytes) in media {
+            for &(file, bytes) in &media {
                 let path = folder.join(file.path.file_name().expect("profile media name"));
                 if !fs::symlink_metadata(&path)?.is_file()
                     || read_file(&path, bytes.len())? != bytes
@@ -509,7 +507,12 @@ impl Progress {
             }
             #[cfg(unix)]
             File::open(&folder)?.sync_all()?;
-            File::create_new(folder.join("complete"))?.sync_all()?;
+            receipt::publish(
+                &folder,
+                media
+                    .into_iter()
+                    .map(|(file, bytes)| (file.path.as_path(), bytes)),
+            )?;
             #[cfg(unix)]
             {
                 File::open(&folder)?.sync_all()?;
@@ -804,9 +807,70 @@ mod tests {
         owner.sync(&session).unwrap();
         assert_eq!(owner.copy_saves(&session, &scratch.0).unwrap(), 1);
         let copy = scratch.0.join("Pinch64-copy-1");
-        assert!(copy.join("complete").is_file());
+        assert!(copy.join("complete.sha256").is_file());
         assert_eq!(fs::read(copy.join("controller-1.mpk")).unwrap(), expected);
         assert_eq!(fs::read(&source).unwrap(), expected);
+    }
+
+    #[test]
+    fn copied_card_requires_a_complete_matching_receipt_before_publication() {
+        let scratch = scratch("card-receipt");
+        let profile = scratch.0.join("profile");
+        let copy = scratch.0.join("Pinch64-copy-9");
+        fs::create_dir(&copy).unwrap();
+        let card = copy.join("controller-2.mpk");
+        let receipt = copy.join("complete.sha256");
+        let bytes = [0x7b; CONTROLLER_PAK_BYTES];
+        fs::write(&card, bytes).unwrap();
+        let entry = format!("{}  controller-2.mpk\n", pinch64_host::sha256_hex(&bytes));
+        let text = format!("Pinch64 copy 2\n{entry}end\n");
+        let import = || import_card(&profile, &card);
+        let invalid = Err(ImportError::Invalid);
+        assert_eq!(import(), invalid);
+        for length in 0..text.len() {
+            fs::write(&receipt, &text[..length]).unwrap();
+            assert_eq!(import(), invalid);
+        }
+        for malformed in [
+            text.replace("copy 2", "copy 3"),
+            text.replace("controller-2", "controller-3"),
+            text.replace("end", &format!("{entry}end")),
+            text.repeat(8),
+        ] {
+            fs::write(&receipt, malformed).unwrap();
+            assert_eq!(import(), invalid);
+        }
+        fs::write(&receipt, text).unwrap();
+        fs::write(copy.join("complete"), []).unwrap();
+        assert_eq!(import(), invalid);
+        fs::remove_file(copy.join("complete")).unwrap();
+        let mut damaged = bytes;
+        damaged[17] ^= 1;
+        fs::write(&card, damaged).unwrap();
+        assert_eq!(import(), invalid);
+        assert!(!profile.exists());
+        fs::write(&card, bytes).unwrap();
+        assert_eq!(import(), Ok(1));
+        assert_eq!(fs::read(SavePaths::pak(&profile, 0).data).unwrap(), bytes);
+        fs::remove_file(receipt).unwrap();
+        fs::write(copy.join("complete"), []).unwrap();
+        assert_eq!(import(), Ok(2));
+    }
+
+    #[test]
+    fn retained_card_checks_digest_before_taking_an_unused_slot() {
+        let scratch = scratch("retained-card-import");
+        let profile = scratch.0.join("profile");
+        let history = scratch.0.join("controller-3.mpk.previous");
+        fs::create_dir(&history).unwrap();
+        let bytes = [0xfe; CONTROLLER_PAK_BYTES];
+        let card = history.join(pinch64_host::previous_save_name(&bytes));
+        fs::write(&card, [0; CONTROLLER_PAK_BYTES]).unwrap();
+        assert_eq!(import_card(&profile, &card), Err(ImportError::Invalid));
+        assert!(!profile.exists());
+        fs::write(&card, bytes).unwrap();
+        assert_eq!(import_card(&profile, &card), Ok(1));
+        assert_eq!(fs::read(SavePaths::pak(&profile, 0).data).unwrap(), bytes);
     }
 
     #[test]
@@ -935,7 +999,7 @@ mod tests {
         for pair in rom.as_chunks_mut::<2>().0 {
             pair.reverse();
         }
-        fs::write(&alternate, rom).unwrap();
+        fs::write(&alternate, &rom).unwrap();
 
         let image = open_image(&game);
         let ordinary = SavePaths::cartridge(&original, &image).data;
@@ -951,12 +1015,36 @@ mod tests {
         drop((session, owner));
 
         let image = open_image(&alternate);
+        let other = scratch.0.join("other.z64");
+        rom[0x20] ^= 1;
+        fs::write(&other, rom).unwrap();
+        let different = open_image(&other);
+        let disguised = copy.join(
+            SavePaths::cartridge(&profile, &different)
+                .data
+                .file_name()
+                .unwrap(),
+        );
+        fs::copy(&source, &disguised).unwrap();
+        assert_eq!(
+            recover_cartridge(&profile, &other, &different, &disguised),
+            Err(RecoveryError::Invalid)
+        );
+        let mut damaged = expected;
+        damaged[123] ^= 1;
+        fs::write(&source, damaged).unwrap();
+        assert_eq!(
+            recover_cartridge(&profile, &alternate, &image, &source),
+            Err(RecoveryError::Invalid)
+        );
+        assert!(!profile.exists());
+        fs::write(&source, expected).unwrap();
         recover_cartridge(&profile, &alternate, &image, &source).unwrap();
         let (session, _) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
         assert_eq!(session.save(), Some(expected.as_slice()));
         assert_eq!(fs::read(&ordinary).unwrap(), expected);
         assert_eq!(fs::read(&source).unwrap(), expected);
-        assert!(fs::read(copy.join("complete")).unwrap().is_empty());
+        assert!(!copy.join("complete").exists());
     }
 
     #[test]
@@ -1281,7 +1369,7 @@ mod tests {
         let image = fs::read(&game).unwrap();
         assert_eq!(progress.copy_saves(&session, &destination).unwrap(), 2);
         let copy = destination.join("Pinch64-copy-2");
-        assert!(copy.join("complete").is_file());
+        assert!(copy.join("complete.sha256").is_file());
         assert_eq!(
             fs::read(copy.join(save.file_name().unwrap())).unwrap(),
             pending
@@ -1294,6 +1382,7 @@ mod tests {
         }
         assert_eq!(fs::read(&game).unwrap(), image);
         assert!(!prior.join("complete").exists());
+        assert!(!prior.join("complete.sha256").exists());
         assert_eq!(progress.sync(&session).unwrap_err().conflicts, 1);
         assert_eq!(fs::read(&save).unwrap(), external);
         assert!(!profile.join("paks/controller-1.mpk").exists());
@@ -1419,7 +1508,7 @@ mod tests {
 
         assert_eq!(progress.copy_saves(&session, &scratch.0).unwrap(), 1);
         let copy = scratch.0.join("Pinch64-copy-1");
-        assert!(copy.join("complete").is_file());
+        assert!(copy.join("complete.sha256").is_file());
         assert_eq!(fs::read(copy.join("controller-1.mpk")).unwrap(), first);
         assert_eq!(fs::read(copy.join("controller-4.mpk")).unwrap(), pending);
         assert!(!copy.join("controller-2.mpk").exists());
