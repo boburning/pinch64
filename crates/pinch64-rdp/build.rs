@@ -78,6 +78,7 @@ fn main() {
         "rdp_renderer.hpp",
         "rdp_renderer.cpp",
         "video_interface.hpp",
+        "video_interface.cpp",
     ] {
         normalize_source(&renderer.join(file));
     }
