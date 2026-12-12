@@ -1164,6 +1164,71 @@ fn expansion_pak_is_selected_at_load_and_kept_at_reset() {
         core.save_ram().copy_from_slice(&file);
         check_boot(&mut core, 18, 0x0040_0000, 0);
     }
+
+    // Only ED declarations participate. Preserve both save and low flag bits.
+    for (flags, order, value, expanded) in [
+        (0x34, 1, Some(c"auto"), false),
+        (0x34, 1, Some(c"enabled"), true),
+        (0x38, 2, Some(c"auto"), true),
+        (0x38, 1, Some(c"disabled"), false),
+        (0x3c, 4, None, true),
+        (0x3f, 1, Some(c"unknown"), true),
+        (0x3c, 1, Some(c"disabled"), false),
+        (0x3c, 1, Some(c"auto"), true),
+    ] {
+        let mut image = rom.clone();
+        image[0x3f] = flags;
+        for unit in image.chunks_exact_mut(order) {
+            unit.reverse();
+        }
+        let mut core = Core::load_with(&image, || {
+            *EXPANSION_OPTION.lock().unwrap() = value;
+            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+                accepts_legacy: true,
+                ..MessageFrontend::default()
+            });
+        })
+        .unwrap();
+        core.save_ram().copy_from_slice(&file);
+        if expanded {
+            check_boot(&mut core, 18, 0x0080_0000, 0x2468_ace0);
+        } else {
+            check_boot(&mut core, 18, 0x0040_0000, 0);
+        }
+        let messages = MESSAGES.lock().unwrap();
+        let notices = &messages.as_ref().unwrap().notifications;
+        if flags == 0x3c && !expanded {
+            assert_eq!(notices.len(), 1);
+            assert!(notices[0].text.contains("Expansion Pak") && notices[0].text.contains("Auto"));
+        } else {
+            assert!(notices.is_empty());
+        }
+    }
+    let mut retail = rom;
+    retail[0x3b..0x40].copy_from_slice(b"NZLE\x3c");
+    let mut core = Core::load(&retail).unwrap();
+    core.save_ram().copy_from_slice(&file);
+    check_boot(&mut core, 18, 0x0040_0000, 0);
+}
+
+#[test]
+fn expansion_conflict_keeps_the_large_save_warning_visible() {
+    let mut image = declaring(4);
+    image[0x3f] = 0x4c;
+    let _core = Core::load_with(&image, || {
+        *EXPANSION_OPTION.lock().unwrap() = Some(c"disabled");
+        *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+            version: Some(1),
+            accepts_extended: true,
+            ..MessageFrontend::default()
+        });
+    })
+    .unwrap();
+    let messages = MESSAGES.lock().unwrap();
+    let notices = &messages.as_ref().unwrap().notifications;
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].text.contains("separate save folders"));
+    assert!(notices[0].text.contains("Expansion Pak required"));
 }
 
 #[test]
@@ -1591,7 +1656,7 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             ),
             (
                 "pinch64_expansion_pak".to_owned(),
-                "Expansion Pak (reload game); disabled|enabled".to_owned()
+                "Expansion Pak (reload game); auto|disabled|enabled".to_owned()
             ),
         ]
     );
