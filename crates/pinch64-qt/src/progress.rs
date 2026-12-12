@@ -1382,6 +1382,7 @@ mod tests {
         }
         assert_eq!(fs::read(&game).unwrap(), image);
         assert!(!prior.join("complete").exists());
+        assert!(!prior.join("complete.sha256").exists());
         assert_eq!(progress.sync(&session).unwrap_err().conflicts, 1);
         assert_eq!(fs::read(&save).unwrap(), external);
         assert!(!profile.join("paks/controller-1.mpk").exists());
