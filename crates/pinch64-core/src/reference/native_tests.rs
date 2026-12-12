@@ -91,6 +91,185 @@ fn check_finish(machine: &Machine, word: u32) {
     assert_eq!(machine.observe_word(DATA), Some(word));
 }
 
+const STREAM_DATA: PhysicalAddress = PhysicalAddress(0x2ff0);
+const STREAM_BASE: u64 = 0xffff_ffff_a000_2ff0;
+const STREAM_VALUE: u64 = 0x89ab_cdef_0000_4567;
+const STREAM_STORE: VirtualAddress = VirtualAddress(LOOP_PC.0 + 8);
+const STREAM_FINISH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 20);
+const STREAM_ITERATION_TICKS: u64 = 43; // five retirements and 38 uncached access stalls
+
+fn boot_linear_store() -> Machine {
+    let mut machine = boot_payload(&[
+        0x2402_0000, // addiu v0, zero, 0
+        0x3c03_a000, // lui v1, 0xa000
+        0x3463_2ff0, // ori v1, v1, 0x2ff0
+        0x3c05_89ab, // lui a1, 0x89ab
+        0x34a5_cdef, // ori a1, a1, 0xcdef
+        0x0005_283c, // dsll32 a1, a1, 0
+        0x34a5_4567, // ori a1, a1, 0x4567
+        0x2406_000c, // addiu a2, zero, 12
+        0x2442_0001, // loop: addiu v0, v0, 1
+        0x0046_202a, // slt a0, v0, a2
+        0xfc65_0000, // sd a1, 0(v1)
+        0x1480_fffc, // bne a0, zero, loop
+        0x2463_0008, // addiu v1, v1, 8 (also on fallthrough)
+        0,
+    ]);
+    // Warm the loop's instruction line and retire its first store normally.
+    assert_eq!(machine.run(budget(5)).retired, 5);
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    machine
+}
+
+fn check_linear_stores(machine: &Machine, count: u32) {
+    for index in 0..count {
+        let address = PhysicalAddress(STREAM_DATA.0 + 8 * index);
+        assert_eq!(
+            machine.observe_bytes(address, 8),
+            Some(&STREAM_VALUE.to_be_bytes()[..])
+        );
+        let mut hidden = [0; 4];
+        assert!(machine.read_hidden_rdram_for_rdp(address.0, &mut hidden));
+        assert_eq!(hidden, [3, 3, 0, 3]); // each halfword uses its odd byte's low bit
+    }
+    let next = PhysicalAddress(STREAM_DATA.0 + 8 * count);
+    assert_eq!(machine.observe_bytes(next, 8), Some(&[0; 8][..]));
+}
+
+#[test]
+fn native_linear_store_rejects_changes_to_the_fill_value_or_pointer() {
+    let machine = boot_linear_store();
+    let cop0 = machine.cop0.as_ref().unwrap();
+    for change in [
+        0x24a5_0001, // addiu a1, a1, 1 (changing value)
+        0x2463_0008, // addiu v1, v1, 8 (second increment)
+    ] {
+        let words = [0xfc65_0000, change, 0x1480_fffd, 0x2463_0008];
+        let end = VirtualAddress(LOOP_PC.0 + 16);
+        assert!(super::decode_loop(&words, LOOP_PC, end, cop0).is_none());
+    }
+}
+
+#[test]
+fn native_linear_store_publishes_bytes_hidden_bits_and_written_pages() {
+    const WRITTEN_PAGES: std::ops::Range<u32> = 0x2000..0x4000;
+    let mut machine = boot_linear_store();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let now = machine.observe_cpu().time.ticks();
+    for state in [&mut machine, &mut reference] {
+        assert_eq!(state.take_rdram_writes_for_rdp(), None);
+        assert_eq!(state.take_rdram_writes_for_rdp(), Some(vec![]));
+    }
+    let first = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 10,
+    };
+    assert_eq!(machine.run_native(budget(10), &mut native), first);
+    assert_eq!(reference.run(budget(10)), first);
+    let stats = native.stats();
+    assert_eq!(stats.writes, 1, "{stats:?}");
+    assert_eq!(stats.retired, 5);
+    assert_eq!(stats.reads, 0);
+    // The stepped store ends page 2, and only the generated store writes page 3.
+    for state in [&mut machine, &mut reference] {
+        assert_eq!(state.take_rdram_writes_for_rdp(), Some(vec![WRITTEN_PAGES]));
+    }
+    check_linear_stores(&machine, 3);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let finish = RunRequest {
+        stop_at: Some(STREAM_FINISH),
+        ..budget(200)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 45,
+    };
+    assert_eq!(machine.run_native(finish, &mut native), expected);
+    assert_eq!(reference.run(finish), expected);
+    assert!(native.stats().writes > stats.writes);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time.ticks(), now + 11 * STREAM_ITERATION_TICKS);
+    assert_eq!(cpu.register(2), Some(12));
+    assert_eq!(cpu.register(3), Some(STREAM_BASE + 12 * 8));
+    assert_eq!(cpu.delay_slot, None);
+    check_linear_stores(&machine, 12);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_linear_store_stops_during_an_uncached_store_stall() {
+    let mut machine = boot_linear_store();
+    let mut reference = copy(&machine);
+    let mut ir = copy(&machine);
+    let mut native = NativeCpu::default();
+    // Two complete iterations, then SD retires and seven of its stall ticks pass.
+    let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 2 * STREAM_ITERATION_TICKS + 3 + 7);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(200)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 13,
+    };
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(ir.run_integer_ir(request).run, expected);
+    assert_eq!(native.stats().writes, 1, "{:?}", native.stats());
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time, at);
+    assert_eq!(cpu.pc, VirtualAddress(STREAM_STORE.0 + 4));
+    assert_eq!(cpu.register(2), Some(4));
+    assert_eq!(cpu.register(3), Some(STREAM_BASE + 3 * 8));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 31);
+    check_linear_stores(&machine, 4);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(machine.state_digest(), ir.state_digest());
+
+    let mut restored = copy(&machine);
+    let finish = RunRequest {
+        stop_at: Some(STREAM_FINISH),
+        ..budget(200)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 42, // branch and slot, then eight complete iterations
+    };
+    assert_eq!(machine.run_native(finish, &mut native), expected);
+    assert_eq!(restored.run(finish), expected);
+    assert_eq!(reference.run(finish), expected);
+    assert_eq!(machine.state_digest(), restored.state_digest());
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_linear_store_falls_back_before_a_watched_store() {
+    let mut machine = boot_linear_store();
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status &= !7; // allow watch exception delivery with interrupts masked
+    cop0.watch_lo = (STREAM_DATA.0 + 16) | 1;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::WatchpointDelivered {
+            address: VirtualAddress(STREAM_BASE + 16),
+            access: Access::Store,
+        },
+        retired: 7, // one complete iteration, then the next ADDIU and SLT
+    };
+    assert_eq!(machine.run_native(budget(200), &mut native), expected);
+    assert_eq!(reference.run(budget(200)), expected);
+    let stats = native.stats();
+    assert_eq!(stats.writes, 0);
+    assert!(stats.data_guard > 0, "{stats:?}");
+    assert_eq!(machine.cop0.as_ref().unwrap().epc, STREAM_STORE);
+    check_linear_stores(&machine, 2);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
 #[test]
 fn native_register_loop_commits_the_taken_forward_branch_slot_and_exact_prefix() {
     let machine = boot_payload(&[

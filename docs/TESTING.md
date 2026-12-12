@@ -804,7 +804,14 @@ restore with ordinary execution.
 The native diagnostic discovers short loops that already took a backward edge.
 Register-only loops can leave through a forward, non-link, non-likely branch
 with its delay slot committed and its exact prefix retired. Mixed loops support
-aligned words in one cached line. A loop that calls one bounded read-only leaf
+aligned words in one cached line. For a linear fill, a loop can instead store
+one invariant doubleword to uncached KSEG1 RDRAM and advance the pointer
+by eight in the branch slot. Generated code computes the register effects and
+iteration count. The native runner writes the completed prefix, including
+hidden bits, within one page. Its retirement and write counters include those
+stores. Stall ticks advance guest time without adding retirements. Check a
+boundary inside a store stall against ordinary execution.
+A loop that calls one bounded read-only leaf
 can consume up to four live cached words at invariant addresses, with call and
 return slots accounted for. The signed word divide and HI read preserve HI and
 LO. A true equality trap exits before the faulting instruction for reference
