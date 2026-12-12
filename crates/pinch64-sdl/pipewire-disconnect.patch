@@ -1,6 +1,6 @@
 --- a/src/audio/pipewire/SDL_pipewire.c
 +++ b/src/audio/pipewire/SDL_pipewire.c
-@@ -405,13 +405,26 @@
+@@ -405,18 +405,35 @@
  // Core sync points
  static void core_events_hotplug_init_callback(void *object, uint32_t id, int seq)
  {
@@ -31,7 +31,16 @@
      }
  }
  
-@@ -451,8 +464,8 @@
+ static void core_events_hotplug_info_callback(void *data, const struct pw_core_info *info)
+ {
++    // Pinch64: initialization reads the version outside the loop lock.
++    if (hotplug_init_complete) {
++        return;
++    }
+     if (SDL_sscanf(info->version, "%d.%d.%d", &pipewire_version_major, &pipewire_version_minor, &pipewire_version_patch) < 3) {
+         pipewire_version_major = 0;
+         pipewire_version_minor = 0;
+@@ -451,8 +468,8 @@
      }
  }
  
