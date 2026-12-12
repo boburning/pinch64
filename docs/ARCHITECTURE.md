@@ -2113,6 +2113,20 @@ the start of its 32 KiB burst region when a programmed read starts at the
 last halfword, matching the pinned ares halfword path. PI_CART_ADDR still
 advances past the two bus halfwords. The complete ID and status word must
 fit within their covered first 64 KiB views.
+
+In Matsushita Read Array mode, a complete programmed PI word starting at
+`0x08020000–0x0ffffffc` reads zero when idle. A store here uses the same
+Domain 2 latch and deadline as an empty save window. While pending it
+blocks writes to the chip, including commands, and a save-window data
+read can consume the latch early. The store leaves media unchanged.
+This follows [ares array indexing, data and writes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/flash.cpp#L54-L157).
+The [SDK chip spacing](https://github.com/decompals/ultralib/blob/e24c836796df4bf520ff8b11a5c9d2cea3a66cbd/src/flash/flashchange.c#L4-L7)
+supports the 128 KiB boundary. Physical out-of-range data is unverified.
+[SummerCart64](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L174-L211)
+selects no flash there, so its wiring can yield the open-bus pattern.
+Neither result implies a present EverDrive at `0x0804002c`. Other modes,
+Macronix, in-array stores and DMA retain their existing limits.
+
 Flash DMA requires even lengths and eight-byte-aligned RDRAM. It
 can read the eight-byte ID at `0x08000000` in a single PI page, read
 selected array bytes or write within the 128-byte page buffer. An array
@@ -2508,8 +2522,9 @@ guest tick and the cumulative deadline in half CPU ticks
 Direction 7 appends the initial flash region index (one byte, 0–3).
 Direction 8 appends the starting halfword index (BE u16). The PI cursor
 and domain page size determine subsequent page selections.
-A pending ROM write appends `PIPW` and a zero. A pending empty save
-window write appends `PIEW` and a zero. A pending SRAM write appends
+A pending ROM write appends `PIPW` and a zero. A pending ignored save
+write (empty window or beyond the Matsushita array) appends `PIEW` and
+a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
 IS-Viewer write appends `PIIW`, a zero and the same address. Each
 appends the latched word (BE u32), its start retirement and its duration

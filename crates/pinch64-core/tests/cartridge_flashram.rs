@@ -572,3 +572,90 @@ fn authenticated_cold_ipl3_selects_declared_flashram_in_either_region() {
         assert!(machine.cartridge_eeprom_bytes().is_none());
     }
 }
+
+#[test]
+fn flash_array_probe_beyond_the_chip_drives_zero_after_the_pi_write() {
+    // Pinned ares flash.cpp:54-59,104-115,117-157. Distinguish zero
+    // from a mirrored array, an undriven bus, and the pending write.
+    let mut program = setup();
+    program.extend([
+        0x3c0c_a804, // t4 = libdragon ed_init register bank
+        0x340d_1234,
+        0x3c0e_e100, // silicon ID command
+        0xad8d_0020, // key
+    ]);
+    let issued = program.len();
+    program.extend([
+        0xad2e_0000, // busy PI ignores the command
+        0x8d42_0010, // PI_STATUS
+        0x8d43_0004, // PI_CART_ADDR
+        0x9d84_002c, // early version read consumes key
+        0x9d85_002c, // version after release
+        0x9d06_002c, // array still selected
+        0xad8d_0020, // repeat the probe, this time wait for completion
+    ]);
+    program.resize(program.len() + 78, 0);
+    program.extend([
+        0x8d47_0010,
+        0x9d90_002c,
+        0x8d51_0004,
+        0xad2e_0000, // now accepted
+        0x9d12_0000, // ID
+        0x9d93_002c, // unmodeled ID alias must still stop
+    ]);
+    // Fetch from RDRAM so instruction fetch never competes for the PI.
+    let mut machine = load(&[0x3c08_a000, 0x0100_0008, 0], Box::new([0x5a; SAVE_BYTES]));
+    for (i, byte) in program
+        .iter()
+        .copied()
+        .flat_map(u32::to_be_bytes)
+        .enumerate()
+    {
+        machine
+            .record_test_write(PhysicalAddress(i as u32), byte)
+            .unwrap();
+    }
+    run(&mut machine, 3 + issued as u64);
+    let snapshot = machine.snapshot();
+    for _ in 0..2 {
+        run(&mut machine, (program.len() - issued - 1) as u64);
+        let cpu = machine.observe_cpu();
+        for (register, value) in [
+            (2, 2),
+            (3, 0x0804_0024),
+            (4, 0x1234),
+            (5, 0),
+            (6, 0x5a5a_5a5a),
+            (7, 0),
+            (16, 0),
+            (17, 0x0804_0030),
+            (18, 0x1111_8001),
+        ] {
+            assert_eq!(cpu.register(register), Some(value), "register {register}");
+        }
+        assert!(
+            machine
+                .cartridge_flashram()
+                .unwrap()
+                .iter()
+                .all(|&b| b == 0x5a)
+        );
+        let before = machine.state_digest();
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: None,
+            }),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a804_002c),
+                    access: Access::Load,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+        machine.restore(&snapshot);
+    }
+}

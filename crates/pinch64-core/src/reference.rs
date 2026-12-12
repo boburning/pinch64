@@ -2597,7 +2597,7 @@ impl Machine {
         let cartridge_pio = self.cartridge.is_some()
             && (Pi::cartridge_pio_word(bus_word)
                 || Pi::sram_pio_word(bus_word, save)
-                || Pi::empty_save_pio_word(bus_word, save));
+                || Pi::ignored_save_pio_word(bus_word, save));
         if WIDTH == 8
             && !mapped.cached
             && (cartridge_pio || self.uses_rcp_word_lanes(mapped.physical))
