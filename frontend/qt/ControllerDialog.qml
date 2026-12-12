@@ -286,25 +286,30 @@ Dialog {
                     }
                 }
             }
-            Label {
-                id: assignmentFeedback
-                Layout.fillWidth: true
-                visible: controllerDialog.canSwap || text.length > 0
-                text: controllerDialog.feedback
-                Layout.minimumHeight: feedbackMetrics.height
-                color: Theme.secondary
-                wrapMode: Text.WordWrap
-                onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
-                FontMetrics { id: feedbackMetrics; font: assignmentFeedback.font }
-            }
         }
     }
 
     footer: Item {
         implicitHeight: closeControllerDialog.implicitHeight + controllerDialog.bottomPadding
+            + (assignmentFeedback.visible ? assignmentFeedback.implicitHeight + Theme.space : 0)
+        Label {
+            id: assignmentFeedback
+            objectName: "controllerFeedback"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: controllerDialog.leftPadding
+            anchors.rightMargin: controllerDialog.rightPadding
+            visible: text.length > 0
+            text: controllerDialog.feedback
+            color: Theme.secondary
+            wrapMode: Text.Wrap
+            onTextChanged: if (text) Accessible.announce(text, Accessible.Polite)
+        }
         PlayerButton {
             id: closeControllerDialog
             objectName: "closeControllerDialog"
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: controllerDialog.bottomPadding
             anchors.right: parent.right
             anchors.rightMargin: controllerDialog.rightPadding
             text: qsTr("Close")

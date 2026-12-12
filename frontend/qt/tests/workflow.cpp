@@ -442,6 +442,10 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(window->activeFocusItem()));
     player.controllerCommand(PlayerModel::ActivateControl);
     QCOMPARE(player.gamePorts().first(), PlayerModel::Auto);
+    auto *controllerFeedback = item(window, "controllerFeedback");
+    QTRY_VERIFY(controllerFeedback && controllerFeedback->isVisible());
+    QTRY_VERIFY(controllerFeedback->mapRectToScene(controllerFeedback->boundingRect()).bottom()
+                <= window->height());
     player.controllerCommand(PlayerModel::ActivateControl);
     QCOMPARE(player.gamePorts().first(), PlayerModel::Connected);
     QCOMPARE(player.presence().first(), PlayerModel::Auto);
