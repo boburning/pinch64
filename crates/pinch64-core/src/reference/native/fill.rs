@@ -70,9 +70,10 @@ impl Fill {
         // No other CPU access or device can observe an intermediate store.
         let range = start..start + iterations as usize * 8;
         let bytes = self.source.evaluate(&machine.cpu.gpr).to_be_bytes();
-        for dest in machine.ram[range.clone()].chunks_exact_mut(8) {
-            dest.copy_from_slice(&bytes);
-        }
+        machine.ram[range.clone()]
+            .as_chunks_mut::<8>()
+            .0
+            .fill(bytes);
         crate::hidden_rdram::transfer(machine.hidden_rdram.as_mut(), &machine.ram, range);
     }
 }
