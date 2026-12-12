@@ -417,6 +417,12 @@ impl Si {
         true
     }
 
+    pub(crate) fn same_eeprom_progress(&self, other: &Self) -> bool {
+        // Include the latched write, even before the committed bytes change.
+        matches!((&self.joybus, &other.joybus),
+            (Joybus::Cartridge(a), Joybus::Cartridge(b)) if a.eeprom == b.eeprom)
+    }
+
     pub(crate) fn same_cartridge_paks(&self, other: &Self) -> bool {
         let (Joybus::Cartridge(a), Joybus::Cartridge(b)) = (&self.joybus, &other.joybus) else {
             return false;

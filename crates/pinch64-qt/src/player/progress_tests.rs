@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::guest;
+
+use super::*;
+
+const FLASH_BYTES: usize = 128 * 1024;
+const SECTOR_BYTES: usize = 16 * 1024;
+const ERASE_BUSY: u64 = 0x0002_0002;
+const ERASE_READY: u64 = 0x0088_0088;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("pinch64-qt-{label}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn flash_guest(profile: &Path, fill: u8) -> Active {
+    let mut code = guest::vi_ntsc(0x2000);
+    code.push(0x3c08_a801); // lui t0, FlashRAM command register
+    code.extend(guest::store(0, 0x4b00_0000)); // select sector 0
+    code.extend(guest::store(0, 0x7800_0000)); // start erase
+    code.extend([
+        0x3c08_a800, // lui t0, FlashRAM status
+        0x8d0a_0000, // lw t2, 0(t0)
+        0x1000_fffe, // branch back to the status read
+        0,
+    ]);
+    let mut bytes = guest::rom(code);
+    bytes[0x3f] = 0x50; // libdragon's header for Matsushita FlashRAM
+    let game = profile.join("erase.z64");
+    fs::write(&game, &bytes).unwrap();
+    let image = CartridgeImage::from_bytes(bytes).unwrap();
+    let (mut session, progress) = Progress::boot(
+        image,
+        &game,
+        profile,
+        LaunchHardware::default(),
+        [PakChoice::NoPak; gamepad::PORTS],
+    )
+    .unwrap();
+    session
+        .reset_with_save(vec![fill; FLASH_BYTES].into_boxed_slice())
+        .unwrap();
+    let mut active = Active {
+        presence: [Presence::Empty; gamepad::PORTS],
+        session,
+        progress,
+        state: None,
+        pacer: Pacer::new(60.0),
+        save_blocked: false,
+        conflicts: 0,
+        writes: WriteStatus::default(),
+        mixer: Mixer::default(),
+    };
+    assert!(active.sync_save());
+    active
+}
+
+fn step(active: &mut Active) -> u64 {
+    assert_eq!(
+        active.session.run_field_with_ports([None; gamepad::PORTS]),
+        CartridgeField::Field
+    );
+    assert!(active.sync_save());
+    active.session.machine().observe_cpu().register(10).unwrap()
+}
+
+fn finish_erase(active: &mut Active) {
+    for _ in 0..25 {
+        match step(active) {
+            ERASE_READY => return,
+            status => assert_eq!(status, ERASE_BUSY),
+        }
+    }
+    panic!("guest never observed a completed FlashRAM erase");
+}
+
+fn assert_progress_protected(active: &mut Active) {
+    assert_eq!(
+        active.session.save(),
+        active.state.as_ref().unwrap().0.save()
+    );
+    let before = active.session.machine().state_digest();
+    let result = active.load_state();
+    assert!(
+        result == StateResult::ProtectProgress,
+        "unexpected load result {}",
+        result as u32
+    );
+    assert_eq!(active.session.machine().state_digest(), before);
+}
+
+#[test]
+fn loading_before_a_live_flash_erase_preserves_it_until_completion() {
+    let scratch = Scratch::new("live-erase");
+    let mut active = flash_guest(&scratch.0, 0x31);
+    assert!(active.capture_state() == StateResult::Captured);
+    assert_eq!(step(&mut active), ERASE_BUSY);
+    assert_progress_protected(&mut active);
+    finish_erase(&mut active);
+
+    let mut expected = vec![0x31; FLASH_BYTES];
+    expected[..SECTOR_BYTES].fill(0xff);
+    assert_eq!(active.session.save(), Some(expected.as_slice()));
+    let save_path = fs::read_dir(scratch.0.join("saves"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sav"))
+        .unwrap();
+    assert_eq!(fs::read(save_path).unwrap(), expected);
+
+    assert!(active.capture_state() == StateResult::Captured);
+    let settled = active.session.machine().observe_cpu();
+    assert_eq!(step(&mut active), ERASE_READY);
+    assert!(active.session.machine().observe_cpu().time > settled.time);
+    assert!(active.load_state() == StateResult::Loaded);
+    assert_eq!(active.session.machine().observe_cpu(), settled);
+}
+
+#[test]
+fn loading_a_pending_flash_erase_cannot_restart_a_completed_erase() {
+    let scratch = Scratch::new("saved-erase");
+    // Erasing an already erased sector leaves the committed bytes equal.
+    let mut active = flash_guest(&scratch.0, 0xff);
+    assert_eq!(step(&mut active), ERASE_BUSY);
+    assert!(active.capture_state() == StateResult::Captured);
+    finish_erase(&mut active);
+    assert_progress_protected(&mut active);
+    assert_eq!(step(&mut active), ERASE_READY);
+}

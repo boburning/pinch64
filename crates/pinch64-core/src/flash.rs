@@ -52,7 +52,7 @@ enum Mode {
     Page = 3,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum Erase {
     Chip,
     Sector(u8),
@@ -77,13 +77,13 @@ impl Erase {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum Operation {
     Erase(Erase),
     Program(u16),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct Pending {
     due: GuestTime,
     operation: Operation,
@@ -278,6 +278,18 @@ impl Flash {
         self.enter_status();
         self.status = (self.status & !READY) | busy;
         true
+    }
+
+    pub(crate) fn same_progress(&self, other: &Self) -> bool {
+        // The page buffer becomes progress only once a program command
+        // has been accepted. An erase never consumes the buffer.
+        self.model == other.model
+            && self.contents == other.contents
+            && self.pending == other.pending
+            && (!matches!(
+                self.pending.map(|p| p.operation),
+                Some(Operation::Program(_))
+            ) || self.page == other.page)
     }
 
     /// Whether `advance` at `time` would complete the pending operation.
@@ -530,6 +542,28 @@ mod tests {
             );
             assert_eq!(restored.read_word(base), Some(0x008c_008c));
         }
+    }
+
+    #[test]
+    fn progress_includes_the_destination_and_data_of_an_accepted_program() {
+        let cir = PhysicalAddress(0x0801_0000);
+        let now = GuestTime::from_ticks(100);
+        let mut idle = Flash::new(super::Model::Matsushita, Box::new([0xff; FLASH_BYTES]));
+        assert!(idle.write_word(cir, 0xb400_0000, now));
+        let mut staged = idle.clone();
+        staged.write_dma(0x0800_0000, &[1, 2, 3, 4]);
+        assert!(staged.same_progress(&idle));
+
+        let mut programming = staged.clone();
+        assert!(programming.write_word(cir, 0xa500_0002, now));
+        assert!(programming.same_progress(&programming.clone()));
+        assert!(!programming.same_progress(&staged));
+        assert!(idle.write_word(cir, 0xa500_0002, now));
+        assert!(!programming.same_progress(&idle));
+        assert!(staged.write_word(cir, 0xa500_0003, now));
+        assert!(!programming.same_progress(&staged));
+        programming.advance(GuestTime::from_ticks(28_225));
+        assert_eq!(&programming.contents()[256..260], &[1, 2, 3, 4]);
     }
 
     #[test]
