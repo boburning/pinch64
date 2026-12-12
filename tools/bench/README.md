@@ -139,7 +139,7 @@ by default. Use `-WaitSeconds` to wait for an active batch to finish.
 . .\tools\bench\windows-lease.ps1
 Invoke-Pinch64Benchmark -WaitSeconds 120 -Run {
     $ErrorActionPreference = 'Stop'
-    $python = Get-Command python.exe -CommandType Application -ErrorAction Stop
+    $python = Get-Command python.exe -CommandType Application -TotalCount 1 -ErrorAction Stop
     & $python.Source tools/bench/bench.py --runs 4 $rom $stock $candidate
     if (-not $?) { throw 'Benchmark failed.' }
 }
