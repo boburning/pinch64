@@ -24,7 +24,7 @@ jobs:
     # issue no longer has, so even a label-free closure must reconcile. A
     # reopened card would otherwise keep Done.
     if: github.event.action != 'labeled' || startsWith(github.event.label.name, 'status:')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     # PROJECT_TOKEN lives in this environment, which only main may use, so
     # workflows on other branches cannot read it.
