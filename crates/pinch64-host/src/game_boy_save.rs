@@ -14,7 +14,9 @@
 //! | 40 | 8 | Little-endian Unix time of the write |
 //!
 //! A 44-byte footer with a 32-bit time, from older VBA versions, is also
-//! read. The day high register holds bit 8 of the day counter in bit 0, the
+//! read, and so is a file of RAM alone for a cartridge with a timer, as cart
+//! readers and emulators that do not keep the clock write: its timer starts at
+//! day 0, 00:00:00, as for a missing file. The day high register holds bit 8 of the day counter in bit 0, the
 //! halt flag in bit 6 and the day carry in bit 7.
 //!
 //! Pinch64 choices: reading ignores the latched copy (the guest latches again
@@ -58,13 +60,23 @@ impl fmt::Display for GameBoySaveError {
             Self::Cartridge(e) => e.fmt(f),
             Self::NoSave => f.write_str("this Game Boy cartridge keeps no save"),
             Self::Length {
+                ram: 0,
+                clock: true,
+                actual,
+            } => write!(
+                f,
+                "a save for this Game Boy cartridge holds a {CLOCK_FOOTER_BYTES}- or \
+                 {SHORT_CLOCK_FOOTER_BYTES}-byte clock, not {actual} bytes"
+            ),
+            Self::Length {
                 ram,
                 clock: true,
                 actual,
             } => write!(
                 f,
-                "a save for this Game Boy cartridge holds {ram} bytes of RAM and a \
-                 {CLOCK_FOOTER_BYTES}- or {SHORT_CLOCK_FOOTER_BYTES}-byte clock, not {actual} bytes"
+                "a save for this Game Boy cartridge holds {ram} bytes of RAM, optionally \
+                 followed by a {CLOCK_FOOTER_BYTES}- or {SHORT_CLOCK_FOOTER_BYTES}-byte clock, \
+                 not {actual} bytes"
             ),
             Self::Length { ram, actual, .. } => write!(
                 f,
@@ -98,8 +110,10 @@ pub fn mount(rom: Arc<[u8]>, file: Option<&[u8]>) -> Result<GameBoyCartridge, Ga
     if blank.save().is_none() && !clock {
         return Err(GameBoySaveError::NoSave);
     }
+    // A clock cartridge without RAM needs the footer: an empty file says
+    // nothing.
     let footer = file.len().checked_sub(ram).filter(|footer| {
-        *footer == 0 && !clock
+        *footer == 0 && ram != 0
             || clock && [CLOCK_FOOTER_BYTES, SHORT_CLOCK_FOOTER_BYTES].contains(footer)
     });
     let Some(footer) = footer else {
@@ -166,9 +180,9 @@ pub fn file(cartridge: &GameBoyCartridge, time: GuestTime, written_at: u64) -> O
     Some(bytes)
 }
 
-/// Bytes at the start of a save file that only the guest changes: the RAM.
-/// The clock footer after them changes as guest time passes.
-pub fn ram_bytes(cartridge: &GameBoyCartridge) -> usize {
+/// The length of the RAM at the start of a save file, which only the guest
+/// changes. The clock footer after it changes as guest time passes.
+pub fn ram_len(cartridge: &GameBoyCartridge) -> usize {
     cartridge.save().map_or(0, <[u8]>::len)
 }
 
@@ -201,7 +215,7 @@ mod tests {
         let rom = rom(0x03, 2);
         let save: Vec<u8> = (0..0x2000).map(|i| i as u8).collect();
         let cartridge = mount(rom.clone(), Some(&save)).unwrap();
-        assert_eq!(ram_bytes(&cartridge), 0x2000);
+        assert_eq!(ram_len(&cartridge), 0x2000);
         assert_eq!(
             file(&cartridge, GuestTime::default(), 7).as_deref(),
             Some(&save[..])
@@ -294,5 +308,58 @@ mod tests {
             })
         );
         assert!(mount(rom(0x10, 2), Some(&[0; 0x2000 + 40])).is_err());
+        assert_eq!(
+            mount(rom(0x10, 2), Some(&[0; 0x2001]))
+                .unwrap_err()
+                .to_string(),
+            "a save for this Game Boy cartridge holds 8192 bytes of RAM, optionally followed \
+             by a 48- or 44-byte clock, not 8193 bytes"
+        );
+    }
+
+    #[test]
+    fn ram_alone_mounts_a_timer_cartridge_at_day_0() {
+        let save = vec![0x33; 0x2000];
+        let cartridge = mount(rom(0x10, 2), Some(&save)).unwrap();
+        assert_eq!(cartridge.save(), Some(&save[..]));
+        assert_eq!(
+            cartridge.clock_at(GuestTime::default()),
+            Some(GameBoyClock::default())
+        );
+        let mut written = save.clone();
+        written.extend(footer([0; 5], 3));
+        assert_eq!(file(&cartridge, GuestTime::default(), 3), Some(written));
+    }
+
+    #[test]
+    fn mbc2_saves_keep_one_cell_per_byte() {
+        // MBC2 holds 512 four-bit cells; the high nibbles read back as zero.
+        let save: Vec<u8> = (0..512).map(|i| i as u8).collect();
+        let cartridge = mount(rom(0x06, 0), Some(&save)).unwrap();
+        let expected: Vec<u8> = save.iter().map(|cell| cell & 0x0f).collect();
+        assert_eq!(file(&cartridge, GuestTime::default(), 0), Some(expected));
+        assert!(mount(rom(0x06, 0), Some(&[0; 0x2000])).is_err());
+    }
+
+    #[test]
+    fn a_footer_matches_a_hand_written_vector() {
+        // 23:59:58 on day 0x1ff, running, carried, latched the same, written
+        // at Unix time 0x6553_f100 (November 2023).
+        let vector: [u8; 48] = [
+            58, 0, 0, 0, 59, 0, 0, 0, 23, 0, 0, 0, 0xff, 0, 0, 0, 0x81, 0, 0, 0, //
+            58, 0, 0, 0, 59, 0, 0, 0, 23, 0, 0, 0, 0xff, 0, 0, 0, 0x81, 0, 0, 0, //
+            0x00, 0xf1, 0x53, 0x65, 0, 0, 0, 0,
+        ];
+        let cartridge = mount(rom(0x0f, 0), Some(&vector)).unwrap();
+        let clock = cartridge.clock_at(GuestTime::default()).unwrap();
+        assert_eq!(
+            (clock.hours, clock.minutes, clock.seconds, clock.days),
+            (23, 59, 58, 0x1ff)
+        );
+        assert!(clock.day_carry && !clock.halted);
+        assert_eq!(
+            file(&cartridge, GuestTime::default(), 0x6553_f100).as_deref(),
+            Some(&vector[..])
+        );
     }
 }

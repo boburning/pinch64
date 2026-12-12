@@ -1817,7 +1817,7 @@ fn transfer_paks_in_other_controllers_keep_their_own_files() {
                 "--game-boy-save".as_ref(),
                 wrong.as_os_str(),
             ],
-            "8192 bytes of RAM and a 48- or 44-byte clock, not 8193 bytes",
+            "8192 bytes of RAM, optionally followed by a 48- or 44-byte clock, not 8193 bytes",
         ),
         (
             vec![

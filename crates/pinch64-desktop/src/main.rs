@@ -170,7 +170,7 @@ enum CartridgeEngine {
 fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
     let (port, file) = text
         .split_once('=')
-        .ok_or("expected PORT=FILE, such as 2=player2.pak")?;
+        .ok_or("expected PORT=FILE, such as 2=player2.pak or 2=game.gb")?;
     let port = match port {
         "2" => 2,
         "3" => 3,

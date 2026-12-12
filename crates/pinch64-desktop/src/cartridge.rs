@@ -45,7 +45,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Committed bytes as last written to (or read from) their file: the
-/// cartridge save or the Controller Pak.
+/// cartridge save, a Controller Pak or a Game Boy save.
 struct SaveFile<'a> {
     what: &'static str,
     /// The file's name in control replies.
@@ -69,8 +69,9 @@ const GAME_BOY_WRITE_TIME_BYTES: usize = 8;
 
 impl SaveFile<'_> {
     /// Write `current`, the session's committed bytes, if they changed.
-    /// Without a file (only the save can have none) a change is reported once
-    /// and kept only in memory.
+    /// Without a file (the save and a Game Boy save can have none) a change
+    /// is reported once and kept only in memory; a Game Boy clock that only
+    /// counted on is not reported.
     fn sync(&mut self, current: Option<&[u8]>, at_exit: bool) -> Result<(), String> {
         let Some(current) = current else {
             return Ok(());
@@ -103,11 +104,21 @@ impl SaveFile<'_> {
                 self.error = None;
             }
             None if !self.unsaved_reported => {
-                self.unsaved_reported = true;
-                eprintln!(
-                    "the guest changed its {}; without {} it is not kept",
-                    self.what, self.option
-                );
+                // A Game Boy clock counts on by itself; only RAM is the
+                // guest's change.
+                let guest = self.steady.unwrap_or(current.len());
+                if self
+                    .persisted
+                    .as_deref()
+                    .and_then(|bytes| bytes.get(..guest))
+                    != current.get(..guest)
+                {
+                    self.unsaved_reported = true;
+                    eprintln!(
+                        "the guest changed its {}; without {} it is not kept",
+                        self.what, self.option
+                    );
+                }
             }
             None => {}
         }
@@ -305,12 +316,12 @@ const PORT_GAME_BOY_NAMES: [&str; gamepad::PORTS] = [
     "Game Boy save of controller 4",
 ];
 
-/// A Transfer Pak's cartridge from its ROM and save files, the save file's
-/// bytes as read (`None` if it does not exist), and the start-line identity.
+/// A Transfer Pak's cartridge from its ROM and save files, and its
+/// start-line identity.
 fn read_game_boy(
     rom_path: &Path,
     save_path: Option<&Path>,
-) -> Result<(host::GameBoyCartridge, Option<Vec<u8>>, script::Pak), String> {
+) -> Result<(host::GameBoyCartridge, script::Pak), String> {
     let rom =
         std::fs::read(rom_path).map_err(|e| format!("cannot read {}: {e}", rom_path.display()))?;
     let existing = save_path.map(read_existing).transpose()?.flatten();
@@ -325,7 +336,7 @@ fn read_game_boy(
         };
         format!("cannot insert the Game Boy cartridge {source}: {e}")
     })?;
-    Ok((cartridge, existing, start))
+    Ok((cartridge, start))
 }
 
 /// A Controller Pak file: its bytes as read, `None` if it does not exist,
@@ -447,11 +458,12 @@ impl<'a> Launch<'a> {
                 }
                 Some(PortPak::Rumble) => (Some(Accessory::RumblePak), Some(script::Pak::Rumble)),
                 Some(PortPak::Transfer { rom, save }) => {
-                    let (cartridge, existing, start) = read_game_boy(rom, save)?;
-                    // A missing file begins as the cartridge's new save, and
-                    // is written once the guest changes its RAM or at exit.
-                    let persisted = existing
-                        .or_else(|| host::game_boy_save::file(&cartridge, Default::default(), 0));
+                    let (cartridge, start) = read_game_boy(rom, save)?;
+                    // The file as read, in the form Pinch64 writes it: a
+                    // missing file is the cartridge's new save, and a file
+                    // without a clock footer or with unused MBC2 bits is
+                    // rewritten only once its RAM or clock changes.
+                    let persisted = host::game_boy_save::file(&cartridge, Default::default(), 0);
                     let clock = cartridge.clock_at(Default::default()).is_some();
                     game_boy[port] = true;
                     files[port] = persisted.is_some().then(|| SaveFile {
@@ -462,7 +474,7 @@ impl<'a> Launch<'a> {
                         persisted,
                         unsaved_reported: false,
                         error: None,
-                        steady: clock.then(|| host::game_boy_save::ram_bytes(&cartridge)),
+                        steady: clock.then(|| host::game_boy_save::ram_len(&cartridge)),
                     });
                     (Some(Accessory::TransferPak(Some(cartridge))), Some(start))
                 }
@@ -1109,6 +1121,47 @@ mod tests {
         );
         assert_eq!(session.machine().state_digest(), before);
         assert!(slot.is_some());
+    }
+
+    #[test]
+    fn a_game_boy_clock_alone_is_written_at_exit_and_not_for_its_write_time() {
+        let dir = std::env::temp_dir().join(format!("pinch64-gb-sync-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cart.sav");
+        // Four RAM bytes, a clock (the two copies of five registers, here
+        // shortened to 40 arbitrary bytes) and an 8-byte write time.
+        let file = |ram: u8, clock: u8, time: u8| {
+            let mut bytes = vec![ram; 4];
+            bytes.extend([clock; 40]);
+            bytes.extend([time; GAME_BOY_WRITE_TIME_BYTES]);
+            bytes
+        };
+        let mut save = SaveFile {
+            what: "Game Boy save",
+            key: "game_boy_save_1",
+            option: "--game-boy-save",
+            path: Some(&path),
+            persisted: Some(file(0, 0, 0)),
+            unsaved_reported: false,
+            error: None,
+            steady: Some(4),
+        };
+        let written = || std::fs::read(&path).ok();
+        // At a field's end only a RAM change writes.
+        save.sync(Some(&file(0, 1, 1)), false).unwrap();
+        assert_eq!(written(), None);
+        save.sync(Some(&file(1, 1, 1)), false).unwrap();
+        assert_eq!(written(), Some(file(1, 1, 1)));
+        // At exit a new write time alone is no change, and a clock is.
+        save.sync(Some(&file(1, 1, 2)), true).unwrap();
+        assert_eq!(written(), Some(file(1, 1, 1)));
+        save.sync(Some(&file(1, 2, 2)), true).unwrap();
+        assert_eq!(written(), Some(file(1, 2, 2)));
+        // After a write whose outcome is unknown the next sync writes again.
+        save.persisted = None;
+        save.sync(Some(&file(1, 2, 3)), false).unwrap();
+        assert_eq!(written(), Some(file(1, 2, 3)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
