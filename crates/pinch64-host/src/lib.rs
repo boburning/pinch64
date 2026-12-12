@@ -289,6 +289,16 @@ fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The VIDEO token for a new scanout, before any display scaling.
+/// Pixels are XRGB8888 words in row-major order, hashed little-endian.
+pub fn trace_video(width: u16, height: u16, pixels: &[u32]) -> String {
+    let bytes: Vec<u8> = pixels
+        .iter()
+        .flat_map(|pixel| pixel.to_le_bytes())
+        .collect();
+    format!("{width}x{height}:{}", sha256_hex(&bytes))
+}
+
 /// One line of a replay trace: what an adapter observed at the end of guest
 /// field `field`. Both adapters write this format, so traces compare as text.
 ///
@@ -306,13 +316,7 @@ pub fn trace_line(
 ) -> String {
     let video = video.map_or_else(
         || "-".to_owned(),
-        |(width, height, pixels)| {
-            let bytes: Vec<u8> = pixels
-                .iter()
-                .flat_map(|pixel| pixel.to_le_bytes())
-                .collect();
-            format!("{width}x{height}:{}", sha256_hex(&bytes))
-        },
+        |(width, height, pixels)| trace_video(width, height, pixels),
     );
     let audio = if pcm.is_empty() {
         "-".to_owned()

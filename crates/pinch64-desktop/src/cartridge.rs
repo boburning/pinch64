@@ -1028,6 +1028,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                     field: run,
                     timeline: output.generation,
                     image: output.image,
+                    scanout: output.scanout.map(|(w, h)| (w, h, pixels.as_slice())),
                     focus,
                     halted: session.halted().map(|halt| format!("{halt:?}")),
                     last_polls: output.last_polls.as_ref(),
@@ -1142,9 +1143,9 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             }
             let guest_audio = control::GuestAudio::new(&batches);
             guest_frames += guest_audio.frames() as u64;
-            // The request's new scanout, for the trace: only a request that
+            // The request's new scanout, for trace and control: only a request that
             // reached a field start has one, whatever the window still shows.
-            let mut scanout = None;
+            output.scanout = None;
             if let Some((size, rgba)) = frame(&session) {
                 pixels.clear();
                 pixels
@@ -1154,7 +1155,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 if started {
                     let narrow =
                         |side: u32| u16::try_from(side).expect("a VI scanout side fits u16");
-                    scanout = Some((narrow(size.0), narrow(size.1)));
+                    output.scanout = Some((narrow(size.0), narrow(size.1)));
                     output.new_image(run);
                 }
                 if texture.as_ref().is_none_or(|(_, current)| *current != size) {
@@ -1175,7 +1176,9 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 let line = host::trace_line(
                     run,
                     &session.machine().state_digest(),
-                    scanout.map(|(width, height)| (width, height, pixels.as_slice())),
+                    output
+                        .scanout
+                        .map(|(width, height)| (width, height, pixels.as_slice())),
                     &batches
                         .iter()
                         .flat_map(|batch| batch.samples.iter().copied())
@@ -1333,6 +1336,8 @@ struct TimelineOutput {
     generation: u64,
     serial: u64,
     image: Option<control::Image>,
+    /// Size of the last request's new pixels, even if the texture lives longer.
+    scanout: Option<(u16, u16)>,
     last_audio: Option<(u64, control::GuestAudio)>,
     last_polls: Option<control::Polls>,
 }
@@ -1341,6 +1346,7 @@ impl TimelineOutput {
     fn replace_timeline(&mut self) {
         self.generation += 1;
         self.image = None;
+        self.scanout = None;
         self.last_audio = None;
         self.last_polls = None;
     }
