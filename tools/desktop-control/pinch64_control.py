@@ -71,6 +71,8 @@ class Session:
         if not line:
             raise ControlError("the session closed the connection")
         reply = json.loads(line)
+        if reply.get("id") != self._next:
+            raise ControlError(f"expected a reply to request {self._next}")
         if not reply.get("ok"):
             raise ControlError(reply.get("error", line.strip()))
         return reply

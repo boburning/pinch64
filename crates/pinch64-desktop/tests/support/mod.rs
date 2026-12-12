@@ -4,6 +4,8 @@
 
 #![allow(dead_code, reason = "each test binary uses its own subset")]
 
+pub mod probe;
+
 pub const COMPAT_IPL3: &[u8; 4096] =
     include_bytes!("../../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
 
