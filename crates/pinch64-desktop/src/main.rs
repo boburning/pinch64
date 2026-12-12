@@ -153,6 +153,9 @@ struct Options {
         conflicts_with = "input"
     )]
     control: Option<PathBuf>,
+    /// Write one JSON line to stdout when control is ready or startup fails.
+    #[arg(long, requires = "control")]
+    startup_json: bool,
     /// Restore this state file before the first field.
     #[arg(long, value_name = "FILE")]
     restore: Option<PathBuf>,

@@ -119,10 +119,10 @@ def run(args, report, directory):
     for name in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
         env[name] = str(directory)
     command = [desktop, "--cartridge", "--control", endpoint, "--scale", "1",
-               "--no-pacing", "--engine", "reference", cartridge]
+               "--startup-json", "--no-pacing", "--engine", "reference", cartridge]
     deadline = time.monotonic() + args.timeout
     with subprocess.Popen(command, env=env, cwd=directory, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
         # A socket inactivity timeout alone cannot bound a trickling peer.
         expired = threading.Event()
 
@@ -133,9 +133,20 @@ def run(args, report, directory):
         timer = threading.Timer(args.timeout, stop)
         try:
             timer.start()
-            while not endpoint.exists():
-                require(child.poll() is None, "desktop exited before control startup")
-                time.sleep(0.01)
+            # The endpoint is reserved before video initialization. Wait for
+            # the event loop under the same process deadline as the session.
+            line = child.stdout.readline(1024)
+            require(line.endswith(b"\n"), "missing or incomplete desktop startup report")
+            startup = json.loads(line)
+            require(startup["format"] == "pinch64-desktop-startup" and startup["version"] == 1
+                    and startup["requests_attempted"] == 0, "unexpected desktop startup report")
+            report["startup"] = startup
+            if startup["outcome"] == "error":
+                # Preserve the normal startup exit status under the host timer.
+                child.wait()
+                raise ControlError("desktop initialization failed")
+            require(startup["outcome"] == "ready" and startup["stage"] == "control",
+                    "desktop did not reach control readiness")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("control startup deadline expired")
