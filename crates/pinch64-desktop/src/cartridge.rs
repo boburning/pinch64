@@ -390,6 +390,12 @@ impl<'a> SaveFiles<'a> {
             .filter_map(|file| file.diverted.as_deref())
     }
 
+    fn pending_write(&self) -> Option<&str> {
+        std::iter::once(&self.save)
+            .chain(self.paks.iter().flatten())
+            .find_map(|file| file.error.as_deref())
+    }
+
     fn status(&self) -> serde_json::Value {
         std::iter::once(&self.save)
             .chain(self.paks.iter().flatten())
@@ -866,7 +872,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                         _ => continue,
                     }
                 };
-                match command(key, &mut session, &mut slot) {
+                match command(key, &mut session, &mut slot, files.pending_write()) {
                     CommandOutcome::Unchanged => {}
                     #[cfg(feature = "rdp")]
                     CommandOutcome::RendererInterrupted => {
@@ -1288,6 +1294,7 @@ fn command(
     key: Scancode,
     session: &mut CartridgeSession,
     slot: &mut Option<CartridgeSnapshot>,
+    pending_write: Option<&str>,
 ) -> CommandOutcome {
     match key {
         Scancode::F1 => {
@@ -1319,6 +1326,15 @@ fn command(
             let Some(snapshot) = slot else {
                 return CommandOutcome::Unchanged;
             };
+            // Renderer recovery above keeps the live media. Loading an
+            // older state would discard the bytes awaiting field retry.
+            if let Some(error) = pending_write {
+                eprintln!(
+                    "state not loaded while a write is pending: {error}. \
+                     Resolve the error and let the session retry before pressing F7 again."
+                );
+                return CommandOutcome::Unchanged;
+            }
             match session.restore(snapshot) {
                 Ok(()) => CommandOutcome::TimelineChanged,
                 Err(error) => {
@@ -1374,11 +1390,60 @@ mod tests {
         let before = session.machine().state_digest();
 
         assert_eq!(
-            command(Scancode::F7, &mut session, &mut slot),
+            command(Scancode::F7, &mut session, &mut slot, None),
             CommandOutcome::Unchanged
         );
         assert_eq!(session.machine().state_digest(), before);
         assert!(slot.is_some());
+    }
+
+    #[test]
+    fn failed_last_port_write_blocks_f7_until_the_same_card_is_saved() {
+        let image = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut session = CartridgeSession::boot(image.to_vec(), None).unwrap();
+        let card = |byte| {
+            Some(Accessory::ControllerPak(Box::new(
+                [byte; CONTROLLER_PAK_BYTES],
+            )))
+        };
+        assert!(session.set_extra_accessory(3, card(0x11)));
+        let mut slot = session.snapshot();
+        assert!(session.set_extra_accessory(3, card(0x22)));
+
+        let dir = std::env::temp_dir().join(format!("pinch64-f7-pak-{}", std::process::id()));
+        let path = dir.join("four.mpk");
+        let blocked = path.with_added_extension("partial");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let mut files = SaveFiles {
+            save: SaveFile::new("save", "save", "--save", None, None, None),
+            paks: Default::default(),
+            game_boy: [false; gamepad::PORTS],
+        };
+        files.paks[3] = Some(SaveFile::new(
+            "Controller Pak",
+            "controller_pak_4",
+            "--port-controller-pak",
+            Some(&path),
+            None,
+            None,
+        ));
+        files.sync_field(&session);
+        assert!(files.pending_write().is_some());
+        let before = session.machine().state_digest();
+        assert_eq!(
+            command(Scancode::F7, &mut session, &mut slot, files.pending_write()),
+            CommandOutcome::Unchanged
+        );
+        assert_eq!(session.machine().state_digest(), before);
+        std::fs::remove_dir(blocked).unwrap();
+        files.sync_field(&session);
+        assert_eq!(std::fs::read(&path).unwrap(), [0x22; CONTROLLER_PAK_BYTES]);
+        assert_eq!(
+            command(Scancode::F7, &mut session, &mut slot, files.pending_write()),
+            CommandOutcome::TimelineChanged
+        );
+        assert_eq!(session.extra_controller_pak(3).unwrap()[0], 0x11);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
