@@ -1246,7 +1246,12 @@ mod rendered {
         const LOWER_ROW: u32 = 10;
         const TEX: u32 = 0x0020_0000;
         const SYNC_MARKER: u32 = 0xaf0;
-        const GUARDS: [u32; 3] = [12, LOWER_ROW * STRIDE + 12, 5 * STRIDE];
+        const GUARDS: [u32; 4] = [
+            12,
+            LOWER_ROW * STRIDE + 12,
+            STRIDE,
+            (LOWER_ROW + 1) * STRIDE,
+        ];
 
         let mut list = vec![
             0x3f10_027f, // SET_COLOR_IMAGE RGBA16, width 640.
@@ -1261,15 +1266,15 @@ mod rendered {
             [
                 0x2700_0000, // SYNC_PIPE before changing texture state.
                 0,
-                0x3d10_0001, // SET_TEXTURE_IMAGE RGBA16, width 2.
+                0x3d10_0003, // SET_TEXTURE_IMAGE RGBA16, width 4.
                 texture,
                 0x3510_0200, // SET_TILE tile 0, one TMEM word per line.
                 0,
-                0x3400_0000, // LOAD_TILE tile 0, (0, 0) through (1, 0).
-                0x0000_4000,
+                0x3400_0000, // LOAD_TILE tile 0, (0, 0) through (3, 0).
+                0x0000_c000,
                 0x2600_0000, // SYNC_LOAD.
                 0,
-                0x2400_0000 | ((row + 1) * 4), // COPY rectangle through x=0.
+                0x2400_0000 | (row * 4), // COPY includes both bounds, one texel.
                 row * 4,
                 0,           // s = t = 0.
                 0x1000_0400, // dsdx = 4, dtdy = 1.
@@ -1297,8 +1302,10 @@ mod rendered {
             ];
             let mut guest = Guest::default().video();
             guest.code.push(0x3c08_a020); // Uncached textures.
-            guest.code.extend(store(0, 0xf801_f801)); // Red RGBA5551.
-            guest.code.extend(store(16, 0x003f_003f)); // Blue RGBA5551.
+            for offset in [0, 4] {
+                guest.code.extend(store(offset, 0xf801_f801)); // Red RGBA5551.
+                guest.code.extend(store(offset + 16, 0x003f_003f)); // Blue RGBA5551.
+            }
             guest.code.push(0x3c08_a010); // Uncached framebuffer.
             for offset in GUARDS {
                 guest.code.extend(store(offset, 0x5a5a_5a5a));
