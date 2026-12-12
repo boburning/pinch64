@@ -52,6 +52,15 @@ struct p64_rdp
 		}
 		return true;
 	}
+
+	bool rotate_frame_context()
+	{
+		// Flushing and rotating can enqueue work even after the last readback.
+		processor_work_pending = true;
+		processor->begin_frame_context();
+		processor->invalidate_host_block_retirement();
+		return !processor->mirror_read_failed();
+	}
 };
 
 namespace
@@ -397,6 +406,29 @@ extern "C" int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t valu
 	}
 }
 
+extern "C" int p64_rdp_rotate_frame_context(p64_rdp *rdp)
+{
+	if (!rdp || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		if (rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
+		rdp->processor->invalidate_host_block_retirement();
+		return rdp->rotate_frame_context() ? P64_RDP_OK : P64_RDP_INTERNAL_ERROR;
+	}
+	catch (const std::bad_alloc &)
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
 extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height)
 {
 	if (!rdp || !width || !height || rdp->host_access)
@@ -441,14 +473,8 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 				}
 			}
 		}
-		// Each scanout ends a Granite frame context. Apart from Device::wait_idle, which
-		// runs only at destruction, Granite recycles command pools and staging memory and
-		// destroys released buffers, images and fences only when a frame context rotates.
-		// Without this, every field's scanout and coherency resources stay live until
-		// destruction. RDP work submitted while no field starts still does not rotate.
-		rdp->processor->begin_frame_context();
-		rdp->processor->invalidate_host_block_retirement();
-		if (rdp->processor->mirror_read_failed())
+		// Recycle the command pools and staging resources used by this field.
+		if (!rdp->rotate_frame_context())
 			return P64_RDP_INTERNAL_ERROR;
 		*width = w;
 		*height = h;

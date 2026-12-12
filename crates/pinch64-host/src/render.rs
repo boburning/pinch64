@@ -495,6 +495,13 @@ impl Renderer {
         Ok(())
     }
 
+    /// Recycle native resources after a request that published RDP work without a field.
+    pub(crate) fn finish_without_field(&mut self) -> Result<(), RenderError> {
+        self.rdp
+            .rotate_frame_context()
+            .map_err(RenderError::Renderer)
+    }
+
     /// Scan out the field that just started.
     pub(crate) fn scan_out(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
         self.sync(machine)?;

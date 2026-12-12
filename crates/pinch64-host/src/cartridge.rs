@@ -579,6 +579,8 @@ impl CartridgeSession {
         let mut unretired = 0u32;
         let mut stalled_at = None;
         let mut carried = 0;
+        #[cfg(feature = "rdp")]
+        let mut rendered = false;
         loop {
             let report = run(&mut self.machine, remaining - carried)
                 .expect("the cartridge profile has a VI");
@@ -620,29 +622,41 @@ impl CartridgeSession {
                         stalled_at = Some(digest);
                     }
                 }
-                ExecutionExit::BudgetExhausted => return CartridgeField::NoField,
+                ExecutionExit::BudgetExhausted => {
+                    #[cfg(feature = "rdp")]
+                    if rendered
+                        && let Some(renderer) = &mut self.renderer
+                        && let Err(error) = renderer.finish_without_field()
+                    {
+                        return self.halt(Halt::Render(error));
+                    }
+                    return CartridgeField::NoField;
+                }
                 #[cfg(feature = "rdp")]
                 ExecutionExit::RdpOutputPending => {
                     let renderer = self
                         .renderer
                         .as_mut()
                         .expect("only an attached renderer selects host RDP output");
-                    match renderer.complete(&mut self.machine, EXTEND_DRAWS.then_some(remaining)) {
-                        Ok(progress) if progress.joined => {
-                            // A serial second publication would have ended
-                            // its own run, including a charge on zero retirement.
-                            remaining = remaining.saturating_sub(progress.retired.max(1));
-                            if progress.retired > 0 {
-                                unretired = 0;
-                                stalled_at = None;
-                            }
-                        }
-                        Ok(progress) => {
-                            // Include these retirements in the next ordinary run's
-                            // report and avoid charging a split exit twice.
-                            carried = progress.retired;
-                        }
+                    let progress = match renderer
+                        .complete(&mut self.machine, EXTEND_DRAWS.then_some(remaining))
+                    {
+                        Ok(progress) => progress,
                         Err(error) => return self.halt(Halt::Render(error)),
+                    };
+                    rendered = true;
+                    if progress.joined {
+                        // A serial second publication would have ended
+                        // its own run, including a charge on zero retirement.
+                        remaining = remaining.saturating_sub(progress.retired.max(1));
+                        if progress.retired > 0 {
+                            unretired = 0;
+                            stalled_at = None;
+                        }
+                    } else {
+                        // Include these retirements in the next ordinary run's
+                        // report and avoid charging a split exit twice.
+                        carried = progress.retired;
                     }
                 }
                 exit => return self.halt(Halt::Machine(exit)),

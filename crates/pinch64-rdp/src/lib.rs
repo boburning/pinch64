@@ -499,6 +499,12 @@ impl Rdp {
         })
     }
 
+    /// Rotate the native frame context after publishing work without a VI field.
+    pub fn rotate_frame_context(&mut self) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        check(unsafe { ffi::p64_rdp_rotate_frame_context(self.raw.as_ptr()) })
+    }
+
     /// Scans out RDRAM with upstream's default options (all VI filters honored, no
     /// crop, upscale deinterlacing). Upstream drains submitted commands first and orders
     /// the scanout after their rendering on the GPU; the call returns the finished image.

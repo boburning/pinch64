@@ -1011,6 +1011,53 @@ mod rendered {
     }
 
     #[test]
+    fn rendering_while_vi_is_blank_reaches_the_first_field() {
+        let mut guest = Guest::default().fill(0xf800_f801);
+        let submit = guest.code.clone();
+        let blank_wait = [
+            0x3c0c_000b, // t4 = 750,000 iterations, three retirements each.
+            0x358c_71b0,
+            0x258c_ffff,
+            0x1580_fffe,
+            0,
+        ];
+        guest.code.extend(blank_wait);
+        guest.code.push(0x3c08_a000); // Uncached RDRAM.
+        guest.code.extend(store(RDP_LIST + 7 * 4, 0x003e_003f)); // Replace only the fill color.
+        guest.code.extend(submit);
+        guest.code.extend(blank_wait);
+        let mut session = guest.video().idle().boot();
+        let renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+
+        for expected in [[0xf8, 0x00, 0xf8, 0x01], [0x00, 0x3e, 0x00, 0x3f]] {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::NoField
+            );
+            assert!(session.frame().is_none());
+            let machine = session.machine();
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(FB), expected.len()),
+                Some(expected.as_slice())
+            );
+            let mut hidden = [9; 4];
+            assert!(machine.read_hidden_rdram_for_rdp(FB, &mut hidden));
+            assert_eq!(hidden, [0, 3, 0, 3]);
+        }
+
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let frame = session.frame().unwrap();
+        assert_eq!((frame.width, frame.height), (640, 240));
+        let [r, g, b, _] = frame.pixel(321, 120);
+        assert_eq!([r >> 3, g >> 3, b >> 3], [0, 0, 31]);
+    }
+
+    #[test]
     fn the_fill_writes_hidden_rdram_into_the_machine() {
         // FILL stores each pixel's color LSB as both ninth bits of its halfword
         // (see pinch64-rdp's guest_submission.rs). Power-on hidden RDRAM has them set.

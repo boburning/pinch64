@@ -657,9 +657,11 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   the timeline worker, so access deadlocked. Documented NOPs are therefore
   accepted and dropped, and the shim rejects any opcode below 0x08. Destruction
   idles the device before RDRAM is freed. Each scanout ends a Granite frame
-  context (`begin_frame_context`). Apart from `Device::wait_idle`, which the
-  shim calls only at destruction, Granite recycles command pools and staging
-  memory and destroys released objects only when a frame context rotates.
+  context (`begin_frame_context`). A cartridge request that publishes RDP effects
+  and returns without a field also rotates the context without scanning out.
+  In normal execution, rotation lets Granite recycle command pools and staging
+  memory and destroy released objects. The shim calls `Device::wait_idle` during
+  destruction to retire the remaining resources.
   Renderer creation is serialized while Volk fills the instance and device
   tables. Runtime dispatch and teardown use the tables owned by each context.
 
