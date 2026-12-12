@@ -1679,6 +1679,19 @@ fn a_drawing_guest_is_rendered_into_the_software_frame() {
     assert_eq!((width, height), (640, 240));
     let [b, g, r, _] = centre.to_le_bytes();
     assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0]);
+
+    // A frontend can load media and reset before requesting any video.
+    // Only the final machine should draw, with the same cold scanouts.
+    drop(core);
+    let mut reloaded = Core::load(&filling_counter()).unwrap();
+    reloaded.set_first_word(41);
+    reloaded.save_ram()[PAK_COUNTER] = 7;
+    reloaded.reset();
+    reloaded.reset();
+    reloaded.run(RUNS);
+    assert_eq!(reloaded.first_word(), 42);
+    assert_eq!(reloaded.save_ram()[PAK_COUNTER], 7);
+    assert_eq!(*FRAMES.lock().unwrap(), frames);
 }
 
 #[cfg(feature = "rdp")]
