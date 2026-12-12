@@ -7,7 +7,7 @@ use pinch64_host::{
 };
 use pinch64_sdl::gamepad::PORTS;
 use std::fs::{self, File, TryLockError};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::player::{PakChoice, PakResult, Problem};
@@ -247,6 +247,55 @@ impl Progress {
             Err(PakChangeError::Busy) => PakResult::Busy,
             Err(_) => PakResult::Unavailable,
         }
+    }
+
+    /// Explicit, local recovery copy of the guest's current ordinary media.
+    /// Never read stale disk data or acknowledge a failed profile commit.
+    pub(crate) fn copy_saves(&self, session: &CartridgeSession, parent: &Path) -> io::Result<u32> {
+        let mut media = Vec::new();
+        if let Some(bytes) = session.save() {
+            let file = self.cartridge.as_ref().expect("cartridge storage");
+            media.push((file, bytes));
+        }
+        for (port, file) in self.controller_paks.iter().enumerate() {
+            if let Some(file) = file {
+                let bytes = controller_pak(session, port)
+                    .ok_or_else(|| io::Error::other("card is absent"))?;
+                media.push((file, bytes));
+            }
+        }
+        if media.is_empty() || !parent.is_absolute() {
+            return Err(io::Error::other("no ordinary media or local destination"));
+        }
+
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        for number in 1..=9999 {
+            let folder = parent.join(format!("Pinch64-copy-{number}"));
+            match builder.create(&folder) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                result => result?,
+            }
+            // Never reuse an incomplete copy. The receipt is created only
+            // after every file has been flushed, including the last card.
+            for (file, bytes) in media {
+                let name = file.path.file_name().expect("profile media name");
+                let mut output = File::create_new(folder.join(name))?;
+                output.write_all(bytes)?;
+                output.sync_all()?;
+            }
+            #[cfg(unix)]
+            File::open(&folder)?.sync_all()?;
+            File::create_new(folder.join("complete"))?.sync_all()?;
+            #[cfg(unix)]
+            {
+                File::open(&folder)?.sync_all()?;
+                File::open(parent)?.sync_all()?;
+            }
+            return Ok(number);
+        }
+        Err(io::Error::other("choose another folder for copies"))
     }
 
     pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), SyncFailure> {
@@ -629,6 +678,49 @@ mod tests {
             assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
             assert_eq!(fs::read(&unrelated).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn explicit_copies_preserve_external_and_pending_bytes_without_reusing_names() {
+        let scratch = scratch("save-copies");
+        let game = scratch.0.join("game.z64");
+        fs::write(&game, cartridge_bytes(0x30)).unwrap();
+        let profile = scratch.0.join("profile");
+        let (mut session, mut progress) =
+            boot(&game, &profile, LaunchHardware::default(), ALL_PAKS).unwrap();
+        let save = progress.cartridge.as_ref().unwrap().path.clone();
+        let external = vec![0x56; 32 * 1024];
+        fs::write(&save, &external).unwrap();
+        let pending = vec![0x83; external.len()];
+        session
+            .reset_with_save(pending.clone().into_boxed_slice())
+            .unwrap();
+        assert_eq!(progress.sync(&session).unwrap_err().conflicts, 1);
+        let destination = scratch.0.join("copies");
+        assert!(progress.copy_saves(&session, &destination).is_err());
+        fs::create_dir(&destination).unwrap();
+        let prior = destination.join("Pinch64-copy-1");
+        fs::create_dir(&prior).unwrap();
+        fs::hard_link(&game, prior.join("controller-1.mpk")).unwrap();
+        let image = fs::read(&game).unwrap();
+        assert_eq!(progress.copy_saves(&session, &destination).unwrap(), 2);
+        let copy = destination.join("Pinch64-copy-2");
+        assert!(copy.join("complete").is_file());
+        assert_eq!(
+            fs::read(copy.join(save.file_name().unwrap())).unwrap(),
+            pending
+        );
+        for port in 1..=4 {
+            assert_eq!(
+                fs::read(copy.join(format!("controller-{port}.mpk"))).unwrap(),
+                [0; CONTROLLER_PAK_BYTES]
+            );
+        }
+        assert_eq!(fs::read(&game).unwrap(), image);
+        assert!(!prior.join("complete").exists());
+        assert_eq!(progress.sync(&session).unwrap_err().conflicts, 1);
+        assert_eq!(fs::read(&save).unwrap(), external);
+        assert!(!profile.join("paks/controller-1.mpk").exists());
     }
 
     #[test]

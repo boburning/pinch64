@@ -123,7 +123,7 @@ ApplicationWindow {
     }
 
     function restoreFocus() {
-        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible
+        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || saveCopyPicker.visible
             || reportDialog.visible || archiveDialog.visible || controllerDialog.visible || pakDialog.visible
             || progressDialog.visible || keyboardDialog.visible || busy)
             return
@@ -191,6 +191,10 @@ ApplicationWindow {
         if (home && !busy)
             return
         event.accepted = false
+        if (saveCopyPicker.visible) {
+            saveCopyPicker.reject()
+            return
+        }
         closeAfterReturn = true
         if (player.pending === PlayerModel.Opening || player.pending === PlayerModel.Choosing) {
             player.cancelOpen()
@@ -206,6 +210,9 @@ ApplicationWindow {
             openError.scheduleAnnouncement()
         }
         function onPhaseChanged() {
+            if (!window.paused && saveCopyPicker.visible)
+                saveCopyPicker.reject()
+            copyButton.invalidFolder = false
             if (pakDialog.visible && player.phase !== PlayerModel.Paused)
                 pakDialog.close()
             if (window.home && window.fullscreen)
@@ -227,7 +234,7 @@ ApplicationWindow {
             Qt.callLater(window.completeClose)
         }
         function onControllerCommand(command) {
-            if (!gameView.windowFocused)
+            if (!gameView.windowFocused || saveCopyPicker.visible)
                 return
             if (player.pending === PlayerModel.Choosing && archiveDialog.opened) {
                 archiveDialog.controllerCommand(command)
@@ -395,6 +402,22 @@ ApplicationWindow {
                     onClicked: player.selectGame(archiveList.currentIndex)
                 }
             }
+        }
+    }
+
+    FolderDialog {
+        id: saveCopyPicker
+        objectName: "saveCopyPicker"
+        title: qsTr("Choose where to copy the cartridge save and all installed memory cards")
+        acceptLabel: qsTr("Copy saves")
+        onAccepted: {
+            window.focusRestoreTarget = copyButton
+            copyButton.invalidFolder = !window.player.copySaves(selectedFolder)
+            window.requestFocusRestore()
+        }
+        onRejected: {
+            window.focusRestoreTarget = copyButton
+            window.requestFocusRestore()
         }
     }
 
@@ -581,7 +604,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "F11"
-        enabled: !window.home && !reportDialog.visible && !controllerDialog.visible && !pakDialog.visible
+        enabled: !window.home && !saveCopyPicker.visible && !reportDialog.visible && !controllerDialog.visible && !pakDialog.visible
             && !progressDialog.visible && !keyboardDialog.visible
         onActivated: window.toggleFullscreen()
     }
@@ -920,13 +943,16 @@ ApplicationWindow {
 
         function actions() {
             return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, paksButton,
-                keyboardButton, pauseDiagnosticButton]
+                keyboardButton, copyButton, pauseDiagnosticButton]
         }
 
         function revealFocusedAction() {
             const focused = window.activeFocusItem
-            if (opened && actions().includes(focused))
+            if (opened && actions().includes(focused)) {
+                if (focused === copyButton && copyFeedback.visible)
+                    window.revealScrollItem(pauseScroll.contentItem, copyFeedback)
                 window.revealScrollItem(pauseScroll.contentItem, focused)
+            }
         }
 
         Overlay.modal: Rectangle { color: "#9e100d15" }
@@ -938,7 +964,7 @@ ApplicationWindow {
 
         contentItem: ScrollView {
             id: pauseScroll
-            Keys.enabled: player.phase === PlayerModel.Paused && !window.busy && !pakDialog.visible
+            Keys.enabled: player.phase === PlayerModel.Paused && !window.busy && !pakDialog.visible && !saveCopyPicker.visible
             Keys.onEscapePressed: (event) => {
                 event.accepted = event.modifiers === Qt.NoModifier
                 if (event.accepted && !event.isAutoRepeat)
@@ -1063,12 +1089,32 @@ ApplicationWindow {
                         onClicked: keyboardDialog.open()
                     }
                     PlayerButton {
+                        id: copyButton
+                        property bool invalidFolder: false
+                        objectName: "copySavesButton"
+                        visible: window.player.cartridgeSave || window.player.installedPaks.includes(PlayerModel.ControllerPak)
+                        text: window.player.pending === PlayerModel.CopyingSaves ? qsTr("Copying saves…") : qsTr("Copy saves…")
+                        enabled: !window.busy && !saveCopyPicker.visible
+                        onClicked: saveCopyPicker.open()
+                    }
+                    PlayerButton {
                         id: pauseDiagnosticButton
                         objectName: "pauseDiagnosticButton"
                         text: qsTr("Diagnostics…")
                         enabled: !window.busy
                         onClicked: reportDialog.preview(pauseDiagnosticButton)
                     }
+                }
+                Basic.Label {
+                    id: copyFeedback
+                    objectName: "copyFeedback"
+                    Layout.fillWidth: true
+                    visible: copyButton.visible && text.length > 0
+                    text: copyButton.invalidFolder ? qsTr("Choose a local folder for your copy.")
+                        : window.player.copyFeedback
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                    onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
                 }
                 Label {
                     visible: player.controllerPauseAvailable

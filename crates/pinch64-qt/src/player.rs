@@ -46,6 +46,7 @@ enum Pending {
     LoadingState,
     Choosing,
     ChangingPak,
+    CopyingSaves,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -160,6 +161,8 @@ pub(crate) struct View {
     has_state: bool,
     state_result: u32,
     pak_result: u32,
+    copy_number: u32,
+    copy_failed: bool,
     fields: u64,
     guest_ticks: u64,
     width: u32,
@@ -220,6 +223,7 @@ pub(crate) enum Action {
     Pause,
     Resume,
     Return,
+    CopySaves(PathBuf),
     ChangePak(usize, PakChoice),
     CaptureState,
     LoadState,
@@ -264,6 +268,7 @@ struct Output {
     has_state: bool,
     state_result: StateResult,
     pak_result: PakResult,
+    save_copy: Option<Result<u32, ()>>,
     fields: u64,
     guest_ticks: u64,
     frame: Option<Frame>,
@@ -493,6 +498,13 @@ impl Player {
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 Pending::None,
             ) => Pending::Returning,
+            (Action::CopySaves(_), Phase::Paused | Phase::Interrupted, Pending::None)
+                if output.cartridge_save
+                    || output.installed_paks.contains(&PakChoice::Controller) =>
+            {
+                output.save_copy = None;
+                Pending::CopyingSaves
+            }
             (Action::ChangePak(port, _), Phase::Paused, Pending::None)
                 if *port < gamepad::PORTS && self.presence[*port] != Presence::Empty =>
             {
@@ -631,6 +643,8 @@ impl Player {
                     has_state: output.has_state,
                     state_result: output.state_result as u32,
                     pak_result: output.pak_result as u32,
+                    copy_number: output.save_copy.and_then(Result::ok).unwrap_or(0),
+                    copy_failed: matches!(output.save_copy, Some(Err(()))),
                     fields: output.fields,
                     guest_ticks: output.guest_ticks,
                     width: frame.as_ref().map_or(0, |frame| frame.width),
@@ -1269,6 +1283,17 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.problem = Problem::None;
                 output.state_result = StateResult::Idle;
                 output.pak_result = PakResult::Idle;
+                output.save_copy = None;
+                output.pending = Pending::None;
+            }
+            Action::CopySaves(parent) => {
+                let active = active.as_ref().expect("open game");
+                let result = active
+                    .progress
+                    .copy_saves(&active.session, &parent)
+                    .map_err(|error| eprintln!("copy game progress: {error}"));
+                let mut output = exchange.output.lock().unwrap();
+                output.save_copy = Some(result);
                 output.pending = Pending::None;
             }
             Action::ChangePak(port, choice) => {
@@ -1289,6 +1314,9 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.save_blocked = active.save_blocked;
                 output.conflicts = active.conflicts;
                 output.installed_paks = PakChoice::installed(&active.session);
+                if matches!(result, PakResult::Inserted | PakResult::Removed) {
+                    output.save_copy = None;
+                }
                 output.pak_result = result;
                 output.pending = Pending::None;
             }
@@ -1312,6 +1340,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.problem = Problem::GameStopped;
                     }
                     if result == StateResult::Loaded {
+                        output.save_copy = None;
                         output.guest_ticks = active.session.machine().observe_cpu().time.ticks();
                         output.frame = None;
                         output.frame_changed = true;

@@ -315,6 +315,26 @@ void PlayerModel::setRequestedPak(int port, PakChoice requested)
     }
 }
 
+bool PlayerModel::copySaves(const QUrl &folder)
+{
+    if (!m_player || !folder.isLocalFile() || !folder.host().isEmpty())
+        return false;
+    const auto path = folder.toLocalFile().toUtf8();
+    if (!pinch_player_copy_saves(m_player.get(), borrowed(path)))
+        return false;
+    request(true);
+    return true;
+}
+
+QString PlayerModel::copyFeedback() const
+{
+    if (m_view.copyFailed)
+        return tr("The copy couldn’t be completed. Choose another writable folder and try again.");
+    if (m_view.copyNumber)
+        return tr("Saved a copy in Pinch64-copy-%1. This does not change your profile saves.").arg(m_view.copyNumber);
+    return {};
+}
+
 void PlayerModel::changePak(int port, PakChoice choice)
 {
     if (m_player && port >= 0 && port < 4)
@@ -480,6 +500,7 @@ void PlayerModel::poll(bool serviceIo)
         || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))
         || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
         || !std::equal(std::begin(m_view.installedPaks), std::end(m_view.installedPaks), std::begin(old.installedPaks))
+        || m_view.copyNumber != old.copyNumber || m_view.copyFailed != old.copyFailed
         || m_view.pakResult != old.pakResult
         || m_view.hasState != old.hasState || m_view.stateResult != old.stateResult)
         emit statusChanged();
