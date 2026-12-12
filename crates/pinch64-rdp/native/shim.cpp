@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <string_view>
 
 struct p64_rdp
 {
@@ -88,19 +89,39 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 	copy_string(info.driver_info, features.vk12_props.driverInfo);
 }
 
+constexpr bool default_host_uploads_for(bool windows, const p64_rdp_device_info &info)
+{
+	// The PCI ID is shared by several boards. Match the device and driver
+	// identity observed in the Windows playback and rebuild qualification.
+	return windows && info.vendor_id == 0x1002 && info.device_id == 0x7550 &&
+	       info.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
+	       info.driver_version == 0x8001a0 &&
+	       std::string_view(info.device_name) == "AMD Radeon RX 9070 XT" &&
+	       std::string_view(info.driver_info) == "26.11.2 (LLPC)";
+}
+
+// Exercise the Windows selection on hosts other than the qualified board.
+static_assert([] {
+	constexpr p64_rdp_device_info qualified = {
+		0, 0x8001a0, 0x1002, 0x7550, 2, VK_DRIVER_ID_AMD_PROPRIETARY, 0, 0, 0,
+		"AMD Radeon RX 9070 XT", "AMD proprietary driver", "26.11.2 (LLPC)"};
+	auto sibling = qualified;
+	sibling.device_name[18] = '\0'; // Radeon RX 9070, which shares this PCI ID.
+	auto driver_build = qualified;
+	++driver_build.driver_version;
+	auto driver_release = qualified;
+	driver_release.driver_info[6] = '3';
+	return default_host_uploads_for(true, qualified) && !default_host_uploads_for(false, qualified) &&
+	       !default_host_uploads_for(true, sibling) && !default_host_uploads_for(true, driver_build) &&
+	       !default_host_uploads_for(true, driver_release);
+}(), "Host upload defaults require the qualified Windows board and driver.");
+
 bool default_host_uploads(const p64_rdp_device_info &info)
 {
 #ifdef _WIN32
-	// The PCI ID is shared by several boards. Match the device and driver
-	// identity observed in the Windows playback and rebuild qualification.
-	return info.vendor_id == 0x1002 && info.device_id == 0x7550 &&
-	       info.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
-	       info.driver_version == 0x8001a0 &&
-	       std::strcmp(info.device_name, "AMD Radeon RX 9070 XT") == 0 &&
-	       std::strcmp(info.driver_info, "26.11.2 (LLPC)") == 0;
+	return default_host_uploads_for(true, info);
 #else
-	(void)info;
-	return false;
+	return default_host_uploads_for(false, info);
 #endif
 }
 
