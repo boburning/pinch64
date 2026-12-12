@@ -36,6 +36,8 @@ fn branch(code: &mut [u32], index: usize, target: usize) {
 }
 
 fn main() {
+    assert_eq!(PCM % 8, 0);
+    assert_eq!((4 * PCM_FRAMES) % 8, 0);
     assert_ne!((PCM + 4 * PCM_FRAMES) % 0x2000, 0);
     let mut code = count_sram(0xc00);
     let increment_pak = count_pak(0, PAK_FRAMES, PAK_REPLY);
