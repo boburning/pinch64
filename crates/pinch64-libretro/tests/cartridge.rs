@@ -16,7 +16,8 @@
 //! and FlashRAM stored as little-endian host words (`^S8`), so each 32-bit
 //! word's bytes are reversed from cartridge order. Controller 1 holds a
 //! Controller Pak unless its option says otherwise, and controller *n*'s Pak
-//! is kept bytewise in the *n*th Pak region, new as all zeros.
+//! is kept bytewise in the *n*th Pak region. Each region starts with a
+//! formatted, empty card and takes the frontend's bytes when a file is loaded.
 
 use pinch64_libretro::retro;
 use std::ffi::{c_char, c_int, c_uint, c_void};
@@ -204,7 +205,7 @@ fn build_guest(parts: Parts, channel: usize, audio_frames: u32, repeat_pak: bool
     }
     if parts.pak {
         let start = code.len();
-        code.extend(count_pak(channel as u32));
+        code.extend(count_pak(channel as u32, 0));
         if repeat_pak {
             // Leave idle SI time between counter transactions. Branch back
             // to the next Identify without repeating the SRAM boot count.
@@ -248,11 +249,7 @@ fn build_guest(parts: Parts, channel: usize, audio_frames: u32, repeat_pak: bool
     code.extend(list);
     if parts.pak {
         code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
-        code.extend(pif_frame(channel, &[1, 3, 0], 3)); // controller status
-        code.extend(pif_frame(channel, &[3, 33, 2, 0x7f, 0xec], 33)); // read the block
-        let mut write = [0; 37];
-        write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
-        code.extend(pif_frame(channel, &write, 1)); // write it back
+        code.extend(pak_counter_frames(channel, 0x7fe0));
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
     if parts.rumble {
@@ -317,6 +314,18 @@ fn pif_frame(channel: usize, packet: &[u8], reply: usize) -> Vec<u32> {
         .collect()
 }
 
+// libdragon `joybus_accessory_calculate_addr_checksum`.
+fn checksummed(address: u16) -> [u8; 2] {
+    const XOR: [u16; 16] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x1f, 0x0b, 0x16, 0x19, 0x07, 0x0e, 0x1c, 0x0d, 0x1a,
+        0x01,
+    ];
+    let checksum = (5..16)
+        .filter(|bit| address >> bit & 1 != 0)
+        .fold(0, |checksum, bit| checksum ^ XOR[bit]);
+    (address | checksum & 0x1f).to_be_bytes()
+}
+
 /// Exchange the PIF frame at `frame`, storing the reply at `PIF_REPLY`.
 fn pif_exchange(frame: u32) -> Vec<u32> {
     let wait = [
@@ -344,28 +353,64 @@ fn pif_exchange(frame: u32) -> Vec<u32> {
     code
 }
 
-/// Ask controller `channel + 1` for its status, read the Pak block at 0x7fe0,
-/// and write it back with its first byte plus one and the rest zero.
-fn count_pak(channel: u32) -> Vec<u32> {
+/// Identify the Pak, read a block, and write the last block.
+fn pak_counter_frames(channel: usize, read_address: u16) -> Vec<u32> {
+    let [high, low] = checksummed(read_address);
+    let mut frames = pif_frame(channel, &[1, 3, 0], 3);
+    frames.extend(pif_frame(channel, &[3, 33, 2, high, low], 33));
+    let mut write = [0; 37];
+    write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
+    frames.extend(pif_frame(channel, &write, 1));
+    frames
+}
+
+/// Copy one byte from a Pak read into the first byte of the last block,
+/// adding one and writing the rest of that block as zero.
+fn count_pak(channel: u32, reply_byte: u32) -> Vec<u32> {
     let (status, read, write) = (PAK_FRAMES, PAK_FRAMES + 0x40, PAK_FRAMES + 0x80);
+    let reply = PIF_REPLY + channel + 5 + reply_byte;
     let mut code = pif_exchange(status);
     code.extend(pif_exchange(read));
     code.extend([
-        0x3c0d_a000,                             // t5 = uncached RDRAM
-        0x91ae_0000 | (PIF_REPLY + channel + 5), // lbu t6, the block's first byte
-        0x25ce_0001,                             // addiu t6, t6, 1
-        0xa1ae_0000 | (write + channel + 5),     // sb t6, into the write frame
+        0x3c0d_a000,                         // t5 = uncached RDRAM
+        0x91ae_0000 | reply,                 // lbu t6, the selected byte
+        0x25ce_0001,                         // addiu t6, t6, 1
+        0xa1ae_0000 | (write + channel + 5), // sb t6, into the write frame
     ]);
     code.extend(pif_exchange(write));
     code
 }
 
-/// Whether save memory is as nothing loaded leaves it, outside `skip`:
-/// the four Controller Paks new (all zeros), the rest erased.
+/// Check every byte outside `skip` against an independent empty-card image.
+/// The layout comes from N64brew Controller Pak rev. 5635 and libreultra's
+/// `src/io/controller.h` at 1aca5c13ca041cef86f8dc194b727361dad9c09b.
 fn fresh_except(save: &[u8], skip: std::ops::Range<usize>) -> bool {
-    save.iter()
-        .enumerate()
-        .all(|(at, &byte)| skip.contains(&at) || byte == if PAKS.contains(&at) { 0 } else { 0xff })
+    assert!(save.len() >= SAVE_MEMORY_BYTES);
+    let mut expected = vec![0xff; save.len()];
+    let mut allocation = [0; 256];
+    // 123 allocatable pages, each marked free (0x0003). The sum modulo 256 is 0x71.
+    allocation[1] = 0x71;
+    allocation[10..].as_chunks_mut::<2>().0.fill([0, 3]);
+    for (port, card) in expected[PAKS].chunks_exact_mut(PAK.len()).enumerate() {
+        card.fill(0); // Includes 16 empty notes and all data pages.
+        // Port serial, sum (serial + 0x0001 + 0x0100), inverse (0xfff2 - sum).
+        let (serial, sum, inverse) = [
+            (1, 0x02, 0xf0),
+            (2, 0x03, 0xef),
+            (3, 0x04, 0xee),
+            (4, 0x05, 0xed),
+        ][port];
+        let mut id = [0; 32];
+        id[15] = serial;
+        id[24..].copy_from_slice(&[0, 1, 1, 0, 1, sum, 0xfe, inverse]);
+        for offset in [0x20, 0x60, 0x80, 0xc0] {
+            card[offset..offset + 32].copy_from_slice(&id);
+        }
+        for table in card[0x100..0x300].as_chunks_mut::<256>().0 {
+            *table = allocation;
+        }
+    }
+    save[..skip.start] == expected[..skip.start] && save[skip.end..] == expected[skip.end..]
 }
 
 fn counter() -> Vec<u8> {
@@ -1122,7 +1167,7 @@ fn a_save_the_frontend_loads_is_the_one_the_guest_reads() {
     assert_eq!(save.len(), SAVE_MEMORY_BYTES);
     assert!(
         fresh_except(save, 0..0),
-        "a new Pak and erased before a load"
+        "four formatted empty cards and erased cartridge saves before a file loads"
     );
     // The frontend loads its save file between load and the first run: a
     // file another core wrote, with Controller Pak and EEPROM bytes this
@@ -1327,9 +1372,62 @@ fn pak_counter() -> Vec<u8> {
     })
 }
 
+/// Report the first allocation table's checksum byte plus one in the last
+/// block. A formatted empty card and a zero-filled card differ at 0x0101.
+fn pak_allocation_probe() -> Vec<u8> {
+    let mut code = count_pak(0, 1);
+    code.extend([0x1000_ffff, 0]); // idle
+    code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
+    code.extend(pak_counter_frames(0, 0x0100));
+    code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
+    compatibility_rom(code, false)
+}
+
+#[test]
+fn the_guest_reads_new_and_frontend_supplied_pak_metadata_at_cold_boot() {
+    let rom = pak_allocation_probe();
+    for reset in [false, true] {
+        for (case, checksum) in [
+            ("new", None),
+            ("zero-filled", Some(0)),
+            ("damaged", Some(0xa7)),
+        ] {
+            let mut core = Core::load(&rom).unwrap();
+            let mut expected = core.save_ram().to_vec();
+            assert!(fresh_except(&expected, 0..0));
+            if let Some(byte) = checksum {
+                if byte == 0 {
+                    expected.fill(0);
+                }
+                expected[PAK.start + 0x0101] = byte;
+                core.save_ram().copy_from_slice(&expected);
+            }
+            if reset {
+                core.reset();
+                assert!(
+                    core.save_ram() == expected,
+                    "{case}: bytes changed at reset"
+                );
+            }
+            core.run(RUNS);
+
+            // The damaged card has mismatched allocation tables. The guest
+            // still reads its supplied checksum, then changes only one byte.
+            let report = checksum.unwrap_or(0x71) + 1;
+            let save = core.save_ram();
+            assert_eq!(save[PAK_COUNTER], report, "{case}, reset {reset}");
+            expected[PAK_COUNTER] = report;
+            assert!(
+                save == expected,
+                "{case}, reset {reset}: other bytes changed"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_controller_pak_lives_in_the_first_pak_region() {
-    // Nothing loaded: a new all-zero Pak, which the guest counts in.
+    // Nothing loaded: the guest counts in the new card's last data block.
     let mut core = Core::load(&pak_counter()).unwrap();
     core.run(RUNS);
     assert_eq!(core.save_ram()[PAK_COUNTER], 1);
@@ -1338,6 +1436,7 @@ fn the_controller_pak_lives_in_the_first_pak_region() {
     core.reset();
     core.run(RUNS);
     assert_eq!(core.save_ram()[PAK_COUNTER], 2);
+    assert!(fresh_except(core.save_ram(), PAK_COUNTER..PAK_COUNTER + 1));
     drop(core);
 
     // A file another core wrote: its Pak 1 is the one the guest reads, and
@@ -1392,7 +1491,9 @@ fn each_board_gets_its_save_memory_size_and_keeps_a_loaded_file() {
         (6, SAVE_MEMORY_BYTES + 128 * 1024),
     ] {
         let mut core = Core::load(&declaring(code)).unwrap();
-        assert_eq!(core.save_ram().len(), size, "save type {code}");
+        let save = core.save_ram();
+        assert_eq!(save.len(), size, "save type {code}");
+        assert!(fresh_except(save, 0..0), "save type {code}");
         // A loaded file round-trips through boot and every run unchanged.
         let file: Vec<u8> = (0..size).map(|i| (i % 253) as u8).collect();
         core.save_ram().copy_from_slice(&file);
@@ -2697,18 +2798,6 @@ const MEMORY_GAME_BOY_SAVE: c_uint = 0x100;
 const GB_RAM_BYTES: usize = 0x2000;
 const GB_FRAMES: u32 = 0x1000;
 
-// libdragon `joybus_accessory_calculate_addr_checksum`.
-fn checksummed(address: u16) -> [u8; 2] {
-    const XOR: [u16; 16] = [
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x1f, 0x0b, 0x16, 0x19, 0x07, 0x0e, 0x1c, 0x0d, 0x1a,
-        0x01,
-    ];
-    let checksum = (5..16)
-        .filter(|bit| address >> bit & 1 != 0)
-        .fold(0, |checksum, bit| checksum ^ XOR[bit]);
-    (address | checksum & 0x1f).to_be_bytes()
-}
-
 fn tpak_write(address: u16, fill: u8) -> Vec<u32> {
     let mut packet = [fill; 37];
     let [high, low] = checksummed(address);
@@ -2846,6 +2935,7 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
     );
     // The N64 cartridge keeps its usual save memory.
     assert_eq!(core.save_ram().len(), SAVE_MEMORY_BYTES);
+    assert!(fresh_except(core.save_ram(), 0..0));
     let save = core.game_boy_save();
     assert_eq!(save.len(), GB_RAM_BYTES + 48);
     assert!(save[..GB_RAM_BYTES + 40].iter().all(|&byte| byte == 0));

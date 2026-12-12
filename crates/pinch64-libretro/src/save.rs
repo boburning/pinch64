@@ -24,11 +24,9 @@
 //! save memory, with or without a save board. Controller *n*'s Controller Pak
 //! is kept bytewise in the *n*th region. By default only controller 1 holds
 //! one, as in Mupen64Plus-Next; a region whose controller holds no Controller
-//! Pak is kept as loaded. A new Pak (no file loaded) is all zeros:
-//! unformatted, where Mupen64Plus-Next writes a formatted file system.
-//! Pinch64 does not invent file-system contents; most games offer to
-//! initialize such a Pak, and a file another core formatted keeps its
-//! formatted Paks.
+//! Pak is kept as loaded. The initial save buffer has four formatted,
+//! empty one-bank cards. Never infer a new card from its contents. Even an
+//! all-zero image supplied by the frontend belongs to the player.
 //!
 //! The banked 96 KiB and linear 128 KiB SRAM boards do not fit that layout.
 //! Their bytes follow it, at `0x48800` in cartridge byte order, so a file of
