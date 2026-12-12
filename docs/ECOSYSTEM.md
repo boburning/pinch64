@@ -105,11 +105,11 @@ Keep the active runners' negative results available when choosing an experiment:
 Publicly trained host PGO is already a measured, general-purpose toolchain option:
 the recorded headless holdouts improved across two retail routes, with full guest
 reports preserved. Its recipe landed in #612. Paced retail, packaging and release
-defaults remain separate qualification. The guarded host texture-block experiment
-landed in #614 during this audit, with its own focused correctness and native
-retail evidence. It remains opt-in; stock Vulkan behavior is the default. Read its
-#9 ownership and qualification before proposing overlapping work or enabling it
-for releases. These are independent deliveries, not gains produced by this audit.
+defaults remain separate qualification. The guarded texture Block and Tile paths
+landed in #614 and #617 with focused correctness and native retail evidence.
+Combined Windows pacing and renderer-rebuild qualification supports their
+default use on the measured Radeon configuration. See the
+[device selection and overrides](DEPENDENCIES.md#parallel-rdp-integration).
 [PGO recipe](../tools/bench/README.md) ·
 [Holdouts](https://github.com/boburning/pinch64/issues/10#issuecomment-7631879017) ·
 [#614](https://github.com/boburning/pinch64/pull/614)
