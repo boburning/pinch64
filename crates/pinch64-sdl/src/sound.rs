@@ -39,8 +39,8 @@ pub struct HostAudio {
     /// Playback devices SDL reported removed. SDL moves an open output to
     /// the new default device itself.
     pub devices_removed: u64,
-    /// Times SDL removed the output's own device instead of moving it to the
-    /// new default, so the desktop reopened it at the next guest PCM.
+    /// Open streams discarded on device or service loss. Later guest PCM
+    /// drives recovery, which can still fail.
     pub outputs_lost: u64,
 }
 
@@ -58,7 +58,10 @@ pub struct HostAudio {
 /// counters here look like normal playback. If SDL cannot move the stream, it
 /// stays on the old device; if that device is later removed, SDL reports the
 /// stream's own device removed, and the desktop reopens it at the next guest
-/// PCM. If the audio subsystem fails to initialize, PCM retries it at most
+/// PCM. PulseAudio and PipeWire also release the connection on loss of
+/// the last endpoint. PulseAudio gets one second to migrate when another
+/// endpoint remains listed but SDL retains the removed device.
+/// If the audio subsystem fails to initialize, PCM retries it at most
 /// once per second. After initialization, a playback device appearing
 /// allows another stream open attempt. Repeated failures stay quiet.
 pub struct Sound {
@@ -68,6 +71,7 @@ pub struct Sound {
     // playback device events, so retry on guest PCM after a host-time delay.
     audio: Option<AudioSubsystem>,
     retry_at: Instant,
+    pulse_removal: Option<(u32, Instant)>,
     /// SDL's id for the stream's logical device, as its device events carry it.
     device: Option<u32>,
     dump: Option<std::io::BufWriter<std::fs::File>>,
@@ -175,6 +179,7 @@ impl Default for Sound {
             device: None,
             audio: None,
             retry_at: Instant::now(),
+            pulse_removal: None,
             dump: None,
             reported: false,
             resampler: host::Resampler::new(host::OUTPUT_RATE),
@@ -248,6 +253,9 @@ impl Sound {
                 .collect();
             dump.write_all(&bytes)
                 .map_err(|e| format!("cannot write the audio dump: {e}"))?;
+        }
+        if self.pulse_removal.is_some() {
+            self.check_migration(Instant::now());
         }
         if self.audio.is_none() {
             if Instant::now() < self.retry_at {
@@ -352,6 +360,21 @@ impl Sound {
                 if is_physical_device(which) {
                     self.stats.playback_devices = self.stats.playback_devices.saturating_sub(1);
                     self.stats.devices_removed += 1;
+                    // SDL can keep consuming PCM on a silent stand-in after
+                    // the sound service exits. A live replacement endpoint
+                    // still allows SDL to migrate the default stream.
+                    if self.audio.as_ref().is_some_and(|audio| {
+                        matches!(audio.current_audio_driver(), "pulseaudio" | "pipewire")
+                            && audio
+                                .audio_playback_device_ids()
+                                .is_ok_and(|ids| ids.is_empty())
+                    }) {
+                        self.service_lost();
+                    } else if self.retained_pulse_device(which) {
+                        // A live Pulse server can move the stream and retire
+                        // this ID. A dead one may still list other outputs.
+                        self.pulse_removal = Some((which, Instant::now() + Duration::from_secs(1)));
+                    }
                 } else if self.stream.is_some() && self.device == Some(which) {
                     self.lost();
                 }
@@ -360,8 +383,35 @@ impl Sound {
         }
     }
 
-    /// SDL removed the output's own device: drop the stream and its queue,
-    /// so the next PCM opens the default device afresh.
+    fn retained_pulse_device(&self, id: u32) -> bool {
+        self.audio.as_ref().is_some_and(|audio| {
+            audio.current_audio_driver() == "pulseaudio"
+                && audio.audio_playback_device_name(id).is_ok()
+        })
+    }
+
+    fn check_migration(&mut self, now: Instant) {
+        if let Some((id, _)) = self.pulse_removal.take_if(|(_, deadline)| now >= *deadline)
+            && self.retained_pulse_device(id)
+        {
+            self.service_lost();
+        }
+    }
+
+    fn service_lost(&mut self) {
+        self.pulse_removal = None;
+        self.stats.playback_devices = 0;
+        if matches!(self.stream, Some(Some(_))) {
+            self.lost();
+        }
+        // Release the dead connection after its stream. Later PCM can
+        // initialize SDL again even if no further device event arrives.
+        self.audio = None;
+        self.retry_at = Instant::now();
+    }
+
+    /// Drop the lost stream and its queue so the next PCM tries the default
+    /// device afresh.
     fn lost(&mut self) {
         self.stream = None;
         self.device = None;
@@ -492,6 +542,32 @@ mod tests {
         assert_eq!(stats.output, "open");
         assert!(stats.written_frames > stats.silence_frames);
         assert_eq!(stats.underruns, 0);
+
+        // A retired device after the migration deadline leaves playback
+        // alone. A service loss must instead release even an open stream.
+        let deadline = Instant::now();
+        sound.pulse_removal = Some((PHYSICAL, deadline));
+        sound.check_migration(deadline - Duration::from_millis(1));
+        assert!(sound.pulse_removal.is_some());
+        sound.check_migration(deadline);
+        assert!(sound.pulse_removal.is_none());
+        assert_eq!(sound.host_audio().output, "open");
+        sound.stats.playback_devices = 2;
+        sound.service_lost();
+        assert!(sound.audio.is_none());
+        assert!(sound.device.is_none());
+        assert!(!sound.started);
+        assert_eq!(sound.host_audio().playback_devices, 0);
+        assert_eq!(sound.host_audio().outputs_lost, 1);
+        sound.play(&sdl, &batch).unwrap();
+        let resumed = sound.host_audio();
+        assert_eq!(resumed.output, "open");
+        assert_eq!(resumed.underruns, 0);
+        assert!(resumed.silence_frames > stats.silence_frames);
+        assert!(
+            resumed.written_frames - stats.written_frames
+                > resumed.silence_frames - stats.silence_frames
+        );
     }
 
     fn steering() -> host::QueueSteering {
