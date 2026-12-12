@@ -411,7 +411,7 @@ QString PlayerModel::createCard()
     const auto serial = QRandomGenerator::system()->generate64();
     switch (pinch_create_card(borrowed(m_profile.toUtf8()), serial, &number)) {
     case PinchCardImport::Imported:
-        return tr("Created card %1. Choose Controller Pak on port %1 or insert the card from Pause.").arg(int(number));
+        return tr("Created card %1. Choose Controller Pak on port %1.").arg(int(number));
     case PinchCardImport::Full:
         return tr("No unused card is available. Close other sessions or use another profile.");
     case PinchCardImport::Unconfirmed:

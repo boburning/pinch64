@@ -775,6 +775,7 @@ ApplicationWindow {
 
     Flickable {
         id: homeView
+        objectName: "homeView"
         anchors.fill: parent
         visible: window.home
         clip: true
@@ -789,6 +790,10 @@ ApplicationWindow {
             const focused = window.activeFocusItem
             if (window.home && focused === openButton && recoveryNotice.visible)
                 window.revealScrollItem(homeView, recoveryNotice)
+            // Creating a card can add a row of feedback after the Flow
+            // has been laid out. Reveal it with the action after resizing.
+            if (window.home && focused === createCardButton && setupMessage.visible)
+                window.revealScrollItem(homeView, setupMessage)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
                                 slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)

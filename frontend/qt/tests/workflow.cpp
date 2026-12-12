@@ -6,7 +6,6 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDragEnterEvent>
-#include <QEndian>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonDocument>
@@ -21,6 +20,7 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QtEndian>
 #include <QThread>
 #include <algorithm>
 #include <limits>
@@ -1969,11 +1969,19 @@ void Workflow::createControllerCards()
     QTest::keyClick(window, Qt::Key_Backtab);
     QTRY_VERIFY(visibleFocus(create));
 
+    auto *viewport = item(window, "homeView");
+    QVERIFY(viewport);
+    const auto resultInView = [&] {
+        const auto clip = viewport->boundingRect();
+        return visibleFocus(create) && feedback->isVisible() && feedback->height() > 0
+            && clip.contains(create->mapRectToItem(viewport, create->boundingRect()))
+            && clip.contains(feedback->mapRectToItem(viewport, feedback->boundingRect()));
+    };
     QList<QByteArray> created;
     for (int slot : {1, 3}) {
         QTest::keyClick(window, Qt::Key_Space);
         QTRY_VERIFY(window->property("setupFeedback").toString().startsWith(QStringLiteral("Created card %1.").arg(slot)));
-        QTRY_VERIFY(feedback->isVisible() && visibleFocus(create));
+        QTRY_VERIFY(resultInView());
         QCOMPARE(feedback->property("text").toString(), window->property("setupFeedback").toString());
 
         const auto bytes = readCard(slot);
@@ -1999,7 +2007,7 @@ void Workflow::createControllerCards()
 
     QTest::keyClick(window, Qt::Key_Space);
     QTRY_VERIFY(window->property("setupFeedback").toString().contains(QStringLiteral("No unused card")));
-    QTRY_VERIFY(visibleFocus(create));
+    QTRY_VERIFY(resultInView());
     QCOMPARE(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files).size(), 4);
     QCOMPARE(readCard(1), created[0]);
     QCOMPARE(readCard(2), existingSecond);
