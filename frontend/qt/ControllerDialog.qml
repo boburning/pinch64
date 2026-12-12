@@ -167,6 +167,8 @@ Dialog {
                         Label {
                             Layout.fillWidth: true
                             text: qsTr("Controller %1").arg(portRow.index + 1)
+                                + (player.presence[portRow.index] === PlayerModel.Empty ? qsTr(" · Empty in game")
+                                    : player.presence[portRow.index] === PlayerModel.Connected ? qsTr(" · Connected in game") : "")
                             color: Theme.text
                             font.weight: Font.DemiBold
                             wrapMode: Text.Wrap

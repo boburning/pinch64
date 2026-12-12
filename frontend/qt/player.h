@@ -34,6 +34,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool expansionRequested READ expansionRequested WRITE setExpansionRequested NOTIFY statusChanged)
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
+    Q_PROPERTY(QList<int> presence READ presence NOTIFY statusChanged)
     Q_PROPERTY(QList<int> requestedPaks READ requestedPaks NOTIFY statusChanged)
     Q_PROPERTY(QList<int> installedPaks READ installedPaks NOTIFY statusChanged)
     Q_PROPERTY(QStringList gamepadNames READ gamepadNames NOTIFY gamepadsChanged)
@@ -51,6 +52,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QUrl mascot READ mascot CONSTANT)
 
 public:
+    enum Presence { Auto, Connected, Empty };
+    Q_ENUM(Presence)
     enum PakChoice { NoPak, ControllerPak, RumblePak };
     Q_ENUM(PakChoice)
     enum Phase { Home, Playing, Paused, Interrupted };
@@ -84,6 +87,8 @@ public:
     bool expansionRequested() const { return m_view.expansionRequested; }
     bool expansionActive() const { return m_view.expansionActive; }
     bool cartridgeSave() const { return m_view.cartridgeSave; }
+    QList<int> presence() const;
+    Q_INVOKABLE void setPresence(int port, Presence mode);
     QList<int> requestedPaks() const;
     QList<int> installedPaks() const;
     Q_INVOKABLE void setRequestedPak(int port, PakChoice requested);

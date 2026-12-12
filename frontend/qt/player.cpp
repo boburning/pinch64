@@ -121,7 +121,11 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             names.append(QString::fromLatin1(QMetaEnum::fromType<PakChoice>().valueToKey(pak)));
         return names;
     };
+    QJsonArray modes;
+    for (int mode : presence())
+        modes.append(QString::fromLatin1(QMetaEnum::fromType<Presence>().valueToKey(mode)));
     QJsonObject session{
+        {QStringLiteral("controller_modes"), modes},
         {QStringLiteral("requested_paks"), accessories(requestedPaks())},
         {QStringLiteral("phase"), QString::fromLatin1(QMetaEnum::fromType<Phase>().valueToKey(phase()))},
         {QStringLiteral("requested_memory_mib"), expansionRequested() ? 8 : 4},
@@ -252,6 +256,19 @@ void PlayerModel::setExpansionRequested(bool requested)
 {
     if (m_player) {
         pinch_player_expansion_pak(m_player.get(), requested);
+        poll(false);
+    }
+}
+
+QList<int> PlayerModel::presence() const
+{
+    return {std::begin(m_view.presence), std::end(m_view.presence)};
+}
+
+void PlayerModel::setPresence(int port, Presence mode)
+{
+    if (m_player && port >= 0 && port < 4) {
+        pinch_player_presence(m_player.get(), std::size_t(port), static_cast<std::uint32_t>(mode));
         poll(false);
     }
 }
@@ -415,6 +432,7 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.expansionRequested != old.expansionRequested
         || m_view.expansionActive != old.expansionActive
         || m_view.cartridgeSave != old.cartridgeSave
+        || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))
         || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
         || !std::equal(std::begin(m_view.installedPaks), std::end(m_view.installedPaks), std::begin(old.installedPaks))
         || m_view.hasState != old.hasState || m_view.stateResult != old.stateResult)

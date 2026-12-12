@@ -268,12 +268,9 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-#[path = "../../pinch64-desktop/tests/support/mod.rs"]
-mod guest;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::guest;
     use crate::player::changed_paks;
     use pinch64_host::content::{self, Content};
     use std::sync::atomic::AtomicBool;
