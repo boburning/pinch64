@@ -45,6 +45,10 @@ jobs:
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
       - name: Check the conformance result parser
         run: python3 -I -B -m unittest discover -s conformance/nemu64-test
+      - name: Check repository skills and generated discovery files
+        run: |
+          python3 -I tools/skills/maintain.py
+          python3 -I -B -m unittest discover -s tools/skills
       - name: Lint the GitHub Actions workflows
         shell: bash
         env:

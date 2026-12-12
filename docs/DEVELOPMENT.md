@@ -275,6 +275,11 @@ for Claude sessions that rely on it. When setting up or troubleshooting a client
 confirm that it loads the shared instructions. Keep durable decisions in the
 repository and current assignments and evidence in issues and PRs.
 
+[Repository skills](SKILLS.md) supply narrowly scoped investigation workflows
+through native discovery. Their canonical source and generated Claude copies
+stay in the checkout; shared policy and technical contracts remain in their
+existing owners. Verify actual client loading when qualifying a runner.
+
 Check the selected environment's actual capabilities before assigning specialized
 work: compatible CPU/OS, executable memory, graphics features, frontend/runtime,
 or optional virtualization. Reuse the existing case capability/outcome contract;

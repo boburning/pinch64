@@ -91,6 +91,16 @@ This section adds ownership, purpose, and provenance. The inventory began with
 the M0-04 graph (#56) and includes later adoptions. Dated graph observations
 apply to their recorded inputs.
 
+### Agent workflow inputs
+
+The instruction-only [repository skills](SKILLS.md) include a narrowed Qt QML
+adaptation. Its [source and license fingerprints](../tools/skills/provenance.json)
+pin the reviewed upstream revision; the complete BSD-3-Clause notice travels
+with both discovery copies. No upstream executable components are adopted.
+The [candidate assessment](audits/2026-12-11-agent-skills.md) records other
+dispositions. Use normal reviewed updates; skill instructions are not trusted
+merely because they come from an official or popular collection.
+
 ### Standalone ZIP loading
 
 `pinch64-host` uses the MIT-licensed `zip` 9.9.0 iterator to walk the central
