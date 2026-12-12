@@ -805,11 +805,12 @@ fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
 #[test]
 fn aligned_pi_dma_duration_delta_matches_console_capture() {
     // Rasky/n64_pi_dma_test at fea460b, data/pidma_ram780_rom0.log.
-    // At this destination and these Domain 1 timings, 16 bytes took
-    // 227–240 CP0 Count ticks and 144 bytes took 1362–1384.
-    // Compare the difference so fixed polling overhead is shared.
-    let elapsed = [16, 144].map(|length| {
+    // Compare durations within one cartridge page. The differences
+    // share fixed polling overhead and cover one extra halfword within
+    // a buffer, one across a buffer boundary, and a full additional buffer.
+    let elapsed = |length: u32, destination| {
         let mut start = START;
+        start[9] = 0x3409_0000 | destination;
         start[14] = 0x3409_0000 | (length - 1);
         let program = [start.as_slice(), &WAIT_AND_READ].concat();
         let mut machine = fixture(&program);
@@ -823,10 +824,22 @@ fn aligned_pi_dma_duration_delta_matches_console_capture() {
                 .exit,
             ExecutionExit::ReachedPc
         );
-        machine.observe_cpu().time.ticks() / 2
-    });
-    let delta = elapsed[1] - elapsed[0];
-    assert!((1122..=1157).contains(&delta), "Count delta was {delta}");
+        (machine.observe_cpu().time.ticks() / 2) as i64
+    };
+    for (short, long, expected) in [(6, 8, 12..=28), (128, 130, 22..=53), (16, 144, 1122..=1157)] {
+        let delta = elapsed(long, 0x780) - elapsed(short, 0x780);
+        assert!(
+            expected.contains(&delta),
+            "{short} to {long} bytes took {delta} additional Count ticks"
+        );
+    }
+    // ram782_rom0 records 158–166 Count ticks for eight bytes with a
+    // masked destination, compared with 158–165 at the aligned address.
+    let masked_delta = elapsed(8, 0x782) - elapsed(8, 0x780);
+    assert!(
+        (-7..=8).contains(&masked_delta),
+        "masked transfer took {masked_delta} additional Count ticks"
+    );
 }
 
 #[test]
@@ -1381,9 +1394,9 @@ fn misaligned_pi_dst_matches_captured_masked_bytes_and_buffer_holes() {
         }
         complete(&mut machine, start.len() as u64);
         if dram == 0x7fe {
-            // The first row carries one fetched halfword, with a 191-tick
+            // The first row carries one fetched halfword, with a 159-tick
             // deadline. Its mask suppresses both bytes before the restore.
-            complete(&mut machine, 190);
+            complete(&mut machine, 158);
             assert_eq!(
                 machine
                     .observe_bytes(PhysicalAddress(dram), DMA_BYTES)

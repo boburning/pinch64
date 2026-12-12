@@ -201,22 +201,18 @@ impl DmaBuffer {
 
     fn rom_writeback_half_ticks(self, dram: u32, first: bool) -> u64 {
         // The PI fills a buffer from the cartridge, then writes it to RDRAM.
-        // Estimate writeback using ares #2139's service costs at the actual
-        // buffer boundary. Total timing and contention remain provisional.
+        // Use ares #2139's setup and burst estimate at each buffer boundary.
+        // Masked-write timing and contention remain provisional.
         const HALF_CPU_TICKS_PER_SECOND: u64 = 187_500_000;
         const WRITEBACK_BYTES_PER_SECOND: u64 = 350 * 1024 * 1024;
         let initial_setup = 4 * u64::from(first);
-        let masking =
-            21 * u64::from(!dram.is_multiple_of(8) || !(dram + self.fetched).is_multiple_of(8));
+        if self.published == 0 {
+            return initial_setup * 3;
+        }
         let row_open = 6 * u64::from(!first && dram.is_multiple_of(RDRAM_ROW_BYTES));
         let burst_setup = 6;
-        let writeback = if self.published == 0 {
-            0
-        } else {
-            (row_open + burst_setup) * 3
-                + u64::from(self.published) * HALF_CPU_TICKS_PER_SECOND / WRITEBACK_BYTES_PER_SECOND
-        };
-        (initial_setup + masking) * 3 + writeback
+        (initial_setup + row_open + burst_setup) * 3
+            + u64::from(self.published) * HALF_CPU_TICKS_PER_SECOND / WRITEBACK_BYTES_PER_SECOND
     }
 
     fn destination_end(self, dram: u32, length: u32) -> u32 {
