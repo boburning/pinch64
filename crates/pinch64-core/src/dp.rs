@@ -930,6 +930,14 @@ impl crate::Machine {
     /// continuation. CPU submissions first publish before paying their tick tail.
     #[cfg(feature = "rdp-output-window")]
     pub fn can_extend_pending_draw(&self) -> bool {
+        // The caller must present this field before running the next tick.
+        if self
+            .vi
+            .as_ref()
+            .is_some_and(|vi| vi.interrupted_field_at(self.cpu.time.ticks()))
+        {
+            return false;
+        }
         self.dp.as_ref().is_some_and(|dp| {
             dp.stage == (OutputStage::Pending { tail_owed: false }) && !dp.freeze && !dp.flush
         }) && self.rsp.as_ref().is_some_and(|rsp| {
