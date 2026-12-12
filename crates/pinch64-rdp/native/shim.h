@@ -96,6 +96,9 @@ int p64_rdp_set_continuation(p64_rdp *rdp, const struct p64_rdp_continuation *st
 // VI register indices follow RDP::VIRegister.
 int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t value);
 
+// Rotate Granite's frame context after a completed rendering request without VI.
+int p64_rdp_rotate_frame_context(p64_rdp *rdp);
+
 // Synchronously scans out with upstream default options; `out_rgba` receives
 // width * height RGBA8 pixels when `capacity` bytes suffice.
 int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height);

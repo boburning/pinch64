@@ -95,6 +95,7 @@ unsafe extern "C" {
     pub(crate) fn p64_rdp_set_continuation(rdp: *mut Rdp, state: *const crate::Continuation)
     -> i32;
     pub(crate) fn p64_rdp_set_vi_register(rdp: *mut Rdp, reg: u32, value: u32) -> i32;
+    pub(crate) fn p64_rdp_rotate_frame_context(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_scanout(
         rdp: *mut Rdp,
         out_rgba: *mut u8,
