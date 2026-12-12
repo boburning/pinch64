@@ -3,9 +3,9 @@
 use pinch64_core::AudioBatch;
 use pinch64_host::{OUTPUT_RATE, QueueSteering, Resampler};
 use pinch64_sdl::{QueuePlan, Sound};
-use sdl3::AudioSubsystem;
 use sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream, AudioStreamWithCallback};
 use sdl3::event::Event;
+use sdl3::{AudioSubsystem, Sdl};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -247,7 +247,7 @@ impl Drop for PlaybackStream {
 pub(crate) struct DeviceOutput {
     stream: Option<PlaybackStream>,
     retry_at: Instant,
-    subsystem: AudioSubsystem,
+    subsystem: Option<AudioSubsystem>,
     buffer: Arc<AudioBuffer>,
 }
 
@@ -264,14 +264,17 @@ impl DeviceOutput {
         self.buffer.clear();
     }
 
-    pub(crate) fn new(subsystem: AudioSubsystem, buffer: Arc<AudioBuffer>) -> Self {
+    pub(crate) fn new(sdl: &Sdl, buffer: Arc<AudioBuffer>) -> Self {
         let mut output = Self {
             stream: None,
             retry_at: Instant::now(),
-            subsystem,
+            subsystem: sdl
+                .audio()
+                .inspect_err(|error| report_error!("audio: {error}"))
+                .ok(),
             buffer,
         };
-        output.open(Instant::now());
+        output.open();
         output
     }
 
@@ -292,19 +295,19 @@ impl DeviceOutput {
             .0
             .device_id()
             .is_some_and(|device| device.id().0 == which)
-            || self.no_endpoints()
+            || self.subsystem.as_ref().is_some_and(Self::no_endpoints)
         {
             self.disconnect();
         }
     }
 
-    fn no_endpoints(&self) -> bool {
-        self.subsystem
+    fn no_endpoints(subsystem: &AudioSubsystem) -> bool {
+        subsystem
             .audio_playback_device_ids()
             .is_ok_and(|ids| ids.is_empty())
     }
 
-    pub(crate) fn poll(&mut self, now: Instant) {
+    pub(crate) fn poll(&mut self, sdl: &Sdl, now: Instant) {
         if self.buffer.available() {
             return;
         }
@@ -314,13 +317,21 @@ impl DeviceOutput {
             self.disconnect();
         }
         if now >= self.retry_at {
-            self.open(now);
+            // Audio service startup may lag game startup. Keep the event pump
+            // and controllers alive and report only the initial init failure.
+            if self.subsystem.is_none() {
+                self.subsystem = sdl.audio().ok();
+            }
+            self.open();
         }
     }
 
-    fn open(&mut self, now: Instant) {
-        self.retry_at = now + Duration::from_secs(1);
-        if self.no_endpoints() {
+    fn open(&mut self) {
+        self.retry_at = Instant::now() + Duration::from_secs(1);
+        let Some(subsystem) = &self.subsystem else {
+            return;
+        };
+        if Self::no_endpoints(subsystem) {
             return;
         }
         let spec = AudioSpec {
@@ -332,8 +343,7 @@ impl DeviceOutput {
             buffer: Arc::clone(&self.buffer),
             output: Vec::with_capacity(Sound::MAX_QUEUE as usize),
         };
-        self.stream = self
-            .subsystem
+        self.stream = subsystem
             .default_playback_device()
             .open_playback_stream_with_callback(&spec, playback)
             .map(PlaybackStream)

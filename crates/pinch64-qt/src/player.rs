@@ -1038,12 +1038,7 @@ impl DesktopIo {
         // A new request can arrive after Return finished but before the GUI
         // polled Home. Retire that owner before opening against its buffer.
         self.audio = None;
-        self.audio = self
-            .sdl
-            .audio()
-            .inspect_err(|error| report_error!("audio: {error}"))
-            .ok()
-            .map(|subsystem| DeviceOutput::new(subsystem, buffer));
+        self.audio = Some(DeviceOutput::new(&self.sdl, buffer));
     }
 
     fn end_controller_session(&mut self) {
@@ -1172,7 +1167,7 @@ impl DesktopIo {
             self.assign_unclaimed();
         }
         if let Some(audio) = &mut self.audio {
-            audio.poll(Instant::now());
+            audio.poll(&self.sdl, Instant::now());
         }
         commands
     }
@@ -2204,7 +2199,7 @@ mod tests {
         // These checks share SDL's thread-owned initializer and event pump.
         assert!(sdl3::hint::set_with_priority(
             "SDL_AUDIO_DRIVER",
-            "dummy",
+            "pinch64-unavailable",
             &sdl3::hint::Hint::Override,
         ));
         assert!(sdl3::hint::set_with_priority(
@@ -2217,10 +2212,12 @@ mod tests {
         check_gameplay_stick_range(&mut io);
         check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));
+        assert!(!buffer.available());
+        io.audio.as_mut().unwrap().check_init_retry(&io.sdl);
         assert!(buffer.available());
         io.open_audio(Arc::clone(&buffer));
         assert!(buffer.available());
-        io.audio.as_mut().unwrap().check_write_failure();
+        io.audio.as_mut().unwrap().check_write_failure(&io.sdl);
         io.pump(None, false, None, true);
         assert!(buffer.available());
         drop(io);
