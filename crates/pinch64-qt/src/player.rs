@@ -20,7 +20,7 @@ use sdl3::keyboard::Scancode;
 use sdl3::{EventPump, Sdl};
 
 use crate::FrameReady;
-use crate::audio::{AudioBuffer, DeviceOutput, Mixer};
+use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer};
 use crate::progress::Progress;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -129,6 +129,7 @@ pub(crate) struct View {
     conflicts: u32,
     save_digest: [u8; 32],
     audio_unavailable: bool,
+    audio_health: AudioHealth,
     frame_changed: bool,
     expansion_requested: bool,
     expansion_active: bool,
@@ -231,6 +232,7 @@ struct Frame {
 
 #[derive(Default)]
 struct Output {
+    audio_health: AudioHealth,
     phase: Phase,
     pending: Pending,
     problem: Problem,
@@ -590,6 +592,7 @@ impl Player {
                     conflicts: output.conflicts,
                     save_digest: output.save_digest,
                     audio_unavailable: false,
+                    audio_health: output.audio_health,
                     frame_changed: std::mem::take(&mut output.frame_changed),
                     expansion_requested: self.launch_hardware.expansion_pak,
                     expansion_active: output.expansion_active,
@@ -1105,6 +1108,7 @@ impl Active {
         };
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
+        output.audio_health = self.mixer.health;
         output.rumble_motors = std::array::from_fn(|port| {
             !matches!(outcome, CartridgeField::Halted(_))
                 && motor(&self.session, port) == Some(true)

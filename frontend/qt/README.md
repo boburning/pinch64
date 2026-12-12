@@ -219,7 +219,20 @@ Use a local profile. Pinch64 coordinates its own writers with advisory locks.
 An external edit during the check and replacement can still race the writer.
 Keep cloud sync and external save editors idle during play.
 
-When opening, running or saving a game fails, **Diagnostics…** previews a
+In Pause or after an open failure, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure
 category. It omits game names, private paths, and game and save bytes.
+
+During a game, the diagnostic report includes the session’s `audio_producer`
+totals. `batches` counts processed guest audio batches. `unavailable_batches`
+counts those skipped because the output was unavailable or reset during
+conversion. `peak_queued_frames` measures the largest queue after a delivery,
+including startup silence. `dropped_frames` counts output discarded at the
+queue limit. Both use 48 kHz stereo frames.
+
+A `dry_restarts` event means the producer saw fewer than 16 frames before a
+continuing batch. The first batch after a pause, guest audio gap, state load
+or device reset starts a new interval. Session totals survive these breaks
+and clear on End session. These observations cover the player queue before
+SDL conversion. They cannot establish audible gaps or device latency.
