@@ -138,6 +138,42 @@ fn identify_finds_the_connected_ports_and_no_device_in_the_others() {
 }
 
 #[test]
+fn identify_and_reset_respect_each_receive_count_and_still_recenter() {
+    // The PIF counts received bytes. Identify and Reset both return a
+    // two-byte device ID and one status byte (libdragon joybus_commands.h).
+    let mut machine = machine(2);
+    let held = ControllerState {
+        buttons: 0x8000,
+        x: -35,
+        y: 42,
+    };
+    assert!(machine.set_controller(held));
+    assert!(machine.set_extra_controller(1, Some(held)));
+    assert!(machine.set_extra_controller(3, Some(held)));
+    let mut frame = [0; 64];
+    frame[..24].copy_from_slice(&[
+        1, 0xc1, 0xff, 0xaa, // short Reset still sets the origin
+        1, 4, 0, 0xbb, 0xbb, 0xbb, 0xbb, // long Identify
+        1, 4, 0, 0xcc, 0xcc, 0xcc, 0xcc, // empty port
+        1, 2, 0, 0xdd, 0xdd, // short Identify after the timeouts
+        0xfe,
+    ]);
+    frame[63] = 1;
+    let mut expected = [0; 64];
+    expected[..24].copy_from_slice(&[
+        1, 1, 0xff, 5, 1, 0x44, 0, 5, 0, 2, 0xbb, 1, 0x84, 0, 0xcc, 0xcc, 0xcc, 0xcc, 1, 2, 0, 5,
+        0, 0xfe,
+    ]);
+    assert_eq!(transfer(&mut machine, frame), expected);
+    assert_eq!(machine.last_controller_sample(), None);
+    let poll = transfer(&mut machine, every_port(&POLL, 4));
+    for (port, axes) in [(0, [0, 0]), (1, [221, 42]), (3, [221, 42])] {
+        let start = rx(port, 3, 4);
+        assert_eq!(&poll[start..start + 4], &[0x80, 0, axes[0], axes[1]]);
+    }
+}
+
+#[test]
 fn each_port_polls_its_own_input_and_restores_with_it() {
     let mut machine = machine(2);
     let inputs = [
