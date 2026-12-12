@@ -151,6 +151,7 @@ pub(crate) struct View {
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
     frame_changed: bool,
+    pause_on_disconnect: bool,
     expansion_requested: bool,
     expansion_active: bool,
     cartridge_save: bool,
@@ -218,6 +219,16 @@ pub(crate) enum Presence {
     Auto,
     Connected,
     Empty,
+}
+
+impl Presence {
+    fn present(self, port: usize, assigned: bool) -> bool {
+        match self {
+            Self::Auto => port == 0 || assigned,
+            Self::Connected => true,
+            Self::Empty => false,
+        }
+    }
 }
 
 pub(crate) enum Action {
@@ -327,10 +338,8 @@ impl InputSample {
     fn gameplay(self, presence: [Presence; gamepad::PORTS]) -> Ports {
         std::array::from_fn(|port| {
             let pad = self.gamepads[port];
-            match presence[port] {
-                Presence::Empty => return None,
-                Presence::Auto if port != 0 && pad.is_none() => return None,
-                Presence::Connected | Presence::Auto => {}
+            if !presence[port].present(port, pad.is_some()) {
+                return None;
             }
             let keyboard = if port == 0 {
                 self.keyboard
@@ -347,6 +356,7 @@ impl InputSample {
 pub(crate) struct Player {
     pub(crate) pad_bindings: PadBindings,
     saved_setup: Option<Setup>,
+    pause_on_disconnect: bool,
     exchange: Arc<Exchange>,
     requests: Option<Sender<Action>>,
     worker: Option<JoinHandle<()>>,
@@ -374,6 +384,7 @@ impl Player {
             exchange,
             pad_bindings: PadBindings::default(),
             saved_setup: None,
+            pause_on_disconnect: false,
             requests: Some(send),
             worker: Some(worker),
             sdl: None,
@@ -406,6 +417,7 @@ impl Player {
             return false;
         }
         self.launch_hardware.expansion_pak = setup.expansion;
+        self.pause_on_disconnect = setup.pause_on_disconnect;
         self.presence = setup.presence.map(|v| match v {
             1 => Presence::Connected,
             2 => Presence::Empty,
@@ -433,6 +445,7 @@ impl Player {
             }
         }
         let setup = Setup {
+            pause_on_disconnect: self.pause_on_disconnect,
             expansion: self.launch_hardware.expansion_pak,
             presence: self.presence.map(|v| v as u8),
             paks: self.requested_paks.map(|v| v as u8),
@@ -482,6 +495,13 @@ impl Player {
             for label in &output.archive_labels {
                 receive(label);
             }
+        }
+    }
+
+    pub(crate) fn set_pause_on_disconnect(&mut self, enabled: bool) {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase == Phase::Home && output.pending == Pending::None {
+            self.pause_on_disconnect = enabled;
         }
     }
 
@@ -730,6 +750,7 @@ impl Player {
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
                     frame_changed: std::mem::take(&mut output.frame_changed),
+                    pause_on_disconnect: self.pause_on_disconnect,
                     expansion_requested: self.launch_hardware.expansion_pak,
                     expansion_active: output.expansion_active,
                     cartridge_save: output.cartridge_save,
@@ -775,6 +796,7 @@ impl Player {
             let active = playing && self.input_active;
             let rumble_tick = active.then_some((view.guest_ticks, rumble_motors));
             let (menu, reserve_buttons) = self.sample_menu(phase, pending);
+            let primary_missing = self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0);
             let (mut ports, commands, can_pause) = self
                 .sdl
                 .as_mut()
@@ -805,6 +827,22 @@ impl Player {
                 io.map_buttons(&mut ports, &self.pad_bindings);
             }
             self.exchange.input.lock().unwrap().gamepads = ports;
+
+            // Only a new loss can pause. Resume with the keyboard must
+            // work while the pad is still missing. A missing second pad
+            // remains a reserved multiplayer seat until explicitly reassigned.
+            if playing
+                && self.pause_on_disconnect
+                && !primary_missing
+                && self.sdl.as_ref().is_some_and(|io| io.missing & 1 != 0)
+                && self.presence[0] != Presence::Empty
+                && (1..gamepad::PORTS)
+                    .all(|port| !self.presence[port].present(port, ports[port].is_some()))
+                && self.request(Action::Pause)
+            {
+                view.pending = Pending::Pausing as u32;
+                view.menu_command_count = 0;
+            }
         }
 
         if let Some(io) = &self.sdl {
@@ -1602,6 +1640,67 @@ mod tests {
         );
     }
 
+    fn check_disconnect_pause(io: DesktopIo) -> DesktopIo {
+        use Presence::{Auto, Connected, Empty};
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+        extern "C" fn no_wake(_: *mut std::ffi::c_void) {}
+        let mut player = Player::new(FrameReady {
+            context: std::ptr::null_mut(),
+            notify: no_wake,
+        })
+        .unwrap();
+        let joysticks = io.sdl.joystick().unwrap();
+        player.sdl = Some(io);
+        // Inspect the exact requests at the worker boundary.
+        let (send, requests) = mpsc::channel();
+        let worker = player.requests.replace(send);
+        let attach = || {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        .name("Pinch64 disconnect test")
+                        .joystick_type(JoystickType::Gamepad)
+                        .with_buttons([Button::South]),
+                )
+                .unwrap()
+        };
+        for (enabled, first, second, pair, pause) in [
+            (false, Auto, Auto, false, false),
+            (true, Empty, Auto, false, false),
+            (true, Auto, Connected, false, false),
+            (true, Auto, Auto, true, false),
+            (true, Connected, Empty, true, true),
+            (true, Auto, Auto, false, true),
+        ] {
+            player.exchange.output.lock().unwrap().phase = Phase::Home;
+            player.poll(true, |_| {});
+            player.set_pause_on_disconnect(enabled);
+            player.set_presence(0, first);
+            player.set_presence(1, second);
+            let primary = attach();
+            let other = pair.then(attach);
+            player.exchange.output.lock().unwrap().phase = Phase::Playing;
+            player.set_pause_on_disconnect(!enabled);
+            player.poll(true, |view| assert_eq!(view.pause_on_disconnect, enabled));
+            assert!(player.gamepad_name(0).is_some());
+            drop(primary);
+            player.poll(true, |view| {
+                assert_eq!(view.missing_gamepads, 1);
+                assert_eq!(view.pending == Pending::Pausing as u32, pause);
+            });
+            assert_eq!(matches!(requests.try_recv(), Ok(Action::Pause)), pause);
+            // Simulate a completed resume without reconnecting.
+            player.exchange.output.lock().unwrap().pending = Pending::None;
+            player.poll(true, |_| {});
+            assert!(requests.try_recv().is_err());
+            drop(other);
+            player.exchange.output.lock().unwrap().phase = Phase::Home;
+            player.poll(true, |_| {});
+        }
+        player.requests = worker;
+        player.sdl.take().unwrap()
+    }
+
     fn check_gameplay_stick_range(io: &mut DesktopIo) {
         use sdl3::gamepad::Axis;
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
@@ -1930,7 +2029,7 @@ mod tests {
             &sdl3::hint::Hint::Override,
         ));
         let buffer = Arc::new(AudioBuffer::default());
-        let mut io = DesktopIo::new().unwrap();
+        let mut io = check_disconnect_pause(DesktopIo::new().unwrap());
         check_gameplay_stick_range(&mut io);
         check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));

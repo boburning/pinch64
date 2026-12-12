@@ -39,8 +39,24 @@ ApplicationWindow {
     property Item focusRestoreTarget: null
     property bool gameSetupOpen: false
     property string setupFeedback: ""
-    readonly property string setupValues: JSON.stringify([player.expansionRequested, player.presence, player.requestedPaks])
+    readonly property string setupValues: JSON.stringify([player.pauseOnDisconnect, player.expansionRequested, player.presence, player.requestedPaks])
     onSetupValuesChanged: setupFeedback = ""
+
+    component SetupToggle: Basic.CheckBox {
+        id: toggle
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        enabled: window.canOpen
+        contentItem: Basic.Label {
+            leftPadding: toggle.mirrored ? 0 : toggle.indicator.width + toggle.spacing
+            rightPadding: toggle.mirrored ? toggle.indicator.width + toggle.spacing : 0
+            text: toggle.text
+            font: toggle.font
+            color: Theme.text
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.Wrap
+        }
+    }
 
     component PortChoice: Basic.ComboBox {
         id: field
@@ -730,7 +746,7 @@ ApplicationWindow {
 
         function revealFocusedAction() {
             const focused = window.activeFocusItem
-            if (window.home && [openButton, gameSetupButton, expansionPak, slot1.mode, slot1.control, slot2.mode, slot2.control,
+            if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
                                 slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, importCardButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
@@ -822,24 +838,19 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             spacing: 0
-                            CheckBox {
+                            SetupToggle {
                                 id: expansionPak
                                 objectName: "expansionPak"
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
                                 text: qsTr("Use Expansion Pak (8 MB)")
-                                enabled: window.canOpen
-                                checked: player.expansionRequested
-                                onToggled: player.expansionRequested = checked
-                                contentItem: Label {
-                                    leftPadding: expansionPak.mirrored ? 0 : expansionPak.indicator.width + expansionPak.spacing
-                                    rightPadding: expansionPak.mirrored ? expansionPak.indicator.width + expansionPak.spacing : 0
-                                    text: expansionPak.text
-                                    font: expansionPak.font
-                                    color: Theme.text
-                                    verticalAlignment: Text.AlignVCenter
-                                    wrapMode: Text.Wrap
-                                }
+                                checked: window.player.expansionRequested
+                                onToggled: window.player.expansionRequested = checked
+                            }
+                            SetupToggle {
+                                id: disconnectPause
+                                objectName: "disconnectPause"
+                                text: qsTr("Pause if the gamepad on port 1 disconnects during solo play")
+                                checked: window.player.pauseOnDisconnect
+                                onToggled: window.player.pauseOnDisconnect = checked
                             }
                             Basic.Label {
                                 Layout.fillWidth: true
@@ -1109,6 +1120,15 @@ ApplicationWindow {
                     Accessible.role: Accessible.Paragraph
                 }
                 Label {
+                    Layout.fillWidth: true
+                    visible: window.player.phase === PlayerModel.Paused && window.player.pauseOnDisconnect
+                        && window.player.presence[0] !== PlayerModel.Empty && (window.player.missingGamepads & 1) !== 0
+                    text: qsTr("Gamepad 1 disconnected. Open Controllers to reconnect or resume with the keyboard.")
+                    color: Theme.text
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                Basic.Label {
                     Layout.fillWidth: true
                     visible: player.problem.length > 0
                     text: player.problem
