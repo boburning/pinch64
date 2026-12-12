@@ -123,10 +123,10 @@ fn build(parts: Parts) -> Vec<u8> {
 /// `build`, with the Pak and rumble frames addressed to controller
 /// `channel + 1`.
 fn build_on(parts: Parts, channel: usize) -> Vec<u8> {
-    build_guest(parts, channel, AUDIO_FRAMES)
+    build_guest(parts, channel, AUDIO_FRAMES, false)
 }
 
-fn build_guest(parts: Parts, channel: usize, audio_frames: u32) -> Vec<u8> {
+fn build_guest(parts: Parts, channel: usize, audio_frames: u32, repeat_pak: bool) -> Vec<u8> {
     let mut code = Vec::new();
     if parts.count {
         code.extend([
@@ -203,7 +203,15 @@ fn build_guest(parts: Parts, channel: usize, audio_frames: u32) -> Vec<u8> {
         code.extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
     }
     if parts.pak {
+        let start = code.len();
         code.extend(count_pak(channel as u32));
+        if repeat_pak {
+            // Leave idle SI time between counter transactions. Branch back
+            // to the next Identify without repeating the SRAM boot count.
+            code.extend([0x3c0c_0004, 0x258c_ffff, 0x1580_fffe, 0]);
+            let offset = (start as i16 - code.len() as i16 - 1) as u16;
+            code.extend([0x1000_0000 | u32::from(offset), 0]);
+        }
     }
     if parts.ports {
         code.extend(pif_exchange(PAK_FRAMES));
@@ -558,6 +566,7 @@ const ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
 const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
 const ENVIRONMENT_SET_SYSTEM_AV_INFO: c_uint = 32;
 const ENVIRONMENT_GET_VARIABLE: c_uint = 15;
+const ENVIRONMENT_GET_VARIABLE_UPDATE: c_uint = 17;
 const ENVIRONMENT_SET_VARIABLES: c_uint = 16;
 const ENVIRONMENT_GET_RUMBLE_INTERFACE: c_uint = 23;
 const RUMBLE_STRONG: c_uint = 0;
@@ -617,6 +626,8 @@ struct Variable {
     value: *const c_char,
 }
 
+// None declines the query, deliberately leaving a true value behind.
+static OPTION_UPDATE: Mutex<Option<bool>> = Mutex::new(None);
 /// The values this frontend gives the core's Pak options, by port, if any.
 static PAK_OPTION: Mutex<[Option<&'static std::ffi::CStr>; 4]> = Mutex::new([None; 4]);
 /// The value this frontend gives the core's Expansion Pak option, if any.
@@ -760,6 +771,21 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 }
             }
             true
+        }
+        ENVIRONMENT_GET_VARIABLE_UPDATE => {
+            let mut update = OPTION_UPDATE.lock().unwrap();
+            // SAFETY: libretro supplies a writable bool. Re-enter the memory
+            // query to ensure option polling does not hold the session lock.
+            unsafe {
+                *data.cast::<bool>() = update.unwrap_or(true);
+                let _ = retro_get_memory_size(MEMORY_SAVE_RAM);
+            }
+            if update.is_some() {
+                *update = Some(false);
+                true
+            } else {
+                false
+            }
         }
         ENVIRONMENT_GET_VARIABLE => {
             // SAFETY: the core passes a writable `retro_variable` with a
@@ -1623,6 +1649,7 @@ struct PakCore(Core);
 
 impl Drop for PakCore {
     fn drop(&mut self) {
+        *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
         *OFFER_RUMBLE.lock().unwrap() = false;
     }
@@ -1640,19 +1667,19 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
         [
             (
                 "pinch64_pak1".to_owned(),
-                "Controller 1 Pak (applies at reset); memory|rumble|none".to_owned()
+                "Controller 1 Pak (remove via none); memory|rumble|none".to_owned()
             ),
             (
                 "pinch64_pak2".to_owned(),
-                "Controller 2 Pak (applies at reset); none|memory|rumble".to_owned()
+                "Controller 2 Pak (remove via none); none|memory|rumble".to_owned()
             ),
             (
                 "pinch64_pak3".to_owned(),
-                "Controller 3 Pak (applies at reset); none|memory|rumble".to_owned()
+                "Controller 3 Pak (remove via none); none|memory|rumble".to_owned()
             ),
             (
                 "pinch64_pak4".to_owned(),
-                "Controller 4 Pak (applies at reset); none|memory|rumble".to_owned()
+                "Controller 4 Pak (remove via none); none|memory|rumble".to_owned()
             ),
             (
                 "pinch64_expansion_pak".to_owned(),
@@ -1660,6 +1687,96 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             ),
         ]
     );
+}
+
+fn change_option(port: usize, value: &'static std::ffi::CStr) {
+    PAK_OPTION.lock().unwrap()[port] = Some(value);
+    *OPTION_UPDATE.lock().unwrap() = Some(true);
+}
+
+#[test]
+fn live_pak_removal_and_reinsertion_keep_each_card_and_the_running_game() {
+    for port in 0..4 {
+        let rom = build_guest(
+            Parts {
+                count: true,
+                fill: false,
+                pak: true,
+                rumble: false,
+                ports: false,
+                audio: false,
+                replay: false,
+            },
+            port,
+            AUDIO_FRAMES,
+            true,
+        );
+        let mut choices = [Some(c"none"); 4];
+        choices[port] = Some(c"memory");
+        let mut core = load_with_paks(choices, &rom);
+        let address = core.0.address();
+        core.0.set_first_word(41);
+        let at = PAK_COUNTER + port * PAK.len();
+        core.0.save_ram()[PAKS].fill(0x42);
+        core.0.run(RUNS);
+        let first = core.0.save_ram()[at];
+        assert!(first > 0x42);
+
+        change_option(port, c"none");
+        core.0.run(RUNS);
+        let removed = core.0.save_ram().to_vec();
+        assert!(removed[at] >= first);
+        core.0.run(RUNS);
+        assert_eq!(core.0.save_ram(), removed);
+        change_option(port, c"memory");
+        core.0.run(RUNS);
+        let resumed = core.0.save_ram()[at];
+        assert!(resumed > removed[at]);
+        assert_eq!(core.0.first_word(), 42);
+        assert_eq!(core.0.address(), address);
+        let mut expected = vec![0x42; PAKS.len()];
+        expected[at - PAKS.start..][..32].fill(0);
+        expected[at - PAKS.start] = resumed;
+        assert_eq!(core.0.save_ram()[PAKS], expected);
+    }
+}
+
+#[test]
+fn live_pak_changes_require_explicit_removal_and_retry_a_refused_motor_stop() {
+    let core = load_with_pak(Some(c"rumble"), &rumbler());
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON]);
+    *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+        accepts_legacy: true,
+        ..MessageFrontend::default()
+    });
+    change_option(0, c"unknown");
+    core.0.run(1);
+    assert!(
+        MESSAGES
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .commands
+            .is_empty()
+    );
+    change_option(0, c"memory");
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON]);
+    {
+        let messages = MESSAGES.lock().unwrap();
+        let notices = &messages.as_ref().unwrap().notifications;
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].text.contains("none"));
+    }
+    *REFUSE_RUMBLE.lock().unwrap() = Some(OFF);
+    change_option(0, c"none");
+    core.0.run(1);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    *REFUSE_RUMBLE.lock().unwrap() = None;
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF, OFF]);
 }
 
 #[test]
@@ -1675,7 +1792,7 @@ fn a_rumble_pak_vibrates_controller_1_while_the_guest_runs_its_motor() {
     assert_eq!(rumble_calls(), [ON, OFF]);
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON, OFF, ON]);
-    // A Pak choice changed during play applies at the next reset.
+    // With no update support a changed choice waits for reset.
     PAK_OPTION.lock().unwrap()[0] = Some(c"none");
     core.0.run(RUNS);
     assert_eq!(rumble_calls().len(), 3);
@@ -1858,7 +1975,7 @@ fn a_rumble_pak_in_controller_2_vibrates_that_controller() {
     assert_eq!(rumble_calls(), [ON_2, OFF_2]);
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON_2, OFF_2, ON_2]);
-    // Taking the Pak out applies at the next reset.
+    // With no update support removal waits for reset.
     PAK_OPTION.lock().unwrap()[1] = Some(c"none");
     core.0.run(RUNS);
     assert_eq!(rumble_calls().len(), 3);
@@ -2485,6 +2602,7 @@ fn declined_audio_drops_only_that_runs_pcm() {
         },
         0,
         1024, // Play across several fields, with a rate change in flight.
+        false,
     );
     let reference: Vec<_> = {
         let core = Core::load(&rom).unwrap();
@@ -2658,6 +2776,7 @@ impl Core {
         *HELD.lock().unwrap() = [0; 4];
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
         *EXPANSION_OPTION.lock().unwrap() = None;
+        *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
@@ -2753,7 +2872,10 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
     assert_eq!(core.first_word(), 41, "the guest leaves the N64 save");
     // A console reset keeps the Game Boy cartridge and its RAM, whatever
     // controller 1's Pak option says.
-    *PAK_OPTION.lock().unwrap() = [Some(c"rumble"), None, None, None];
+    change_option(0, c"rumble");
+    core.run(1);
+    assert_eq!(core.game_boy_save()[0], 6);
+    *OPTION_UPDATE.lock().unwrap() = None;
     core.reset();
     // Later tests expect the default options.
     *PAK_OPTION.lock().unwrap() = [None; 4];
