@@ -57,9 +57,13 @@ PlayerModel::PlayerModel(QString profile, QString brand)
     : m_player(pinch_player_create(this, &PlayerModel::scheduleFrame), pinch_player_destroy),
       m_keyboard(profile), m_profile(std::move(profile)), m_brand(std::move(brand))
 {
-    if (m_player && !pinch_pad_load(m_player.get(), borrowed(m_profile.toUtf8())))
-        m_padWarning = tr("Pinch64 used default buttons at startup. Check gamepads.bin in the profile folder.");
     if (m_player) {
+        QStringList warnings;
+        if (!pinch_stick_load(m_player.get(), borrowed(m_profile.toUtf8())))
+            warnings.append(tr("Using default stick settings. Check sticks.bin in the profile folder."));
+        if (!pinch_pad_load(m_player.get(), borrowed(m_profile.toUtf8())))
+            warnings.append(tr("Using default buttons. Check gamepads.bin in the profile folder."));
+        m_padWarning = warnings.join(QLatin1Char(' '));
         if (!pinch_setup_load(m_player.get(), borrowed(m_profile.toUtf8())))
             m_setupWarning = tr("Using built-in game setup. Check setup.bin in the profile folder and restart before saving defaults.");
         poll(false);
@@ -361,6 +365,27 @@ void PlayerModel::setExpansionRequested(bool requested)
 QList<int> PlayerModel::presence() const
 {
     return {std::begin(m_view.presence), std::end(m_view.presence)};
+}
+
+int PlayerModel::stickValue(int port, bool full) const
+{
+    return m_player && port >= 0 && port < 4
+        ? pinch_stick_value(m_player.get(), std::size_t(port), full) : -1;
+}
+
+QString PlayerModel::changeStick(int port, int dead, int full)
+{
+    if (!m_player || port < 0 || port >= 4 || dead < 0 || dead > 127 || full < 0 || full > 127)
+        return tr("Choose valid stick settings.");
+    const auto result = pinch_stick_change(m_player.get(), borrowed(m_profile.toUtf8()),
+        std::size_t(port), std::uint8_t(dead), std::uint8_t(full));
+    switch (result) {
+    case PinchKeyChange::Saved: return {};
+    case PinchKeyChange::Invalid: return tr("Pause the game and choose valid stick settings.");
+    case PinchKeyChange::Unsynced: return tr("Stick changed, but saving couldn’t be confirmed. Try again.");
+    case PinchKeyChange::Failed: return tr("Stick unchanged. Check the profile folder and any other open windows.");
+    }
+    return tr("Couldn’t change the stick.");
 }
 
 int PlayerModel::padSource(int port, int action) const

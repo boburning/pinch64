@@ -392,6 +392,14 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     player.controllerCommand(PlayerModel::NextControl);
     padFocus(QStringLiteral("gamepadPort2"));
     player.controllerCommand(PlayerModel::ActivateControl);
+    padFocus(QStringLiteral("stickDeadZone"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("stickFullTravel"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("resetStick"));
+    player.controllerCommand(PlayerModel::NextControl);
     padFocus(QStringLiteral("gamepadBinding0"));
     player.controllerCommand(PlayerModel::ActivateControl);
     padFocus(QStringLiteral("gamepadSource0"));
@@ -402,12 +410,23 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.padSource(1, 0), 1);
     QCOMPARE(player.padSource(1, 1), 0);
     QCOMPARE(player.padSource(0, 0), 0);
+    QCOMPARE(player.stickValue(0, false), 12);
+    QCOMPARE(player.stickValue(0, true), 127);
+    QCOMPARE(player.stickValue(1, false), 24);
+    QCOMPARE(player.stickValue(1, true), 111);
+    QVERIFY(!player.changeStick(1, 256, 127).isEmpty());
     {
         PlayerModel reopened(profile.path(), {});
+        QCOMPARE(reopened.stickValue(1, false), 24);
+        QCOMPARE(reopened.stickValue(1, true), 111);
+        QVERIFY(!reopened.changeStick(1, 12, 127).isEmpty());
         QCOMPARE(reopened.padSource(1, 0), 1);
         QCOMPARE(reopened.padSource(1, 1), 0);
         QVERIFY(!reopened.resetPad(1).isEmpty()); // Home cannot edit a playing profile.
     }
+    player.controllerCommand(PlayerModel::PreviousControl);
+    player.controllerCommand(PlayerModel::PreviousControl);
+    player.controllerCommand(PlayerModel::PreviousControl);
     player.controllerCommand(PlayerModel::PreviousControl);
     player.controllerCommand(PlayerModel::PreviousControl);
     padFocus(QStringLiteral("resetGamepadButtons"));
@@ -418,6 +437,15 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     player.controllerCommand(PlayerModel::ActivateControl);
     padFocus(QStringLiteral("resetGamepadButtons"));
     QCOMPARE(player.padSource(1, 0), 0);
+    QCOMPARE(player.stickValue(1, false), 24);
+    player.controllerCommand(PlayerModel::NextControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    padFocus(QStringLiteral("resetStick"));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QCOMPARE(player.stickValue(1, false), 12);
+    QCOMPARE(player.stickValue(1, true), 127);
     QTest::keyClick(window, Qt::Key_Escape);
     padFocus(QStringLiteral("gamepadPort2"));
     player.controllerCommand(PlayerModel::TogglePause);

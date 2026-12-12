@@ -1207,7 +1207,7 @@ ApplicationWindow {
                     PlayerButton {
                         id: gamepadButtonsButton
                         objectName: "gamepadButtonsButton"
-                        text: qsTr("Gamepad buttons…")
+                        text: qsTr("Gamepad controls…")
                         visible: resumeButton.visible
                         enabled: !window.busy
                         onClicked: gamepadDialog.open()

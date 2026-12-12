@@ -14,6 +14,7 @@ use pinch64_host::{
     Renderer, pace_for,
 };
 use pinch64_sdl::setup::Setup;
+use pinch64_sdl::stick_settings::Settings as StickSettings;
 use pinch64_sdl::{gamepad, input, pad_bindings::Bindings as PadBindings};
 use sdl3::event::Event;
 use sdl3::gamepad::{Button, Gamepad};
@@ -330,6 +331,7 @@ struct Exchange {
 
 #[derive(Clone, Copy, Default)]
 struct InputSample {
+    sticks: StickSettings,
     keyboard: ControllerState,
     gamepads: Ports,
 }
@@ -346,7 +348,10 @@ impl InputSample {
             } else {
                 ControllerState::default()
             };
-            Some(gamepad::gameplay(pad.unwrap_or_default(), keyboard))
+            Some(
+                self.sticks
+                    .gameplay(port, pad.unwrap_or_default(), keyboard),
+            )
         })
     }
 }
@@ -457,6 +462,14 @@ impl Player {
         };
         self.saved_setup = Some(setup);
         result
+    }
+
+    pub(crate) fn sticks(&self) -> StickSettings {
+        self.exchange.input.lock().unwrap().sticks
+    }
+
+    pub(crate) fn set_sticks(&mut self, settings: StickSettings) {
+        self.exchange.input.lock().unwrap().sticks = settings;
     }
 
     pub(crate) fn can_edit_pad(&self) -> bool {
@@ -1618,6 +1631,7 @@ mod tests {
             ..neutral
         };
         let sample = InputSample {
+            sticks: StickSettings::default(),
             keyboard: ControllerState {
                 buttons: 0x8000,
                 ..neutral
@@ -1770,6 +1784,26 @@ mod tests {
                 state(0, 0, 0),
             ]
         );
+
+        pads[0].set_virtual_axis(0, 20 * 256).unwrap();
+        pads[1].set_virtual_axis(1, 0).unwrap();
+        pads[1].set_virtual_axis(0, 95 * 256).unwrap();
+        let ports = io.pump(None, false, None, true).0;
+        assert_eq!(gameplay(ports)[0], state(6, 0, 0x8000));
+        assert_eq!(gameplay(ports)[1], state(61, 0, 0));
+        let adjusted = InputSample {
+            sticks: StickSettings::default()
+                .with(0, 24, 127)
+                .unwrap()
+                .with(1, 12, 95)
+                .unwrap(),
+            gamepads: ports,
+            ..InputSample::default()
+        }
+        .gameplay([Presence::Auto; 4]);
+        assert_eq!(adjusted[0], state(0, 0, 0x8000));
+        assert_eq!(adjusted[1], state(85, 0, 0));
+        assert_eq!(adjusted[2..], gameplay(ports)[2..]);
 
         for pad in &pads {
             for axis in axes {

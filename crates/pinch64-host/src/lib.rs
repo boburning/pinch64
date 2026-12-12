@@ -32,7 +32,7 @@ pub use cartridge::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
     CartridgeSnapshot, ControllerPak, GUEST_TICKS_PER_SECOND, Halt, LaunchHardware, RestoreError,
 };
-pub use input::gameplay_input;
+pub use input::{StickTravel, gameplay_input};
 pub use pacing::{PaceDecision, Pacer, pace_for};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,

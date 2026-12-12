@@ -11,5 +11,6 @@ pub mod keyboard;
 pub mod pad_bindings;
 pub mod setup;
 mod sound;
+pub mod stick_settings;
 
 pub use sound::{HostAudio, QueuePlan, Sound};
