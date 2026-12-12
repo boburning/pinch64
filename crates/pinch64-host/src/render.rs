@@ -161,12 +161,11 @@ impl Renderer {
         let mut renderer = Self::with_rdram_bytes(rdram_bytes).map_err(RenderError::Renderer)?;
         let mut upload = Vec::new();
         if state.tmem.iter().any(|&byte| byte != 0) {
-            renderer
-                .rdp
-                .rdram()
-                .map_err(RenderError::Renderer)?
+            let mut access = renderer.rdp.rdram().map_err(RenderError::Renderer)?;
+            access
                 .write(0, &state.tmem[..])
                 .expect("TMEM fits in RDRAM");
+            access.finish().map_err(RenderError::Renderer)?;
             let size_recorded = state
                 .commands
                 .iter()
@@ -239,19 +238,19 @@ impl Renderer {
         }
         if !std::mem::take(&mut self.synced) {
             // The renderer's contents are unknown: send everything.
-            self.rdp
-                .rdram()
-                .map_err(RenderError::Renderer)?
+            let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+            access
                 .write(0, &self.scratch)
                 .expect("renderer RDRAM has the machine's size");
+            access.finish().map_err(RenderError::Renderer)?;
             self.rdram.copy_from_slice(&self.scratch);
             self.rdp
                 .set_hidden_rdram(&self.hidden_scratch)
                 .map_err(RenderError::Renderer)?;
             self.hidden.copy_from_slice(&self.hidden_scratch);
-            self.synced = true;
             #[cfg(debug_assertions)]
             self.check_synced(machine)?;
+            self.synced = true;
             return Ok(());
         }
         let mut runs = Vec::new();
@@ -265,10 +264,13 @@ impl Renderer {
         }
         if !runs.is_empty() {
             let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
-            for run in runs {
+            for run in &runs {
                 access
                     .write(run.start, &self.scratch[run.clone()])
                     .expect("renderer RDRAM has the machine's size");
+            }
+            access.finish().map_err(RenderError::Renderer)?;
+            for run in runs {
                 self.rdram[run.clone()].copy_from_slice(&self.scratch[run]);
             }
         }
@@ -287,9 +289,9 @@ impl Renderer {
                 self.hidden[span.clone()].copy_from_slice(&self.hidden_scratch[span]);
             }
         }
-        self.synced = true;
         #[cfg(debug_assertions)]
         self.check_synced(machine)?;
+        self.synced = true;
         Ok(())
     }
 
@@ -302,11 +304,11 @@ impl Renderer {
         assert!(machine.read_rdram_for_rdp(0, &mut expected));
         assert!(machine.read_hidden_rdram_for_rdp(0, &mut expected_hidden));
         let mut rdram = vec![0; self.rdram.len()];
-        self.rdp
-            .rdram()
-            .map_err(RenderError::Renderer)?
+        let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+        access
             .read(0, &mut rdram)
             .expect("renderer RDRAM has the machine's size");
+        access.finish().map_err(RenderError::Renderer)?;
         let hidden = self.rdp.hidden_rdram().map_err(RenderError::Renderer)?;
         assert!(
             rdram == expected && hidden == expected_hidden,
@@ -383,14 +385,13 @@ impl Renderer {
         machine: &mut Machine,
         targets: Vec<Range<usize>>,
     ) -> Result<(), RenderError> {
-        {
-            let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
-            for range in &targets {
-                access
-                    .read(range.start, &mut self.scratch[range.clone()])
-                    .expect("targets lie within RDRAM");
-            }
+        let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+        for range in &targets {
+            access
+                .read(range.start, &mut self.scratch[range.clone()])
+                .expect("targets lie within RDRAM");
         }
+        access.finish().map_err(RenderError::Renderer)?;
         for range in &targets {
             let values = hidden_range(range);
             self.rdp
@@ -476,11 +477,11 @@ impl Renderer {
     #[cfg(debug_assertions)]
     fn check_targets(&mut self, targets: &[Range<usize>]) -> Result<(), RenderError> {
         let mut rdram = vec![0; self.rdram.len()];
-        self.rdp
-            .rdram()
-            .map_err(RenderError::Renderer)?
+        let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+        access
             .read(0, &mut rdram)
             .expect("renderer RDRAM has the machine's size");
+        access.finish().map_err(RenderError::Renderer)?;
         let mut hidden = self.rdp.hidden_rdram().map_err(RenderError::Renderer)?;
         for range in targets {
             rdram[range.clone()].copy_from_slice(&self.rdram[range.clone()]);

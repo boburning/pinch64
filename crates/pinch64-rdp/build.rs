@@ -93,6 +93,8 @@ fn main() {
     stage_granite(&upstream.join("vulkan"), &granite);
     apply_patches(&manifest, &granite, "-p2", &granite_patches);
 
+    apply_patches(&manifest, &staging, "-p1", &["native/host-flush.patch"]);
+
     let upstream_renderer = upstream.join("parallel-rdp");
     let upstream_granite = upstream.join("vulkan");
     let upstream_volk = upstream.join("volk");

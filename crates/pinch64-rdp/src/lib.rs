@@ -357,9 +357,8 @@ impl Rdp {
     }
 
     /// Retires all submitted work, then grants host access to RDRAM in guest byte
-    /// order. Host writes are published to the renderer when the guard drops.
-    /// If publishing fails, the renderer stays in host-access state and rejects
-    /// every later call.
+    /// order. Use [`RdramAccess::finish`] to publish host writes and check the
+    /// result. Dropping the guard also attempts to publish the writes.
     pub fn rdram(&mut self) -> Result<RdramAccess<'_>, RdpError> {
         // SAFETY: `raw` is live.
         check(unsafe { ffi::p64_rdp_begin_host_access(self.raw.as_ptr()) })?;
@@ -370,7 +369,7 @@ impl Rdp {
         };
         Ok(RdramAccess {
             words,
-            raw: self.raw,
+            raw: Some(self.raw),
         })
     }
 
@@ -541,7 +540,7 @@ impl Drop for Rdp {
 /// representation stays private to this boundary.
 pub struct RdramAccess<'a> {
     words: &'a mut [u8],
-    raw: NonNull<ffi::Rdp>,
+    raw: Option<NonNull<ffi::Rdp>>,
 }
 
 // Upstream's buffers hold 32-bit words as the little-endian GPU and host see them;
@@ -619,15 +618,27 @@ impl RdramAccess<'_> {
         self.read(address, &mut bytes)?;
         Some(u16::from_be_bytes(bytes))
     }
+
+    /// Ends host access and publishes host writes to the renderer.
+    /// If publishing fails, the renderer stays in host-access state and rejects
+    /// further work.
+    pub fn finish(mut self) -> Result<(), RdpError> {
+        self.end_host_access()
+    }
+
+    fn end_host_access(&mut self) -> Result<(), RdpError> {
+        let Some(raw) = self.raw.take() else {
+            return Ok(());
+        };
+        // SAFETY: the renderer outlives this guard. Taking `raw` ensures that
+        // host access ends at most once, including when publishing fails.
+        check(unsafe { ffi::p64_rdp_end_host_access(raw.as_ptr()) })
+    }
 }
 
 impl Drop for RdramAccess<'_> {
     fn drop(&mut self) {
-        // SAFETY: the renderer outlives this guard, which holds its `&mut` borrow.
-        let status = unsafe { ffi::p64_rdp_end_host_access(self.raw.as_ptr()) };
-        // A failure leaves the shim in host-access state, so every later command is
-        // rejected rather than racing the host write.
-        debug_assert_eq!(status, ffi::OK);
+        let _ = self.end_host_access();
     }
 }
 
