@@ -59,6 +59,19 @@ impl ControllerPak {
         }
     }
 
+    // A restore can rewind mutable memory and protocol state. It cannot
+    // insert a different device or replace a Transfer Pak's cartridge.
+    pub(super) fn same_hardware(&self, other: &Self) -> bool {
+        match (&self.kind, &other.kind) {
+            (Kind::Memory(_), Kind::Memory(_)) | (Kind::Rumble { .. }, Kind::Rumble { .. }) => true,
+            (Kind::Transfer(a), Kind::Transfer(b)) => {
+                a.cartridge().map(GameBoyCartridge::rom_sha256)
+                    == b.cartridge().map(GameBoyCartridge::rom_sha256)
+            }
+            _ => false,
+        }
+    }
+
     /// Its controller lost or gained power: the accessory reports its
     /// insertion again, a Rumble Pak's motor stops and a Transfer Pak
     /// powers down.

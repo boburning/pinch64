@@ -174,6 +174,8 @@ pub enum RestoreError {
     OtherCartridge,
     /// The snapshot was taken with other launch hardware.
     OtherHardware,
+    /// A Pak type or inserted Game Boy ROM differs on at least one port.
+    OtherAccessories,
     /// The snapshot and session differ in whether a renderer is configured.
     OtherRenderer,
     /// The current renderer could not provide its continuation for recovery.
@@ -208,6 +210,9 @@ impl std::fmt::Display for RestoreError {
             Self::OtherHardware => {
                 formatter.write_str("the state was saved with other console hardware")
             }
+            Self::OtherAccessories => formatter.write_str(
+                "the state requires the same Paks and Game Boy cartridges on each port",
+            ),
             Self::OtherRenderer => formatter.write_str(
                 "the state was saved with the RDP renderer attached in one session and not the other",
             ),
@@ -780,8 +785,10 @@ impl CartridgeSession {
     }
 
     /// Restore a [`Self::snapshot`] of a session of the same cartridge and
-    /// launch hardware, clearing a halt. An attached renderer is rebuilt from
-    /// the machine's RDP state and the saved continuation. The rebuilt
+    /// launch hardware, Pak types and Game Boy ROMs, clearing a halt.
+    /// Adapters must also check their own storage bindings before restore.
+    /// An attached renderer is rebuilt from the machine's RDP state and
+    /// the saved continuation. The rebuilt
     /// renderer produces its next frame at the next field start. On failure
     /// the current machine, media and last frame are retained. If the
     /// current renderer also cannot be rebuilt, guest execution halts.
@@ -807,6 +814,9 @@ impl CartridgeSession {
         }
         if snapshot.hardware != self.hardware {
             return Err(RestoreError::OtherHardware);
+        }
+        if !snapshot.machine.matches_cartridge_paks(&self.machine) {
+            return Err(RestoreError::OtherAccessories);
         }
         if snapshot.rendered() != self.renderer_attached() {
             return Err(RestoreError::OtherRenderer);
