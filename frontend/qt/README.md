@@ -170,9 +170,9 @@ If a callback write fails or SDL reports loss of the last playback
 endpoint, the player drops queued PCM and checks for a usable output once
 per second while the game stays open. SDL handles migration between live
 outputs. If PulseAudio retains a removed output alongside other sinks,
-the player allows one second for migration before reconnecting. Failed
-PulseAudio and ALSA opens also retry driver selection so an unavailable
-fallback cannot prevent recovery when the service returns.
+the player allows one second for migration before reconnecting. On Linux,
+failed playback opens retry driver selection so an empty PipeWire server
+or unusable ALSA fallback cannot prevent recovery when PulseAudio returns.
 
 The worker also owns the shared cartridge session, host pacing,
 renderer and ordinary cartridge save.

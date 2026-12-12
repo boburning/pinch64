@@ -357,14 +357,10 @@ impl DeviceOutput {
 
     fn open(&mut self) {
         self.try_open();
-        // A failed ALSA fallback can otherwise pin us to that driver
-        // after Pulse returns. Let SDL select again on the next retry.
-        if self.stream.is_none()
-            && self
-                .subsystem
-                .as_ref()
-                .is_some_and(|audio| matches!(audio.current_audio_driver(), "pulseaudio" | "alsa"))
-        {
+        // Linux can fall back to an empty PipeWire server or an unusable
+        // ALSA default while Pulse is down. Let SDL select again after
+        // unsuccessful opens, including drivers with no endpoints.
+        if cfg!(target_os = "linux") && self.stream.is_none() {
             self.subsystem = None;
         }
         self.retry_at = Instant::now() + Duration::from_secs(1);

@@ -112,6 +112,30 @@ impl DeviceOutput {
         let deadline = self.retry_at;
         assert!(deadline >= before + Duration::from_secs(1));
         assert!(deadline <= Instant::now() + Duration::from_secs(1));
+        #[cfg(target_os = "linux")]
+        let deadline = {
+            // Initialization succeeds, but a directory cannot take PCM.
+            // Retaining this fallback would prevent switching to dummy.
+            for (name, value) in [
+                ("SDL_AUDIO_DISK_OUTPUT_FILE", "."),
+                ("SDL_AUDIO_DRIVER", "disk"),
+            ] {
+                assert!(sdl3::hint::set_with_priority(
+                    name,
+                    value,
+                    &sdl3::hint::Hint::Override
+                ));
+            }
+            self.subsystem = Some(sdl.audio().unwrap());
+            assert_eq!(
+                self.subsystem.as_ref().unwrap().current_audio_driver(),
+                "disk"
+            );
+            self.poll(sdl, deadline);
+            assert!(self.subsystem.is_none());
+            assert!(!self.buffer.available());
+            self.retry_at
+        };
         assert!(sdl3::hint::set_with_priority(
             "SDL_AUDIO_DRIVER",
             "dummy",
