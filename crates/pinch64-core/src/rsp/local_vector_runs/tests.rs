@@ -235,6 +235,27 @@ fn local_vector_run_reads_live_words_across_imem_wrap() {
 }
 
 #[test]
+fn replacing_a_refused_load_leaves_no_late_result() {
+    const REFUSED_LWL: u32 = 0x8801_0000;
+    let mut rsp = load(&[REFUSED_LWL, 0x0021_1021]); // addu r2, r1, r1.
+    rsp.registers[1] = 13;
+    assert_eq!(
+        rsp.cpu_clock_tick(&mut NoLocalDpc),
+        Err(ExecutionExit::RspUnsupportedInstruction {
+            pc: 0,
+            word: REFUSED_LWL,
+        })
+    );
+    assert!(rsp.cpu_clock_tick_pending());
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0)); // NOP.
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+    assert_eq!(rsp.pc, 4);
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+    assert_eq!(rsp.pc, 8);
+    assert_eq!(rsp.registers[2], 26);
+}
+
+#[test]
 fn local_vector_run_commits_partial_pipeline_history_after_a_paid_wait() {
     use crate::rsp_pipeline::Pipeline;
 
