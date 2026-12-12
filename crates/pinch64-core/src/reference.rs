@@ -2448,11 +2448,7 @@ impl Machine {
         {
             return None;
         }
-        // With no selected device the address latch supplies both halfwords.
-        let latched = u32::from(physical.0 as u16);
-        let word = (latched << 16) | latched;
-        pi.latch_pio(physical, word);
-        Some(word)
+        Some(pi.read_open_word(physical))
     }
 
     fn write_doubleword(
@@ -2597,7 +2593,7 @@ impl Machine {
         let cartridge_pio = self.cartridge.is_some()
             && (Pi::cartridge_pio_word(bus_word)
                 || Pi::sram_pio_word(bus_word, save)
-                || Pi::empty_save_pio_word(bus_word, save));
+                || Pi::ignored_save_pio_word(bus_word, save));
         if WIDTH == 8
             && !mapped.cached
             && (cartridge_pio || self.uses_rcp_word_lanes(mapped.physical))

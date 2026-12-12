@@ -144,7 +144,19 @@ impl Flash {
         (offset < FLASH_BYTES).then_some(offset)
     }
 
+    // The byte-indexed chip drives zero beyond its array in Read Array
+    // mode (pinned ares flash.cpp:104-115). Other modes decode their
+    // own addresses. Do not extend the DMA or command aperture.
+    pub(crate) fn array_tail_word(&self, address: PhysicalAddress) -> bool {
+        (BASE + FLASH_BYTES as u32..=crate::cartridge::CARTRIDGE_ROM_BASE - 4).contains(&address.0)
+            && self.model == Model::Matsushita
+            && matches!(self.mode, Mode::Array)
+    }
+
     pub(crate) fn read_word(&mut self, address: PhysicalAddress) -> Option<u32> {
+        if self.array_tail_word(address) {
+            return Some(0);
+        }
         let mut offset = Self::offset(address.0)?;
         if matches!(self.mode, Mode::Array) && self.model == Model::Mx29l1100 {
             if offset >= COMMAND {
@@ -481,6 +493,20 @@ impl Flash {
 #[cfg(test)]
 mod tests {
     use super::{FLASH_BYTES, Flash, GuestTime, PhysicalAddress};
+
+    #[test]
+    fn array_tail_is_limited_to_complete_matsushita_pio_words() {
+        let mut flash = Flash::new(super::Model::Matsushita, Box::new([0x55; FLASH_BYTES]));
+        assert_eq!(
+            flash.read_word(PhysicalAddress(0x0801_fffc)),
+            Some(0x5555_5555)
+        );
+        assert_eq!(flash.read_word(PhysicalAddress(0x0802_0000)), Some(0));
+        assert_eq!(flash.read_word(PhysicalAddress(0x0fff_fffc)), Some(0));
+        assert_eq!(flash.read_word(PhysicalAddress(0x0fff_fffe)), None);
+        let mut mx = Flash::new(super::Model::Mx29l1100, Box::new([0x55; FLASH_BYTES]));
+        assert_eq!(mx.read_word(PhysicalAddress(0x0804_002c)), None);
+    }
 
     #[test]
     fn mx_strobes_halfword_indices_but_streams_contiguous_bytes() {

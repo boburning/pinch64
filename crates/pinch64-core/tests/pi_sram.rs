@@ -1053,3 +1053,69 @@ fn unaligned_sram_writes_and_odd_reads_stay_refused() {
         assert_eq!(machine.state_digest(), before);
     }
 }
+
+#[test]
+fn linear_sram_probe_outside_the_chip_uses_the_pi_latch_without_aliasing() {
+    // SummerCart64's linear decoder selects neither port for high word
+    // 0804. Compare the same low offset in the selected 0800 window.
+    let cartridge = CartridgeImage::from_bytes(declared_sram_rom(&JUMP_TO_RDRAM, 0x60)).unwrap();
+    let mut machine = Machine::load_cartridge_test_program(cartridge, ENTRY).unwrap();
+    let program = [
+        0x3c08_a800, // t0 = SRAM
+        0x3c09_a460, // t1 = PI
+        0x3c0a_a804, // t2 = unselected
+        0x340b_1234,
+        0xad4b_0020, // key
+        0xad00_0020, // cannot reach the chip while busy
+        0x9d02_0020, // lwu v0, early read consumes the key
+        0x9d03_0020, // lwu v1, erased SRAM
+        0x9d44_002c, // lwu a0, idle version read
+        0x8d25_0004, // PI_CART_ADDR
+        0xad0b_0020, // write to actual SRAM
+        0x9d46_002c, // reading the hole consumes that store
+        0x9d07_0020, // key committed at original address
+    ];
+    start_rdram_program(&mut machine, &program);
+    run(&mut machine, program.len() as u64);
+    let cpu = machine.observe_cpu();
+    for (reg, expected) in [
+        (2, 0x1234),
+        (3, 0xffff_ffff),
+        (4, 0x002c_002c),
+        (5, 0x0804_0030),
+        (6, 0x1234),
+        (7, 0x1234),
+    ] {
+        assert_eq!(cpu.register(reg), Some(expected), "r{reg}");
+    }
+    let mut expected = vec![0xff; 128 * 1024];
+    expected[32..36].copy_from_slice(&[0, 0, 0x12, 0x34]);
+    assert_eq!(machine.cartridge_sram_bytes().unwrap(), expected);
+}
+
+#[test]
+fn a_pending_unselected_write_cannot_cover_a_partial_linear_sram_word() {
+    let cartridge = CartridgeImage::from_bytes(declared_sram_rom(&JUMP_TO_RDRAM, 0x60)).unwrap();
+    let mut machine = Machine::load_cartridge_test_program(cartridge, ENTRY).unwrap();
+    start_rdram_program(
+        &mut machine,
+        &[
+            0x3c08_a802,
+            0xad00_0020, // PI owns a store past the chip
+            0x9502_fffe, // lhu, second bus halfword outside SRAM
+        ],
+    );
+    run(&mut machine, 2);
+    let before = machine.state_digest();
+    assert_eq!(
+        request(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a801_fffe),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}
