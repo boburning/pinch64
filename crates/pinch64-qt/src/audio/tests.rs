@@ -100,3 +100,36 @@ fn queue_limit_counts_only_frames_that_do_not_fit() {
     assert_eq!(mixer.health.peak_frames, u64::from(Sound::MAX_QUEUE));
     assert_eq!(mixer.health.dropped_frames, 2);
 }
+
+// Run inside the player's serialized SDL ownership test.
+impl DeviceOutput {
+    pub(crate) fn check_write_failure(&mut self) {
+        let stream = &self.stream.as_ref().unwrap().0;
+        stream.pause().unwrap();
+        let source: sdl3::sys::audio::SDL_AudioSpec = AudioSpec {
+            freq: Some(OUTPUT_RATE as i32),
+            channels: Some(3),
+            format: Some(AudioFormat::s16_sys()),
+        }
+        .into();
+        // The paused stream is live. Change only its input format so
+        // SDL rejects one four-byte stereo frame as a partial frame.
+        assert!(unsafe {
+            sdl3::sys::audio::SDL_SetAudioStreamFormat(stream.raw(), &source, std::ptr::null())
+        });
+        self.buffer.queue.lock().unwrap().frames.push_back([1, -1]);
+        stream.resume().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.buffer.available() {
+            assert!(Instant::now() < deadline, "no SDL callback failure");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.buffer.queue.lock().unwrap().frames.push_back([2, -2]);
+        self.poll(self.retry_at - Duration::from_millis(1));
+        assert!(self.stream.is_none());
+        let queue = self.buffer.queue.lock().unwrap();
+        assert!(queue.reset && queue.frames.is_empty());
+        drop(queue);
+        self.retry_at = Instant::now();
+    }
+}

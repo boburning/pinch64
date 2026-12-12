@@ -946,6 +946,9 @@ impl DesktopIo {
         if self.missing == 0 && !self.unassigned.is_empty() {
             self.assign_unclaimed();
         }
+        if let Some(audio) = &mut self.audio {
+            audio.poll(Instant::now());
+        }
         commands
     }
 
@@ -1786,6 +1789,9 @@ mod tests {
         io.open_audio(Arc::clone(&buffer));
         assert!(buffer.available());
         io.open_audio(Arc::clone(&buffer));
+        assert!(buffer.available());
+        io.audio.as_mut().unwrap().check_write_failure();
+        io.pump(None, false, None, true);
         assert!(buffer.available());
         drop(io);
         assert!(!buffer.available());
