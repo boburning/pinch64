@@ -118,13 +118,25 @@ fn parent(path: &Path) -> &Path {
 /// Keep the returned file alive from before reading the destination through
 /// publication. Requires stable directories and links. A first publication
 /// briefly excludes all other first publications in this directory.
+/// The handle is the regular file itself, or its directory for a missing file.
 #[cfg(target_os = "linux")]
 pub fn lock_save_target(path: &Path) -> io::Result<File> {
     use std::io::ErrorKind;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-    match File::open(path) {
+    // Opening a FIFO can block before we even reach the advisory lock.
+    match File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
         Ok(file) => {
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "expected a regular save file",
+                ));
+            }
             file.try_lock()?;
             // A concurrent rename between open and lock can leave us
             // holding a lock on a retired inode. Retry against the new one.
