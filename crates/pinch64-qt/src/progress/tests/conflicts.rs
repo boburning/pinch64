@@ -205,3 +205,29 @@ fn desktop_first_publication_excludes_card_import_and_autosave() {
     card.sync(Some(&bytes)).unwrap();
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
+
+#[test]
+fn failed_comparison_cannot_hide_a_replacement_when_the_guest_reverts() {
+    let scratch = scratch("failed-comparison");
+    let paths = SavePaths::pak(&scratch.0, 0);
+    let path = paths.data.clone();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = [0xaa; CONTROLLER_PAK_BYTES];
+    fs::write(&path, original).unwrap();
+    let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
+
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        card.sync(Some(&[0xbb; CONTROLLER_PAK_BYTES])),
+        Err(FileFailure::Write(WriteStateError::BeforeReplacement(_)))
+    ));
+    fs::remove_dir(&path).unwrap();
+    let other = [0xcc; CONTROLLER_PAK_BYTES];
+    fs::write(&path, other).unwrap();
+    assert!(matches!(
+        card.sync(Some(&original)),
+        Err(FileFailure::Conflict)
+    ));
+    assert_eq!(fs::read(path).unwrap(), other);
+}

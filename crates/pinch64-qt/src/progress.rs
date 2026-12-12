@@ -635,16 +635,16 @@ impl SaveFile {
         else {
             return Ok(());
         };
+        // Any failure, including opening or comparing the destination, must
+        // survive a guest revert until the pending bytes have been confirmed.
+        self.retry_sync = true;
         // The lifetime profile lock excludes other Qt sessions. The SDL
         // desktop can name this same save explicitly. Coordinate with it
         // before comparing bytes, without opening a substituted profile link.
         #[cfg(target_os = "linux")]
         let _publication = {
             self.destination()?;
-            pinch64_host::lock_save_target(&self.path).inspect_err(|_| {
-                // A guest revert must not hide a concurrent replacement.
-                self.retry_sync = true;
-            })?
+            pinch64_host::lock_save_target(&self.path)?
         };
         // The destination may have changed before we acquired the lock.
         if let Some(metadata) = self.destination()?
@@ -653,8 +653,6 @@ impl SaveFile {
                 || Some(read_file(&self.path, bytes.len())?.as_slice())
                     != self.committed.as_deref())
         {
-            // Keep checking even if the guest reverts before the next retry.
-            self.retry_sync = true;
             return Err(FileFailure::Conflict);
         }
         let result = write_owned_state(&self.path, bytes);
