@@ -1194,7 +1194,8 @@ mod tests {
                 instruction_budget: 2_000_000,
             });
             assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
-            renderer.complete(&mut machine, None).unwrap();
+            let progress = renderer.complete(&mut machine, None).unwrap();
+            assert_eq!(progress.retired, 0);
             assert_eq!(renderer.publications_in_context, count);
             assert!(renderer.frame.is_none());
             let interior = PhysicalAddress(0x0010_0000 + 2 * (10 * 32 + 10));
