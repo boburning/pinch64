@@ -496,6 +496,11 @@ static SUBSYSTEMS: Mutex<Vec<DeclaredSubsystem>> = Mutex::new(Vec::new());
 /// Each `SET_SYSTEM_AV_INFO` proposal and the AV info read during the callback.
 static AV_ANNOUNCEMENTS: Mutex<Vec<(AvInfo, AvInfo)>> = Mutex::new(Vec::new());
 static ACCEPT_AV_INFO: Mutex<bool> = Mutex::new(true);
+static RESTARTED_FRAMES: Mutex<usize> = Mutex::new(0);
+
+unsafe extern "C" fn restarted_video(_: *const c_void, _: c_uint, _: c_uint, _: usize) {
+    *RESTARTED_FRAMES.lock().unwrap() += 1;
+}
 
 fn take_av_announcements() -> Vec<(AvInfo, AvInfo)> {
     std::mem::take(&mut *AV_ANNOUNCEMENTS.lock().unwrap())
@@ -777,7 +782,12 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *data.cast::<AvInfo>()
             };
             AV_ANNOUNCEMENTS.lock().unwrap().push((proposed, queried));
-            *ACCEPT_AV_INFO.lock().unwrap()
+            let accepted = *ACCEPT_AV_INFO.lock().unwrap();
+            if accepted {
+                // SAFETY: the replacement driver has the libretro video signature.
+                unsafe { retro_set_video_refresh(Some(restarted_video)) };
+            }
+            accepted
         }
         ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => {
             *AUDIO_VIDEO_QUERIES.lock().unwrap() += 1;
@@ -2055,6 +2065,7 @@ const INTERLACED_PAL_FPS: f64 =
 #[test]
 fn cartridge_vi_cadence_settles_and_is_visible_during_the_callback() {
     let core = Core::load(&interlaced_pal()).unwrap();
+    *RESTARTED_FRAMES.lock().unwrap() = 0;
     let nominal = core.av_info();
     assert_eq!((nominal.fps, nominal.sample_rate), (50.0, 48_000.0));
 
@@ -2071,6 +2082,7 @@ fn cartridge_vi_cadence_settles_and_is_visible_during_the_callback() {
     };
     core.run(1);
     assert_eq!(take_av_announcements(), [(expected, expected)]);
+    assert_eq!(*RESTARTED_FRAMES.lock().unwrap(), 1);
     assert_eq!(core.av_info(), expected);
 
     core.reset();

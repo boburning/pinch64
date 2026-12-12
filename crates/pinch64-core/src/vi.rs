@@ -262,7 +262,7 @@ impl crate::Machine {
         let sync = u32::from(vi.v_sync);
         // The 9-bit line counter must pass V_SYNC before it wraps. Each
         // parity must reach line one (the leap) and the active start.
-        if !vi.active() || !(4..=1021).contains(&sync) || vi.v_video >> 17 >= sync.div_ceil(2) {
+        if !vi.active() || !(3..=1021).contains(&sync) || vi.v_video >> 17 >= sync.div_ceil(2) {
             return None;
         }
         // Progressive fields have (sync + 1)/2 lines. Interlaced pairs
