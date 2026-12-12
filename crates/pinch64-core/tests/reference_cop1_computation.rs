@@ -1071,6 +1071,29 @@ fn mul_div_set_the_guest_flags_for_signed_zero_and_all_range_boundaries() {
             0xbfc0_0002,
             0x1004,
         ),
+        // A tie above the even neighbor rounds down. The next product is
+        // exactly 2 - 2^-45 and rounds across the exponent boundary.
+        (
+            0x4602_0082,
+            [0x3f80_0003, 0x3fc0_0000],
+            0,
+            0x3fc0_0004,
+            0x1004,
+        ),
+        (
+            0x4602_0082,
+            [0x3f80_0001, 0x3fff_fffe],
+            0,
+            0x4000_0000,
+            0x1004,
+        ),
+        (
+            0x4602_0082,
+            [0xbf80_0001, 0x3fc0_0000],
+            1,
+            0xbfc0_0001,
+            0x1005,
+        ),
         (0x4602_0082, [0x3fc0_0000, 0x3fc0_0000], 0, 0x4010_0000, 0),
         (
             0x4602_0082,
