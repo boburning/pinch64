@@ -250,7 +250,7 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *o
 	try
 	{
 		rdp->synchronize_processor();
-		auto *hidden = static_cast<const uint8_t *>(rdp->processor->begin_read_hidden_rdram());
+		auto *hidden = static_cast<const uint8_t *>(rdp->processor->begin_read_hidden_rdram(true));
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
 		if (size)
@@ -274,7 +274,7 @@ extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uin
 		// After the timeline wait no command reads or writes it; unmapping with write
 		// access flushes the host writes for the next command.
 		rdp->synchronize_processor();
-		auto *hidden = static_cast<uint8_t *>(rdp->processor->begin_read_hidden_rdram());
+		auto *hidden = static_cast<uint8_t *>(rdp->processor->begin_read_hidden_rdram(true));
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
 		if (size)

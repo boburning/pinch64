@@ -485,13 +485,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   passes the failure through its existing allocation error. Blank scanout
   still returns an empty successful frame. Remove the patch when the
   selected export reports the same staging failure safely.
-- **VI readback invalidation.** The pinned Granite allocator ignores the
+- **Host readback invalidation.** The pinned Granite allocator ignores the
   result of `vkInvalidateMappedMemoryRanges`. The
   [checked readback patch](../crates/pinch64-rdp/native/checked-readback.patch)
-  lets the VI staging read return a null mapping on failure. The shim reports
-  an internal renderer error before copying pixels. Other callers retain
-  upstream behavior because some workers dereference mappings unconditionally.
-  Remove the patch when the export propagates this failure to the scanout caller.
+  lets VI staging and the [snapshot mappings](../crates/pinch64-rdp/native/snapshot-readback.patch)
+  return null on failure. The shim reports an internal renderer error before
+  copying pixels, reading TMEM or transferring hidden RDRAM in either direction.
+  The dump writer and asynchronous workers retain their upstream behavior
+  because they assume readable mappings. Remove the patches when the export
+  propagates invalidation failure to these checked callers.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
