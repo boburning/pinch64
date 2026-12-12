@@ -758,7 +758,10 @@ mod host_upload_tests {
         let (default_device, default) = capabilities(HostUploadMode::DeviceDefault);
         assert_eq!(default_device, device);
         let qualified = cfg!(windows)
-            && (device.vendor_id, device.device_id, device.driver_id) == (0x1002, 0x7550, 1);
+            && (device.vendor_id, device.device_id, device.driver_id) == (0x1002, 0x7550, 1)
+            && device.driver_version == 0x8001a0
+            && device.device_name == "AMD Radeon RX 9070 XT"
+            && device.driver_info == "26.11.2 (LLPC)";
         eprintln!("{}: explicit {explicit:?}, default {default:?}", device);
         if std::env::var_os("PINCH64_RDP_HOST_TILE_TEST_REQUIRE_CAPABLE").is_some() {
             assert!(

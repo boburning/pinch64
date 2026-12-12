@@ -91,9 +91,13 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 bool default_host_uploads(const p64_rdp_device_info &info)
 {
 #ifdef _WIN32
-	// Windows playback and rebuild have both been exercised on this Radeon device.
+	// The PCI ID is shared by several boards. Match the device and driver
+	// identity observed in the Windows playback and rebuild qualification.
 	return info.vendor_id == 0x1002 && info.device_id == 0x7550 &&
-	       info.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY;
+	       info.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
+	       info.driver_version == 0x8001a0 &&
+	       std::strcmp(info.device_name, "AMD Radeon RX 9070 XT") == 0 &&
+	       std::strcmp(info.driver_info, "26.11.2 (LLPC)") == 0;
 #else
 	(void)info;
 	return false;

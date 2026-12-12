@@ -479,10 +479,11 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   native scale, imported coherent RDRAM, a coherent TMEM mapping and a
   successful tracked GPU retirement since the last scanout, rebuild or
   unknown work. Other cases use Vulkan.
-  Both paths are enabled by default for Windows Vulkan device `1002:7550`
-  with the AMD proprietary driver, the configuration measured on the
-  Radeon RX 9070 XT. The existing eligibility checks apply to every copy.
-  Other device selections default to Vulkan. `PINCH64_RDP_HOST_BLOCK` and
+  Both paths are enabled by default on the qualified Windows Radeon RX 9070 XT
+  configuration. Vulkan reports device `1002:7550` and AMD proprietary driver
+  `26.11.2 (LLPC)` with version value `0x8001a0`. The existing eligibility
+  checks apply to every copy. Other configurations default to Vulkan.
+  `PINCH64_RDP_HOST_BLOCK` and
   `PINCH64_RDP_HOST_TILE` override their paths independently. Mode `0`
   selects Vulkan, `1` enables the guarded copy, and `2` also reports its
   count at renderer teardown. Review the normalized upload and retirement
