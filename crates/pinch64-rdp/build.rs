@@ -49,6 +49,7 @@ fn main() {
         "native/host-import.patch",
         "native/vi-staging-allocation.patch",
         "native/llvmpipe-shader.patch",
+        "native/upload-only.patch",
         "native/snapshot-readback.patch",
     ];
     let granite_patches = [

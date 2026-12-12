@@ -517,6 +517,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [Granite allocation patch](../crates/pinch64-rdp/native/host-texture-allocation.patch) ·
   [RDP word interleave](https://hcs64.com/files/RDP_COMMANDS.pdf#page=9) ·
   [Vulkan host-write ordering](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-submission-host-writes)
+- **Texture-only passes.** The [renderer patch](../crates/pinch64-rdp/native/upload-only.patch)
+  skips an indirect dispatch buffer clear when a pass only updates TMEM.
+  Allocation initializes the counts, and each pass that bins tiles still
+  clears them after drawing. The upload shader does not access this buffer.
+  Keep the pass barriers and the separate upscaled clear. Recheck those
+  writers on pin updates and remove the patch when upstream skips the
+  [redundant dispatch](https://github.com/boburning/pinch64/issues/10#issuecomment-7648322786).
 - **Linux CPU shader compilation.** The [renderer patch](../crates/pinch64-rdp/native/llvmpipe-shader.patch)
   selects upstream synchronous rasterizer specialization on Linux x86-64
   llvmpipe with Mesa 25.0.7-2+deb13u1, LLVM 19.1.7 and 256-bit vectors.
