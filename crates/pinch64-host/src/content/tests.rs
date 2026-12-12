@@ -157,6 +157,32 @@ fn duplicate_names_select_in_archive_order_and_in_place_replacement_fails() {
 }
 
 #[test]
+fn selection_rejects_byte_order_changes_even_when_the_canonical_game_is_identical() {
+    let scratch = Scratch::new();
+    let original = game();
+    let mut swapped = original.clone();
+    for word in swapped.as_chunks_mut::<2>().0 {
+        word.reverse();
+    }
+    let cancelled = AtomicBool::new(false);
+    let pair = |bytes: &[u8]| {
+        archive(
+            CompressionMethod::Stored,
+            &[("first", &original), ("second", bytes)],
+        )
+    };
+    for (before, after) in [(&original, &swapped), (&swapped, &original)] {
+        let path = scratch.file("games.zip", &pair(before));
+        let Content::Choose(choices) = open(&path, &cancelled).unwrap() else {
+            panic!("both members have supported boot code");
+        };
+        // Same lengths and fresh CRCs. Only the selected source digest changed.
+        fs::write(&path, pair(after)).unwrap();
+        assert!(matches!(choices.select(1, &cancelled), Err(Error::Changed)));
+    }
+}
+
+#[test]
 fn fails_closed_for_corrupt_or_unsupported_archives_and_bounds_file_size() {
     let scratch = Scratch::new();
     let original = game();

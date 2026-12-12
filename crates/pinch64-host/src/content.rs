@@ -336,19 +336,35 @@ impl ArchiveChoices {
         let (data, _) = member_range(&entry, source, directory.start)?;
         let mut reader = member_reader(&entry, source, data)?;
         let mut bytes = allocate(len)?;
-        let mut digest = Sha256::new();
+        let mut source_hash = Some(Sha256::new());
         let mut crc = crc32fast::Hasher::new();
-        for chunk in bytes.chunks_mut(CHUNK) {
+        for (index, chunk) in bytes.chunks_mut(CHUNK).enumerate() {
             control.check()?;
             reader.read_exact(chunk).map_err(zip_read)?;
-            digest.update(&*chunk);
+            // Only the selected bytes determine whether normalization is a no-op.
+            // A swapped dump needs its own digest before the in-place swap.
+            if index == 0 && chunk.starts_with(&CartridgeImage::Z64_SIGNATURE) {
+                source_hash = None;
+            }
+            if let Some(hash) = &mut source_hash {
+                hash.update(&*chunk);
+            }
             crc.update(chunk);
         }
         check_member_end(&mut reader, crc, entry.crc32())?;
-        if digest.finalize().as_slice() != member.digest {
+        control.check()?;
+        if let Some(hash) = source_hash {
+            if hash.finalize().as_slice() != member.digest {
+                return Err(Error::Changed);
+            }
+            return canonical(bytes, control);
+        }
+
+        let image = CartridgeImage::from_bytes(bytes).map_err(|_| Error::Changed)?;
+        if image.sha256() != member.digest {
             return Err(Error::Changed);
         }
-        canonical(bytes, control)
+        authenticate(image, control)
     }
 }
 
@@ -624,6 +640,10 @@ fn allocate(len: usize) -> Result<Vec<u8>, Error> {
 fn canonical(bytes: Vec<u8>, control: Control<'_>) -> Result<CartridgeImage, Error> {
     control.check()?;
     let image = CartridgeImage::from_bytes(bytes).map_err(Error::Image)?;
+    authenticate(image, control)
+}
+
+fn authenticate(image: CartridgeImage, control: Control<'_>) -> Result<CartridgeImage, Error> {
     if CartridgeCic::identify(&image).is_none() {
         return Err(Error::Boot(Ipl3BootError::ChecksumMismatch {
             actual: image.ipl2_checksum(CartridgeCic::Nus6102.seed()),
