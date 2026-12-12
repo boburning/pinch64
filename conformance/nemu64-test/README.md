@@ -114,7 +114,9 @@ The blocked tests, grouped by the stop:
 | --- | --- | --- |
 | Not-taken conditional branch in a J delay slot | `BEQ: Within delay slot of J, but not taken`, `BGEZAL: Within delay slot of J, but not taken` | #391 |
 
-`baseline.json` gives each stop's exact detail and PC.
+`baseline.json` gives each stop's exact detail and PC. Build the
+[original VR4300 probes](../vr4300-delay-slot/README.md) to capture both
+nested branch cases on a console.
 
 ## Provenance and license
 
