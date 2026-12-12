@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    ExecutionExit, GuestTime, PhysicalAddress,
-    rsp_pipeline::{Operands, Pipeline},
-    rsp_vector::VectorUnit,
-    sp_dma::SpDma,
-    sp_memory::SpLocalMemory,
+    ExecutionExit, GuestTime, PhysicalAddress, rsp_pipeline::Pipeline, rsp_vector::VectorUnit,
+    sp_dma::SpDma, sp_memory::SpLocalMemory,
 };
 use sha2::{Digest, Sha256};
 
@@ -283,6 +280,8 @@ impl Rsp {
         )
     }
 
+    // Keep IMEM fetch out of the CPU loop when the RSP is inactive.
+    #[inline(never)]
     pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
         self.cpu_clock_instruction(self.memory.instruction(self.pc), dpc)
     }
@@ -293,13 +292,19 @@ impl Rsp {
         dpc: &mut dyn DpcPort,
     ) -> Result<(), ExecutionExit> {
         // An interlock or a taken branch's idle cycle uses this tick.
-        if self.pipeline.wait(Operands::decode(word)) {
+        let Some(mut issued) = self.pipeline.prepare(word, self.taken_slot) else {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
             };
             return Ok(());
+        };
+        let result = self.step(word, dpc);
+        if result.is_ok() {
+            if self.halted {
+                issued.halt();
+            }
+            self.pipeline = issued;
         }
-        let result = self.step(dpc);
         self.clock = ExecutionClock::CpuRetirement {
             tick_pending: result.is_err(),
         };
@@ -383,7 +388,7 @@ impl Rsp {
             };
         }
         for retired in 0..budget {
-            let step = self.step(dpc);
+            let step = self.step(self.memory.instruction(self.pc), dpc);
             if step.is_ok() && dpc.output_pending() {
                 return RspRunReport {
                     exit: RspExit::RdpOutputPending,
@@ -418,9 +423,8 @@ impl Rsp {
         }
     }
 
-    fn step(&mut self, dpc: &mut dyn DpcPort) -> Result<bool, UnsupportedInstruction> {
+    fn step(&mut self, word: u32, dpc: &mut dyn DpcPort) -> Result<bool, UnsupportedInstruction> {
         let pc = self.pc;
-        let word = self.memory.instruction(pc);
         let unsupported = UnsupportedInstruction { pc, word };
         let opcode = word >> 26;
         if self.single_step && matches!(opcode, 1 | 4..=7) {
@@ -650,15 +654,8 @@ impl Rsp {
 
         self.pc = self.resume_pc.unwrap_or(slot_pc);
         self.resume_pc = next_slot;
-        let taken_slot = std::mem::replace(&mut self.taken_slot, taken);
-        // The manual test driver counts instructions, not cycles.
-        if !self.manually_clocked() {
-            self.pipeline.issue(Operands::decode(word), taken_slot);
-        }
+        self.taken_slot = taken;
         self.halted |= self.single_step || broke;
-        if self.halted {
-            self.pipeline.halt();
-        }
         if broke {
             self.broke = true;
             self.interrupt_pending |= self.interrupt_on_break;
