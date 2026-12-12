@@ -489,12 +489,29 @@ impl Player {
         let Ok(setup) = Setup::load(path) else {
             return false;
         };
+        if !self.use_profile(setup) {
+            return false;
+        }
+        self.saved_setup = Some(setup);
+        true
+    }
+
+    pub(crate) fn clear_controller_overrides(&mut self) -> bool {
+        // Use the same baseline as startup (or the last successful save).
+        // An unreadable setup stays protected and uses built-in defaults.
+        self.use_profile(Setup {
+            expansion: self.launch_hardware.expansion_pak,
+            pause_on_disconnect: self.pause_on_disconnect,
+            ..self.saved_setup.unwrap_or_default()
+        })
+    }
+
+    fn use_profile(&mut self, setup: Setup) -> bool {
         if !self.apply_setup(setup) {
             return false;
         }
         self.session_ports = 0;
         self.session_paks = 0;
-        self.saved_setup = Some(setup);
         true
     }
 
@@ -504,7 +521,7 @@ impl Player {
             return false;
         }
         // Explicitly choosing built-in setup overrides title settings for
-        // this window. Startup clears both masks after loading the profile.
+        // this window. Using the profile clears both masks again.
         self.session_ports = (1 << gamepad::PORTS) - 1;
         self.session_paks = self.session_ports;
         self.launch_hardware.expansion_pak = setup.expansion;
@@ -1951,6 +1968,31 @@ mod progress_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_overrides_preserves_unsaved_options_and_an_unreadable_profile() {
+        extern "C" fn unused(_: *mut std::ffi::c_void) {}
+        let mut player = Player::new(FrameReady {
+            context: std::ptr::null_mut(),
+            notify: unused,
+        })
+        .unwrap();
+        // No successfully loaded setup. Saving defaults must stay disabled.
+        player.set_expansion_pak(true);
+        player.set_pause_on_disconnect(true);
+        player.set_presence(2, Presence::Connected);
+        player.set_pak(0, PakChoice::Rumble);
+        player.exchange.output.lock().unwrap().pending = Pending::Opening;
+        assert!(!player.clear_controller_overrides());
+        assert_eq!((player.session_ports, player.session_paks), (4, 1));
+        player.exchange.output.lock().unwrap().pending = Pending::None;
+        assert!(player.clear_controller_overrides());
+        assert_eq!((player.session_ports, player.session_paks), (0, 0));
+        assert_eq!(player.presence, [Presence::Auto; 4]);
+        assert!(player.requested_paks == [PakChoice::NoPak; 4]);
+        assert!(player.saved_setup.is_none());
+        assert!(player.pause_on_disconnect && player.launch_hardware.expansion_pak);
+    }
 
     #[test]
     fn presence_preserves_sources_and_reserved_seats() {

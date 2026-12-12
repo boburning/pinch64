@@ -434,6 +434,14 @@ void PlayerModel::resetSetup()
         poll(false);
 }
 
+bool PlayerModel::clearControllerOverrides()
+{
+    if (!m_player || !pinch_clear_controller_overrides(m_player.get()))
+        return false;
+    poll(false);
+    return true;
+}
+
 void PlayerModel::setPauseOnDisconnect(bool enabled)
 {
     if (m_player) {

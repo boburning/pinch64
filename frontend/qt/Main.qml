@@ -42,7 +42,8 @@ ApplicationWindow {
     property Item focusRestoreTarget: null
     property bool gameSetupOpen: false
     property string setupFeedback: ""
-    readonly property string setupValues: JSON.stringify([player.pauseOnDisconnect, player.expansionRequested, player.presence, player.requestedPaks])
+    readonly property string setupValues: JSON.stringify([player.pauseOnDisconnect, player.expansionRequested, player.presence, player.requestedPaks,
+                                                         player.sessionPorts, player.sessionPaks])
     onSetupValuesChanged: setupFeedback = ""
 
     component SetupToggle: Basic.CheckBox {
@@ -789,7 +790,7 @@ ApplicationWindow {
             if (window.home && focused === openButton && recoveryNotice.visible)
                 window.revealScrollItem(homeView, recoveryNotice)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
-                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, importCardButton, importSaveButton, homeDiagnosticButton].includes(focused))
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, importSaveButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -920,7 +921,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 Layout.topMargin: Theme.space
-                                text: qsTr("Choices made here take priority in this window. Save as defaults for games without their own settings.")
+                                text: qsTr("Home choices take priority in this window. Clear controller overrides to use saved connections and Paks for all four ports.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -951,6 +952,16 @@ ApplicationWindow {
                                         window.player.resetSetup()
                                         window.setupFeedback = qsTr("Using built-in setup in this window.")
                                     }
+                                }
+                                PlayerButton {
+                                    id: clearControllerOverridesButton
+                                    objectName: "clearControllerOverridesButton"
+                                    text: qsTr("Clear controller overrides")
+                                    Accessible.description: qsTr("Discard this window’s connection and Pak choices for all four ports. Use saved game settings and profile defaults.")
+                                    enabled: window.canOpen
+                                    onClicked: window.setupFeedback = window.player.clearControllerOverrides()
+                                        ? qsTr("Controller overrides cleared. Saved game settings apply on next launch.")
+                                        : qsTr("Return to Home and try again.")
                                 }
                                 PlayerButton {
                                     id: importCardButton

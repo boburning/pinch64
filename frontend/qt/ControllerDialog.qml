@@ -305,7 +305,7 @@ Dialog {
                         const error = controllerDialog.player.saveGamePort(port, (mode + 1) % 4, pak)
                         const overrides = pak ? controllerDialog.player.sessionPaks : controllerDialog.player.sessionPorts
                         controllerDialog.feedback = error || ((overrides & (1 << port)) !== 0
-                            ? qsTr("Saved. Reopen Pinch64 to clear this window’s choice.")
+                            ? qsTr("Saved. To use this choice, return Home and choose Game setup → Clear controller overrides.")
                             : qsTr("Saved for the next launch of this game."))
                     }
                 }
