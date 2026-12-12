@@ -372,6 +372,113 @@ fn native_register_loop_commits_the_taken_forward_branch_slot_and_exact_prefix()
     assert_eq!(restored.state_digest(), reference.state_digest());
 }
 
+const ANNULLED_FINISH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 36);
+const ANNULLED_FORWARD_EXIT: VirtualAddress = VirtualAddress(LOOP_PC.0 + 44);
+
+fn boot_annulled_loop() -> Machine {
+    let mut machine = boot_payload(&[
+        0x2408_0000, // addiu t0, zero, 0 (shift count)
+        0x2407_0007, // addiu a3, zero, 7 (leading branch threshold)
+        0x2406_0008, // addiu a2, zero, 8 (forward exit threshold)
+        0x3c09_8000, // lui t1, 0x8000
+        0x3529_2000, // ori t1, t1, 0x2000
+        0x240b_000f, // addiu t3, zero, 15 (seed and mask)
+        0x240a_0000, // addiu t2, zero, 0 (count effects of the forward slot)
+        0xad2b_0000, // sw t3, 0(t1) (warm, dirty cache line)
+        0x50e8_0001, // loop: beql a3, t0, after_likely
+        0x24e7_0010, // addiu a3, a3, 16 (only executed when BEQL is taken)
+        0x10c8_0008, // after_likely: beq a2, t0, forward_exit
+        0x254a_0007, // addiu t2, t2, 7 (runs on either BEQ outcome)
+        0x8d22_0000, // lw v0, 0(t1)
+        0x010b_2004, // sllv a0, t3, t0
+        0x0044_6024, // and t4, v0, a0
+        0x5580_fff8, // bnel t4, zero, loop
+        0x2508_0001, // addiu t0, t0, 1 (annulled when the mask reaches zero)
+        0,           // terminal fallthrough
+        0,
+        0, // forward_exit
+    ]);
+    // Two taken iterations warm both instruction lines and the data line.
+    assert_eq!(machine.run(budget(16)).retired, 16);
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    assert_eq!(machine.observe_cpu().register(8), Some(2));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    machine
+}
+
+#[test]
+fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
+    let machine = boot_annulled_loop();
+    let now = machine.observe_cpu().time.ticks();
+    // At shifts 2 and 3 the mask is nonzero, so each takes eight instructions.
+    // At shift 4, BEQL replays from its own PC when taken, BEQ commits a
+    // three-instruction prefix when taken, and BNEL otherwise exits in seven.
+    for (
+        label,
+        [leading, forward],
+        stop,
+        retired,
+        [native_retired, reads, entries],
+        final_leading,
+        mask,
+    ) in [
+        ("terminal", [7, 8], ANNULLED_FINISH, 23, [15, 2, 1], 7, 0),
+        // Shift 3 takes the first guard with no generated retirement.
+        // Ordinary execution must make progress before the next entry.
+        ("immediate", [3, 8], ANNULLED_FINISH, 24, [7, 1, 2], 19, 0),
+        ("leading", [4, 8], ANNULLED_FINISH, 24, [8, 1, 1], 20, 0),
+        (
+            "forward",
+            [7, 4],
+            ANNULLED_FORWARD_EXIT,
+            19,
+            [11, 1, 1],
+            7,
+            8,
+        ),
+    ] {
+        let mut generated = copy(&machine);
+        generated.cpu.gpr[6] = forward;
+        generated.cpu.gpr[7] = leading;
+        let mut reference = copy(&generated);
+        let mut ir = copy(&generated);
+        let mut native = NativeCpu::default();
+        let request = RunRequest {
+            stop_at: Some(stop),
+            ..budget(200)
+        };
+        let expected = RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired,
+        };
+        assert_eq!(
+            generated.run_native(request, &mut native),
+            expected,
+            "{label}"
+        );
+        assert_eq!(reference.run(request), expected, "{label}");
+        assert_eq!(ir.run_integer_ir(request).run, expected, "{label}");
+        let stats = native.stats();
+        assert_eq!(stats.entries, entries, "{label}: {stats:?}");
+        assert_eq!(stats.retired, native_retired, "{label}: {stats:?}");
+        assert_eq!(stats.reads, reads, "{label}: {stats:?}");
+        assert_eq!(stats.side_exits, entries, "{label}: {stats:?}");
+        let cpu = generated.observe_cpu();
+        assert_eq!(cpu.time.ticks(), now + retired, "{label}");
+        assert_eq!(cpu.register(7), Some(final_leading), "{label}");
+        assert_eq!(cpu.register(8), Some(4), "{label}");
+        assert_eq!(cpu.register(10), Some(35), "{label}");
+        assert_eq!(cpu.register(12), Some(mask), "{label}");
+        assert_eq!(cpu.delay_slot, None, "{label}");
+        assert_eq!(
+            generated.state_digest(),
+            reference.state_digest(),
+            "{label}"
+        );
+        assert_eq!(generated.state_digest(), ir.state_digest(), "{label}");
+    }
+}
+
 const LEAF_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 32);
 const LEAF_TRAP: VirtualAddress = VirtualAddress(LEAF_PC.0 + 20);
 const LEAF_FINISH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
@@ -674,6 +781,8 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
     const SECOND: VirtualAddress = VirtualAddress(LOOP_PC.0 + 32);
     const SECOND_COLLISION: VirtualAddress = VirtualAddress(SECOND.0 + 128);
     const THIRD_COLLISION: VirtualAddress = VirtualAddress(SECOND.0 + 256);
+    const THIRD: VirtualAddress = VirtualAddress(LOOP_PC.0 + 64);
+    const FOURTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 96);
     let mut payload = [0; 83];
     payload[8..11].copy_from_slice(&[
         0x256b_0003, // addiu t3, t3, 3
@@ -688,6 +797,10 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
     payload.copy_within(8..11, 16);
     payload.copy_within(40..43, 48);
     payload.copy_within(40..43, 80);
+    for index in [24, 32] {
+        payload.copy_within(8..11, index);
+        payload.copy_within(40..43, index + 32);
+    }
     let mut machine = boot_payload(&payload);
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
@@ -700,11 +813,15 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
         (SECOND, None, 15, 2),
         (COLLIDING_PC, None, 25, 2),
         (SECOND_COLLISION, None, 25, 2),
-        (SECOND, None, 15, 2),
-        (THIRD_COLLISION, None, 25, 2),
-        (LOOP_PC, None, 15, 2),
-        (COLLIDING_PC, None, 25, 2),
-        (LOOP_PC, Some(11), 55, 3),
+        (THIRD, None, 15, 3),
+        (VirtualAddress(THIRD.0 + 128), None, 25, 3),
+        (FOURTH, None, 15, 4),
+        (VirtualAddress(FOURTH.0 + 128), None, 25, 4),
+        (SECOND, None, 15, 4),
+        (THIRD_COLLISION, None, 25, 4),
+        (LOOP_PC, None, 15, 4),
+        (COLLIDING_PC, None, 25, 4),
+        (LOOP_PC, Some(11), 55, 5),
     ] {
         for state in [&mut machine, &mut reference] {
             if let Some(immediate) = replacement {
@@ -736,7 +853,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
         check_prefix(&machine, finish, u64::MAX, word);
         assert_eq!(machine.state_digest(), reference.state_digest());
         let stats = native.stats();
-        let compiled = pc == LOOP_PC || pc == SECOND;
+        let compiled = [LOOP_PC, SECOND, THIRD, FOURTH].contains(&pc);
         assert_eq!(stats.entries > before.entries, compiled, "{stats:?}");
         assert_eq!(stats.retired > before.retired, compiled, "{stats:?}");
         assert_eq!(

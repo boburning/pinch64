@@ -262,6 +262,7 @@ pub(super) fn decode(
         return None;
     }
     Some(DecodedLoop {
+        annul_head_slot: false,
         operations,
         condition,
         take_when_true,
