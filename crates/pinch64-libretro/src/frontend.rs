@@ -1409,6 +1409,53 @@ fn warn_text(message: &str) {
     }
 }
 
+/// The frontend owns the save path. Warn even on first use, before a
+/// player can share the file with a core that would truncate it.
+fn warn_extended_sram(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) {
+    const MESSAGE: &CStr =
+        c"Large SRAM save. Use separate save folders for each core to avoid losing progress.";
+    let mut version: c_uint = 0;
+    // SAFETY: the frontend writes an unsigned interface version during the call.
+    if unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
+            (&raw mut version).cast(),
+        )
+    } && version >= 1
+    {
+        let mut message = sys::retro_message_ext {
+            msg: MESSAGE.as_ptr(),
+            duration: 8000,
+            priority: 1,
+            level: sys::retro_log_level::RETRO_LOG_WARN,
+            target: sys::retro_message_target::RETRO_MESSAGE_TARGET_ALL,
+            type_: sys::retro_message_type::RETRO_MESSAGE_TYPE_NOTIFICATION,
+            progress: -1,
+        };
+        // SAFETY: the v1 message lives through the callback and its text is static.
+        if unsafe {
+            environment(
+                sys::RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
+                (&raw mut message).cast(),
+            )
+        } {
+            return;
+        }
+    }
+    let mut message = sys::retro_message {
+        msg: MESSAGE.as_ptr(),
+        frames: 480,
+    };
+    // SAFETY: the legacy message lives through the callback and its text is static.
+    unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_SET_MESSAGE,
+            (&raw mut message).cast(),
+        )
+    };
+    warn_text(&format!("Pinch64: {}\n", MESSAGE.to_string_lossy()));
+}
+
 /// One line through the frontend's log interface, if it offered one.
 fn warn(log: sys::retro_log_printf_t, message: &CStr) {
     if let Some(log) = log {
@@ -1698,12 +1745,13 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) ->
             let mut state = frontend();
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
-            let (pal, rate) = match &content {
+            let (pal, rate, extended_sram) = match &content {
                 Content::Cartridge(cart) => (
                     cart.session.machine().uses_pal_video_clock(),
                     Some(CARTRIDGE_SAMPLE_RATE),
+                    cart.save_memory.has_extended_sram(),
                 ),
-                Content::Program(_) => (false, None),
+                Content::Program(_) => (false, None, false),
             };
             ANNOUNCED_FPS.store(0, Ordering::Relaxed);
             ANNOUNCED_PAL.store(pal, Ordering::Relaxed);
@@ -1715,6 +1763,9 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) ->
             announce_max(None);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
             drop(state);
+            if extended_sram {
+                warn_extended_sram(environment);
+            }
             if has_log && log.log.is_some() {
                 pacing::start(environment);
             }

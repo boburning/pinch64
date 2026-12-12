@@ -119,7 +119,10 @@ Pinch64's cartridge save memory uses Mupen64Plus-Next's combined
 exposes the same size for cartridges without a mounted 64DD disk. Its 64DD
 layout includes a disk suffix. The [RetroArch cold-copy test](https://github.com/boburning/pinch64/issues/13#issuecomment-7649858170)
 covered Pinch64 and Mupen64Plus-Next on Linux with 32 KiB SRAM and a
-Controller Pak. ParaLLEl-N64 needs separate qualification.
+Controller Pak. A [separate Linux RetroArch test](https://github.com/boburning/pinch64/issues/13#issuecomment-7654103019)
+round-tripped 32 KiB SRAM with Pak 1, both EEPROM sizes and chip-aware
+FlashRAM between Pinch64 and ParaLLEl-N64. These tests used authored
+programs and closed copies.
 
 | Offset | Bytes | Contents |
 | --- | --- | --- |
@@ -150,18 +153,24 @@ The 128 KiB data stays in place. Back up older saves before playing on a
 new build, since a chip change can affect which data the game reads.
 The Mupen64Plus-Next revision above [selects a Macronix chip](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/mupen64plus-core/src/main/main.c#L1393-L1394)
 that [reads in halfword address units](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/mupen64plus-core/src/device/cart/flashram.c#L199-L213).
+ParaLLEl-N64 also [selects Macronix](https://github.com/libretro/parallel-n64/blob/9c419e3bd0437bdc73430b3fca19a6a8aaf07081/mupen64plus-core/src/main/main.c#L817-L818)
+and [reads in halfword units](https://github.com/libretro/parallel-n64/blob/9c419e3bd0437bdc73430b3fca19a6a8aaf07081/mupen64plus-core/src/device/cart/flashram.c#L196-L208).
 In a [Linux RetroArch round trip](https://github.com/boburning/pinch64/issues/13#issuecomment-7649889812),
 a test program that checked the chip ID updated one byte as intended.
 Assuming byte addressing on both cores made it read the wrong page and
 overwrite all 128 bytes of the target page. The file size stayed the same.
 
-The banked 96 KiB and linear 128 KiB SRAM boards do not fit this layout. Their
-bytes follow it, at `0x48800` in cartridge byte order. Mupen64Plus-Next treats
-those header types as 32 KiB SRAM, so a file it made loads into its own place
-and is kept: Pinch64 starts such a board erased instead of misreading that
-data, and Pinch64 retains its extended regions. A core that rewrites only the
-combined layout drops these bytes. Keep separate core save directories and
-original copies for these boards or 64DD media.
+**Keep separate per-core save directories and untouched backups for banked
+96 KiB and linear 128 KiB SRAM.** Pinch64 appends these boards at
+`0x48800` in cartridge byte order. When a file contains only the combined
+layout, Pinch64 preserves its ordinary SRAM and starts the extended board
+erased. Mupen64Plus-Next and ParaLLEl-N64 treat those header types as
+32 KiB SRAM. In the ParaLLEl-N64 test above, RetroArch dropped the entire
+extension on both copies and reported a successful save.
+
+Pinch64 asks the frontend to warn once when loading either large board.
+The frontend controls the save path and may decline or hide the message.
+Keep 64DD media and their backups separate as well.
 
 ## Pinned libretro interface
 
@@ -195,7 +204,7 @@ echo "469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da  ${TMPDIR
 ```
 
 ```bash
-bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_REGION_PAL|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM|RETRO_ENVIRONMENT_(GET_VARIABLE|SET_VARIABLES|GET_RUMBLE_INTERFACE|SET_CONTROLLER_INFO|SET_SUBSYSTEM_INFO)|RETRO_DEVICE_NONE|RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE|RETRO_ENVIRONMENT_GET_THROTTLE_STATE|RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK' --allowlist-type 'retro_av_enable_flags|retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level|retro_variable|retro_rumble_interface|retro_rumble_effect|retro_controller_info|retro_controller_description|retro_throttle_state|retro_audio_buffer_status_callback|retro_subsystem_info|retro_subsystem_rom_info|retro_subsystem_memory_info' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_pixel_format --rustified-enum retro_log_level --rustified-enum retro_rumble_effect -o "${TMPDIR:-/tmp}/sys.rs"
+bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_(SET_MESSAGE|GET_MESSAGE_INTERFACE_VERSION|SET_MESSAGE_EXT)|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_REGION_PAL|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM|RETRO_ENVIRONMENT_(GET_VARIABLE|SET_VARIABLES|GET_RUMBLE_INTERFACE|SET_CONTROLLER_INFO|SET_SUBSYSTEM_INFO)|RETRO_DEVICE_NONE|RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE|RETRO_ENVIRONMENT_GET_THROTTLE_STATE|RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK' --allowlist-type 'retro_message|retro_message_ext|retro_av_enable_flags|retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level|retro_variable|retro_rumble_interface|retro_rumble_effect|retro_controller_info|retro_controller_description|retro_throttle_state|retro_audio_buffer_status_callback|retro_subsystem_info|retro_subsystem_rom_info|retro_subsystem_memory_info' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_message_target --rustified-enum retro_message_type --rustified-enum retro_pixel_format --rustified-enum retro_log_level --rustified-enum retro_rumble_effect -o "${TMPDIR:-/tmp}/sys.rs"
 ```
 
 ```bash

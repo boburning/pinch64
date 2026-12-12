@@ -28,6 +28,7 @@ pub const RETRO_DEVICE_ID_ANALOG_Y: u32 = 1;
 pub const RETRO_REGION_NTSC: u32 = 0;
 pub const RETRO_REGION_PAL: u32 = 1;
 pub const RETRO_MEMORY_SAVE_RAM: u32 = 0;
+pub const RETRO_ENVIRONMENT_SET_MESSAGE: u32 = 6;
 pub const RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: u32 = 10;
 pub const RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: u32 = 11;
 pub const RETRO_ENVIRONMENT_GET_VARIABLE: u32 = 15;
@@ -38,6 +39,8 @@ pub const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: u32 = 32;
 pub const RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO: u32 = 34;
 pub const RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: u32 = 35;
 pub const RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: u32 = 65583;
+pub const RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION: u32 = 59;
+pub const RETRO_ENVIRONMENT_SET_MESSAGE_EXT: u32 = 60;
 pub const RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK: u32 = 62;
 pub const RETRO_ENVIRONMENT_GET_THROTTLE_STATE: u32 = 65607;
 pub const retro_av_enable_flags_RETRO_AV_ENABLE_VIDEO: retro_av_enable_flags = 1;
@@ -231,6 +234,65 @@ pub enum retro_pixel_format {
     RETRO_PIXEL_FORMAT_SCRGB_RGBA16F = 5,
     RETRO_PIXEL_FORMAT_UNKNOWN = 2147483647,
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_message {
+    pub msg: *const core::ffi::c_char,
+    pub frames: core::ffi::c_uint,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_message"][::core::mem::size_of::<retro_message>() - 16usize];
+    ["Alignment of retro_message"][::core::mem::align_of::<retro_message>() - 8usize];
+    ["Offset of field: retro_message::msg"][::core::mem::offset_of!(retro_message, msg) - 0usize];
+    ["Offset of field: retro_message::frames"]
+        [::core::mem::offset_of!(retro_message, frames) - 8usize];
+};
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum retro_message_target {
+    RETRO_MESSAGE_TARGET_ALL = 0,
+    RETRO_MESSAGE_TARGET_OSD = 1,
+    RETRO_MESSAGE_TARGET_LOG = 2,
+}
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum retro_message_type {
+    RETRO_MESSAGE_TYPE_NOTIFICATION = 0,
+    RETRO_MESSAGE_TYPE_NOTIFICATION_ALT = 1,
+    RETRO_MESSAGE_TYPE_STATUS = 2,
+    RETRO_MESSAGE_TYPE_PROGRESS = 3,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_message_ext {
+    pub msg: *const core::ffi::c_char,
+    pub duration: core::ffi::c_uint,
+    pub priority: core::ffi::c_uint,
+    pub level: retro_log_level,
+    pub target: retro_message_target,
+    pub type_: retro_message_type,
+    pub progress: i8,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_message_ext"][::core::mem::size_of::<retro_message_ext>() - 32usize];
+    ["Alignment of retro_message_ext"][::core::mem::align_of::<retro_message_ext>() - 8usize];
+    ["Offset of field: retro_message_ext::msg"]
+        [::core::mem::offset_of!(retro_message_ext, msg) - 0usize];
+    ["Offset of field: retro_message_ext::duration"]
+        [::core::mem::offset_of!(retro_message_ext, duration) - 8usize];
+    ["Offset of field: retro_message_ext::priority"]
+        [::core::mem::offset_of!(retro_message_ext, priority) - 12usize];
+    ["Offset of field: retro_message_ext::level"]
+        [::core::mem::offset_of!(retro_message_ext, level) - 16usize];
+    ["Offset of field: retro_message_ext::target"]
+        [::core::mem::offset_of!(retro_message_ext, target) - 20usize];
+    ["Offset of field: retro_message_ext::type_"]
+        [::core::mem::offset_of!(retro_message_ext, type_) - 24usize];
+    ["Offset of field: retro_message_ext::progress"]
+        [::core::mem::offset_of!(retro_message_ext, progress) - 28usize];
+};
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct retro_input_descriptor {
