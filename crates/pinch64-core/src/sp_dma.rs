@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::dp::DmaSpan;
+use crate::rdp_footprint::Access;
 use crate::sp_memory::SpLocalMemory;
 use sha2::{Digest, Sha256};
 
@@ -57,6 +59,39 @@ impl SpDma {
             crate::PhysicalAddress(self.current.dram),
             active.direction == Direction::ToRdram,
         ))
+    }
+
+    /// RDRAM the active and queued transfers may still access.
+    pub(crate) fn rdram_spans(&self) -> [Option<DmaSpan>; 2] {
+        [
+            self.active.map(|active| {
+                self.current.span(
+                    active.direction,
+                    active.row_length.max(self.current.length & LENGTH_MASK),
+                )
+            }),
+            self.queued.map(|request| {
+                request
+                    .registers
+                    .span(request.direction, request.registers.length & LENGTH_MASK)
+            }),
+        ]
+    }
+
+    /// RDRAM a write of `value` to register `offset` would start or queue a
+    /// transfer over.
+    pub(crate) fn requested_span(&self, offset: u32, value: u32) -> Option<DmaSpan> {
+        let direction = match offset {
+            0x08 => Direction::ToSp,
+            0x0c => Direction::ToRdram,
+            _ => return None,
+        };
+        let registers = Registers {
+            sp: self.programmed_sp,
+            dram: self.programmed_dram,
+            length: value & (SKIP_MASK | COUNT_MASK | LENGTH_MASK),
+        };
+        Some(registers.span(direction, registers.length & LENGTH_MASK))
     }
 
     pub(crate) fn status(&self) -> u16 {
@@ -190,6 +225,19 @@ impl SpDma {
 }
 
 impl Registers {
+    /// From the current address through the remaining rows, each at most
+    /// `row_length` plus one beat long, followed by its skip.
+    fn span(self, direction: Direction, row_length: u32) -> DmaSpan {
+        let rows = u64::from((self.length & COUNT_MASK) >> 12) + 1;
+        let skip = u64::from((self.length & SKIP_MASK) >> 20);
+        let access = match direction {
+            Direction::ToSp => Access::Read,
+            Direction::ToRdram => Access::Write,
+        };
+        let row = u64::from(row_length) + u64::from(BEAT_BYTES);
+        (self.dram, rows * (row + skip), access)
+    }
+
     fn hash_state(self, hash: &mut Sha256) {
         hash.update(self.sp.to_be_bytes());
         hash.update(self.dram.to_be_bytes());

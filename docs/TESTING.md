@@ -523,7 +523,10 @@ pixel `width` and renderer `bytes_per_pixel`. The color binding persists
 between requests. Counts start fresh each request and cover only commands
 accepted by the renderer. The first 16 distinct targets drawn to are listed
 in order of first use. `omitted` counts draws to further targets and
-`unassigned` counts draws without a known binding.
+`unassigned` counts draws without a known binding. `publications` counts host
+round trips that made RDP output visible to the guest (one RDRAM sync,
+readback and wait each). Compare it with `PINCH64_RDP_DEFER=0` to see how
+many submissions deferred publication batched.
 
 Look back over preceding requests for a draw to the displayed buffer.
 VI_ORIGIN can point inside an image, and the guest can display an earlier

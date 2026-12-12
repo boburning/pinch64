@@ -88,6 +88,11 @@ impl Machine {
         // or an integer IR request may have left a stale idle hint.
         self.reschedule_devices();
         self.idle_hint = false;
+        // Native code reaches cached RDRAM without these checks.
+        self.rdp_defer_active = self.rdp_deferral && !NATIVE;
+        if NATIVE {
+            self.publish_rdp_output();
+        }
         let exit = loop {
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;
@@ -115,7 +120,7 @@ impl Machine {
                 && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
             {
                 if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
-                    break exit;
+                    break self.rsp_exit(exit);
                 }
                 // The retry may submit RDP work before another CPU instruction.
                 if self.rdp_output_pending() {
@@ -364,7 +369,8 @@ impl Machine {
             && matches!(
                 flow,
                 Err(ExecutionExit::UnsupportedInstruction { .. }
-                    | ExecutionExit::UnsupportedAddress { .. })
+                    | ExecutionExit::UnsupportedAddress { .. }
+                    | ExecutionExit::RdpOutputPending)
             )
         {
             self.icache
@@ -433,7 +439,9 @@ impl Machine {
             .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
             && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
         {
-            rsp.cpu_clock_tick(&mut dpc)?;
+            if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
+                return Err(self.rsp_exit(exit));
+            }
             return Ok(true);
         }
         Ok(false)
@@ -1738,6 +1746,9 @@ impl Machine {
                 return Err(unsupported);
             }
         }
+        if self.rdp_output_deferred() {
+            self.publish_before_cache_operation(address, physical, operation)?;
+        }
         match operation {
             0 => {
                 self.icache
@@ -1861,6 +1872,109 @@ impl Machine {
         Ok(InstructionFlow::Sequential)
     }
 
+    /// Stop before a cache operation reads or writes back RDRAM that deferred
+    /// RDP output touches.
+    #[cold]
+    fn publish_before_cache_operation(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        operation: usize,
+    ) -> Result<(), ExecutionExit> {
+        let layout = self.rdram_map();
+        let data_line =
+            |at: PhysicalAddress| layout.range(PhysicalAddress(at.0 & !15), dcache::LINE_BYTES);
+        let dcache = self.dcache.as_deref();
+        let access = match operation {
+            1 => dcache
+                .and_then(|cache| cache.dirty_at_index(address))
+                .and_then(data_line)
+                .map(|range| (range, Access::Store)),
+            0x0d => dcache
+                .and_then(|cache| cache.victim(address, physical))
+                .and_then(data_line)
+                .map(|range| (range, Access::Store)),
+            0x14 => self
+                .instruction_line_range(address, physical, Access::Load)
+                .ok()
+                .map(|range| (range, Access::Load)),
+            0x18 => self
+                .icache
+                .as_ref()
+                .and_then(|cache| cache.line_bytes(address, physical))
+                .and_then(|_| {
+                    self.instruction_line_range(address, physical, Access::Store)
+                        .ok()
+                })
+                .map(|range| (range, Access::Store)),
+            0 | 4 | 5 | 8 | 9 | 0x10 | 0x11 => None,
+            _ => dcache
+                .and_then(|cache| cache.dirty_hit(address, physical))
+                .and_then(data_line)
+                .map(|range| (range, Access::Store)),
+        };
+        match access {
+            Some((range, access)) => self.publish_before_access(&range, access),
+            None => Ok(()),
+        }
+    }
+
+    /// Stop before a register write starts device DMA over RDRAM that
+    /// deferred RDP output touches, or changes how RDRAM is decoded.
+    #[cold]
+    fn publish_before_register_write(
+        &mut self,
+        physical: PhysicalAddress,
+        value: u32,
+    ) -> Result<(), ExecutionExit> {
+        // RI registers, and RDRAM chip registers through the RI.
+        if (0x03f0_0000..0x0400_0000).contains(&physical.0)
+            || (0x0470_0000..0x0480_0000).contains(&physical.0)
+        {
+            return self.publish_before_any();
+        }
+        let span = self
+            .rsp
+            .as_ref()
+            .and_then(|rsp| rsp.requested_dma_span(physical, value))
+            .or_else(|| {
+                self.pi
+                    .as_ref()
+                    .filter(|_| self.cartridge.is_some())
+                    .and_then(|pi| pi.requested_span(physical, value))
+            })
+            .or_else(|| {
+                let register = Si::register(physical)?;
+                self.cartridge_si.as_ref()?.requested_span(register, value)
+            })
+            .or_else(|| {
+                let register = Ai::register(physical)?;
+                self.cartridge_ai.as_ref()?.requested_span(register, value)
+            });
+        if let Some(span) = span
+            && self.dp.as_mut().is_some_and(|dp| dp.refuse_dma(span))
+        {
+            self.dp.as_mut().expect("refused").take_publish_request();
+            return Err(ExecutionExit::RdpOutputPending);
+        }
+        Ok(())
+    }
+
+    /// [`Machine::publish_before`] for a CPU load, fetch or store.
+    #[inline]
+    fn publish_before_access(
+        &mut self,
+        range: &Range<usize>,
+        access: Access,
+    ) -> Result<(), ExecutionExit> {
+        let access = if access == Access::Store {
+            crate::rdp_footprint::Access::Write
+        } else {
+            crate::rdp_footprint::Access::Read
+        };
+        self.publish_before(range, access)
+    }
+
     fn cached_kseg0(&self, address: VirtualAddress) -> bool {
         address.is_kseg0() && self.cop0.as_ref().is_some_and(Cop0::cached_kseg0)
     }
@@ -1888,6 +2002,7 @@ impl Machine {
             return Ok((word, None));
         }
         let range = self.instruction_line_range(address, physical, access)?;
+        self.publish_before_access(&range, Access::Load)?;
         self.charge_stall(cpu_stall::INSTRUCTION_LINE_FILL);
         let mut data = [0; LINE_BYTES];
         self.rdram_map().copy_read(&self.ram, range, &mut data);
@@ -1941,6 +2056,7 @@ impl Machine {
             if self.mi_repeat_active() || self.mi_upper_active() {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
+            self.publish_before_access(&range, Access::Load)?;
             let mut bytes = [0; 4];
             layout.copy_read(&self.ram, range, &mut bytes);
             return Ok(u32::from_be_bytes(bytes));
@@ -2085,6 +2201,9 @@ impl Machine {
         value: u32,
     ) -> Result<(), ExecutionExit> {
         let access = Access::Store;
+        if self.rdp_output_deferred() {
+            self.publish_before_register_write(physical, value)?;
+        }
         self.reschedule_devices();
         if let (Some(mi), Some(ri)) = (self.mi.as_mut(), self.ri.as_mut()) {
             if ri.write_broadcast_delay(physical, value, mi.repeat_length()) {
@@ -2139,19 +2258,29 @@ impl Machine {
             && self.dp.is_some()
         {
             let layout = self.rdram_map();
+            let deferral = self.rdp_deferral_context(
+                self.rsp
+                    .as_ref()
+                    .map_or([None; 2], crate::rsp::Rsp::dma_spans),
+            );
             let (ram, rsp) = (&self.ram, self.rsp.as_ref());
             let dmem = rsp.map(crate::rsp::Rsp::local_memory);
             let fetch = |address: u32, xbus: bool| {
                 crate::dp::fetch_doubleword(address, xbus, dmem, ram, layout)
             };
-            if self.dp.as_mut().expect("checked").write(
+            let dp = self.dp.as_mut().expect("checked");
+            if dp.write(
                 register,
                 value,
                 self.cpu.time,
                 fetch,
                 crate::dp::Submitter::Cpu,
+                deferral.as_ref(),
             ) {
                 return Ok(());
+            }
+            if dp.take_publish_request() {
+                return Err(ExecutionExit::RdpOutputPending);
             }
         }
         if let Some(ri) = self.ri.as_mut()
@@ -2400,6 +2529,7 @@ impl Machine {
         }
         let layout = self.rdram_map();
         if let Some(range) = layout.range(physical, bytes.len()) {
+            self.publish_before_access(&range, Access::Load)?;
             layout.copy_read(&self.ram, range, bytes);
         } else if layout.unanswered(physical, bytes.len()) {
             bytes.fill(0);
@@ -2456,6 +2586,7 @@ impl Machine {
         if mapped.cached || !self.mi_repeat_active() || self.mi_upper_active() {
             return self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
         }
+        self.publish_before_any()?;
         let physical = mapped.physical;
         let pattern = if WIDTH == 8 {
             value.to_be_bytes()
@@ -2499,6 +2630,7 @@ impl Machine {
         } else {
             let layout = self.rdram_map();
             if let Some(range) = layout.range(physical, bytes.len()) {
+                self.publish_before_access(&range, Access::Store)?;
                 self.ram[range.clone()].copy_from_slice(bytes);
                 crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
             } else if layout.unanswered(physical, bytes.len()) {
@@ -2640,6 +2772,9 @@ impl Machine {
                 .expect("the data line is still resident"));
         }
         let layout = self.rdram_map();
+        if self.rdp_output_deferred() {
+            self.publish_before_data_fill(address, line_start, layout)?;
+        }
         let register_fill = if in_aperture {
             self.chip_register_bytes::<{ dcache::LINE_BYTES }>(line_start)
         } else {
@@ -2676,6 +2811,29 @@ impl Machine {
                 .record_unacknowledged();
         }
         Ok(line)
+    }
+
+    /// Stop before a data-cache fill at `line_start` reads RDRAM, or writes
+    /// back a dirty line, that deferred RDP output touches.
+    #[cold]
+    fn publish_before_data_fill(
+        &mut self,
+        address: VirtualAddress,
+        line_start: PhysicalAddress,
+        layout: crate::ri::RdramMap,
+    ) -> Result<(), ExecutionExit> {
+        if let Some(range) = layout.range(line_start, dcache::LINE_BYTES) {
+            self.publish_before_access(&range, Access::Load)?;
+        }
+        if let Some(range) = self
+            .dcache
+            .as_ref()
+            .and_then(|cache| cache.victim(address, line_start))
+            .and_then(|victim| layout.range(victim, dcache::LINE_BYTES))
+        {
+            self.publish_before_access(&range, Access::Store)?;
+        }
+        Ok(())
     }
 
     /// A block read of the RDRAM chip registers, as a data-cache line fill

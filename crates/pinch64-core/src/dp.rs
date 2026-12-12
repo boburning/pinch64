@@ -74,8 +74,16 @@
 //! store's tick (timers, device and DMA progress, the RSP clock) is deferred
 //! until then, so the renderer sees and changes RDRAM exactly as the store left
 //! it, before any same-tick DMA.
+//!
+//! Deferred publication: when the reference engine passes a [`Deferral`], the
+//! store instead retires as if the output were already applied, and the DPC
+//! records a conservative page footprint of it ([`RdpFootprint`]). The guest
+//! keeps running until an access would observe or overwrite those pages; that
+//! access makes the output pending and retries after the host publishes. The
+//! observable order is the same as above; only the host round trip moves.
 
 use crate::GuestTime;
+use crate::rdp_footprint::{Access, ImageRegisters, RdpFootprint};
 
 /// Host budget for captured commands between drains, in 64-bit command words.
 /// One pass over the 8 MiB RDRAM expansion fits.
@@ -336,6 +344,23 @@ impl RdpState {
         self.framed |= 1 << slot;
     }
 
+    /// The image and scissor registers in force after the framed commands.
+    fn image_registers(&self) -> ImageRegisters {
+        let mut registers = ImageRegisters::default();
+        let mut unused = RdpFootprint::default();
+        for opcode in [0x3d, 0x3e, 0x3f, 0x2d] {
+            let slot = STATE_OPCODES
+                .iter()
+                .position(|&code| code == opcode)
+                .expect("an image or scissor state slot");
+            if self.framed & 1 << slot != 0 {
+                let word = self.words[slot];
+                registers.observe([(word >> 32) as u32, word as u32], &mut unused);
+            }
+        }
+        registers
+    }
+
     fn is_power_on(&self) -> bool {
         self.framed == 0 && self.tmem.iter().all(|&byte| byte == 0)
     }
@@ -488,6 +513,36 @@ pub(crate) struct Dpc {
     output: RdpOutput,
     stage: OutputStage,
     state: RdpState,
+    /// While [`OutputStage::Deferred`], or pending after a deferral was
+    /// considered: the pages the unpublished commands may touch. Host
+    /// bookkeeping that the digest leaves out.
+    footprint: RdpFootprint,
+    /// A deferred submission must be published before a refused access retries.
+    publish_requested: bool,
+}
+
+/// A device DMA transfer that may still access RDRAM: its physical start
+/// address, a byte count that bounds what it touches, and how.
+pub(crate) type DmaSpan = (u32, u64, Access);
+
+/// What lets a submission's RDRAM effects stay deferred while the guest runs:
+/// the RDP sees identity-decoded RDRAM of this size, and these transfers are
+/// all the device DMA that may still access it.
+pub(crate) struct Deferral {
+    pub(crate) ram_bytes: usize,
+    pub(crate) dma: [Option<DmaSpan>; 6],
+}
+
+/// How a write's RDRAM-accessing commands become visible to the guest.
+enum Completion<'a, 'w> {
+    /// At the store, or later under a deferral.
+    Store(Option<&'a Deferral>),
+    /// Joined to the pending draw's publication.
+    #[cfg(feature = "rdp-output-window")]
+    Window(&'a mut DrawWindow<'w>),
+    #[cfg(not(feature = "rdp-output-window"))]
+    #[allow(dead_code)]
+    Never(std::marker::PhantomData<&'w ()>),
 }
 
 /// Progress of a host-rendered submission's RDRAM effects.
@@ -500,6 +555,10 @@ enum OutputStage {
     Pending { tail_owed: bool },
     /// The effects are applied; the rest of the CPU store's tick has not run yet.
     Applied,
+    /// The effects are not applied yet, but the guest continues: every guest
+    /// access that could observe or change what the commands touch first
+    /// publishes them ([`Dpc::footprint`]).
+    Deferred,
 }
 
 /// The processor whose store reached the DPC.
@@ -513,7 +572,7 @@ pub(crate) enum Submitter {
 
 impl Dpc {
     pub(crate) fn restoration_record(&self) -> Option<RdpStateRecord<'_>> {
-        if self.output_pending() {
+        if self.output_pending() || self.output_deferred() {
             return None;
         }
         let state = &self.state;
@@ -587,6 +646,7 @@ impl Dpc {
         time: GuestTime,
         fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
         submitter: Submitter,
+        deferral: Option<&Deferral>,
     ) -> bool {
         self.write_with_window(
             register,
@@ -594,8 +654,7 @@ impl Dpc {
             time,
             fetch,
             submitter,
-            #[cfg(feature = "rdp-output-window")]
-            None,
+            Completion::Store(deferral),
         )
     }
 
@@ -606,7 +665,7 @@ impl Dpc {
         time: GuestTime,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
         submitter: Submitter,
-        #[cfg(feature = "rdp-output-window")] window: Option<&mut DrawWindow<'_>>,
+        completion: Completion<'_, '_>,
     ) -> bool {
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
@@ -685,8 +744,16 @@ impl Dpc {
         // The planned cursor also carries any pending transfer it promoted, even
         // one that fetches nothing.
         let mut data = Vec::new();
+        let deferred = self.stage == OutputStage::Deferred;
         if !freeze {
             while let Some(address) = cursor.next() {
+                // Deferred commands may write the command memory: publish them
+                // before this fetch reads it.
+                let fetched = address as usize..address as usize + 8;
+                if deferred && !xbus && self.footprint.blocks(&fetched, Access::Read) {
+                    self.publish_requested = true;
+                    return false;
+                }
                 match fetch(address, xbus) {
                     Some(bytes) => data.push(bytes),
                     None => return false,
@@ -698,20 +765,69 @@ impl Dpc {
         if rdram_access && self.output == RdpOutput::Unavailable {
             return false;
         }
-        #[cfg(feature = "rdp-output-window")]
-        if let Some(window) = window {
-            if !self.accept_during_draw(&data, window) {
-                return false;
+        let deferral = match completion {
+            Completion::Store(deferral) => {
+                debug_assert!(matches!(
+                    self.stage,
+                    OutputStage::Idle | OutputStage::Deferred
+                ));
+                deferral
             }
-        } else {
-            debug_assert_eq!(self.stage, OutputStage::Idle);
-        }
-        #[cfg(not(feature = "rdp-output-window"))]
-        debug_assert_eq!(self.stage, OutputStage::Idle);
-        if rdram_access {
-            self.stage = OutputStage::Pending {
-                tail_owed: submitter == Submitter::Cpu,
+            #[cfg(feature = "rdp-output-window")]
+            Completion::Window(window) => {
+                if !self.accept_during_draw(&data, window) {
+                    return false;
+                }
+                None
+            }
+            #[cfg(not(feature = "rdp-output-window"))]
+            Completion::Never(_) => None,
+        };
+        // The pages every unpublished command may touch once this write's
+        // commands join them, while deferral is available.
+        let footprint = deferral
+            .filter(|_| rdram_access || deferred)
+            .map(|deferral| {
+                let mut footprint = if deferred {
+                    self.footprint.clone()
+                } else {
+                    RdpFootprint::new(deferral.ram_bytes)
+                };
+                let mut registers = self.state.image_registers();
+                for header in framed_headers(&self.partial, &data) {
+                    registers.observe(header, &mut footprint);
+                }
+                footprint
+            });
+        if rdram_access || deferred {
+            // Keep the undrained capture well inside its budget and every
+            // transfer still in flight clear of the commands.
+            let room = !self.capture.incomplete
+                && self.captured_doublewords + self.partial.len() / 2 + data.len()
+                    <= CAPTURE_DOUBLEWORDS / 2;
+            let defer = room
+                && deferral
+                    .zip(footprint.as_ref())
+                    .is_some_and(|(deferral, footprint)| {
+                        deferral.ram_bytes == footprint.ram_bytes()
+                            && deferral
+                                .dma
+                                .iter()
+                                .flatten()
+                                .all(|&(start, bytes, access)| {
+                                    !footprint.blocks_span(start, bytes, access)
+                                })
+                    });
+            self.stage = if defer {
+                OutputStage::Deferred
+            } else {
+                OutputStage::Pending {
+                    tail_owed: submitter == Submitter::Cpu,
+                }
             };
+            if let Some(footprint) = footprint {
+                self.footprint = footprint;
+            }
         }
         let now = rcp_counter_clock(time);
         let pipe_before = self.pipe_busy;
@@ -819,10 +935,67 @@ impl Dpc {
         matches!(self.stage, OutputStage::Pending { .. })
     }
 
+    pub(crate) fn output_deferred(&self) -> bool {
+        self.stage == OutputStage::Deferred
+    }
+
+    /// Whether deferred commands could be observed or changed by a guest
+    /// `access` to the RAM bytes `range`. If so, they become pending, so
+    /// that the host publishes them before the access retries.
+    #[inline]
+    pub(crate) fn publish_before(
+        &mut self,
+        range: &std::ops::Range<usize>,
+        access: Access,
+    ) -> bool {
+        let blocks = self.stage == OutputStage::Deferred && self.footprint.blocks(range, access);
+        if blocks {
+            self.stage = OutputStage::Pending { tail_owed: false };
+        }
+        blocks
+    }
+
+    /// Make deferred output pending, before an access whose RDRAM effect is
+    /// not bounded here or a refused access that asked for it. Returns whether
+    /// it did.
+    pub(crate) fn publish_deferred(&mut self) -> bool {
+        self.publish_requested = false;
+        let deferred = self.stage == OutputStage::Deferred;
+        if deferred {
+            self.stage = OutputStage::Pending { tail_owed: false };
+        }
+        deferred
+    }
+
+    /// A refused DPC write or RSP DMA start needs the deferred output first.
+    pub(crate) fn take_publish_request(&mut self) -> bool {
+        std::mem::take(&mut self.publish_requested) && self.publish_deferred()
+    }
+
+    /// Whether a device transfer of `bytes` from `start` would observe or
+    /// change deferred commands. If so, the start is refused until the host
+    /// publishes them.
+    pub(crate) fn refuse_dma(&mut self, (start, bytes, access): DmaSpan) -> bool {
+        let refuse =
+            self.stage == OutputStage::Deferred && self.footprint.blocks_span(start, bytes, access);
+        self.publish_requested |= refuse;
+        refuse
+    }
+
+    /// Whether every byte of `range` lies in a page the unpublished commands
+    /// may write, as far as a deferral bounded them.
+    pub(crate) fn footprint_writes_cover(&self, range: &std::ops::Range<usize>) -> Option<bool> {
+        (self.footprint.ram_bytes() != 0).then(|| self.footprint.writes_cover(range))
+    }
+
     /// Whether a submission has not finished: its output is pending, or applied
-    /// with the rest of its CPU store's tick still to run.
+    /// with the rest of its CPU store's tick still to run. Deferred output
+    /// does not hold the tick.
     pub(crate) fn tick_unfinished(&self) -> bool {
-        self.stage != OutputStage::Idle
+        matches!(
+            self.stage,
+            OutputStage::Pending { .. } | OutputStage::Applied
+        )
     }
 
     /// Ends a completed submission; true if the rest of its tick is still owed.
@@ -879,6 +1052,7 @@ impl Dpc {
             OutputStage::Pending { tail_owed: true } => 1,
             OutputStage::Applied => 2,
             OutputStage::Pending { tail_owed: false } => 3,
+            OutputStage::Deferred => 4,
         };
         hash.update([packed, stage, self.partial.len() as u8]);
         for word in &self.partial {
@@ -1107,6 +1281,8 @@ impl crate::Machine {
             }
         }
         let dp = self.dp.as_mut().expect("pending");
+        dp.footprint = RdpFootprint::default();
+        dp.publish_requested = false;
         if let Some(tmem) = tmem {
             dp.state.tmem.copy_from_slice(tmem);
         }
@@ -1139,8 +1315,119 @@ impl crate::Machine {
                 ram: &self.ram,
                 ri: self.ri.as_ref(),
                 time: self.cpu.time,
+                devices: self.rdp_defer_active.then_some(DeviceDma {
+                    pi: self.pi.as_ref(),
+                    si: self.cartridge_si.as_ref(),
+                    ai: self.cartridge_ai.as_ref(),
+                }),
             },
         ))
+    }
+
+    /// Host policy: whether RDP submissions may stay unpublished while the
+    /// guest runs, until a guest access could observe or change what they
+    /// touch, a field starts or the host asks ([`Self::publish_rdp_output`]).
+    /// Guest behavior is the same either way; only how often the host renders
+    /// changes. Native CPU requests publish first and do not defer.
+    pub fn set_rdp_deferral(&mut self, enabled: bool) {
+        self.rdp_deferral = enabled;
+    }
+
+    /// Whether submitted RDP output awaits publication while the guest runs.
+    pub fn rdp_output_deferred(&self) -> bool {
+        self.dp.as_ref().is_some_and(Dpc::output_deferred)
+    }
+
+    /// Make deferred RDP output pending, so that the host publishes it with
+    /// [`Self::finish_rdp_submission`] before observing RDRAM, the scanout or
+    /// the machine state. Returns whether any was deferred.
+    pub fn publish_rdp_output(&mut self) -> bool {
+        self.dp.as_mut().is_some_and(Dpc::publish_deferred)
+    }
+
+    /// Whether every byte of physical `range` lies in a page that the
+    /// pending commands may write, as bounded when they could be deferred.
+    /// `None` without such a bound. Hosts can check their readback with it.
+    pub fn rdp_footprint_writes_cover(&self, range: std::ops::Range<usize>) -> Option<bool> {
+        self.dp.as_ref()?.footprint_writes_cover(&range)
+    }
+
+    /// What a submission from the CPU or the RSP needs to stay deferred, if
+    /// deferral is active and the RDP sees identity-decoded RDRAM.
+    pub(crate) fn rdp_deferral_context(&self, sp_dma: [Option<DmaSpan>; 2]) -> Option<Deferral> {
+        if !self.rdp_defer_active || !self.rdp_rdram_map().is_identity(self.ram.len()) {
+            return None;
+        }
+        DeviceDma {
+            pi: self.pi.as_ref(),
+            si: self.cartridge_si.as_ref(),
+            ai: self.cartridge_ai.as_ref(),
+        }
+        .deferral(self.ram.len(), sp_dma)
+    }
+
+    /// Before a guest access to the RAM bytes `range` (indices into RAM):
+    /// stop for the host to publish deferred RDP output it could observe or
+    /// change. The access then retries.
+    #[inline]
+    pub(crate) fn publish_before(
+        &mut self,
+        range: &std::ops::Range<usize>,
+        access: Access,
+    ) -> Result<(), crate::ExecutionExit> {
+        if self
+            .dp
+            .as_mut()
+            .is_some_and(|dp| dp.publish_before(range, access))
+        {
+            return Err(crate::ExecutionExit::RdpOutputPending);
+        }
+        Ok(())
+    }
+
+    /// Stop for the host to publish any deferred RDP output, before an access
+    /// whose RDRAM effects are not bounded here.
+    pub(crate) fn publish_before_any(&mut self) -> Result<(), crate::ExecutionExit> {
+        if self.publish_rdp_output() {
+            return Err(crate::ExecutionExit::RdpOutputPending);
+        }
+        Ok(())
+    }
+
+    /// An RSP exit: a COP0 move refused until deferred output is published
+    /// stops for publication instead, with the move still owed.
+    pub(crate) fn rsp_exit(&mut self, exit: crate::ExecutionExit) -> crate::ExecutionExit {
+        if self.dp.as_mut().is_some_and(Dpc::take_publish_request) {
+            crate::ExecutionExit::RdpOutputPending
+        } else {
+            exit
+        }
+    }
+}
+
+/// The device DMA, other than the RSP's, that may access RDRAM while RDP
+/// output is deferred.
+#[derive(Clone, Copy)]
+pub(crate) struct DeviceDma<'a> {
+    pi: Option<&'a crate::pi::Pi>,
+    si: Option<&'a crate::m1::Si>,
+    ai: Option<&'a crate::m1::Ai>,
+}
+
+impl DeviceDma<'_> {
+    fn deferral(self, ram_bytes: usize, sp_dma: [Option<DmaSpan>; 2]) -> Option<Deferral> {
+        let [ai, ai_queued] = self.ai.map_or([None; 2], crate::m1::Ai::rdram_spans);
+        Some(Deferral {
+            ram_bytes,
+            dma: [
+                sp_dma[0],
+                sp_dma[1],
+                self.pi.and_then(crate::pi::Pi::rdram_span),
+                self.si.and_then(crate::m1::Si::rdram_span),
+                ai,
+                ai_queued,
+            ],
+        })
     }
 }
 
@@ -1150,6 +1437,8 @@ pub(crate) struct DpcBus<'a> {
     ram: &'a [u8],
     ri: Option<&'a crate::ri::RdramInterface>,
     time: GuestTime,
+    /// Present while RDP output may be deferred.
+    devices: Option<DeviceDma<'a>>,
 }
 
 impl DpcBus<'_> {
@@ -1170,14 +1459,35 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
         self.dp.as_ref()?.read(register, self.time)
     }
 
-    fn write(&mut self, register: u32, value: u32, dmem: &crate::sp_memory::SpLocalMemory) -> bool {
+    fn write(
+        &mut self,
+        register: u32,
+        value: u32,
+        dmem: &crate::sp_memory::SpLocalMemory,
+        sp_dma: [Option<DmaSpan>; 2],
+    ) -> bool {
         let (ram, layout) = (self.ram, self.rdram_map());
+        let deferral = self
+            .devices
+            .filter(|_| layout.is_identity(ram.len()))
+            .and_then(|devices| devices.deferral(ram.len(), sp_dma));
         let Some(dp) = self.dp.as_mut() else {
             return false;
         };
         let fetch =
             |address: u32, xbus: bool| fetch_doubleword(address, xbus, Some(dmem), ram, layout);
-        dp.write(register, value, self.time, fetch, Submitter::Rsp)
+        dp.write(
+            register,
+            value,
+            self.time,
+            fetch,
+            Submitter::Rsp,
+            deferral.as_ref(),
+        )
+    }
+
+    fn refuse_dma(&mut self, span: DmaSpan) -> bool {
+        self.dp.as_mut().is_some_and(|dp| dp.refuse_dma(span))
     }
 
     fn output_pending(&self) -> bool {
@@ -1203,7 +1513,13 @@ impl crate::rsp::DpcPort for DrawDpc<'_, '_, '_> {
         }
     }
 
-    fn write(&mut self, register: u32, value: u32, dmem: &crate::sp_memory::SpLocalMemory) -> bool {
+    fn write(
+        &mut self,
+        register: u32,
+        value: u32,
+        dmem: &crate::sp_memory::SpLocalMemory,
+        _: [Option<DmaSpan>; 2],
+    ) -> bool {
         if !matches!(register, 0x00 | 0x04) {
             return false;
         }
@@ -1230,8 +1546,12 @@ impl crate::rsp::DpcPort for DrawDpc<'_, '_, '_> {
             self.bus.time,
             fetch,
             Submitter::Rsp,
-            Some(self.window),
+            Completion::Window(self.window),
         )
+    }
+
+    fn refuse_dma(&mut self, span: DmaSpan) -> bool {
+        self.bus.refuse_dma(span)
     }
 
     fn output_pending(&self) -> bool {
@@ -1308,7 +1628,7 @@ mod tests {
                 GuestTime::from_ticks(9),
                 fetch,
                 Submitter::Rsp,
-                Some(window),
+                super::Completion::Window(window),
             )
         };
 

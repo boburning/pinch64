@@ -819,9 +819,15 @@ mod rendered {
             } else {
                 serde_json::json!([])
             };
+            let publications = u64::from(index == 0);
             assert_eq!(
                 draws,
-                serde_json::json!({"targets": targets, "unassigned": 0, "omitted": 0}),
+                serde_json::json!({
+                    "targets": targets,
+                    "unassigned": 0,
+                    "omitted": 0,
+                    "publications": publications,
+                }),
                 "field {}",
                 index + 1
             );

@@ -596,6 +596,10 @@ impl CartridgeSession {
         let mut carried = 0;
         #[cfg(feature = "rdp")]
         let mut rendered = false;
+        #[cfg(feature = "rdp")]
+        let defer = self.renderer.as_ref().is_some_and(Renderer::defers);
+        #[cfg(feature = "rdp")]
+        self.machine.set_rdp_deferral(defer);
         loop {
             let report = run(&mut self.machine, remaining - carried)
                 .expect("the cartridge profile has a VI");
@@ -639,6 +643,11 @@ impl CartridgeSession {
                 }
                 ExecutionExit::BudgetExhausted => {
                     #[cfg(feature = "rdp")]
+                    match self.publish_deferred() {
+                        Ok(published) => rendered |= published,
+                        Err(halted) => return halted,
+                    }
+                    #[cfg(feature = "rdp")]
                     if rendered
                         && let Some(renderer) = &mut self.renderer
                         && let Err(error) = renderer.finish_without_field()
@@ -653,9 +662,10 @@ impl CartridgeSession {
                         .renderer
                         .as_mut()
                         .expect("only an attached renderer selects host RDP output");
-                    let progress = match renderer
-                        .complete(&mut self.machine, EXTEND_DRAWS.then_some(remaining))
-                    {
+                    let progress = match renderer.complete(
+                        &mut self.machine,
+                        (EXTEND_DRAWS && !defer).then_some(remaining),
+                    ) {
                         Ok(progress) => progress,
                         Err(error) => return self.halt(Halt::Render(error)),
                     };
@@ -674,12 +684,39 @@ impl CartridgeSession {
                         carried = progress.retired;
                     }
                 }
-                exit => return self.halt(Halt::Machine(exit)),
+                exit => {
+                    #[cfg(feature = "rdp")]
+                    if let Err(halted) = self.publish_deferred() {
+                        return halted;
+                    }
+                    return self.halt(Halt::Machine(exit));
+                }
             }
         }
     }
 
+    /// Publish RDP output the machine deferred, before the host observes the
+    /// machine or the request ends. Returns whether there was any.
+    #[cfg(feature = "rdp")]
+    fn publish_deferred(&mut self) -> Result<bool, CartridgeField> {
+        if !self.machine.publish_rdp_output() {
+            return Ok(false);
+        }
+        let renderer = self
+            .renderer
+            .as_mut()
+            .expect("only an attached renderer defers RDP output");
+        match renderer.complete(&mut self.machine, None) {
+            Ok(_) => Ok(true),
+            Err(error) => Err(self.halt(Halt::Render(error))),
+        }
+    }
+
     fn present(&mut self) -> CartridgeField {
+        #[cfg(feature = "rdp")]
+        if let Err(halted) = self.publish_deferred() {
+            return halted;
+        }
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut()
             && let Err(error) = renderer.scan_out(&mut self.machine)
@@ -760,7 +797,7 @@ impl CartridgeSession {
     /// In-memory state for this session. `None` while RDP output is pending,
     /// after a render halt, or if the renderer cannot supply its continuation.
     pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
-        if self.machine.rdp_output_pending() {
+        if self.machine.rdp_output_pending() || self.machine.rdp_output_deferred() {
             return None;
         }
         #[cfg(feature = "rdp")]

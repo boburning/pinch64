@@ -75,8 +75,8 @@ fn setup(start: u64, slot: u32, microcode: &[u32]) -> Machine {
         let words = commands.get(address as usize / 8)?;
         Some(std::array::from_fn(|i| words[i / 4].to_be_bytes()[i % 4]))
     };
-    assert!(dpc.write(0, 0, machine.cpu.time, fetch, Submitter::Rsp));
-    assert!(dpc.write(4, 40, machine.cpu.time, fetch, Submitter::Rsp));
+    assert!(dpc.write(0, 0, machine.cpu.time, fetch, Submitter::Rsp, None));
+    assert!(dpc.write(4, 40, machine.cpu.time, fetch, Submitter::Rsp, None));
     assert!(machine.can_extend_pending_draw());
     machine
 }
