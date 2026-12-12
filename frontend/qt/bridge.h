@@ -66,6 +66,12 @@ struct PinchVulkanDevice {
     std::uint32_t driverVersion;
     bool rdramImported;
 };
+struct PinchPakNote {
+    std::uint8_t game[4];
+    std::uint8_t name[16];
+    std::uint8_t extension[4];
+    std::uint8_t blocks; // Zero for unused or unavailable slots.
+};
 struct PinchView {
     std::uint32_t phase;
     std::uint32_t pending;
@@ -92,6 +98,7 @@ struct PinchView {
     std::uint8_t cards[4];
     std::uint8_t freePages[4]; // Free block count or PinchCardSpace status.
     std::uint8_t freeNotes[4]; // Free note slots when freePages is a count.
+    PinchPakNote notes[4][16];
     std::uint32_t installedPaks[4];
     std::uint32_t gamepadRevision;
     std::uint32_t movingGamepadSticks;

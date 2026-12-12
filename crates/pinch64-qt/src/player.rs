@@ -12,7 +12,7 @@ pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
     CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, PaceDecision, Pacer,
-    PakSpace, Renderer, pace_for, pak_space,
+    PakNote, PakSpace, Renderer, pace_for, pak_directory,
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
@@ -214,6 +214,7 @@ pub(crate) struct View {
     cards: [u8; gamepad::PORTS],
     free_pages: [u8; gamepad::PORTS],
     free_notes: [u8; gamepad::PORTS],
+    notes: [[PakNote; 16]; gamepad::PORTS],
     installed_paks: [u32; gamepad::PORTS],
     gamepad_revision: u32,
     moving_gamepad_sticks: u32,
@@ -349,6 +350,7 @@ struct Output {
     game_ports: Option<GamePorts>,
     cards: [u8; gamepad::PORTS],
     space: [Option<PakSpace>; gamepad::PORTS],
+    notes: [[PakNote; 16]; gamepad::PORTS],
     installed_paks: [PakChoice; gamepad::PORTS],
     rumble_motors: [bool; gamepad::PORTS],
     has_state: bool,
@@ -373,7 +375,15 @@ impl Output {
     // Only inspect the live bytes at stopped boundaries. The profile can
     // be behind guest progress, especially after a save failure.
     fn inspect_cards(&mut self, session: &CartridgeSession) {
-        self.space = std::array::from_fn(|port| card_bytes(session, port).map(pak_space));
+        for port in 0..gamepad::PORTS {
+            (self.space[port], self.notes[port]) = match card_bytes(session, port) {
+                Some(card) => {
+                    let (space, notes) = pak_directory(card);
+                    (Some(space), notes)
+                }
+                None => (None, Default::default()),
+            };
+        }
     }
 }
 
@@ -916,6 +926,7 @@ impl Player {
                         Some(PakSpace::Formatted { free_notes, .. }) => free_notes,
                         _ => 0,
                     }),
+                    notes: output.notes,
                     installed_paks: output.installed_paks.map(|pak| pak as u32),
                     gamepad_revision: 0,
                     moving_gamepad_sticks: 0,
@@ -1691,6 +1702,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 deadline = Instant::now();
                 let mut output = exchange.output.lock().unwrap();
                 output.space.fill(None);
+                output.notes = Default::default();
                 output.phase = Phase::Playing;
                 output.problem = Problem::None;
                 output.state_result = StateResult::Idle;

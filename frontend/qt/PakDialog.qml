@@ -32,9 +32,11 @@ Dialog {
     function revealFocusedAction() {
         if (!opened)
             return
-        const button = actions().find(action => action !== closeButton && action.activeFocus)
-        if (button)
-            revealScrollItem(portsScroll.viewport, button)
+        for (let i = 0; i < pakPorts.count; ++i) {
+            const port = pakPorts.itemAt(i) as PortSection
+            if (port)
+                port.revealAction()
+        }
     }
 
     onOpened: {
@@ -72,7 +74,18 @@ Dialog {
         required property int index
         readonly property bool empty: pakDialog.player.presence[index] === PlayerModel.Empty
         readonly property int installed: pakDialog.player.installedPaks[index]
-        readonly property var buttons: [removeButton, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
+        readonly property list<string> notes: pakDialog.player.cardNotes[index]
+        property int currentNote: 0
+        onNotesChanged: currentNote = 0
+        function revealAction() {
+            const button = buttons.find(action => action.activeFocus)
+            if (button) {
+                if (note.visible)
+                    pakDialog.revealScrollItem(portsScroll.viewport, note)
+                pakDialog.revealScrollItem(portsScroll.viewport, button)
+            }
+        }
+        readonly property var buttons: [nextNote, removeButton, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
         Layout.fillWidth: true
         spacing: Theme.space
 
@@ -97,11 +110,38 @@ Dialog {
             Accessible.role: Accessible.Paragraph
             Accessible.name: text
         }
+        Label {
+            id: note
+            objectName: "cardNote" + (portSection.index + 1)
+            Layout.fillWidth: true
+            visible: !portSection.empty && text.length > 0
+            text: portSection.notes.length > portSection.currentNote
+                ? qsTr("Note %1 of %2 · %3").arg(portSection.currentNote + 1)
+                    .arg(portSection.notes.length).arg(portSection.notes[portSection.currentNote]) : ""
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: Theme.text
+            Accessible.role: Accessible.Paragraph
+            Accessible.name: text
+        }
         Flow {
             Layout.fillWidth: true
             visible: !portSection.empty
             spacing: Theme.space
 
+            PlayerButton {
+                id: nextNote
+                objectName: "nextNote" + (portSection.index + 1)
+                visible: portSection.notes.length > 1
+                text: qsTr("Next note")
+                Accessible.name: qsTr("Next note, controller %1").arg(portSection.index + 1)
+                Accessible.description: note.text
+                onActiveFocusChanged: if (activeFocus) Qt.callLater(pakDialog.revealFocusedAction)
+                onClicked: {
+                    portSection.currentNote = (portSection.currentNote + 1) % portSection.notes.length
+                    note.Accessible.announce(note.text, Accessible.Polite)
+                }
+            }
             PakAction {
                 id: removeButton
                 objectName: "removePak" + (port + 1)

@@ -312,7 +312,12 @@ briefly before trying again. Changes last only for this session. Game setup
 still controls the next launch. Resolve save errors before changing Paks.
 The Paks panel shows free blocks and note slots on an installed card
 when its standard one-bank directory and allocation tables agree. A game
-needs both a slot and enough blocks to create a note. Blank means the
+needs both a slot and enough blocks to create a note. Check the displayed
+name, game code and block count to identify a note before swapping cards.
+**Next note** cycles through the other entries on that card. Names show
+the Latin subset of the Pak alphabet with a replacement character for
+unsupported symbols. Game codes outside A–Z and 0–9 appear in hex.
+Blank means the
 entire card is zero. If free space is unknown, the card may use another
 layout or the game may still be updating it. Use **Copy saves…** before
 letting a game format a card. The panel reads the current session's
