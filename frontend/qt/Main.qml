@@ -1082,9 +1082,12 @@ ApplicationWindow {
         bottomPadding: 5
         leftPadding: window.inset
         rightPadding: window.inset
-        text: player.saveConflict ? qsTr("Progress changed outside Pinch64. Pause for recovery steps.")
-            : player.saveBlocked ? qsTr("Saving needs attention. Pause for recovery steps.")
-            : window.primaryMissing ? window.reconnectHint + " " + qsTr("Press Esc for Controllers.")
+        readonly property string saveWarning: player.saveConflict
+            ? qsTr("Progress changed outside Pinch64. Pause for recovery steps.")
+            : player.saveBlocked ? qsTr("Saving needs attention. Pause for recovery steps.") : ""
+        text: window.primaryMissing
+            ? (saveWarning ? saveWarning + " " : "") + window.reconnectHint + " " + qsTr("Press Esc for Controllers.")
+            : saveWarning ? saveWarning
             : player.audioUnavailable ? qsTr("Audio output is unavailable.")
             : player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
             : player.controllerPauseAvailable
