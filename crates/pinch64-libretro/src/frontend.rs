@@ -747,15 +747,21 @@ fn larger_max(max: (u16, u16), size: (u16, u16)) -> Option<(u16, u16)> {
     (size.0 > max.0 || size.1 > max.1).then(|| (max.0.max(size.0), max.1.max(size.1)))
 }
 
-/// Tell the frontend the current rate and maximum frame size with
+/// Tell the frontend the proposed timing and maximum frame size with
 /// `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`. They are recorded first, so a
 /// re-entrant `retro_get_system_av_info` during the frontend's driver
 /// reinitialisation already reports them, and restored if the frontend refuses.
-fn announce_av(current: &mut Callbacks, rate: Option<(u32, u16)>, max: (u16, u16)) -> bool {
+fn announce_av(
+    current: &mut Callbacks,
+    cadence: Option<f64>,
+    rate: Option<(u32, u16)>,
+    max: (u16, u16),
+) -> bool {
     let Some(environment) = current.environment else {
         return false;
     };
     let previous = (announced_rate(), ANNOUNCED_MAX.load(Ordering::Relaxed));
+    let old_fps = cadence.map(|fps| ANNOUNCED_FPS.swap(fps.to_bits(), Ordering::Relaxed));
     announce_rate(rate);
     announce_max(Some(max));
     let mut info = av_info();
@@ -770,6 +776,9 @@ fn announce_av(current: &mut Callbacks, rate: Option<(u32, u16)>, max: (u16, u16
     // before this run delivers its audio and video.
     *current = *callbacks();
     if !accepted {
+        if let Some(old) = old_fps {
+            ANNOUNCED_FPS.store(old, Ordering::Relaxed);
+        }
         announce_rate(previous.0);
         ANNOUNCED_MAX.store(previous.1, Ordering::Relaxed);
     }
@@ -1197,33 +1206,21 @@ pub unsafe extern "C" fn retro_run() {
             c"Pinch64: guest audio capture was incomplete; delivering the captured samples\n",
         );
     }
-    if let Some(fps) = cadence {
-        // As for audio and geometry, reentrant AV queries see the proposal.
-        let old = ANNOUNCED_FPS.swap(fps.to_bits(), Ordering::Relaxed);
-        let accepted = announce_av(&mut callbacks, announced_rate(), announced_max());
-        if !accepted {
-            ANNOUNCED_FPS.store(old, Ordering::Relaxed);
-            warn(
-                callbacks.log,
-                c"Pinch64: frontend declined the VI field rate change; retaining previous timing\n",
-            );
-        }
+    let rate = audio
+        .as_ref()
+        .filter(|batch| !batch.samples.is_empty() && batch.clocks_per_sample != 0)
+        .map(|batch| (batch.clock_hz, batch.clocks_per_sample))
+        .filter(|&rate| announced_rate() != Some(rate));
+    let growth = fresh.and_then(|size| larger_max(announced_max(), size));
+    let new = if cadence.is_some() || rate.is_some() || growth.is_some() {
+        negotiate_output(&mut callbacks, cadence, rate, growth);
+        fresh.filter(|&size| larger_max(announced_max(), size).is_none())
+    } else {
+        fresh
+    };
+    if let Some(batch) = audio.filter(|_| outputs & AUDIO != 0) {
+        submit_audio(&callbacks, &batch);
     }
-    if let Some(batch) = audio {
-        submit_audio(&mut callbacks, outputs & AUDIO != 0, &batch);
-    }
-    // A new frame larger than the announced maximum is presented only once
-    // the frontend accepts a maximum that fits it.
-    let new = fresh.filter(|&size| match larger_max(announced_max(), size) {
-        None => true,
-        Some(max) => {
-            let accepted = announce_av(&mut callbacks, announced_rate(), max);
-            if !accepted && !REPORTED_SIZE_REFUSAL.swap(true, Ordering::Relaxed) {
-                warn(callbacks.log, SIZE_REFUSED);
-            }
-            accepted
-        }
-    });
     // Every video-enabled run passes a frame: the new one, else the frame passed last, or
     // black of the nominal size before the first, as libretro expects a frame
     // from every `retro_run`. No dupes: see `Frontend::retired`.
@@ -1460,15 +1457,46 @@ fn read_pad(
     }
 }
 
-fn submit_audio(current: &mut Callbacks, enabled: bool, batch: &AudioBatch) {
-    if batch.samples.is_empty() {
+fn negotiate_output(
+    current: &mut Callbacks,
+    cadence: Option<f64>,
+    rate: Option<(u32, u16)>,
+    growth: Option<(u16, u16)>,
+) {
+    // SET_SYSTEM_AV_INFO can tear down both drivers, including queued
+    // audio. Finish negotiation before either callback. Cartridges change
+    // cadence and direct-load programs change sample rate.
+    let timing = cadence.is_some() || rate.is_some();
+    let target_rate = rate.or_else(announced_rate);
+    if timing
+        && let Some(max) = growth
+        && announce_av(current, cadence, target_rate, max)
+    {
         return;
     }
-    let rate = (batch.clock_hz, batch.clocks_per_sample);
-    if announced_rate() != Some(rate) && batch.clocks_per_sample != 0 {
-        announce_av(current, Some(rate), announced_max());
+
+    // If the combined proposal failed, retain the previous priority:
+    // offer timing alone, then grow at the accepted timing if possible.
+    let accepted_timing = timing && announce_av(current, cadence, target_rate, announced_max());
+    if cadence.is_some() && !accepted_timing {
+        warn(
+            current.log,
+            c"Pinch64: frontend declined the VI field rate change; retaining previous timing\n",
+        );
     }
-    let Some(audio_batch) = current.audio_batch.filter(|_| enabled) else {
+    if let Some(max) = growth {
+        // With timing alone accepted, the larger proposal at that timing
+        // was already refused. A later oversized frame can retry it.
+        if (accepted_timing || !announce_av(current, None, announced_rate(), max))
+            && !REPORTED_SIZE_REFUSAL.swap(true, Ordering::Relaxed)
+        {
+            warn(current.log, SIZE_REFUSED);
+        }
+    }
+}
+
+fn submit_audio(current: &Callbacks, batch: &AudioBatch) {
+    let Some(audio_batch) = current.audio_batch else {
         return;
     };
     let mut frames = batch.samples.as_flattened();
@@ -1975,7 +2003,10 @@ mod tests {
         0x0000_0000,
     ];
 
-    static ACCEPT_AV_INFO: AtomicBool = AtomicBool::new(true);
+    static ACCEPT_SIZE: AtomicBool = AtomicBool::new(true);
+    static ACCEPT_RATE: AtomicBool = AtomicBool::new(true);
+    // Reentrant maximum width, sample rate and audio frames already sent.
+    static PROPOSALS: Mutex<Vec<(u32, f64, usize)>> = Mutex::new(Vec::new());
     /// How many `SET_SYSTEM_AV_INFO` calls the frontend refused.
     static REFUSED_AV_INFO: AtomicUsize = AtomicUsize::new(0);
     /// The largest maximum width the frontend accepted.
@@ -1995,7 +2026,18 @@ mod tests {
     unsafe extern "C" fn negotiating_environment(command: c_uint, data: *mut c_void) -> bool {
         match command {
             sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO => {
-                let accept = ACCEPT_AV_INFO.load(Ordering::SeqCst);
+                let mut proposal = av_info();
+                // SAFETY: writable local storage for the reentrant query.
+                unsafe { retro_get_system_av_info(&raw mut proposal) };
+                PROPOSALS.lock().unwrap().push((
+                    proposal.geometry.max_width,
+                    proposal.timing.sample_rate,
+                    AUDIO_FRAMES.load(Ordering::SeqCst),
+                ));
+                let accept = (proposal.geometry.max_width <= MAX_WIDTH
+                    || ACCEPT_SIZE.load(Ordering::SeqCst))
+                    && (proposal.timing.sample_rate == PROVISIONAL_SAMPLE_RATE
+                        || ACCEPT_RATE.load(Ordering::SeqCst));
                 if accept {
                     // SAFETY: the core passes a `retro_system_av_info`.
                     let info = unsafe { &*data.cast::<sys::retro_system_av_info>() };
@@ -2061,7 +2103,8 @@ mod tests {
     fn run_negotiating(
         words: &[u32],
         fields: usize,
-        accept: bool,
+        accept_size: bool,
+        accept_rate: bool,
     ) -> (Vec<(bool, c_uint, usize, c_uint)>, c_uint) {
         /// Restores the frontend's cache and video state on return or a
         /// failed assertion, so one failing test does not affect the next.
@@ -2076,7 +2119,10 @@ mod tests {
         }
         let _reset = Reset;
         let program: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
-        ACCEPT_AV_INFO.store(accept, Ordering::SeqCst);
+        ACCEPT_SIZE.store(accept_size, Ordering::SeqCst);
+        ACCEPT_RATE.store(accept_rate, Ordering::SeqCst);
+        PROPOSALS.lock().unwrap().clear();
+        AUDIO_FRAMES.store(0, Ordering::SeqCst);
         REFUSED_AV_INFO.store(0, Ordering::SeqCst);
         ACCEPTED_MAX_WIDTH.store(MAX_WIDTH, Ordering::SeqCst);
         PRESENTED.lock().unwrap().clear();
@@ -2110,15 +2156,56 @@ mod tests {
     }
 
     #[test]
+    fn timing_and_growth_negotiate_before_pcm_even_when_only_one_is_accepted() {
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // M1 diagnostic with H_VIDEO ending at 0x3a0 and WIDTH 800.
+        let mut words: Vec<_> = FIXTURE
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_be_bytes)
+            .collect();
+        assert_eq!(words[0x9c / 4], 0x3508_01c0);
+        assert_eq!(words[0xc4 / 4], 0x2408_0140);
+        words[0x9c / 4] = 0x3508_03a0;
+        words[0xc4 / 4] = 0x2408_0320;
+        let rate = 48_681_818.0 / 1_521.0;
+        for (size_ok, rate_ok) in [(true, true), (false, true), (true, false), (false, false)] {
+            let (presented, width) = run_negotiating(&words, 1, size_ok, rate_ok);
+            let mut expected = vec![(800, rate, 0)];
+            if !size_ok || !rate_ok {
+                expected.push((640, rate, 0));
+            }
+            if !rate_ok {
+                expected.push((800, 32_000.0, 0));
+            }
+            let proposals = PROPOSALS.lock().unwrap().clone();
+            assert_eq!(proposals, expected);
+            assert_eq!(AUDIO_FRAMES.load(Ordering::SeqCst), 481);
+            assert_eq!(width, if size_ok { 800 } else { 640 });
+            assert_eq!(
+                presented,
+                [(
+                    false,
+                    if size_ok { 800 } else { 320 },
+                    if size_ok { 3200 } else { 1280 },
+                    width
+                )]
+            );
+        }
+    }
+
+    #[test]
     fn a_frame_wider_than_announced_is_presented_only_after_the_frontend_accepts() {
         let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
-        let (presented, announced) = run_negotiating(&WIDE_FIELD, 2, true);
+        let (presented, announced) = run_negotiating(&WIDE_FIELD, 2, true, true);
         assert_eq!(presented, [(false, 800, 3200, 800); 2]);
         assert_eq!(announced, 800);
 
         // Refused: the frame the frontend last got is passed again (here
         // nothing yet, so black of the nominal size), never a dupe.
-        let (presented, announced) = run_negotiating(&WIDE_FIELD, 2, false);
+        let (presented, announced) = run_negotiating(&WIDE_FIELD, 2, false, true);
         assert_eq!(
             presented,
             [(false, BASE_WIDTH, BASE_WIDTH as usize * 4, MAX_WIDTH); 2]
@@ -2181,7 +2268,7 @@ mod tests {
     #[test]
     fn a_refused_frame_leaves_the_last_presented_frame_intact_for_redraws() {
         let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
-        let (presented, _) = run_negotiating(&NARROW_THEN_WIDE, 12, false);
+        let (presented, _) = run_negotiating(&NARROW_THEN_WIDE, 12, false, true);
         let redrawn = REDRAWN.lock().unwrap().clone();
         assert!(
             REFUSED_AV_INFO.load(Ordering::SeqCst) > 0,
@@ -2202,7 +2289,7 @@ mod tests {
         // the core with video suspended while it presents larger frames into
         // both of its buffers.
         SUSPEND_FROM_CALL.store(1, Ordering::SeqCst);
-        let (presented, _) = run_negotiating(&NARROW_THEN_WIDE, 12, true);
+        let (presented, _) = run_negotiating(&NARROW_THEN_WIDE, 12, true, true);
         let redrawn = REDRAWN.lock().unwrap().clone();
         assert_eq!(presented[0], (false, 320, 1280, MAX_WIDTH));
         assert!(

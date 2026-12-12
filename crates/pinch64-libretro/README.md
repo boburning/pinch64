@@ -29,6 +29,12 @@ This crate only translates between the core and libretro callbacks:
 | `retro_serialize*` | Fixed size per loaded content (a larger frontend buffer is accepted and zero-filled): `pinch64-host`'s state envelope (an 8-byte magic, the loaded program's SHA-256, a little-endian `u32` length, the core's `m1_snapshot_bytes`), zero-padded to its capacity. Restore rejects state saved from another program, bad magic, oversize lengths, non-zero padding and core-rejected snapshots, without changing the session, and logs the reason through the frontend's log interface. A desktop state file for the same program restores too. |
 | `retro_reset` | Reloads the program into a fresh machine, or cold-boots the cartridge with its committed save. |
 
+When timing and maximum frame size change together, the core offers both
+in one AV update before delivering audio or video. This lets a frontend
+restart its drivers once. On refusal the core tries timing alone, then
+size alone at the original timing if timing was refused too. It never
+presents a frame larger than the accepted maximum.
+
 Frontends call back into the core from inside callbacks. RetroArch 1.18 calls
 `retro_set_environment` and `retro_get_system_av_info` while handling
 `SET_SYSTEM_AV_INFO`. So the adapter never holds a lock while a frontend
