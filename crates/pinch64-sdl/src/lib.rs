@@ -15,3 +15,13 @@ mod sound;
 pub mod stick_settings;
 
 pub use sound::{HostAudio, QueuePlan, Sound};
+
+/// Write a diagnostic line to stderr when it is available.
+/// A write error must not interrupt gameplay, persistence, or shutdown.
+#[macro_export]
+macro_rules! diagnostic {
+    ($($arg:tt)+) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::writeln!(::std::io::stderr().lock(), $($arg)+);
+    }};
+}

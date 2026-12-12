@@ -10,6 +10,7 @@
 //! stick → the analog stick, and the right stick past half deflection → the
 //! C buttons.
 
+use crate::diagnostic;
 use pinch64_core::ControllerState;
 use sdl3::GamepadSubsystem;
 use sdl3::event::Event;
@@ -138,7 +139,7 @@ impl Gamepads {
             && on
             && !std::mem::replace(&mut self.no_rumble_reported, true)
         {
-            eprintln!("controller {}'s gamepad cannot vibrate: {e}", port + 1);
+            diagnostic!("controller {}'s gamepad cannot vibrate: {e}", port + 1);
         }
         true
     }
@@ -253,19 +254,19 @@ impl Gamepads {
                 let open = self.port_of(which).is_some();
                 match self.add(which) {
                     Some(port) => {
-                        eprintln!("{name} is controller {}", port + 1);
+                        diagnostic!("{name} is controller {}", port + 1);
                         return true;
                     }
                     None if open => {}
-                    None if self.ports.iter().all(Option::is_some) => eprintln!(
+                    None if self.ports.iter().all(Option::is_some) => diagnostic!(
                         "{name} is not used: all four controller ports have a gamepad; reconnect it when one is free"
                     ),
-                    None => eprintln!("{name} is not used: SDL cannot open it"),
+                    None => diagnostic!("{name} is not used: SDL cannot open it"),
                 }
             }
             Event::GamepadRemoved { which, .. } => {
                 if let Some(port) = self.remove(which) {
-                    eprintln!("controller {} was disconnected", port + 1);
+                    diagnostic!("controller {} was disconnected", port + 1);
                     return true;
                 }
             }

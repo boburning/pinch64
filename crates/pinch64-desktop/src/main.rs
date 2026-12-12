@@ -15,7 +15,7 @@ mod control;
 
 use clap::{Parser, ValueEnum};
 use pinch64_host::{self as host, FieldOutcome, Pacer, Session, script, write_state};
-use pinch64_sdl::{Sound, gamepad, input};
+use pinch64_sdl::{Sound, diagnostic, gamepad, input};
 use sdl3::event::Event;
 use sdl3::keyboard::Scancode;
 use sdl3::pixels::{Color, PixelFormat};
@@ -194,7 +194,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("pinch64-desktop: {message}");
+            diagnostic!("pinch64-desktop: {message}");
             ExitCode::FAILURE
         }
     }
@@ -270,7 +270,7 @@ fn run(options: &Options) -> Result<(), String> {
         .map(|path| load_script(path, &program_id, &start))
         .transpose()?;
     if script.as_ref().is_some_and(script::Script::has_ports) {
-        eprintln!(
+        diagnostic!(
             "the diagnostic reads controller 1 only: the script's lines for controllers 2-4 are ignored"
         );
     }
@@ -297,7 +297,7 @@ fn run(options: &Options) -> Result<(), String> {
     // --audio-dump do not need it.
     let audio = sdl
         .audio()
-        .inspect_err(|e| eprintln!("no audio output ({e}); continuing without sound"))
+        .inspect_err(|e| diagnostic!("no audio output ({e}); continuing without sound"))
         .ok();
     let window = video
         .window(
@@ -349,7 +349,7 @@ fn run(options: &Options) -> Result<(), String> {
                         if let Some(note) = timeline_left(options, trace.is_some(), scheduled) {
                             replayable = false;
                             recorded_until = Some(fields);
-                            eprintln!("{note} before field {fields}");
+                            diagnostic!("{note} before field {fields}");
                         }
                     }
                 }
@@ -358,7 +358,7 @@ fn run(options: &Options) -> Result<(), String> {
         }
         // An empty recording: it ends where this run starts.
         if script_end.is_some_and(|end| fields >= end) {
-            eprintln!("the input script ends before field {fields}: no field was run");
+            diagnostic!("the input script ends before field {fields}: no field was run");
             ended = true;
             break;
         }
@@ -385,13 +385,13 @@ fn run(options: &Options) -> Result<(), String> {
             && !reported.halt
         {
             reported.halt = true;
-            eprintln!("guest stopped: {exit:?} (F1 resets, F7 restores)");
+            diagnostic!("guest stopped: {exit:?} (F1 resets, F7 restores)");
         }
         let batch = session.take_audio();
         if let Some(batch) = &batch {
             if batch.incomplete && !reported.audio_gap {
                 reported.audio_gap = true;
-                eprintln!("guest audio capture was incomplete: delivering what was captured");
+                diagnostic!("guest audio capture was incomplete: delivering what was captured");
             }
             sound.play(audio.as_ref(), batch)?;
         } else {
@@ -421,7 +421,7 @@ fn run(options: &Options) -> Result<(), String> {
             Ok(None) => {}
             Err(error) if !reported.video => {
                 reported.video = true;
-                eprintln!("guest scanout is outside the diagnostic subset: {error:?}");
+                diagnostic!("guest scanout is outside the diagnostic subset: {error:?}");
             }
             Err(_) => {}
         }
@@ -447,7 +447,7 @@ fn run(options: &Options) -> Result<(), String> {
         // ends; either way the screenshot is of the last field run.
         let at_end = script_end.is_some_and(|end| fields >= end);
         if at_end && !options.frames.is_some_and(|limit| run >= limit) {
-            eprintln!("the input script ends before field {fields}");
+            diagnostic!("the input script ends before field {fields}");
         }
         ended |= at_end;
         let last = at_end || options.frames.is_some_and(|limit| run >= limit);
@@ -485,7 +485,7 @@ fn run(options: &Options) -> Result<(), String> {
         } else {
             "no screenshot was taken: the run ended before --frames fields or the end of a replayed recording"
         };
-        eprintln!("{note}");
+        diagnostic!("{note}");
     }
     if let Some(field) = options.save_state_at
         && !saved
@@ -530,7 +530,7 @@ fn load_script(
 /// SDL's gamepads, or `None`, reported, when SDL cannot start them.
 fn open_gamepads(sdl: &sdl3::Sdl) -> Option<gamepad::Gamepads> {
     sdl.gamepad()
-        .inspect_err(|e| eprintln!("no gamepads ({e}); the keyboard still plays controller 1"))
+        .inspect_err(|e| diagnostic!("no gamepads ({e}); the keyboard still plays controller 1"))
         .ok()
         .map(gamepad::Gamepads::new)
 }
@@ -582,7 +582,7 @@ fn command(
             if let Some(path) = &options.state
                 && let Err(e) = write_state(path, &bytes)
             {
-                eprintln!("cannot save state to {}: {e}", path.display());
+                diagnostic!("cannot save state to {}: {e}", path.display());
                 return false;
             }
             *slot = Some(bytes);
@@ -593,7 +593,7 @@ fn command(
                 Some(path) => match std::fs::read(path) {
                     Ok(bytes) => bytes,
                     Err(e) => {
-                        eprintln!("cannot read state from {}: {e}", path.display());
+                        diagnostic!("cannot read state from {}: {e}", path.display());
                         return false;
                     }
                 },
@@ -608,7 +608,7 @@ fn command(
                     true
                 }
                 Err(e) => {
-                    eprintln!("state not restored: {e}");
+                    diagnostic!("state not restored: {e}");
                     false
                 }
             }
