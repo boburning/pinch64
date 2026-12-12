@@ -489,12 +489,24 @@ enum CardImport {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn pinch_import_card(profile: Text, source: Text, number: &mut u8) -> CardImport {
-    use progress::ImportError;
     let (Some(profile), Some(source)) = (unsafe { profile.path() }, unsafe { source.path() })
     else {
         return CardImport::Invalid;
     };
-    match progress::import_card(&profile, &source) {
+    card_result(progress::import_card(&profile, &source), number)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_create_card(profile: Text, serial: u64, number: &mut u8) -> CardImport {
+    let Some(profile) = (unsafe { profile.path() }) else {
+        return CardImport::Storage;
+    };
+    card_result(progress::create_card(&profile, serial), number)
+}
+
+fn card_result(result: Result<u8, progress::ImportError>, number: &mut u8) -> CardImport {
+    use progress::ImportError;
+    match result {
         Ok(card) => {
             *number = card;
             CardImport::Imported

@@ -35,6 +35,41 @@ const PAGES: usize = 128;
 const END: u16 = 1;
 const FREE: u16 = 3;
 
+fn id_checksum(id: &[u8]) -> u16 {
+    id[..28].as_chunks::<2>().0.iter().fold(0u16, |sum, &pair| {
+        sum.wrapping_add(u16::from_be_bytes(pair))
+    })
+}
+
+/// Make a new empty, formatted one-bank Controller Pak. The caller supplies
+/// a fresh serial at media creation. Never regenerate it on mount or reset.
+/// See [`pak_directory`] for format references.
+pub fn new_controller_pak(serial: u64) -> crate::ControllerPak {
+    let mut card = Box::new([0; CONTROLLER_PAK_BYTES]);
+    let mut id = [0; 32];
+    id[8..16].copy_from_slice(&serial.to_be_bytes());
+    id[25] = 1; // memory device
+    id[26] = 1; // one bank
+    // libdragon checks the inverse in widened arithmetic. Keep the sum
+    // below 0xfff3 even for serials where a 16-bit subtraction would wrap.
+    if id_checksum(&id) > 0xfff2 {
+        id[7] = 16;
+    }
+    let sum = id_checksum(&id);
+    id[28..30].copy_from_slice(&sum.to_be_bytes());
+    id[30..].copy_from_slice(&(0xfff2 - sum).to_be_bytes());
+    for offset in [0x20, 0x60, 0x80, 0xc0] {
+        card[offset..offset + 32].copy_from_slice(&id);
+    }
+    for page in FIRST_DATA..PAGES {
+        let offset = 0x100 + 2 * page;
+        card[offset..offset + 2].copy_from_slice(&FREE.to_be_bytes());
+        card[0x101] = card[0x101].wrapping_add(FREE as u8);
+    }
+    card.copy_within(0x100..0x200, 0x200);
+    card
+}
+
 /// Inspect the standard one-bank Controller Pak layout without mounting or
 /// repairing it. The notes are in physical slot order. Every slot is empty
 /// when the image is blank or the allocation cannot be validated.
@@ -48,9 +83,7 @@ pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 
         return (PakSpace::Blank, empty_notes);
     }
     let id = &card[0x20..0x40];
-    let sum = id[..28].as_chunks::<2>().0.iter().fold(0u16, |sum, &pair| {
-        sum.wrapping_add(u16::from_be_bytes(pair))
-    });
+    let sum = id_checksum(id);
     // osPfsInitPak requires the memory device bit even on a checksummed ID.
     if id[25] & 1 == 0
         || id[26] != 1

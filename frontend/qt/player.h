@@ -91,6 +91,7 @@ public:
     QStringList keyLabels() const { return m_keyboard.labels(); }
     QString setupWarning() const { return m_setupWarning; }
     Q_INVOKABLE QString saveSetup();
+    Q_INVOKABLE QString createCard();
     Q_INVOKABLE QString importCard(const QUrl &source);
     Q_INVOKABLE void resetSetup();
     Q_INVOKABLE bool clearControllerOverrides();

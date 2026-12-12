@@ -122,6 +122,17 @@ pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportErr
         return Err(ImportError::Invalid);
     }
 
+    install_card(profile, Some(source), &bytes)
+}
+
+pub(crate) fn create_card(profile: &Path, serial: u64) -> Result<u8, ImportError> {
+    let bytes = pinch64_host::new_controller_pak(serial);
+    install_card(profile, None, bytes.as_slice())
+}
+
+// Publish only into an unused, locked slot. Even a zero-length file
+// belongs to the player and must never be treated as available.
+fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u8, ImportError> {
     let cards: [_; PORTS] = std::array::from_fn(|card| SavePaths::pak(profile, card));
     let profile_files: Vec<_> = cards
         .iter()
@@ -133,8 +144,10 @@ pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportErr
         })
         .filter(|(_, path)| fs::metadata(path).is_ok_and(|metadata| metadata.is_file()))
         .collect();
-    check_output_paths(&profile_files, &[("selected card", source)])
-        .map_err(|_| ImportError::Invalid)?;
+    if let Some(source) = source {
+        check_output_paths(&profile_files, &[("selected card", source)])
+            .map_err(|_| ImportError::Invalid)?;
+    }
 
     for (card, paths) in cards.iter().enumerate() {
         match fs::symlink_metadata(&paths.data) {
@@ -154,7 +167,7 @@ pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportErr
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
             Err(_) => return Err(ImportError::Storage),
         };
-        match create_owned_state(&paths.data, &bytes) {
+        match create_owned_state(&paths.data, bytes) {
             Ok(()) => return Ok((card + 1) as u8),
             Err(WriteStateError::BeforeReplacement(error))
                 if error.kind() == io::ErrorKind::AlreadyExists
@@ -810,6 +823,29 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pinch64-qt-{label}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         Scratch(root)
+    }
+
+    #[test]
+    fn creation_skips_existing_and_in_use_cards() {
+        let scratch = scratch("create-card");
+        let profile = &scratch.0;
+        let cards = profile.join("paks");
+        fs::create_dir(&cards).unwrap();
+        fs::write(cards.join("controller-1.mpk"), []).unwrap();
+        let held = SavePaths::pak(profile, 1).open_lock().unwrap();
+        let blank = [0; CONTROLLER_PAK_BYTES];
+        fs::write(cards.join("controller-3.mpk"), blank).unwrap();
+        assert_eq!(create_card(profile, 42), Ok(4));
+        assert_eq!(create_card(profile, 43), Err(ImportError::Full));
+        assert!(!cards.join("controller-2.mpk").exists());
+        drop(held);
+        assert_eq!(create_card(profile, 43), Ok(2));
+        assert!(fs::read(cards.join("controller-1.mpk")).unwrap().is_empty());
+        assert_eq!(fs::read(cards.join("controller-3.mpk")).unwrap(), blank);
+        assert_eq!(
+            fs::read(cards.join("controller-4.mpk")).unwrap(),
+            pinch64_host::new_controller_pak(42).as_slice()
+        );
     }
 
     #[test]
