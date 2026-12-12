@@ -859,6 +859,84 @@ fn audio_probe() -> Vec<u8> {
 }
 
 #[test]
+fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
+    let dir = out_dir("desktop-control-reset");
+    let desktop = Desktop::launch(&dir, "reset", &audio_probe(), &[]);
+    let (mut client, hello) = desktop.client();
+    let session = hello["session"].as_str().unwrap();
+    let observe = json!({ "op": "observe" });
+    let initial = client.ok(observe.clone());
+    assert_eq!(initial.get("last_reset"), Some(&Value::Null));
+
+    client.step(4);
+    let before = client.ok(observe.clone());
+    assert!(before["guest_ticks"].as_u64().unwrap() > 0, "{before}");
+    assert_eq!(before["field"], 4);
+    assert_eq!(before["audio"]["guest"]["total_frames"], AUDIO_FRAMES);
+    assert_eq!(before["audio"]["guest"]["field"], 3);
+    let reset = json!({
+        "op": "reset", "session": session, "timeline": hello["timeline"], "request": 42,
+    });
+    let mut wrong_session = reset.clone();
+    wrong_session["session"] = json!(format!("{session}-other"));
+    let error = client.error(wrong_session);
+    assert!(error.contains("different session"), "{error}");
+    let unchanged = client.ok(observe.clone());
+    for key in ["field", "timeline", "guest_ticks", "last_reset"] {
+        assert_eq!(unchanged[key], before[key], "{unchanged}");
+    }
+
+    let receipt = json!({
+        "session": session, "request": 42, "field": 4, "timeline": 1,
+        "guest_ticks": 0, "halted": null,
+    });
+    assert_eq!(client.ok(reset.clone())["reset"], receipt);
+    // Wait for the server to close its side before opening a new connection.
+    client.writer.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(client.reader.read_line(&mut String::new()).unwrap(), 0);
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["session"], session);
+    assert_eq!(hello["timeline"], 1);
+    let error = client.error(reset);
+    assert!(error.contains("current timeline"), "{error}");
+
+    let paused = client.ok(observe.clone());
+    assert_eq!(paused["last_reset"], receipt);
+    assert_eq!(paused["field"], 4);
+    assert_eq!(paused["timeline"], 1);
+    assert_eq!(paused["guest_ticks"], 0);
+    assert_eq!(paused["halted"], Value::Null);
+    assert_eq!(paused["image"], Value::Null);
+    assert_eq!(paused["image_field"], Value::Null);
+    assert_eq!(
+        paused["audio"]["guest"],
+        json!({ "field": null, "last": null, "total_frames": AUDIO_FRAMES })
+    );
+    let shot = json!({ "op": "screenshot", "path": dir.join("reset.bmp") });
+    let error = client.error(shot.clone());
+    assert!(error.contains("no image"), "{error}");
+
+    // The fixture submits exactly one PCM buffer at boot, then idles.
+    let step = client.step(4);
+    assert_eq!(step["fields"][0]["field"], 4);
+    assert_eq!(step["fields"][0]["timeline"], 1);
+    let restarted = client.ok(observe);
+    assert_eq!(restarted["field"], 8);
+    assert_eq!(restarted["guest_ticks"], before["guest_ticks"]);
+    assert_eq!(
+        restarted["audio"]["guest"]["total_frames"],
+        2 * AUDIO_FRAMES
+    );
+    if cfg!(feature = "rdp") {
+        let old_image = before["image"].as_u64().unwrap();
+        let fresh = client.ok(shot);
+        assert!(fresh["image"].as_u64().unwrap() > old_image, "{fresh}");
+        assert_eq!(fresh["timeline"], 1);
+    }
+    desktop.quit(&mut client);
+}
+
+#[test]
 fn steps_and_observations_report_guest_and_host_audio() {
     let dir = out_dir("desktop-control-audio");
     let desktop = Desktop::launch(&dir, "audio", &audio_probe(), &[]);

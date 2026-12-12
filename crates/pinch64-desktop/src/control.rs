@@ -229,6 +229,11 @@ enum Command {
         pads: BTreeMap<String, PadInput>,
     },
     Release,
+    Reset {
+        session: String,
+        timeline: u64,
+        request: u64,
+    },
     Step {
         fields: u64,
     },
@@ -243,9 +248,18 @@ enum Command {
     Quit,
 }
 
+/// A validated cold restart awaiting the adapter's normal reset path.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reset {
+    id: Value,
+    request: u64,
+}
+
 /// What the adapter does next.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
+    /// Replace the timeline before serving any more requests.
+    Reset(Reset),
     /// Run one field of the current step.
     Run,
     /// Pump SDL events, then serve again: a request waits for them.
@@ -436,6 +450,8 @@ pub struct Control {
     endpoint: Endpoint,
     joysticks: JoystickSubsystem,
     identity: Value,
+    session: String,
+    last_reset: Option<Value>,
     client: Option<Client>,
 }
 
@@ -522,6 +538,9 @@ impl Control {
             endpoint,
             joysticks,
             identity,
+            // A public run identifier, independent of the endpoint token.
+            session: token(),
+            last_reset: None,
             client: None,
         }
     }
@@ -663,6 +682,7 @@ impl Control {
                 client.hello = true;
                 let mut reply = self.identity.clone();
                 reply["protocol"] = json!(PROTOCOL);
+                reply["session"] = json!(self.session);
                 reply["field"] = json!(view.field);
                 reply["timeline"] = json!(view.timeline);
                 reply["max_step"] = json!(MAX_STEP);
@@ -721,7 +741,25 @@ impl Control {
                     Ok(Value::Null)
                 }
             }
-            Command::Observe => Ok(observe(view, &client.pads)),
+            Command::Reset {
+                session,
+                timeline,
+                request,
+            } => {
+                if session != self.session {
+                    Err("reset names a different session".into())
+                } else if timeline != view.timeline {
+                    Err(format!("reset needs current timeline {}", view.timeline))
+                } else {
+                    return Next::Reset(Reset { id, request });
+                }
+            }
+            Command::Observe => {
+                let mut reply = observe(view, &client.pads);
+                reply["session"] = json!(self.session);
+                reply["last_reset"] = json!(self.last_reset);
+                Ok(reply)
+            }
             Command::ReadMemory { address, length } => {
                 if !(1..=MAX_MEMORY).contains(&length) {
                     Err(format!("length is {length}; read 1 to {MAX_MEMORY} bytes"))
@@ -768,6 +806,27 @@ impl Control {
             Err(e) => client.send(failure(id, e)),
         }
         Next::Idle
+    }
+
+    /// Keep the receipt even if the client goes away before reading it.
+    pub fn reset_completed(
+        &mut self,
+        reset: Reset,
+        session: &CartridgeSession,
+        field: u64,
+        timeline: u64,
+    ) {
+        self.last_reset = Some(json!({
+            "session": self.session,
+            "request": reset.request,
+            "field": field,
+            "timeline": timeline,
+            "guest_ticks": session.machine().observe_cpu().time.ticks(),
+            "halted": session.halted().map(|halt| format!("{halt:?}")),
+        }));
+        if let Some(client) = self.client.as_mut() {
+            client.send(json!({ "id": reset.id, "ok": true, "reset": self.last_reset }));
+        }
     }
 
     /// The SDL state of the client's pads, read just before a field samples

@@ -810,68 +810,85 @@ pub fn run(options: &Options) -> Result<(), String> {
     // The fields run in a closure so that the save and Pak are written below
     // whichever way they end, an error exit included.
     let looped = (|| -> Result<(), String> {
+        let mut pending_reset = None;
         'fields: loop {
-            for event in pump.poll_iter() {
-                if let Some(gamepads) = gamepads.as_mut() {
-                    gamepads.event(&event);
+            loop {
+                // A validated control reset is next in order. Do not pump
+                // another keyboard transition before applying it.
+                let key = if pending_reset.is_some() {
+                    Scancode::F1
+                } else {
+                    let Some(event) = pump.poll_event() else {
+                        break;
+                    };
+                    if let Some(gamepads) = gamepads.as_mut() {
+                        gamepads.event(&event);
+                    }
+                    sound.event(&event);
+                    match event {
+                        Event::Quit { .. }
+                        | Event::KeyDown {
+                            scancode: Some(Scancode::Escape),
+                            ..
+                        } => break 'fields,
+                        Event::KeyDown {
+                            scancode: Some(key),
+                            repeat: false,
+                            ..
+                        } => key,
+                        _ => continue,
+                    }
+                };
+                match command(key, &mut session, &mut slot) {
+                    CommandOutcome::Unchanged => {}
+                    #[cfg(feature = "rdp")]
+                    CommandOutcome::RendererInterrupted => {
+                        reported.halt = false;
+                        if session.halted().is_some()
+                            && let Some(gamepads) = gamepads.as_mut()
+                        {
+                            gamepads.stop_rumble();
+                        }
+                        if replayable {
+                            replayable = false;
+                            recorded_until = Some(run);
+                            if options.record.is_some() || trace.is_some() {
+                                eprintln!(
+                                    "renderer reconstruction before field {run}. Replay capture stops here."
+                                );
+                            }
+                        }
+                    }
+                    CommandOutcome::TimelineChanged => {
+                        #[cfg(feature = "native-cpu")]
+                        if let Some(engine) = native.as_mut() {
+                            *engine = pinch64_core::NativeCpu::default();
+                        }
+                        sound.clear();
+                        output.replace_timeline();
+                        texture = None;
+                        // A paused control client may not request another field.
+                        draw(&mut canvas, None)?;
+                        canvas.present();
+                        // The next field's motor state decides, from the new timeline.
+                        if let Some(gamepads) = gamepads.as_mut() {
+                            gamepads.stop_rumble();
+                        }
+                        reported.halt = false;
+                        if replayable
+                            && let Some(note) = timeline_left(options, trace.is_some(), false)
+                        {
+                            replayable = false;
+                            recorded_until = Some(run);
+                            eprintln!("{note} before field {run}");
+                        }
+                    }
                 }
-                sound.event(&event);
-                match event {
-                    Event::Quit { .. }
-                    | Event::KeyDown {
-                        scancode: Some(Scancode::Escape),
-                        ..
-                    } => break 'fields,
-                    Event::KeyDown {
-                        scancode: Some(key),
-                        repeat: false,
-                        ..
-                    } => match command(key, &mut session, &mut slot) {
-                        CommandOutcome::Unchanged => {}
-                        #[cfg(feature = "rdp")]
-                        CommandOutcome::RendererInterrupted => {
-                            reported.halt = false;
-                            if session.halted().is_some()
-                                && let Some(gamepads) = gamepads.as_mut()
-                            {
-                                gamepads.stop_rumble();
-                            }
-                            if replayable {
-                                replayable = false;
-                                recorded_until = Some(run);
-                                if options.record.is_some() || trace.is_some() {
-                                    eprintln!(
-                                        "renderer reconstruction before field {run}. Replay capture stops here."
-                                    );
-                                }
-                            }
-                        }
-                        CommandOutcome::TimelineChanged => {
-                            #[cfg(feature = "native-cpu")]
-                            if let Some(engine) = native.as_mut() {
-                                *engine = pinch64_core::NativeCpu::default();
-                            }
-                            sound.clear();
-                            output.replace_timeline();
-                            texture = None;
-                            // A paused control client may not request another field.
-                            draw(&mut canvas, None)?;
-                            canvas.present();
-                            // The next field's motor state decides, from the new timeline.
-                            if let Some(gamepads) = gamepads.as_mut() {
-                                gamepads.stop_rumble();
-                            }
-                            reported.halt = false;
-                            if replayable
-                                && let Some(note) = timeline_left(options, trace.is_some(), false)
-                            {
-                                replayable = false;
-                                recorded_until = Some(run);
-                                eprintln!("{note} before field {run}");
-                            }
-                        }
-                    },
-                    _ => {}
+                if let Some(reset) = pending_reset.take() {
+                    control
+                        .as_mut()
+                        .expect("reset came from control")
+                        .reset_completed(reset, &session, run, output.generation);
                 }
             }
             // An empty recording: it ends where this run starts.
@@ -915,6 +932,10 @@ pub fn run(options: &Options) -> Result<(), String> {
                 });
                 match next {
                     control::Next::Run => {}
+                    control::Next::Reset(reset) => {
+                        pending_reset = Some(reset);
+                        continue 'fields;
+                    }
                     control::Next::Pump => continue 'fields,
                     control::Next::Idle => {
                         std::thread::sleep(Duration::from_millis(2));
