@@ -37,6 +37,7 @@ const H_END: u32 = 748;
 const V_START: u32 = 40; // half-lines; output row (40 - 34) / 2 = 3
 const V_END: u32 = 440; // 400 half-lines: 200 active lines
 const TYPE_16: u32 = 2;
+const SERRATE: u32 = 1 << 6;
 const AA_REPLICATE: u32 = 3 << 8;
 // Undocumented upstream edge blanking inside an unclamped active window.
 const LEFT_EDGE: u32 = 8;
@@ -146,6 +147,46 @@ fn replicate_mode_scans_rgba5551_one_to_one() {
     let sample = scanout.pixel(H_START - CANVAS_H + 33, (V_START - CANVAS_V) / 2 + 2);
     eprintln!("sample pixel (33, 2) RGBA8: {sample:?}");
     assert_scanout(&scanout, pattern);
+}
+
+#[test]
+fn serrated_scanout_doubles_ntsc_height_and_tracks_field_phase() {
+    let mut rdp = renderer();
+    write_pattern(&mut rdp, 240);
+    let progressive = TYPE_16 | AA_REPLICATE;
+    program_vi(&mut rdp, progressive | SERRATE);
+
+    // Source rows 31 and 32 have green values 31 and 0. They land on
+    // field canvas rows 34 and 35. The quarter-texel offsets in the
+    // deinterlace pass put their centers on odd output rows for V_CURRENT
+    // bit 0 clear and even output rows for it set.
+    let x = 33;
+    for (field, first_row) in [(0, 69), (1, 68)] {
+        rdp.set_vi_register(ViRegister::VCurrent, field).unwrap();
+        let scanout = rdp.scanout().unwrap();
+        assert_eq!(
+            (scanout.width, scanout.height),
+            (640, 480),
+            "native serrated NTSC canvas with V_CURRENT={field}"
+        );
+        assert_eq!(
+            [
+                channels5(scanout.pixel(x, first_row)),
+                channels5(scanout.pixel(x, first_row + 2)),
+            ],
+            [expected5(pattern(x, 31)), expected5(pattern(x, 32))],
+            "source row centers with V_CURRENT={field}"
+        );
+        let green = channels5(scanout.pixel(x, first_row + 1))[1];
+        assert!(
+            (15..=16).contains(&green),
+            "expected half green between source rows with V_CURRENT={field}, got {green}"
+        );
+    }
+
+    rdp.set_vi_register(ViRegister::Control, progressive)
+        .unwrap();
+    assert_scanout(&rdp.scanout().unwrap(), pattern);
 }
 
 #[test]

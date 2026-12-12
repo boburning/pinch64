@@ -558,6 +558,17 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   Granite’s transfer destination usage, the record layout and both memory
   modes on pin changes. Remove the substitution if upstream changes the
   reset or a measured benefit no longer holds.
+- **VI interlaced output.** The pinned scale stage treats native resolution
+  as final even when a serrated field needs deinterlacing. The
+  [staged patch](../crates/pinch64-rdp/native/vi-deinterlace.patch) chooses
+  downscaling and deinterlacing independently so the existing shader
+  reconstructs full height with the current field's sampling offset. It
+  needs no previous field. Progressive output keeps its original pass order.
+  A missing final render target after recording the scale pass reaches the
+  shim's allocation error after command submission. Valid blank fields
+  return earlier.
+  Recheck both parities and progressive return in `vi_scanout` on pin
+  changes. Remove the patch when upstream runs that pass at native scale.
 - **VI staging allocation.** The pinned scanout helper can receive an empty
   Vulkan staging handle. The
   [staged patch](../crates/pinch64-rdp/native/vi-staging-allocation.patch)
