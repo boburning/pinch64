@@ -183,7 +183,7 @@ jobs:
       - name: Show the effective SDL configuration
         shell: bash
         run: |
-          newest="$(find target/debug/build/sdl3-sys -path '*/run/stdout' -printf '%T@ %p\n' |
+          newest="$(find target/debug/build/pinch64-sdl -path '*/run/stdout' -printf '%T@ %p\n' |
             sort -n | tail -n 1 | cut -d ' ' -f 2-)"
           [[ -n "${newest}" ]]
           sed -n '/SDL3 was configured/,/Camera drivers/p' "$newest" | grep .

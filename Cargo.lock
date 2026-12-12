@@ -726,9 +726,12 @@ dependencies = [
 name = "pinch64-sdl"
 version = "0.1.0"
 dependencies = [
+ "cmake",
  "pinch64-core",
  "pinch64-host",
+ "rpkg-config",
  "sdl3",
+ "sdl3-src",
  "sdl3-sys",
 ]
 
