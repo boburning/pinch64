@@ -151,8 +151,13 @@ impl Machine {
             }
             // The integer IR engine steps every stall tick, so it stays an
             // oracle for this skip.
-            if !INTEGER_IR {
-                match self.skip_stall_ticks(&request) {
+            // Keep the common unstalled tick out of the deadline and RSP
+            // projection path. A single owed tick always steps below.
+            if !INTEGER_IR
+                && let Some(stall) = self.cpu_stall
+                && stall.pending >= 2
+            {
+                match self.skip_stall_ticks(&request, stall.pending) {
                     Ok(false) => {}
                     Ok(true) => continue,
                     Err(exit) => break exit,
@@ -648,10 +653,14 @@ impl Machine {
     /// BREAK stop it before their tick. Returns whether any ticks passed, or
     /// the exit of a local RSP fault, which keeps that RSP tick owed. The loop
     /// steps the limiting tick itself and may skip again after it.
-    fn skip_stall_ticks(&mut self, request: &RunRequest) -> Result<bool, ExecutionExit> {
-        let pending = self.cpu_stall.map_or(0, |stall| stall.pending);
+    fn skip_stall_ticks(
+        &mut self,
+        request: &RunRequest,
+        pending: u32,
+    ) -> Result<bool, ExecutionExit> {
+        debug_assert!(pending >= 2);
         // Recomputed after the latest full tick; zero means not yet known.
-        if pending < 2 || self.device_deadline == 0 {
+        if self.device_deadline == 0 {
             return Ok(false);
         }
         let local_rsp = self.rsp_or_dma_active();
