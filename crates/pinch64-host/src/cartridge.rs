@@ -353,10 +353,9 @@ impl CartridgeSession {
     /// retires its old renderer and starts with fresh RDP state and no frame.
     /// If the new renderer cannot be created, the session halts until the next reset.
     pub fn reset(&mut self) {
-        let save = self.save().map(Box::from);
         let pak = self.pak_copy();
         // The image booted once with this save layout, so it boots again.
-        self.cold_boot(save, pak)
+        self.reset_with_media(None, pak)
             .expect("a booted image boots again");
     }
 
@@ -366,24 +365,16 @@ impl CartridgeSession {
     /// or none declared) is refused and leaves the session unchanged.
     pub fn reset_with_save(&mut self, save: Box<[u8]>) -> Result<(), CartridgeLoadError> {
         let pak = self.pak_copy();
-        self.cold_boot(Some(save), pak)
-    }
-
-    /// Cold-boot the same image with the committed save and a Controller Pak
-    /// holding `pak` in port 1, as plugging another Pak in before power-on
-    /// would; a session without a Pak gains one, and keeps it across resets.
-    pub fn reset_with_controller_pak(&mut self, pak: ControllerPak) {
-        self.reset_with_accessory(Some(Accessory::ControllerPak(pak)));
+        self.reset_with_media(Some(save), pak)
     }
 
     /// Cold-boot the same image with the committed save and `accessory`, if
     /// any, in port 1, as changing the Pak before power-on would. A Rumble
     /// Pak's motor starts stopped.
     pub fn reset_with_accessory(&mut self, accessory: Option<Accessory>) {
-        let save = self.save().map(Box::from);
         // The image booted once with this save layout, and a Pak never
         // changes whether it boots.
-        self.cold_boot(save, accessory)
+        self.reset_with_media(None, accessory)
             .expect("a booted image boots again");
     }
 
@@ -472,11 +463,17 @@ impl CartridgeSession {
         self.rumble().map(|_| Accessory::RumblePak)
     }
 
-    fn cold_boot(
+    /// Cold-boot once with controller 1's selected accessory and an optional
+    /// replacement cartridge save. Omitting the save keeps committed bytes.
+    /// Ports 2–4 keep their accessories as in [`Self::reset`]. A rejected save
+    /// leaves all media and the running session unchanged. Renderer failure
+    /// after a successful boot halts the new session as in [`Self::reset`].
+    pub fn reset_with_media(
         &mut self,
         save: Option<Box<[u8]>>,
         accessory: Option<Accessory>,
     ) -> Result<(), CartridgeLoadError> {
+        let save = save.or_else(|| self.save().map(Box::from));
         let extras = self.extra_copies();
         let image = Arc::clone(self.image());
         self.machine = Self::start(image, save, self.hardware, accessory)?;

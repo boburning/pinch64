@@ -2912,15 +2912,15 @@ nothing and leave the full state digest unchanged halt with `Halt::Stalled`
 instead of looping. Any other stop halts the session with the machine's exit
 until reset or restore. `take_audio` drains guest PCM, and `save` exposes the
 committed EEPROM, SRAM or FlashRAM bytes for the adapter's single persistence
-owner, and `controller_pak` the committed Pak contents. Every reset keeps an
-inserted Pak with its committed contents, as a console reset does;
-`reset_with_controller_pak` instead cold-boots with the committed save and the
-Pak contents the adapter supplies in port 1, inserting a Pak if there was none,
-and the libretro adapter uses it for the Pak its frontend loads before play.
-`reset_with_save` cold-boots with bytes the adapter supplies, refusing a size
-the board does not accept without a change; the libretro adapter uses it for the
-save its frontend loads before play. `reset` cold-boots the same image with the
-committed save. For a rendered session the old Vulkan instance is destroyed
+owner, and `controller_pak` the committed Pak contents. `reset` cold-boots the
+same image with the committed save and inserted Paks. `reset_with_save`
+replaces the cartridge bytes and keeps the accessories. `reset_with_accessory`
+changes the accessory on port 1 and keeps the save. `reset_with_media` accepts
+both the port 1 accessory and an optional replacement save in one cold boot.
+A refused save leaves the session unchanged. Libretro adopts frontend storage
+before the first field, applying any first-reset accessory choices in the
+same boot. Ports 2–4 can be populated before the first guest tick.
+For a rendered session the old Vulkan instance is destroyed
 before creating the fresh RDP state. The new boot starts without a frame.
 If renderer creation fails, the guest stays halted with its committed media
 until a subsequent reset can create the renderer.

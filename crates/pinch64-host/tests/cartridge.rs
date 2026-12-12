@@ -2451,7 +2451,7 @@ fn without_a_controller_pak_nothing_is_stored() {
 }
 
 #[test]
-fn reset_with_controller_pak_inserts_those_contents() {
+fn reset_with_accessory_inserts_the_supplied_controller_pak() {
     let guest = Guest::default().write_sram().pak_counter().video().idle();
     let mut session = guest.boot();
     assert_eq!(session.controller_pak(), None);
@@ -2462,7 +2462,17 @@ fn reset_with_controller_pak_inserts_those_contents() {
     let save = session.save().unwrap().to_vec();
     let mut loaded = Box::new([0; CONTROLLER_PAK_BYTES]);
     loaded[PAK_COUNTER] = 41;
-    session.reset_with_controller_pak(loaded.clone());
+    assert!(
+        session
+            .reset_with_media(
+                Some(vec![0; 16].into()),
+                Some(Accessory::ControllerPak(loaded.clone()))
+            )
+            .is_err()
+    );
+    assert_eq!(session.controller_pak(), None);
+    assert_eq!(session.save(), Some(save.as_slice()));
+    session.reset_with_accessory(Some(Accessory::ControllerPak(loaded.clone())));
     assert_eq!(session_ticks(&session), 0);
     assert_eq!(session.save(), Some(save.as_slice()));
     let booted = CartridgeSession::boot_with_controller_pak(
@@ -2482,7 +2492,9 @@ fn reset_with_controller_pak_inserts_those_contents() {
     );
     assert_eq!(pak_byte(&session), Some(42));
     // Another Pak replaces it.
-    session.reset_with_controller_pak(Box::new([0; CONTROLLER_PAK_BYTES]));
+    session.reset_with_accessory(Some(Accessory::ControllerPak(Box::new(
+        [0; CONTROLLER_PAK_BYTES],
+    ))));
     assert_eq!(pak_byte(&session), Some(0));
     // A plain reset keeps the replacement, and the guest counts in it.
     session.reset();
