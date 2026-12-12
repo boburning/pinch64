@@ -221,7 +221,12 @@ impl Machine {
         if !physical.0.is_multiple_of(4) || cartridge.read_word(physical).is_none() {
             return Err(TestLoadError::InvalidEntry);
         }
-        Ok(Self::cartridge_profile(cartridge, entry, false, None))
+        Ok(Self::cartridge_profile(
+            Arc::new(cartridge),
+            entry,
+            false,
+            None,
+        ))
     }
 
     /// Start a cartridge test with caller-owned contents for a port-1 Controller Pak.
@@ -377,7 +382,7 @@ impl Machine {
     }
 
     pub(crate) fn cartridge_profile(
-        cartridge: CartridgeImage,
+        cartridge: Arc<CartridgeImage>,
         entry: VirtualAddress,
         pal: bool,
         save_contents: Option<Box<[u8]>>,
@@ -402,7 +407,7 @@ impl Machine {
         machine.cartridge_si = Some(Si::cartridge(eeprom));
         machine.cartridge_ai = Some(Ai::cartridge(pal));
         machine.vi = Some(crate::vi::Vi::cartridge(pal));
-        machine.cartridge = Some(Arc::new(cartridge));
+        machine.cartridge = Some(cartridge);
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
         machine.mi = Some(MipsInterface::default());
