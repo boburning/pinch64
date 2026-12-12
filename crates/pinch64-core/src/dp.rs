@@ -788,17 +788,29 @@ impl Dpc {
         let footprint = deferral
             .filter(|_| rdram_access || deferred)
             .map(|deferral| {
-                let mut footprint = if deferred {
-                    self.footprint.clone()
-                } else {
-                    RdpFootprint::new(deferral.ram_bytes)
-                };
+                let mut incoming = RdpFootprint::new(deferral.ram_bytes);
                 let mut registers = self.state.image_registers();
                 for header in framed_headers(&self.partial, &data) {
-                    registers.observe(header, &mut footprint);
+                    registers.observe(header, &mut incoming);
                 }
-                footprint
+                incoming
             });
+        // Feedback between deferred and incoming commands needs the
+        // publication boundary immediate output has between them.
+        if deferred
+            && footprint
+                .as_ref()
+                .is_some_and(|incoming| self.footprint.feeds(incoming))
+        {
+            self.publish_requested = true;
+            return false;
+        }
+        let footprint = footprint.map(|mut incoming| {
+            if deferred {
+                incoming.extend(&self.footprint);
+            }
+            incoming
+        });
         if rdram_access || deferred {
             // Keep the undrained capture well inside its budget and every
             // transfer still in flight clear of the commands.

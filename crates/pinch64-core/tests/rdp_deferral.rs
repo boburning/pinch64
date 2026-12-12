@@ -322,3 +322,30 @@ fn deferral_preserves_every_observation() {
     );
     assert_eq!(deferred.state_digest(), immediate.state_digest());
 }
+
+/// A later submission's texture load from pages an earlier deferred draw
+/// writes is published separately, as immediate output is: the renderer
+/// checks such feedback only against the declared texture base.
+#[test]
+fn a_load_of_deferred_draw_output_waits_for_it() {
+    let mut p = Program::new();
+    let mut commands = IMAGES.to_vec();
+    commands.push(FILL_RECTANGLE);
+    p.submit(&commands);
+    // Texels 4..=7 of an image declared 8 bytes before the color image.
+    let load = p.submit(&[[0x3d10_001f, COLOR_IMAGE - 8], [0x3400_4000, 0x0001_c000]]);
+    p.submit(&TEXTURE_LOAD);
+
+    let mut immediate = p.machine(false);
+    assert_eq!(
+        run(&mut immediate, &p, &mut FakeRenderer::default()).len(),
+        3
+    );
+    let mut deferred = p.machine(true);
+    assert_eq!(
+        run(&mut deferred, &p, &mut FakeRenderer::default()),
+        [load],
+        "the load's DPC_END retries after the draw is published"
+    );
+    assert_eq!(deferred.state_digest(), immediate.state_digest());
+}

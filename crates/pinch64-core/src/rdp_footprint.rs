@@ -193,6 +193,27 @@ impl RdpFootprint {
             || end > SPACE && self.blocks(&(0..to_usize(end - SPACE)), access)
     }
 
+    /// Whether `later` commands, in a separate submission, read pages these
+    /// commands write or write pages they read. The renderer checks such
+    /// feedback only against declared image bases, so the two must not share
+    /// a publication.
+    pub(crate) fn feeds(&self, later: &Self) -> bool {
+        let meets = |a: &[u64], b: &[u64]| a.iter().zip(b).any(|(a, b)| a & b != 0);
+        meets(&self.write, &later.read) || meets(&self.read, &later.write)
+    }
+
+    /// Add the pages `other` touches.
+    pub(crate) fn extend(&mut self, other: &Self) {
+        for (pages, more) in [
+            (&mut self.read, &other.read),
+            (&mut self.write, &other.write),
+        ] {
+            for (page, more) in pages.iter_mut().zip(more) {
+                *page |= more;
+            }
+        }
+    }
+
     /// Whether every byte of `range` lies in a page the commands may write.
     pub(crate) fn writes_cover(&self, range: &Range<usize>) -> bool {
         range.is_empty()
@@ -355,6 +376,39 @@ mod tests {
             );
             assert!(footprint.blocks(&page, Access::Write), "{load:x?}");
         }
+    }
+
+    #[test]
+    fn a_later_load_of_drawn_pages_is_feedback() {
+        let mut draw = RdpFootprint::new(4 * MIB);
+        let mut registers = ImageRegisters::default();
+        observe(
+            &mut registers,
+            &mut draw,
+            &[
+                [0x3f10_001f, 0x0010_2000], // 16-bit, 32 wide
+                [0x2d00_0000, 0x0000_0020], // through line 8
+                [0x3601_c01c, 0],
+            ],
+        );
+        // Four texels from 0x10_2000, declared at an earlier base.
+        let mut load = RdpFootprint::new(4 * MIB);
+        observe(
+            &mut registers,
+            &mut load,
+            &[[0x3d10_001f, 0x0010_1ff8], [0x3400_4000, 0x0001_c000]],
+        );
+        assert!(draw.feeds(&load));
+        let mut elsewhere = RdpFootprint::new(4 * MIB);
+        observe(
+            &mut registers,
+            &mut elsewhere,
+            &[[0x3d10_001f, 0x0030_0000], [0x3400_0000, 0x0000_c000]],
+        );
+        assert!(!draw.feeds(&elsewhere), "draws after draws are ordered");
+        assert!(!draw.feeds(&draw.clone()));
+        draw.extend(&elsewhere);
+        assert!(draw.blocks(&(0x30_0000..0x30_0001), Access::Write));
     }
 
     #[test]
