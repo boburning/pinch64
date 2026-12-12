@@ -144,7 +144,8 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             QMetaEnum::fromType<StateResult>().valueToKey(stateResult())));
     }
     const bool stateFailure = stateResult() == LoadFailed || stateResult() == RecoverRenderer;
-    const auto failure = stateFailure ? QStringLiteral("load_state") : QString::fromLatin1(
+    const auto failure = saveConflict() ? QStringLiteral("save_conflict")
+        : stateFailure ? QStringLiteral("load_state") : QString::fromLatin1(
         issue < problems.size() ? problems[issue] : "unknown");
 
     return QString::fromUtf8(QJsonDocument(QJsonObject{
@@ -195,6 +196,21 @@ bool PlayerModel::returnFailed() const
 
 QString PlayerModel::problem() const
 {
+    if (saveConflict()) {
+        QStringList files;
+        const QDir profile(m_profile);
+        if (m_view.conflicts & 1u) {
+            const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
+            files << profile.filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest.toHex())));
+        }
+        for (int port = 1; port <= 4; ++port) {
+            if (m_view.conflicts & (1u << port))
+                files << profile.filePath(QStringLiteral("paks/controller-%1.mpk").arg(port));
+        }
+        return tr("Progress changed outside Pinch64. Your game is still open. To keep both versions, "
+                  "move the following files to a safe place, then retry saving.\n%1")
+            .arg(QDir::toNativeSeparators(files.join(QLatin1Char('\n'))));
+    }
     if (stateResult() == RecoverRenderer)
         return tr("Graphics stopped during loading. Open Game progress to recover your current game.");
     switch (m_view.problem) {
@@ -427,7 +443,7 @@ void PlayerModel::poll(bool serviceIo)
     if (m_view.movingGamepadSticks != old.movingGamepadSticks)
         emit gamepadActivityChanged();
     if (m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
-        || m_view.saveBlocked != old.saveBlocked
+        || m_view.saveBlocked != old.saveBlocked || m_view.conflicts != old.conflicts
         || m_view.controllerPauseAvailable != old.controllerPauseAvailable
         || m_view.expansionRequested != old.expansionRequested
         || m_view.expansionActive != old.expansionActive

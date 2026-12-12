@@ -23,9 +23,31 @@ struct SavePaths {
     lock: PathBuf,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct SyncFailure {
+    // Bit 0 is the cartridge, bits 1–4 are the corresponding Pak ports.
+    pub(crate) conflicts: u32,
+    write: Option<WriteStateError>,
+}
+
+#[derive(Debug)]
+enum FileFailure {
+    Conflict,
+    Write(WriteStateError),
+}
+
+impl From<io::Error> for FileFailure {
+    fn from(error: io::Error) -> Self {
+        Self::Write(error.into())
+    }
+}
+
 struct SaveFile {
     path: PathBuf,
+    // The clean guest baseline can also be a fresh, never-written medium.
     committed: Option<Box<[u8]>>,
+    published: bool,
+    retry_sync: bool,
     // Unlinking the advisory-lock file could let two writers lock different inodes.
     _lock: File,
 }
@@ -143,18 +165,29 @@ impl Progress {
         ))
     }
 
-    pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), WriteStateError> {
-        let mut result = self
-            .cartridge
-            .as_mut()
-            .map_or(Ok(()), |file| file.sync(session.save()));
+    pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), SyncFailure> {
+        let mut failure = SyncFailure::default();
+        let mut save =
+            |slot: usize, file: &mut SaveFile, bytes: Option<&[u8]>| match file.sync(bytes) {
+                Err(FileFailure::Conflict) => failure.conflicts |= 1 << slot,
+                Err(FileFailure::Write(error)) => {
+                    failure.write.get_or_insert(error);
+                }
+                Ok(()) => {}
+            };
+        if let Some(file) = &mut self.cartridge {
+            save(0, file, session.save());
+        }
         for (port, file) in self.controller_paks.iter_mut().enumerate() {
             if let Some(file) = file {
-                // Keep saving the other media after a failure.
-                result = result.and(file.sync(controller_pak(session, port)));
+                save(port + 1, file, controller_pak(session, port));
             }
         }
-        result
+        if failure.conflicts == 0 && failure.write.is_none() {
+            Ok(())
+        } else {
+            Err(failure)
+        }
     }
 }
 
@@ -212,22 +245,51 @@ impl SaveFile {
         };
         Ok(Self {
             path: paths.data,
+            published: committed.is_some(),
+            retry_sync: false,
             committed,
             _lock: lock,
         })
     }
 
-    fn sync(&mut self, bytes: Option<&[u8]>) -> Result<(), WriteStateError> {
-        if let Some(bytes) = bytes.filter(|bytes| Some(*bytes) != self.committed.as_deref()) {
-            if let Err(error) = write_owned_state(&self.path, bytes) {
-                if matches!(error, WriteStateError::DirectorySync(_)) {
-                    self.committed = None;
+    fn sync(&mut self, bytes: Option<&[u8]>) -> Result<(), FileFailure> {
+        let Some(bytes) =
+            bytes.filter(|bytes| self.retry_sync || Some(*bytes) != self.committed.as_deref())
+        else {
+            return Ok(());
+        };
+        // The profile lock coordinates Pinch64 instances. Also detect changes
+        // made between our writes by editors which do not take that lock.
+        // Moving the foreign version aside leaves a free destination for retry.
+        match fs::symlink_metadata(&self.path) {
+            Ok(metadata) if metadata.is_file() => {
+                if !self.published
+                    || metadata.len() != bytes.len() as u64
+                    || Some(read_file(&self.path, bytes.len())?.as_slice())
+                        != self.committed.as_deref()
+                {
+                    return Err(FileFailure::Conflict);
                 }
-                return Err(error);
             }
-            self.committed = Some(Box::from(bytes));
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected a regular progress file",
+                )
+                .into());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
-        Ok(())
+        let result = write_owned_state(&self.path, bytes);
+        // Directory sync can fail *after* publication. Compare against the
+        // replacement on retry, even if the guest has since reverted its bytes.
+        if !matches!(result, Err(WriteStateError::BeforeReplacement(_))) {
+            self.committed = Some(Box::from(bytes));
+            self.published = true;
+            self.retry_sync = result.is_err();
+        }
+        result.map_err(FileFailure::Write)
     }
 }
 
@@ -269,6 +331,7 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    mod conflicts;
     use super::*;
     use crate::guest;
     use crate::player::changed_paks;
@@ -460,7 +523,7 @@ mod tests {
                     .as_mut()
                     .unwrap()
                     .sync(Some(&pending)),
-                Err(WriteStateError::BeforeReplacement(_))
+                Err(FileFailure::Write(WriteStateError::BeforeReplacement(_)))
             ));
             assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
             assert_eq!(fs::read(&unrelated).unwrap(), original);
@@ -633,7 +696,10 @@ mod tests {
         fs::create_dir(&pak_paths[2]).unwrap();
         assert!(matches!(
             progress.sync(&session),
-            Err(WriteStateError::BeforeReplacement(_))
+            Err(SyncFailure {
+                write: Some(WriteStateError::BeforeReplacement(_)),
+                conflicts: 0
+            })
         ));
         for port in [0, 1, 3] {
             assert_eq!(

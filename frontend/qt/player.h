@@ -29,6 +29,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QString gameName READ gameName NOTIFY statusChanged)
     Q_PROPERTY(QStringList archiveGames READ archiveGames NOTIFY pendingChanged)
     Q_PROPERTY(bool returnFailed READ returnFailed NOTIFY statusChanged)
+    Q_PROPERTY(bool saveConflict READ saveConflict NOTIFY statusChanged)
     Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
     Q_PROPERTY(bool controllerPauseAvailable READ controllerPauseAvailable NOTIFY statusChanged)
     Q_PROPERTY(bool expansionRequested READ expansionRequested WRITE setExpansionRequested NOTIFY statusChanged)
@@ -82,6 +83,7 @@ public:
     QString gameName() const { return m_gameName; }
     QStringList archiveGames() const { return m_archiveGames; }
     bool returnFailed() const;
+    bool saveConflict() const { return m_view.conflicts != 0; }
     bool saveBlocked() const { return m_view.saveBlocked; }
     bool controllerPauseAvailable() const { return m_view.controllerPauseAvailable; }
     bool expansionRequested() const { return m_view.expansionRequested; }

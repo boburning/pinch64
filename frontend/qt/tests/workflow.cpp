@@ -483,8 +483,28 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(save.readAll(), original);
     save.close();
     QVERIFY(QDir().rmdir(blocked));
+    // A different writer changed a previously valid SRAM image while paused.
+    auto external = original;
+    external[128] = 42;
+    QVERIFY(save.open(QIODevice::WriteOnly));
+    QCOMPARE(save.write(external), external.size());
+    save.close();
+    press(returnButton);
+    QTRY_VERIFY(player.saveConflict());
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(player.problem().contains(QDir::toNativeSeparators(savePath)));
+    const QString conflictReport = player.diagnosticReport(window);
+    QVERIFY(conflictReport.contains(QStringLiteral("save_conflict")));
+    QVERIFY(!conflictReport.contains(QString::fromLatin1(digest)));
+    QVERIFY(!conflictReport.contains(profile.path()));
+    const QString preserved = profile.filePath(QStringLiteral("external.sav"));
+    QVERIFY(QFile::rename(savePath, preserved));
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!player.saveConflict());
+    QFile other(preserved);
+    QVERIFY(other.open(QIODevice::ReadOnly));
+    QCOMPARE(other.readAll(), external);
     // On Windows SDL opens the disk sink exclusively. Returning Home must
     // release it while the player remains available for another game.
     QVERIFY(nonzeroAudioBytes(pcm) > 0);
