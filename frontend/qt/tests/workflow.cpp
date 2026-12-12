@@ -139,6 +139,7 @@ void Workflow::titlePorts()
     QVERIFY(profile.isValid());
     const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
     const auto alternate = fixture.resolved(QUrl(QStringLiteral("alternate.z64")));
+    qputenv("SDL_AUDIO_DRIVER", "disk");
     qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
     const QList<int> defaults{0, 2, 1, 0};
     QVERIFY(QDir(profile.path()).mkdir(QStringLiteral("paks")));
@@ -433,19 +434,28 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     QTRY_VERIFY(visibleFocus(resume));
+    window->resize(420, 400);
     auto *controllers = item(window, "controllersButton");
     press(controllers);
     auto *closeControllers = item(window, "closeControllerDialog");
     QTRY_VERIFY(closeControllers && visibleFocus(closeControllers));
-    player.controllerCommand(PlayerModel::NextControl);
+    // Skip any physical assignment controls before the next-launch choices.
+    for (int i = 0; i < 4; ++i)
+        player.controllerCommand(PlayerModel::PreviousControl);
     QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("gamePort1"));
     QTRY_VERIFY(visibleFocus(window->activeFocusItem()));
     player.controllerCommand(PlayerModel::ActivateControl);
     QCOMPARE(player.gamePorts().first(), PlayerModel::Auto);
     auto *controllerFeedback = item(window, "controllerFeedback");
     QTRY_VERIFY(controllerFeedback && controllerFeedback->isVisible());
-    QTRY_VERIFY(controllerFeedback->mapRectToScene(controllerFeedback->boundingRect()).bottom()
-                <= window->height());
+    const auto feedbackInView = [&] {
+        const auto bounds = controllerFeedback->mapRectToScene(controllerFeedback->boundingRect());
+        const auto close = closeControllers->mapRectToScene(closeControllers->boundingRect());
+        return bounds.top() >= 0 && bounds.bottom() <= close.top() && close.bottom() <= window->height();
+    };
+    QTRY_VERIFY(feedbackInView());
+    QTRY_VERIFY(window->activeFocusItem()->mapRectToScene(window->activeFocusItem()->boundingRect()).bottom()
+                <= controllerFeedback->mapRectToScene(controllerFeedback->boundingRect()).top());
     player.controllerCommand(PlayerModel::ActivateControl);
     QCOMPARE(player.gamePorts().first(), PlayerModel::Connected);
     QCOMPARE(player.presence().first(), PlayerModel::Auto);
@@ -460,6 +470,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(closeControllers));
     player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_VERIFY(visibleFocus(controllers));
+    window->resize(640, 440);
     auto *padButton = item(window, "gamepadButtonsButton");
     press(padButton);
     QTRY_VERIFY(!resume->isEnabled());
@@ -1086,11 +1097,27 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     auto *accessory = item(window, "controllerPakChoice4");
     QVERIFY(accessory && !accessory->isEnabled());
     QCOMPARE(player.requestedPaks().last(), PlayerModel::ControllerPak);
+    QFile damaged(profile.filePath(QStringLiteral("ports-%1.bin").arg(QString::fromLatin1(digest))));
+    QVERIFY(damaged.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(damaged.write("future"), 6);
+    damaged.close();
     player.openGame(fixture);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     QCOMPARE(player.installedPaks().last(), PlayerModel::NoPak);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    window->resize(420, 400);
+    press(controllers);
+    QTRY_VERIFY(visibleFocus(closeControllers));
+    QCOMPARE(player.gamePorts().first(), 4);
+    QTRY_VERIFY(controllerFeedback->isVisible() && feedbackInView());
+    QVERIFY(!player.saveGamePort(0, PlayerModel::Empty).isEmpty());
+    QVERIFY(damaged.open(QIODevice::ReadOnly));
+    QCOMPARE(damaged.readAll(), QByteArray("future"));
+    damaged.close();
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(visibleFocus(controllers));
+    window->resize(640, 440);
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     fourth->forceActiveFocus(Qt::TabFocusReason);

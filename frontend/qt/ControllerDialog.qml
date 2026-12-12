@@ -19,6 +19,7 @@ Dialog {
     property int selected: -1
     property real selectedRevision: 0
     property string feedback: ""
+    readonly property bool unavailable: player.gamePorts[0] === 4
     property int lastMovedSticks: 0
     readonly property string selectLabel: qsTr("Select")
     readonly property string selectedLabel: qsTr("Selected")
@@ -257,9 +258,8 @@ Dialog {
             }
             Label {
                 Layout.fillWidth: true
-                text: controllerDialog.player.gamePorts[0] === 4
-                    ? qsTr("Couldn’t read this game’s controller settings. Using Home setup. Check your profile folder.")
-                    : qsTr("Press to cycle through Auto, Connected, Empty and Use profile. Home changes take priority in this window.")
+                visible: !controllerDialog.unavailable
+                text: qsTr("Press to cycle through Auto, Connected, Empty and Use profile. Home changes take priority in this window.")
                 color: Theme.secondary
                 wrapMode: Text.Wrap
             }
@@ -300,10 +300,12 @@ Dialog {
             anchors.leftMargin: controllerDialog.leftPadding
             anchors.rightMargin: controllerDialog.rightPadding
             visible: text.length > 0
-            text: controllerDialog.feedback
+            text: controllerDialog.feedback || (controllerDialog.unavailable
+                ? qsTr("Couldn’t read this game’s controller settings. Using Home setup. Check your profile folder.")
+                : "")
             color: Theme.secondary
             wrapMode: Text.Wrap
-            onTextChanged: if (text) Accessible.announce(text, Accessible.Polite)
+            onTextChanged: if (text && controllerDialog.opened) Accessible.announce(text, Accessible.Polite)
         }
         PlayerButton {
             id: closeControllerDialog
