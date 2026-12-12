@@ -18,9 +18,9 @@ mod leaf;
 #[derive(Default)]
 pub struct NativeCpu {
     regions: [Option<CachedRegion>; REGION_SLOTS],
-    // Keep one displaced compiled region across collisions with loops
-    // that cannot compile. Both entries require the same live guards.
-    displaced: Option<CachedRegion>,
+    // Keep two displaced regions across collisions with loops
+    // that cannot compile. All entries require the same live guards.
+    displaced: [Option<CachedRegion>; 2],
     stats: NativeCpuStats,
 }
 
@@ -186,9 +186,12 @@ impl Machine {
         let words = &words[..elapsed as usize];
         let same_loop = |cached: &CachedRegion| cached.start == start && cached.end == end;
         if !region_slot.as_ref().is_some_and(same_loop)
-            && engine.displaced.as_ref().is_some_and(same_loop)
+            && let Some(hit) = engine
+                .displaced
+                .iter_mut()
+                .find(|slot| slot.as_ref().is_some_and(same_loop))
         {
-            std::mem::swap(region_slot, &mut engine.displaced);
+            std::mem::swap(region_slot, hit);
         }
         if let Some(cached) = region_slot.as_ref()
             && same_loop(cached)
@@ -210,7 +213,16 @@ impl Machine {
             if let Some(old) = region_slot.take()
                 && matches!(old.plan, Plan::Ready(_))
             {
-                engine.displaced = Some(old);
+                // A hit can swap a declined plan into either spare.
+                // Prefer replacing it. When both hold generated code,
+                // move the first to the second and replace the first.
+                if engine.displaced[0]
+                    .as_ref()
+                    .is_some_and(|cached| matches!(cached.plan, Plan::Ready(_)))
+                {
+                    engine.displaced.swap(0, 1);
+                }
+                engine.displaced[0] = Some(old);
             }
             *region_slot = Some(CachedRegion {
                 start,
