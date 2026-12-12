@@ -1,0 +1,32 @@
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -1701,6 +1701,29 @@
+ 
+ void Renderer::clear_indirect_buffer(Vulkan::CommandBuffer &cmd)
+ {
++#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
++	const auto &props = device->get_gpu_properties();
++	const auto &features = device->get_device_features();
++	if (is_qualified_llvmpipe(features.driver_id, props.deviceType, props.deviceName, features.vk12_props.driverInfo))
++	{
++		// The software device can copy the constant dispatch records without
++		// scheduling a compute grid. Preserve ordering with both consumers.
++		static constexpr auto reset = [] {
++			std::array<uint32_t, 4 * Limits::MaxStaticRasterizationStates> data = {};
++			for (unsigned i = 0; i < data.size(); i += 4)
++				data[i + 1] = data[i + 2] = 1;
++			return data;
++		}();
++		constexpr auto stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
++		constexpr auto access = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
++		                        VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
++		cmd.barrier(stages, access, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
++		device->get_device_table().vkCmdUpdateBuffer(cmd.get_command_buffer(), indirect_dispatch_buffer->get_buffer(),
++		                                            0, reset.size() * sizeof(uint32_t), reset.data());
++		cmd.barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, stages, access);
++		return;
++	}
++#endif
+ 	cmd.begin_region("clear-indirect-buffer");
+ 
+ #ifdef PARALLEL_RDP_SHADER_DIR

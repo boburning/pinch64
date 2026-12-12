@@ -50,6 +50,7 @@ fn main() {
         "native/vi-staging-allocation.patch",
         "native/llvmpipe-shader.patch",
         "native/upload-only.patch",
+        "native/indirect-update.patch",
         "native/snapshot-readback.patch",
     ];
     let granite_patches = [
