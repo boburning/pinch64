@@ -1,0 +1,52 @@
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -29,6 +29,7 @@
+ #include "timer.hpp"
+ #include <cstring>
+ #include <limits>
++#include <string_view>
+ #include <stdlib.h>
+ #ifdef PARALLEL_RDP_SHADER_DIR
+ #include "global_managers.hpp"
+@@ -127,6 +128,24 @@
+ 	validation_iface = iface;
+ }
+ 
++// Pinch64: only the qualified Linux CPU driver should skip the generic
++// rasterizer while a specialized pipeline is being compiled.
++static constexpr bool prefer_sync_shader(VkDriverId driver, VkPhysicalDeviceType type,
++                                         std::string_view name, std::string_view info)
++{
++	return driver == VK_DRIVER_ID_MESA_LLVMPIPE && type == VK_PHYSICAL_DEVICE_TYPE_CPU &&
++	       name == "llvmpipe (LLVM 19.1.7, 256 bits)" && info == "Mesa 25.0.7-2+deb13u1 (LLVM 19.1.7)";
++}
++
++static_assert([] {
++	constexpr auto name = "llvmpipe (LLVM 19.1.7, 256 bits)";
++	constexpr auto info = "Mesa 25.0.7-2+deb13u1 (LLVM 19.1.7)";
++	return prefer_sync_shader(VK_DRIVER_ID_MESA_LLVMPIPE, VK_PHYSICAL_DEVICE_TYPE_CPU, name, info) &&
++	       !prefer_sync_shader(VK_DRIVER_ID_MESA_RADV, VK_PHYSICAL_DEVICE_TYPE_CPU, name, info) &&
++	       !prefer_sync_shader(VK_DRIVER_ID_MESA_LLVMPIPE, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, name, info) &&
++	       !prefer_sync_shader(VK_DRIVER_ID_MESA_LLVMPIPE, VK_PHYSICAL_DEVICE_TYPE_CPU, name, "another build");
++}());
++
+ bool Renderer::init_caps()
+ {
+ 	auto &features = device->get_device_features();
+@@ -148,6 +167,16 @@
+ 		caps.force_sync = strtol(force_sync, nullptr, 0) > 0;
+ 		LOGI("Overriding force sync shader = %d\n", int(caps.force_sync));
+ 	}
++#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
++	else
++	{
++		const auto &props = device->get_gpu_properties();
++		caps.force_sync = prefer_sync_shader(features.driver_id, props.deviceType, props.deviceName,
++		                                     features.vk12_props.driverInfo);
++		if (caps.force_sync)
++			LOGI("Using synchronous rasterizer specialization on llvmpipe.\n");
++	}
++#endif
+ 
+ 	bool allow_subgroup = true;
+ 	if (const char *subgroup = getenv("PARALLEL_RDP_SUBGROUP"))
