@@ -504,11 +504,16 @@ impl Machine {
         if record.at != self.cpu.time {
             return Err(TestWriteError::WrongTime);
         }
-        // A direct RDRAM write does not check deferred RDP output.
+        // A direct RDRAM write does not check deferred RDP output, and an
+        // RSP move owed for publication still belongs to this tick.
         if self
             .dp
             .as_ref()
             .is_some_and(|dp| dp.tick_unfinished() || dp.output_deferred())
+            || self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::publication_owed)
         {
             return Err(TestWriteError::UnfinishedTick);
         }

@@ -116,6 +116,14 @@ impl Machine {
                 .rsp
                 .as_ref()
                 .is_some_and(crate::rsp::Rsp::publication_owed);
+            debug_assert!(
+                !publication_owed
+                    || self
+                        .rsp
+                        .as_ref()
+                        .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending),
+                "an owed publication retries a pending RSP tick before the boundary"
+            );
             if !publication_owed && let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;
             }

@@ -108,7 +108,9 @@ pub(crate) struct Rsp {
     signals: u8,
     semaphore: bool,
     /// The pending tick's move was refused only to publish deferred RDP
-    /// output. Transient: it is retried before the guest can observe it.
+    /// output. Transient and not hashed: it is set only between that stop and
+    /// the next run, which retries the move first, and no request ends with
+    /// it set except at that stop.
     publication_owed: bool,
 }
 

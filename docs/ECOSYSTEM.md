@@ -244,15 +244,15 @@ pending operation and failure generation remains part of the contract.
 the ledger above: no source versions, staging or guard windows. The core keeps
 a conservative page footprint of unpublished output and checks it on every
 guest RDRAM access path and device DMA start, so the host publishes a whole
-batch at the first possible observer, normally once per field. On Rob's PC
-(RX 9070 XT, Windows, 3600 rendered fields, same binary with
-`PINCH64_RDP_DEFER=0` as control) publications fell from 592,901 to 17,645
-(MK64), 337,756 to 16,072 (OoT) and 1,314,515 to 6,272 (SM64). Gameplay fields/s
-over fields 300-3600 rose 2.21x, 1.71x and 2.76x, with identical per-request
-ticks, scanout, audio and final state digest. Steady play improved, unlike the
-earlier broader candidates, because the removed waits are no longer replaced
-by per-submission bookkeeping.
-[A/B record](https://github.com/boburning/pinch64/pull/716)
+batch at the first possible observer, a few times per field. On a Windows host
+(RX 9070 XT, 3600 rendered fields, revision 685d957, same binary with
+`PINCH64_RDP_DEFER=0` as control) publications per field fell from 165 to 4.9
+(MK64), 94 to 4.5 (OoT) and 365 to 1.7 (SM64). Gameplay fields/s over fields
+300-3600 rose 2.21x, 1.73x and 2.75x, with identical per-request ticks,
+scanout, audio and final state digest. Steady play improved, unlike the
+earlier broader candidates, because the removed waits are not replaced by
+per-submission bookkeeping.
+[A/B record](https://github.com/boburning/pinch64/pull/716#issuecomment-7653606370)
 
 The transferable coverage questions are historical source mutation, retained
 mirrored write masks, scissor-clipped live data and offset feedback. Existing
