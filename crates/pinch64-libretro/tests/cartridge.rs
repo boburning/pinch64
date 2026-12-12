@@ -2036,7 +2036,8 @@ fn game_boy_counter() -> Vec<u8> {
     let [high, low] = checksummed(0xe000);
     code.extend(pif_frame(0, &[3, 33, 2, high, low], 33));
     code.extend(tpak_write(0xe000, 0));
-    compatibility_rom(code, false)
+    // An SRAM board too, so the first run also cold-boots for the N64 save.
+    compatibility_rom(code, true)
 }
 
 /// A 32 KiB Game Boy image: MBC3 with a timer, 8 KiB of RAM and a battery.
@@ -2139,6 +2140,9 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
     let registers = [1, 2, 3, 5, 0x41];
     save[0] = 5;
     save[GB_RAM_BYTES..GB_RAM_BYTES + 40].copy_from_slice(&clock_registers(registers));
+    save[GB_RAM_BYTES + 40..].fill(0);
+    // And an N64 save, which the same first run applies.
+    core.set_first_word(41);
     core.run(RUNS);
     let save = core.game_boy_save();
     assert_eq!(save[0], 6);
@@ -2146,11 +2150,18 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
         save[GB_RAM_BYTES..GB_RAM_BYTES + 40],
         clock_registers(registers)
     );
-    assert_ne!(save[GB_RAM_BYTES + 40..], [0; 8], "the write time is set");
+    assert_ne!(
+        save[GB_RAM_BYTES + 40..],
+        [0; 8],
+        "a run sets the write time"
+    );
+    assert_eq!(core.first_word(), 41, "the guest leaves the N64 save");
     // A console reset keeps the Game Boy cartridge and its RAM, whatever
     // controller 1's Pak option says.
     *PAK_OPTION.lock().unwrap() = [Some(c"rumble"), None, None, None];
     core.reset();
+    // Later tests expect the default options.
+    *PAK_OPTION.lock().unwrap() = [None; 4];
     core.run(RUNS);
     assert_eq!(core.game_boy_save()[0], 7);
 }

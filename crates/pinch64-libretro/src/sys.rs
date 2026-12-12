@@ -72,6 +72,79 @@ const _: () = {
     ["Offset of field: retro_controller_info::num_types"]
         [::core::mem::offset_of!(retro_controller_info, num_types) - 8usize];
 };
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_subsystem_memory_info {
+    pub extension: *const core::ffi::c_char,
+    pub type_: core::ffi::c_uint,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_subsystem_memory_info"]
+        [::core::mem::size_of::<retro_subsystem_memory_info>() - 16usize];
+    ["Alignment of retro_subsystem_memory_info"]
+        [::core::mem::align_of::<retro_subsystem_memory_info>() - 8usize];
+    ["Offset of field: retro_subsystem_memory_info::extension"]
+        [::core::mem::offset_of!(retro_subsystem_memory_info, extension) - 0usize];
+    ["Offset of field: retro_subsystem_memory_info::type_"]
+        [::core::mem::offset_of!(retro_subsystem_memory_info, type_) - 8usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_subsystem_rom_info {
+    pub desc: *const core::ffi::c_char,
+    pub valid_extensions: *const core::ffi::c_char,
+    pub need_fullpath: bool,
+    pub block_extract: bool,
+    pub required: bool,
+    pub memory: *const retro_subsystem_memory_info,
+    pub num_memory: core::ffi::c_uint,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_subsystem_rom_info"]
+        [::core::mem::size_of::<retro_subsystem_rom_info>() - 40usize];
+    ["Alignment of retro_subsystem_rom_info"]
+        [::core::mem::align_of::<retro_subsystem_rom_info>() - 8usize];
+    ["Offset of field: retro_subsystem_rom_info::desc"]
+        [::core::mem::offset_of!(retro_subsystem_rom_info, desc) - 0usize];
+    ["Offset of field: retro_subsystem_rom_info::valid_extensions"]
+        [::core::mem::offset_of!(retro_subsystem_rom_info, valid_extensions) - 8usize];
+    ["Offset of field: retro_subsystem_rom_info::need_fullpath"]
+        [::core::mem::offset_of!(retro_subsystem_rom_info, need_fullpath) - 16usize];
+    ["Offset of field: retro_subsystem_rom_info::block_extract"]
+        [::core::mem::offset_of!(retro_subsystem_rom_info, block_extract) - 17usize];
+    ["Offset of field: retro_subsystem_rom_info::required"]
+        [::core::mem::offset_of!(retro_subsystem_rom_info, required) - 18usize];
+    ["Offset of field: retro_subsystem_rom_info::memory"]
+        [::core::mem::offset_of!(retro_subsystem_rom_info, memory) - 24usize];
+    ["Offset of field: retro_subsystem_rom_info::num_memory"]
+        [::core::mem::offset_of!(retro_subsystem_rom_info, num_memory) - 32usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_subsystem_info {
+    pub desc: *const core::ffi::c_char,
+    pub ident: *const core::ffi::c_char,
+    pub roms: *const retro_subsystem_rom_info,
+    pub num_roms: core::ffi::c_uint,
+    pub id: core::ffi::c_uint,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_subsystem_info"][::core::mem::size_of::<retro_subsystem_info>() - 32usize];
+    ["Alignment of retro_subsystem_info"][::core::mem::align_of::<retro_subsystem_info>() - 8usize];
+    ["Offset of field: retro_subsystem_info::desc"]
+        [::core::mem::offset_of!(retro_subsystem_info, desc) - 0usize];
+    ["Offset of field: retro_subsystem_info::ident"]
+        [::core::mem::offset_of!(retro_subsystem_info, ident) - 8usize];
+    ["Offset of field: retro_subsystem_info::roms"]
+        [::core::mem::offset_of!(retro_subsystem_info, roms) - 16usize];
+    ["Offset of field: retro_subsystem_info::num_roms"]
+        [::core::mem::offset_of!(retro_subsystem_info, num_roms) - 24usize];
+    ["Offset of field: retro_subsystem_info::id"]
+        [::core::mem::offset_of!(retro_subsystem_info, id) - 28usize];
+};
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub enum retro_log_level {
@@ -406,55 +479,3 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn retro_get_memory_size(id: core::ffi::c_uint) -> usize;
 }
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct retro_subsystem_memory_info {
-    pub extension: *const core::ffi::c_char,
-    pub type_: core::ffi::c_uint,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of retro_subsystem_memory_info"]
-        [::core::mem::size_of::<retro_subsystem_memory_info>() - 16usize];
-    ["Offset of field: retro_subsystem_memory_info::type_"]
-        [::core::mem::offset_of!(retro_subsystem_memory_info, type_) - 8usize];
-};
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct retro_subsystem_rom_info {
-    pub desc: *const core::ffi::c_char,
-    pub valid_extensions: *const core::ffi::c_char,
-    pub need_fullpath: bool,
-    pub block_extract: bool,
-    pub required: bool,
-    pub memory: *const retro_subsystem_memory_info,
-    pub num_memory: core::ffi::c_uint,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of retro_subsystem_rom_info"]
-        [::core::mem::size_of::<retro_subsystem_rom_info>() - 40usize];
-    ["Offset of field: retro_subsystem_rom_info::required"]
-        [::core::mem::offset_of!(retro_subsystem_rom_info, required) - 18usize];
-    ["Offset of field: retro_subsystem_rom_info::memory"]
-        [::core::mem::offset_of!(retro_subsystem_rom_info, memory) - 24usize];
-    ["Offset of field: retro_subsystem_rom_info::num_memory"]
-        [::core::mem::offset_of!(retro_subsystem_rom_info, num_memory) - 32usize];
-};
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct retro_subsystem_info {
-    pub desc: *const core::ffi::c_char,
-    pub ident: *const core::ffi::c_char,
-    pub roms: *const retro_subsystem_rom_info,
-    pub num_roms: core::ffi::c_uint,
-    pub id: core::ffi::c_uint,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of retro_subsystem_info"][::core::mem::size_of::<retro_subsystem_info>() - 32usize];
-    ["Offset of field: retro_subsystem_info::num_roms"]
-        [::core::mem::offset_of!(retro_subsystem_info, num_roms) - 24usize];
-    ["Offset of field: retro_subsystem_info::id"]
-        [::core::mem::offset_of!(retro_subsystem_info, id) - 28usize];
-};

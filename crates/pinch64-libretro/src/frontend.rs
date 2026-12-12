@@ -6,7 +6,10 @@
 //! - entry points are called from one thread, in the documented order;
 //! - callback pointers stay valid until replaced or until `retro_deinit`;
 //! - `retro_get_system_info`/`retro_get_system_av_info` receive writable structs;
-//! - `retro_load_game` content data is readable for `size` bytes during the call;
+//! - `retro_load_game` content data is readable for `size` bytes during the
+//!   call, and so is each of `retro_load_game_special`'s `count` entries;
+//!   a non-null content path is a NUL-terminated string readable during the
+//!   call;
 //! - `retro_serialize`/`retro_unserialize` buffers are valid for `size` bytes;
 //! - the frontend accesses `RETRO_MEMORY_SAVE_RAM` only between entry points
 //!   or from its own threads while no `retro_run` is running (RetroArch's
@@ -38,7 +41,7 @@ use std::sync::{Arc, Mutex};
 use pinch64_core::{AudioBatch, VideoError, VideoFrame};
 
 use crate::retro::{self, RetroPad};
-use crate::save::{self, SaveMemory};
+use crate::save::{self, FrontendMemory, SaveMemory};
 use crate::sys;
 use pinch64_host::{
     self as host, Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, FieldOutcome,
@@ -177,16 +180,21 @@ struct GameBoyMemory {
     rom: Arc<[u8]>,
     /// The save file's bytes; empty for a cartridge that keeps no save. Its
     /// address and size stay fixed until unload.
-    memory: Box<[u8]>,
+    memory: FrontendMemory,
 }
 
 impl GameBoyMemory {
     /// The cartridge with what save memory holds. A frontend's file shorter
     /// than the memory (RAM alone, or a 44-byte clock footer) leaves the
     /// rest as the new cartridge's, a clock at day 0.
+    ///
+    /// The memory always has the full file's length, and reading masks the
+    /// clock registers to their widths, so mounting does not fail; if it
+    /// did, the cartridge would start new and its next publish would replace
+    /// the loaded save.
     fn mount(&self) -> host::GameBoyCartridge {
-        let file = (!self.memory.is_empty()).then_some(&*self.memory);
-        host::game_boy_save::mount(self.rom.clone(), file).unwrap_or_else(|error| {
+        let file = (!self.memory.is_empty()).then(|| self.memory.read(0..self.memory.len()));
+        host::game_boy_save::mount(self.rom.clone(), file.as_deref()).unwrap_or_else(|error| {
             warn_text(&format!(
                 "Pinch64: the Game Boy save was not loaded ({error}); the cartridge starts new\n"
             ));
@@ -507,9 +515,15 @@ impl Cartridge {
         // The Game Boy save the frontend loaded; later resets keep the
         // cartridge, so it goes in first.
         if let Some(game_boy) = &self.game_boy {
-            let cartridge = game_boy.mount();
-            self.session
-                .reset_with_accessory(Some(Accessory::TransferPak(Some(cartridge))));
+            let loaded = game_boy.memory.read(0..game_boy.memory.len());
+            // The same time as at load: only RAM and clock registers differ.
+            let booted = self.session.game_boy_save_file(0, 0).unwrap_or_default();
+            let time = loaded.len().saturating_sub(8);
+            if loaded.get(..time) != booted.get(..time) {
+                let cartridge = game_boy.mount();
+                self.session
+                    .reset_with_accessory(Some(Accessory::TransferPak(Some(cartridge))));
+            }
         }
         // Resets keep these, so they go in first.
         for port in 1..PORTS {
@@ -551,9 +565,10 @@ impl Cartridge {
         }
         if let Some(game_boy) = &mut self.game_boy
             && let Some(file) = self.session.game_boy_save_file(0, unix_now())
-            && file.len() == game_boy.memory.len()
         {
-            game_boy.memory.copy_from_slice(&file);
+            // The same ROM's save file always has the same length.
+            debug_assert_eq!(file.len(), game_boy.memory.len());
+            game_boy.memory.write(0, &file);
         }
     }
 
@@ -1676,9 +1691,11 @@ pub unsafe extern "C" fn retro_load_game_special(
         }
     };
     // A new save until the frontend loads its file into this memory.
-    let memory = host::game_boy_save::file(&blank, Default::default(), unix_now())
-        .unwrap_or_default()
-        .into_boxed_slice();
+    let memory = FrontendMemory::new(
+        host::game_boy_save::file(&blank, Default::default(), unix_now())
+            .unwrap_or_default()
+            .into_boxed_slice(),
+    );
     load(program, path, Some(GameBoyMemory { rom, memory }))
 }
 
@@ -1722,7 +1739,7 @@ pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
             .as_mut()
             .filter(|game_boy| !game_boy.memory.is_empty())
             .map_or(core::ptr::null_mut(), |game_boy| {
-                game_boy.memory.as_mut_ptr().cast()
+                game_boy.memory.as_ptr().cast()
             }),
         _ => core::ptr::null_mut(),
     }
