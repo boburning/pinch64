@@ -359,7 +359,7 @@ In separate timing runs, use that 60-request invocation plus
 with a monotonic clock. Include repeated stock/stock pairs and alternate
 the launch order of stock/profile-use pairs.
 
-The measured SDL builds used this patch. On the Radeon RX 9070 XT they used
+The original SDL qualification on the Radeon RX 9070 XT used
 imported 4 MiB RDRAM, a 320×240 Direct3D 11 window and WASAPI. The 60-request
 holdout traces and final images matched exactly. Both holdout PCM dumps
 were empty. Median paired savings were 0.291 s stock-first and 0.311 s
