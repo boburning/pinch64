@@ -1194,7 +1194,8 @@ impl Active {
         !self.save_blocked
     }
 
-    fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> PaceDecision {
+    fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Instant {
+        let start = Instant::now();
         let input = *exchange.input.lock().unwrap();
         let ports = input.gameplay(self.presence);
         let before = self.session.machine().observe_cpu().time.ticks();
@@ -1242,11 +1243,18 @@ impl Active {
             }
             CartridgeField::NoField => {}
         }
+        // Publish the final step even if the guest halted. Keep the Qt
+        // notification outside the lock and charge it against any wait.
+        let decision = self.pacer.advance(pace_for(ticks - before));
+        let end = Instant::now();
+        output
+            .pacing_health
+            .step(decision, end.duration_since(start));
         drop(output);
         if delivered_field {
             frame_ready.notify();
         }
-        self.pacer.advance(pace_for(ticks - before))
+        end + decision.delay
     }
 }
 
@@ -1254,25 +1262,21 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
     let mut active: Option<Active> = None;
     let mut choice: Option<(OpenGame, ArchiveChoices)> = None;
     let mut deadline = Instant::now();
-    let mut pacing = PacingHealth::default();
     loop {
-        let phase = {
-            let mut output = exchange.output.lock().unwrap();
-            output.pacing_health = pacing;
-            output.phase
-        };
+        let phase = exchange.output.lock().unwrap().phase;
         let action = if phase == Phase::Playing {
             // A control already waiting always takes precedence over stepping.
             let start = Instant::now();
             let wait = deadline.saturating_duration_since(start);
             let received = requests.recv_timeout(wait);
             if !wait.is_zero() {
-                pacing.wait(wait, start.elapsed());
-                // Include a wait interrupted by Pause or Return before the
-                // command publishes a stable diagnostic view.
-                if received.is_ok() {
-                    exchange.output.lock().unwrap().pacing_health = pacing;
-                }
+                let elapsed = start.elapsed();
+                exchange
+                    .output
+                    .lock()
+                    .unwrap()
+                    .pacing_health
+                    .wait(wait, elapsed);
             }
             match received {
                 Ok(action) => Some(action),
@@ -1287,11 +1291,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
         };
         let Some(action) = action else {
             if let Some(active) = &mut active {
-                let start = Instant::now();
-                let decision = active.step(exchange, frame_ready);
-                let end = Instant::now();
-                deadline = end + decision.delay;
-                pacing.step(decision, end.duration_since(start));
+                deadline = active.step(exchange, frame_ready);
             }
             continue;
         };
@@ -1447,7 +1447,6 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 });
                 if saved {
                     drop(active.take());
-                    pacing = PacingHealth::default();
                     *exchange.output.lock().unwrap() = Output::default();
                 } else {
                     let mut output = exchange.output.lock().unwrap();
