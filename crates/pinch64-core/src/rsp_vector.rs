@@ -134,6 +134,38 @@ impl VectorUnit {
         memory.write_dmem(address, &bytes[..width]);
     }
 
+    pub(crate) fn load_sized<const WIDTH: usize>(
+        &mut self,
+        memory: &SpLocalMemory,
+        register: usize,
+        first: usize,
+        address: u32,
+    ) {
+        if let Some(target) = self.registers[register].get_mut(first..first + WIDTH)
+            && let Some(source) = memory.contiguous_dmem::<WIDTH>(address)
+        {
+            target.copy_from_slice(source);
+            return;
+        }
+        self.load_bytes(memory, register, first, address, WIDTH);
+    }
+
+    pub(crate) fn store_sized<const WIDTH: usize>(
+        &self,
+        memory: &mut SpLocalMemory,
+        register: usize,
+        first: usize,
+        address: u32,
+    ) {
+        if let Some(source) = self.registers[register].get(first..first + WIDTH)
+            && let Some(target) = memory.contiguous_dmem_mut::<WIDTH>(address)
+        {
+            target.copy_from_slice(source);
+            return;
+        }
+        self.store_bytes(memory, register, first, address, WIDTH);
+    }
+
     pub(crate) fn load_quad(
         &mut self,
         memory: &SpLocalMemory,
