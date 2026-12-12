@@ -30,8 +30,17 @@ pub(crate) struct Operands {
 
 impl Operands {
     pub(crate) fn decode(word: u32) -> Self {
-        let rs = 1 << ((word >> 21) & 31);
+        Self::decode_mode::<true>(word)
+    }
+
+    fn decode_mode<const READ_SOURCES: bool>(word: u32) -> Self {
+        let rs = if READ_SOURCES {
+            1 << ((word >> 21) & 31)
+        } else {
+            0
+        };
         let rt = 1 << ((word >> 16) & 31);
+        let read_rt = if READ_SOURCES { rt } else { 0 };
         let none = Self::default();
         let reads = |reads| Self { reads, ..none };
         let moves = |reads, late_writes| Self {
@@ -42,16 +51,16 @@ impl Operands {
         };
         match word >> 26 {
             0 => match word & 63 {
-                0x00 | 0x02 | 0x03 => reads(rt),
+                0x00 | 0x02 | 0x03 => reads(read_rt),
                 0x08 | 0x09 => reads(rs),
                 0x0d => none,
-                _ => reads(rs | rt),
+                _ => reads(rs | read_rt),
             },
             1 | 6 | 7 | 8..=0x0e => reads(rs),
-            4 | 5 => reads(rs | rt),
+            4 | 5 => reads(rs | read_rt),
             0x10 | 0x12 => match (word >> 21) & 31 {
                 0 | 2 => moves(0, rt),
-                4 | 6 => moves(rt, 0),
+                4 | 6 => moves(read_rt, 0),
                 _ => none,
             },
             0x20..=0x27 => Self {
@@ -61,7 +70,7 @@ impl Operands {
                 store: false,
             },
             0x28..=0x2b => Self {
-                reads: rs | rt,
+                reads: rs | read_rt,
                 store: true,
                 ..none
             },
@@ -150,14 +159,22 @@ impl Pipeline {
             self.idle -= 1;
             return None;
         }
-        let operands = Operands::decode(word);
         let mut previous = self.previous;
-        let cycles = Self::interlock_with(&mut previous, operands);
-        if !std::mem::replace(&mut self.interlock_paid, true) && cycles > 0 {
-            self.idle = cycles - 1;
-            return None;
-        }
-        Self::advance(&mut previous, Stage::new(operands));
+        let paid = std::mem::replace(&mut self.interlock_paid, true);
+        let stage = if previous[0].late_writes() == 0 && previous[1] == Stage::default() {
+            // Neither recent stage can cause a register wait. The two-back
+            // stage has no load to delay a store. Keep the new load and late write.
+            Stage::new(Operands::decode_mode::<false>(word))
+        } else {
+            let operands = Operands::decode(word);
+            let cycles = Self::interlock_with(&mut previous, operands);
+            if !paid && cycles > 0 {
+                self.idle = cycles - 1;
+                return None;
+            }
+            Stage::new(operands)
+        };
+        Self::advance(&mut previous, stage);
         if taken_slot {
             Self::advance(&mut previous, Stage::default());
         }
@@ -217,6 +234,7 @@ mod tests {
     use super::*;
 
     const LW_1: u32 = 0x8c01_0000; // lw $1, 0($0)
+    const LW_ZERO: u32 = 0x8c00_0000; // lw $0, 0($0)
     const MFC0_3: u32 = 0x4003_3800; // mfc0 $3, SP_SEMAPHORE
     const BNEZ_3: u32 = 0x1460_fffd; // bnez $3, -3
     const ADDI_5: u32 = 0x20a5_ffff; // addi $5, $5, -1
@@ -242,6 +260,11 @@ mod tests {
             .iter()
             .map(|&word| issue(&mut pipeline, word, false))
             .collect()
+    }
+
+    #[test]
+    fn a_load_to_zero_still_delays_a_store_two_stages_later() {
+        assert_eq!(waits(&[LW_ZERO, NOP, SW_2]), [0, 0, 1]);
     }
 
     #[test]
