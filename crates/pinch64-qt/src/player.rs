@@ -123,6 +123,8 @@ pub(crate) enum Problem {
     ArchiveNoGame,
     ArchiveChanged,
     OptionalExpansionRenderer,
+    UnmatchedSave,
+    SaveSize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1772,10 +1774,12 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     };
                     continue;
                 }
+                let mut digest = [0; 32];
                 let result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
+                    digest = image.sha256();
                     Active::open(image, &request)
                 });
                 let mut output = exchange.output.lock().unwrap();
@@ -1800,7 +1804,12 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         deadline = Instant::now();
                         output.phase = Phase::Playing;
                     }
-                    Err(problem) => output.problem = problem,
+                    Err(problem) => {
+                        if matches!(problem, Problem::UnmatchedSave | Problem::SaveSize) {
+                            output.save_digest = digest;
+                        }
+                        output.problem = problem;
+                    }
                 }
             }
             Action::Pause => {

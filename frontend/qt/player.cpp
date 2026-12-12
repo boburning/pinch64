@@ -33,7 +33,7 @@ namespace {
 enum Problem : std::uint32_t {
     NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
     ReadControllerPak, ControllerPakInUse, ReadArchive, UnsupportedArchive, ArchiveLimit,
-    ArchiveNoGame, ArchiveChanged, OptionalExpansionRenderer
+    ArchiveNoGame, ArchiveChanged, OptionalExpansionRenderer, UnmatchedSave, SaveSize
 };
 
 PinchText borrowed(const QByteArray &text)
@@ -98,7 +98,8 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
     static constexpr std::array problems{
         "none", "read_game", "boot", "renderer", "game_stopped",
         "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use",
-        "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed", "renderer"
+        "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed", "renderer",
+        "unmatched_save", "save_size"
     };
 
     QFile executable(QCoreApplication::applicationFilePath());
@@ -288,13 +289,15 @@ QString PlayerModel::problem() const
 
 QString PlayerModel::sessionProblem() const
 {
+    const auto savePath = [this] {
+        const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
+        return QDir(m_profile).filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest.toHex())));
+    };
     if (saveConflict()) {
         QStringList files;
         const QDir profile(m_profile);
-        if (m_view.conflicts & 1u) {
-            const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
-            files << profile.filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest.toHex())));
-        }
+        if (m_view.conflicts & 1u)
+            files << savePath();
         for (int card = 1; card <= 4; ++card) {
             if (m_view.conflicts & (1u << card))
                 files << profile.filePath(QStringLiteral("paks/controller-%1.mpk").arg(card));
@@ -325,6 +328,12 @@ QString PlayerModel::sessionProblem() const
     case Renderer:
         return tr("Graphics couldn’t start. Check that your graphics driver supports Vulkan, then try again.");
     case GameStopped: return tr("Pinch64 stopped running this cartridge. End this session to open another game.");
+    case UnmatchedSave:
+        return tr("A save exists, but Pinch64 detected no cartridge save hardware. Keep the file and try the version that saved it.\n%1")
+            .arg(QDir::toNativeSeparators(savePath()));
+    case SaveSize:
+        return tr("This cartridge save has the wrong size. Move it to a safe place before importing a matching backup or starting fresh.\n%1")
+            .arg(QDir::toNativeSeparators(savePath()));
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
     case WriteSave: return {}; // Detailed storage or conflict guidance in problem().
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
@@ -838,6 +847,7 @@ void PlayerModel::poll(bool serviceIo)
     if (m_view.movingGamepadSticks != old.movingGamepadSticks)
         emit gamepadActivityChanged();
     if (m_view.recovery != old.recovery || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
+        || std::memcmp(m_view.saveDigest, old.saveDigest, sizeof m_view.saveDigest) != 0
         || m_view.saveBlocked != old.saveBlocked || m_view.conflicts != old.conflicts
         || m_view.writes.full != old.writes.full || m_view.writes.unconfirmed != old.writes.unconfirmed
         || m_view.writes.other != old.writes.other
