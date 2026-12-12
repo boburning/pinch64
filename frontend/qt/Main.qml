@@ -27,7 +27,8 @@ ApplicationWindow {
 
     readonly property bool home: player.phase === PlayerModel.Home
     readonly property bool busy: player.pending !== PlayerModel.None
-    readonly property bool canOpen: home && !busy && !gamePicker.visible && !cardPicker.visible && !reportDialog.visible
+    readonly property bool pickingFile: gamePicker.visible || cardPicker.visible || recoveryPicker.visible || recoveryGamePicker.visible
+    readonly property bool canOpen: home && !busy && !pickingFile && !reportDialog.visible
     readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
     readonly property bool pauseCovered: saveCopyPicker.visible || reportDialog.visible || controllerDialog.visible
         || pakDialog.visible || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible
@@ -144,7 +145,7 @@ ApplicationWindow {
     }
 
     function restoreFocus() {
-        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || cardPicker.visible || pauseCovered
+        if (!focusRestorePending || !gameView.windowFocused || pickingFile || pauseCovered
             || archiveDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
@@ -317,6 +318,35 @@ ApplicationWindow {
     }
 
     FileDialog {
+        id: recoveryPicker
+        objectName: "recoveryPicker"
+        title: qsTr("Choose the .sav file from a completed save copy")
+        nameFilters: [qsTr("Cartridge saves (*.sav)")]
+        onAccepted: recoveryGamePicker.open()
+        onRejected: {
+            window.focusRestoreTarget = importSaveButton
+            window.requestFocusRestore()
+        }
+    }
+
+    FileDialog {
+        id: recoveryGamePicker
+        objectName: "recoveryGamePicker"
+        title: qsTr("Choose the matching game to import without replacing saves")
+        nameFilters: gamePicker.nameFilters
+        acceptLabel: qsTr("Import save")
+        onAccepted: {
+            if (!window.player.recoverSave(selectedFile, recoveryPicker.selectedFile))
+                window.setupFeedback = qsTr("Choose a local save copy and game.")
+            window.requestFocusRestore()
+        }
+        onRejected: {
+            window.focusRestoreTarget = importSaveButton
+            window.requestFocusRestore()
+        }
+    }
+
+    FileDialog {
         id: gamePicker
         objectName: "gamePicker"
         title: qsTr("Open an N64 game")
@@ -336,7 +366,7 @@ ApplicationWindow {
         width: Math.min(window.width - 2 * window.inset, 580)
         modal: true
         focus: true
-        title: qsTr("Choose a game from the ZIP")
+        title: window.player.selectingSave ? qsTr("Choose the matching game for the save") : qsTr("Choose a game from the ZIP")
         closePolicy: Popup.CloseOnEscape
         onOpened: {
             archiveList.currentIndex = -1
@@ -422,7 +452,7 @@ ApplicationWindow {
                 Layout.leftMargin: Theme.space
                 Layout.rightMargin: Theme.space
                 visible: player.controllerPauseAvailable
-                text: qsTr("D-pad to choose · Bottom face button to open · Back to cancel")
+                text: qsTr("D-pad to choose · Bottom face button to confirm · Back to cancel")
                 color: Theme.secondary
                 wrapMode: Text.WordWrap
             }
@@ -436,7 +466,7 @@ ApplicationWindow {
                 }
                 PlayerButton {
                     objectName: "openArchiveGame"
-                    text: qsTr("Open game")
+                    text: window.player.selectingSave ? qsTr("Import save") : qsTr("Open game")
                     primary: true
                     enabled: archiveList.currentIndex >= 0
                     DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
@@ -449,15 +479,17 @@ ApplicationWindow {
     FolderDialog {
         id: saveCopyPicker
         objectName: "saveCopyPicker"
-        title: qsTr("Choose where to copy the cartridge save and all installed memory cards")
-        acceptLabel: qsTr("Copy saves")
+        property bool endAfterCopy: false
+        title: endAfterCopy ? qsTr("Copy current saves here and end without retrying profile saves")
+            : qsTr("Choose where to copy the cartridge save and all installed memory cards")
+        acceptLabel: endAfterCopy ? qsTr("Copy and end") : qsTr("Copy saves")
         onAccepted: {
-            window.focusRestoreTarget = copyButton
-            copyButton.invalidFolder = !window.player.copySaves(selectedFolder)
+            window.focusRestoreTarget = endAfterCopy ? copyAndEndButton : copyButton
+            copyButton.invalidFolder = !window.player.copySaves(selectedFolder, endAfterCopy)
             window.requestFocusRestore()
         }
         onRejected: {
-            window.focusRestoreTarget = copyButton
+            window.focusRestoreTarget = endAfterCopy ? copyAndEndButton : copyButton
             window.requestFocusRestore()
         }
     }
@@ -746,8 +778,10 @@ ApplicationWindow {
 
         function revealFocusedAction() {
             const focused = window.activeFocusItem
+            if (window.home && focused === openButton && recoveryNotice.visible)
+                window.revealScrollItem(homeView, recoveryNotice)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
-                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, importCardButton, homeDiagnosticButton].includes(focused))
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, importCardButton, importSaveButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -791,6 +825,16 @@ ApplicationWindow {
                             Accessible.role: Accessible.Heading
                         }
                         Label {
+                            id: recoveryNotice
+                            objectName: "recoveryNotice"
+                            Layout.fillWidth: true
+                            visible: window.home && !window.busy && text.length > 0
+                            text: window.home ? (window.player.recoveryFeedback || window.player.copyFeedback) : ""
+                            color: Theme.text
+                            wrapMode: Text.Wrap
+                            onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                        }
+                        Label {
                             Layout.fillWidth: true
                             Layout.maximumWidth: 470
                             text: qsTr("Choose an N64 cartridge image or ZIP. Pinch64 handles the setup.")
@@ -807,7 +851,9 @@ ApplicationWindow {
                                 id: openButton
                                 objectName: "openGameButton"
                                 primary: true
-                                text: player.pending === PlayerModel.Opening ? qsTr("Opening game…") : qsTr("Open game")
+                                text: window.player.pending === PlayerModel.Recovering ? qsTr("Importing save…")
+                                    : window.player.pending === PlayerModel.Opening ? (window.player.selectingSave ? qsTr("Checking game…") : qsTr("Opening game…"))
+                                    : qsTr("Open game")
                                 enabled: window.canOpen
                                 onClicked: gamePicker.open()
                             }
@@ -866,7 +912,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 Layout.topMargin: Theme.space
-                                text: qsTr("Changes apply to games opened in this window. Save as defaults to use this setup every time.")
+                                text: qsTr("Choices made here take priority in this window. Save as defaults for games without their own settings.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -906,6 +952,17 @@ ApplicationWindow {
                                     onClicked: {
                                         window.setupFeedback = ""
                                         cardPicker.open()
+                                    }
+                                }
+                                PlayerButton {
+                                    id: importSaveButton
+                                    objectName: "importSaveButton"
+                                    text: qsTr("Import cartridge save…")
+                                    Accessible.description: qsTr("Choose a completed save copy, then the matching game. Existing saves are kept.")
+                                    enabled: window.canOpen
+                                    onClicked: {
+                                        window.setupFeedback = ""
+                                        recoveryPicker.open()
                                     }
                                 }
                             }
@@ -1048,13 +1105,13 @@ ApplicationWindow {
 
         function actions() {
             return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, paksButton,
-                keyboardButton, gamepadButtonsButton, copyButton, pauseDiagnosticButton]
+                keyboardButton, gamepadButtonsButton, copyButton, copyAndEndButton, pauseDiagnosticButton]
         }
 
         function revealFocusedAction() {
             const focused = window.activeFocusItem
             if (opened && actions().includes(focused)) {
-                if (focused === copyButton && copyFeedback.visible)
+                if ((focused === copyButton || focused === copyAndEndButton) && copyFeedback.visible)
                     window.revealScrollItem(pauseScroll.contentItem, copyFeedback)
                 window.revealScrollItem(pauseScroll.contentItem, focused)
             }
@@ -1219,7 +1276,22 @@ ApplicationWindow {
                         visible: window.player.cartridgeSave || window.player.installedPaks.includes(PlayerModel.ControllerPak)
                         text: window.player.pending === PlayerModel.CopyingSaves ? qsTr("Copying saves…") : qsTr("Copy saves…")
                         enabled: !window.busy && !saveCopyPicker.visible
-                        onClicked: saveCopyPicker.open()
+                        onClicked: {
+                            saveCopyPicker.endAfterCopy = false
+                            saveCopyPicker.open()
+                        }
+                    }
+                    PlayerButton {
+                        id: copyAndEndButton
+                        objectName: "copyAndEndButton"
+                        visible: copyButton.visible && window.player.returnFailed && window.player.saveBlocked
+                        enabled: !window.busy && !saveCopyPicker.visible
+                        text: qsTr("Copy saves and end…")
+                        Accessible.description: qsTr("End only after copying current saves. Leave profile files unchanged.")
+                        onClicked: {
+                            saveCopyPicker.endAfterCopy = true
+                            saveCopyPicker.open()
+                        }
                     }
                     PlayerButton {
                         id: pauseDiagnosticButton

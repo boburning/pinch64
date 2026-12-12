@@ -5,13 +5,13 @@ use std::fs::{self, File, Metadata, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-pub(crate) struct SettingsFile {
-    pub name: &'static str,
+pub(crate) struct SettingsFile<'a> {
+    pub name: &'a str,
     pub kind: &'static str,
     pub header: [u8; 7],
 }
 
-impl SettingsFile {
+impl SettingsFile<'_> {
     /// Read a complete record into the default payload, if the file exists.
     pub fn load(&self, profile: &Path, payload: &mut [u8]) -> io::Result<()> {
         let Some(mut file) = self.open(profile)? else {

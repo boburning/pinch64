@@ -2600,7 +2600,16 @@ power, access, bank and reset-state bytes, a cartridge-presence byte and the
 cartridge (ROM SHA-256, mapper, battery, rumble, mapper registers, RAM length
 and bytes, and a timer flag with any timer state) where a Rumble Pak appends
 `JRMB`. The host's `Accessory::TransferPak` mounts it in any port and a reset
-keeps it with its RAM. See #398 for the remaining slices.
+keeps it with its RAM. `pinch64_host::game_boy_save` reads and writes an
+adapter's Game Boy save file: the RAM, then for an MBC3 timer the 48-byte clock
+footer that BGB, VBA-M and SameBoy share (a 44-byte footer or RAM alone is
+also read). Reading
+ignores the footer's latched copy and write time, so wall time between sessions
+does not advance the clock and replays stay deterministic.
+`CartridgeSession::game_boy_save_file` gives a mounted cartridge's file at the
+machine's current time. The desktop adapter's `--transfer-pak` and
+`--port-transfer-pak` options and the `transfer` part of a recording's start
+line are described in its README. See #398 for the remaining slices.
 
 Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
 The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11

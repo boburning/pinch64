@@ -243,6 +243,10 @@ QString PlayerModel::problem() const
             if (m_view.conflicts & (1u << card))
                 files << profile.filePath(QStringLiteral("paks/controller-%1.mpk").arg(card));
         }
+        if (returnFailed())
+            return tr("Progress changed outside Pinch64. Choose Copy saves and end to keep this game’s progress "
+                      "separately. To retry saving here, move these files to a safe place first.\n%1")
+                .arg(QDir::toNativeSeparators(files.join(QLatin1Char('\n'))));
         return tr("Progress changed outside Pinch64. Your game is still open. To keep both versions, "
                   "move the following files to a safe place, then retry saving.\n%1")
             .arg(QDir::toNativeSeparators(files.join(QLatin1Char('\n'))));
@@ -264,7 +268,7 @@ QString PlayerModel::problem() const
         return tr("Graphics couldn’t start. Check that your graphics driver supports Vulkan, then try again.");
     case GameStopped: return tr("Pinch64 stopped running this cartridge. End this session to open another game.");
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
-    case WriteSave: return tr("Game progress couldn’t be written. Free some space or reconnect the save drive, then retry. The game is still open.");
+    case WriteSave: return tr("Game progress couldn’t be written. Free space or reconnect the drive and retry, or choose Copy saves and end to keep progress elsewhere.");
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
     case ReadControllerPak:
@@ -277,15 +281,42 @@ QString PlayerModel::problem() const
 
 void PlayerModel::openGame(const QUrl &file)
 {
+    requestGame(file, {});
+}
+
+bool PlayerModel::recoverSave(const QUrl &game, const QUrl &source)
+{
+    if (!source.isLocalFile() || !source.host().isEmpty()
+        || !game.isLocalFile() || !game.host().isEmpty())
+        return false;
+    const auto path = source.toLocalFile().toUtf8();
+    return !path.isEmpty() && requestGame(game, path);
+}
+
+bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source)
+{
     if (!m_player || !file.isLocalFile())
-        return;
+        return false;
     const auto path = file.toLocalFile().toUtf8();
     const auto profile = m_profile.toUtf8();
-    if (pinch_player_open(m_player.get(), borrowed(path), borrowed(profile))) {
-        m_gameName = file.fileName();
-        emit openRequested();
-        emit statusChanged();
-        request(true);
+    if (!pinch_player_open(m_player.get(), borrowed(path), borrowed(profile), borrowed(source)))
+        return false;
+    m_gameName = file.fileName();
+    emit openRequested();
+    emit statusChanged();
+    request(true);
+    return true;
+}
+
+QString PlayerModel::recoveryFeedback() const
+{
+    switch (m_view.recovery) {
+    case Imported: return tr("Cartridge save imported. Open the game to continue. Controller Paks are imported separately.");
+    case InvalidCopy: return tr("Choose the matching game and its original .sav file from a completed copy. Keep its filename and the complete file together.");
+    case Occupied: return tr("This game already has a save or is in use. End other sessions and move any existing save to a safe place before importing.");
+    case Storage: return tr("Couldn’t import the cartridge save. Check that the profile is writable and supports hard links.");
+    case Unconfirmed: return tr("The save was created, but storage confirmation failed. Keep your copy and check the profile before playing.");
+    default: return {};
     }
 }
 
@@ -360,6 +391,27 @@ void PlayerModel::setExpansionRequested(bool requested)
         pinch_player_expansion_pak(m_player.get(), requested);
         poll(false);
     }
+}
+
+QList<int> PlayerModel::gamePorts() const
+{
+    return {std::begin(m_view.gamePorts), std::end(m_view.gamePorts)};
+}
+
+QString PlayerModel::saveGamePort(int port, int mode)
+{
+    if (!m_player || port < 0 || port >= 4 || mode < 0 || mode > 3)
+        return tr("Choose a valid controller and mode.");
+    const auto result = pinch_game_port(m_player.get(), borrowed(m_profile.toUtf8()),
+        std::size_t(port), std::uint32_t(mode));
+    poll(false);
+    switch (result) {
+    case PinchKeyChange::Saved: return {};
+    case PinchKeyChange::Invalid: return tr("Pause the game before changing controllers.");
+    case PinchKeyChange::Unsynced: return tr("Setting changed. Saving couldn’t be confirmed.");
+    case PinchKeyChange::Failed: return tr("Setting unchanged. Check your profile and reopen the game.");
+    }
+    return tr("Couldn’t save this setting.");
 }
 
 QList<int> PlayerModel::presence() const
@@ -450,12 +502,12 @@ void PlayerModel::setRequestedPak(int port, PakChoice requested)
     }
 }
 
-bool PlayerModel::copySaves(const QUrl &folder)
+bool PlayerModel::copySaves(const QUrl &folder, bool endAfterCopy)
 {
     if (!m_player || !folder.isLocalFile() || !folder.host().isEmpty())
         return false;
     const auto path = folder.toLocalFile().toUtf8();
-    if (!pinch_player_copy_saves(m_player.get(), borrowed(path)))
+    if (!pinch_player_copy_saves(m_player.get(), borrowed(path), endAfterCopy))
         return false;
     request(true);
     return true;
@@ -465,6 +517,8 @@ QString PlayerModel::copyFeedback() const
 {
     if (m_view.copyFailed)
         return tr("The copy couldn’t be completed. Choose another writable folder and try again.");
+    if (m_view.copyNumber && phase() == Home)
+        return tr("Session ended. Latest progress is in Pinch64-copy-%1 in your chosen folder. Opening the game still uses the profile saves.").arg(m_view.copyNumber);
     if (m_view.copyNumber)
         return tr("Saved a copy in Pinch64-copy-%1. This does not change your profile saves.").arg(m_view.copyNumber);
     return {};
@@ -627,13 +681,15 @@ void PlayerModel::poll(bool serviceIo)
         emit reconnectPortChanged();
     if (m_view.movingGamepadSticks != old.movingGamepadSticks)
         emit gamepadActivityChanged();
-    if (m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
+    if (m_view.recovery != old.recovery || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || m_view.saveBlocked != old.saveBlocked || m_view.conflicts != old.conflicts
         || m_view.controllerPauseAvailable != old.controllerPauseAvailable
         || m_view.pauseOnDisconnect != old.pauseOnDisconnect
         || m_view.expansionRequested != old.expansionRequested
         || m_view.expansionActive != old.expansionActive
         || m_view.cartridgeSave != old.cartridgeSave
+        || m_view.sessionPorts != old.sessionPorts
+        || !std::equal(std::begin(m_view.gamePorts), std::end(m_view.gamePorts), std::begin(old.gamePorts))
         || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))
         || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
         || !std::equal(std::begin(m_view.cards), std::end(m_view.cards), std::begin(old.cards))

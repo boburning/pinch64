@@ -38,6 +38,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool expansionRequested READ expansionRequested WRITE setExpansionRequested NOTIFY statusChanged)
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
+    Q_PROPERTY(QList<int> gamePorts READ gamePorts NOTIFY statusChanged)
+    Q_PROPERTY(quint32 sessionPorts READ sessionPorts NOTIFY statusChanged)
     Q_PROPERTY(QList<int> presence READ presence NOTIFY statusChanged)
     Q_PROPERTY(QList<int> requestedPaks READ requestedPaks NOTIFY statusChanged)
     Q_PROPERTY(QList<int> cards READ cards NOTIFY statusChanged)
@@ -48,6 +50,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(int reconnectPort READ reconnectPort NOTIFY reconnectPortChanged)
     Q_PROPERTY(quint32 movingGamepadSticks READ movingGamepadSticks NOTIFY gamepadActivityChanged)
     Q_PROPERTY(bool hasState READ hasState NOTIFY statusChanged)
+    Q_PROPERTY(bool selectingSave READ selectingSave NOTIFY statusChanged)
+    Q_PROPERTY(QString recoveryFeedback READ recoveryFeedback NOTIFY statusChanged)
     Q_PROPERTY(QString copyFeedback READ copyFeedback NOTIFY statusChanged)
     Q_PROPERTY(QString pakFeedback READ pakFeedback NOTIFY statusChanged)
     Q_PROPERTY(StateResult stateResult READ stateResult NOTIFY statusChanged)
@@ -65,7 +69,7 @@ public:
     Q_ENUM(PakChoice)
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)
-    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing, ChangingPak, CopyingSaves };
+    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing, ChangingPak, CopyingSaves, Recovering };
     Q_ENUM(Pending)
     enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl };
     Q_ENUM(MenuCommand)
@@ -105,13 +109,18 @@ public:
     bool expansionRequested() const { return m_view.expansionRequested; }
     bool expansionActive() const { return m_view.expansionActive; }
     bool cartridgeSave() const { return m_view.cartridgeSave; }
+    QList<int> gamePorts() const;
+    quint32 sessionPorts() const { return m_view.sessionPorts; }
+    Q_INVOKABLE QString saveGamePort(int port, int mode);
     QList<int> presence() const;
     Q_INVOKABLE void setPresence(int port, Presence mode);
     QList<int> requestedPaks() const;
     QList<int> cards() const;
     QList<int> installedPaks() const;
+    bool selectingSave() const { return m_view.recovery == Selecting; }
+    QString recoveryFeedback() const;
     QString copyFeedback() const;
-    Q_INVOKABLE bool copySaves(const QUrl &folder);
+    Q_INVOKABLE bool copySaves(const QUrl &folder, bool endAfterCopy);
     QString pakFeedback() const;
     Q_INVOKABLE void changePak(int port, PakChoice choice, int card);
     Q_INVOKABLE void setRequestedPak(int port, PakChoice requested);
@@ -134,6 +143,7 @@ public:
     QUrl mascot() const;
 
     Q_INVOKABLE void openGame(const QUrl &file);
+    Q_INVOKABLE bool recoverSave(const QUrl &game, const QUrl &source);
     Q_INVOKABLE void selectGame(int row);
     Q_INVOKABLE void cancelOpen();
     Q_INVOKABLE void pause();
@@ -161,6 +171,8 @@ signals:
     void controllerCommand(PlayerModel::MenuCommand command);
 
 private:
+    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed };
+    bool requestGame(const QUrl &game, const QByteArray &source);
     void poll(bool serviceIo);
     static void scheduleFrame(void *context) noexcept;
     void request(bool accepted);

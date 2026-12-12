@@ -2830,26 +2830,41 @@ fn idle_loops_match_an_unskippable_equivalent(mapped: bool) {
     assert_eq!(stepped.machine().idle_ticks_skipped(), 0);
 }
 
+/// `lw t2, MI_MASK(t0)`: an uncached load in the idle branch's delay slot
+/// owes stall ticks on every iteration, and keeps the loop unskippable.
+const UNCACHED_LOAD_DELAY_SLOT: u32 = 0x8d0a_000c;
+
 #[test]
 fn skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary() {
     for mapped in [false, true] {
-        idle_loops_match_the_stepping_ir_engine(mapped);
+        skips_match_the_stepping_ir_engine(0, mapped);
     }
 }
 
-fn idle_loops_match_the_stepping_ir_engine(mapped: bool) {
-    // The integer IR engine never skips, so from one snapshot it is a
-    // full-state oracle for the reference's skip. Requests end at short
-    // budgets, events and a stop on the delay slot, and a long chain of
-    // requests crosses timer and VI interrupts.
-    let mut session = interrupting_idle_guest(0, mapped).boot();
+#[test]
+fn skipped_stall_ticks_match_the_stepping_ir_engine_at_every_boundary() {
+    for mapped in [false, true] {
+        skips_match_the_stepping_ir_engine(UNCACHED_LOAD_DELAY_SLOT, mapped);
+    }
+}
+
+fn skips_match_the_stepping_ir_engine(slot_word: u32, mapped: bool) {
+    // The integer IR engine never skips idle loops or stall ticks, so from
+    // one snapshot it is a full-state oracle for the reference's skips.
+    // Requests end at short budgets, events and a stop on the delay slot,
+    // and a long chain of requests crosses timer and VI interrupts. The
+    // chain starts at the boot handoff, before any skip has run, so a skip
+    // that loses an event diverges from the oracle instead of starting it
+    // from an already wrong state.
+    let mut session = interrupting_idle_guest(slot_word, mapped).boot();
+    let handoff = session.machine().snapshot();
     session.run_field(ControllerState::default());
     let snapshot = session.machine().snapshot();
     let mut reference = Machine::new(VirtualAddress(0));
     let mut ir = Machine::new(VirtualAddress(0));
-    reference.restore(&snapshot);
-    ir.restore(&snapshot);
-    let pc = reference.observe_cpu().pc;
+    reference.restore(&handoff);
+    ir.restore(&handoff);
+    let pc = snapshot_pc(&snapshot);
     let request = |budget: u64, stop_at: Option<VirtualAddress>, event_in: Option<u64>| {
         move |now: u64| RunRequest {
             instruction_budget: budget,
@@ -2877,8 +2892,14 @@ fn idle_loops_match_the_stepping_ir_engine(mapped: bool) {
             "request {index}"
         );
     }
-    assert!(reference.idle_ticks_skipped() > 1_000_000);
-    assert_eq!(ir.idle_ticks_skipped(), 0);
+    let skipped = if slot_word == 0 {
+        reference.idle_ticks_skipped()
+    } else {
+        assert_eq!(reference.idle_ticks_skipped(), 0);
+        reference.stall_ticks_skipped()
+    };
+    assert!(skipped > 1_000_000, "{skipped}");
+    assert_eq!(ir.idle_ticks_skipped() + ir.stall_ticks_skipped(), 0);
 
     // A stop on the delay slot ends the request there from either word.
     // (The skip also refuses a window with a stop on its delay slot. Each
@@ -2898,6 +2919,12 @@ fn idle_loops_match_the_stepping_ir_engine(mapped: bool) {
         assert_eq!(skipped.exit, ExecutionExit::ReachedPc, "lead {lead}");
         assert_eq!(reference.state_digest(), ir.state_digest(), "lead {lead}");
     }
+}
+
+fn snapshot_pc(snapshot: &pinch64_core::Snapshot) -> VirtualAddress {
+    let mut machine = Machine::new(VirtualAddress(0));
+    machine.restore(snapshot);
+    machine.observe_cpu().pc
 }
 
 fn snapshot_word(snapshot: &pinch64_core::Snapshot, address: PhysicalAddress) -> Option<u32> {

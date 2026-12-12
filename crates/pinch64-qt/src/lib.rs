@@ -7,6 +7,15 @@
 #[path = "../../pinch64-desktop/tests/support/mod.rs"]
 mod guest;
 
+// stderr can share a full volume with the profile. Reporting an error
+// must never unwind the worker and drop the only live save.
+macro_rules! report_error {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod audio;
 mod player;
 mod progress;
@@ -62,7 +71,7 @@ extern "C" fn pinch_player_create(
     match Player::new(FrameReady { context, notify }) {
         Ok(player) => Box::into_raw(Box::new(player)),
         Err(error) => {
-            eprintln!("could not start the session worker: {error}");
+            report_error!("could not start the session worker: {error}");
             std::ptr::null_mut()
         }
     }
@@ -74,11 +83,23 @@ unsafe extern "C" fn pinch_player_destroy(player: *mut Player) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn pinch_player_open(player: &mut Player, path: Text, profile: Text) -> bool {
+unsafe extern "C" fn pinch_player_open(
+    player: &mut Player,
+    path: Text,
+    profile: Text,
+    recovery: Text,
+) -> bool {
     let (Some(path), Some(profile)) = (unsafe { path.path() }, unsafe { profile.path() }) else {
         return false;
     };
-    player.open(path, profile)
+    let source = if recovery.size == 0 {
+        None
+    } else if let Some(source) = unsafe { recovery.path() } {
+        Some(source)
+    } else {
+        return false;
+    };
+    player.open(path, profile, source)
 }
 
 #[unsafe(no_mangle)]
@@ -211,8 +232,17 @@ extern "C" fn pinch_player_return(player: &mut Player) -> bool {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn pinch_player_copy_saves(player: &mut Player, folder: Text) -> bool {
-    unsafe { folder.path() }.is_some_and(|path| player.request(Action::CopySaves(path)))
+unsafe extern "C" fn pinch_player_copy_saves(
+    player: &mut Player,
+    folder: Text,
+    end_after_copy: bool,
+) -> bool {
+    unsafe { folder.path() }.is_some_and(|parent| {
+        player.request(Action::CopySaves {
+            parent,
+            end_after_copy,
+        })
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -393,6 +423,25 @@ unsafe extern "C" fn pinch_stick_change(
     };
     player.set_sticks(next);
     result
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_game_port(
+    player: &mut Player,
+    profile: Text,
+    port: usize,
+    value: u32,
+) -> KeyChange {
+    let mode = match value {
+        0 => Some(player::Presence::Auto),
+        1 => Some(player::Presence::Connected),
+        2 => Some(player::Presence::Empty),
+        3 => None,
+        _ => return KeyChange::Invalid,
+    };
+    unsafe { profile.path() }.map_or(KeyChange::Failed, |path| {
+        player.save_game_port(&path, port, mode)
+    })
 }
 
 #[unsafe(no_mangle)]

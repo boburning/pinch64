@@ -453,6 +453,19 @@ impl CartridgeSession {
         self.machine.extra_transfer_pak(port)
     }
 
+    /// The Game Boy save file of the cartridge in controller `index + 1`'s
+    /// Transfer Pak (`index` 0–3), with its clock as of the machine's
+    /// current time, written at Unix time `written_at`; see
+    /// [`crate::game_boy_save`]. `None` without a Transfer Pak, with an
+    /// empty one, or for a cartridge that keeps no save.
+    pub fn game_boy_save_file(&self, index: usize, written_at: u64) -> Option<Vec<u8>> {
+        let cartridge = match index {
+            0 => self.transfer_pak(),
+            _ => self.extra_transfer_pak(index),
+        }??;
+        crate::game_boy_save::file(cartridge, self.machine.observe_cpu().time, written_at)
+    }
+
     /// A copy of a mounted Game Boy cartridge whose timer has counted up
     /// to now, so a reset keeps the time it counted.
     fn settled(&self, game_boy: Option<&GameBoyCartridge>) -> Option<GameBoyCartridge> {

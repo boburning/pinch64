@@ -73,7 +73,7 @@ if(PINCH64_QT_TESTS)
     set(fixture "${CMAKE_CURRENT_BINARY_DIR}/fill-input.z64")
     set(alternate "${CMAKE_CURRENT_BINARY_DIR}/alternate.z64")
     set(zip_fixture "${CMAKE_CURRENT_BINARY_DIR}/fill-input.zip")
-    add_custom_command(OUTPUT "${fixture}" "${zip_fixture}"
+    add_custom_command(OUTPUT "${fixture}" "${alternate}" "${zip_fixture}"
         COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS
                 "${RUSTC}" --edition=2024 frontend/qt/tests/make-fixture.rs -o "${make_fixture}"
         COMMAND "${make_fixture}" "${fixture}" "${alternate}"
@@ -85,7 +85,7 @@ if(PINCH64_QT_TESTS)
         WORKING_DIRECTORY "${workspace}"
         VERBATIM
     )
-    add_custom_target(player-fixture DEPENDS "${fixture}" "${zip_fixture}")
+    add_custom_target(player-fixture DEPENDS "${fixture}" "${alternate}" "${zip_fixture}")
     qt_add_executable(pinch64-workflow tests/workflow.cpp)
     add_player_ui(pinch64-workflow "${CMAKE_CURRENT_BINARY_DIR}/tests")
     add_dependencies(pinch64-workflow player-fixture)
