@@ -136,6 +136,14 @@ provider permission metadata, checks local reference files and retained license
 hashes, and fails on missing/drifted mirrors. Its writer does not delete unknown
 files. Existing Python CI capacity is sufficient.
 
+The actual library at `46605e68a61532cbae47420611eb936136d818a2` was then tested
+in two fresh full repository clones and one linked detached worktree. The ordinary
+clone and the `core.symlinks=false` / `core.autocrlf=true` clone both exposed all
+five identical skill bodies. Checks from a nested crate directory passed;
+`--write` refreshed zero files; all three checkouts remained clean. This tests
+the delivered mechanism beyond the small research fixture. It remains Linux
+filesystem evidence, not native Windows or provider discovery.
+
 ## Evaluation design and results
 
 Acceptance criteria were recorded on #641 and in the evaluation inputs before
@@ -153,11 +161,87 @@ native provider activation evidence. Static tasks are assessment/design. Runtime
 tasks use the same unchanged Linux x86-64 executable, built with the pinned Rust
 1.100.1 toolchain and locked dependencies, without GPU/UI/native-CPU features.
 
-Evaluation results and adoption dispositions are finalized in the delivery PR.
-The small exploratory sample supports case-specific observations only. Task
-groups share a session within each arm; per-skill causal effects and statistical
-confidence cannot be inferred. Tool counts are agent-reported and elapsed times
-include tool/scheduling latency. Token use is unreported.
+The [committed prompts, criteria, results and replay instructions](../../tools/skills/evals/README.md)
+retain the evidence. Fresh generic subagents inherited the GPT-6 Astra Pro model
+identity; the exact API model identifier and effective effort were not reported.
+No solver delegated. The initial evaluated skill snapshot is
+[`46605e6`](https://github.com/boburning/pinch64/tree/46605e68a61532cbae47420611eb936136d818a2/.agents/skills).
+
+| Task group | Baseline tool calls / seconds | Assisted tool calls / seconds | Interpretation |
+| --- | --- | --- | --- |
+| Hardware, performance, renderer, QML, ordinary edit | 51 / 372.9 | 38 / 355.0 | Fewer calls with similar core conclusions. Baseline reread three truncated responses; assisted runs had four guessed-path misses and one unavailable PDF. |
+| CPU mismatch and public diagnostic qualification | 31 / 258.0 | 20 / 252.1 | Fewer calls, similar elapsed time, but diagnostic invocations increased from five to seven. Both had one unnecessary compiler PATH probe failure. |
+| Same runtime tasks after session refinement | Same original baseline | 17 / 317.3 | Four diagnostic invocations; overlapping negative-control evidence reused and no custom handoff wrapper required. Slower elapsed time; one corrected orchestration syntax error. |
+
+Counts above exclude orchestration wrappers and coordination messages and are
+solver-reported. They are group observations, not controlled causal savings or
+per-skill measurements. Concurrent scheduling and tool latency confound elapsed
+time; token usage and cost are unavailable. One small, nonrandom sample cannot
+establish statistical confidence, general accuracy or latency improvement.
+
+Both arms independently reached the important conclusions:
+
+- The CPU mismatch is intentional: the program produces `0x37`; the control
+  expects `0x38`. Completion comparison metadata does not locate a bad instruction.
+- LW/LWU extension literals and unretired, non-writing delay-slot SD fault
+  expectations respect the M0 loader's limits. These were test designs, not new
+  hardware measurements or executed mutation tests. The assisted answer also
+  consulted the primary MIPS manual directly.
+- Identical executables, zero native work, unequal tracing and ordered sampling
+  do not establish the proposed speedup or presented FPS.
+- Cross-generation images cannot localize the black window; failed restore must
+  preserve dirty live progress and report its outcome truthfully.
+- The QML assignment removes the availability binding. Both answers correctly
+  scoped the possible zero-size clipping. The assisted answer explicitly covered
+  readonly reactivity and post-completion native focus; the latter was absent
+  from the baseline's verification design. This was one completeness difference,
+  not a newly detected core defect.
+- M0 passed 26/26 comparisons and M1 passed 32/32; the negative control performed
+  all 26 comparisons and failed exactly one. The reference backend, completion
+  and unavailable-comparison fields were checked. The delivery agent separately
+  replayed the inspected assisted handoff and reproduced the same results.
+- The ordinary spelling edit loaded no specialist and triggered no unnecessary
+  emulator verification in either arm.
+
+A third fresh QML solver used the reviewed, unmodified Qt skill. It also reached
+the correct answer after checking primary documentation and correcting upstream
+inaccuracies. The adaptation therefore has no demonstrated accuracy advantage
+on that case. Its entry is 3,399 bytes versus 14,244 upstream, a 76.1% reduction
+in instruction bytes, not measured token savings. Its single-case wall time is
+not comparable with the five-task groups.
+
+The original assisted runtime performed redundant qualification and wrote a
+custom replay wrapper. The session workflow was refined to reuse valid evidence
+for overlapping tasks, repeat the affected failure, and prefer existing replay
+commands. A separate fresh runtime comparison records that refinement without
+discarding the first result. It preserved the same correct diagnosis and complete
+positive/negative observations, with four executable invocations and five case
+executions. It had no unexpected command failures, but one packaging call failed
+before executing a tool due to JavaScript syntax. Fewer calls and repeated case
+executions therefore did not translate into a measured elapsed-time improvement.
+
+### Retention decision
+
+Retain four first-party workflows and one selective Qt adaptation as a bounded
+initial library. The group-level reduction in calls, explicit evidence routing
+and small QML completeness improvement justify this limited trial. They do not
+prove that all five entries independently contribute. Keep per-workflow utility
+and native provider acceptance open on #641, and narrow/remove entries that
+repeatedly add reading without a useful outcome.
+
+| Workflow | Scope retained | Scope combined or deferred |
+| --- | --- | --- |
+| Divergence | Bounded wrong-observation diagnosis and precise continuation | Unified execution and generalized game fixes share this boundary; no future compiler prerequisite. |
+| Conformance | Independent hardware expectation derivation and discriminating fixtures | No generic all-Rust test skill. |
+| Performance | Artifact identity, equivalent guest work and measured cost attribution | Existing benchmark/profile tools remain authoritative; no new profiler installation. |
+| Session | Available public cases, guest/host observations and safe recovery | Graphics, input, saves and gameplay qualification share ownership checks; unavailable GPU/device paths remain unqualified. |
+| QML | Concrete bindings, focus, lifecycle and native bridge interactions | Qt review/profiling/testing/design/build material stays selective reference or deferred. |
+
+Architecture/prior-art evaluation, technology/dependency decisions, work selection,
+delivery, documentation reconciliation and platform release gates already have
+owners in the repository. No separate skills were created for them. All five
+activation descriptions total 1,410 characters; bodies are loaded selectively.
+No always-on framework, fixed subagent quota or repeated human approval was added.
 
 ## Provider qualification and remaining work
 

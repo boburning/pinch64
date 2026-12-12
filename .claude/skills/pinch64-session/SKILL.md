@@ -41,6 +41,10 @@ For actual player interactions, use the existing
 
 Preserve compact expected/actual results and a replay command with all overrides.
 Repeat a failing public scenario in a second isolated session before claiming a
-working handoff. Release held input and stop only owned resources. Report actual
+working handoff. Reuse valid observations from overlapping investigations of the
+same artifact; replay the affected failure rather than repeating unrelated
+positive qualification. Prefer existing reproduction commands; add a wrapper
+only when a specific handoff requirement cannot be met by those commands.
+Release held input and stop only owned resources. Report actual
 host/backend scope, missing observations and pending qualification in the owning
 issue/PR; keep future emulator capabilities out of today's prerequisites.

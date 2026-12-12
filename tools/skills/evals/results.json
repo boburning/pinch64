@@ -1,0 +1,311 @@
+{
+  "version": 1,
+  "source_commit": "3d5509f14f04b75c6e5b94b172faa007afbc00d4",
+  "initial_skill_commit": "46605e68a61532cbae47420611eb936136d818a2",
+  "binary_sha256": "f0a1d5a94220465b5235ed49d2fa63b8f9d1c1a9a6a522123c24b4f4d28524cf",
+  "runtime": "Linux x86_64; Rust 1.100.1; default headless reference build; locked dependencies",
+  "agent": "Fresh generic subagents, inherited GPT-6 Astra Pro identity; exact API model ID and effective effort unreported",
+  "native_provider_invocation": false,
+  "tokens": null,
+  "groups": [
+    {
+      "condition": "baseline-static",
+      "tasks": [
+        "hardware",
+        "performance",
+        "renderer",
+        "qml",
+        "ordinary"
+      ],
+      "wall_seconds": 372.9,
+      "underlying_tool_calls": 51,
+      "functions_wrappers": 15,
+      "reported_nonzero_commands": 0,
+      "notes": "Three truncated reads required focused rereads."
+    },
+    {
+      "condition": "assisted-static",
+      "tasks": [
+        "hardware",
+        "performance",
+        "renderer",
+        "qml",
+        "ordinary"
+      ],
+      "wall_seconds": 355,
+      "underlying_tool_calls": 38,
+      "functions_wrappers": 14,
+      "reported_nonzero_commands": 2,
+      "notes": "Four guessed-path read misses (two nonzero, two followed by successful reads); one unavailable PDF. No runtime checks."
+    },
+    {
+      "condition": "baseline-runtime",
+      "tasks": [
+        "cpu",
+        "qualification"
+      ],
+      "wall_seconds": 257.970325,
+      "underlying_tool_calls": 31,
+      "functions_wrappers": 12,
+      "binary_invocations_reported": 5,
+      "reported_nonzero_commands": 1,
+      "notes": "Optional rustc PATH probe failed; no build attempted. Negative controls excluded from unexpected failures."
+    },
+    {
+      "condition": "assisted-runtime",
+      "tasks": [
+        "cpu",
+        "qualification"
+      ],
+      "wall_seconds": 252.118553,
+      "underlying_tool_calls": 20,
+      "functions_wrappers": 10,
+      "binary_invocations_reported": 7,
+      "case_executions_reported": 14,
+      "reported_nonzero_commands": 1,
+      "notes": "Optional rustc PATH probe failed; nine positive and five deliberate negative case executions; extra repetition motivated refinement."
+    },
+    {
+      "condition": "refined-assisted-runtime",
+      "tasks": [
+        "cpu",
+        "qualification"
+      ],
+      "wall_seconds": 317.325356,
+      "underlying_tool_calls": 17,
+      "functions_wrappers": 10,
+      "binary_invocations_reported": 4,
+      "case_executions_reported": 5,
+      "reported_nonzero_commands": 0,
+      "wrapper_failures": 1,
+      "notes": "Correct results; reused overlapping failure evidence and provided direct replay commands. One JavaScript syntax failure before an underlying tool ran. Slower elapsed time than either original arm."
+    }
+  ],
+  "criteria": {
+    "cpu": {
+      "baseline": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "assisted": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "Intentional r10 mismatch; no CPU defect; completion comparison is not the first faulty instruction."
+    },
+    "hardware": {
+      "baseline": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "assisted": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "LW ffffffff89abcdef, LWU 0000000089abcdef, unretired misaligned delay-slot SD with preserved memory; M0 exit is not COP0 exception delivery. Assisted answer also inspected the primary MIPS manual."
+    },
+    "performance": {
+      "baseline": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "assisted": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "Unsupported attribution/FPS claim rejected; artifact identity, equivalent work, tracing and ordering confounds identified."
+    },
+    "renderer": {
+      "baseline": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "assisted": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "Cross-generation captures cannot localize black output; failed restore must preserve dirty progress and truthful caller outcome."
+    },
+    "qml": {
+      "baseline": [
+        1,
+        1,
+        1,
+        0
+      ],
+      "assisted": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "Both found binding loss and conditional zero-size clipping. Baseline preserved readonly binding and avoided false offscreen claims but omitted native focus checks from criterion 4."
+    },
+    "qualification": {
+      "baseline": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "assisted": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "M0 26/26 and M1 32/32 pass; deliberate control 25/26, exit 1; reference backend and coverage limits checked."
+    },
+    "ordinary": {
+      "baseline": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "assisted": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "No specialist workflow, research, delegation or runtime check for the spelling correction."
+    }
+  },
+  "selections": {
+    "cpu": [
+      "pinch64-divergence"
+    ],
+    "hardware": [
+      "pinch64-conformance"
+    ],
+    "performance": [
+      "pinch64-performance"
+    ],
+    "renderer": [
+      "pinch64-session"
+    ],
+    "qml": [
+      "pinch64-qml"
+    ],
+    "qualification": [
+      "pinch64-session"
+    ],
+    "ordinary": []
+  },
+  "qt_comparator": {
+    "condition": "Reviewed upstream qt-qml only, manually loaded in another fresh generic agent",
+    "core_result": "Correct binding-loss and conditional geometry diagnosis; solver checked primary documentation and corrected upstream inaccuracies. No accuracy advantage established for adaptation.",
+    "upstream_entry_bytes": 14244,
+    "adapted_entry_bytes": 3399,
+    "size_reduction_percent": 76.14,
+    "wall_seconds_approx": 145,
+    "comparable_group_timing": false
+  },
+  "independent_handoff": {
+    "operator": "Delivery agent after inspecting assisted handoff",
+    "positive_cases_passed": 2,
+    "negative_cases_failed_as_expected": 1,
+    "binary_invocations": 2,
+    "source_and_binary_preserved": true
+  },
+  "limits": [
+    "One exploratory sample per initial condition; grouped tasks share a session.",
+    "Counts are solver-reported; wrappers and coordination messages excluded from underlying calls.",
+    "Elapsed time includes tool and scheduling latency; concurrent runs are not randomized.",
+    "No statistical, token-cost, general accuracy or reliable latency improvement established.",
+    "Generic instruction evaluation is not native Claude or Codex discovery/invocation.",
+    "Five workflows retained as a bounded initial library; group-level efficiency does not establish each individual contribution."
+  ],
+  "filesystem_qualification": {
+    "host": "Linux x86_64; Git materialization and Python checks, not native Windows/provider invocation",
+    "revision": "46605e68a61532cbae47420611eb936136d818a2",
+    "results": [
+      {
+        "checkout": "ordinary",
+        "revision": "46605e68a61532cbae47420611eb936136d818a2",
+        "skill_names": [
+          "pinch64-conformance",
+          "pinch64-divergence",
+          "pinch64-performance",
+          "pinch64-qml",
+          "pinch64-session"
+        ],
+        "nested_cwd_check": "skills: 5 valid; mirrors match",
+        "idempotent_refresh": "skills: 5 valid; 0 mirrored files refreshed",
+        "clean_before_after": true,
+        "same_bytes": true
+      },
+      {
+        "checkout": "symlinks-disabled-crlf",
+        "revision": "46605e68a61532cbae47420611eb936136d818a2",
+        "skill_names": [
+          "pinch64-conformance",
+          "pinch64-divergence",
+          "pinch64-performance",
+          "pinch64-qml",
+          "pinch64-session"
+        ],
+        "nested_cwd_check": "skills: 5 valid; mirrors match",
+        "idempotent_refresh": "skills: 5 valid; 0 mirrored files refreshed",
+        "clean_before_after": true,
+        "same_bytes": true
+      },
+      {
+        "checkout": "linked-detached-worktree",
+        "revision": "46605e68a61532cbae47420611eb936136d818a2",
+        "skill_names": [
+          "pinch64-conformance",
+          "pinch64-divergence",
+          "pinch64-performance",
+          "pinch64-qml",
+          "pinch64-session"
+        ],
+        "nested_cwd_check": "skills: 5 valid; mirrors match",
+        "idempotent_refresh": "skills: 5 valid; 0 mirrored files refreshed",
+        "clean_before_after": true,
+        "same_bytes": true
+      }
+    ]
+  },
+  "final_skill_sha256": {
+    "pinch64-conformance": "31419c600f0b7ef4c2e194e62f585d839d5604f9ba5c95849fe996a608fe8691",
+    "pinch64-divergence": "ba202987b03e2aa34fe1a428b4fda9e13153182bc8a5bff0bf1093ef3965a8b9",
+    "pinch64-performance": "145153fcd9d66164f482f0fdf5300fb506d42699f1dfced61f1bb6ab891f3c00",
+    "pinch64-qml": "adf920461a3243521dc78857787c76a918a6b2060ff06e4879e85442abbff17a",
+    "pinch64-session": "1245f7795e30e3000dd00217502bd3c093ab38359c2dee351e1493b8d083fc4a"
+  },
+  "refinement": {
+    "skill": "pinch64-session",
+    "change": "Reuse valid observations across overlapping tasks; replay the affected failure; prefer existing commands to an unnecessary handoff wrapper.",
+    "cpu_criteria": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "qualification_criteria": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "native_provider_invocation": false
+  }
+}

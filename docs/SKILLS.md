@@ -10,9 +10,11 @@ own work; a runner prompt owns the immediate objective.
 
 Use a workflow when its description matches a concrete task. Read only the
 relevant linked sections. Ordinary changes need no specialist invocation.
-These initial candidates are being evaluated under
-[#641](https://github.com/boburning/pinch64/issues/641); provider-specific
-qualification remains distinct from file availability.
+These five workflows are retained as a bounded initial library after paired
+instruction evaluations. The sample showed fewer tool calls at group level,
+not a general accuracy or speed improvement. Native provider qualification and
+per-workflow utility remain open in
+[#641](https://github.com/boburning/pinch64/issues/641).
 
 | Skill | Use it for | Boundary |
 | --- | --- | --- |
@@ -71,8 +73,9 @@ Use `python` where that is the Python 3 executable on Windows. `--write` refresh
 known generated files; it refuses unexpected components and never deletes extra
 files. Inspect and remove a retired skill's generated files explicitly. Run the
 check in a fresh checkout/worktree when changing discovery infrastructure.
-`Required` checks content, local file references, provenance/license fingerprints
-and exact mirror equality, plus the checker's failure paths. It does not invoke
+`Required` checks content, local file references, provenance pin formats, the
+retained license digest and exact mirror equality, plus the checker's failure
+paths. It does not fetch or reverify the upstream source digest, invoke
 a model or prove useful activation. The check validates this library's small
 profile, not every feature of the Agent Skills specification.
 
@@ -123,3 +126,8 @@ Report tokens and timing only when observed. A small exploratory sample has no
 statistical confidence, and instruction size is not measured token savings.
 Use the existing issue for unavailable environments rather than adding a hosted
 evaluation platform or paid service.
+
+Use the committed [task prompts, criteria and results](../tools/skills/evals/README.md)
+for the next comparison. Review individual utility during normal use: narrow or
+remove a workflow that repeatedly adds reading without improving evidence or
+reducing work. The initial group result is not a permanent retention exemption.
