@@ -431,8 +431,8 @@ impl Progress {
                     }
                     // The guest and cache can still agree after an external
                     // edit. Recheck the actual card before dropping its owner.
-                    if file.published && !file.matches_disk(CONTROLLER_PAK_BYTES) {
-                        file.retry_sync = true;
+                    file.recheck_published();
+                    if file.retry_sync {
                         return PakResult::SavePending;
                     }
                 }
@@ -560,6 +560,17 @@ impl Progress {
         Err(io::Error::other("choose another folder for copies"))
     }
 
+    /// Before dropping the session, put externally changed files back
+    /// through normal conflict detection and retry, even after a clean field.
+    pub(crate) fn recheck_published(&mut self) {
+        if let Some(file) = &mut self.cartridge {
+            file.recheck_published();
+        }
+        for card in self.controller_paks.iter_mut().flatten() {
+            card.file.recheck_published();
+        }
+    }
+
     pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), SyncFailure> {
         let mut failure = SyncFailure::default();
         let mut save = |slot, file: &mut SaveFile, bytes| {
@@ -670,10 +681,12 @@ impl SaveFile {
         })
     }
 
-    fn matches_disk(&self, limit: usize) -> bool {
-        fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
-            && read_file(&self.path, limit)
-                .is_ok_and(|bytes| Some(bytes.as_slice()) == self.committed.as_deref())
+    fn recheck_published(&mut self) {
+        if self.published && !self.retry_sync {
+            let committed = self.committed.as_deref().expect("published save");
+            self.retry_sync = !fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
+                || !read_file(&self.path, committed.len()).is_ok_and(|bytes| bytes == committed);
+        }
     }
 
     fn destination(&self) -> io::Result<Option<fs::Metadata>> {

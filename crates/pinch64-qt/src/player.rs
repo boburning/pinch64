@@ -1618,6 +1618,7 @@ impl Active {
     // A close request can arrive mid-field. Check the actual stopped
     // machine, even when the last published view was idle.
     fn prepare_return(&mut self, discard_programming: bool) -> bool {
+        self.progress.recheck_published();
         self.sync_save() && (discard_programming || !self.session.machine().cartridge_save_busy())
     }
 
