@@ -48,12 +48,14 @@ fn main() {
         "native/texture-load-tile-state.patch",
         "native/host-import.patch",
         "native/vi-staging-allocation.patch",
+        "native/snapshot-readback.patch",
     ];
     let granite_patches = [
         "native/host-texture-allocation.patch",
         "native/empty-render-pass-attachments.patch",
         "native/instance-table.patch",
         "native/checked-readback.patch",
+        "native/imported-address.patch",
     ];
 
     let staging = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this"));
@@ -78,7 +80,10 @@ fn main() {
         &manifest,
         &renderer,
         "-p1",
-        &["native/host-tile-overlap.patch"],
+        &[
+            "native/host-tile-overlap.patch",
+            "native/rdram-readback.patch",
+        ],
     );
 
     let granite = staging.join("vulkan");

@@ -485,13 +485,19 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   passes the failure through its existing allocation error. Blank scanout
   still returns an empty successful frame. Remove the patch when the
   selected export reports the same staging failure safely.
-- **VI readback invalidation.** The pinned Granite allocator ignores the
+- **Host readback invalidation.** The pinned Granite allocator ignores the
   result of `vkInvalidateMappedMemoryRanges`. The
   [checked readback patch](../crates/pinch64-rdp/native/checked-readback.patch)
-  lets the VI staging read return a null mapping on failure. The shim reports
-  an internal renderer error before copying pixels. Other callers retain
-  upstream behavior because some workers dereference mappings unconditionally.
-  Remove the patch when the export propagates this failure to the scanout caller.
+  lets VI staging and the [snapshot mappings](../crates/pinch64-rdp/native/snapshot-readback.patch)
+  return null on failure. The shim reports an internal renderer error before
+  copying pixels, reading TMEM or transferring hidden RDRAM in either direction.
+  The [visible RDRAM patch](../crates/pinch64-rdp/native/rdram-readback.patch)
+  checks imported pages directly and checks both data and mask for each
+  mirrored copy. A failed copy leaves a permanent error on that renderer.
+  The worker still releases page counters and signals the timeline so the
+  caller can retire the renderer. Optional upstream dump and debug reads
+  remain unchecked. Remove the patches when the export propagates these
+  failures to the host without blocking teardown.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
@@ -605,7 +611,12 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   upstream mirrors RDRAM in device memory when import is unavailable,
   including when the allocation cannot meet the device's alignment.
   `DeviceInfo::rdram_imported` reports the mode upstream actually chose: imported
-  only when its RDRAM mapping is the crate's own allocation. See the
+  only when its RDRAM mapping is the crate's own allocation.
+  [Vulkan permits a different mapped address](https://docs.vulkan.org/spec/latest/appendices/extensions.html#VK_EXT_external_memory_host).
+  The [import patch](../crates/pinch64-rdp/native/imported-address.patch)
+  releases that mapping before binding and selects the existing mirror path.
+  Remove it when upstream guarantees access through the caller's address or
+  provides an equivalent fallback. See the
   [capability and selection strategy](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
   for the runtime profile and remaining qualification under #8.
 - **Creation flags.** The shim sets `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT`

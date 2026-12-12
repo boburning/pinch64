@@ -1,0 +1,38 @@
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -140,7 +140,7 @@
+ 	// Interact with memory.
+ 	void *begin_read_rdram();
+ 	void end_write_rdram();
+-	void *begin_read_hidden_rdram();
++	void *begin_read_hidden_rdram(bool check_invalidation = false);
+ 	void end_write_hidden_rdram();
+ 	size_t get_rdram_size() const;
+ 	size_t get_hidden_rdram_size() const;
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -1008,9 +1008,12 @@
+ 		device.unmap_host_buffer(*rdram, MEMORY_ACCESS_WRITE_BIT);
+ }
+ 
+-void *CommandProcessor::begin_read_hidden_rdram()
+-{
+-	return device.map_host_buffer(*hidden_rdram, MEMORY_ACCESS_READ_BIT);
++void *CommandProcessor::begin_read_hidden_rdram(bool check_invalidation)
++{
++	MemoryAccessFlags access = MEMORY_ACCESS_READ_BIT;
++	if (check_invalidation)
++		access |= MEMORY_ACCESS_FAIL_ON_INVALIDATE_ERROR_BIT;
++	return device.map_host_buffer(*hidden_rdram, access);
+ }
+ 
+ void CommandProcessor::end_write_hidden_rdram()
+@@ -1033,7 +1036,7 @@
+ 
+ void *CommandProcessor::get_tmem()
+ {
+-	return device.map_host_buffer(*tmem, MEMORY_ACCESS_READ_BIT);
++	return device.map_host_buffer(*tmem, MEMORY_ACCESS_READ_BIT | MEMORY_ACCESS_FAIL_ON_INVALIDATE_ERROR_BIT);
+ }
+ 
+ void CommandProcessor::idle()
