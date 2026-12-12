@@ -19,6 +19,7 @@ struct Queue {
     frames: VecDeque<[i16; 2]>,
     reset: bool,
     active: bool,
+    awaiting_pull: bool,
     last_request: usize,
     pulls: PullHealth,
 }
@@ -38,6 +39,7 @@ impl Default for AudioBuffer {
                 frames: VecDeque::with_capacity(Sound::MAX_QUEUE as usize),
                 reset: false,
                 active: false,
+                awaiting_pull: false,
                 last_request: 0,
                 pulls: PullHealth::default(),
             }),
@@ -64,9 +66,20 @@ impl AudioBuffer {
             queue.reset = true;
         }
         queue.active = false;
+        queue.awaiting_pull = false;
         queue.last_request = 0;
         self.low.store(false, Ordering::Relaxed);
         queue.pulls
+    }
+
+    // A positive request or any break in production disarms the check.
+    // Only reconnect if queued PCM has gone untouched for a whole interval.
+    fn playback_stalled(&self) -> bool {
+        let Ok(mut queue) = self.queue.try_lock() else {
+            return false;
+        };
+        let pending = queue.active && !queue.frames.is_empty();
+        std::mem::replace(&mut queue.awaiting_pull, pending) && pending
     }
 
     fn clear(&self) {
@@ -84,6 +97,7 @@ impl AudioBuffer {
         if !queue.active || requested == 0 {
             return;
         }
+        queue.awaiting_pull = false;
         queue.last_request = requested;
         let low = queue.frames.len() < requested;
         queue.pulls.requests += 1;
@@ -248,6 +262,7 @@ impl Drop for PlaybackStream {
 pub(crate) struct DeviceOutput {
     stream: Option<PlaybackStream>,
     retry_at: Instant,
+    pipewire_check: Option<Instant>,
     pulse_removal: Option<(SDL_AudioDeviceID, Instant)>,
     subsystem: Option<AudioSubsystem>,
     buffer: Arc<AudioBuffer>,
@@ -265,10 +280,11 @@ impl DeviceOutput {
         self.stream = None;
         self.buffer.clear();
         self.pulse_removal = None;
+        self.pipewire_check = None;
         if self
             .subsystem
             .as_ref()
-            .is_some_and(|audio| audio.current_audio_driver() == "pulseaudio")
+            .is_some_and(|audio| matches!(audio.current_audio_driver(), "pulseaudio" | "pipewire"))
         {
             self.subsystem = None;
         }
@@ -279,6 +295,7 @@ impl DeviceOutput {
             stream: None,
             retry_at: Instant::now(),
             pulse_removal: None,
+            pipewire_check: None,
             subsystem: sdl
                 .audio()
                 .inspect_err(|error| report_error!("audio: {error}"))
@@ -337,6 +354,16 @@ impl DeviceOutput {
         {
             self.disconnect();
         }
+        // With SDL 3.4.22 a lost PipeWire server can stop callbacks
+        // without removing the logical device or reporting a write error.
+        if let Some(check) = &mut self.pipewire_check
+            && now >= *check
+        {
+            *check = now + Duration::from_secs(1);
+            if self.buffer.playback_stalled() {
+                self.disconnect();
+            }
+        }
         if self.buffer.available() {
             return;
         }
@@ -364,6 +391,14 @@ impl DeviceOutput {
             self.subsystem = None;
         }
         self.retry_at = Instant::now() + Duration::from_secs(1);
+        if self.stream.is_some()
+            && self
+                .subsystem
+                .as_ref()
+                .is_some_and(|audio| audio.current_audio_driver() == "pipewire")
+        {
+            self.pipewire_check = Some(self.retry_at);
+        }
     }
 
     fn try_open(&mut self) {

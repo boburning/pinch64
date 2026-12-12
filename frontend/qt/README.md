@@ -173,6 +173,10 @@ outputs. If PulseAudio retains a removed output alongside other sinks,
 the player allows one second for migration before reconnecting. On Linux,
 failed playback opens retry driver selection so an empty PipeWire server
 or unusable ALSA fallback cannot prevent recovery when PulseAudio returns.
+With native PipeWire, a service outage can stop the callback without a
+removal event. The player checks once per second during playback and
+reconnects if queued audio goes a full check interval without a positive
+request. Pause and gaps in guest audio clear this check.
 
 The worker also owns the shared cartridge session, host pacing,
 renderer and ordinary cartridge save.
