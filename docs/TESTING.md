@@ -796,7 +796,7 @@ For the native compute run, require `execution.entries` to exceed
 `execution.zero_retirement_entries` and require positive
 `execution.native_retired`. Inspect `execution.reference_retired` and
 `execution.fallback` for ordinary execution outside generated code.
-An immediate guard exit counts as an entry without any guest retirement.
+An immediate return to the branch for replay counts as a zero-retirement entry.
 A side exit can commit a prefix even with zero complete iterations. Compiled
 bytes or an engine selection alone do not establish native execution.
 The focused fixtures also check explicit intermediate registers, memory and
