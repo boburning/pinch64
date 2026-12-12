@@ -187,6 +187,11 @@ impl ControllerPak {
         if has_crc {
             let crc = data_crc(data);
             packet[CRC_OFFSET] = if absent { !crc } else { crc };
+            // Read and write both end with the CRC at the same offset.
+            // A further receive times out after the accessory operation.
+            if packet.len() > CRC_OFFSET + 1 {
+                packet[1] |= super::joybus::RX_TIMEOUT;
+            }
         }
         bad_address_crc
     }
