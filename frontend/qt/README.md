@@ -208,6 +208,17 @@ profile. The player requires regular files for cartridge saves, cards and
 their locks, so a link cannot redirect a write to other progress. The progress
 panel shows when the card is attached.
 
+If another program replaces a cartridge save or card while you play, Pinch64
+checks the existing file against its last known bytes before writing changed
+progress. A conflict keeps the game open. Pause, move the listed files to a
+safe location outside the profile, then choose **Retry save and end session**
+or resume to retry. A missing destination can be recreated. Other cards can
+still save. The file list stays out of diagnostic reports.
+
+Use a local profile. Pinch64 coordinates its own writers with advisory locks.
+An external edit during the check and replacement can still race the writer.
+Keep cloud sync and external save editors idle during play.
+
 When opening, running or saving a game fails, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure

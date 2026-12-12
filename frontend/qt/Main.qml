@@ -869,7 +869,8 @@ ApplicationWindow {
         bottomPadding: 5
         leftPadding: window.inset
         rightPadding: window.inset
-        text: player.saveBlocked ? qsTr("Game progress couldn’t be written. Pinch64 will retry.")
+        text: player.saveConflict ? qsTr("Progress changed outside Pinch64. Pause for recovery steps.")
+            : player.saveBlocked ? qsTr("Game progress couldn’t be written. Pinch64 will retry.")
             : player.audioUnavailable ? qsTr("Audio output is unavailable.")
             : player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
             : player.controllerPauseAvailable
@@ -968,8 +969,9 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     visible: player.problem.length > 0
                     text: player.problem
+                    textFormat: Text.PlainText
                     color: Theme.error
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
                 }
                 PlayerButton {

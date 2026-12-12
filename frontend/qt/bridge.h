@@ -28,6 +28,8 @@ struct PinchView {
     const std::uint32_t *menuCommands;
     bool controllerPauseAvailable;
     bool saveBlocked;
+    std::uint32_t conflicts;
+    std::uint8_t saveDigest[32];
     bool audioUnavailable;
     bool frameChanged;
     bool expansionRequested;

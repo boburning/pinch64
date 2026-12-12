@@ -126,6 +126,8 @@ pub(crate) struct View {
     menu_commands: *const MenuCommand,
     controller_pause_available: bool,
     save_blocked: bool,
+    conflicts: u32,
+    save_digest: [u8; 32],
     audio_unavailable: bool,
     frame_changed: bool,
     expansion_requested: bool,
@@ -233,6 +235,8 @@ struct Output {
     pending: Pending,
     problem: Problem,
     save_blocked: bool,
+    conflicts: u32,
+    save_digest: [u8; 32],
     expansion_active: bool,
     cartridge_save: bool,
     installed_paks: [PakChoice; gamepad::PORTS],
@@ -583,6 +587,8 @@ impl Player {
                     menu_commands: std::ptr::null(),
                     controller_pause_available: self.controller_pause_available,
                     save_blocked: output.save_blocked,
+                    conflicts: output.conflicts,
+                    save_digest: output.save_digest,
                     audio_unavailable: false,
                     frame_changed: std::mem::take(&mut output.frame_changed),
                     expansion_requested: self.launch_hardware.expansion_pak,
@@ -970,6 +976,7 @@ struct Active {
     state: Option<CartridgeSnapshot>,
     pacer: Pacer,
     save_blocked: bool,
+    conflicts: u32,
     mixer: Mixer,
 }
 
@@ -1009,6 +1016,7 @@ impl Active {
             state: None,
             pacer: Pacer::new(60.0),
             save_blocked: false,
+            conflicts: 0,
             mixer: Mixer::default(),
         })
     }
@@ -1062,8 +1070,9 @@ impl Active {
         if let Err(error) = &result
             && !self.save_blocked
         {
-            eprintln!("write game progress: {error}");
+            eprintln!("write game progress: {error:?}");
         }
+        self.conflicts = result.as_ref().err().map_or(0, |failure| failure.conflicts);
         self.save_blocked = result.is_err();
         !self.save_blocked
     }
@@ -1101,6 +1110,7 @@ impl Active {
                 && motor(&self.session, port) == Some(true)
         });
         output.save_blocked = self.save_blocked;
+        output.conflicts = self.conflicts;
         match outcome {
             CartridgeField::Halted(halt) => {
                 eprintln!("session stopped: {halt:?}");
@@ -1196,6 +1206,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 match result {
                     Ok(session) => {
                         output.expansion_active = session.session.hardware().expansion_pak;
+                        output.save_digest = session.session.cartridge_sha256();
                         output.cartridge_save = session.session.save().is_some();
                         output.installed_paks = PakChoice::installed(&session.session);
                         active = Some(session);
@@ -1271,6 +1282,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     output.problem = Problem::WriteSave;
                     output.rumble_motors.fill(false);
                     output.save_blocked = true;
+                    output.conflicts = active.as_ref().unwrap().conflicts;
                     output.pending = Pending::None;
                 }
             }
