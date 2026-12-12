@@ -65,6 +65,7 @@ pub struct RunOptions<'a> {
     #[cfg(feature = "native-cpu")]
     pub native_cpu: bool,
     pub render: bool,
+    pub rdp_draws: bool,
     pub memory: &'a [MemoryRange],
     pub vi_memory: Option<u32>,
     pub scanout: Option<&'a PathBuf>,
@@ -86,6 +87,8 @@ struct FieldRecord {
     ticks: u64,
     scanout: Option<ScanoutDigest>,
     vi_memory: Option<Box<ViMemory>>,
+    #[cfg(feature = "rdp")]
+    draws: Option<Box<pinch64_host::RdpDraws>>,
     audio: Option<AudioDigest>,
 }
 
@@ -121,8 +124,28 @@ impl FieldRecord {
                 "sha256": vi.sha256,
             });
         }
+        #[cfg(feature = "rdp")]
+        if let Some(draws) = &self.draws {
+            record["rdp_draws"] = draw_report(draws);
+        }
         record
     }
+}
+
+#[cfg(feature = "rdp")]
+fn draw_report(draws: &pinch64_host::RdpDraws) -> serde_json::Value {
+    serde_json::json!({
+        "targets": draws.targets.iter().map(|target| serde_json::json!({
+            "physical": hex32(target.physical),
+            "width": target.width,
+            "bytes_per_pixel": target.bytes_per_pixel,
+            "triangles": target.triangles,
+            "texture_rectangles": target.texture_rectangles,
+            "fill_rectangles": target.fill_rectangles,
+        })).collect::<Vec<_>>(),
+        "unassigned": draws.unassigned,
+        "omitted": draws.omitted,
+    })
 }
 
 /// A physical probe at the raw VI origin, independent of output geometry.
@@ -242,6 +265,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         Some(attach_renderer(
             &mut session,
             options.hardware.expansion_pak,
+            options.rdp_draws,
         )?)
     } else {
         None
@@ -345,6 +369,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             outcome,
             ticks,
             scanout: digest,
+            #[cfg(feature = "rdp")]
+            draws: session.take_rdp_draws().map(Box::new),
             vi_memory,
             audio,
         });
@@ -465,6 +491,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         vi.sha256.as_deref().unwrap_or("unobservable"),
                         vi.registers.map(hex32).join(" ")
                     );
+                }
+                #[cfg(feature = "rdp")]
+                if let Some(draws) = &field.draws {
+                    line += &format!(" rdp-draws {}", draw_report(draws));
                 }
                 if let Some(audio) = &field.audio {
                     line += &format!(
@@ -627,13 +657,20 @@ fn describe_halt(halt: &Halt) -> (String, Option<String>) {
 }
 
 #[cfg(feature = "rdp")]
-fn attach_renderer(session: &mut CartridgeSession, expansion_pak: bool) -> Result<String, String> {
-    let renderer = if expansion_pak {
+fn attach_renderer(
+    session: &mut CartridgeSession,
+    expansion_pak: bool,
+    count_draws: bool,
+) -> Result<String, String> {
+    let mut renderer = if expansion_pak {
         pinch64_host::Renderer::with_expansion_pak()
     } else {
         pinch64_host::Renderer::new()
     }
     .map_err(|error| format!("--render: no usable Vulkan device: {error}"))?;
+    if count_draws {
+        renderer.enable_draw_counts();
+    }
     let device = renderer.rdp().device().to_string();
     if !session.attach_renderer(renderer) {
         return Err(String::from("--render: the renderer could not be attached"));
@@ -642,7 +679,7 @@ fn attach_renderer(session: &mut CartridgeSession, expansion_pak: bool) -> Resul
 }
 
 #[cfg(not(feature = "rdp"))]
-fn attach_renderer(_: &mut CartridgeSession, _: bool) -> Result<String, String> {
+fn attach_renderer(_: &mut CartridgeSession, _: bool, _: bool) -> Result<String, String> {
     Err(String::from(
         "--render: this build has no renderer; rebuild pinch64-headless with --features rdp",
     ))

@@ -538,6 +538,9 @@ fn bad_arguments_are_rejected() {
         rom,
     ]);
     assert_eq!(output.status.code(), Some(2));
+    let output = pinch64(&["cartridge", "run", "--fields", "1", "--rdp-draws", rom]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--render"));
     // A range beyond RDRAM is not guest memory the session can observe: the
     // report still lists it, and the command fails.
     let (output, json) = run_json(
@@ -633,6 +636,7 @@ mod rendered {
             "--fields",
             "3",
             "--render",
+            "--rdp-draws",
             "--memory",
             FRAMEBUFFER,
             "--memory",
@@ -670,6 +674,55 @@ mod rendered {
             actual["renderer"]
         );
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn rdp_draws_report_one_authored_fill_in_its_field_request() {
+        let mut list = RED_RECTANGLE;
+        list[0] = 0x3f10_013f; // SET_COLOR_IMAGE RGBA 16-bit, width 320
+        list[3] = 0x004f_c3c0; // SET_SCISSOR right edge 319.0, bottom 240.0
+        // Submit the list once before starting the VI, which scans out at width 640.
+        let code = [
+            cpu_fill_green(),
+            submit(list.len() as u32),
+            video(),
+            IDLE.to_vec(),
+        ]
+        .concat();
+        let scratch = Scratch::new("rdp-draws");
+        let rom = scratch.file("draw-once.z64", &image(&code, &list));
+        let args = ["--fields", "3", "--render", "--vi-memory", "307200"];
+        let (output, baseline) = run_json(&rom, &args);
+        assert!(output.status.success(), "{baseline}");
+        let (output, mut observed) = run_json(&rom, &[args.as_slice(), &["--rdp-draws"]].concat());
+        assert!(output.status.success(), "{observed}");
+
+        let fields = observed["fields"].as_array_mut().unwrap();
+        assert_eq!(fields.len(), 3);
+        for (index, field) in fields.iter_mut().enumerate() {
+            assert_eq!(field["outcome"], "field");
+            assert_eq!(field["scanout"]["width"], WIDTH);
+            let draws = field.as_object_mut().unwrap().remove("rdp_draws").unwrap();
+            let targets = if index == 0 {
+                serde_json::json!([{
+                    "physical": "0x00100000",
+                    "width": 320,
+                    "bytes_per_pixel": 2,
+                    "triangles": 0,
+                    "texture_rectangles": 0,
+                    "fill_rectangles": 1,
+                }])
+            } else {
+                serde_json::json!([])
+            };
+            assert_eq!(
+                draws,
+                serde_json::json!({"targets": targets, "unassigned": 0, "omitted": 0}),
+                "field {}",
+                index + 1
+            );
+        }
+        assert_eq!(observed, baseline);
     }
 
     #[test]
