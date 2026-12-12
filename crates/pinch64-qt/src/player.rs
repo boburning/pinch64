@@ -720,9 +720,9 @@ impl Player {
                 Recovery::None
             };
         }
-        let prepare_audio = output.recovery != Recovery::Selecting
-            && matches!(&action, Action::Open(_) | Action::Select(_));
-        let entering_game = matches!(&action, Action::Resume | Action::Select(_));
+        let prepare_input = matches!(&action, Action::Open(_) | Action::Select(_));
+        let importing = output.recovery == Recovery::Selecting;
+        let entering_game = !importing && matches!(&action, Action::Resume | Action::Select(_));
         if self.requests.as_ref().unwrap().send(action).is_err() {
             output.problem = Problem::Worker;
             return false;
@@ -732,7 +732,7 @@ impl Player {
         if let Some(io) = &mut self.sdl {
             io.reconnect_port = None;
         }
-        if prepare_audio {
+        if prepare_input {
             if self.sdl.is_none() {
                 self.sdl = DesktopIo::new()
                     .inspect_err(|error| report_error!("desktop input/audio: {error}"))
@@ -743,7 +743,9 @@ impl Player {
                     io.end_controller_session();
                 }
                 io.rumble_tick = None;
-                io.open_audio(Arc::clone(&self.exchange.audio));
+                if !importing {
+                    io.open_audio(Arc::clone(&self.exchange.audio));
+                }
             }
         }
         self.sampled_menu = None;
