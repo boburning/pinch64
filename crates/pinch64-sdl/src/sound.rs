@@ -3,9 +3,9 @@
 use crate::diagnostic;
 use pinch64_core::AudioBatch;
 use pinch64_host as host;
-use sdl3::AudioSubsystem;
 use sdl3::audio::{AudioFormat, AudioSpec, AudioStreamOwner};
 use sdl3::event::Event;
+use sdl3::{AudioSubsystem, Sdl};
 use std::io::Write as _;
 use std::path::Path;
 use std::thread;
@@ -58,11 +58,16 @@ pub struct HostAudio {
 /// counters here look like normal playback. If SDL cannot move the stream, it
 /// stays on the old device; if that device is later removed, SDL reports the
 /// stream's own device removed, and the desktop reopens it at the next guest
-/// PCM. An output that could not open at all is retried when a
-/// playback device appears; a failed retry is not reported again.
+/// PCM. If the audio subsystem fails to initialize, PCM retries it at most
+/// once per second. After initialization, a playback device appearing
+/// allows another stream open attempt. Repeated failures stay quiet.
 pub struct Sound {
     /// The output stream, or `None` inside if the host could not open one.
     stream: Option<Option<AudioStreamOwner>>,
+    // Drop the stream before its subsystem. A failed init cannot produce
+    // playback device events, so retry on guest PCM after a host-time delay.
+    audio: Option<AudioSubsystem>,
+    retry_at: Instant,
     /// SDL's id for the stream's logical device, as its device events carry it.
     device: Option<u32>,
     dump: Option<std::io::BufWriter<std::fs::File>>,
@@ -168,6 +173,8 @@ impl Default for Sound {
         Self {
             stream: None,
             device: None,
+            audio: None,
+            retry_at: Instant::now(),
             dump: None,
             reported: false,
             resampler: host::Resampler::new(host::OUTPUT_RATE),
@@ -183,9 +190,9 @@ impl Default for Sound {
 }
 
 impl Sound {
-    /// Open the diagnostic's optional PCM dump. The caller has already
-    /// reported a missing SDL audio subsystem when `audio` is `None`.
-    pub fn with_dump(audio: Option<&AudioSubsystem>, dump: Option<&Path>) -> Result<Self, String> {
+    /// Sound output is optional. A requested diagnostic dump is independent
+    /// of the SDL audio service and its errors remain fatal.
+    pub fn with_dump(sdl: &Sdl, dump: Option<&Path>) -> Result<Self, String> {
         let dump = dump
             .map(|path| {
                 std::fs::File::create(path)
@@ -193,9 +200,15 @@ impl Sound {
                     .map_err(|e| format!("cannot create {}: {e}", path.display()))
             })
             .transpose()?;
+        let audio = sdl
+            .audio()
+            .inspect_err(|e| diagnostic!("no audio output ({e}); continuing without sound"))
+            .ok();
         Ok(Self {
             dump,
             reported: audio.is_none(),
+            audio,
+            retry_at: Instant::now() + Duration::from_secs(1),
             ..Self::default()
         })
     }
@@ -221,11 +234,7 @@ impl Sound {
     }
 
     /// Deliver one guest PCM batch to SDL and to any diagnostic dump.
-    pub fn play(
-        &mut self,
-        audio: Option<&AudioSubsystem>,
-        batch: &AudioBatch,
-    ) -> Result<(), String> {
+    pub fn play(&mut self, sdl: &Sdl, batch: &AudioBatch) -> Result<(), String> {
         if batch.samples.is_empty() {
             self.guest_silent();
             return Ok(());
@@ -240,13 +249,24 @@ impl Sound {
             dump.write_all(&bytes)
                 .map_err(|e| format!("cannot write the audio dump: {e}"))?;
         }
+        if self.audio.is_none() {
+            if Instant::now() < self.retry_at {
+                self.stream = Some(None);
+                return Ok(());
+            }
+            self.audio = sdl.audio().ok();
+            self.retry_at = Instant::now() + Duration::from_secs(1);
+            self.stream = None;
+        }
         if self.stream.is_none() {
             let spec = AudioSpec {
                 freq: Some(host::OUTPUT_RATE as i32),
                 channels: Some(2),
                 format: Some(AudioFormat::s16_sys()),
             };
-            let opened = audio
+            let opened = self
+                .audio
+                .as_ref()
                 .ok_or_else(|| "no audio subsystem".to_owned())
                 .and_then(|audio| {
                     let stream = audio
@@ -421,6 +441,58 @@ impl Sound {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_pcm_retries_failed_audio_initialization() {
+        // SDL driver hints and main-thread ownership are process-global.
+        const CHILD: &str = "PINCH64_TEST_AUDIO_RETRY";
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "sound::tests::guest_pcm_retries_failed_audio_initialization",
+                ])
+                .env(CHILD, "1")
+                .env("SDL_AUDIO_DRIVER", "pinch64-no-such-driver")
+                .output()
+                .unwrap();
+            assert!(child.status.success(), "{child:?}");
+            assert!(
+                String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+                "{child:?}"
+            );
+            return;
+        }
+        let sdl = sdl3::init().unwrap();
+        let mut sound = Sound::with_dump(&sdl, None).unwrap();
+        let batch = AudioBatch {
+            clock_hz: host::OUTPUT_RATE,
+            clocks_per_sample: 1,
+            samples: vec![[123, -456]; 128],
+            incomplete: false,
+        };
+        assert!(sound.audio.is_none());
+        sound.retry_at = Instant::now();
+        let before = Instant::now();
+        sound.play(&sdl, &batch).unwrap();
+        assert!(sound.retry_at >= before + Duration::from_secs(1));
+        assert_eq!(sound.host_audio().output, "unavailable");
+
+        assert!(sdl3::hint::set_with_priority(
+            "SDL_AUDIO_DRIVER",
+            "dummy",
+            &sdl3::hint::Hint::Override,
+        ));
+        sound.retry_at = Instant::now() + Duration::from_secs(60);
+        sound.play(&sdl, &batch).unwrap();
+        assert!(sound.audio.is_none());
+        sound.retry_at = Instant::now();
+        sound.play(&sdl, &batch).unwrap();
+        let stats = sound.host_audio();
+        assert_eq!(stats.output, "open");
+        assert!(stats.written_frames > stats.silence_frames);
+        assert_eq!(stats.underruns, 0);
+    }
 
     fn steering() -> host::QueueSteering {
         Sound::default().steering

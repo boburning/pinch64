@@ -299,12 +299,6 @@ fn run(options: &Options) -> Result<(), String> {
 
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let video = sdl.video().map_err(|e| e.to_string())?;
-    // Without sound output the diagnostic still runs: video, input, state and
-    // --audio-dump do not need it.
-    let audio = sdl
-        .audio()
-        .inspect_err(|e| diagnostic!("no audio output ({e}); continuing without sound"))
-        .ok();
     let window = video
         .window(
             "Pinch64 (M1 direct-load diagnostic)",
@@ -321,7 +315,7 @@ fn run(options: &Options) -> Result<(), String> {
     let creator = canvas.texture_creator();
     let mut texture = None;
     let mut pixels = Vec::new();
-    let mut sound = Sound::with_dump(audio.as_ref(), options.audio_dump.as_deref())?;
+    let mut sound = Sound::with_dump(&sdl, options.audio_dump.as_deref())?;
     let mut gamepads = open_gamepads(&sdl);
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(host::field_rate());
@@ -398,7 +392,7 @@ fn run(options: &Options) -> Result<(), String> {
                 reported.audio_gap = true;
                 diagnostic!("guest audio capture was incomplete: delivering what was captured");
             }
-            sound.play(audio.as_ref(), batch)?;
+            sound.play(&sdl, batch)?;
         } else {
             sound.guest_silent();
         }
