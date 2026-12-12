@@ -124,6 +124,52 @@ fn conflict_path(path: &Path, reserved: &[(PathBuf, PathBuf)]) -> Result<PathBuf
     ))
 }
 
+struct SaveTarget {
+    path: PathBuf,
+    matches_baseline: bool,
+    #[cfg(target_os = "linux")]
+    _lock: std::fs::File,
+}
+
+// Serialize each comparison and publication with other Linux desktop
+// writers. A busy lock follows normal field retry without blocking control.
+#[cfg(target_os = "linux")]
+fn lock_save_target(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::fs::{self, File};
+    use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
+
+    match File::open(path) {
+        Ok(file) => {
+            file.try_lock()?;
+            // A concurrent rename between open and lock can leave us
+            // holding a lock on a retired inode. Retry against the new one.
+            let locked = file.metadata()?;
+            let named = fs::metadata(path)?;
+            if (locked.dev(), locked.ino()) != (named.dev(), named.ino()) {
+                return Err(ErrorKind::WouldBlock.into());
+            }
+            Ok(file)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            // No inode to lock yet. Coordinate first publications (also
+            // new conflict files) in this directory, without a sidecar.
+            let parent = path
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let directory = File::open(parent)?;
+            directory.try_lock()?;
+            match fs::symlink_metadata(path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(directory),
+                Err(error) => Err(error),
+                Ok(_) => Err(ErrorKind::WouldBlock.into()),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 impl<'a> SaveFile<'a> {
     /// A file that held `existing` at boot (`None`: absent), whose session
     /// starts from `starting` when it did not exist. A Game Boy save sets
@@ -157,13 +203,26 @@ impl<'a> SaveFile<'a> {
     /// it, a `.conflict` file beside it, so that file's contents are not
     /// replaced. The `.conflict` file is checked the same way and diverted
     /// again if it is changed.
-    fn target(&mut self, path: &'a Path) -> Result<PathBuf, String> {
+    fn target(&mut self, path: &'a Path) -> Result<SaveTarget, String> {
         loop {
             let target = self.diverted.clone().unwrap_or_else(|| path.to_path_buf());
+            #[cfg(target_os = "linux")]
+            let lock = lock_save_target(&target).map_err(|error| {
+                format!(
+                    "cannot write the {} to {}: cannot lock destination: {error}",
+                    self.what,
+                    target.display()
+                )
+            })?;
             let current = read_existing(&target)?;
             // A file removed by another program is simply written again.
             if current.is_none() || current == self.on_disk {
-                return Ok(target);
+                return Ok(SaveTarget {
+                    path: target,
+                    matches_baseline: current == self.on_disk,
+                    #[cfg(target_os = "linux")]
+                    _lock: lock,
+                });
             }
             let diverted = conflict_path(path, &self.reserved)?;
             eprintln!(
@@ -203,8 +262,8 @@ impl SaveFile<'_> {
             .persisted
             .as_deref()
             .and_then(|bytes| bytes.get(..compared));
-        if persisted == current.get(..compared) {
-            self.error = None;
+        let unchanged = persisted == current.get(..compared);
+        if unchanged && self.error.is_none() {
             return Ok(());
         }
         match self.path {
@@ -212,7 +271,14 @@ impl SaveFile<'_> {
                 let target = self
                     .target(path)
                     .inspect_err(|e| self.error = Some(e.clone()))?;
-                let written = write_state(&target, current);
+                // A failed attempt may have stopped before comparing bytes.
+                // A guest revert clears the error only after confirming the
+                // same baseline. Diversion clears persisted for the new name.
+                if unchanged && self.persisted.is_some() && target.matches_baseline {
+                    self.error = None;
+                    return Ok(());
+                }
+                let written = write_state(&target.path, current);
                 // The file now holds these bytes, even when only the directory
                 // sync after the replacement failed.
                 if !matches!(written, Err(host::WriteStateError::BeforeReplacement(_))) {
@@ -225,7 +291,7 @@ impl SaveFile<'_> {
                     let e = format!(
                         "cannot write the {} to {}: {e}",
                         self.what,
-                        target.display()
+                        target.path.display()
                     );
                     self.error = Some(e.clone());
                     return Err(e);
