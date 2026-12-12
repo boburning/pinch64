@@ -866,7 +866,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     choosePak(3, QStringLiteral("insertRumblePak1"), PlayerModel::RumblePak);
     QCOMPARE(player.requestedPaks(), configured);
     choosePak(1, QStringLiteral("removePak1"), PlayerModel::NoPak);
-    // Same bytes, different physical card identity. Refuse loading onto it.
+    // Same bytes, different profile card identity. Refuse loading onto it.
     QFile thirdCard(profile.filePath(QStringLiteral("paks/controller-3.mpk")));
     QVERIFY(thirdCard.open(QIODevice::WriteOnly | QIODevice::NewOnly));
     QCOMPARE(thirdCard.write(expectedPak), expectedPak.size());
@@ -890,6 +890,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(readPak(), expectedPak);
     press(closePaks);
     QTRY_VERIFY(visibleFocus(paks));
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Loaded);
+    QCOMPARE(player.guestTicks(), beforeConflict);
+    press(closeProgress);
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
 
