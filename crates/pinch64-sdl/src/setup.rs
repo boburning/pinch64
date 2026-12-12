@@ -7,6 +7,8 @@ use std::path::Path;
 
 const HEADER_V1: [u8; 7] = *b"P64SET\x01";
 const HEADER_V2: [u8; 7] = *b"P64SET\x02";
+const HEADER_V3: [u8; 7] = *b"P64SET\x03";
+const EXPANSION_AUTO: u8 = 2;
 const SETTINGS_V1: SettingsFile = SettingsFile {
     name: "setup.bin",
     kind: "game setup",
@@ -16,11 +18,16 @@ const SETTINGS_V2: SettingsFile = SettingsFile {
     header: HEADER_V2,
     ..SETTINGS_V1
 };
+const SETTINGS_V3: SettingsFile = SettingsFile {
+    header: HEADER_V3,
+    ..SETTINGS_V1
+};
 
 /// Preferences for the next launch. Arrays use zero-based controller ports.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Setup {
-    pub expansion: bool,
+    /// Auto (`None`), standard memory (`Some(false)`), or Expansion Pak (`Some(true)`).
+    pub expansion: Option<bool>,
     /// Auto (0), Connected (1), or Empty (2).
     pub presence: [u8; 4],
     /// No Pak (0), Controller Pak (1), or Rumble Pak (2), including Empty ports.
@@ -37,21 +44,23 @@ impl Setup {
         file.read_exact(&mut header)?;
         let payload_len = match header {
             HEADER_V1 => 9,
-            HEADER_V2 => 10,
+            HEADER_V2 | HEADER_V3 => 10,
             _ => return Err(SETTINGS_V1.invalid()),
         };
         let mut payload = [0; 10];
         file.read_exact(&mut payload[..payload_len])?;
-        if (header == HEADER_V2 && payload[9] != 1) || file.read(&mut [0])? != 0 {
-            return Err(SETTINGS_V1.invalid());
-        }
+        let expansion = match (header, payload[0], payload[9]) {
+            (HEADER_V1, 0 | 1, 0) | (HEADER_V2, 0 | 1, 1) => Some(payload[0] == 1),
+            (HEADER_V3, EXPANSION_AUTO, 0 | 1) => None,
+            _ => return Err(SETTINGS_V1.invalid()),
+        };
         let setup = Self {
-            expansion: payload[0] != 0,
+            expansion,
             presence: payload[1..5].try_into().unwrap(),
             paks: payload[5..9].try_into().unwrap(),
             pause_on_disconnect: payload[9] == 1,
         };
-        if payload[0] > 1 || !setup.valid() {
+        if !setup.valid() || file.read(&mut [0])? != 0 {
             return Err(SETTINGS_V1.invalid());
         }
         Ok(setup)
@@ -64,14 +73,14 @@ impl Setup {
             return Err(SETTINGS_V1.invalid().into());
         }
         let mut payload = [0; 10];
-        payload[0] = u8::from(self.expansion);
+        payload[0] = self.expansion.map_or(EXPANSION_AUTO, u8::from);
         payload[1..5].copy_from_slice(&self.presence);
         payload[5..9].copy_from_slice(&self.paks);
-        let (settings, payload) = if self.pause_on_disconnect {
-            payload[9] = 1;
-            (&SETTINGS_V2, &payload[..])
-        } else {
-            (&SETTINGS_V1, &payload[..9])
+        payload[9] = u8::from(self.pause_on_disconnect);
+        let (settings, payload) = match (self.expansion, self.pause_on_disconnect) {
+            (None, _) => (&SETTINGS_V3, &payload[..]),
+            (Some(_), true) => (&SETTINGS_V2, &payload[..]),
+            (Some(_), false) => (&SETTINGS_V1, &payload[..9]),
         };
         settings.save(profile, payload, || Ok(Self::load(profile)? == *previous))
     }
@@ -92,8 +101,10 @@ mod tests {
 
     const RECORD: &[u8; 16] = b"P64SET\x01\x01\x02\x00\x01\x02\x01\x02\x00\x02";
     const PAUSE_RECORD: &[u8; 17] = b"P64SET\x02\x01\x02\x00\x01\x02\x01\x02\x00\x02\x01";
+    const AUTO_RECORD: &[u8; 17] = b"P64SET\x03\x02\x02\x00\x01\x02\x01\x02\x00\x02\x00";
+    const AUTO_PAUSE_RECORD: &[u8; 17] = b"P64SET\x03\x02\x02\x00\x01\x02\x01\x02\x00\x02\x01";
     const CHANGED: Setup = Setup {
-        expansion: true,
+        expansion: Some(true),
         presence: [2, 0, 1, 2],
         paks: [1, 2, 0, 2],
         pause_on_disconnect: false,
@@ -105,7 +116,7 @@ mod tests {
         let path = profile.join("setup.bin");
         let defaults = Setup::load(profile).unwrap();
         assert_eq!(defaults, Setup::default());
-        assert!(!defaults.expansion);
+        assert_eq!(defaults.expansion, None);
         assert_eq!(defaults.presence, [0; 4]);
         assert_eq!(defaults.paks, [0; 4]);
         assert!(!defaults.pause_on_disconnect);
@@ -145,6 +156,42 @@ mod tests {
     }
 
     #[test]
+    fn setup_preserves_explicit_standard_and_round_trips_auto_with_either_pause_choice() {
+        let TestProfile(profile) = &TestProfile::new();
+        let path = profile.join("setup.bin");
+        for (explicit, pause_on_disconnect, auto_record) in [
+            (&RECORD[..], false, AUTO_RECORD),
+            (&PAUSE_RECORD[..], true, AUTO_PAUSE_RECORD),
+        ] {
+            let mut standard_record = explicit.to_vec();
+            standard_record[7] = 0;
+            fs::write(&path, &standard_record).unwrap();
+            let standard = Setup {
+                expansion: Some(false),
+                pause_on_disconnect,
+                ..CHANGED
+            };
+            assert_eq!(Setup::load(profile).unwrap(), standard);
+
+            let auto = Setup {
+                expansion: None,
+                ..standard
+            };
+            auto.save(profile, &standard).unwrap();
+            assert_eq!(fs::read(&path).unwrap().as_slice(), auto_record);
+            assert_eq!(Setup::load(profile).unwrap(), auto);
+            assert!(matches!(
+                standard.save(profile, &standard),
+                Err(WriteStateError::BeforeReplacement(error))
+                    if error.kind() == io::ErrorKind::AlreadyExists
+            ));
+            assert_eq!(fs::read(&path).unwrap().as_slice(), auto_record);
+            standard.save(profile, &auto).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), standard_record);
+        }
+    }
+
+    #[test]
     fn setup_versions_share_the_profile_write_lock() {
         let TestProfile(profile) = &TestProfile::new();
         let path = profile.join("setup.bin");
@@ -152,9 +199,11 @@ mod tests {
         lock.try_lock().unwrap();
 
         fs::write(&path, RECORD).unwrap();
-        for pause_on_disconnect in [false, true] {
+        for (expansion, pause_on_disconnect) in
+            [(Some(false), false), (Some(false), true), (None, false)]
+        {
             let changed = Setup {
-                expansion: false,
+                expansion,
                 pause_on_disconnect,
                 ..CHANGED
             };
@@ -191,6 +240,15 @@ mod tests {
         let mut oversized = PAUSE_RECORD.to_vec();
         oversized.push(0);
         malformed.push(oversized);
+        for (index, invalid) in [(6, 4), (7, 0), (7, 1), (7, 3), (11, 3), (15, 3), (16, 2)] {
+            let mut bytes = AUTO_RECORD.to_vec();
+            bytes[index] = invalid;
+            malformed.push(bytes);
+        }
+        malformed.push(AUTO_RECORD[..16].to_vec());
+        let mut oversized = AUTO_RECORD.to_vec();
+        oversized.push(0);
+        malformed.push(oversized);
 
         for bytes in malformed {
             fs::write(&path, &bytes).unwrap();
@@ -208,7 +266,7 @@ mod tests {
         CHANGED.save(profile, &previous).unwrap();
 
         let stale = Setup {
-            expansion: true,
+            expansion: Some(true),
             ..previous
         };
         assert!(matches!(

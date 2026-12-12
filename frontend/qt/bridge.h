@@ -96,8 +96,9 @@ struct PinchView {
     PinchVulkanDevice vulkan;
     bool frameChanged;
     bool pauseOnDisconnect;
-    bool expansionRequested;
+    std::uint32_t requestedMemoryMiB; // 0 Auto, 4 standard, 8 Expansion Pak
     bool expansionActive;
+    bool expansionConflict;
     bool cartridgeSave;
     std::uint32_t presence[4];
     std::uint32_t gamePorts[4];
@@ -133,7 +134,7 @@ bool pinch_player_select_game(PinchPlayer *, std::size_t row);
 bool pinch_player_cancel_open(PinchPlayer *);
 void pinch_player_archive_labels(const PinchPlayer *, void *context, void (*receive)(void *, PinchText));
 void pinch_player_pause_on_disconnect(PinchPlayer *, bool enabled);
-void pinch_player_expansion_pak(PinchPlayer *, bool requested);
+void pinch_player_memory_mib(PinchPlayer *, std::uint32_t mib);
 void pinch_player_presence(PinchPlayer *, std::size_t port, std::uint32_t mode);
 bool pinch_player_copy_saves(PinchPlayer *, PinchText folder, bool endAfterCopy);
 bool pinch_player_change_pak(PinchPlayer *, std::size_t port, std::uint32_t requested, std::size_t card);

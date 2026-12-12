@@ -123,6 +123,7 @@ public:
 private slots:
     void keyboardProfile();
     void playPauseAndReturn();
+    void declaredExpansionPak();
     void titlePorts();
     void restartGame();
     void copyAndEndAfterFailedReturn();
@@ -176,6 +177,107 @@ void Workflow::playPauseAndReturn()
     qputenv("SDL_AUDIO_DRIVER", "disk");
     qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(pcm));
     exercise(profile, pcm);
+}
+
+void Workflow::declaredExpansionPak()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+
+    QFile fixture(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    QByteArray rom = fixture.readAll();
+    QCOMPARE(rom.mid(0x3c, 4), QByteArray("EDE\x30"));
+    rom[0x3f] = '\x3c'; // Keep 32 KiB SRAM and declare the Expansion Pak required.
+    QFile cartridge(profile.filePath(QStringLiteral("expansion-required.z64")));
+    QVERIFY(cartridge.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(cartridge.write(rom), rom.size());
+    cartridge.close();
+    const auto game = QUrl::fromLocalFile(cartridge.fileName());
+
+    {
+        PlayerModel player(profile.path(), {});
+        QVERIFY(player.ready() && player.setupWarning().isEmpty());
+        QCOMPARE(player.requestedMemoryMiB(), 0);
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+        engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        player.openGame(game);
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+        QVERIFY(player.expansionActive());
+        QVERIFY(!player.expansionConflict());
+        auto *view = item(window, "gameView");
+        QVERIFY(view);
+        QTRY_VERIFY(view->hasActiveFocus());
+        // The fixture draws blue only when the guest detects 8 MiB and scans out above 4 MiB.
+        QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+        press(item(window, "returnButton"));
+        QTRY_COMPARE(player.phase(), PlayerModel::Home);
+
+        press(item(window, "gameSetupButton"));
+        auto *memory = item(window, "expansionPak");
+        QVERIFY(memory && memory->isVisible() && memory->isEnabled());
+        memory->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(player.requestedMemoryMiB(), 4);
+
+        player.openGame(game);
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+        QVERIFY(!player.expansionActive());
+        QVERIFY(player.expansionConflict());
+        const auto report = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+        const auto session = report.value("session").toObject();
+        QCOMPARE(session.value("requested_memory_mib").toInt(), 4);
+        QCOMPARE(session.value("active_memory_mib").toInt(), 4);
+        QVERIFY(session.value("expansion_conflict").toBool());
+        auto *status = item(window, "playStatus");
+        QTRY_VERIFY(status && status->isVisible()
+                    && status->property("text").toString().contains(QStringLiteral("Auto")));
+        QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+        QTRY_VERIFY(view->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+        auto *hardware = item(window, "gameHardware");
+        QTRY_VERIFY(hardware && hardware->isVisible()
+                    && hardware->property("text").toString().contains(QStringLiteral("Auto")));
+        press(item(window, "returnButton"));
+        QTRY_COMPARE(player.phase(), PlayerModel::Home);
+
+        if (!memory->isVisible())
+            press(item(window, "gameSetupButton"));
+        QTRY_VERIFY(memory->isVisible() && memory->isEnabled());
+        memory->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_COMPARE(player.requestedMemoryMiB(), 0);
+        press(item(window, "saveSetupButton"));
+        QFile setup(profile.filePath(QStringLiteral("setup.bin")));
+        QTRY_VERIFY(setup.exists());
+        QVERIFY(setup.open(QIODevice::ReadOnly));
+        QCOMPARE(setup.read(8), QByteArray("P64SET\x03\x02"));
+    }
+
+    PlayerModel reopened(profile.path(), {});
+    QVERIFY(reopened.ready() && reopened.setupWarning().isEmpty());
+    QCOMPARE(reopened.requestedMemoryMiB(), 0);
+    reopened.openGame(game);
+    QTRY_COMPARE_WITH_TIMEOUT(reopened.phase(), PlayerModel::Playing, 15000);
+    QVERIFY(reopened.expansionActive());
+    QVERIFY(!reopened.expansionConflict());
+    reopened.endSession();
+    QTRY_COMPARE(reopened.phase(), PlayerModel::Home);
 }
 
 void Workflow::titlePorts()
@@ -745,6 +847,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(object.value("failure_category").toString(), QStringLiteral("write_save"));
     verifyGuestVulkan(object);
     const auto session = object.value("session").toObject();
+    QVERIFY(session.value("requested_memory_mib").isNull());
     QCOMPARE(session.value("active_memory_mib").toInt(), 4);
     QVERIFY(session.value("save_blocked").toBool());
     const auto audio = session.value("audio_producer").toObject();
@@ -866,8 +969,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(expansion && expansion->isVisible() && expansion->isEnabled());
     QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(expansion->hasActiveFocus());
-    QTest::keyClick(window, Qt::Key_Space);
-    QTRY_VERIFY(player.expansionRequested());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(player.requestedMemoryMiB(), 8);
     QVERIFY(!player.pauseOnDisconnect());
     QTest::keyClick(window, Qt::Key_Tab);
     auto *disconnectPause = item(window, "disconnectPause");
@@ -913,12 +1017,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     {
         PlayerModel reopened(profile.path(), {});
         QVERIFY(reopened.ready() && reopened.setupWarning().isEmpty());
-        QVERIFY(reopened.expansionRequested());
+        QCOMPARE(reopened.requestedMemoryMiB(), 8);
         QVERIFY(reopened.pauseOnDisconnect());
         QCOMPARE(reopened.presence(), modes);
         QCOMPARE(reopened.requestedPaks(), configured);
         reopened.resetSetup();
-        QVERIFY(!reopened.expansionRequested());
+        QCOMPARE(reopened.requestedMemoryMiB(), 0);
         QVERIFY(!reopened.pauseOnDisconnect());
         QCOMPARE(reopened.presence(), QList<int>({0, 0, 0, 0}));
         QCOMPARE(reopened.requestedPaks(), QList<int>({0, 0, 0, 0}));
@@ -950,7 +1054,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(player.sessionPaks(), 0u);
     QCOMPARE(player.presence(), modes);
     QCOMPARE(player.requestedPaks(), configured);
-    QVERIFY(player.expansionRequested());
+    QCOMPARE(player.requestedMemoryMiB(), 8);
     QVERIFY(player.pauseOnDisconnect());
     QTRY_VERIFY(visibleFocus(clearOverrides) && fitsSetup());
     QTest::keyClick(window, Qt::Key_Tab);
@@ -969,7 +1073,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(window->property("setupFeedback").toString().contains(QStringLiteral("card 1")));
     QCOMPARE(player.requestedPaks(), configured);
     PlayerModel retained(profile.path(), {});
-    QVERIFY(retained.expansionRequested());
+    QCOMPARE(retained.requestedMemoryMiB(), 8);
     QCOMPARE(retained.requestedPaks(), configured);
     // Two one-block notes in slots 1 and 16, plus 121 free blocks.
     QByteArray shared(32 * 1024, '\0');
@@ -1022,6 +1126,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(observed.value("outcome").toString(), QStringLiteral("observed"));
     verifyGuestVulkan(observed);
     const auto expandedSession = observed.value("session").toObject();
+    QCOMPARE(expandedSession.value("requested_memory_mib").toInt(), 8);
     QCOMPARE(expandedSession.value("active_memory_mib").toInt(), 8);
     const auto producer = expandedSession.value("audio_producer").toObject();
     QVERIFY(producer.value("batches").toInteger() > 0);

@@ -135,8 +135,13 @@ extern "C" fn pinch_player_pause_on_disconnect(player: &mut Player, enabled: boo
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn pinch_player_expansion_pak(player: &mut Player, requested: bool) {
-    player.set_expansion_pak(requested);
+extern "C" fn pinch_player_memory_mib(player: &mut Player, mib: u32) {
+    player.set_expansion_pak(match mib {
+        0 => None,
+        4 => Some(false),
+        8 => Some(true),
+        _ => return,
+    });
 }
 
 #[unsafe(no_mangle)]
