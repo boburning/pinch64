@@ -50,107 +50,77 @@ struct SaveFile<'a> {
     unsaved_reported: bool,
     /// The last write's error, until a write succeeds; reported once.
     error: Option<String>,
-    /// The file as this session last read or wrote it (`None`: absent).
-    known: Option<FileIdentity>,
+    /// The bytes of the file being written, as this session last read or
+    /// wrote them (`None`: absent).
+    on_disk: Option<Vec<u8>>,
     /// Where the session writes instead, once another program changed the
     /// file.
     diverted: Option<PathBuf>,
 }
 
-/// What tells a file's contents apart without reading them: replacing or
-/// rewriting the file changes at least one of these on common file systems.
-/// A coarse modification time can hide a rewrite of the same length within
-/// its granularity.
-#[derive(Clone, Debug, PartialEq)]
-struct FileIdentity {
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-    #[cfg(unix)]
-    inode: (u64, u64),
-}
-
-impl FileIdentity {
-    /// The identity of the file `path` names, through links, or `None` if
-    /// it does not exist.
-    fn of(path: &Path) -> std::io::Result<Option<Self>> {
-        let metadata = match std::fs::metadata(path) {
-            Ok(metadata) => metadata,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt as _;
-        Ok(Some(Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok(),
-            #[cfg(unix)]
-            inode: (metadata.dev(), metadata.ino()),
-        }))
-    }
-}
-
 /// The first of `FILE.conflict`, `FILE.conflict-2`, … that does not exist,
 /// so an earlier session's diverted save is kept.
-fn conflict_path(path: &Path) -> PathBuf {
-    (1..)
-        .map(|n| match n {
+fn conflict_path(path: &Path) -> Result<PathBuf, String> {
+    for n in 1u32.. {
+        let candidate = match n {
             1 => path.with_added_extension("conflict"),
             n => path.with_added_extension(format!("conflict-{n}")),
-        })
-        .find(|candidate| std::fs::symlink_metadata(candidate).is_err())
-        .expect("some name is free")
+        };
+        match std::fs::symlink_metadata(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Err(e) => return Err(format!("cannot check {}: {e}", candidate.display())),
+            Ok(_) => {}
+        }
+    }
+    unreachable!("some name is free")
 }
 
 impl<'a> SaveFile<'a> {
-    /// A file holding `persisted`, as read at boot (or the board's starting
-    /// bytes for a file that does not exist yet).
+    /// A file that held `existing` at boot (`None`: absent), whose session
+    /// starts from `starting` when it did not exist.
     fn new(
         what: &'static str,
         key: &'static str,
         path: Option<&'a Path>,
-        persisted: Option<Vec<u8>>,
+        existing: Option<Vec<u8>>,
+        starting: Option<Vec<u8>>,
     ) -> Self {
         Self {
             what,
             key,
             path,
-            persisted,
+            persisted: existing.clone().or(starting),
             unsaved_reported: false,
             error: None,
-            known: path.and_then(|path| FileIdentity::of(path).ok().flatten()),
+            on_disk: existing,
             diverted: None,
         }
     }
 
     /// The file to write: the `--save` or Pak file, or, once another program
     /// changed or created that file since this session last read or wrote
-    /// it, a `.conflict` file beside it, so neither its contents nor the
-    /// session's are lost.
+    /// it, a `.conflict` file beside it, so that file's contents are not
+    /// replaced. The `.conflict` file is checked the same way and diverted
+    /// again if it is changed.
     fn target(&mut self, path: &'a Path) -> Result<PathBuf, String> {
-        if let Some(diverted) = &self.diverted {
-            return Ok(diverted.clone());
-        }
-        let current = FileIdentity::of(path).map_err(|e| {
-            format!(
-                "cannot check the {} file {}: {e}",
+        loop {
+            let target = self.diverted.clone().unwrap_or_else(|| path.to_path_buf());
+            let current = read_existing(&target)?;
+            // A file removed by another program is simply written again.
+            if current.is_none() || current == self.on_disk {
+                return Ok(target);
+            }
+            let diverted = conflict_path(path)?;
+            eprintln!(
+                "{} was changed by another program while this session used it; it is left as \
+                 it is, and the session's {} goes to {} (restart to use the changed file)",
+                target.display(),
                 self.what,
-                path.display()
-            )
-        })?;
-        // A file removed by another program is simply written again.
-        if current.is_none() || current == self.known {
-            return Ok(path.to_path_buf());
+                diverted.display()
+            );
+            self.diverted = Some(diverted);
+            self.on_disk = None;
         }
-        let diverted = conflict_path(path);
-        eprintln!(
-            "{} was changed by another program while this session used it; it is left as it \
-             is, and the session's {} goes to {} (restart to use the changed file)",
-            path.display(),
-            self.what,
-            diverted.display()
-        );
-        self.diverted = Some(diverted.clone());
-        Ok(diverted)
     }
 }
 
@@ -174,9 +144,10 @@ impl SaveFile<'_> {
                 let written = write_state(&target, current);
                 // The file now is this session's own, even when only the
                 // directory sync after the rename failed.
-                let replaced = !matches!(written, Err(host::WriteStateError::BeforeReplacement(_)));
-                if replaced && self.diverted.is_none() {
-                    self.known = FileIdentity::of(path).ok().flatten();
+                // The file now holds these bytes, even when only the directory
+                // sync after the replacement failed.
+                if !matches!(written, Err(host::WriteStateError::BeforeReplacement(_))) {
+                    self.on_disk = Some(current.to_vec());
                 }
                 if let Err(e) = written {
                     if matches!(e, host::WriteStateError::DirectorySync(_)) {
@@ -271,9 +242,22 @@ impl<'a> SaveFiles<'a> {
 
     /// Attempt every remaining write at exit, retaining all failures.
     fn finish(&mut self, session: &CartridgeSession) -> Vec<String> {
-        self.with_contents(session)
+        let failures = self
+            .with_contents(session)
             .filter_map(|(file, contents)| file.sync(contents).err())
-            .collect()
+            .collect();
+        // Repeated at exit, so a script that reads the file is not misled.
+        for file in std::iter::once(&self.save).chain(self.paks.iter().flatten()) {
+            if let (Some(path), Some(diverted)) = (file.path, &file.diverted) {
+                eprintln!(
+                    "the session's {} is in {}, not {}, which another program changed",
+                    file.what,
+                    diverted.display(),
+                    path.display()
+                );
+            }
+        }
+        failures
     }
 
     fn status(&self) -> serde_json::Value {
@@ -428,7 +412,8 @@ impl<'a> Launch<'a> {
                         PORT_PAK_NAMES[port],
                         PORT_PAK_KEYS[port],
                         Some(path),
-                        Some(existing.unwrap_or_else(|| pak.to_vec())),
+                        existing,
+                        Some(pak.to_vec()),
                     ));
                     (Some(Accessory::ControllerPak(pak)), Some(start))
                 }
@@ -472,7 +457,8 @@ impl<'a> Launch<'a> {
                 "save",
                 "save",
                 options.save.as_deref(),
-                existing.or_else(|| session.save().map(<[u8]>::to_vec)),
+                existing,
+                session.save().map(<[u8]>::to_vec),
             ),
             paks: files,
         };
@@ -1082,7 +1068,7 @@ mod tests {
             persisted: None,
             unsaved_reported: false,
             error: Some("directory sync failed".into()),
-            known: None,
+            on_disk: None,
             diverted: None,
         };
         assert_eq!(

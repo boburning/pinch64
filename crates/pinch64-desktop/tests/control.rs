@@ -1281,4 +1281,34 @@ fn a_save_file_changed_by_another_program_is_not_overwritten() {
         1,
         "{log}"
     );
+    assert!(
+        log.contains(&format!("the session's save is in {}", diverted.display())),
+        "{log}"
+    );
+}
+
+#[test]
+fn the_sessions_own_writes_are_not_taken_for_another_programs() {
+    // No file at boot; the guest writes its save twice, fields apart.
+    let dir = out_dir("desktop-control-save-own");
+    let save = dir.join("saving.sav");
+    let desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(true),
+        &["--save", save.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+    client.step(1);
+    assert_eq!(first_save_word(&save), SAVED);
+    let step = client.step(60);
+    assert_eq!(
+        step["files"],
+        json!([{ "file": "save", "path": save, "error": null, "conflict": null }]),
+        "{step}"
+    );
+    let log = desktop.quit(&mut client);
+    assert_eq!(first_save_word(&save), 0xffff_ffff);
+    assert!(!save.with_added_extension("conflict").exists());
+    assert!(!log.contains("another program"), "{log}");
 }
