@@ -12,6 +12,7 @@
 // which joins the worker.
 extern "C" {
 struct PinchPlayer;
+enum class PinchSaveDevice : std::uint32_t { Absent, Eeprom, Sram, FlashRam };
 struct PinchText {
     const std::uint8_t *data;
     std::size_t size;
@@ -100,7 +101,9 @@ struct PinchView {
     std::uint32_t requestedMemoryMiB; // 0 Auto, 4 standard, 8 Expansion Pak
     bool expansionActive;
     bool expansionConflict;
-    bool cartridgeSave;
+    PinchSaveDevice saveDevice;
+    std::size_t saveBytes;
+    bool saveHeaderHint;
     std::uint32_t presence[4];
     std::uint32_t gamePorts[4];
     std::uint32_t gamePaks[4];

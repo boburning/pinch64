@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use pinch64_core::{CartridgeImage, ControllerState};
+use pinch64_core::{CartridgeImage, ControllerState, SaveBoard, SaveDevice, SaveSource};
 pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
@@ -211,7 +211,9 @@ pub(crate) struct View {
     requested_memory_mib: u32,
     expansion_active: bool,
     expansion_conflict: bool,
-    cartridge_save: bool,
+    save_device: u32,
+    save_bytes: usize,
+    save_header_hint: bool,
     presence: [u32; gamepad::PORTS],
     game_ports: [u32; gamepad::PORTS],
     game_paks: [u32; gamepad::PORTS],
@@ -360,7 +362,7 @@ struct Output {
     save_digest: [u8; 32],
     expansion_active: bool,
     expansion_conflict: bool,
-    cartridge_save: bool,
+    save_board: Option<SaveBoard>,
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
     cards: [u8; gamepad::PORTS],
@@ -799,7 +801,7 @@ impl Player {
                 Pending::None,
             ) if (!end_after_copy
                 || (output.problem == Problem::WriteSave && output.save_blocked))
-                && (output.cartridge_save
+                && (output.save_board.is_some()
                     || output.installed_paks.contains(&PakChoice::Controller)) =>
             {
                 output.save_copy = None;
@@ -963,7 +965,16 @@ impl Player {
                     },
                     expansion_active: output.expansion_active,
                     expansion_conflict: output.expansion_conflict,
-                    cartridge_save: output.cartridge_save,
+                    save_device: match output.save_board.map(|b| b.device) {
+                        None => 0,
+                        Some(SaveDevice::Eeprom) => 1,
+                        Some(SaveDevice::Sram) => 2,
+                        Some(SaveDevice::FlashRam) => 3,
+                    },
+                    save_bytes: output.save_board.map_or(0, |b| b.bytes),
+                    save_header_hint: output
+                        .save_board
+                        .is_some_and(|b| b.source == SaveSource::HeaderHint),
                     presence: presence.map(|mode| mode as u32),
                     game_ports: output.game_ports.map_or([4; gamepad::PORTS], |ports| {
                         ports
@@ -1775,11 +1786,13 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     continue;
                 }
                 let mut digest = [0; 32];
+                let mut board = None;
                 let result = prepared.and_then(|(request, image)| {
                     if exchange.cancel_open.load(Ordering::Relaxed) {
                         return Err(Problem::None);
                     }
                     digest = image.sha256();
+                    board = image.save_board();
                     Active::open(image, &request)
                 });
                 let mut output = exchange.output.lock().unwrap();
@@ -1796,7 +1809,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.expansion_conflict =
                             usage == ExpansionPakUse::Required && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
-                        output.cartridge_save = session.session.save().is_some();
+                        output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.cards = session.progress.cards();
                         exchange.audio.begin_session();
@@ -1807,6 +1820,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     Err(problem) => {
                         if matches!(problem, Problem::UnmatchedSave | Problem::SaveSize) {
                             output.save_digest = digest;
+                            output.save_board = board;
                         }
                         output.problem = problem;
                     }

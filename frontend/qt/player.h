@@ -39,6 +39,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(int requestedMemoryMiB READ requestedMemoryMiB WRITE setRequestedMemoryMiB NOTIFY statusChanged)
     Q_PROPERTY(bool expansionConflict READ expansionConflict NOTIFY statusChanged)
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
+    Q_PROPERTY(QString saveBoard READ saveBoard NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePorts READ gamePorts NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePaks READ gamePaks NOTIFY statusChanged)
@@ -117,7 +118,8 @@ public:
     int requestedMemoryMiB() const { return m_view.requestedMemoryMiB; }
     bool expansionConflict() const { return m_view.expansionConflict; }
     bool expansionActive() const { return m_view.expansionActive; }
-    bool cartridgeSave() const { return m_view.cartridgeSave; }
+    bool cartridgeSave() const { return phase() != Home && m_view.saveDevice != PinchSaveDevice::Absent; }
+    QString saveBoard() const;
     QList<int> gamePorts() const;
     QList<int> gamePaks() const;
     quint32 sessionPaks() const { return m_view.sessionPaks; }

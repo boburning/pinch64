@@ -200,6 +200,14 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         session.insert(QStringLiteral("temporary_state"), QString::fromLatin1(
             QMetaEnum::fromType<StateResult>().valueToKey(stateResult())));
     }
+    if (m_view.saveDevice != PinchSaveDevice::Absent) {
+        static constexpr std::array devices{"none", "eeprom", "sram", "flashram"};
+        session.insert(QStringLiteral("save_board"), QJsonObject{
+            {QStringLiteral("device"), QString::fromLatin1(devices[std::size_t(m_view.saveDevice)])},
+            {QStringLiteral("bytes"), qint64(m_view.saveBytes)},
+            {QStringLiteral("source"), m_view.saveHeaderHint ? QStringLiteral("header_hint") : QStringLiteral("homebrew")},
+        });
+    }
     const bool stateFailure = stateResult() == LoadFailed || stateResult() == RecoverRenderer
         || stateResult() == RestartFailed;
     const auto failure = saveConflict() ? QStringLiteral("save_conflict")
@@ -288,6 +296,26 @@ QString PlayerModel::problem() const
     return lines.join(QLatin1Char('\n'));
 }
 
+QString PlayerModel::saveBoard() const
+{
+    QString device;
+    switch (m_view.saveDevice) {
+    case PinchSaveDevice::Absent:
+        return tr("No cartridge save detected");
+    case PinchSaveDevice::Eeprom:
+        device = tr("EEPROM (%1 Kbit)").arg(m_view.saveBytes / 128);
+        break;
+    case PinchSaveDevice::Sram:
+        device = tr("SRAM (%1 KiB)").arg(m_view.saveBytes / 1024);
+        break;
+    case PinchSaveDevice::FlashRam:
+        device = tr("FlashRAM (%1 KiB)").arg(m_view.saveBytes / 1024);
+        break;
+    }
+    return m_view.saveHeaderHint ? tr("%1 from a header hint").arg(device)
+                                 : tr("%1 declared by the game").arg(device);
+}
+
 QString PlayerModel::sessionProblem() const
 {
     const auto savePath = [this] {
@@ -333,8 +361,8 @@ QString PlayerModel::sessionProblem() const
         return tr("A save exists, but Pinch64 detected no cartridge save hardware. Keep the file and try the version that saved it.\n%1")
             .arg(QDir::toNativeSeparators(savePath()));
     case SaveSize:
-        return tr("This cartridge save has the wrong size. Move it to a safe place before importing a matching backup or starting fresh.\n%1")
-            .arg(QDir::toNativeSeparators(savePath()));
+        return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. Move the file to a safe place before importing a matching backup or starting fresh.\n%3")
+            .arg(m_view.saveBytes).arg(saveBoard(), QDir::toNativeSeparators(savePath()));
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
     case WriteSave: return {}; // Detailed storage or conflict guidance in problem().
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
@@ -877,7 +905,8 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.requestedMemoryMiB != old.requestedMemoryMiB
         || m_view.expansionConflict != old.expansionConflict
         || m_view.expansionActive != old.expansionActive
-        || m_view.cartridgeSave != old.cartridgeSave
+        || m_view.saveDevice != old.saveDevice || m_view.saveBytes != old.saveBytes
+        || m_view.saveHeaderHint != old.saveHeaderHint
         || m_view.sessionPorts != old.sessionPorts
         || m_view.sessionPaks != old.sessionPaks
         || !std::equal(std::begin(m_view.gamePaks), std::end(m_view.gamePaks), std::begin(old.gamePaks))

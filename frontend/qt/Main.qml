@@ -1228,7 +1228,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: (qsTr("%1 · %2")
                         .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
-                        .arg(player.cartridgeSave ? qsTr("Cartridge save") : qsTr("No cartridge save detected")))
+                        .arg(window.player.cartridgeSave ? qsTr("Cartridge save · %1").arg(window.player.saveBoard) : window.player.saveBoard))
                         + player.installedPaks.map((pak, index) => pak === PlayerModel.ControllerPak
                             ? qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1)
                             : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
