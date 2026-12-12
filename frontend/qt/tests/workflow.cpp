@@ -85,6 +85,8 @@ void verifyGuestVulkan(const QJsonObject &report)
     QVERIFY(types.contains(vulkan.value("device_type").toString()));
     const auto rdram = vulkan.value("rdram").toString();
     QVERIFY(rdram == QStringLiteral("imported") || rdram == QStringLiteral("mirrored"));
+    if (qEnvironmentVariable("PARALLEL_RDP_ALLOW_EXTERNAL_HOST") == QStringLiteral("0"))
+        QCOMPARE(rdram, QStringLiteral("mirrored"));
 }
 }
 

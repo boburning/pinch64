@@ -888,7 +888,9 @@ impl CartridgeSession {
     /// The device attached to the live renderer. A retained recovery frame
     /// does not imply an attached device while a renderer rebuild is pending.
     pub fn renderer_device(&self) -> Option<&pinch64_rdp::DeviceInfo> {
-        self.renderer.as_ref().map(|renderer| renderer.rdp().device())
+        self.renderer
+            .as_ref()
+            .map(|renderer| renderer.rdp().device())
     }
 
     /// Whether a failed snapshot load is waiting for an explicit renderer retry.
