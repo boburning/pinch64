@@ -11,7 +11,7 @@ This crate only translates between the core and libretro callbacks:
 | libretro | Adapter behaviour |
 | --- | --- |
 | Content | Content whose path ends in `.z64`, `.v64` or `.n64`, or whose first word is the cartridge header's PI timing word `0x80371240` in one of those three byte orders, is a cartridge image; anything else (`.bin`) is a diagnostic program. |
-| Cartridges | `pinch64-host`'s cartridge session: the core authenticates the image and runs the guest's own IPL3, and each `retro_run` runs to the next VI field start. An image or boot the core refuses is refused with its reason logged. A guest that stops is logged once, with the reason, and stays stopped until `retro_reset`, which cold-boots the image keeping the committed save. Video comes from the interim paraLLEl-RDP renderer with `--features rdp` (see Video); a reset keeps it attached with fresh RDP state. The announced timing is the nominal NTSC field rate, and the region is NTSC. States are not offered: `retro_serialize_size` is 0, and a state load is refused and logged. |
+| Cartridges | `pinch64-host`'s cartridge session: the core authenticates the image and runs the guest's own IPL3, and each `retro_run` runs to the next VI field start. An image or boot the core refuses is refused with its reason logged. A guest that stops is logged once, with the reason, and stays stopped until `retro_reset`, which cold-boots the image keeping the committed save. Video comes from the interim paraLLEl-RDP renderer with `--features rdp` (see Video); a reset keeps it attached with fresh RDP state. The boot VI clock selects the announced region and nominal field rate. PAL uses 50 Hz and NTSC keeps the direct-load cadence. States are not offered: `retro_serialize_size` is 0, and a state load is refused and logged. |
 | Controller Pak | By default controller 1 holds a Controller Pak, as in Mupen64Plus-Next, and controllers 2–4 hold none. Controller *n*'s Controller Pak is stored in the save file's *n*th Pak region. The first `retro_run` or `retro_reset` cold-boots with the Paks the frontend loaded, as for the save board, and every run publishes the committed contents back. A new Pak (no file loaded) is all zeros: unformatted. Mupen64Plus-Next formats new Paks, but this adapter does not invent file-system contents, and most games that use a Pak offer to initialize it. A file another core formatted keeps its formatted Paks. With a Rumble Pak or no Pak (see Core options) a controller's Pak region is not written after load: it starts as a new Pak and keeps what the frontend loaded, so choosing the Controller Pak again at a reset boots with it. |
 | Core options | `pinch64_pak1` to `pinch64_pak4` ("Controller *n* Pak (applies at reset)"): `memory`, `rumble` or `none`, declared with `RETRO_ENVIRONMENT_SET_VARIABLES` in `retro_set_environment`. Controller 1 defaults to `memory` and the others to `none`; an unknown value is the default. They are read at load and at each `retro_reset`, where a changed choice cold-boots with the new accessory, as changing the Pak with the console off would; a change during play waits for the reset. An unchanged slot keeps its accessory and contents across the reset. A Pak in an empty port (None) stays in its slot for when a controller returns. Hotplug is not modelled. |
 | Rumble | With a Rumble Pak, after each run the core tells `RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE`'s `set_rumble_state` to start (strong, 0xffff) or stop that controller's vibration (port *n* − 1) when the guest's motor changes. A reset, unload or deinit that finds a motor running stops it, and so does a guest halt, as a stopped console would. libretro gives cores no pause event, so a paused frontend keeps the last state unless it stops vibration itself. Without the interface, the motor still runs in the guest. |
@@ -53,6 +53,10 @@ state files wrap this core's buffer in a `RASTATE` `MEM ` block.
 
 `tests/cartridge.rs` drives cartridge content through the C entry points with
 authored images booted by libdragon's compatibility IPL3:
+- a PAL boot reports PAL and 50 Hz through reset with the same 48 kHz audio.
+  Unload and NTSC reload restore NTSC timing. The nominal PAL rate follows
+  [Mupen64Plus-Next](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490/mupen64plus-core/src/device/rcp/vi/vi_controller.c#L48-L59).
+  Guest VI registers still determine field boundaries.
 - a save loaded into save memory, in the layout above, is the one the guest
   counts from;
 - reset keeps that save, and the rest of the file is kept;
@@ -67,7 +71,7 @@ authored images booted by libdragon's compatibility IPL3:
   Vulkan device it is drawn red into the software frame, the frame passed after
   reset is still red (fresh or retained), and it offers no states.
 
-Not provided: cartridge video without `--features rdp`, cartridge states, PAL timing, memory maps other
+Not provided: cartridge video without `--features rdp`, cartridge states, dynamic VI timing changes, memory maps other
 than save memory, cheats, special content, core options other than the Pak choices, `RETRO_HW_CONTEXT_VULKAN` rendering or
 Vulkan negotiation (the `rdp` video is interim, #33), and frontend-independent pacing. The
 frontend owns pacing, presentation, audio buffering and state files.
@@ -122,7 +126,7 @@ original copies for these boards or 64DD media.
 | Repository | [libretro/libretro-common](https://github.com/libretro/libretro-common) |
 | Commit | `ae22debd425c33fe355ac2e51d9a140d7e8b3fa6` (2026-11-21) |
 | File | `include/libretro.h`, SHA-256 `469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da`, MIT, `RETRO_API_VERSION 1` |
-| Generator | `bindgen` 0.73.2 (`cargo install --locked bindgen-cli@0.73.2`) with libclang 18 |
+| Generator | `bindgen` 0.73.2 (`cargo install --locked bindgen-cli@0.73.2`) with libclang 19 |
 
 Only the items the adapter uses are generated. bindgen's size, alignment and
 offset assertions are kept. A `const` block in `src/frontend.rs` puts each
@@ -145,7 +149,7 @@ echo "469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da  ${TMPDIR
 ```
 
 ```bash
-bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM|RETRO_ENVIRONMENT_(GET_VARIABLE|SET_VARIABLES|GET_RUMBLE_INTERFACE|SET_CONTROLLER_INFO)|RETRO_DEVICE_NONE' --allowlist-type 'retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level|retro_variable|retro_rumble_interface|retro_rumble_effect|retro_controller_info|retro_controller_description' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_pixel_format --rustified-enum retro_log_level --rustified-enum retro_rumble_effect -o "${TMPDIR:-/tmp}/sys.rs"
+bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_REGION_PAL|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM|RETRO_ENVIRONMENT_(GET_VARIABLE|SET_VARIABLES|GET_RUMBLE_INTERFACE|SET_CONTROLLER_INFO)|RETRO_DEVICE_NONE' --allowlist-type 'retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level|retro_variable|retro_rumble_interface|retro_rumble_effect|retro_controller_info|retro_controller_description' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_pixel_format --rustified-enum retro_log_level --rustified-enum retro_rumble_effect -o "${TMPDIR:-/tmp}/sys.rs"
 ```
 
 ```bash
