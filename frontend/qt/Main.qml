@@ -42,7 +42,7 @@ ApplicationWindow {
     property Item focusRestoreTarget: null
     property bool gameSetupOpen: false
     property string setupFeedback: ""
-    readonly property string setupValues: JSON.stringify([player.pauseOnDisconnect, player.expansionRequested, player.presence, player.requestedPaks,
+    readonly property string setupValues: JSON.stringify([player.pauseOnDisconnect, player.requestedMemoryMiB, player.presence, player.requestedPaks,
                                                          player.sessionPorts, player.sessionPaks])
     onSetupValuesChanged: setupFeedback = ""
 
@@ -62,7 +62,7 @@ ApplicationWindow {
         }
     }
 
-    component PortChoice: Basic.ComboBox {
+    component SetupChoice: Basic.ComboBox {
         id: field
         Layout.fillWidth: true
         Layout.minimumWidth: 0
@@ -105,7 +105,7 @@ ApplicationWindow {
             columnSpacing: Theme.space
             rowSpacing: Theme.space
             FontMetrics { id: selectorFont; font: presenceChoice.font }
-            PortChoice {
+            SetupChoice {
                 id: presenceChoice
                 objectName: "controllerPresence" + (selector.port + 1)
                 Accessible.name: qsTr("Controller %1 connection").arg(selector.port + 1)
@@ -117,7 +117,7 @@ ApplicationWindow {
                 currentValue: selector.player.presence[selector.port]
                 onActivated: index => selector.player.setPresence(selector.port, valueAt(index))
             }
-            PortChoice {
+            SetupChoice {
                 id: pakChoice
                 objectName: "controllerPakChoice" + (selector.port + 1)
                 Accessible.name: qsTr("Controller %1 accessory").arg(selector.port + 1)
@@ -893,12 +893,30 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             spacing: 0
-                            SetupToggle {
+                            Basic.Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Console memory")
+                                color: Theme.text
+                                wrapMode: Text.WordWrap
+                            }
+                            SetupChoice {
                                 id: expansionPak
                                 objectName: "expansionPak"
-                                text: qsTr("Use Expansion Pak (8 MB)")
-                                checked: window.player.expansionRequested
-                                onToggled: window.player.expansionRequested = checked
+                                enabled: window.canOpen
+                                Accessible.name: qsTr("Console memory")
+                                model: [
+                                    {label: qsTr("Auto"), choice: 0},
+                                    {label: qsTr("Standard (4 MB)"), choice: 4},
+                                    {label: qsTr("Expansion Pak (8 MB)"), choice: 8}
+                                ]
+                                currentValue: window.player.requestedMemoryMiB
+                                onActivated: index => window.player.requestedMemoryMiB = valueAt(index)
+                            }
+                            Basic.Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Auto uses 8 MB when homebrew recommends or requires it. Other games use 4 MB.")
+                                color: Theme.secondary
+                                wrapMode: Text.WordWrap
                             }
                             SetupToggle {
                                 id: disconnectPause
@@ -1087,8 +1105,12 @@ ApplicationWindow {
         }
     }
 
+    readonly property string memoryWarning: player.expansionConflict
+        ? qsTr("This game requires the Expansion Pak. End the session, choose Auto in Game setup and reopen the game.") : ""
+
     footer: Label {
-        visible: !window.home && !window.paused && (!window.fullscreen || window.primaryMissing)
+        objectName: "playStatus"
+        visible: !window.home && !window.paused && (!window.fullscreen || window.primaryMissing || window.player.expansionConflict)
         topPadding: 5
         bottomPadding: 5
         leftPadding: window.inset
@@ -1099,6 +1121,7 @@ ApplicationWindow {
         text: window.primaryMissing
             ? (saveWarning ? saveWarning + " " : "") + window.reconnectHint + " " + qsTr("Press Esc for Controllers.")
             : saveWarning ? saveWarning
+            : window.memoryWarning ? window.memoryWarning
             : player.audioUnavailable ? qsTr("Audio output is unavailable.")
             : player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
             : player.controllerPauseAvailable
@@ -1195,6 +1218,7 @@ ApplicationWindow {
                         + player.installedPaks.map((pak, index) => pak === PlayerModel.ControllerPak
                             ? qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1)
                             : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
+                        + (window.memoryWarning ? "\n" + window.memoryWarning : "")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                     Accessible.role: Accessible.Paragraph

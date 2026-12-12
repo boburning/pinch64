@@ -19,6 +19,7 @@
 //! state. After a restore the renderer is rebuilt from that record
 //! ([`Renderer::rebuild`]).
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use pinch64_core::{
@@ -406,7 +407,7 @@ impl Renderer {
                 flush |= needed;
             }
             if flush {
-                self.rdp.flush_commands().map_err(RenderError::Renderer)?;
+                self.rdp.seal_render_pass().map_err(RenderError::Renderer)?;
             }
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
@@ -432,7 +433,7 @@ impl Renderer {
         let mut state = self.targets.clone();
         state.pending.clear();
         // The rows each image configuration draws anywhere in the capture.
-        let mut rows: Vec<(PassImages, usize)> = Vec::new();
+        let mut rows: HashMap<PassImages, usize> = HashMap::new();
         let mut at_boundaries = Vec::with_capacity(capture.submission_boundaries.len());
         let mut boundaries = capture.submission_boundaries.iter().peekable();
         for (index, command) in capture.commands.iter().enumerate() {
@@ -441,10 +442,8 @@ impl Renderer {
             }
             state.observe(command);
             if let (Some(images), Some((_, end))) = (state.images, state.draw_rows(command)) {
-                match rows.iter_mut().find(|(seen, _)| *seen == images) {
-                    Some((_, most)) => *most = (*most).max(end),
-                    None => rows.push((images, end)),
-                }
+                let most = rows.entry(images).or_default();
+                *most = (*most).max(end);
             }
         }
         // A boundary at the end of the capture splits nothing.
@@ -453,9 +452,8 @@ impl Renderer {
             .into_iter()
             .map(|images| {
                 images.is_some_and(|images| {
-                    rows.iter()
-                        .find(|(seen, _)| *seen == images)
-                        .is_some_and(|&(_, end)| !images.merges_passes(end, rdram))
+                    rows.get(&images)
+                        .is_some_and(|&end| !images.merges_passes(end, rdram))
                 })
             })
             .collect()
@@ -662,7 +660,7 @@ fn draw_avoids_dirty_pages(
 }
 
 /// The images of one paraLLEl-RDP pass, as the renderer receives them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PassImages {
     /// Raw 24-bit color image address, width in pixels and the renderer's
     /// framebuffer format.
@@ -674,7 +672,7 @@ struct PassImages {
 }
 
 /// The color image formats whose pass-local state matches a reload.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum PassFormat {
     Rgba16,
     Rgba32,

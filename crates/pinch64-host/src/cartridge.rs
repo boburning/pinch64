@@ -98,6 +98,38 @@ pub struct LaunchHardware {
     pub is_viewer: bool,
 }
 
+/// Expansion Pak use declared by the normalized Advanced Homebrew ROM
+/// Header. Retail revision bits have no meaning here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExpansionPakUse {
+    Unspecified,
+    Unused,
+    Recommended,
+    Required,
+}
+
+impl ExpansionPakUse {
+    /// N64brew ROM Header revision 5943, offset 0x3f bits 2–3.
+    pub fn declared_by(image: &CartridgeImage) -> Self {
+        let header = image.header();
+        if header.game_code[1..3] != *b"ED" {
+            return Self::Unspecified;
+        }
+        match (header.version >> 2) & 3 {
+            1 => Self::Unused,
+            2 => Self::Recommended,
+            3 => Self::Required,
+            _ => Self::Unspecified,
+        }
+    }
+
+    /// Resolve a manual selection or Auto (None) before boot. Preserve an
+    /// explicit base console even when the software declares a requirement.
+    pub fn resolve(self, requested: Option<bool>) -> bool {
+        requested.unwrap_or(matches!(self, Self::Recommended | Self::Required))
+    }
+}
+
 impl std::error::Error for CartridgeLoadError {}
 
 /// How one field request ended.

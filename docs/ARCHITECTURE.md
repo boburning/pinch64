@@ -1474,6 +1474,19 @@ Hosts choose it per session (`LaunchHardware` in `pinch64-host`), and a
 renderer must use the matching 8 MiB RDRAM size.
 See [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944).
 
+For Qt and libretro Auto, the shared host reads the normalized homebrew declaration
+([`ED` at 0x3C–0x3D](https://n64brew.dev/wiki/ROM_Header?oldid=5943#Homebrew_ROM_Header_special_flags),
+[libdragon producer](https://github.com/DragonMinded/libdragon/pull/1005)).
+Bits 3:2 at 0x3F encode unspecified, unused, recommended or required in
+ascending order. The last two select 8 MiB. The others and images without
+the marker retain 4 MiB. This declaration describes the supplied bytes and
+confers no known-revision identity or save assignment. A manual choice wins.
+Libretro logs the selection, declaration and effective memory when possible
+and warns on a disabled required Pak. Reset keeps the resolved hardware.
+Qt resolves the selected raw or ZIP image before opening progress and
+reports a conflict during play and pause. Diagnostic CLI launches retain
+their existing explicit policies.
+
 The cartridge profile exposes the digital RDRAM interface controls at
 physical `0x04700000` through `0x047FFFFF` in 32-byte mirrors. Aligned
 word loads and stores expose RI_MODE bits 3:0, RI_CONFIG bits 6:0 and
@@ -2349,15 +2362,16 @@ reached, as the move does under immediate publication. The host publishes
 the whole batch with one sync and one readback at the first conflict,
 field presentation, budget exhaustion or halt. The renderer already starts
 a pass whenever the color or depth image changes. Across a recorded boundary
-with unchanged images, the host queues a pass flush only where pass-local
-state can differ from a reload of the bytes an earlier submission stored.
-That is color other than RGBA16 or 32-bit, and color and depth images that
-meet in RDRAM over the lines those images draw in the batch, including
-at one raw base. A texture load that reads an
-earlier submission's output never shares its pass, because the footprint
-check above publishes before such a submission is accepted. Field and
-checkpoint observers see the published bytes in the same order as under
-immediate publication.
+with unchanged images, the host ends the current renderer pass only where
+pass-local state can differ from a reload of the bytes an earlier
+submission stored. That is color other than RGBA16 or 32-bit, and color and
+depth images that meet in RDRAM over the lines those images draw in the
+batch, including at one raw base. A texture load that reads an earlier
+submission's output never shares its pass, because the footprint check
+above publishes before such a submission is accepted. The renderer worker
+can submit several complete passes together under its existing queue
+limits. Field and checkpoint observers see the published bytes in the same
+order as under immediate publication.
 DP interrupts and DPC status already behave as complete at the store, so
 deferral changes no register or interrupt timing. A deferred batch is not a
 restore point: session snapshots, restoration records, manual RSP runs and

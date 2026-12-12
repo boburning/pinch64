@@ -35,7 +35,8 @@ mod storage;
 pub use audio::{OUTPUT_RATE, QueueSteering, Resampler};
 pub use cartridge::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
-    CartridgeSnapshot, ControllerPak, GUEST_TICKS_PER_SECOND, Halt, LaunchHardware, RestoreError,
+    CartridgeSnapshot, ControllerPak, ExpansionPakUse, GUEST_TICKS_PER_SECOND, Halt,
+    LaunchHardware, RestoreError,
 };
 #[cfg(feature = "rdp")]
 pub use draws::{DrawTarget, RdpDraws};
@@ -52,8 +53,8 @@ pub use render::{RenderError, Renderer};
 #[cfg(target_os = "linux")]
 pub use storage::lock_save_target;
 pub use storage::{
-    WriteStateError, check_output_paths, create_owned_state, output_aliases, previous_save_name,
-    same_path_name, write_owned_save, write_owned_state, write_state,
+    SaveLock, WriteStateError, check_output_paths, create_owned_state, output_aliases,
+    previous_save_name, same_path_name, write_owned_save, write_owned_state, write_state,
 };
 
 use pinch64_core::{

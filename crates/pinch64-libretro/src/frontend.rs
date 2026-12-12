@@ -39,7 +39,7 @@ use core::ffi::{CStr, c_char, c_uint, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pinch64_core::{AudioBatch, VideoError, VideoFrame};
+use pinch64_core::{AudioBatch, CartridgeImage, VideoError, VideoFrame};
 
 use crate::retro::{self, RetroPad};
 use crate::save::{self, FrontendMemory, SaveMemory};
@@ -99,7 +99,7 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 1] = [
     ),
     (
         EXPANSION_PAK,
-        c"Expansion Pak (reload game); disabled|enabled",
+        c"Expansion Pak (reload game); auto|disabled|enabled",
     ),
 ];
 
@@ -185,6 +185,19 @@ struct GameBoyMemory {
 }
 
 impl GameBoyMemory {
+    fn new(bytes: &[u8]) -> Result<Self, host::game_boy_save::GameBoySaveError> {
+        host::GameBoyCartridge::check_rom(bytes)?;
+        let rom: Arc<[u8]> = bytes.into();
+        let blank = host::game_boy_save::mount(rom.clone(), None)?;
+        // A new save until the frontend loads its file into this memory.
+        let memory = FrontendMemory::new(
+            host::game_boy_save::file(&blank, Default::default(), unix_now())
+                .unwrap_or_default()
+                .into_boxed_slice(),
+        );
+        Ok(Self { rom, memory })
+    }
+
     /// The cartridge with what save memory holds. A frontend's file shorter
     /// than the memory (RAM alone, or a 44-byte clock footer) leaves the
     /// rest as the new cartridge's, a clock at day 0.
@@ -1409,11 +1422,19 @@ fn warn_text(message: &str) {
     }
 }
 
-/// The frontend owns the save path. Warn even on first use, before a
-/// player can share the file with a core that would truncate it.
-fn warn_extended_sram(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) {
-    const MESSAGE: &CStr =
-        c"Large SRAM save. Use separate save folders for each core to avoid losing progress.";
+/// Send a single notice so an Expansion Pak conflict cannot displace a
+/// warning about saves that other cores can truncate.
+fn warn_launch(
+    environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+    extended_sram: bool,
+    missing_expansion: bool,
+) {
+    let text = match (extended_sram, missing_expansion) {
+        (false, false) => return,
+        (true, false) => c"Large SRAM save. Use separate save folders for each core to avoid losing progress.",
+        (false, true) => c"This game requires the Expansion Pak. Set it to Auto and reload the game.",
+        (true, true) => c"Large SRAM save. Use separate save folders for each core. Expansion Pak required. Set it to Auto and reload.",
+    };
     let mut version: c_uint = 0;
     // SAFETY: the frontend writes an unsigned interface version during the call.
     if unsafe {
@@ -1424,7 +1445,7 @@ fn warn_extended_sram(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> 
     } && version >= 1
     {
         let mut message = sys::retro_message_ext {
-            msg: MESSAGE.as_ptr(),
+            msg: text.as_ptr(),
             duration: 8000,
             priority: 1,
             level: sys::retro_log_level::RETRO_LOG_WARN,
@@ -1443,7 +1464,7 @@ fn warn_extended_sram(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> 
         }
     }
     let mut message = sys::retro_message {
-        msg: MESSAGE.as_ptr(),
+        msg: text.as_ptr(),
         frames: 480,
     };
     // SAFETY: the legacy message lives through the callback and its text is static.
@@ -1453,21 +1474,19 @@ fn warn_extended_sram(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> 
             (&raw mut message).cast(),
         )
     };
-    warn_text(&format!("Pinch64: {}\n", MESSAGE.to_string_lossy()));
+    warn_text(&format!("Pinch64: {}\n", text.to_string_lossy()));
 }
 
 /// One line through the frontend's log interface, if it offered one.
 fn warn(log: sys::retro_log_printf_t, message: &CStr) {
+    log_line(log, sys::retro_log_level::RETRO_LOG_WARN, message);
+}
+
+fn log_line(log: sys::retro_log_printf_t, level: sys::retro_log_level, message: &CStr) {
     if let Some(log) = log {
         // SAFETY: frontend log callback (module contract), given a "%s" format
         // and one NUL-terminated string argument.
-        unsafe {
-            log(
-                sys::retro_log_level::RETRO_LOG_WARN,
-                c"%s".as_ptr(),
-                message.as_ptr(),
-            )
-        };
+        unsafe { log(level, c"%s".as_ptr(), message.as_ptr()) };
     }
 }
 
@@ -1658,10 +1677,37 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     load(program, path, None)
 }
 
+/// Resolve before boot and defer any conflict notice until the frontend
+/// can query the loaded content from the message callback.
+fn launch_hardware(image: &CartridgeImage, requested: Option<bool>) -> (LaunchHardware, bool) {
+    let usage = host::ExpansionPakUse::declared_by(image);
+    let expansion_pak = usage.resolve(requested);
+    let selection = match requested {
+        None => "auto",
+        Some(true) => "enabled",
+        Some(false) => "disabled",
+    };
+    let mib = if expansion_pak { 8 } else { 4 };
+    if let Ok(line) = std::ffi::CString::new(format!(
+        "Pinch64: Expansion Pak {selection}, declaration {usage:?}, booting with {mib} MiB RDRAM\n"
+    )) {
+        let logger = callbacks().log;
+        log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &line);
+    }
+    let conflict = usage == host::ExpansionPakUse::Required && !expansion_pak;
+    (
+        LaunchHardware {
+            expansion_pak,
+            ..LaunchHardware::default()
+        },
+        conflict,
+    )
+}
+
 /// Load `program`, a cartridge image or a direct-load program, with
 /// `game_boy` in controller 1's Transfer Pak for the subsystem, which needs
 /// a cartridge.
-fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) -> bool {
+fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     let Some(environment) = callbacks().environment else {
         return false;
     };
@@ -1685,6 +1731,30 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) ->
         )
     };
     callbacks().log = log.log.filter(|_| has_log);
+    // The frontend still owns both buffers. Check their layouts before
+    // copying either ROM, even when a dump extension selected this path.
+    let cartridge = is_cartridge(path, program);
+    if cartridge {
+        let signature = program.first_chunk().copied().unwrap_or_default();
+        if let Err(error) = CartridgeImage::check_layout(signature, program.len()) {
+            warn_text(&format!(
+                "Pinch64: the cartridge was not loaded: cartridge image: {error}\n"
+            ));
+            return false;
+        }
+    } else if game_boy.is_some() {
+        warn_text("Pinch64: the Transfer Pak needs an N64 cartridge image\n");
+        return false;
+    }
+    let game_boy = match game_boy.map(GameBoyMemory::new).transpose() {
+        Ok(memory) => memory,
+        Err(error) => {
+            warn_text(&format!(
+                "Pinch64: the Game Boy cartridge was not loaded: {error}\n"
+            ));
+            return false;
+        }
+    };
     let mut rumble = sys::retro_rumble_interface {
         set_rumble_state: None,
     };
@@ -1700,7 +1770,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) ->
     if game_boy.is_some() {
         choice[0] = PakChoice::Transfer;
     }
-    let content = if is_cartridge(path, program) {
+    let missing_expansion;
+    let content = if cartridge {
         // A Controller Pak is new and unformatted until the frontend loads
         // a save file (`save` module).
         let accessory = match choice[0] {
@@ -1714,28 +1785,33 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) ->
                 .as_ref()
                 .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
         };
-        CartridgeSession::boot_with_accessory(
-            program.to_vec(),
-            None,
-            LaunchHardware {
-                expansion_pak: option(Some(environment), EXPANSION_PAK, |value| {
-                    value == b"enabled"
-                })
-                .unwrap_or(false),
-                ..LaunchHardware::default()
-            },
-            accessory,
-        )
-        .map(|mut session| {
-            if let Some(report) = attach_renderer(&mut session) {
-                warn_text(&report);
-            }
-            Content::Cartridge(Box::new(Cartridge::new(session, choice, game_boy)))
+        let requested = option(Some(environment), EXPANSION_PAK, |value| match value {
+            b"enabled" => Some(true),
+            b"disabled" => Some(false),
+            _ => None,
         })
-        .map_err(|error| format!("the cartridge was not loaded: {error}"))
-    } else if game_boy.is_some() {
-        Err("the Transfer Pak needs an N64 cartridge image".to_owned())
+        .flatten();
+        let image = match CartridgeImage::from_bytes(program.to_vec()) {
+            Ok(image) => image,
+            Err(error) => {
+                warn_text(&format!(
+                    "Pinch64: the cartridge was not loaded: cartridge image: {error}\n"
+                ));
+                return false;
+            }
+        };
+        let (hardware, conflict) = launch_hardware(&image, requested);
+        missing_expansion = conflict;
+        CartridgeSession::boot_image(image, None, hardware, accessory)
+            .map(|mut session| {
+                if let Some(report) = attach_renderer(&mut session) {
+                    warn_text(&report);
+                }
+                Content::Cartridge(Box::new(Cartridge::new(session, choice, game_boy)))
+            })
+            .map_err(|error| format!("the cartridge was not loaded: {error}"))
     } else {
+        missing_expansion = false;
         Session::load(program)
             .map(|session| Content::Program(Box::new(session)))
             .map_err(|error| format!("the program was not loaded: {error}"))
@@ -1763,9 +1839,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<GameBoyMemory>) ->
             announce_max(None);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
             drop(state);
-            if extended_sram {
-                warn_extended_sram(environment);
-            }
+            warn_launch(environment, extended_sram, missing_expansion);
             if has_log && log.log.is_some() {
                 pacing::start(environment);
             }
@@ -1879,23 +1953,7 @@ pub unsafe extern "C" fn retro_load_game_special(
             (!n64.path.is_null()).then(|| CStr::from_ptr(n64.path)),
         )
     };
-    let rom: Arc<[u8]> = rom.into();
-    let blank = match host::game_boy_save::mount(rom.clone(), None) {
-        Ok(blank) => blank,
-        Err(error) => {
-            warn_text(&format!(
-                "Pinch64: the Game Boy cartridge was not loaded: {error}\n"
-            ));
-            return false;
-        }
-    };
-    // A new save until the frontend loads its file into this memory.
-    let memory = FrontendMemory::new(
-        host::game_boy_save::file(&blank, Default::default(), unix_now())
-            .unwrap_or_default()
-            .into_boxed_slice(),
-    );
-    load(program, path, Some(GameBoyMemory { rom, memory }))
+    load(program, path, Some(rom))
 }
 
 #[unsafe(no_mangle)]

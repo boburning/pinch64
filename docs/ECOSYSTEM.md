@@ -244,15 +244,22 @@ pending operation and failure generation remains part of the contract.
 the ledger above: no source versions, staging or guard windows. The core keeps
 a conservative page footprint of unpublished output and checks it on every
 guest RDRAM access path and device DMA start, so the host publishes a whole
-batch at the first possible observer, a few times per field. On a Windows host
-(RX 9070 XT, 3600 rendered fields, revision 685d957, same binary with
-`PINCH64_RDP_DEFER=0` as control) publications per field fell from 165 to 4.9
-(MK64), 94 to 4.5 (OoT) and 365 to 1.7 (SM64). Gameplay fields/s over fields
-300-3600 rose 2.21x, 1.73x and 2.75x, with identical per-request ticks,
-scanout, audio and final state digest. Steady play improved, unlike the
-earlier broader candidates, because the removed waits are not replaced by
-per-submission bookkeeping.
-[A/B record](https://github.com/boburning/pinch64/pull/716#issuecomment-7653606370)
+batch at the first possible observer, a few times per field. The merged
+implementation preserves the renderer pass at each original submission so later
+draws can reload the earlier pass's stores.
+
+In 3,600-field Windows headless runs on the RX 9070 XT, the merged implementation
+reached 39.0 Mario Kart 64, 44.5 Ocarina of Time and 22.4 Super Mario 64 fields per
+second over requests 300–3,600. The recorded gains over immediate publication
+were 1.64×, 1.46× and 1.90× respectively, with matching guest ticks, field
+outcomes, scanout, audio and final state digests. The earlier, faster prototype
+flattened the render passes and failed the framebuffer witnesses reviewed in
+#716. On the normal paced Windows Ocarina of Time route, the merged implementation
+improved the 1,200 outdoor fields from 0.416× to 0.625× guest speed and reduced
+WASAPI underruns from 404 to 249.
+[Merged headless measurements](https://github.com/boburning/pinch64/issues/10#issuecomment-7655910431) ·
+[Pass-boundary witnesses](https://github.com/boburning/pinch64/pull/716) ·
+[Paced Windows measurements](https://github.com/boburning/pinch64/issues/10#issuecomment-7655534460)
 
 The transferable coverage questions are historical source mutation, retained
 mirrored write masks, scissor-clipped live data and offset feedback. Existing

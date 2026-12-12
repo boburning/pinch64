@@ -54,9 +54,17 @@ build's scope.
 **Game setup** on Home controls memory, solo pause, controller connections and Pak
 choices for games opened in this window. Choose **Save as defaults** to
 reuse them across launches in this profile, including positional startup.
-**Use built-in setup** selects 4 MiB, Auto connections, no accessories
+**Use built-in setup** selects Auto memory, Auto connections, no accessories
 and solo pause off. Save again to make those the profile defaults. Neither
 action changes saves, cards, keyboard or gamepad bindings.
+
+**Console memory** defaults to Auto. Homebrew that recommends or requires
+the Expansion Pak in its `ED` header gets 8 MiB. Other games get 4 MiB.
+Choose **Expansion Pak (8 MB)** for a game that needs more memory without
+declaring it. **Standard (4 MB)** forces the base console even for a required
+Pak. In that case the player explains how to return to Auto. End the session
+and reopen to change memory. Restart and temporary restores keep the active
+hardware. All choices share the same cartridge save.
 
 To save a controller or Pak choice for one game, pause it, open
 **Controllers…** and scroll to **Next launch of this game**. Each port
@@ -102,9 +110,13 @@ The standalone profile stores these choices in `setup.bin`. Version 1
 uses the six bytes `P64SET`, a version byte, the expansion flag, four
 connection codes (Auto, Connected, Empty) and four accessory codes (none,
 Controller, Rumble). Flags are 0 or 1 and codes start at 0 in the order
-listed. Enabling solo pause writes version 2 with the same fields and
-one trailing byte set to 1. Disabling it and saving writes version 1.
-Older players reject version 2 and leave the file untouched.
+listed. Versions 1 and 2 keep their explicit 4 or 8 MiB choices. For
+explicit memory, enabling solo pause writes version 2 with one trailing
+byte set to 1. Disabling it and saving writes version 1. Saving Auto
+writes version 3 with expansion code 2 and a trailing solo pause byte
+(0 or 1). Older players reject unknown versions and leave them untouched.
+The diagnostic report uses null for Auto in `requested_memory_mib` and
+reports the active session's concrete size and any declaration conflict.
 Empty ports retain their accessory choice for later use. An
 unreadable or incompatible record stays untouched and disables saving
 defaults until restart. A competing edit requires reopening the player.

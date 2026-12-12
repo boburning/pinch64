@@ -33,7 +33,7 @@ namespace {
 enum Problem : std::uint32_t {
     NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
     ReadControllerPak, ControllerPakInUse, ReadArchive, UnsupportedArchive, ArchiveLimit,
-    ArchiveNoGame, ArchiveChanged
+    ArchiveNoGame, ArchiveChanged, OptionalExpansionRenderer
 };
 
 PinchText borrowed(const QByteArray &text)
@@ -98,7 +98,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
     static constexpr std::array problems{
         "none", "read_game", "boot", "renderer", "game_stopped",
         "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use",
-        "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed"
+        "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed", "renderer"
     };
 
     QFile executable(QCoreApplication::applicationFilePath());
@@ -157,7 +157,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         {QStringLiteral("controller_modes"), modes},
         {QStringLiteral("requested_paks"), accessories(requestedPaks())},
         {QStringLiteral("phase"), QString::fromLatin1(QMetaEnum::fromType<Phase>().valueToKey(phase()))},
-        {QStringLiteral("requested_memory_mib"), expansionRequested() ? 8 : 4},
+        {QStringLiteral("requested_memory_mib"), requestedMemoryMiB() ? QJsonValue(requestedMemoryMiB()) : QJsonValue(QJsonValue::Null)},
         {QStringLiteral("requested_controller_pak"), requestedPaks().first() == ControllerPak},
         {QStringLiteral("requested_rumble_pak"), requestedPaks().first() == RumblePak},
         {QStringLiteral("save_blocked"), saveBlocked()},
@@ -190,6 +190,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("elapsed_wait_ns"), qint64(pacing.elapsedWaitNs)},
         });
         session.insert(QStringLiteral("active_paks"), accessories(installedPaks()));
+        session.insert(QStringLiteral("expansion_conflict"), expansionConflict());
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
         session.insert(QStringLiteral("cartridge_save"), cartridgeSave());
         session.insert(QStringLiteral("active_controller_pak"), installedPaks().first() == ControllerPak);
@@ -319,9 +320,9 @@ QString PlayerModel::sessionProblem() const
     case ArchiveLimit: return tr("This game file exceeded the loading limits. Try the original cartridge image or a smaller ZIP.");
     case ArchiveNoGame: return tr("This ZIP doesn’t contain a supported N64 cartridge image.");
     case ArchiveChanged: return tr("The ZIP or its selection changed while opening. Choose the ZIP again.");
+    case OptionalExpansionRenderer:
+        return tr("Graphics couldn’t start. Try Standard (4 MB) in Game setup or check your Vulkan graphics driver.");
     case Renderer:
-        if (expansionRequested())
-            return tr("Graphics couldn’t start. Try standard memory in Game setup or check your Vulkan graphics driver.");
         return tr("Graphics couldn’t start. Check that your graphics driver supports Vulkan, then try again.");
     case GameStopped: return tr("Pinch64 stopped running this cartridge. End this session to open another game.");
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
@@ -450,10 +451,10 @@ void PlayerModel::setPauseOnDisconnect(bool enabled)
     }
 }
 
-void PlayerModel::setExpansionRequested(bool requested)
+void PlayerModel::setRequestedMemoryMiB(int requested)
 {
     if (m_player) {
-        pinch_player_expansion_pak(m_player.get(), requested);
+        pinch_player_memory_mib(m_player.get(), requested);
         poll(false);
     }
 }
@@ -842,7 +843,8 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.writes.other != old.writes.other
         || m_view.controllerPauseAvailable != old.controllerPauseAvailable
         || m_view.pauseOnDisconnect != old.pauseOnDisconnect
-        || m_view.expansionRequested != old.expansionRequested
+        || m_view.requestedMemoryMiB != old.requestedMemoryMiB
+        || m_view.expansionConflict != old.expansionConflict
         || m_view.expansionActive != old.expansionActive
         || m_view.cartridgeSave != old.cartridgeSave
         || m_view.sessionPorts != old.sessionPorts

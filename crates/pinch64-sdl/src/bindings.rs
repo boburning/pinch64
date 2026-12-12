@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use pinch64_host::{WriteStateError, write_owned_state};
-use std::fs::{self, File, Metadata, TryLockError};
+use pinch64_host::{SaveLock, WriteStateError, write_owned_state};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -51,10 +51,7 @@ impl SettingsFile<'_> {
             .create(true)
             .truncate(false)
             .open(lock_path)?;
-        lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
-            TryLockError::Error(error) => error,
-        })?;
+        let _guard = SaveLock::acquire(lock)?;
         if !still_current()? {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,

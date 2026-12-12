@@ -2,11 +2,11 @@
 
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::{
-    Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, WriteStateError,
-    check_output_paths, create_owned_state, write_owned_save,
+    Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, SaveLock,
+    WriteStateError, check_output_paths, create_owned_state, write_owned_save,
 };
 use pinch64_sdl::gamepad::PORTS;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -105,7 +105,7 @@ struct SaveFile {
     published: bool,
     retry_sync: bool,
     // Unlinking the advisory-lock file could let two writers lock different inodes.
-    _lock: File,
+    _lock: SaveLock,
 }
 
 /// Import the selected raw card into the first free, unlocked profile slot.
@@ -601,7 +601,7 @@ impl SavePaths {
         Ok(())
     }
 
-    fn open_lock(&self) -> io::Result<File> {
+    fn open_lock(&self) -> io::Result<SaveLock> {
         fs::create_dir_all(self.data.parent().expect("profile media has a directory"))?;
         self.validate()?;
         let lock = File::options()
@@ -610,11 +610,7 @@ impl SavePaths {
             .create(true)
             .truncate(false)
             .open(&self.lock)?;
-        lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
-            TryLockError::Error(error) => error,
-        })?;
-        Ok(lock)
+        SaveLock::acquire(lock)
     }
 }
 

@@ -1,0 +1,60 @@
+--- a/rdp_common.hpp
++++ b/rdp_common.hpp
+@@ -42,6 +42,7 @@
+ 	MetaFlush = 2,
+ 	MetaIdle = 3,
+ 	MetaSetQuirks = 4,
++	MetaSealRenderPass = 5,
+ 
+ 	FillTriangle = 0x08,
+ 	FillZBufferTriangle = 0x09,
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -939,6 +939,12 @@
+ 		break;
+ 	}
+ 
++	case Op::MetaSealRenderPass:
++	{
++		renderer.seal_render_pass();
++		break;
++	}
++
+ 	case Op::MetaIdle:
+ 	{
+ 		renderer.notify_idle_command_thread();
+@@ -1049,6 +1055,14 @@
+ 	};
+ 	enqueue_command_inner(1, words);
+ }
++
++void CommandProcessor::seal_render_pass()
++{
++	const uint32_t words[1] = {
++		uint32_t(Op::MetaSealRenderPass) << 24,
++	};
++	enqueue_command_inner(1, words);
++}
+ 
+ uint64_t CommandProcessor::signal_timeline()
+ {
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -126,6 +126,7 @@
+ 
+ 	// Synchronization.
+ 	void flush();
++	void seal_render_pass();
+ 	uint64_t signal_timeline();
+ 	void wait_for_timeline(uint64_t index);
+ 	void idle();
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -136,6 +136,7 @@
+ 	void set_primitive_depth(uint16_t prim_depth, uint16_t prim_dz);
+ 	void set_enable_primitive_depth(bool enable);
+ 	void set_convert(uint16_t k0, uint16_t k1, uint16_t k2, uint16_t k3, uint16_t k4, uint16_t k5);
++	void seal_render_pass() { flush_queues(); }
+ 	void set_color_key(unsigned component, uint32_t width, uint32_t center, uint32_t scale);
+ 
+ 	// Called when the command thread has not seen any activity in a given period of time.
