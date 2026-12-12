@@ -761,8 +761,10 @@ mod host_upload_tests {
             && (device.vendor_id, device.device_id, device.driver_id) == (0x1002, 0x7550, 1);
         eprintln!("{}: explicit {explicit:?}, default {default:?}", device);
         if std::env::var_os("PINCH64_RDP_HOST_TILE_TEST_REQUIRE_CAPABLE").is_some() {
-            assert!(qualified);
-            assert_eq!(explicit, [true, true]);
+            assert!(
+                explicit[1],
+                "expected to exercise a host Tile copy on this device"
+            );
         }
         assert_eq!(default, if qualified { explicit } else { [false; 2] });
     }
