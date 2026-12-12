@@ -1399,6 +1399,7 @@ fn a_damaged_cartridge_is_refused() {
     assert!(Core::load(&image).is_none());
     // A dump's extension makes it a cartridge even with an unknown first
     // word, so it is refused rather than run as a diagnostic program.
+    assert!(Core::load_from(Some(c"/roms/game.z64"), &[0x80, 0x37]).is_none());
     let mut unknown = counter();
     unknown[0] = 0;
     assert!(Core::load_from(Some(c"/roms/game.Z64"), &unknown).is_none());
@@ -2756,6 +2757,13 @@ fn the_transfer_pak_subsystem_refuses_what_it_cannot_load() {
     let n64 = game_boy_counter();
     // A Game Boy image shorter than its header declares.
     assert!(Core::load_transfer_pak(&n64, &game_boy_rom()[..0x4000]).is_none());
+    // A correct Game Boy slot cannot make a partial N64 swap unit valid.
+    let mut partial = n64.clone();
+    for unit in partial.as_chunks_mut::<4>().0 {
+        unit.reverse();
+    }
+    partial.pop();
+    assert!(Core::load_transfer_pak(&partial, &game_boy_rom()).is_none());
     // A direct-load program cannot hold a Transfer Pak.
     assert!(Core::load_transfer_pak(&[0; 64], &game_boy_rom()).is_none());
 }
