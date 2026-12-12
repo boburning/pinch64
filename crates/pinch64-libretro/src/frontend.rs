@@ -1254,9 +1254,8 @@ pub unsafe extern "C" fn retro_run() {
             None => return,
             Some(Content::Program(session)) => {
                 let outcome = session.run_field(ports[0].unwrap_or_default());
-                let halt = matches!(outcome, FieldOutcome::Halted(_)).then(|| {
-                    "Pinch64: the guest stopped (a fault, or a field that did not finish); reset or a state load resumes it\n"
-                        .to_owned()
+                let halt = (!state.reported_halt && matches!(outcome, FieldOutcome::Halted(_))).then(|| {
+                    ("Pinch64: the guest stopped (a fault, or a field that did not finish); reset to restart or load a state\n".to_owned(), None)
                 });
                 let audio = session.take_audio();
                 // A new scanout, converted into `pending` and checked to hold
@@ -1304,10 +1303,19 @@ pub unsafe extern "C" fn retro_run() {
                 cartridge.publish_save();
                 rumble = cartridge.rumble_change(matches!(outcome, CartridgeField::Halted(_)));
                 let halt = match outcome {
-                    CartridgeField::Halted(halt) => Some(format!(
-                        "Pinch64: the guest stopped ({halt:?}); reset resumes it\n"
-                    )),
-                    CartridgeField::Field | CartridgeField::NoField => None,
+                    CartridgeField::Halted(halt) if !state.reported_halt => {
+                        let notice = if cartridge.session.machine().cartridge_save_busy() {
+                            c"Game stopped. Reset restarts the game and discards an unfinished save."
+                        } else {
+                            c"Game stopped. Use Reset to restart the game."
+                        };
+                        let reason = format!(
+                            "Pinch64: the guest stopped ({halt:?}). {}\n",
+                            notice.to_string_lossy()
+                        );
+                        Some((reason, Some(notice)))
+                    }
+                    _ => None,
                 };
                 // Only a request that reached a field start has a new image.
                 let fresh = started
@@ -1318,10 +1326,10 @@ pub unsafe extern "C" fn retro_run() {
                 (halt, cartridge.audio(), fresh)
             }
         };
-        let halted = halt.filter(|_| !std::mem::replace(&mut state.reported_halt, true));
+        state.reported_halt |= halt.is_some();
         let audio_gap = audio.as_ref().is_some_and(|batch| batch.incomplete)
             && !std::mem::replace(&mut state.reported_audio_gap, true);
-        (audio, audio_gap, halted, fresh, rumble)
+        (audio, audio_gap, halt, fresh, rumble)
     };
 
     set_rumbles(callbacks.rumble, rumble);
@@ -1342,8 +1350,16 @@ pub unsafe extern "C" fn retro_run() {
     if let (Some(environment), Some(message)) = (callbacks.environment, pak_notice) {
         notify_warning(environment, message);
     }
-    if let Some(message) = halted {
+    if let Some((message, notice)) = halted {
         warn_text(&message);
+        if let (Some(environment), Some(notice)) = (callbacks.environment, notice) {
+            // The detailed reason already went to the log.
+            display_warning(
+                environment,
+                notice,
+                sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
+            );
+        }
     }
     if audio_gap {
         warn(
@@ -1555,6 +1571,18 @@ fn notify_warning(
     environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
     text: &'static CStr,
 ) {
+    display_warning(
+        environment,
+        text,
+        sys::retro_message_target::RETRO_MESSAGE_TARGET_ALL,
+    );
+}
+
+fn display_warning(
+    environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+    text: &'static CStr,
+    target: sys::retro_message_target,
+) {
     let mut version: c_uint = 0;
     // SAFETY: the frontend writes an unsigned interface version during the call.
     if unsafe {
@@ -1569,7 +1597,7 @@ fn notify_warning(
             duration: 8000,
             priority: 1,
             level: sys::retro_log_level::RETRO_LOG_WARN,
-            target: sys::retro_message_target::RETRO_MESSAGE_TARGET_ALL,
+            target,
             type_: sys::retro_message_type::RETRO_MESSAGE_TYPE_NOTIFICATION,
             progress: -1,
         };
@@ -1594,7 +1622,9 @@ fn notify_warning(
             (&raw mut message).cast(),
         )
     };
-    warn_text(&format!("Pinch64: {}\n", text.to_string_lossy()));
+    if target == sys::retro_message_target::RETRO_MESSAGE_TARGET_ALL {
+        warn_text(&format!("Pinch64: {}\n", text.to_string_lossy()));
+    }
 }
 
 /// One line through the frontend's log interface, if it offered one.

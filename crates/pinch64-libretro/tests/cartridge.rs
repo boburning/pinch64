@@ -41,6 +41,8 @@ const PAK_FRAMES: u32 = 0xe00;
 const PIF_REPLY: u32 = 0xf00;
 /// Its `sram` member.
 const SRAM: std::ops::Range<usize> = 0x2_0800..0x2_8800;
+/// Its `flashram` member.
+const FLASH: std::ops::Range<usize> = 0x2_8800..SAVE_MEMORY_BYTES;
 /// RDRAM buffer for the SRAM word, after the guest code at 0x400.
 const BUFFER: u32 = 0xc00;
 const FB: u32 = 0x0010_0000;
@@ -1596,6 +1598,94 @@ fn a_damaged_cartridge_is_refused() {
     unknown[0] = 0;
     assert!(Core::load_from(Some(c"/roms/game.Z64"), &unknown).is_none());
     assert!(Core::load_from(Some(c"/roms/game.z64"), &counter()).is_some());
+}
+
+/// The Qt interrupted-erase fixture (`frontend/qt/tests/workflow.cpp`),
+/// optionally skipping the erase so the same access halts with idle FlashRAM.
+fn flash_halt(start_erase: bool) -> Vec<u8> {
+    let mut code = Vec::new();
+    if start_erase {
+        code.push(0x3c08_a801); // lui t0, FlashRAM command register
+        code.extend(store(0, 0x4b00_0000)); // select sector 0
+        code.extend(store(0, 0x7800_0000)); // start erase
+    }
+    code.extend([
+        0x3c08_a490, // lui t0, unmapped RCP address
+        0x8d0a_0000, // lw t2, 0(t0)
+    ]);
+    let mut rom = compatibility_rom(code, false);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x50"); // Matsushita FlashRAM
+    rom
+}
+
+fn check_halt_notice(start_erase: bool) {
+    let rom = flash_halt(start_erase);
+    // A version 1 frontend receives an extended warning. A frontend that
+    // declines the version query receives the legacy message.
+    for (version, details) in [(Some(1), Some((2, 1, 0))), (None, None)] {
+        let mut core = Core::load_with(&rom, || {
+            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+                version,
+                accepts_extended: true,
+                accepts_legacy: true,
+                ..MessageFrontend::default()
+            });
+        })
+        .unwrap();
+        core.save_ram()[FLASH].fill(0x31);
+        let committed = core.save_ram().to_vec();
+        let take_notices = || {
+            let mut messages = MESSAGES.lock().unwrap();
+            std::mem::take(&mut messages.as_mut().unwrap().notifications)
+        };
+
+        for halt in 0..2 {
+            if halt != 0 {
+                core.reset();
+                assert!(core.save_ram() == committed, "reset preserves the save");
+            }
+            assert!(
+                take_notices().is_empty(),
+                "load and reset do not send halt notices"
+            );
+
+            core.run(RUNS);
+            let notices = take_notices();
+            assert_eq!(notices.len(), 1, "one notice per halt");
+            let notice = &notices[0];
+            assert!(notice.text.contains("Reset"), "{}", notice.text);
+            assert_eq!(
+                notice.text.contains("unfinished"),
+                start_erase,
+                "{}",
+                notice.text
+            );
+            // RETRO_LOG_WARN, RETRO_MESSAGE_TARGET_OSD, RETRO_MESSAGE_TYPE_NOTIFICATION.
+            assert_eq!(notice.details, details);
+            assert_eq!(notice.save_size, SAVE_MEMORY_BYTES);
+            assert!(core.save_ram() == committed, "halt preserves the save");
+
+            core.run(RUNS);
+            assert!(
+                take_notices().is_empty(),
+                "further runs while halted do not repeat the notice"
+            );
+            assert!(
+                core.save_ram() == committed,
+                "halted runs preserve the save"
+            );
+        }
+    }
+}
+
+#[test]
+fn cartridge_halt_warns_once_until_reset() {
+    check_halt_notice(false);
+}
+
+#[test]
+fn cartridge_halt_warns_about_unfinished_flash_and_preserves_the_save() {
+    check_halt_notice(true);
 }
 
 /// The guest that counts in SRAM, then fills its framebuffer with red.
