@@ -83,19 +83,19 @@ const EXPANSION_PAK: &CStr = c"pinch64_expansion_pak";
 const OPTIONS: [(&CStr, &CStr); PORTS + 1] = [
     (
         c"pinch64_pak1",
-        c"Controller 1 Pak (applies at reset); memory|rumble|none",
+        c"Controller 1 Pak (remove via none); memory|rumble|none",
     ),
     (
         c"pinch64_pak2",
-        c"Controller 2 Pak (applies at reset); none|memory|rumble",
+        c"Controller 2 Pak (remove via none); none|memory|rumble",
     ),
     (
         c"pinch64_pak3",
-        c"Controller 3 Pak (applies at reset); none|memory|rumble",
+        c"Controller 3 Pak (remove via none); none|memory|rumble",
     ),
     (
         c"pinch64_pak4",
-        c"Controller 4 Pak (applies at reset); none|memory|rumble",
+        c"Controller 4 Pak (remove via none); none|memory|rumble",
     ),
     (
         EXPANSION_PAK,
@@ -271,14 +271,36 @@ impl PakChoice {
     /// The frontend's current choice for controller `port + 1`; the default
     /// when it offers no value.
     fn current(environment: sys::retro_environment_t, port: usize) -> Self {
-        let default = if port == 0 { Self::Memory } else { Self::Empty };
-        option(environment, OPTIONS[port].0, |value| match value {
-            b"memory" => Self::Memory,
-            b"rumble" => Self::Rumble,
-            b"none" => Self::Empty,
-            _ => default,
+        Self::requested(environment, port).unwrap_or(if port == 0 {
+            Self::Memory
+        } else {
+            Self::Empty
         })
-        .unwrap_or(default)
+    }
+
+    // Missing or malformed replies cannot authorize live removal.
+    fn requested(environment: sys::retro_environment_t, port: usize) -> Option<Self> {
+        option(environment, OPTIONS[port].0, |value| match value {
+            b"memory" => Some(Self::Memory),
+            b"rumble" => Some(Self::Rumble),
+            b"none" => Some(Self::Empty),
+            _ => None,
+        })
+        .flatten()
+    }
+
+    fn updates(environment: sys::retro_environment_t) -> Option<[Option<Self>; PORTS]> {
+        let query = environment?;
+        let mut changed = false;
+        // SAFETY: writable bool per libretro.h. No locks held across callbacks.
+        let supported = unsafe {
+            query(
+                sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE,
+                (&raw mut changed).cast(),
+            )
+        };
+        (supported && changed)
+            .then(|| std::array::from_fn(|port| Self::requested(environment, port)))
     }
 }
 
@@ -424,9 +446,9 @@ struct Cartridge {
     save_memory: SaveMemory,
     /// The first run has applied what the frontend loaded into save memory.
     started: bool,
-    /// What each controller's Pak slot holds: controller 1's since the
-    /// latest cold boot, the others' since they were last set.
+    /// Effective slots, independent of requested options during a swap.
     pak: [PakChoice; PORTS],
+    pending_paks: [Option<PakChoice>; PORTS],
     motors: [Motor; PORTS],
     /// Converts guest PCM to [`CARTRIDGE_SAMPLE_RATE`] (see [`Self::audio`]).
     resampler: host::Resampler,
@@ -475,6 +497,7 @@ impl Cartridge {
             save_memory,
             started: false,
             pak,
+            pending_paks: [None; PORTS],
             motors: [Motor::Off; PORTS],
             resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
             game_boy,
@@ -547,6 +570,7 @@ impl Cartridge {
         if self.game_boy.is_some() {
             choices[0] = PakChoice::Transfer;
         }
+        self.pending_paks = [None; PORTS];
         self.cadence = Cadence::default();
         // The new boot's audio starts from silence, not the old timeline's tail.
         self.resampler.reset();
@@ -604,6 +628,49 @@ impl Cartridge {
             }
         }
         self.started = true;
+    }
+
+    /// A new frontend update supersedes any choice waiting for SI. Each
+    /// occupied slot must be explicitly emptied before a live insertion.
+    fn change_paks(&mut self, update: Option<[Option<PakChoice>; PORTS]>) -> Option<&'static CStr> {
+        if let Some(requested) = update {
+            self.pending_paks = requested;
+        }
+        let mut notice = None;
+        for port in 0..PORTS {
+            let Some(next) = self.pending_paks[port].take() else {
+                continue;
+            };
+            let current = self.pak[port];
+            if current == next || current == PakChoice::Transfer {
+                continue;
+            }
+            if current != PakChoice::Empty && next != PakChoice::Empty {
+                notice = Some(c"Pak still inserted. Select none and resume the game before inserting another Pak, or reset.");
+                continue;
+            }
+            let card;
+            let change = match next {
+                PakChoice::Empty => host::PakChange::Remove,
+                PakChoice::Memory => {
+                    card = self.save_memory.pak(port);
+                    host::PakChange::InsertController(&card)
+                }
+                PakChoice::Rumble => host::PakChange::InsertRumble,
+                PakChoice::Transfer => continue,
+            };
+            match self.session.change_pak(port, change) {
+                Ok(removed) => {
+                    if let Some(bytes) = removed {
+                        self.save_memory.publish_pak(port, &bytes);
+                    }
+                    self.pak[port] = next;
+                }
+                Err(host::PakChangeError::Busy) => self.pending_paks[port] = Some(next),
+                Err(_) => notice = Some(c"Pak unchanged. Reset to apply the selected Pak."),
+            }
+        }
+        notice
     }
 
     /// Store the committed save and Controller Paks in save memory, for the
@@ -1158,6 +1225,9 @@ pub unsafe extern "C" fn retro_run() {
         current = *callbacks();
     }
     let outputs = requested_outputs(current.environment);
+    let updated_paks = PakChoice::updates(current.environment);
+    let mut pak_notice = None;
+    let mut pak_report = None;
     let mut callbacks = *callbacks();
     let ports = read_pads(callbacks.input_poll, callbacks.input_state)
         .map(|pad| pad.map(retro::controller));
@@ -1194,6 +1264,14 @@ pub unsafe extern "C" fn retro_run() {
                 if !cartridge.started {
                     cartridge.start(None);
                 }
+                let before = cartridge.pak;
+                let requested = updated_paks.unwrap_or(cartridge.pending_paks);
+                pak_notice = cartridge.change_paks(updated_paks);
+                if callbacks.log.is_some()
+                    && (updated_paks.is_some() || before != cartridge.pak || pak_notice.is_some())
+                {
+                    pak_report = Some((requested, cartridge.pak, cartridge.pending_paks));
+                }
                 // RetroPad already combines the frontend's input devices.
                 // Direct-load diagnostic programs retain raw signed bytes.
                 let ports =
@@ -1229,6 +1307,16 @@ pub unsafe extern "C" fn retro_run() {
     };
 
     set_rumbles(callbacks.rumble, rumble);
+    if let Some((requested, active, pending)) = pak_report
+        && let Ok(line) = std::ffi::CString::new(format!(
+            "Pinch64: Paks 1-4 requested {requested:?}, active {active:?}, waiting for SI {pending:?}\n"
+        ))
+    {
+        log_line(callbacks.log, sys::retro_log_level::RETRO_LOG_INFO, &line);
+    }
+    if let (Some(environment), Some(message)) = (callbacks.environment, pak_notice) {
+        notify_warning(environment, message);
+    }
     if let Some(message) = halted {
         warn_text(&message);
     }
@@ -1435,6 +1523,13 @@ fn warn_launch(
         (false, true) => c"This game requires the Expansion Pak. Set it to Auto and reload the game.",
         (true, true) => c"Large SRAM save. Use separate save folders for each core. Expansion Pak required. Set it to Auto and reload.",
     };
+    notify_warning(environment, text);
+}
+
+fn notify_warning(
+    environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+    text: &'static CStr,
+) {
     let mut version: c_uint = 0;
     // SAFETY: the frontend writes an unsigned interface version during the call.
     if unsafe {
