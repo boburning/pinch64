@@ -113,6 +113,10 @@ enum CartridgeAction {
         /// not included. Repeatable.
         #[arg(long, value_name = "PHYSICAL:LENGTH", value_parser = run::parse_memory_range)]
         memory: Vec<run::MemoryRange>,
+        /// At each VI field start, report VI registers and the digest of
+        /// LENGTH physical bytes starting at VI_ORIGIN (0x hex or decimal).
+        #[arg(long, value_name = "LENGTH", value_parser = run::parse_length)]
+        vi_memory: Option<u32>,
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
@@ -264,6 +268,7 @@ fn main() -> ExitCode {
                     engine,
                     render,
                     memory,
+                    vi_memory,
                     scanout,
                     save,
                     save_out,
@@ -279,6 +284,7 @@ fn main() -> ExitCode {
                     native_cpu: matches!(engine, FieldEngine::Native),
                     render,
                     memory: &memory,
+                    vi_memory,
                     scanout: scanout.as_ref(),
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),

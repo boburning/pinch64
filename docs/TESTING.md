@@ -497,6 +497,24 @@ whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
 
+To investigate a dark or frozen scanout, add `--vi-memory LENGTH` (a positive
+byte count in decimal or `0x` hex). For example, `--vi-memory 307200` follows
+a 640 × 240 RGBA5551 buffer when the guest switches between its two addresses.
+Compare the first suspect field with the preceding field and with the last
+use of that address. Use the same input script and initial save. The probe
+also works without a renderer for CPU-drawn fields.
+
+Each completed `field` then includes `vi_memory` with `registers` (14 hex
+words in address order from VI_CTRL through VI_Y_SCALE), `physical` (raw
+VI_ORIGIN), `length` and `sha256`. The digest covers contiguous physical
+bytes at that field boundary under the same rules as `--memory`. It excludes
+dirty CPU cache lines and hidden RDRAM. The requested length is independent
+of output size, interlace, filtering and cropping. This probe alone cannot
+identify the draw that wrote those bytes or prove what the renderer sampled.
+No raw pixels are added to the report. Hashing large ranges costs host time.
+A `no_field` or `halted` request never repeats a previous probe. Without the
+option the v2 report is unchanged.
+
 Each field request also drains the guest audio the AI read from RDRAM during
 it, before any host resampling. A request with captured audio reports its
 frame count, the AI clock (`clock_hz`) and `clocks_per_sample` (DACRATE + 1)
@@ -516,6 +534,7 @@ unless a test derives the expected PCM from the guest's own data.
 The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
 a range that is not observable guest memory (its `sha256` is `null`),
+no completed field when `--vi-memory` was requested,
 a `--scanout` file that was not written, because no field was scanned out
 or the write failed (`scanout_written` is `false`), or a `--save-out` file that
 was not written, because the image has no save board or the write failed

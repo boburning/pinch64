@@ -25,27 +25,32 @@ pub struct MemoryRange {
     pub length: u32,
 }
 
+fn number(text: &str) -> Option<u32> {
+    if text.starts_with("0x") {
+        // At most eight digits, so the value fits.
+        crate::case::parse_hex(text, 8).map(|value| value as u32)
+    } else if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        text.parse().ok()
+    } else {
+        None
+    }
+}
+
+pub fn parse_length(length: &str) -> Result<u32, String> {
+    number(length)
+        .filter(|&length| length > 0)
+        .ok_or_else(|| format!("invalid length {length:?}: expected a positive count"))
+}
+
 /// Parse `PHYSICAL:LENGTH`. Each is the repository's `0x` hexadecimal form
 /// (as in case manifests) or unsigned decimal digits.
 pub fn parse_memory_range(text: &str) -> Result<MemoryRange, String> {
     let (physical, length) = text
         .split_once(':')
         .ok_or_else(|| String::from("expected PHYSICAL:LENGTH"))?;
-    let number = |text: &str| -> Option<u32> {
-        if text.starts_with("0x") {
-            // At most eight digits, so the value fits.
-            crate::case::parse_hex(text, 8).map(|value| value as u32)
-        } else if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
-            text.parse().ok()
-        } else {
-            None
-        }
-    };
     let physical =
         number(physical).ok_or_else(|| format!("invalid physical address {physical:?}"))?;
-    let length = number(length)
-        .filter(|&length| length > 0)
-        .ok_or_else(|| format!("invalid length {length:?}: expected a positive count"))?;
+    let length = parse_length(length)?;
     if u64::from(physical) + u64::from(length) > 1 << 32 {
         return Err(String::from(
             "the range ends past the 32-bit physical space",
@@ -61,6 +66,7 @@ pub struct RunOptions<'a> {
     pub native_cpu: bool,
     pub render: bool,
     pub memory: &'a [MemoryRange],
+    pub vi_memory: Option<u32>,
     pub scanout: Option<&'a PathBuf>,
     /// The save board's committed bytes at boot.
     pub save: Option<&'a Path>,
@@ -79,7 +85,68 @@ struct FieldRecord {
     outcome: &'static str,
     ticks: u64,
     scanout: Option<ScanoutDigest>,
+    vi_memory: Option<Box<ViMemory>>,
     audio: Option<AudioDigest>,
+}
+
+impl FieldRecord {
+    fn json(&self, index: usize) -> serde_json::Value {
+        let mut record = serde_json::json!({
+            "index": index + 1,
+            "outcome": self.outcome,
+            "ticks": self.ticks,
+            "scanout": self.scanout.as_ref().map(|scanout| serde_json::json!({
+                "width": scanout.width,
+                "height": scanout.height,
+                "rgb_sha256": scanout.rgb_sha256,
+            })),
+            "audio": self.audio.as_ref().map(|audio| serde_json::json!({
+                "frames": audio.frames,
+                "clock_hz": audio.clock_hz,
+                "clocks_per_sample": audio.clocks_per_sample,
+                "segments": audio.segments.iter().map(|&(frames, clock_hz, clocks_per_sample)| serde_json::json!({
+                    "frames": frames,
+                    "clock_hz": clock_hz,
+                    "clocks_per_sample": clocks_per_sample,
+                })).collect::<Vec<_>>(),
+                "pcm_sha256": audio.pcm_sha256,
+                "incomplete": audio.incomplete,
+            })),
+        });
+        if let Some(vi) = &self.vi_memory {
+            record["vi_memory"] = serde_json::json!({
+                "registers": vi.registers.map(hex32),
+                "physical": hex32(vi.registers[1]),
+                "length": vi.length,
+                "sha256": vi.sha256,
+            });
+        }
+        record
+    }
+}
+
+/// A physical probe at the raw VI origin, independent of output geometry.
+struct ViMemory {
+    registers: [u32; 14],
+    length: u32,
+    sha256: Option<String>,
+}
+
+impl ViMemory {
+    fn observe(session: &CartridgeSession, length: u32) -> Box<Self> {
+        let machine = session.machine();
+        let registers = machine
+            .video_registers()
+            .expect("a cartridge field has a VI");
+        let sha256 = machine
+            .observe_bytes(PhysicalAddress(registers[1]), length as usize)
+            .map(sha256_hex);
+        Box::new(Self {
+            registers,
+            length,
+            sha256,
+        })
+    }
 }
 
 /// The guest PCM captured during one request, before any host processing.
@@ -251,6 +318,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         output.dropped += drained.dropped;
         let ticks = session.machine().observe_cpu().time.ticks();
+        let vi_memory = match (options.vi_memory, &outcome) {
+            (Some(length), CartridgeField::Field) => Some(ViMemory::observe(&session, length)),
+            _ => None,
+        };
         let (outcome, digest) = match outcome {
             CartridgeField::Field => {
                 let image = scanout(&session);
@@ -274,6 +345,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             outcome,
             ticks,
             scanout: digest,
+            vi_memory,
             audio,
         });
         if halt.is_some() || found_output {
@@ -294,6 +366,22 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         })
         .collect();
     let mut problems = Vec::new();
+    if options.vi_memory.is_some() {
+        let mut probes = fields
+            .iter()
+            .enumerate()
+            .filter_map(|(i, field)| field.vi_memory.as_ref().map(|vi| (i + 1, vi)))
+            .peekable();
+        if probes.peek().is_none() {
+            problems.push("--vi-memory: no VI field started".to_owned());
+        } else if let Some((index, vi)) = probes.find(|(_, vi)| vi.sha256.is_none()) {
+            problems.push(format!(
+                "--vi-memory: field {index} at {}+{:#x} is not observable guest memory",
+                hex32(vi.registers[1]),
+                vi.length
+            ));
+        }
+    }
     for (range, sha256) in &memory {
         if sha256.is_none() {
             problems.push(format!(
@@ -367,6 +455,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     line += &format!(
                         " scanout {}x{} {}",
                         scanout.width, scanout.height, scanout.rgb_sha256
+                    );
+                }
+                if let Some(vi) = &field.vi_memory {
+                    line += &format!(
+                        " vi-memory {}+{:#x} {} vi-registers {}",
+                        hex32(vi.registers[1]),
+                        vi.length,
+                        vi.sha256.as_deref().unwrap_or("unobservable"),
+                        vi.registers.map(hex32).join(" ")
                     );
                 }
                 if let Some(audio) = &field.audio {
@@ -447,28 +544,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "cartridge_sha256": cartridge_sha256,
                 "renderer": device,
                 "requested_fields": options.fields,
-                "fields": fields.iter().enumerate().map(|(index, field)| serde_json::json!({
-                    "index": index + 1,
-                    "outcome": field.outcome,
-                    "ticks": field.ticks,
-                    "scanout": field.scanout.as_ref().map(|scanout| serde_json::json!({
-                        "width": scanout.width,
-                        "height": scanout.height,
-                        "rgb_sha256": scanout.rgb_sha256,
-                    })),
-                    "audio": field.audio.as_ref().map(|audio| serde_json::json!({
-                        "frames": audio.frames,
-                        "clock_hz": audio.clock_hz,
-                        "clocks_per_sample": audio.clocks_per_sample,
-                        "segments": audio.segments.iter().map(|&(frames, clock_hz, clocks_per_sample)| serde_json::json!({
-                            "frames": frames,
-                            "clock_hz": clock_hz,
-                            "clocks_per_sample": clocks_per_sample,
-                        })).collect::<Vec<_>>(),
-                        "pcm_sha256": audio.pcm_sha256,
-                        "incomplete": audio.incomplete,
-                    })),
-                })).collect::<Vec<_>>(),
+                "fields": fields.iter().enumerate().map(|(index, field)| field.json(index)).collect::<Vec<_>>(),
                 "audio": {
                     "frames": audio_frames,
                     "pcm_sha256": pcm_sha256,
