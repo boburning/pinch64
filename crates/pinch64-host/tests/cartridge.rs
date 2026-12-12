@@ -2742,6 +2742,24 @@ const VI_COUNT: u32 = 0xa98;
 /// maps virtual 0..32 KiB onto physical 0..32 KiB, as GoldenEye idles in
 /// TLB-mapped code.
 fn interrupting_idle_guest(delay_slot: u32, mapped: bool) -> Guest {
+    interrupting_idle_guest_with_rsp(delay_slot, mapped, false)
+}
+
+/// An RSP loop of local scalar, DMEM and vector instructions that never
+/// halts, so the RSP runs through every CPU stall and idle window. Its COP0
+/// read stops each local projection, so windows also end early and resume
+/// tick by tick.
+const LOCAL_RSP_LOOP: [u32; 7] = [
+    0x400b_2000, // mfc0 t3, SP_STATUS
+    0x2508_0001, // addiu t0, t0, 1
+    0xac08_0000, // sw t0, 0(zero)
+    0x8c09_0004, // lw t1, 4(zero)
+    0x4a02_0850, // vadd $v1, $v1, $v2
+    0x0800_0000, // j 0
+    0x0128_5021, // addu t2, t1, t0
+];
+
+fn interrupting_idle_guest_with_rsp(delay_slot: u32, mapped: bool, rsp: bool) -> Guest {
     Guest::default()
         .video()
         .tap(|code| code.extend(store(0x0c, 2))) // VI_V_INTR at line 2
@@ -2767,6 +2785,19 @@ fn interrupting_idle_guest(delay_slot: u32, mapped: bool) -> Guest {
             0x4200_0018,               // eret
         ])
         .tap(|code| {
+            if rsp {
+                code.push(0x3c08_a400); // lui t0, SP DMEM; IMEM at 0x1000
+                for (index, word) in LOCAL_RSP_LOOP.into_iter().enumerate() {
+                    code.extend(store(0x1000 + 4 * index as u32, word));
+                }
+                code.extend([
+                    0x3c08_a408, // lui t0, SP PC
+                    0xad00_0000, // sw zero, SP_PC
+                    0x3c08_a404, // lui t0, SP registers
+                    0x3409_0005, // ori t1, zero, CLR_HALT | CLR_BROKE
+                    0xad09_0010, // sw t1, SP_STATUS
+                ]);
+            }
             code.push(0x3c08_a430); // lui t0, MI
             code.extend(store(0x0c, 0x80)); // MI_MASK sets the VI bit
             code.extend([
@@ -2860,7 +2891,16 @@ fn skipped_stall_ticks_match_the_stepping_ir_engine_at_every_boundary() {
     }
 }
 
+#[test]
+fn stall_ticks_with_a_running_rsp_match_the_stepping_ir_engine_at_every_boundary() {
+    skips_match_the_stepping_ir_engine_with(UNCACHED_LOAD_DELAY_SLOT, false, true);
+}
+
 fn skips_match_the_stepping_ir_engine(slot_word: u32, mapped: bool) {
+    skips_match_the_stepping_ir_engine_with(slot_word, mapped, false);
+}
+
+fn skips_match_the_stepping_ir_engine_with(slot_word: u32, mapped: bool, rsp: bool) {
     // The integer IR engine never skips idle loops or stall ticks, so from
     // one snapshot it is a full-state oracle for the reference's skips.
     // Requests end at short budgets, events and a stop on the delay slot,
@@ -2868,7 +2908,7 @@ fn skips_match_the_stepping_ir_engine(slot_word: u32, mapped: bool) {
     // chain starts at the boot handoff, before any skip has run, so a skip
     // that loses an event diverges from the oracle instead of starting it
     // from an already wrong state.
-    let mut session = interrupting_idle_guest(slot_word, mapped).boot();
+    let mut session = interrupting_idle_guest_with_rsp(slot_word, mapped, rsp).boot();
     let handoff = session.machine().snapshot();
     session.run_field(ControllerState::default());
     let snapshot = session.machine().snapshot();

@@ -11,8 +11,10 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - tone.z64: keeps the AI fed with a square wave by polling AI_STATUS.
 - idle.z64: enables VI and COP0 timer interrupts and idles in `b .`;
   the handler counts both kinds at 0x300000 (timer) and 0x300004 (VI).
+- rsp.z64: the tone guest with the RSP running an endless loop of scalar,
+  DMEM and vector instructions, so it runs through every CPU stall.
 
-All four program the VI first (libdragon vi_ntsc_p, 640-wide 16-bit), so
+All five program the VI first (libdragon vi_ntsc_p, 640-wide 16-bit), so
 `pinch64 cartridge run --fields N` counts fields.
 
 Usage: roms.py OUT_DIR
@@ -104,8 +106,8 @@ def mapped():
     return compute(work_area=(*setup, lui(T2, 0), ori(T2, T2, 0x6000)))
 
 
-def tone():
-    code = program_vi() + [lui(T0, 0xA450)]
+def tone(prefix=()):
+    code = [*prefix] + program_vi() + [lui(T0, 0xA450)]
     for off, value in [(0x10, 1520), (0x14, 15), (0x08, 1)]:  # DACRATE, BITRATE, CONTROL
         code += store(T0, off, value)
     loop = len(code)
@@ -120,6 +122,26 @@ def tone():
         v = 8000 if (n // 32) % 2 == 0 else -8000
         payload.append(((v & 0xFFFF) << 16) | ((v // 2) & 0xFFFF))
     return payload
+
+
+# Never halts: scalar, DMEM and vector work at IMEM 0, as microcode runs.
+RSP_LOOP = [
+    addiu(T0, T0, 1), sw(T0, 0, 0), lw(T1, 4, 0),
+    0x4A020850,  # vadd $v1, $v1, $v2
+    0x4A0418D0,  # vadd $v3, $v3, $v4
+    addu(T2, T1, T0), xor(T3, T2, T0),
+    0x08000000,  # j 0
+    NOP,
+]
+
+
+def rsp():
+    code = [lui(T0, 0xA400)]  # SP DMEM; IMEM is at 0x1000
+    for i, word in enumerate(RSP_LOOP):
+        code += store(T0, 0x1000 + 4 * i, word)
+    code += [lui(T0, 0xA408), sw(0, 0, T0)]  # SP_PC = 0
+    code += [lui(T0, 0xA404)] + store(T0, 0x10, 0x5)  # SP_STATUS: clear halt and broke
+    return tone(prefix=code)
 
 
 def idle():
@@ -160,7 +182,7 @@ def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("mapped", mapped), ("tone", tone),
-                        ("idle", idle)]:
+                        ("idle", idle), ("rsp", rsp)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")
