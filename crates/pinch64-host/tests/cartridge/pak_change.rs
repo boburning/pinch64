@@ -113,14 +113,58 @@ fn a_running_guest_sees_controller_pak_removal_and_rumble_insertion() {
         // recorded in pinch64-core's cartridge_controller_pak.rs.
         probe(&mut session, [3, 1, 0xfe, 0xe1, 0, 0, 0xeb, 1]);
 
+        let card_state = session.snapshot().unwrap();
         let removed = session.change_pak(port, PakChange::Remove).unwrap();
         contents[PAK_COUNTER..].fill(0x80); // the guest's committed block
         assert_eq!(removed, Some(contents));
+        assert_eq!(
+            session.restore(&card_state),
+            Err(RestoreError::OtherAccessories)
+        );
         probe(&mut session, [2, 2, 0, 0xff, 0, 0xff, 0x14, 2]);
 
         assert_eq!(session.change_pak(port, PakChange::InsertRumble), Ok(None));
         assert_eq!(rumble(&session), Some(false));
         probe(&mut session, [3, 1, 0, 0, 0x80, 0xb8, 0xeb, 3]);
+        assert_eq!(
+            session.restore(&card_state),
+            Err(RestoreError::OtherAccessories)
+        );
         assert_eq!(rumble(&session), Some(true));
     }
+}
+
+#[test]
+fn restore_refuses_another_game_boy_rom_before_replacing_its_save() {
+    let guest = Guest::default().video().idle();
+    let mut session = guest.boot();
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0x1b;
+    rom[0x149] = 2;
+    rom[0x4000] = 1; // Only the second bank differs from game_boy().
+    let other = GameBoyCartridge::new(rom.into(), Some(vec![0x88; 0x2000].into())).unwrap();
+    let mount = |cart| Some(Accessory::TransferPak(Some(cart)));
+    assert!(session.set_extra_accessory(3, mount(game_boy(0x11))));
+    let state = session.snapshot().unwrap();
+    assert!(session.set_extra_accessory(3, mount(other)));
+    let before = session.machine().state_digest();
+    let result = session.restore(&state);
+    assert_eq!(
+        game_boy_fill(session.extra_transfer_pak(3)),
+        Some(Some(0x88))
+    );
+    assert_eq!(result, Err(RestoreError::OtherAccessories));
+    assert_eq!(session.machine().state_digest(), before);
+
+    assert!(session.set_extra_accessory(3, Some(Accessory::TransferPak(None))));
+    assert_eq!(session.restore(&state), Err(RestoreError::OtherAccessories));
+    assert!(matches!(session.extra_transfer_pak(3), Some(None)));
+
+    // The same ROM with changed RAM remains compatible.
+    assert!(session.set_extra_accessory(3, mount(game_boy(0x77))));
+    session.restore(&state).unwrap();
+    assert_eq!(
+        game_boy_fill(session.extra_transfer_pak(3)),
+        Some(Some(0x11))
+    );
 }

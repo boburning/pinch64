@@ -399,6 +399,21 @@ impl Si {
         true
     }
 
+    pub(crate) fn same_cartridge_paks(&self, other: &Self) -> bool {
+        let (Joybus::Cartridge(a), Joybus::Cartridge(b)) = (&self.joybus, &other.joybus) else {
+            return false;
+        };
+        // A disconnected controller still owns its Pak.
+        fn slots(bus: &CartridgeJoybus) -> impl Iterator<Item = &Option<ControllerPak>> {
+            std::iter::once(&bus.controller_pak).chain(&bus.paks)
+        }
+        slots(a).zip(slots(b)).all(|pair| match pair {
+            (None, None) => true,
+            (Some(left), Some(right)) => left.same_hardware(right),
+            _ => false,
+        })
+    }
+
     fn extra_pak(&self, port: usize) -> Option<&ControllerPak> {
         let Joybus::Cartridge(cartridge) = &self.joybus else {
             return None;

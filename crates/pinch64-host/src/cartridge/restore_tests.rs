@@ -159,6 +159,8 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
     let target_digest = session.machine().state_digest();
     let snapshot = session.snapshot().unwrap();
 
+    assert!(session.set_extra_accessory(1, Some(Accessory::RumblePak)));
+    let other_pak = session.snapshot().unwrap();
     assert!(session.set_extra_accessory(1, pak(0x22)));
     field(&mut session, [0, 31, 0]);
     media(&session, LIVE_SAVE, 0x22);
@@ -174,6 +176,14 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
             Err(RestoreError::OtherHardware)
         );
     }
+    assert_eq!(
+        session.restore_with(&other_pak, |_, _, _| panic!("must reject before rebuild")),
+        Err(RestoreError::OtherAccessories)
+    );
+    assert!(session.renderer_device().is_some());
+    assert_eq!(session.frame(), Some(&live_frame));
+    assert_eq!(session.machine().state_digest(), live_digest);
+    media(&session, LIVE_SAVE, 0x22);
     let late_failure = RenderError::Renderer(RdpError::Internal);
     let mut colors = Vec::new();
     assert_eq!(

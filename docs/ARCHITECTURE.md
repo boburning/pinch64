@@ -2979,9 +2979,14 @@ until a subsequent reset can create the renderer.
 `snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
 cartridge identity, launch hardware and renderer choice, except while an RDP
 submission awaits the renderer; `restore` refuses another cartridge's
-snapshot, one taken with other launch hardware, or one taken with the other
-renderer choice (`RestoreError`), leaving the session unchanged, and
-otherwise clears any halt and rebuilds an attached renderer (below).
+snapshot, other launch hardware or renderer choice, a different Pak type
+on any port, or a different inserted Game Boy ROM (including empty versus
+populated Transfer Paks). This check uses the full Game Boy ROM SHA-256 and
+includes slots on disconnected controllers. Refusal leaves the session and
+renderer unchanged. Mutable RAM, motor and protocol state can rewind with
+the same hardware. Adapters remain responsible for checking durable card
+and save bindings. A compatible restore clears any halt and rebuilds an
+attached renderer (below).
 
 The machine stores RDRAM in guest byte order. paraLLEl-RDP addresses it as
 little-endian 32-bit words, with guest byte `a` at host byte `a ^ 3`; the
