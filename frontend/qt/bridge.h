@@ -89,6 +89,7 @@ struct PinchView {
     const std::uint32_t *menuCommands;
     bool controllerPauseAvailable;
     bool saveBlocked;
+    bool saveProgramming;
     std::uint32_t conflicts;
     PinchWriteStatus writes;
     std::uint8_t saveDigest[32];
@@ -148,7 +149,7 @@ bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t se
 bool pinch_player_reconnect_gamepad(PinchPlayer *, std::int32_t port, std::uint32_t revision);
 bool pinch_player_pause(PinchPlayer *);
 bool pinch_player_resume(PinchPlayer *);
-bool pinch_player_return(PinchPlayer *);
+bool pinch_player_return(PinchPlayer *, bool discardProgramming);
 bool pinch_player_capture_state(PinchPlayer *);
 bool pinch_player_load_state(PinchPlayer *);
 bool pinch_player_restart(PinchPlayer *);

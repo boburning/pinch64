@@ -130,6 +130,7 @@ private slots:
     void refuseUnmatchedSave_data();
     void refuseUnmatchedSave();
     void restartGame();
+    void endDuringCartridgeSave();
     void copyAndEndAfterFailedReturn();
     void createControllerCards();
     void refuseCartridgeSaveAsCard();
@@ -1742,6 +1743,124 @@ void Workflow::restartGame()
     QTRY_COMPARE(player.stateResult(), PlayerModel::ProtectProgress);
     QCOMPARE(player.guestTicks(), restartedTicks);
     QCOMPARE(readSave(), expectedSave);
+}
+
+void Workflow::endDuringCartridgeSave()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("playback.raw"))));
+
+    // Reuse the libdragon compatibility IPL3 and replace its payload. An
+    // unmapped RCP load stops this guest before the accepted erase can finish.
+    constexpr quint32 program[] = {
+        0x3c08a801, // lui t0, FlashRAM command register
+        0x3c094b00, // lui t1, 0x4b00 (select sector 0)
+        0xad090000, // sw t1, 0(t0)
+        0x3c097800, // lui t1, 0x7800 (start erase)
+        0xad090000, // sw t1, 0(t0)
+        0x3c08a490, // lui t0, unmapped RCP address
+        0x8d0a0000, // lw t2, 0(t0)
+    };
+    constexpr qsizetype headerBytes = 0x1000;
+    QFile fixture(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    QByteArray rom = fixture.read(headerBytes);
+    QCOMPARE(rom.size(), headerBytes);
+    QCOMPARE(rom.mid(0x3c, 4), QByteArray("EDE\x30"));
+    rom[0x3f] = '\x50'; // libdragon's header for Matsushita FlashRAM
+    rom.resize(headerBytes + sizeof(program));
+    qToBigEndian<quint32>(sizeof(program), rom.data() + 0x10);
+    qToBigEndian<quint32>(program, sizeof(program) / sizeof(program[0]), rom.data() + headerBytes);
+    QFile cartridge(profile.filePath(QStringLiteral("interrupted-erase.z64")));
+    QVERIFY(cartridge.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(cartridge.write(rom), rom.size());
+    cartridge.close();
+
+    const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256).toHex();
+    const QDir saves(profile.filePath(QStringLiteral("saves")));
+    QVERIFY(QDir().mkpath(saves.path()));
+    const auto savePath = saves.filePath(QString::fromLatin1(digest) + QStringLiteral(".sav"));
+    const QByteArray committed(128 * 1024, char(0x31));
+    QFile save(savePath);
+    QVERIFY(save.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(save.write(committed), committed.size());
+    save.close();
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    player.openGame(QUrl::fromLocalFile(cartridge.fileName()));
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Interrupted, 15000);
+    QVERIFY(player.saveProgramming());
+    auto *warning = item(window, "saveProgrammingWarning");
+    auto *end = item(window, "returnButton");
+    auto *cancel = item(window, "cancelProgressButton");
+    auto *confirm = item(window, "confirmProgressButton");
+    auto *open = item(window, "openGameButton");
+    QVERIFY(warning && end && cancel && confirm && open);
+    QTRY_VERIFY(warning->isVisible());
+    QVERIFY(warning->property("text").toString().contains(QStringLiteral("lose the unfinished write")));
+
+    player.endSession();
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Interrupted);
+    QVERIFY(player.saveProgramming() && !player.returnFailed());
+    QVERIFY(!window->close());
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Interrupted);
+    QVERIFY(window->isVisible() && warning->isVisible() && !cancel->isVisible());
+
+    auto *progress = item(window, "progressButton");
+    auto *closeProgress = item(window, "closeProgressButton");
+    QVERIFY(progress && closeProgress);
+    press(progress);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(closeProgress);
+    QTRY_VERIFY(visibleFocus(progress));
+
+    press(end);
+    QTRY_VERIFY(visibleFocus(cancel));
+    QCOMPARE(cancel->property("text").toString(), QStringLiteral("Cancel"));
+    QCOMPARE(confirm->property("text").toString(), QStringLiteral("End session"));
+    const auto *accessible = QAccessible::queryAccessibleInterface(cancel);
+    QVERIFY(accessible);
+    QVERIFY(accessible->text(QAccessible::Description).contains(QStringLiteral("lose the unfinished write")));
+    press(cancel);
+    QTRY_VERIFY(!cancel->isVisible() && visibleFocus(end));
+    QCOMPARE(player.phase(), PlayerModel::Interrupted);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(player.saveProgramming());
+
+    press(end);
+    QTRY_VERIFY(visibleFocus(cancel));
+    // The opening click must not also accept the destructive action.
+    QVERIFY(!confirm->isEnabled());
+    const auto point = confirm->mapToScene(confirm->boundingRect().center()).toPoint();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
+    QTRY_VERIFY(confirm->isEnabled());
+    QCOMPARE(player.phase(), PlayerModel::Interrupted);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(player.saveProgramming());
+    press(confirm);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(!player.saveProgramming());
+    QTRY_VERIFY(window->isVisible() && visibleFocus(open));
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    QCOMPARE(save.readAll(), committed);
 }
 
 void Workflow::copyAndEndAfterFailedReturn()

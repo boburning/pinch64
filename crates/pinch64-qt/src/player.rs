@@ -199,6 +199,7 @@ pub(crate) struct View {
     menu_commands: *const MenuCommand,
     controller_pause_available: bool,
     save_blocked: bool,
+    save_programming: bool,
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
@@ -285,7 +286,9 @@ pub(crate) enum Action {
     Pause,
     Resume,
     Restart,
-    Return,
+    Return {
+        discard_programming: bool,
+    },
     CopySaves {
         parent: PathBuf,
         end_after_copy: bool,
@@ -357,6 +360,7 @@ struct Output {
     pending: Pending,
     problem: Problem,
     save_blocked: bool,
+    save_programming: bool,
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
@@ -391,7 +395,8 @@ impl Output {
 
     // Only inspect the live bytes at stopped boundaries. The profile can
     // be behind guest progress, especially after a save failure.
-    fn inspect_cards(&mut self, session: &CartridgeSession) {
+    fn inspect_progress(&mut self, session: &CartridgeSession) {
+        self.save_programming = session.machine().cartridge_save_busy();
         for port in 0..gamepad::PORTS {
             (self.space[port], self.notes[port]) = match card_bytes(session, port) {
                 Some(card) => {
@@ -791,10 +796,19 @@ impl Player {
             (Action::Pause, Phase::Playing, Pending::None) => Pending::Pausing,
             (Action::Resume, Phase::Paused, Pending::None) => Pending::Resuming,
             (
-                Action::Return,
+                Action::Return {
+                    discard_programming: false,
+                },
                 Phase::Playing | Phase::Paused | Phase::Interrupted,
                 Pending::None,
             ) => Pending::Returning,
+            (
+                Action::Return {
+                    discard_programming: true,
+                },
+                Phase::Paused | Phase::Interrupted,
+                Pending::None,
+            ) if output.save_programming => Pending::Returning,
             (
                 Action::CopySaves { end_after_copy, .. },
                 Phase::Paused | Phase::Interrupted,
@@ -949,6 +963,7 @@ impl Player {
                     menu_commands: std::ptr::null(),
                     controller_pause_available: self.controller_pause_available,
                     save_blocked: output.save_blocked,
+                    save_programming: output.save_programming,
                     conflicts: output.conflicts,
                     writes: output.writes,
                     save_digest: output.save_digest,
@@ -1600,6 +1615,12 @@ impl Active {
         }
     }
 
+    // A close request can arrive mid-field. Check the actual stopped
+    // machine, even when the last published view was idle.
+    fn prepare_return(&mut self, discard_programming: bool) -> bool {
+        self.sync_save() && (discard_programming || !self.session.machine().cartridge_save_busy())
+    }
+
     fn sync_save(&mut self) -> bool {
         let result = self.progress.sync(&self.session);
         if let Err(error) = &result
@@ -1657,7 +1678,7 @@ impl Active {
         match outcome {
             CartridgeField::Halted(halt) => {
                 report_error!("session stopped: {halt:?}");
-                output.inspect_cards(&self.session);
+                output.inspect_progress(&self.session);
                 output.phase = Phase::Interrupted;
                 output.problem = Problem::GameStopped;
             }
@@ -1832,7 +1853,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 }
                 let mut output = exchange.output.lock().unwrap();
                 if let Some(active) = &active {
-                    output.inspect_cards(&active.session);
+                    output.inspect_progress(&active.session);
                     output.audio_health = active.mixer.health;
                 }
                 if output.phase == Phase::Playing {
@@ -1847,6 +1868,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 }
                 deadline = Instant::now();
                 let mut output = exchange.output.lock().unwrap();
+                output.save_programming = false;
                 output.space.fill(None);
                 output.notes = Default::default();
                 output.phase = Phase::Playing;
@@ -1899,7 +1921,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.writes = active.writes;
                 output.installed_paks = PakChoice::installed(&active.session);
                 output.cards = active.progress.cards();
-                output.inspect_cards(&active.session);
+                output.inspect_progress(&active.session);
                 if matches!(result, PakResult::Inserted | PakResult::Removed) {
                     output.save_copy = None;
                 }
@@ -1917,7 +1939,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.retire_frame(&active.session);
                 output.save_copy = None;
                 output.pak_result = PakResult::Idle;
-                output.inspect_cards(&active.session);
+                output.inspect_progress(&active.session);
                 if let Some(halt) = active.session.halted() {
                     report_error!("restart game: {halt:?}");
                     output.phase = Phase::Interrupted;
@@ -1956,13 +1978,14 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     output.pending = Pending::None;
                 }
             }
-            Action::Return => {
-                // Stop at a guest boundary and keep the session if saving fails.
-                let saved = active.as_mut().is_none_or(|active| {
+            Action::Return {
+                discard_programming,
+            } => {
+                let finished = active.as_mut().is_none_or(|active| {
                     active.mixer.clear(&exchange.audio);
-                    active.sync_save()
+                    active.prepare_return(discard_programming)
                 });
-                if saved {
+                if finished {
                     drop(active.take());
                     *exchange.output.lock().unwrap() = Output::default();
                 } else {
@@ -1971,11 +1994,15 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.phase = Phase::Paused;
                     }
                     let game = active.as_ref().unwrap();
-                    output.inspect_cards(&game.session);
+                    output.inspect_progress(&game.session);
                     output.audio_health = game.mixer.health;
-                    output.problem = Problem::WriteSave;
+                    if game.save_blocked {
+                        output.problem = Problem::WriteSave;
+                    } else if output.problem == Problem::WriteSave {
+                        output.problem = Problem::None;
+                    }
                     output.rumble_motors.fill(false);
-                    output.save_blocked = true;
+                    output.save_blocked = game.save_blocked;
                     output.conflicts = game.conflicts;
                     output.writes = game.writes;
                     output.pending = Pending::None;

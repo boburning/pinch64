@@ -271,6 +271,11 @@ impl Si {
         }
     }
 
+    pub(crate) fn eeprom_programming(&self) -> bool {
+        matches!(&self.joybus, Joybus::Cartridge(cartridge)
+            if cartridge.eeprom.as_ref().and_then(Eeprom::next_due).is_some())
+    }
+
     pub(crate) fn attach_controller_pak(&mut self, contents: Box<[u8; CONTROLLER_PAK_BYTES]>) {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             unreachable!("Controller Pak is attached only to cartridge SI")

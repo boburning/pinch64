@@ -167,6 +167,17 @@ impl Machine {
         cartridge_save_bytes(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())
     }
 
+    /// Whether an accepted EEPROM write or FlashRAM program or erase is still
+    /// pending. Only operations accepted by the save device count.
+    /// This observes the current boundary without advancing the guest.
+    pub fn cartridge_save_busy(&self) -> bool {
+        self.cartridge_si
+            .as_ref()
+            .is_some_and(Si::eeprom_programming)
+            || matches!(&self.cartridge_save,
+                Some(ParallelSave::Flash(flash)) if flash.next_due().is_some())
+    }
+
     /// Load big-endian words into the zeroed direct-test environment.
     /// The aligned, sign-extended KSEG1 entry must point into those words.
     pub fn load_test_program(

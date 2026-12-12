@@ -142,3 +142,19 @@ fn loading_a_pending_flash_erase_cannot_restart_a_completed_erase() {
     assert_progress_protected(&mut active);
     assert_eq!(step(&mut active), ERASE_READY);
 }
+
+#[test]
+fn an_ordinary_exit_waits_for_guest_programming_without_advancing_it() {
+    let scratch = Scratch::new("exit-during-erase");
+    let mut active = flash_guest(&scratch.0, 0x31);
+    assert_eq!(step(&mut active), ERASE_BUSY);
+    let before = active.session.machine().state_digest();
+    assert!(!active.prepare_return(false));
+    assert!(!active.save_blocked);
+    assert_eq!(active.session.machine().state_digest(), before);
+    finish_erase(&mut active);
+    assert!(active.prepare_return(false));
+    let mut expected = vec![0x31; FLASH_BYTES];
+    expected[..SECTOR_BYTES].fill(0xff);
+    assert_eq!(active.session.save(), Some(expected.as_slice()));
+}

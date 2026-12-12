@@ -336,6 +336,15 @@ operation. Earlier bus transfers and command setup rewind with gameplay.
 If graphics stop during a load, use **Recover current game** when
 offered to rebuild the live session before attempting another load.
 
+If you close the window or choose **End session** while the cartridge
+is programming EEPROM or programming or erasing FlashRAM, the player
+stops at a guest boundary and keeps the session open. Choose **Resume game**
+to let the write finish. If the game stopped, or you choose to leave anyway,
+**End session…** asks before discarding the unfinished operation. Closing
+the window again cannot confirm it. Copies include only completed writes.
+Restarting during a write also warns that the operation will be lost.
+Forced termination cannot finish guest programming.
+
 Choose **Restart game…** in **Game progress…** to start over using the
 mounted game without reopening its file. Confirming discards unsaved play
 and keeps cartridge saves, mounted Paks and the temporary state. The game

@@ -14,15 +14,20 @@ Dialog {
     property Item restoreFocusTo: null
     property Item confirmationSource: null
     readonly property bool replacing: confirmationSource === captureButton
-    readonly property bool confirming: confirmationSource !== null
-    readonly property bool canConfirm: replacing ? canCapture && player.hasState
+    property bool ending: false
+    property bool copyBeforeEnd: false
+    signal endConfirmed(bool copy)
+    readonly property bool confirming: ending || confirmationSource !== null
+    readonly property bool canConfirm: ending ? !busy && player.saveProgramming
+        : replacing ? canCapture && player.hasState
         : confirmationSource === restartButton && canRestart
     readonly property bool canCapture: !busy && player.phase === PlayerModel.Paused
     property bool restartRefused: false
     modal: true
     focus: true
     padding: 2 * Theme.space
-    title: replacing ? qsTr("Replace temporary state?")
+    title: ending ? qsTr("End during a save?")
+        : replacing ? qsTr("Replace temporary state?")
         : confirming ? qsTr("Restart game?") : qsTr("Game progress")
     closePolicy: Popup.CloseOnPressOutside
 
@@ -57,6 +62,13 @@ Dialog {
         cancelProgress.forceActiveFocus(Qt.TabFocusReason)
     }
 
+    function confirmEnd(copy: bool) {
+        copyBeforeEnd = copy
+        ending = true
+        confirmationGuard.restart()
+        open()
+    }
+
     function saveState() {
         restartRefused = false
         restoreFocusTo = captureButton
@@ -66,6 +78,10 @@ Dialog {
     }
 
     function cancelConfirmation() {
+        if (ending) {
+            close()
+            return
+        }
         const source = confirmationSource
         confirmationSource = null
         const target = source && source.enabled ? source : closeButton
@@ -81,15 +97,17 @@ Dialog {
 
     onOpened: {
         scroll.viewport.contentY = 0
-        closeButton.forceActiveFocus(Qt.TabFocusReason)
+        const target = ending ? cancelProgress : closeButton
+        target.forceActiveFocus(Qt.TabFocusReason)
     }
     onClosed: {
+        ending = false
         restoreFocusTo = null
         confirmationSource = null
         restartRefused = false
     }
     onCanConfirmChanged: {
-        if (confirmationSource && !canConfirm)
+        if (confirming && !canConfirm)
             cancelConfirmation()
     }
 
@@ -263,8 +281,15 @@ Dialog {
                 Label {
                     id: progressWarning
                     Layout.fillWidth: true
-                    text: progressDialog.replacing
+                    objectName: "progressWarning"
+                    text: progressDialog.ending
+                        ? progressDialog.copyBeforeEnd
+                            ? qsTr("The cartridge is still saving. The copy will contain only completed writes. Ending will lose the unfinished write.")
+                            : qsTr("The cartridge is still saving. Ending now will lose the unfinished write. Previously completed saves will be kept.")
+                        : progressDialog.replacing
                         ? qsTr("You’ll lose the previous temporary state. You can’t undo this.")
+                        : progressDialog.player.saveProgramming
+                            ? qsTr("The cartridge is still saving. Restarting now will lose the unfinished write and unsaved play. Cancel and resume to let saving finish.")
                         : qsTr("Unsaved progress will be lost. Cartridge and Controller Pak saves will be kept.")
                     color: Theme.text
                     wrapMode: Text.WordWrap
@@ -283,9 +308,16 @@ Dialog {
                     objectName: "confirmProgressButton"
                     Layout.fillWidth: true
                     enabled: progressDialog.canConfirm && !confirmationGuard.running
-                    text: progressDialog.replacing ? qsTr("Replace state") : qsTr("Restart game")
+                    text: progressDialog.ending
+                        ? (progressDialog.copyBeforeEnd ? qsTr("Choose copy folder…") : qsTr("End session"))
+                        : progressDialog.replacing ? qsTr("Replace state") : qsTr("Restart game")
                     Accessible.description: progressWarning.text
                     onClicked: {
+                        if (progressDialog.ending) {
+                            progressDialog.close()
+                            progressDialog.endConfirmed(progressDialog.copyBeforeEnd)
+                            return
+                        }
                         const replace = progressDialog.replacing
                         progressDialog.confirmationSource = null
                         closeButton.forceActiveFocus(Qt.TabFocusReason)
