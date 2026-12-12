@@ -104,9 +104,9 @@ fn supported(
         EEPROM_CHANNEL if has_eeprom => {
             matches!(
                 (tx, rx, command),
-                (1, 3, 0 | RESET_INFO)
-                    | (2, 8.., 4)
-                    | (10, 1, 5)
+                (1, 1.., 0 | RESET_INFO)
+                    | (2, 1.., 4)
+                    | (10, 1.., 5)
                     | (1, 3, RTC_STATUS)
                     | (2, 9, RTC_READ)
                     | (10, 1, RTC_WRITE)
@@ -114,6 +114,20 @@ fn supported(
         }
         _ => rx != 0, // An absent device cannot supply any requested reply.
     }
+}
+
+/// Copy a device reply into a validated live packet. Both counts precede
+/// the transmitted bytes. A short receive takes only the requested prefix.
+/// A timeout leaves the unwritten tail and the device operation intact.
+pub(super) fn receive(packet: &mut [u8], reply: &[u8]) -> usize {
+    let start = 2 + usize::from(packet[0] & LENGTH);
+    let requested = packet.len() - start;
+    let received = requested.min(reply.len());
+    packet[start..start + received].copy_from_slice(&reply[..received]);
+    if received < requested {
+        packet[1] |= RX_TIMEOUT;
+    }
+    received
 }
 
 /// The handshakes a read runs, given the channel offsets that the last

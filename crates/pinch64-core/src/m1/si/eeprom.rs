@@ -6,7 +6,7 @@ use crate::{
 };
 use std::ops::Range;
 
-use super::joybus::{self, RX_TIMEOUT};
+use super::joybus;
 
 /// The receive-length flag for a channel whose device sent no reply.
 const NO_RESPONSE: u8 = 0x80;
@@ -49,19 +49,16 @@ impl Eeprom {
                 } else {
                     0x80
                 };
-                packet[3..6].copy_from_slice(&[0x00, id, busy]);
+                joybus::receive(packet, &[0x00, id, busy]);
             }
             0x04 => {
                 let block = self.block(packet[3]);
-                let (reply, tail) = packet[4..].split_at_mut(BLOCK_BYTES);
-                if busy == 0 {
-                    reply.copy_from_slice(&self.bytes[Self::range(block)]);
+                let reply = if busy == 0 {
+                    &self.bytes[Self::range(block)]
                 } else {
-                    reply.fill(0xff);
-                }
-                if !tail.is_empty() {
-                    packet[1] |= RX_TIMEOUT;
-                }
+                    &[0xff; BLOCK_BYTES]
+                };
+                joybus::receive(packet, reply);
             }
             0x05 => {
                 if busy == 0 {
@@ -74,7 +71,7 @@ impl Eeprom {
                         bytes: packet[4..12].try_into().expect("EEPROM write block"),
                     });
                 }
-                packet[12] = busy;
+                joybus::receive(packet, &[busy]);
             }
             joybus::RTC_STATUS | joybus::RTC_READ | joybus::RTC_WRITE => {
                 // The EEPROM does not decode clock commands, and the board has

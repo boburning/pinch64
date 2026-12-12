@@ -672,6 +672,11 @@ fn guest_identifies_4_kibit_cartridge_on_joybus_channel_four() {
 
 #[test]
 fn busy_write_survives_restore_and_committed_data_survives_restart() {
+    check_busy_write(1);
+    check_busy_write(3);
+}
+
+fn check_busy_write(rx: u8) {
     let mut program = TRANSFER.repeat(3);
     program.extend(PROGRAM_WAIT);
     program.extend(TRANSFER);
@@ -681,7 +686,16 @@ fn busy_write_survives_restore_and_committed_data_survives_restart() {
         Machine::load_cartridge_test_program_with_eeprom(image, ENTRY, initial).unwrap();
     // Block 0x7f aliases block 63 in a 4-Kibit EEPROM.
     let data = [0x71, 0x25, 0x39, 0xe8, 0xb0, 0xc2, 0x7a, 0xd1];
-    let mut write = [10, 1, 5, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0, 0xff];
+    let mut write = vec![0xa7; 12 + usize::from(rx)];
+    write[..4].copy_from_slice(&[10, rx | 0xc0, 5, 0x7f]);
+    let check_status = |machine: &Machine, status| {
+        let reply = machine.observe_bytes(PhysicalAddress(REPLY), 64).unwrap();
+        assert_eq!(reply[5], if rx == 1 { 1 } else { 0x43 });
+        assert_eq!(reply[16], status);
+        if rx == 3 {
+            assert_eq!(&reply[17..20], &[0xa7, 0xa7, 0xfe]);
+        }
+    };
     write[4..12].copy_from_slice(&data);
     frame(&mut machine, &write);
     machine
@@ -704,10 +718,7 @@ fn busy_write_survives_restore_and_committed_data_survives_restart() {
         assert_eq!(machine.state_digest(), pending_digest);
         assert_eq!(machine.cartridge_eeprom(), Some(&initial));
         run(&mut machine, 1);
-        assert_eq!(
-            machine.observe_bytes(PhysicalAddress(REPLY + 16), 1),
-            Some(&[0][..])
-        );
+        check_status(&machine, 0);
         frame(&mut machine, &[1, 3, 0, 0xff, 0xff, 0xff]);
         run(&mut machine, 13);
         assert_eq!(
@@ -717,10 +728,7 @@ fn busy_write_survives_restore_and_committed_data_survives_restart() {
         write[3] = 0;
         frame(&mut machine, &write);
         run(&mut machine, 13);
-        assert_eq!(
-            machine.observe_bytes(PhysicalAddress(REPLY + 16), 1),
-            Some(&[0x80][..])
-        );
+        check_status(&machine, 0x80);
 
         // The write accepted at tick 11 uses the documented 6 ms upper
         // bound at the reference profile's nominal 93.75 MHz coordinate.
@@ -755,6 +763,30 @@ fn busy_write_survives_restore_and_committed_data_survives_restart() {
 }
 
 #[test]
+fn eeprom_identity_obeys_the_receive_count_while_programming() {
+    let mut machine = Machine::load_cartridge_test_program_with_eeprom_16k(
+        cartridge(&TRANSFER.repeat(3)),
+        ENTRY,
+        [0x55; 2048],
+    )
+    .unwrap();
+    frame(&mut machine, &[10, 1, 5, 9, 1, 2, 3, 4, 5, 6, 7, 8, 0]);
+    run(&mut machine, 13);
+    frame(&mut machine, &[1, 0xc2, 0, 0xaa, 0xbb]);
+    run(&mut machine, 13);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 4), 6),
+        Some(&[1, 2, 0, 0, 0xc0, 0xfe][..])
+    );
+    frame(&mut machine, &[1, 4, 0xff, 0xaa, 0xbb, 0xcc, 0xdd]);
+    run(&mut machine, 13);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 4), 8),
+        Some(&[1, 0x44, 0xff, 0, 0xc0, 0x80, 0xdd, 0xfe][..])
+    );
+}
+
+#[test]
 fn eeprom_read_timeout_preserves_received_bytes_and_unwritten_rx_tail() {
     // EEPROM command 04 returns eight bytes. PIF-NUS sets RX timeout
     // when an overlong receive runs out of data, after publishing the
@@ -763,7 +795,7 @@ fn eeprom_read_timeout_preserves_received_bytes_and_unwritten_rx_tail() {
     let mut initial = [0x5a; 512];
     initial[..8].copy_from_slice(&payload);
     for busy in [false, true] {
-        for rx in [8_u8, 9, 54] {
+        for rx in [1_u8, 7, 8, 9, 54] {
             let program = TRANSFER.repeat(if busy { 2 } else { 1 });
             let mut machine = Machine::load_cartridge_test_program_with_eeprom(
                 cartridge(&program),
@@ -784,7 +816,9 @@ fn eeprom_read_timeout_preserves_received_bytes_and_unwritten_rx_tail() {
                 .try_into()
                 .unwrap();
             expected[5] = rx | if rx > 8 { 0x40 } else { 0 };
-            expected[8..16].copy_from_slice(if busy { &[0xff; 8] } else { &payload });
+            let received = usize::from(rx).min(8);
+            let reply = if busy { [0xff; 8] } else { payload };
+            expected[8..8 + received].copy_from_slice(&reply[..received]);
             expected[63] = 0;
 
             run(&mut machine, 11);
