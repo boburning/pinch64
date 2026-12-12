@@ -401,7 +401,7 @@ impl Renderer {
         let mut boundaries = capture.submission_boundaries.iter().peekable();
         for (index, command) in capture.commands.iter().enumerate() {
             if boundaries.next_if(|&&boundary| boundary == index).is_some() {
-                self.rdp.flush_commands().map_err(RenderError::Renderer)?;
+                self.rdp.seal_render_pass().map_err(RenderError::Renderer)?;
             }
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;

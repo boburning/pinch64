@@ -250,14 +250,17 @@ extern "C" int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num
 	}
 }
 
-extern "C" int p64_rdp_flush_commands(p64_rdp *rdp)
+extern "C" int p64_rdp_flush_commands(p64_rdp *rdp, uint8_t submit)
 {
-	if (!rdp || rdp->host_access)
+	if (!rdp || rdp->host_access || submit > 1)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
 		rdp->processor_work_pending = true;
-		rdp->processor->flush();
+		if (submit)
+			rdp->processor->flush();
+		else
+			rdp->processor->seal_render_pass();
 		return P64_RDP_OK;
 	}
 	catch (...)

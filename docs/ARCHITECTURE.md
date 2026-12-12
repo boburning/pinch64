@@ -2347,10 +2347,11 @@ so `run` stops with `RdpOutputPending` before the RSP step. That owed tick
 then runs before the engine reports a request boundary its tick already
 reached, as the move does under immediate publication. The host publishes
 the whole batch with one sync and one readback at the first conflict,
-field presentation, budget exhaustion or halt. It queues a renderer pass
-flush at each recorded boundary so later draws reload the bytes an earlier
-submission stored. Field and checkpoint observers see the published bytes
-in the same order as under immediate publication.
+field presentation, budget exhaustion or halt. It ends the current renderer
+pass at each recorded boundary so later draws reload the bytes an earlier
+submission stored. The renderer worker can submit several complete passes
+together under its existing queue limits. Field and checkpoint observers see
+the published bytes in the same order as under immediate publication.
 DP interrupts and DPC status already behave as complete at the store, so
 deferral changes no register or interrupt timing. A deferred batch is not a
 restore point: session snapshots, restoration records, manual RSP runs and

@@ -480,6 +480,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   processor after draining the ring and excluding its idle callback. It changes no shader or
   command semantics. Reassess it on each renderer pin update and remove it
   when the selected upstream export can restore equivalent continuation.
+- **Queued render-pass boundary.** The build applies
+  [`queued-render-pass.patch`](../crates/pinch64-rdp/native/queued-render-pass.patch)
+  to the staged export. It adds a host-only FIFO operation that ends the
+  current render pass through the renderer's existing queue logic without
+  requiring a GPU submission at that boundary. Deferred captures need this
+  distinction because guest submission boundaries carry framebuffer
+  dependencies while the host can wait for several passes together. Host
+  mappings still wait for every queued pass. Review the patch on a pin
+  update and remove it when the selected upstream API offers the same
+  boundary.
 - **Texture-load tile state.** The build applies
   [`texture-load-tile-state.patch`](../crates/pinch64-rdp/native/texture-load-tile-state.patch)
   to the staged `rdp_renderer.cpp`. It records the tile bounds before texture
