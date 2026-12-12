@@ -913,6 +913,8 @@ const BASE_WIDTH: c_uint = 320;
 const BASE_HEIGHT: c_uint = 240;
 const MAX_WIDTH: c_uint = 640;
 const MAX_HEIGHT: c_uint = 480;
+/// The native VI canvas can reach PAL height regardless of ROM region.
+const CARTRIDGE_MAX_HEIGHT: u16 = 576;
 const PROVISIONAL_SAMPLE_RATE: f64 = 32_000.0;
 /// Cartridge audio is resampled to this fixed rate, announced from load.
 /// The frontend still owns device resampling and rate control.
@@ -2007,12 +2009,16 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             let mut state = frontend();
             ANNOUNCED_FPS.store(0, Ordering::Relaxed);
             ANNOUNCED_PAL.store(pal, Ordering::Relaxed);
+            // Avoid a driver restart just to accommodate the first interlaced
+            // PAL field. Direct-load programs keep their original envelope.
+            let max = (cfg!(feature = "rdp") && matches!(content, Content::Cartridge(_)))
+                .then_some((MAX_WIDTH as u16, CARTRIDGE_MAX_HEIGHT));
             state.content = Some(content);
             state.reported_audio_gap = false;
             state.reported_halt = false;
             state.release_frames();
             announce_rate(rate);
-            announce_max(None);
+            announce_max(max);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
             drop(state);
             if let Some(report) = save_board_report {

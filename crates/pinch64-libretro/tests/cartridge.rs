@@ -2596,38 +2596,42 @@ fn every_port_has_a_controller_until_the_frontend_says_otherwise() {
 }
 
 #[test]
-fn cartridge_timing_follows_the_loaded_region() {
+fn cartridge_av_info_tracks_content_and_region() {
     // N64brew ROM Header (rev. 5943): destination at 0x3e, P for Europe
     // and E for North America. The two cartridges have the same guest code.
     let ntsc = counter();
     let mut pal = ntsc.clone();
     pal[0x3e] = b'P';
     let core = Core::load(&pal).unwrap();
-    let check_timing = |region, fps, sample_rate| {
+    let check_av = |region, fps, sample_rate, max_height| {
         // SAFETY: this test holds the core's turn.
         assert_eq!(unsafe { retro_get_region() }, region);
         let info = core.av_info();
+        assert_eq!((info.base_width, info.base_height), (320, 240));
+        assert_eq!((info.max_width, info.max_height), (640, max_height));
         assert_eq!(info.fps, fps);
         assert_eq!(info.sample_rate, sample_rate);
     };
+    // The VI mode can differ from the cartridge region.
+    let cartridge_height = if cfg!(feature = "rdp") { 576 } else { 480 };
     // Nominal PAL as reported by Mupen64Plus-Next's `vi_controller.c`
     // at 8623e490; cartridge audio is fixed at 48 kHz.
-    check_timing(REGION_PAL, 50.0, 48_000.0);
+    check_av(REGION_PAL, 50.0, 48_000.0, cartridge_height);
     core.run(RUNS);
     assert_eq!(FRAMES.lock().unwrap().len(), RUNS);
     assert!(take_av_announcements().is_empty());
-    check_timing(REGION_PAL, 50.0, 48_000.0);
+    check_av(REGION_PAL, 50.0, 48_000.0, cartridge_height);
     core.reset();
-    check_timing(REGION_PAL, 50.0, 48_000.0);
+    check_av(REGION_PAL, 50.0, 48_000.0, cartridge_height);
 
     // Preserve Pinch64's existing NTSC profile: 3094 clocks per line,
     // 263 lines per field, and a 48,681,818 Hz clock.
     let ntsc_fps = 48_681_818.0 / (3_094.0 * 263.0);
     // SAFETY: PAL content is loaded and this test holds the core's turn.
     unsafe { retro_unload_game() };
-    check_timing(REGION_NTSC, ntsc_fps, 32_000.0);
+    check_av(REGION_NTSC, ntsc_fps, 32_000.0, 480);
     assert!(core.load_content(None, &ntsc));
-    check_timing(REGION_NTSC, ntsc_fps, 48_000.0);
+    check_av(REGION_NTSC, ntsc_fps, 48_000.0, cartridge_height);
 }
 
 fn interlaced_pal() -> Vec<u8> {
