@@ -296,7 +296,7 @@ fn vi_memory_follows_each_field_origin_without_a_renderer() {
 fn rdp_work_without_a_renderer_halts_and_fails() {
     let scratch = Scratch::new("halt");
     let rom = scratch.file("rect.z64", &rectangle_image());
-    let (output, json) = run_json(&rom, &["--fields", "3", "--vi-memory", "4"]);
+    let (output, json) = run_json(&rom, &["--fields", "3"]);
     assert_eq!(output.status.code(), Some(1));
     // The DPC_END store is unsupported without a renderer, before any field.
     let fields = json["fields"].as_array().unwrap();
@@ -310,6 +310,11 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     // payload word 9 + 6 = 15, at 0x8000_0400 + 15 x 4 = 0x8000_043C.
     assert_eq!(json["halt"]["pc"], "0xFFFFFFFF8000043C");
     assert_eq!(json["halt"]["ticks"], fields[0]["ticks"]);
+
+    let (output, observed) = run_json(&rom, &["--fields", "3", "--vi-memory", "4"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no VI field started"));
+    assert_eq!(observed, json);
 }
 
 #[test]
