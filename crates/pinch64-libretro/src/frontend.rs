@@ -39,7 +39,7 @@ use core::ffi::{CStr, c_char, c_uint, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pinch64_core::{AudioBatch, CartridgeImage, VideoError, VideoFrame};
+use pinch64_core::{AudioBatch, CartridgeImage, SaveDevice, SaveSource, VideoError, VideoFrame};
 
 use crate::retro::{self, RetroPad};
 use crate::save::{self, FrontendMemory, SaveMemory};
@@ -1799,6 +1799,26 @@ fn launch_hardware(image: &CartridgeImage, requested: Option<bool>) -> (LaunchHa
     )
 }
 
+fn save_board_line(image: &CartridgeImage) -> std::ffi::CString {
+    let Some(board) = image.save_board() else {
+        return c"Pinch64: cartridge save board unresolved\n".to_owned();
+    };
+    let device = match board.device {
+        SaveDevice::Eeprom => "EEPROM",
+        SaveDevice::Sram => "SRAM",
+        SaveDevice::FlashRam => "FlashRAM",
+    };
+    let source = match board.source {
+        SaveSource::Homebrew => "homebrew declaration",
+        SaveSource::HeaderHint => "header hint",
+    };
+    std::ffi::CString::new(format!(
+        "Pinch64: cartridge save board {device}, {} bytes ({source})\n",
+        board.bytes
+    ))
+    .expect("save board report uses only fixed labels and the byte count")
+}
+
 /// Load `program`, a cartridge image or a direct-load program, with
 /// `game_boy` in controller 1's Transfer Pak for the subsystem, which needs
 /// a cartridge.
@@ -1825,7 +1845,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             (&raw mut log).cast(),
         )
     };
-    callbacks().log = log.log.filter(|_| has_log);
+    let logger = log.log.filter(|_| has_log);
+    callbacks().log = logger;
     // The frontend still owns both buffers. Check their layouts before
     // copying either ROM, even when a dump extension selected this path.
     let cartridge = is_cartridge(path, program);
@@ -1913,17 +1934,24 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     };
     match content {
         Ok(content) => {
-            let mut state = frontend();
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
-            let (pal, rate, extended_sram) = match &content {
-                Content::Cartridge(cart) => (
-                    cart.session.machine().uses_pal_video_clock(),
-                    Some(CARTRIDGE_SAMPLE_RATE),
-                    cart.save_memory.has_extended_sram(),
-                ),
-                Content::Program(_) => (false, None, false),
+            let (pal, rate, extended_sram, save_board_report) = match &content {
+                Content::Cartridge(cart) => {
+                    let machine = cart.session.machine();
+                    let report = logger
+                        .and_then(|_| machine.cartridge_image())
+                        .map(|image| save_board_line(image));
+                    (
+                        machine.uses_pal_video_clock(),
+                        Some(CARTRIDGE_SAMPLE_RATE),
+                        cart.save_memory.has_extended_sram(),
+                        report,
+                    )
+                }
+                Content::Program(_) => (false, None, false, None),
             };
+            let mut state = frontend();
             ANNOUNCED_FPS.store(0, Ordering::Relaxed);
             ANNOUNCED_PAL.store(pal, Ordering::Relaxed);
             state.content = Some(content);
@@ -1934,8 +1962,11 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             announce_max(None);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
             drop(state);
+            if let Some(report) = save_board_report {
+                log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &report);
+            }
             warn_launch(environment, extended_sram, missing_expansion);
-            if has_log && log.log.is_some() {
+            if logger.is_some() {
                 pacing::start(environment);
             }
             true
@@ -2179,6 +2210,31 @@ mod tests {
 
     unsafe extern "C" fn input(_port: c_uint, _device: c_uint, _index: c_uint, _id: c_uint) -> i16 {
         0
+    }
+
+    #[test]
+    fn the_save_board_report_distinguishes_equal_sized_boards_and_their_sources() {
+        for (header, expected) in [
+            (
+                *b"NEDE\x50",
+                c"Pinch64: cartridge save board FlashRAM, 131072 bytes (homebrew declaration)\n",
+            ),
+            (
+                *b"NEDE\x60",
+                c"Pinch64: cartridge save board SRAM, 131072 bytes (homebrew declaration)\n",
+            ),
+            (
+                *b"NSME\x00",
+                c"Pinch64: cartridge save board EEPROM, 512 bytes (header hint)\n",
+            ),
+            (*b"NQQE\x00", c"Pinch64: cartridge save board unresolved\n"),
+        ] {
+            let mut bytes = vec![0; pinch64_core::CARTRIDGE_ROM_MIN_BYTES];
+            bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+            bytes[0x3b..0x40].copy_from_slice(&header);
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            assert_eq!(save_board_line(&image).as_c_str(), expected);
+        }
     }
 
     #[test]

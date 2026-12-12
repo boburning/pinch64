@@ -16,6 +16,30 @@ pub(crate) const SRAM_BYTES: usize = 32 * 1024;
 pub(crate) const BANKED_SRAM_BYTES: usize = 3 * SRAM_BYTES;
 pub(crate) const LINEAR_SRAM_BYTES: usize = 128 * 1024;
 
+/// Cartridge progress storage selected for boot, independent of the
+/// frontend's file layout and any controller accessories.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SaveBoard {
+    pub device: SaveDevice,
+    pub bytes: usize,
+    pub source: SaveSource,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveDevice {
+    Eeprom,
+    Sram,
+    FlashRam,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveSource {
+    /// An ED declaration in the normalized cartridge header.
+    Homebrew,
+    /// The legacy game code and revision lookup, not exact image identity.
+    HeaderHint,
+}
+
 #[derive(Clone)]
 pub(crate) enum ParallelSave {
     Sram(Box<[u8]>),
@@ -147,13 +171,30 @@ impl CartridgeImage {
         self.sha256
     }
 
-    /// Capacity of the supported save board this normalized image declares.
-    /// Launch still validates the boot code and the supplied save bytes.
+    /// Report the boot selection without exposing internal chip models.
+    /// This does not authenticate the boot code or validate existing media.
+    pub fn save_board(&self) -> Option<SaveBoard> {
+        self.resolve_save().map(|(config, source)| SaveBoard {
+            device: match config {
+                SaveConfiguration::Eeprom(_) => SaveDevice::Eeprom,
+                SaveConfiguration::Sram(_) => SaveDevice::Sram,
+                SaveConfiguration::Flash(_) => SaveDevice::FlashRam,
+            },
+            bytes: config.byte_count(),
+            source,
+        })
+    }
+
+    /// Capacity of the supported save board selected for this image.
     pub fn save_capacity(&self) -> Option<usize> {
-        self.configured_save().map(|board| board.byte_count())
+        self.save_board().map(|board| board.bytes)
     }
 
     pub(crate) fn configured_save(&self) -> Option<SaveConfiguration> {
+        self.resolve_save().map(|(config, _)| config)
+    }
+
+    fn resolve_save(&self) -> Option<(SaveConfiguration, SaveSource)> {
         if self.bytes[0x3c..0x3e] == *b"ED" {
             return match self.bytes[0x3f] >> 4 {
                 1 => Some(SaveConfiguration::Eeprom(EEPROM_4K_BYTES)),
@@ -163,12 +204,14 @@ impl CartridgeImage {
                 5 => Some(SaveConfiguration::Flash(Model::Matsushita)),
                 6 => Some(SaveConfiguration::Sram(LINEAR_SRAM_BYTES)),
                 _ => None,
-            };
+            }
+            .map(|config| (config, SaveSource::Homebrew));
         }
 
         let header = self.header();
         let [id @ .., region] = header.game_code;
         crate::save_boards::retail_save(id, region, header.version)
+            .map(|config| (config, SaveSource::HeaderHint))
     }
 
     /// The six-byte checksum IPL2 computes over the canonical IPL3 bootcode
@@ -194,6 +237,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn declared_board_follows_the_normalized_image_not_just_capacity() {
+        for (code, device, capacity) in [
+            (1, SaveDevice::Eeprom, 512),
+            (2, SaveDevice::Eeprom, 2048),
+            (3, SaveDevice::Sram, 32768),
+            (4, SaveDevice::Sram, 98304),
+            (5, SaveDevice::FlashRam, 131072),
+            (6, SaveDevice::Sram, 131072),
+        ] {
+            for unit in [1, 2, 4] {
+                let mut bytes = vec![0; CARTRIDGE_ROM_MIN_BYTES];
+                bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+                bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', (code << 4) | 12]);
+                for chunk in bytes.chunks_exact_mut(unit) {
+                    chunk.reverse();
+                }
+                let image = CartridgeImage::from_bytes(bytes).unwrap();
+                assert_eq!(
+                    image.save_board(),
+                    Some(SaveBoard {
+                        device,
+                        bytes: capacity,
+                        source: SaveSource::Homebrew,
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
     fn flash_boards_select_a_model_and_keep_the_same_save_capacity() {
         for (game_code, version, model) in [
             (b"NEDJ", 0x50, Model::Matsushita),
@@ -211,6 +284,18 @@ mod tests {
                 Some(SaveConfiguration::Flash(model))
             );
             assert_eq!(cartridge.save_capacity(), Some(128 * 1024));
+            assert_eq!(
+                cartridge.save_board(),
+                Some(SaveBoard {
+                    device: SaveDevice::FlashRam,
+                    bytes: 128 * 1024,
+                    source: if game_code == b"NEDJ" {
+                        SaveSource::Homebrew
+                    } else {
+                        SaveSource::HeaderHint
+                    },
+                })
+            );
         }
     }
 }

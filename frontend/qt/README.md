@@ -216,6 +216,15 @@ outside the profile first. If the game has detected save hardware, you can
 also import a matching backup into the empty location before opening it.
 The raw format cannot distinguish different boards with the same capacity.
 
+Pause shows the selected cartridge save device and capacity. A game can
+declare its own board in the homebrew header. A header hint uses the older
+game code and revision lookup and does not establish an exact title match.
+A wrong-size message gives the expected byte count for that device. The
+diagnostic report includes the selected device, capacity in bytes and
+source in `session.save_board` during play and on size refusal. This
+describes the expected hardware even when no save could be mounted.
+Neither the path nor the image digest is included.
+
 The current graphics path starts the existing Vulkan renderer on the session
 worker. The synchronized CPU scanout moves into a latest-frame handoff. Qt
 copies those bytes into its own image memory and uploads the image into the

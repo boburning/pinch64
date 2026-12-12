@@ -127,6 +127,11 @@ last announced rate.
 
 ## Save file layout
 
+When the frontend offers logging, a successful cartridge load reports the
+selected save device and its exact cartridge byte count at info level. The log
+identifies a homebrew declaration or a header hint as the source and reports
+the board as unresolved when the core cannot select one.
+
 RetroArch v1.22.2 [sorts saves into per-core directories by default](https://github.com/libretro/RetroArch/blob/v1.22.2/config.def.h#L917-L921).
 A shared save directory is a frontend configuration. Treat a file copied
 between core directories as explicit interchange and copy it while both

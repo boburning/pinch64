@@ -248,6 +248,10 @@ void Workflow::declaredExpansionPak()
         QCOMPARE(session.value("requested_memory_mib").toInt(), 4);
         QCOMPARE(session.value("active_memory_mib").toInt(), 4);
         QVERIFY(session.value("expansion_conflict").toBool());
+        const auto board = session.value("save_board").toObject();
+        QCOMPARE(board.value("device").toString(), QStringLiteral("sram"));
+        QCOMPARE(board.value("bytes").toInt(), 32768);
+        QCOMPARE(board.value("source").toString(), QStringLiteral("homebrew"));
         auto *status = item(window, "playStatus");
         QTRY_VERIFY(status && status->isVisible()
                     && status->property("text").toString().contains(QStringLiteral("Auto")));
@@ -258,6 +262,7 @@ void Workflow::declaredExpansionPak()
         auto *hardware = item(window, "gameHardware");
         QTRY_VERIFY(hardware && hardware->isVisible()
                     && hardware->property("text").toString().contains(QStringLiteral("Auto")));
+        QVERIFY(hardware->property("text").toString().contains(QStringLiteral("SRAM (32 KiB) declared by the game")));
         press(item(window, "returnButton"));
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
 
@@ -490,6 +495,16 @@ void Workflow::refuseUnmatchedSave()
         QCOMPARE(player.pending(), PlayerModel::None);
         QCOMPARE(player.phase(), PlayerModel::Home);
         QVERIFY(phaseChanges.isEmpty());
+        QVERIFY(!player.cartridgeSave());
+        const auto report = player.diagnosticReport(window);
+        QVERIFY(!report.contains(profile.path()));
+        QVERIFY(!report.contains(QString::fromLatin1(digest)));
+        const auto session = QJsonDocument::fromJson(report.toUtf8()).object().value("session").toObject();
+        QCOMPARE(session.contains("save_board"), cartridgeSave);
+        if (cartridgeSave) {
+            QVERIFY(player.problem().contains(QStringLiteral("32768 bytes for SRAM (32 KiB)")));
+            QCOMPARE(session.value("save_board").toObject().value("bytes").toInt(), 32768);
+        }
         QTRY_VERIFY(openError->isVisible());
         QCOMPARE(openError->property("text").toString(), player.problem());
         QVERIFY(save.open(QIODevice::ReadOnly));
