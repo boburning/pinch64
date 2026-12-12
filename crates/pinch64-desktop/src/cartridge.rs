@@ -57,8 +57,8 @@ struct SaveFile<'a> {
     /// file.
     diverted: Option<PathBuf>,
     /// The session's other inputs and outputs, which a `.conflict` name
-    /// must not alias.
-    reserved: Vec<PathBuf>,
+    /// must not alias: each path, and its name as resolved at boot.
+    reserved: Vec<(PathBuf, PathBuf)>,
 }
 
 /// `path` as its directory resolves now: links and `..` in the directory
@@ -79,10 +79,11 @@ fn resolved_name(path: &Path) -> std::io::Result<PathBuf> {
 const CONFLICT_NAMES: u32 = 1000;
 
 /// The first of `FILE.conflict`, `FILE.conflict-2`, … that does not exist
-/// and is none of the session's other files (`reserved`, resolved at boot
-/// with [`resolved_name`]), so an earlier session's diverted save is kept and
-/// no output written later replaces it.
-fn conflict_path(path: &Path, reserved: &[PathBuf]) -> Result<PathBuf, String> {
+/// and is none of the session's other files (`reserved`), so an earlier
+/// session's diverted save is kept and no output written later replaces it.
+/// A candidate matches a reserved file as `host::check_output_paths` would
+/// match it now, or by the name that file resolved to at boot.
+fn conflict_path(path: &Path, reserved: &[(PathBuf, PathBuf)]) -> Result<PathBuf, String> {
     for n in 1..=CONFLICT_NAMES {
         let candidate = match n {
             1 => path.with_added_extension("conflict"),
@@ -91,7 +92,13 @@ fn conflict_path(path: &Path, reserved: &[PathBuf]) -> Result<PathBuf, String> {
         let check = |e: std::io::Error| format!("cannot check {}: {e}", candidate.display());
         match std::fs::symlink_metadata(&candidate) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if !reserved.contains(&resolved_name(&candidate).map_err(check)?) {
+                let named = resolved_name(&candidate).map_err(check)?;
+                let mut taken = false;
+                for (reserved, at_boot) in reserved {
+                    taken |= host::same_path_name(at_boot, &named)
+                        || host::output_aliases(reserved, &candidate)?;
+                }
+                if !taken {
                     return Ok(candidate);
                 }
             }
@@ -503,7 +510,10 @@ impl<'a> Launch<'a> {
         for file in std::iter::once(&mut files.save).chain(files.paks.iter_mut().flatten()) {
             file.reserved = protected_paths
                 .iter()
-                .map(|(_, path)| resolved_name(path).unwrap_or_else(|_| path.to_path_buf()))
+                .map(|(_, path)| {
+                    let at_boot = resolved_name(path).unwrap_or_else(|_| path.to_path_buf());
+                    (path.to_path_buf(), at_boot)
+                })
                 .collect();
         }
         Ok(Self {
@@ -700,17 +710,10 @@ pub fn run(options: &Options) -> Result<(), String> {
             let focus = keyboard_focus.focused_window_id().is_some();
             if let Some(control) = control.as_mut() {
                 let mut screenshot = |path: &Path| -> Result<(), String> {
-                    host::check_output_paths(&protected_paths, &[("screenshot", path)])?;
-                    let named = resolved_name(path).ok();
-                    if let Some(diverted) = files
-                        .diverted()
-                        .find(|diverted| named.is_some() && resolved_name(diverted).ok() == named)
-                    {
-                        return Err(format!(
-                            "{} holds the session's diverted save: choose another file",
-                            diverted.display()
-                        ));
-                    }
+                    // A diverted save is protected like the session's other files.
+                    let mut protected = protected_paths.clone();
+                    protected.extend(files.diverted().map(|path| ("the diverted save", path)));
+                    host::check_output_paths(&protected, &[("screenshot", path)])?;
                     draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
                     let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
                     shot.save_bmp(path)
