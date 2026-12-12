@@ -695,7 +695,7 @@ impl CartridgeSession {
                     #[cfg(feature = "rdp")]
                     if rendered
                         && let Some(renderer) = &mut self.renderer
-                        && let Err(error) = renderer.finish_without_field()
+                        && let Err(error) = renderer.rotate_frame_context()
                     {
                         return self.halt(Halt::Render(error));
                     }
