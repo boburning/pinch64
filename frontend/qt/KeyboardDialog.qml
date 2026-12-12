@@ -32,6 +32,20 @@ Dialog {
         return buttons.concat([reset, done])
     }
 
+    function revealBinding() {
+        const view = scroll.contentItem as Flickable
+        if (!view || !opened)
+            return
+        for (let i = 0; i < bindings.count; ++i) {
+            const button = bindings.itemAt(i)
+            if (button && button.activeFocus) {
+                const bottom = button.y + button.height + 2 * Theme.space
+                view.contentY = Math.max(0, Math.min(button.y, Math.max(view.contentY, bottom - view.height)))
+                return
+            }
+        }
+    }
+
     background: Rectangle {
         color: Theme.surface
         border.color: Theme.controlLine
@@ -56,6 +70,8 @@ Dialog {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            onAvailableHeightChanged: Qt.callLater(editor.revealBinding)
+            onContentHeightChanged: Qt.callLater(editor.revealBinding)
             contentWidth: availableWidth
             contentHeight: grid.implicitHeight + 2 * Theme.space
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -83,17 +99,19 @@ Dialog {
                         onActiveFocusChanged: {
                             if (!activeFocus && primary)
                                 editor.capturing = -1
-                            if (activeFocus) {
-                                const view = scroll.contentItem
-                                view.contentY = Math.max(0, Math.min(y, Math.max(view.contentY, y + height + 2 * Theme.space - view.height)))
-                            }
+                            if (activeFocus)
+                                editor.revealBinding()
                         }
                         Keys.onPressed: event => {
+                            // A held Space must not activate the button again
+                            // after the first press completed capture.
+                            if (event.isAutoRepeat) {
+                                event.accepted = true
+                                return
+                            }
                             if (!primary)
                                 return
                             event.accepted = true
-                            if (event.isAutoRepeat)
-                                return
                             if (event.key !== Qt.Key_Escape) {
                                 const error = (event.modifiers & ~Qt.KeypadModifier)
                                     ? qsTr("Use a key without modifiers.") : editor.player.bindKey(index, event.key)
