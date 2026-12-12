@@ -3,9 +3,8 @@
 //! `RETRO_MEMORY_SAVE_RAM` for cartridges: the frontend's save file, and
 //! [`FrontendMemory`], the raw buffer it and the Game Boy save memory use.
 //!
-//! RetroArch keeps one `saves/<content>.srm` per game, shared by every N64
-//! core by default, and copies a file of another size in truncated or partly.
-//! So that a save made by another N64 core is neither misread nor destroyed,
+//! A frontend can share one save file between N64 cores and load only
+//! the bytes that fit. For compatibility with ordinary cartridge saves,
 //! save memory uses Mupen64Plus-Next's combined layout
 //! (`libretro/libretro_memory.h` at `8623e490`), which ParaLLEl-N64 shares:
 //!
@@ -221,6 +220,11 @@ impl SaveMemory {
 
     pub fn len(&self) -> usize {
         self.memory.len()
+    }
+
+    /// Other cores may discard everything after the combined layout.
+    pub fn has_extended_sram(&self) -> bool {
+        matches!(self.layout, Layout::Appended { .. })
     }
 
     /// The board's bytes, in cartridge byte order, as the frontend left them.

@@ -506,6 +506,42 @@ fn take_av_announcements() -> Vec<(AvInfo, AvInfo)> {
     std::mem::take(&mut *AV_ANNOUNCEMENTS.lock().unwrap())
 }
 
+/// `struct retro_message` and `struct retro_message_ext` from libretro.h.
+#[repr(C)]
+struct Message {
+    text: *const c_char,
+    frames: c_uint,
+}
+
+#[repr(C)]
+struct ExtendedMessage {
+    text: *const c_char,
+    duration: c_uint,
+    priority: c_uint,
+    level: c_int,
+    target: c_int,
+    kind: c_int,
+    progress: i8,
+}
+
+struct Notification {
+    text: String,
+    duration: c_uint,
+    details: Option<(c_int, c_int, c_int)>,
+    save_size: usize,
+}
+
+#[derive(Default)]
+struct MessageFrontend {
+    version: Option<c_uint>,
+    accepts_extended: bool,
+    accepts_legacy: bool,
+    commands: Vec<c_uint>,
+    notifications: Vec<Notification>,
+}
+
+static MESSAGES: Mutex<Option<MessageFrontend>> = Mutex::new(None);
+
 /// `struct retro_game_info` from libretro.h.
 #[repr(C)]
 struct GameInfo {
@@ -517,6 +553,7 @@ struct GameInfo {
 
 // libretro.h values used by this frontend.
 const MEMORY_SAVE_RAM: c_uint = 0;
+const ENVIRONMENT_SET_MESSAGE: c_uint = 6;
 const ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
 const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
 const ENVIRONMENT_SET_SYSTEM_AV_INFO: c_uint = 32;
@@ -527,6 +564,8 @@ const RUMBLE_STRONG: c_uint = 0;
 const ENVIRONMENT_SET_CONTROLLER_INFO: c_uint = 35;
 const ENVIRONMENT_SET_SUBSYSTEM_INFO: c_uint = 34;
 const ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: c_uint = 47 | 0x1_0000;
+const ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION: c_uint = 59;
+const ENVIRONMENT_SET_MESSAGE_EXT: c_uint = 60;
 const AV_VIDEO: c_int = 1;
 const AV_AUDIO: c_int = 2;
 const DEVICE_NONE: c_uint = 0;
@@ -645,6 +684,63 @@ static AUDIO_VIDEO_QUERIES: Mutex<usize> = Mutex::new(0);
 
 unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
     match command {
+        ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION => {
+            let mut messages = MESSAGES.lock().unwrap();
+            let Some(messages) = messages.as_mut() else {
+                return false;
+            };
+            messages.commands.push(command);
+            let Some(version) = messages.version else {
+                return false;
+            };
+            // SAFETY: libretro specifies writable unsigned storage for this query.
+            unsafe { *data.cast::<c_uint>() = version };
+            true
+        }
+        ENVIRONMENT_SET_MESSAGE | ENVIRONMENT_SET_MESSAGE_EXT => {
+            let mut messages = MESSAGES.lock().unwrap();
+            let Some(messages) = messages.as_mut() else {
+                return false;
+            };
+            let extended = command == ENVIRONMENT_SET_MESSAGE_EXT;
+            // SAFETY: these commands supply their corresponding message struct
+            // with a NUL-terminated message that lives through the callback.
+            let (text, duration, details) = unsafe {
+                let (pointer, duration, details) = if extended {
+                    let message = &*data.cast::<ExtendedMessage>();
+                    (
+                        message.text,
+                        message.duration,
+                        Some((message.level, message.target, message.kind)),
+                    )
+                } else {
+                    let message = &*data.cast::<Message>();
+                    (message.text, message.frames, None)
+                };
+                (
+                    std::ffi::CStr::from_ptr(pointer)
+                        .to_string_lossy()
+                        .into_owned(),
+                    duration,
+                    details,
+                )
+            };
+            // SAFETY: the loaded core is still on its turn and the frontend
+            // queries the published save size from inside the notification.
+            let save_size = unsafe { retro_get_memory_size(MEMORY_SAVE_RAM) };
+            messages.commands.push(command);
+            messages.notifications.push(Notification {
+                text,
+                duration,
+                details,
+                save_size,
+            });
+            if extended {
+                messages.accepts_extended
+            } else {
+                messages.accepts_legacy
+            }
+        }
         ENVIRONMENT_SET_VARIABLES => {
             let mut variable = data.cast::<Variable>();
             // SAFETY: the core passes an array of `retro_variable` ending in a
@@ -891,6 +987,7 @@ impl Core {
         *EXPANSION_OPTION.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
+        *MESSAGES.lock().unwrap() = None;
         *AUDIO_VIDEO_QUERIES.lock().unwrap() = 0;
         *INPUT_POLLS.lock().unwrap() = 0;
         configure();
@@ -1210,6 +1307,65 @@ fn each_board_gets_its_save_memory_size_and_keeps_a_loaded_file() {
         core.save_ram().copy_from_slice(&file);
         core.run(RUNS);
         assert_eq!(core.save_ram(), file.as_slice(), "save type {code}");
+    }
+}
+
+#[test]
+fn extended_sram_warns_once_when_loaded() {
+    let query = ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION;
+    let extended = ENVIRONMENT_SET_MESSAGE_EXT;
+    let legacy = ENVIRONMENT_SET_MESSAGE;
+    let ordinary = [0, 1, 2, 3, 5].map(|code| (code, Some(1), true, true, &[][..]));
+    let extended_boards = [
+        (4, Some(1), true, true, &[query, extended][..]),
+        (6, Some(2), true, true, &[query, extended][..]),
+        (4, None, false, true, &[query, legacy][..]),
+        (6, Some(0), false, true, &[query, legacy][..]),
+        (6, Some(1), false, true, &[query, extended, legacy][..]),
+        (4, Some(1), false, false, &[query, extended, legacy][..]),
+    ];
+    for (code, version, accepts_extended, accepts_legacy, commands) in
+        ordinary.into_iter().chain(extended_boards)
+    {
+        let core = Core::load_with(&declaring(code), || {
+            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+                version,
+                accepts_extended,
+                accepts_legacy,
+                ..MessageFrontend::default()
+            });
+        })
+        .unwrap();
+        {
+            let messages = MESSAGES.lock().unwrap();
+            let messages = messages.as_ref().unwrap();
+            assert_eq!(messages.commands, commands, "save type {code}");
+            let expected = commands.get(1..).unwrap_or_default();
+            assert_eq!(messages.notifications.len(), expected.len());
+            for (&command, notification) in expected.iter().zip(&messages.notifications) {
+                assert!(
+                    notification.text.contains("SRAM") && notification.text.contains("separate"),
+                    "{}",
+                    notification.text
+                );
+                let size = SAVE_MEMORY_BYTES + if code == 4 { 96 * 1024 } else { 128 * 1024 };
+                assert_eq!(notification.save_size, size);
+                if command == extended {
+                    assert_eq!(notification.duration, 8000);
+                    // RETRO_LOG_WARN, RETRO_MESSAGE_TARGET_ALL, RETRO_MESSAGE_TYPE_NOTIFICATION.
+                    assert_eq!(notification.details, Some((2, 0, 0)));
+                } else {
+                    assert_eq!(notification.duration, 480);
+                }
+            }
+        }
+        core.run(1);
+        core.reset();
+        core.run(1);
+        assert_eq!(
+            MESSAGES.lock().unwrap().as_ref().unwrap().commands,
+            commands
+        );
     }
 }
 
@@ -2439,6 +2595,7 @@ impl Core {
         *PAK_OPTION.lock().unwrap() = [None; 4];
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
+        *MESSAGES.lock().unwrap() = None;
         SUBSYSTEMS.lock().unwrap().clear();
         // SAFETY: the callbacks keep libretro's signatures.
         unsafe {
