@@ -43,9 +43,11 @@ fn dirty_media_preserve_external_changes_and_retry_after_the_files_are_moved() {
     let mut pending_fourth_pak = [0; CONTROLLER_PAK_BYTES];
     pending_fourth_pak[0x7ff0] = 0x31;
     session
-        .reset_with_save(pending_save.clone().into_boxed_slice())
+        .reset_with_media(
+            Some(pending_save.clone().into_boxed_slice()),
+            Some(Accessory::ControllerPak(Box::new(pending_first_pak))),
+        )
         .unwrap();
-    session.reset_with_controller_pak(Box::new(pending_first_pak));
     assert!(session.set_extra_accessory(
         3,
         Some(Accessory::ControllerPak(Box::new(pending_fourth_pak)))

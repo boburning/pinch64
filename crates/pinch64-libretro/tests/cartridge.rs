@@ -1569,6 +1569,78 @@ fn pak_counter_2() -> Vec<u8> {
 const PAK_2_COUNTER: usize = PAK_2.start + 0x7fe0;
 
 #[test]
+fn the_first_run_or_reset_adopts_frontend_sram_and_pak_together() {
+    let parts = Parts {
+        count: true,
+        fill: false,
+        pak: true,
+        rumble: false,
+        ports: false,
+        audio: false,
+        replay: false,
+    };
+    let roms = [build_on(parts, 0), build_on(parts, 1)];
+    let controller_1 = [Some(c"memory"), Some(c"none"), None, None];
+    let controller_2 = [Some(c"none"), Some(c"memory"), None, None];
+    let both = [Some(c"memory"), Some(c"memory"), None, None];
+    for (case, channel, at_load, after_load, reset) in [
+        ("first run", 0, both, controller_2, false),
+        ("first reset", 0, both, both, true),
+        (
+            "first reset inserts Pak 1",
+            0,
+            controller_2,
+            controller_1,
+            true,
+        ),
+        (
+            "first reset inserts Pak 2",
+            1,
+            controller_1,
+            controller_2,
+            true,
+        ),
+    ] {
+        let mut core = load_with_paks(at_load, &roms[channel]);
+        let address = core.0.address();
+        let mut file: Vec<u8> = (0..SAVE_MEMORY_BYTES).map(|i| (i % 251) as u8).collect();
+        file[SRAM.start..][..4].copy_from_slice(&0x1234_56ffu32.to_le_bytes());
+        file[PAK_COUNTER] = 41;
+        file[PAK_2_COUNTER] = 97;
+        core.0.save_ram().copy_from_slice(&file);
+
+        // First run uses the choices at load. Reset uses the current choices,
+        // even when it is called before any run.
+        *PAK_OPTION.lock().unwrap() = after_load;
+        if reset {
+            core.0.reset();
+            assert_eq!(core.0.address(), address, "{case}: save address at reset");
+            assert!(
+                core.0.save_ram() == file.as_slice(),
+                "{case}: file changed at reset"
+            );
+        }
+        core.0.run(RUNS);
+        assert_eq!(core.0.address(), address, "{case}: save address after run");
+
+        // The guest adds one to the SRAM word and rewrites one Pak block
+        // with its first byte incremented and the remaining bytes zero.
+        let (counter, next) = [(PAK_COUNTER, 42), (PAK_2_COUNTER, 98)][channel];
+        let mut block = [0; 32];
+        block[0] = next;
+        assert_eq!(core.0.first_word(), 0x1234_5700, "{case}: SRAM word");
+        let save = core.0.save_ram();
+        assert_eq!(save[counter..][..32], block, "{case}: Pak block");
+        file[SRAM.start..][..4].copy_from_slice(&0x1234_5700u32.to_le_bytes());
+        file[counter..][..32].copy_from_slice(&block);
+        assert!(
+            save == file.as_slice(),
+            "{case}: bytes outside the two writes changed"
+        );
+    }
+}
+
+#[test]
 fn controller_2s_controller_pak_lives_in_the_second_pak_region() {
     // Without the option, controller 2 has no Pak and the region is kept.
     let mut core = load_with_pak(None, &pak_counter_2());
@@ -2164,6 +2236,26 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
     *PAK_OPTION.lock().unwrap() = [None; 4];
     core.run(RUNS);
     assert_eq!(core.game_boy_save()[0], 7);
+}
+
+#[test]
+fn reset_before_run_mounts_both_frontend_saves_and_keeps_the_transfer_pak() {
+    let mut core = Core::load_transfer_pak(&game_boy_counter(), &game_boy_rom()).unwrap();
+    core.set_first_word(73);
+    let registers = [11, 22, 3, 14, 0x40]; // Halted clock.
+    let save = core.game_boy_save();
+    save[0] = 17;
+    save[GB_RAM_BYTES..GB_RAM_BYTES + 40].copy_from_slice(&clock_registers(registers));
+    let address = save.as_ptr();
+    let original = save.to_vec();
+    core.reset();
+    assert_eq!(core.game_boy_save(), original);
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 73);
+    let save = core.game_boy_save();
+    assert_eq!(save.as_ptr(), address);
+    assert_eq!(save[0], 18);
+    assert_eq!(&save[1..GB_RAM_BYTES + 40], &original[1..GB_RAM_BYTES + 40]);
 }
 
 #[test]

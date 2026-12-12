@@ -1514,11 +1514,15 @@ mod tests {
         assert!(pak_paths.iter().all(|path| !path.exists()));
 
         let cart_bytes = vec![0xe1; 32 * 1024];
-        session
-            .reset_with_save(cart_bytes.clone().into_boxed_slice())
-            .unwrap();
         let cards = [0x41, 0x42, 0x43, 0x44];
-        session.reset_with_controller_pak(Box::new([cards[0]; CONTROLLER_PAK_BYTES]));
+        session
+            .reset_with_media(
+                Some(cart_bytes.clone().into_boxed_slice()),
+                Some(Accessory::ControllerPak(Box::new(
+                    [cards[0]; CONTROLLER_PAK_BYTES],
+                ))),
+            )
+            .unwrap();
         for (port, &byte) in cards.iter().enumerate().skip(1) {
             assert!(session.set_extra_accessory(
                 port,

@@ -205,9 +205,6 @@ impl GameBoyMemory {
     }
 }
 
-/// The write time that ends a Game Boy clock footer.
-const GAME_BOY_WRITE_TIME_BYTES: usize = 8;
-
 /// Unix seconds now, for a Game Boy clock footer's write time.
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -491,6 +488,10 @@ impl Cartridge {
         }
         // The new boot's audio starts from silence, not the old timeline's tail.
         self.resampler.reset();
+        if !self.started {
+            self.start(Some(choices));
+            return;
+        }
         // Cold-boot first: a halted session may have stopped inside an
         // unfinished tick, and the new machine has not run. The boot keeps
         // the old extras; a changed choice then replaces them before anything
@@ -509,57 +510,38 @@ impl Cartridge {
         }
     }
 
-    /// Before the first run, cold-boot again with a save and Controller Paks
-    /// the frontend loaded into save memory; nothing has run yet, so this is
-    /// the boot it would have been with them inserted.
-    fn start(&mut self) {
-        if std::mem::replace(&mut self.started, true) {
-            return;
-        }
-        // The Game Boy save the frontend loaded; later resets keep the
-        // cartridge, so it goes in first.
-        if let Some(game_boy) = &self.game_boy {
-            let loaded = game_boy.memory.read(0..game_boy.memory.len());
-            let booted = self.session.game_boy_save_file(0, 0).unwrap_or_default();
-            // A clock footer ends with its write time, which mounting
-            // ignores; a file without one is all RAM.
-            let ram = self
-                .session
-                .transfer_pak()
-                .flatten()
-                .map_or(0, host::game_boy_save::ram_len);
-            let compared = if loaded.len() > ram {
-                loaded.len() - GAME_BOY_WRITE_TIME_BYTES
-            } else {
-                loaded.len()
-            };
-            if loaded.get(..compared) != booted.get(..compared) {
-                let cartridge = game_boy.mount();
-                self.session
-                    .reset_with_accessory(Some(Accessory::TransferPak(Some(cartridge))));
+    /// Adopt frontend memory before the first field. A reset before that
+    /// field also selects the final accessories. Install board and first
+    /// Pak together so the renderer is rebuilt at most once.
+    fn start(&mut self, reset: Option<[PakChoice; PORTS]>) {
+        let choices = reset.unwrap_or(self.pak);
+        let board = self.save_memory.board();
+        let first = self.accessory(0, choices[0]);
+        // Compare mounted media, excluding file-only metadata such as the
+        // Game Boy clock footer's write time. No guest clock has run yet.
+        let changed_pak = match &first {
+            Some(Accessory::ControllerPak(bytes)) => {
+                self.session.controller_pak() != Some(bytes.as_ref())
             }
-        }
-        // Resets keep these, so they go in first.
-        for port in 1..PORTS {
-            if self.pak[port] == PakChoice::Memory
-                && self.session.extra_controller_pak(port) != Some(&*self.save_memory.pak(port))
-            {
-                self.insert_extra(port, PakChoice::Memory);
+            Some(Accessory::TransferPak(game)) => {
+                self.session.transfer_pak() != Some(game.as_ref())
             }
-        }
-        if let Some(loaded) = self.save_memory.board()
-            && self.session.save() != Some(loaded.as_slice())
-        {
+            _ => false,
+        };
+        if reset.is_some() || self.session.save() != board.as_deref() || changed_pak {
             self.session
-                .reset_with_save(loaded.into_boxed_slice())
+                .reset_with_media(board.map(Vec::into_boxed_slice), first)
                 .expect("save memory holds the declared board's size");
+            self.pak[0] = choices[0];
         }
-        if self.pak[0] == PakChoice::Memory {
-            let pak = self.save_memory.pak(0);
-            if self.session.controller_pak() != Some(&*pak) {
-                self.session.reset_with_controller_pak(pak);
+        // The fresh machine is at a finished tick, even on a reset before
+        // the first run. No later boot needs to copy these Paks again.
+        for port in 1..PORTS {
+            if choices[port] != self.pak[port] || choices[port] == PakChoice::Memory {
+                self.insert_extra(port, choices[port]);
             }
         }
+        self.started = true;
     }
 
     /// Store the committed save and Controller Paks in save memory, for the
@@ -1054,7 +1036,6 @@ pub unsafe extern "C" fn retro_reset() {
                 // Save memory already holds the committed save that reset keeps,
                 // so it is not written: a frontend's autosave may read it now.
                 // A new Pak choice applies here, as with the console off.
-                cartridge.start();
                 cartridge.reset(choice);
                 cartridge.rumble_change(false)
             }
@@ -1105,7 +1086,9 @@ pub unsafe extern "C" fn retro_run() {
                 (halt, audio, fresh)
             }
             Some(Content::Cartridge(cartridge)) => {
-                cartridge.start();
+                if !cartridge.started {
+                    cartridge.start(None);
+                }
                 // RetroPad already combines the frontend's input devices.
                 // Direct-load diagnostic programs retain raw signed bytes.
                 let ports =
