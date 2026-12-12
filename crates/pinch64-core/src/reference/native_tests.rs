@@ -169,7 +169,8 @@ fn native_linear_store_publishes_bytes_hidden_bits_and_written_pages() {
     assert_eq!(machine.run_native(budget(10), &mut native), first);
     assert_eq!(reference.run(budget(10)), first);
     let stats = native.stats();
-    assert_eq!(stats.writes, 1, "{stats:?}");
+    assert_eq!(stats.writes, 0);
+    assert_eq!(stats.doubleword_writes, 1, "{stats:?}");
     assert_eq!(stats.retired, 5);
     assert_eq!(stats.reads, 0);
     // The stepped store ends page 2, and only the generated store writes page 3.
@@ -189,7 +190,7 @@ fn native_linear_store_publishes_bytes_hidden_bits_and_written_pages() {
     };
     assert_eq!(machine.run_native(finish, &mut native), expected);
     assert_eq!(reference.run(finish), expected);
-    assert!(native.stats().writes > stats.writes);
+    assert!(native.stats().doubleword_writes > stats.doubleword_writes);
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.time.ticks(), now + 11 * STREAM_ITERATION_TICKS);
     assert_eq!(cpu.register(2), Some(12));
@@ -218,7 +219,7 @@ fn native_linear_store_stops_during_an_uncached_store_stall() {
     assert_eq!(machine.run_native(request, &mut native), expected);
     assert_eq!(reference.run(request), expected);
     assert_eq!(ir.run_integer_ir(request).run, expected);
-    assert_eq!(native.stats().writes, 1, "{:?}", native.stats());
+    assert_eq!(native.stats().doubleword_writes, 1, "{:?}", native.stats());
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.time, at);
     assert_eq!(cpu.pc, VirtualAddress(STREAM_STORE.0 + 4));
@@ -263,7 +264,7 @@ fn native_linear_store_falls_back_before_a_watched_store() {
     assert_eq!(machine.run_native(budget(200), &mut native), expected);
     assert_eq!(reference.run(budget(200)), expected);
     let stats = native.stats();
-    assert_eq!(stats.writes, 0);
+    assert_eq!(stats.doubleword_writes, 0);
     assert!(stats.data_guard > 0, "{stats:?}");
     assert_eq!(machine.cop0.as_ref().unwrap().epc, STREAM_STORE);
     check_linear_stores(&machine, 2);

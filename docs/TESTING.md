@@ -808,8 +808,9 @@ aligned words in one cached line. For a linear fill, a loop can instead store
 one invariant doubleword to uncached KSEG1 RDRAM and advance the pointer
 by eight in the branch slot. Generated code computes the register effects and
 iteration count. The native runner writes the completed prefix, including
-hidden bits, within one page. Its retirement and write counters include those
-stores. Stall ticks advance guest time without adding retirements. Check a
+hidden bits, within one page. Headless counts these stores in `native_retired`
+and `doubleword_writes`. The `word_writes` count covers 32-bit stores only.
+Stall ticks advance guest time without adding retirements. Check a
 boundary inside a store stall against ordinary execution.
 A loop that calls one bounded read-only leaf
 can consume up to four live cached words at invariant addresses, with call and

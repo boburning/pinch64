@@ -33,6 +33,7 @@ pub struct NativeCpuStats {
     pub reference_retired: u64,
     pub reads: u64,
     pub writes: u64,
+    pub doubleword_writes: u64,
     pub compiled_regions: u64,
     pub compiled_bytes: u64,
     pub compilation_ns: u128,
@@ -257,7 +258,7 @@ impl Machine {
                     NonZeroU32::new(count).expect("an aligned doubleword fits"),
                 );
                 fill.commit(self, start, iterations);
-                engine.stats.writes += u64::from(iterations);
+                engine.stats.doubleword_writes += u64::from(iterations);
                 stalls = cost * u64::from(iterations);
                 (iterations, exit)
             }
