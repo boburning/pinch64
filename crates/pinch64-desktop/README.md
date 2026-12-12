@@ -313,8 +313,8 @@ by the client's own pad names. SDL calls every agent pad `Pinch64 agent pad`.
 pads, with their port, SDL state and device path, but control requests never
 change or detach them.
 
-The session starts paused. Fields run only inside a `step`, and SDL events
-are pumped all the time, paused or not. Pad states hold until changed. A `set`
+The session starts paused. Fields run only inside `step` or `step_at`.
+SDL events are pumped even when paused. Pad states hold until changed. A `set`
 takes effect at the next field boundary: SDL applies it at the next event
 pump, which comes before the next step's first field samples its input. All
 pads in one `set` change for the same field. Requests that arrive during a
@@ -394,8 +394,11 @@ The ordinary step reply gains a compact `step` receipt containing those
 five keys plus `ran`, `next_field` and `stop`. A keyboard reset or load
 that replaces the timeline stops the batch with `timeline_changed` before
 any field runs on the replacement. The receipt identifies the starting
-timeline. Disconnecting cancels any remaining requests, recording
-`cancelled` and the executed prefix, possibly zero. Counts include halted
+timeline. When the adapter detects a disconnect during a batch, it records
+`cancelled` and the executed prefix, possibly zero. Wait for each reply
+before sending another command. Pipelining enough data to fill the input
+buffer can delay disconnect detection until the batch finishes.
+Counts include halted
 and no-field requests. Inspect field outcomes separately.
 
 If the reply is lost, reconnect and check `observe` in the same session.
