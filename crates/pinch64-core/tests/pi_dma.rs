@@ -505,8 +505,9 @@ fn pi_dma_straddling_the_image_end_keeps_the_last_rom_halfword_until_the_next_pa
         event_at: None,
     };
     let mut machine = fixture_with_payload(&program, &payload);
-    // Through the first buffer's commit, then restored mid-transfer.
-    complete(&mut machine, start.len() as u64 + 220);
+    // The 143 cartridge clocks and 95 half ticks of RDRAM service put
+    // the first commit at 262 ticks. The second buffer is still in flight.
+    complete(&mut machine, start.len() as u64 + 265);
     let first = machine.observe_bytes(DESTINATION, 152).unwrap();
     assert_eq!(first[..128], expected[..128]);
     assert_ne!(
@@ -736,7 +737,9 @@ fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
     // fixture shows sequential bytes, rounded DRAM address and readback.
     // With DOM1 timing above, nominal cartridge cycles are 79 + 64*23 for
     // the first block and 8*23 for the tail on the same cartridge page.
-    // The reference clock converts those totals to 2327 and 2603 retirements.
+    // Add 95 half ticks of setup/writeback for the first buffer and 44
+    // for the tail, which opens the next RDRAM row. The cumulative deadlines
+    // are 2374 and 2672 ticks.
     let program = [
         START.as_slice(),
         &[
@@ -754,7 +757,7 @@ fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
         machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
         &[0; DMA_BYTES]
     );
-    complete(&mut machine, 2325);
+    complete(&mut machine, 2372);
     assert_eq!(machine.observe_cpu().register(4), Some(0x780));
     assert_eq!(
         machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
@@ -778,7 +781,7 @@ fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.register(2), Some(1));
         assert_eq!(cpu.register(4), Some(0x800));
-        complete(&mut machine, 272);
+        complete(&mut machine, 294);
         assert_eq!(
             machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
             prefix
@@ -797,6 +800,33 @@ fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
         machine.restore(&snapshot);
         assert_eq!(machine.state_digest(), saved);
     }
+}
+
+#[test]
+fn aligned_pi_dma_duration_delta_matches_console_capture() {
+    // Rasky/n64_pi_dma_test at fea460b, data/pidma_ram780_rom0.log.
+    // At this destination and these Domain 1 timings, 16 bytes took
+    // 227–240 CP0 Count ticks and 144 bytes took 1362–1384.
+    // Compare the difference so fixed polling overhead is shared.
+    let elapsed = [16, 144].map(|length| {
+        let mut start = START;
+        start[14] = 0x3409_0000 | (length - 1);
+        let program = [start.as_slice(), &WAIT_AND_READ].concat();
+        let mut machine = fixture(&program);
+        assert_eq!(
+            machine
+                .run(RunRequest {
+                    stop_at: Some(VirtualAddress(ENTRY + 4 * program.len() as u64)),
+                    instruction_budget: 3000,
+                    event_at: None,
+                })
+                .exit,
+            ExecutionExit::ReachedPc
+        );
+        machine.observe_cpu().time.ticks() / 2
+    });
+    let delta = elapsed[1] - elapsed[0];
+    assert!((1122..=1157).contains(&delta), "Count delta was {delta}");
 }
 
 #[test]
@@ -827,11 +857,10 @@ fn sp_dma_reads_after_pi_publication_on_a_shared_retirement() {
             0x340b_0007, // t3 = eight transfer bytes minus one
             0xad0b_000c, // PI_WR_LEN
         ];
-        // The documented nominal PI clock takes two 15-cycle page starts and
-        // four two-cycle halfwords: 38 RCP clocks, or 57 CPU retirements
-        // including the PI_WR_LEN store. The SP beat is due one retirement
-        // after its start store.
-        let pi_publish = program.len() + 56;
+        // The two page starts and four halfwords cost 38 RCP clocks.
+        // Setup and writeback add 34 half CPU ticks. The SP beat is due
+        // one retirement after its start store.
+        let pi_publish = program.len() + 73;
         let sp_start = pi_publish - sp_lead - 1;
         program.resize(sp_start - 1, 0);
         program.push(0xad2b_0008); // SP_RD_LEN
@@ -914,7 +943,16 @@ fn completed_dma_updates_registers_without_snooping_the_cpu_cache() {
     ]
     .concat();
     let mut machine = fixture(&program);
-    complete(&mut machine, 2700);
+    assert_eq!(
+        machine
+            .run(RunRequest {
+                stop_at: Some(VirtualAddress(ENTRY + 4 * (program.len() - 2) as u64)),
+                instruction_budget: 3000,
+                event_at: None,
+            })
+            .exit,
+        ExecutionExit::ReachedPc
+    );
     let cpu = machine.observe_cpu();
     for (register, expected) in [
         (2, 8),
@@ -954,8 +992,9 @@ fn rdram_row_boundary_splits_the_first_block_and_reset_discards_the_tail() {
     .concat();
     let mut machine = fixture(&program);
     let destination = PhysicalAddress(0x7f8);
-    // 8 bytes to the row boundary: ceil((79 + 4*23) * 3/2) = 257 ticks.
-    complete(&mut machine, 15 + 256);
+    // Eight bytes to the row boundary. Cartridge time costs 513 half
+    // ticks and setup/writeback cost 34, for a deadline of 274 ticks.
+    complete(&mut machine, 15 + 273);
     assert_eq!(
         machine.observe_bytes(destination, DMA_BYTES).unwrap(),
         &[0; DMA_BYTES]
@@ -1150,16 +1189,18 @@ fn unmasked_pi_completion_interrupts_the_pending_branch_slot() {
         start.as_slice(),
         &[
             0,
+            0,
             0x1000_ffff, // polling branch to itself
             0,
         ],
     ]
     .concat();
-    let branch_pc = VirtualAddress(ENTRY + (setup.len() + START.len() + 1) as u64 * 4);
+    let branch_pc = VirtualAddress(ENTRY + (setup.len() + START.len() + 2) as u64 * 4);
     let mut machine = fixture_with_interrupt_handler(&program);
-    // ceil((79 + 16*23) * 3/2) = 671 ticks. The loop's branch retires
-    // on odd elapsed ticks, so the exception reaches the delay slot.
-    complete(&mut machine, (setup.len() + START.len() - 1) as u64 + 670);
+    // Cartridge time for 32 bytes is 1341 half ticks. Setup/writeback
+    // add 46. The branch retires at the 694-tick completion boundary,
+    // so the interrupt reaches its delay slot.
+    complete(&mut machine, (setup.len() + START.len() - 1) as u64 + 693);
     assert_eq!(machine.observe_cpu().pc, branch_pc);
     assert_eq!(machine.observe_word(PhysicalAddress(0x180)), Some(0));
     for _ in 0..2 {
@@ -1340,9 +1381,9 @@ fn misaligned_pi_dst_matches_captured_masked_bytes_and_buffer_holes() {
         }
         complete(&mut machine, start.len() as u64);
         if dram == 0x7fe {
-            // The first row carries one fetched halfword, with a 153-tick
+            // The first row carries one fetched halfword, with a 191-tick
             // deadline. Its mask suppresses both bytes before the restore.
-            complete(&mut machine, 152);
+            complete(&mut machine, 190);
             assert_eq!(
                 machine
                     .observe_bytes(PhysicalAddress(dram), DMA_BYTES)

@@ -253,9 +253,9 @@ fn ai_samples_before_pi_publication_on_the_shared_retirement() {
         // NTSC AI deadlines are ceil(n * 64 * 93,750,000 / 48,681,818).
         let first_sample = queued_at + 124;
         let second_sample = queued_at + 247;
-        // Two PI pages at 15 RCP clocks and four halfwords at two clocks
-        // give 38 RCP clocks, or 57 CPU ticks from the PI command.
-        let pi_issue = first_sample - pi_lead_ticks - 57;
+        // The two PI pages and four halfwords use 38 RCP clocks.
+        // Setup and writeback use 34 more half CPU ticks.
+        let pi_issue = first_sample - pi_lead_ticks - 74;
         words.push(0x340b_0007); // t3 = eight DMA bytes minus one
         words.resize(pi_issue as usize, 0);
         words.push(0xad2b_000c); // PI_WR_LEN
@@ -350,8 +350,8 @@ fn ai_pi_and_sp_dma_share_the_same_buffer_on_one_retirement() {
             0xad20_0018, // Domain 1 PWD = 0
             0xad20_001c, // Domain 1 PGS = 0 (four-byte pages)
             0xad20_0020, // Domain 1 RLS = 0
-            0x340d_003f,
-            0xad0d_0010, // AI_DACRATE = 63
+            0x340d_004f,
+            0xad0d_0010, // AI_DACRATE = 79
             0x340d_000f,
             0xad0d_0014, // AI_BITRATE = 15
             0x340d_0001,
@@ -361,13 +361,13 @@ fn ai_pi_and_sp_dma_share_the_same_buffer_on_one_retirement() {
         ];
         let queued_at = program.len();
         program.push(0x340d_000f); // PI length register value for sixteen bytes
-        // NTSC sample boundaries are ceil(n * 64 * 93,750,000 / 48,681,818).
-        let first_sample = queued_at + 124;
-        let second_sample = queued_at + 247;
+        // NTSC sample boundaries are ceil(n * 80 * 93,750,000 / 48,681,818).
+        let first_sample = queued_at + 155;
+        let second_sample = queued_at + 309;
         // Four PI page starts at 15 RCP clocks and eight halfwords at two
-        // clocks give 114 CPU ticks including the PI start store. The SP
+        // clocks give 114 CPU ticks. Setup and writeback add 19. The SP
         // beat is due one retirement after its start store.
-        let pi_start = first_sample - 113;
+        let pi_start = first_sample - 132;
         let sp_start = first_sample - sp_lead - 1;
         program.resize(pi_start - 1, 0);
         program.push(0xad2d_000c); // PI_WR_LEN starts ROM to RDRAM

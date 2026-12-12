@@ -1929,10 +1929,19 @@ boundary. A buffer is bounded by 128 bytes and the current 2 KiB RDRAM row.
 CPU cache contents are independent of these writes. The nominal bus cost
 uses one address setup of `14 + LAT + 1` RCP clocks at the first address and
 each new `2^(PGS+2)`-byte cartridge page, and `PWD + RLS + 2` clocks per
-halfword. The cumulative deadline uses three half CPU ticks per RCP clock
-and retires each buffer at the first whole tick at or past the deadline.
-This models cartridge bus timing with guest ticks as the time coordinate.
-RDRAM service time and arbitration remain unqualified.
+halfword. ROM DMA also estimates service for each destination buffer. It
+charges four RCP clocks once at launch, 21 for a masked buffer, six for a
+writeback burst and six when a later burst opens a 2 KiB row. A burst writes
+its published bytes at a nominal 350 MiB/s, rounded down to half CPU ticks.
+This is the destination-service estimate from [ares #2139](https://github.com/ares-emulator/ares/pull/2139)
+applied to Pinch64's existing cartridge page and buffer boundaries. Short
+[console captures](https://github.com/rasky/n64_pi_dma_test/tree/fea460b063f6f3069c67ff8c6c200455f2224db0/data)
+check the scale of the service cost. The exact timing across longer transfers
+and simultaneous RDRAM arbitration remains unqualified, as does destination
+service timing for other PI transfer kinds.
+
+The cumulative deadline uses three half CPU ticks per RCP clock and commits
+each buffer at the first whole tick at or past the deadline.
 
 PI_STATUS reports DMA busy until the last write and then raises the local
 completion flag. Idle readback gives the advanced cartridge address, the
