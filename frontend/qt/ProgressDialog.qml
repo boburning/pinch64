@@ -34,9 +34,11 @@ Dialog {
     // The new pane can put Confirm under the opening click. Keep it out
     // of both hit testing and controller navigation for the double-click
     // interval, including commands already queued in this input batch.
-    Timer {
+    ConfirmationTimer {
         id: confirmationGuard
         interval: Application.styleHints.mouseDoubleClickInterval
+        singleShot: true
+        timerType: Qt.PreciseTimer
     }
 
     function actions() {
@@ -57,15 +59,15 @@ Dialog {
         // A load or capture may have finished in this same input batch.
         // Its queued focus restoration no longer owns the next action.
         restoreFocusTo = null
-        confirmationGuard.restart()
+        confirmationGuard.start()
         confirmationSource = source
         cancelProgress.forceActiveFocus(Qt.TabFocusReason)
     }
 
     function confirmEnd(copy: bool) {
         copyBeforeEnd = copy
+        confirmationGuard.start()
         ending = true
-        confirmationGuard.restart()
         open()
     }
 
@@ -84,6 +86,7 @@ Dialog {
         }
         const source = confirmationSource
         confirmationSource = null
+        confirmationGuard.stop()
         const target = source && source.enabled ? source : closeButton
         target.forceActiveFocus(Qt.TabFocusReason)
     }
@@ -104,6 +107,7 @@ Dialog {
         ending = false
         restoreFocusTo = null
         confirmationSource = null
+        confirmationGuard.stop()
         restartRefused = false
     }
     onCanConfirmChanged: {
@@ -307,7 +311,7 @@ Dialog {
                     id: confirmProgress
                     objectName: "confirmProgressButton"
                     Layout.fillWidth: true
-                    enabled: progressDialog.canConfirm && !confirmationGuard.running
+                    enabled: progressDialog.canConfirm && !confirmationGuard.active
                     text: progressDialog.ending
                         ? (progressDialog.copyBeforeEnd ? qsTr("Choose copy folder…") : qsTr("End session"))
                         : progressDialog.replacing ? qsTr("Replace state") : qsTr("Restart game")
