@@ -248,6 +248,25 @@ enum Command {
     Quit,
 }
 
+/// Retain the reply channel, without any attached pads, until the exit
+/// writes and output finalization have completed.
+pub struct Quit {
+    id: Value,
+    client: Box<Client>,
+}
+
+impl Quit {
+    pub fn complete(mut self, files: Value, failures: &[String]) {
+        let mut reply = if failures.is_empty() {
+            json!({ "id": self.id, "ok": true })
+        } else {
+            failure(self.id, failures.join("\n"))
+        };
+        reply["files"] = files;
+        self.client.send(reply);
+    }
+}
+
 /// A validated cold restart awaiting the adapter's normal reset path.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Reset {
@@ -256,7 +275,6 @@ pub struct Reset {
 }
 
 /// What the adapter does next.
-#[derive(Debug, PartialEq, Eq)]
 pub enum Next {
     /// Replace the timeline before serving any more requests.
     Reset(Reset),
@@ -267,7 +285,7 @@ pub enum Next {
     /// Nothing to do: wait briefly, pump events and serve again.
     Idle,
     /// The client asked the adapter to quit.
-    Quit,
+    Quit(Quit),
 }
 
 /// The last new image the window presented.
@@ -378,6 +396,8 @@ fn host_audio_json(audio: HostAudio) -> Value {
 
 /// One field a step ran.
 pub struct FieldRun {
+    /// The adapter will finish the session after this request.
+    pub last: bool,
     pub timeline: u64,
     pub field: u64,
     /// `field`, `no_field` or `halted`.
@@ -686,6 +706,7 @@ impl Control {
                 reply["field"] = json!(view.field);
                 reply["timeline"] = json!(view.timeline);
                 reply["max_step"] = json!(MAX_STEP);
+                reply["quit_completion"] = json!(true);
                 reply["ports"] = ports_json(view.gamepads.as_deref(), &client.pads);
                 reply["focus"] = json!(view.focus);
                 Ok(reply)
@@ -791,8 +812,13 @@ impl Control {
                 }),
             },
             Command::Quit => {
-                client.send(json!({ "id": id, "ok": true }));
-                return Next::Quit;
+                let client = self
+                    .disconnect(view.gamepads.as_deref_mut(), "quit")
+                    .expect("a quit request has a client");
+                return Next::Quit(Quit {
+                    id,
+                    client: Box::new(client),
+                });
             }
         };
         match result {
@@ -887,6 +913,11 @@ impl Control {
             "files": files,
         }));
         step.remaining -= 1;
+        // Even when the step also ends here, finish() must report the
+        // frame limit and include the results of the exit writes.
+        if run.last {
+            return;
+        }
         let stop = if run.halt.is_some() {
             Some("halted")
         } else if step.remaining == 0 {
@@ -915,11 +946,9 @@ impl Control {
         self.disconnect(gamepads, stop);
     }
 
-    /// Release, stop and detach the client's pads and drop it.
-    fn disconnect(&mut self, gamepads: Option<&mut Gamepads>, why: &str) {
-        let Some(mut client) = self.client.take() else {
-            return;
-        };
+    /// Release, stop and detach the client's pads and return the connection.
+    fn disconnect(&mut self, gamepads: Option<&mut Gamepads>, why: &str) -> Option<Client> {
+        let mut client = self.client.take()?;
         if let Some(step) = client.step.take() {
             client.send(failure(step.id, format!("the step was cancelled: {why}")));
         }
@@ -944,6 +973,7 @@ impl Control {
         if count > 0 {
             eprintln!("control: detached {count} virtual pad(s) ({why})");
         }
+        Some(client)
     }
 }
 

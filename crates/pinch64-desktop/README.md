@@ -245,9 +245,10 @@ must not exist yet, because another session may own it. The adapter removes
 it at exit if it still names this session. A crash or kill leaves it behind;
 its `pid` shows whether that session still runs. One client at a time sends JSON
 requests, one per line. Each request gets one JSON reply line with `"ok"` and
-the request's `"id"`. A refused request has `"ok": false` and an `"error"`, and
-changes nothing, except that a request other than `hello` on a new connection,
-or a `hello` with a wrong token, closes the connection. A connection that sends
+the request's `"id"`. A failure has `"ok": false` and an `"error"`. A refused
+request leaves the session unchanged. A failed `quit` still ends the run.
+A request other than `hello` on a new connection or a `hello` with a wrong
+token closes the connection. A connection that sends
 no `hello` within 5 seconds is closed, so a stray connection cannot hold the
 client slot. The token keeps other local processes from driving a session by
 accident. It is not a security boundary.
@@ -280,7 +281,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), each of the client's pads' `requested` and `sdl` state, `audio` (see below) and `files` (see below). |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
 | `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
-| `{"op":"quit"}` | Ends the run, as Esc does. |
+| `{"op":"quit"}` | Ends the run and reports final `files` and any shutdown errors. |
 
 Successful `hello`, `observe`, `read_memory` and `screenshot` replies and each
 field in a `step` report a session-local `timeline` starting at zero. F1 reset
@@ -404,19 +405,33 @@ one.
 
 `stop` is `fields` when all N fields ran, `halted` when the guest stopped,
 `frames` when `--frames` ended the run, and `quit` when the window was closed.
+The frame limit takes precedence if the final field also completes the step
+or halts the guest. The field itself still reports any halt.
 Port 1 is always connected, because the keyboard plays it. Ports 2–4 are empty
 without a pad. A connected neutral pad (`0x0000 0 0`) and an empty port
 (`null`) are different to the guest.
+
+When `hello` reports `"quit_completion": true`, the `quit` reply comes after
+the exit writes, trace and audio dump flushes, recording write, pad release
+and control file cleanup attempt. Playback drain is best effort and skipped
+on unbounded quit. The reply includes final `files` even on failure.
+If a write or flush fails, the reply
+has `"ok": false` and an `error` describing the failures. The run has ended
+and the Python scenario client exits with an error. Allow time for storage
+in the client timeout. A lost reply leaves the outcome unknown. Supervisors
+should still wait for the process and check its exit status. Older adapters
+without this flag acknowledge only receipt of `quit`.
 
 When the client disconnects, sends `quit`, or the run ends, its pads are
 released, their vibration is stopped and their virtual devices are detached.
 When the run ends normally, a step in progress is answered with its `stop` after
 the save and Controller Paks are written (a failed write does not change its
 `stop`, is reported in its `files`, and fails the session afterwards), and an
-attach or detach waiting for SDL is cancelled and answered with an error. When
-the run ends with an error, nothing is answered. When the client disconnects, a
-step in progress or a waiting attach or detach is cancelled. Closing the
-connection is how a client cancels, so a client keeps its sending side open
+attach or detach waiting for SDL is cancelled and answered with an error. An error
+that interrupts field execution can close the connection without a reply.
+When the client disconnects, a step in progress or a waiting attach or
+detach is cancelled. Closing the connection is how a client cancels,
+so a client keeps its sending side open
 until its last reply: requests not yet answered when it closes, or half-closes,
 may not run. Another client can then connect. The session never touches pads
 that it did not attach. SDL virtual pads exist only inside the process that made
