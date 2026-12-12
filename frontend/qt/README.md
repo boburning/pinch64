@@ -51,8 +51,20 @@ classic directory followed immediately by its ZIP end record. ZIP64 directories,
 split and password-protected ZIPs, and other archive formats are outside this
 build's scope.
 
-Game setup on Home chooses whether to attach an Expansion Pak to
-subsequent launches in that window. A fresh window uses 4 MiB by default.
+**Game setup** on Home controls memory, controller connections and Pak
+choices for games opened in this window. Choose **Save as defaults** to
+reuse them across launches in this profile, including positional startup.
+**Use built-in setup** selects 4 MiB, Auto connections and no accessories
+in this window. Save again to make those the profile defaults. Neither
+action changes saves, cards, keyboard or gamepad bindings.
+
+The standalone profile stores these choices in `setup.bin`. Version 1
+uses the six bytes `P64SET`, a version byte, the expansion flag, four
+connection codes (Auto, Connected, Empty) and four accessory codes (none,
+Controller, Rumble). Flags are 0 or 1 and codes start at 0 in the order
+listed. Empty ports retain their accessory choice for later use. An
+unreadable or incompatible record stays untouched and disables saving
+defaults until restart. A competing edit requires reopening the player.
 The pause overlay shows the active memory and whether the cartridge has an
 ordinary save. Exact-title automatic selection remains under
 [M4-01 / #34](https://github.com/boburning/pinch64/issues/34).

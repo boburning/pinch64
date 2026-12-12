@@ -9,6 +9,7 @@ pub mod gamepad;
 pub mod input;
 pub mod keyboard;
 pub mod pad_bindings;
+pub mod setup;
 mod sound;
 
 pub use sound::{HostAudio, QueuePlan, Sound};

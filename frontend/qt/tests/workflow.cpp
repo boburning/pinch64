@@ -633,6 +633,26 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(player.presence(), modes);
     const QList<int> configured{1, 1, 2, 1};
     QTRY_COMPARE(player.requestedPaks(), configured);
+    QVERIFY(!QFile::exists(profile.filePath(QStringLiteral("setup.bin"))));
+    QTest::keyClick(window, Qt::Key_Tab);
+    auto *saveSetup = item(window, "saveSetupButton");
+    QTRY_VERIFY(saveSetup && visibleFocus(saveSetup));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(QFile::exists(profile.filePath(QStringLiteral("setup.bin"))));
+    {
+        PlayerModel reopened(profile.path(), {});
+        QVERIFY(reopened.ready() && reopened.setupWarning().isEmpty());
+        QVERIFY(reopened.expansionRequested());
+        QCOMPARE(reopened.presence(), modes);
+        QCOMPARE(reopened.requestedPaks(), configured);
+        reopened.resetSetup();
+        QVERIFY(!reopened.expansionRequested());
+        QCOMPARE(reopened.presence(), QList<int>({0, 0, 0, 0}));
+        QCOMPARE(reopened.requestedPaks(), QList<int>({0, 0, 0, 0}));
+    }
+    PlayerModel retained(profile.path(), {});
+    QVERIFY(retained.expansionRequested());
+    QCOMPARE(retained.requestedPaks(), configured);
     QVERIFY(window->setProperty("font", originalFont));
     window->resize(640, 440);
     player.openGame(fixture);

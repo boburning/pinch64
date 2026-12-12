@@ -52,7 +52,7 @@ impl SettingsFile {
         if !still_current()? {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("{} bindings changed after they were loaded", self.kind),
+                format!("{} settings changed after they were loaded", self.kind),
             )
             .into());
         }
@@ -66,7 +66,7 @@ impl SettingsFile {
     pub fn invalid(&self) -> io::Error {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("invalid {} bindings", self.kind),
+            format!("invalid {} settings", self.kind),
         )
     }
 

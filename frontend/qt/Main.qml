@@ -38,6 +38,9 @@ ApplicationWindow {
     property bool focusRestorePending: false
     property Item focusRestoreTarget: null
     property bool gameSetupOpen: false
+    property string setupFeedback: ""
+    readonly property string setupValues: JSON.stringify([player.expansionRequested, player.presence, player.requestedPaks])
+    onSetupValuesChanged: setupFeedback = ""
 
     component PortChoice: Basic.ComboBox {
         id: field
@@ -716,7 +719,7 @@ ApplicationWindow {
         function revealFocusedAction() {
             const focused = window.activeFocusItem
             if (window.home && [openButton, gameSetupButton, expansionPak, slot1.mode, slot1.control, slot2.mode, slot2.control,
-                                slot3.mode, slot3.control, slot4.mode, slot4.control, homeDiagnosticButton].includes(focused))
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -839,7 +842,8 @@ ApplicationWindow {
                             PortSetup { id: slot4; port: 3; player: window.player; enabled: window.canOpen }
                             Label {
                                 Layout.fillWidth: true
-                                text: qsTr("Applies to games opened in this window.")
+                                Layout.topMargin: Theme.space
+                                text: qsTr("Changes apply to games opened in this window. Save as defaults to use this setup every time.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -850,6 +854,50 @@ ApplicationWindow {
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
+                            Flow {
+                                Layout.fillWidth: true
+                                Layout.topMargin: Theme.space
+                                spacing: Theme.space
+                                PlayerButton {
+                                    id: saveSetupButton
+                                    objectName: "saveSetupButton"
+                                    text: qsTr("Save as defaults")
+                                    enabled: window.canOpen && !player.setupWarning
+                                    onClicked: window.setupFeedback = player.saveSetup()
+                                }
+                                PlayerButton {
+                                    id: resetSetupButton
+                                    objectName: "resetSetupButton"
+                                    text: qsTr("Use built-in setup")
+                                    enabled: window.canOpen
+                                    onClicked: {
+                                        player.resetSetup()
+                                        window.setupFeedback = qsTr("Using built-in setup in this window.")
+                                    }
+                                }
+                            }
+                            Basic.Label {
+                                id: setupMessage
+                                objectName: "setupMessage"
+                                Layout.fillWidth: true
+                                Layout.topMargin: Theme.space
+                                visible: text.length > 0
+                                text: window.setupFeedback
+                                color: Theme.text
+                                wrapMode: Text.WordWrap
+                                Accessible.role: Accessible.Paragraph
+                                onTextChanged: if (setupMessage.text && window.home) {
+                                    Accessible.announce(setupMessage.text, Accessible.Polite)
+                                    Qt.callLater(window.revealScrollItem, homeView, setupMessage)
+                                }
+                            }
+                        }
+                        Basic.Label {
+                            Layout.fillWidth: true
+                            visible: player.setupWarning.length > 0
+                            text: player.setupWarning
+                            color: Theme.error
+                            wrapMode: Text.WordWrap
                         }
                         Label {
                             id: openError
