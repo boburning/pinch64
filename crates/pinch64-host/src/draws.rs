@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Optional diagnostics for submitted commands, independent of rasterization.
 
 /// Draw commands grouped by effective color image in first-draw order.
