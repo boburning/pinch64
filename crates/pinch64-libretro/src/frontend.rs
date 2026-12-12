@@ -27,6 +27,8 @@
 //! are therefore process-fatal here; this adapter does not catch them. The
 //! poison recovery in [`frontend`] and [`callbacks`] only matters to tests.
 
+mod pacing;
+
 use core::ffi::{CStr, c_char, c_uint, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -43,6 +45,7 @@ use pinch64_host::{
 
 #[derive(Clone, Copy)]
 struct Callbacks {
+    pacing: Option<pacing::Audio>,
     environment: sys::retro_environment_t,
     video: sys::retro_video_refresh_t,
     audio_batch: sys::retro_audio_sample_batch_t,
@@ -55,6 +58,7 @@ struct Callbacks {
 }
 
 const NO_CALLBACKS: Callbacks = Callbacks {
+    pacing: None,
     environment: None,
     video: None,
     audio_batch: None,
@@ -772,6 +776,7 @@ pub unsafe extern "C" fn retro_init() {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_deinit() {
+    pacing::stop();
     let rumble = std::mem::replace(&mut *callbacks(), NO_CALLBACKS).rumble;
     let vibrating = {
         let mut state = frontend();
@@ -892,7 +897,12 @@ pub unsafe extern "C" fn retro_reset() {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_run() {
-    let callbacks = *callbacks();
+    let mut current = *callbacks();
+    if current.pacing.is_some() {
+        pacing::observe();
+        current = *callbacks();
+    }
+    let callbacks = current;
     let ports = read_pads(callbacks.input_poll, callbacks.input_state)
         .map(|pad| pad.map(retro::controller));
     let (audio, audio_gap, halted, fresh, rumble) = {
@@ -1303,14 +1313,13 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     describe_inputs(environment);
     let mut log = sys::retro_log_callback { log: None };
     // SAFETY: frontend callback with a writable `retro_log_callback`.
-    if unsafe {
+    let has_log = unsafe {
         environment(
             sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
             (&raw mut log).cast(),
         )
-    } {
-        callbacks().log = log.log;
-    }
+    };
+    callbacks().log = log.log.filter(|_| has_log);
     let mut rumble = sys::retro_rumble_interface {
         set_rumble_state: None,
     };
@@ -1380,6 +1389,10 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             announce_rate(rate);
             announce_max(None);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
+            drop(state);
+            if has_log && log.log.is_some() {
+                pacing::start(environment);
+            }
             true
         }
         Err(error) => {
@@ -1475,6 +1488,7 @@ pub unsafe extern "C" fn retro_load_game_special(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_unload_game() {
+    pacing::stop();
     let vibrating = {
         let mut state = frontend();
         let vibrating = unload(&mut state);
@@ -1532,7 +1546,7 @@ mod tests {
     const FIXTURE: &[u8] = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
 
     /// The core is one process-wide libretro instance: tests take turns.
-    static INSTANCE: Mutex<()> = Mutex::new(());
+    pub(super) static INSTANCE: Mutex<()> = Mutex::new(());
 
     static ANNOUNCED_SAMPLE_RATE: AtomicU64 = AtomicU64::new(0);
     static SERIALIZE_SIZE: AtomicUsize = AtomicUsize::new(0);
