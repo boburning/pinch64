@@ -5,16 +5,22 @@ use pinch64_host::{
     Accessory, CartridgeSession, LaunchHardware, WriteStateError, check_output_paths,
     write_owned_state,
 };
+use pinch64_sdl::gamepad::PORTS;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::player::{PakChoice, Problem};
 
-/// Own the ordinary cartridge save and controller 1's optional Pak while mounted.
+/// Own the ordinary cartridge save and each mounted Controller Pak.
 pub(crate) struct Progress {
     cartridge: Option<SaveFile>,
-    controller_pak: Option<SaveFile>,
+    controller_paks: [Option<SaveFile>; PORTS],
+}
+
+struct SavePaths {
+    data: PathBuf,
+    lock: PathBuf,
 }
 
 struct SaveFile {
@@ -30,67 +36,75 @@ impl Progress {
         cartridge: &Path,
         profile: &Path,
         hardware: LaunchHardware,
-        pak: PakChoice,
+        paks: [PakChoice; PORTS],
     ) -> Result<(CartridgeSession, Self), Problem> {
         let capacity = image.save_capacity();
-        let save_path = capacity.map(|_| {
+        let save_paths = capacity.map(|_| {
             let stem: String = image
                 .sha256()
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect();
-            profile.join("saves").join(format!("{stem}.sav"))
+            SavePaths::new(profile.join("saves").join(format!("{stem}.sav")))
         });
-        let pak_path =
-            (pak == PakChoice::Controller).then(|| profile.join("paks/controller-1.mpk"));
-        let save_lock = save_path.as_ref().map(|file| file.with_extension("lock"));
-        let pak_lock = pak_path.as_ref().map(|file| file.with_extension("lock"));
-        let outputs: Vec<_> = [
-            ("cartridge save", save_path.as_deref()),
-            ("cartridge save lock", save_lock.as_deref()),
-            ("Controller Pak", pak_path.as_deref()),
-            ("Controller Pak lock", pak_lock.as_deref()),
-        ]
-        .into_iter()
-        .filter_map(|(label, path)| Some((label, path?)))
-        .collect();
+        let pak_paths: [_; PORTS] = std::array::from_fn(|port| {
+            (paks[port] == PakChoice::Controller).then(|| {
+                SavePaths::new(
+                    profile
+                        .join("paks")
+                        .join(format!("controller-{}.mpk", port + 1)),
+                )
+            })
+        });
+        let mut outputs = Vec::new();
+        if let Some(paths) = &save_paths {
+            outputs.push(("cartridge save", paths.data.as_path()));
+            outputs.push(("cartridge save lock", paths.lock.as_path()));
+        }
+        for paths in pak_paths.iter().flatten() {
+            outputs.push(("Controller Pak", paths.data.as_path()));
+            outputs.push(("Controller Pak lock", paths.lock.as_path()));
+        }
         check_output_paths(&[("cartridge image", cartridge)], &outputs).map_err(|error| {
             eprintln!("protect progress paths: {error}");
             Problem::ReadSave
         })?;
+        if let Some(paths) = &save_paths {
+            paths
+                .validate()
+                .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
+        }
+        for paths in pak_paths.iter().flatten() {
+            paths.validate().map_err(controller_pak_open_problem)?;
+        }
 
-        let mut cartridge = save_path
+        let mut cartridge = save_paths
             .zip(capacity)
-            .map(|(path, capacity)| {
-                SaveFile::open(path, capacity)
+            .map(|(paths, capacity)| {
+                SaveFile::open(paths, capacity)
                     .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))
             })
             .transpose()?;
-        let mut controller_pak = pak_path
-            .map(|path| {
-                SaveFile::open(path, CONTROLLER_PAK_BYTES).map_err(|error| {
-                    open_problem(
-                        error,
-                        Problem::ReadControllerPak,
-                        Problem::ControllerPakInUse,
-                    )
-                })
-            })
-            .transpose()?;
-        let accessory = controller_pak
-            .as_ref()
-            .map(|file| {
+        let mut controller_paks: [_; PORTS] = Default::default();
+        let mut accessories: [_; PORTS] = Default::default();
+        for (port, (pak, paths)) in paks.into_iter().zip(pak_paths).enumerate() {
+            if let Some(paths) = paths {
+                let file = SaveFile::open(paths, CONTROLLER_PAK_BYTES)
+                    .map_err(controller_pak_open_problem)?;
                 let bytes = match file.committed.clone() {
                     Some(bytes) => bytes.try_into().map_err(|_| Problem::ReadControllerPak)?,
                     None => Box::new([0; CONTROLLER_PAK_BYTES]),
                 };
-                Ok(Accessory::ControllerPak(bytes))
-            })
-            .transpose()?
-            .or((pak == PakChoice::Rumble).then_some(Accessory::RumblePak));
+                controller_paks[port] = Some(file);
+                accessories[port] = Some(Accessory::ControllerPak(bytes));
+            } else if pak == PakChoice::Rumble {
+                accessories[port] = Some(Accessory::RumblePak);
+            }
+        }
+        let [accessory, extras @ ..] = accessories;
         let ordinary = cartridge.as_ref().and_then(|file| file.committed.clone());
-        let session = CartridgeSession::boot_image(image, ordinary, hardware, accessory).map_err(
-            |error| {
+        let mut session = CartridgeSession::boot_image(image, ordinary, hardware, accessory)
+            .map_err(|error| {
                 eprintln!("boot game: {error}");
                 if matches!(
                     error,
@@ -102,46 +116,65 @@ impl Progress {
                 } else {
                     Problem::Boot
                 }
-            },
-        )?;
+            })?;
+        for (port, accessory) in (1..).zip(extras) {
+            if accessory.is_some() && !session.set_extra_accessory(port, accessory) {
+                return Err(Problem::Boot);
+            }
+        }
         if let Some(file) = &mut cartridge
             && file.committed.is_none()
         {
             file.committed = session.save().map(Box::from);
         }
-        if let Some(file) = &mut controller_pak
-            && file.committed.is_none()
-        {
-            file.committed = session
-                .controller_pak()
-                .map(|bytes| Box::from(bytes.as_slice()));
+        for (port, file) in controller_paks.iter_mut().enumerate() {
+            if let Some(file) = file
+                && file.committed.is_none()
+            {
+                file.committed = controller_pak(&session, port).map(Box::from);
+            }
         }
         Ok((
             session,
             Self {
                 cartridge,
-                controller_pak,
+                controller_paks,
             },
         ))
     }
 
     pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), WriteStateError> {
-        let cartridge = self
+        let mut result = self
             .cartridge
             .as_mut()
             .map_or(Ok(()), |file| file.sync(session.save()));
-        let pak = self.controller_pak.as_mut().map_or(Ok(()), |file| {
-            file.sync(session.controller_pak().map(|bytes| bytes.as_slice()))
-        });
-        cartridge.and(pak)
+        for (port, file) in self.controller_paks.iter_mut().enumerate() {
+            if let Some(file) = file {
+                // Keep saving the other media after a failure.
+                result = result.and(file.sync(controller_pak(session, port)));
+            }
+        }
+        result
     }
 }
 
-impl SaveFile {
-    fn open(path: PathBuf, capacity: usize) -> io::Result<Self> {
-        fs::create_dir_all(path.parent().expect("profile media has a directory"))?;
-        let lock_path = path.with_extension("lock");
-        for file in [&path, &lock_path] {
+fn controller_pak(session: &CartridgeSession, port: usize) -> Option<&[u8]> {
+    if port == 0 {
+        session.controller_pak()
+    } else {
+        session.extra_controller_pak(port)
+    }
+    .map(|bytes| bytes.as_slice())
+}
+
+impl SavePaths {
+    fn new(data: PathBuf) -> Self {
+        let lock = data.with_extension("lock");
+        Self { data, lock }
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        for file in [&self.data, &self.lock] {
             match fs::symlink_metadata(file) {
                 Ok(metadata) if metadata.is_file() => {}
                 Ok(_) => {
@@ -154,23 +187,31 @@ impl SaveFile {
                 Err(error) => return Err(error),
             }
         }
+        Ok(())
+    }
+}
+
+impl SaveFile {
+    fn open(paths: SavePaths, capacity: usize) -> io::Result<Self> {
+        fs::create_dir_all(paths.data.parent().expect("profile media has a directory"))?;
+        paths.validate()?;
         let lock = File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(lock_path)?;
+            .open(paths.lock)?;
         lock.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
             TryLockError::Error(error) => error,
         })?;
-        let committed = match read_file(&path, capacity) {
+        let committed = match read_file(&paths.data, capacity) {
             Ok(bytes) => Some(bytes.into_boxed_slice()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
         Ok(Self {
-            path,
+            path: paths.data,
             committed,
             _lock: lock,
         })
@@ -199,6 +240,14 @@ fn open_problem(error: io::Error, unreadable: Problem, busy: Problem) -> Problem
     }
 }
 
+fn controller_pak_open_problem(error: io::Error) -> Problem {
+    open_problem(
+        error,
+        Problem::ReadControllerPak,
+        Problem::ControllerPakInUse,
+    )
+}
+
 fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::new(
@@ -219,21 +268,44 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[path = "../../pinch64-desktop/tests/support/mod.rs"]
+mod guest;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::changed_paks;
     use pinch64_host::content::{self, Content};
     use std::sync::atomic::AtomicBool;
+
+    const NO_PAKS: [PakChoice; PORTS] = [PakChoice::NoPak; PORTS];
+    const FIRST_PAK: [PakChoice; PORTS] = [
+        PakChoice::Controller,
+        PakChoice::NoPak,
+        PakChoice::NoPak,
+        PakChoice::NoPak,
+    ];
+    const ALL_PAKS: [PakChoice; PORTS] = [PakChoice::Controller; PORTS];
 
     fn boot(
         game: &Path,
         profile: &Path,
         hardware: LaunchHardware,
-        pak: PakChoice,
+        paks: [PakChoice; PORTS],
     ) -> Result<(CartridgeSession, Progress), Problem> {
         let Ok(Content::Ready(image)) = content::open(game, &AtomicBool::new(false)) else {
             panic!("expected a launchable fixture");
         };
-        Progress::boot(image, game, profile, hardware, pak)
+        Progress::boot(image, game, profile, hardware, paks)
+    }
+
+    fn cartridge_bytes(save: u8) -> Vec<u8> {
+        let mut bytes =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', save]);
+        bytes[0x10..0x14].copy_from_slice(&8u32.to_be_bytes());
+        bytes.extend_from_slice(&0x1000_ffff_0000_0000u64.to_be_bytes());
+        bytes
     }
 
     struct Scratch(PathBuf);
@@ -258,11 +330,7 @@ mod tests {
         let v64 = scratch.0.join("alias.v64");
         // The redistributable libdragon compatibility IPL3 with a 32 KiB
         // SRAM header. The guest need not run to test save-file ownership.
-        let mut bytes =
-            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
-        bytes[0x3c..0x40].copy_from_slice(b"EDE\x30");
-        bytes[0x10..0x14].copy_from_slice(&8u32.to_be_bytes());
-        bytes.extend_from_slice(&0x1000_ffff_0000_0000u64.to_be_bytes());
+        let mut bytes = cartridge_bytes(0x30);
         fs::write(&z64, &bytes).unwrap();
         for pair in bytes.as_chunks_mut::<2>().0 {
             pair.reverse();
@@ -274,11 +342,11 @@ mod tests {
             expansion_pak: true,
             ..standard
         };
-        let (_, owned) = boot(&z64, &profile, standard, PakChoice::NoPak).unwrap();
+        let (_, owned) = boot(&z64, &profile, standard, NO_PAKS).unwrap();
         let owned = owned.cartridge.unwrap();
         let save = owned.path.clone();
         assert!(matches!(
-            boot(&v64, &profile, expanded, PakChoice::NoPak),
+            boot(&v64, &profile, expanded, NO_PAKS),
             Err(Problem::GameInUse)
         ));
         drop(owned);
@@ -286,7 +354,7 @@ mod tests {
         // A malformed existing file must survive an unsuccessful boot.
         fs::write(&save, b"original").unwrap();
         assert!(matches!(
-            boot(&v64, &profile, expanded, PakChoice::NoPak),
+            boot(&v64, &profile, expanded, NO_PAKS),
             Err(Problem::ReadSave)
         ));
         assert_eq!(fs::read(&save).unwrap(), b"original");
@@ -295,7 +363,7 @@ mod tests {
         // alias, through the same session and save board.
         let expected = vec![0x55; 32 * 1024];
         fs::write(&save, &expected).unwrap();
-        let (session, alias) = boot(&v64, &profile, expanded, PakChoice::NoPak).unwrap();
+        let (session, alias) = boot(&v64, &profile, expanded, NO_PAKS).unwrap();
         assert_eq!(alias.cartridge.unwrap().path, save);
         assert!(session.hardware().expansion_pak);
         assert_eq!(session.save(), Some(expected.as_slice()));
@@ -305,11 +373,11 @@ mod tests {
         let mut original = fs::read(&z64).unwrap();
         original.resize(32 * 1024, 0);
         fs::write(&z64, &original).unwrap();
-        let (_, owned) = boot(&z64, &profile, standard, PakChoice::NoPak).unwrap();
+        let (_, owned) = boot(&z64, &profile, standard, NO_PAKS).unwrap();
         let save = owned.cartridge.unwrap().path.clone();
         fs::hard_link(&z64, &save).unwrap();
         assert!(matches!(
-            boot(&z64, &profile, standard, PakChoice::NoPak),
+            boot(&z64, &profile, standard, NO_PAKS),
             Err(Problem::ReadSave)
         ));
         assert!(fs::read(&z64).unwrap() == original);
@@ -318,7 +386,7 @@ mod tests {
             fs::remove_file(&save).unwrap();
             std::os::unix::fs::symlink(&z64, &save).unwrap();
             assert!(matches!(
-                boot(&z64, &profile, standard, PakChoice::NoPak),
+                boot(&z64, &profile, standard, NO_PAKS),
                 Err(Problem::ReadSave)
             ));
             assert!(fs::read(&z64).unwrap() == original);
@@ -331,11 +399,7 @@ mod tests {
         let game = scratch.0.join("game.z64");
         let other_game = scratch.0.join("other.z64");
         let profile = scratch.0.join("profile");
-        let mut bytes =
-            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
-        bytes[0x3c..0x40].copy_from_slice(b"EDE\x00");
-        bytes[0x10..0x14].copy_from_slice(&8u32.to_be_bytes());
-        bytes.extend_from_slice(&0x1000_ffff_0000_0000u64.to_be_bytes());
+        let mut bytes = cartridge_bytes(0x00);
         bytes.resize(CONTROLLER_PAK_BYTES, 0);
         fs::write(&game, &bytes).unwrap();
         *bytes.last_mut().unwrap() = 1;
@@ -345,29 +409,29 @@ mod tests {
         fs::write(&path, b"keep this malformed card").unwrap();
         let hardware = LaunchHardware::default();
         assert!(matches!(
-            boot(&game, &profile, hardware, PakChoice::Controller),
+            boot(&game, &profile, hardware, FIRST_PAK),
             Err(Problem::ReadControllerPak)
         ));
         assert_eq!(fs::read(&path).unwrap(), b"keep this malformed card");
 
         let expected = [0x71; CONTROLLER_PAK_BYTES];
         fs::write(&path, expected).unwrap();
-        let (session, owner) = boot(&game, &profile, hardware, PakChoice::Controller).unwrap();
+        let (session, owner) = boot(&game, &profile, hardware, FIRST_PAK).unwrap();
         assert!(session.save().is_none());
         assert_eq!(session.controller_pak(), Some(&expected));
         assert!(matches!(
-            boot(&other_game, &profile, hardware, PakChoice::Controller),
+            boot(&other_game, &profile, hardware, FIRST_PAK),
             Err(Problem::ControllerPakInUse)
         ));
         drop(owner);
-        let (reopened, _) = boot(&other_game, &profile, hardware, PakChoice::Controller).unwrap();
+        let (reopened, _) = boot(&other_game, &profile, hardware, FIRST_PAK).unwrap();
         assert_eq!(reopened.controller_pak(), Some(&expected));
 
         fs::remove_file(&path).unwrap();
         fs::hard_link(&game, &path).unwrap();
         let game_bytes = fs::read(&game).unwrap();
         assert!(matches!(
-            boot(&game, &profile, hardware, PakChoice::Controller),
+            boot(&game, &profile, hardware, FIRST_PAK),
             Err(Problem::ReadSave)
         ));
         assert_eq!(fs::read(&game).unwrap(), game_bytes);
@@ -382,24 +446,226 @@ mod tests {
             fs::remove_file(&path).unwrap();
             symlink(&unrelated, &path).unwrap();
             assert!(matches!(
-                boot(&game, &profile, hardware, PakChoice::Controller),
+                boot(&game, &profile, hardware, FIRST_PAK),
                 Err(Problem::ReadControllerPak)
             ));
             assert_eq!(fs::read(&unrelated).unwrap(), original);
 
             fs::remove_file(&path).unwrap();
             fs::write(&path, expected).unwrap();
-            let (_, mut owner) = boot(&game, &profile, hardware, PakChoice::Controller).unwrap();
+            let (_, mut owner) = boot(&game, &profile, hardware, FIRST_PAK).unwrap();
             fs::remove_file(&path).unwrap();
             symlink(&unrelated, &path).unwrap();
             let mut pending = expected;
             pending[0x7fe0] += 1;
             assert!(matches!(
-                owner.controller_pak.as_mut().unwrap().sync(Some(&pending)),
+                owner.controller_paks[0]
+                    .as_mut()
+                    .unwrap()
+                    .sync(Some(&pending)),
                 Err(WriteStateError::BeforeReplacement(_))
             ));
             assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
             assert_eq!(fs::read(&unrelated).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn extra_pak_owners_are_independent_and_released_after_contention() {
+        use PakChoice::{Controller, NoPak, Rumble};
+
+        let scratch = scratch("extra-pak-owners");
+        let game = scratch.0.join("game.z64");
+        // Increment the last block through Joybus channel 3, then loop.
+        let mut code = guest::count_pak(3, 0xe00, 0xf00);
+        code.extend([0x1000_ffff, 0]);
+        code.resize((0xe00 - 0x400) / 4, 0);
+        code.extend(guest::pak_counter_frames(3));
+        let mut image = guest::rom(code);
+        image[0x3f] = 0; // no cartridge save competing for the lock
+        fs::write(&game, image).unwrap();
+        let profile = scratch.0.join("profile");
+        let hardware = LaunchHardware::default();
+        let (first, _first_owner) = boot(
+            &game,
+            &profile,
+            hardware,
+            [Controller, Rumble, NoPak, NoPak],
+        )
+        .unwrap();
+        let fourth_pak = [NoPak, NoPak, Rumble, Controller];
+        let (mut fourth, mut fourth_owner) = boot(&game, &profile, hardware, fourth_pak).unwrap();
+        let zeroed = [0; CONTROLLER_PAK_BYTES];
+        assert_eq!(first.controller_pak(), Some(&zeroed));
+        assert_eq!(first.extra_rumble(1), Some(false));
+        assert!(first.extra_controller_pak(3).is_none());
+        assert!(fourth.controller_pak().is_none());
+        assert_eq!(fourth.extra_rumble(2), Some(false));
+        assert_eq!(fourth.extra_controller_pak(3), Some(&zeroed));
+        fourth_owner.sync(&fourth).unwrap();
+        assert!(!profile.join("paks/controller-4.mpk").exists());
+        assert!(!profile.join("paks/controller-2.lock").exists());
+        assert!(!profile.join("paks/controller-3.lock").exists());
+
+        assert!(matches!(
+            boot(
+                &game,
+                &profile,
+                hardware,
+                [NoPak, Controller, Controller, Controller]
+            ),
+            Err(Problem::ControllerPakInUse)
+        ));
+        let (second_and_third, _owner) = boot(
+            &game,
+            &profile,
+            hardware,
+            [NoPak, Controller, Controller, NoPak],
+        )
+        .unwrap();
+        assert_eq!(second_and_third.extra_controller_pak(1), Some(&zeroed));
+        assert_eq!(second_and_third.extra_controller_pak(2), Some(&zeroed));
+        assert!(!profile.join("paks/controller-2.mpk").exists());
+        assert!(!profile.join("paks/controller-3.mpk").exists());
+
+        let snapshot = fourth.snapshot().unwrap();
+        assert!(!changed_paks(&fourth, &snapshot));
+        let mut updated = [0; CONTROLLER_PAK_BYTES];
+        updated[0x7fe0] = 1;
+        for _ in 0..4 {
+            let neutral = pinch64_core::ControllerState::default();
+            let field = fourth.run_field_with_controllers(neutral, [None, None, Some(neutral)]);
+            assert!(
+                !matches!(field, pinch64_host::CartridgeField::Halted(_)),
+                "{field:?}"
+            );
+            if changed_paks(&fourth, &snapshot) {
+                break;
+            }
+        }
+        assert!(changed_paks(&fourth, &snapshot));
+        fourth_owner.sync(&fourth).unwrap();
+        assert_eq!(
+            fs::read(profile.join("paks/controller-4.mpk")).unwrap(),
+            updated
+        );
+        drop(fourth_owner);
+        let (fourth, _fourth_owner) = boot(&game, &profile, hardware, fourth_pak).unwrap();
+        assert_eq!(fourth.extra_controller_pak(3), Some(&updated));
+    }
+
+    #[test]
+    fn extra_pak_data_and_lock_aliases_are_rejected_before_opening_any_media() {
+        let scratch = scratch("extra-pak-aliases");
+        let game = scratch.0.join("game.z64");
+        let original_game = cartridge_bytes(0x30);
+        fs::write(&game, &original_game).unwrap();
+        let profile = scratch.0.join("profile");
+        let paks = profile.join("paks");
+        fs::create_dir_all(&paks).unwrap();
+        let second = paks.join("controller-2.mpk");
+        let second_bytes = [0x57; CONTROLLER_PAK_BYTES];
+        fs::write(&second, second_bytes).unwrap();
+        let fourth = paks.join("controller-4.mpk");
+        let fourth_lock = paks.join("controller-4.lock");
+        let hardware = LaunchHardware::default();
+
+        for (source, alias) in [
+            (&second, &fourth),
+            (&second, &fourth_lock),
+            (&game, &fourth_lock),
+        ] {
+            fs::hard_link(source, alias).unwrap();
+            assert!(matches!(
+                boot(&game, &profile, hardware, ALL_PAKS),
+                Err(Problem::ReadSave)
+            ));
+            assert!(!profile.join("saves").exists());
+            assert!(!paks.join("controller-1.lock").exists());
+            assert_eq!(fs::read(&second).unwrap(), second_bytes);
+            assert_eq!(fs::read(&game).unwrap(), original_game);
+            fs::remove_file(alias).unwrap();
+        }
+
+        fs::create_dir(&fourth_lock).unwrap();
+        assert!(matches!(
+            boot(&game, &profile, hardware, ALL_PAKS),
+            Err(Problem::ReadControllerPak)
+        ));
+        assert!(!profile.join("saves").exists());
+        assert!(!paks.join("controller-1.lock").exists());
+        assert!(fourth_lock.is_dir());
+    }
+
+    #[test]
+    fn sync_saves_each_changed_medium_and_retries_failed_writes() {
+        let scratch = scratch("extra-pak-sync");
+        let game = scratch.0.join("game.z64");
+        fs::write(&game, cartridge_bytes(0x30)).unwrap();
+        let profile = scratch.0.join("profile");
+        let hardware = LaunchHardware::default();
+        let (mut session, mut progress) = boot(&game, &profile, hardware, ALL_PAKS).unwrap();
+        let save_path = progress.cartridge.as_ref().unwrap().path.clone();
+        let pak_paths = [
+            profile.join("paks/controller-1.mpk"),
+            profile.join("paks/controller-2.mpk"),
+            profile.join("paks/controller-3.mpk"),
+            profile.join("paks/controller-4.mpk"),
+        ];
+        progress.sync(&session).unwrap();
+        assert!(!save_path.exists());
+        assert!(pak_paths.iter().all(|path| !path.exists()));
+
+        let cart_bytes = vec![0xe1; 32 * 1024];
+        session
+            .reset_with_save(cart_bytes.clone().into_boxed_slice())
+            .unwrap();
+        let cards = [0x41, 0x42, 0x43, 0x44];
+        session.reset_with_controller_pak(Box::new([cards[0]; CONTROLLER_PAK_BYTES]));
+        for (port, &byte) in cards.iter().enumerate().skip(1) {
+            assert!(session.set_extra_accessory(
+                port,
+                Some(Accessory::ControllerPak(Box::new(
+                    [byte; CONTROLLER_PAK_BYTES]
+                )))
+            ));
+        }
+
+        // Both failures must leave the other Pak files available and current.
+        fs::create_dir(&save_path).unwrap();
+        fs::create_dir(&pak_paths[2]).unwrap();
+        assert!(matches!(
+            progress.sync(&session),
+            Err(WriteStateError::BeforeReplacement(_))
+        ));
+        for port in [0, 1, 3] {
+            assert_eq!(
+                fs::read(&pak_paths[port]).unwrap(),
+                [cards[port]; CONTROLLER_PAK_BYTES]
+            );
+        }
+
+        fs::remove_dir(&save_path).unwrap();
+        fs::remove_dir(&pak_paths[2]).unwrap();
+        progress.sync(&session).unwrap();
+        assert_eq!(fs::read(&save_path).unwrap(), cart_bytes);
+        assert_eq!(
+            fs::read(&pak_paths[2]).unwrap(),
+            [cards[2]; CONTROLLER_PAK_BYTES]
+        );
+        drop(progress);
+
+        let (reopened, _progress) = boot(&game, &profile, hardware, ALL_PAKS).unwrap();
+        assert_eq!(reopened.save(), Some(cart_bytes.as_slice()));
+        assert_eq!(
+            reopened.controller_pak(),
+            Some(&[cards[0]; CONTROLLER_PAK_BYTES])
+        );
+        for (port, &byte) in cards.iter().enumerate().skip(1) {
+            assert_eq!(
+                reopened.extra_controller_pak(port),
+                Some(&[byte; CONTROLLER_PAK_BYTES])
+            );
         }
     }
 }

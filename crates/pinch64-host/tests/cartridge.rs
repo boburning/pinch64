@@ -2411,6 +2411,47 @@ fn ports_2_to_4_keep_their_accessories_across_resets() {
     assert_eq!(session.extra_rumble(1), Some(false));
 }
 
+#[test]
+fn snapshot_keeps_each_extra_controller_paks_contents() {
+    let guest = Guest::default().video().idle();
+    let pak = |byte| Box::new([byte; CONTROLLER_PAK_BYTES]);
+    let mut session = CartridgeSession::boot_with_controller_pak(
+        guest.image(),
+        None,
+        LaunchHardware::default(),
+        pak(0x10),
+    )
+    .unwrap();
+    let contents = [pak(0x21), pak(0x32), pak(0x43)];
+    for (index, bytes) in contents.iter().enumerate() {
+        assert!(
+            session.set_extra_accessory(index + 1, Some(Accessory::ControllerPak(bytes.clone())))
+        );
+    }
+    let snapshot = session.snapshot().unwrap();
+
+    let replacement = pak(0x54);
+    assert!(session.set_extra_accessory(1, Some(Accessory::ControllerPak(replacement.clone()))));
+    assert!(session.set_extra_accessory(2, None));
+    assert!(session.set_extra_accessory(3, Some(Accessory::RumblePak)));
+    let later_snapshot = session.snapshot().unwrap();
+
+    for (index, bytes) in contents.iter().enumerate() {
+        assert_eq!(
+            snapshot.extra_controller_pak(index + 1),
+            Some(bytes.as_ref())
+        );
+    }
+    assert_eq!(snapshot.extra_controller_pak(0), None);
+    assert_eq!(snapshot.extra_controller_pak(4), None);
+    assert_eq!(
+        later_snapshot.extra_controller_pak(1),
+        Some(replacement.as_ref())
+    );
+    assert_eq!(later_snapshot.extra_controller_pak(2), None);
+    assert_eq!(later_snapshot.extra_controller_pak(3), None);
+}
+
 /// An MBC5 Game Boy cartridge with 32 KiB of ROM and 8 KiB of
 /// battery-backed RAM holding `fill`.
 fn game_boy(fill: u8) -> GameBoyCartridge {

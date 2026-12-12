@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -114,19 +115,27 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             std::size_t(graphicsApi) < graphicsNames.size() ? graphicsNames[graphicsApi] : "unknown")},
         {QStringLiteral("configured_guest_renderer"), QStringLiteral("parallel-rdp-vulkan")},
     };
+    const auto accessories = [](const QList<int> &paks) {
+        QJsonArray names;
+        for (int pak : paks)
+            names.append(QString::fromLatin1(QMetaEnum::fromType<PakChoice>().valueToKey(pak)));
+        return names;
+    };
     QJsonObject session{
+        {QStringLiteral("requested_paks"), accessories(requestedPaks())},
         {QStringLiteral("phase"), QString::fromLatin1(QMetaEnum::fromType<Phase>().valueToKey(phase()))},
         {QStringLiteral("requested_memory_mib"), expansionRequested() ? 8 : 4},
-        {QStringLiteral("requested_controller_pak"), requestedPak() == ControllerPak},
-        {QStringLiteral("requested_rumble_pak"), requestedPak() == RumblePak},
+        {QStringLiteral("requested_controller_pak"), requestedPaks().first() == ControllerPak},
+        {QStringLiteral("requested_rumble_pak"), requestedPaks().first() == RumblePak},
         {QStringLiteral("save_blocked"), saveBlocked()},
         {QStringLiteral("primary_controller_pause"), controllerPauseAvailable()},
     };
     if (phase() != Home) {
+        session.insert(QStringLiteral("active_paks"), accessories(installedPaks()));
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
         session.insert(QStringLiteral("cartridge_save"), cartridgeSave());
-        session.insert(QStringLiteral("active_controller_pak"), installedPak() == ControllerPak);
-        session.insert(QStringLiteral("active_rumble_pak"), installedPak() == RumblePak);
+        session.insert(QStringLiteral("active_controller_pak"), installedPaks().first() == ControllerPak);
+        session.insert(QStringLiteral("active_rumble_pak"), installedPaks().first() == RumblePak);
         session.insert(QStringLiteral("temporary_state"), QString::fromLatin1(
             QMetaEnum::fromType<StateResult>().valueToKey(stateResult())));
     }
@@ -247,10 +256,20 @@ void PlayerModel::setExpansionRequested(bool requested)
     }
 }
 
-void PlayerModel::setRequestedPak(PakChoice requested)
+QList<int> PlayerModel::requestedPaks() const
 {
-    if (m_player) {
-        pinch_player_pak(m_player.get(), static_cast<std::uint32_t>(requested));
+    return {std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks)};
+}
+
+QList<int> PlayerModel::installedPaks() const
+{
+    return {std::begin(m_view.installedPaks), std::end(m_view.installedPaks)};
+}
+
+void PlayerModel::setRequestedPak(int port, PakChoice requested)
+{
+    if (m_player && port >= 0 && port < 4) {
+        pinch_player_pak(m_player.get(), std::size_t(port), static_cast<std::uint32_t>(requested));
         poll(false);
     }
 }
@@ -396,8 +415,8 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.expansionRequested != old.expansionRequested
         || m_view.expansionActive != old.expansionActive
         || m_view.cartridgeSave != old.cartridgeSave
-        || m_view.requestedPak != old.requestedPak
-        || m_view.installedPak != old.installedPak
+        || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
+        || !std::equal(std::begin(m_view.installedPaks), std::end(m_view.installedPaks), std::begin(old.installedPaks))
         || m_view.hasState != old.hasState || m_view.stateResult != old.stateResult)
         emit statusChanged();
     if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)

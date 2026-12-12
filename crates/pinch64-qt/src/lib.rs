@@ -110,14 +110,14 @@ extern "C" fn pinch_player_expansion_pak(player: &mut Player, requested: bool) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn pinch_player_pak(player: &mut Player, requested: u32) {
+extern "C" fn pinch_player_pak(player: &mut Player, port: usize, requested: u32) {
     let requested = match requested {
         0 => player::PakChoice::NoPak,
         1 => player::PakChoice::Controller,
         2 => player::PakChoice::Rumble,
         _ => return,
     };
-    player.set_pak(requested);
+    player.set_pak(port, requested);
 }
 
 #[unsafe(no_mangle)]

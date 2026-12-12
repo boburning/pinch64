@@ -270,7 +270,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(zip.readAll(), originalZip);
     zip.close();
     QVERIFY(!player.expansionActive());
-    QCOMPARE(player.installedPak(), PlayerModel::NoPak);
+    QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
     QVERIFY(player.cartridgeSave());
     auto *view = item(window, "gameView");
     QVERIFY(view);
@@ -513,21 +513,34 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(expansion->hasActiveFocus());
     QTest::keyClick(window, Qt::Key_Space);
     QTRY_VERIFY(player.expansionRequested());
-    auto *pakChoice = item(window, "controllerPakChoice");
+    auto *pakChoice = item(window, "controllerPakChoice1");
     QVERIFY(pakChoice && pakChoice->isVisible() && pakChoice->isEnabled());
     QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(pakChoice->hasActiveFocus());
     QTRY_VERIFY(pakChoice->mapRectToScene(pakChoice->boundingRect()).right() <= window->width());
     QTRY_VERIFY(pakChoice->mapRectToScene(pakChoice->boundingRect()).bottom() <= window->height());
     QTest::keyClick(window, Qt::Key_Down);
-    QTRY_COMPARE(player.requestedPak(), PlayerModel::ControllerPak);
+    QTRY_COMPARE(player.requestedPaks().first(), PlayerModel::ControllerPak);
+    // Follow the actual setup controls across the compact scroll area.
+    for (int port = 1; port < 4; ++port) {
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_COMPARE(window->activeFocusItem()->objectName(),
+                     QStringLiteral("controllerPakChoice%1").arg(port + 1));
+        QTest::keyClick(window, Qt::Key_Down);
+        if (port == 2)
+            QTest::keyClick(window, Qt::Key_Down);
+    }
+    const QList<int> configured{1, 1, 2, 1};
+    QTRY_COMPARE(player.requestedPaks(), configured);
     QVERIFY(window->setProperty("font", originalFont));
     window->resize(640, 440);
     player.openGame(fixture);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     QVERIFY(player.expansionActive());
     QVERIFY(player.cartridgeSave());
-    QCOMPARE(player.installedPak(), PlayerModel::ControllerPak);
+    QCOMPARE(player.installedPaks(), configured);
+    player.setRequestedPak(1, PlayerModel::NoPak);
+    QCOMPARE(player.requestedPaks(), configured);
     const auto readPak = [&] {
         QFile pak(profile.filePath(QStringLiteral("paks/controller-1.mpk")));
         return pak.open(QIODevice::ReadOnly) ? pak.readAll() : QByteArray{};
@@ -628,10 +641,10 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(pakChoice->isVisible() && pakChoice->isEnabled());
     pakChoice->forceActiveFocus(Qt::TabFocusReason);
     QTest::keyClick(window, Qt::Key_Down);
-    QTRY_COMPARE(player.requestedPak(), PlayerModel::RumblePak);
+    QTRY_COMPARE(player.requestedPaks().first(), PlayerModel::RumblePak);
     player.openGame(fixture);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
-    QCOMPARE(player.installedPak(), PlayerModel::RumblePak);
+    QCOMPARE(player.installedPaks().first(), PlayerModel::RumblePak);
     QTRY_VERIFY(view->hasActiveFocus());
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);

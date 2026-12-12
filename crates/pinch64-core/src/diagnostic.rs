@@ -111,6 +111,14 @@ impl Snapshot {
         self.cartridge_si.as_ref()?.controller_pak_contents()
     }
 
+    /// The checkpoint's Controller Pak bytes in port 2, 3 or 4 (`port` 1–3),
+    /// or `None` without one.
+    pub fn extra_controller_pak(&self, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.cartridge_si
+            .as_ref()?
+            .extra_controller_pak_contents(port)
+    }
+
     /// RDP state to rebuild a renderer for this checkpoint, when the snapshot
     /// has a command interface and no submission awaiting host output.
     pub fn rdp_state(&self) -> Option<crate::RdpStateRecord<'_>> {

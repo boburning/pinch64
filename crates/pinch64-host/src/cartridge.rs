@@ -149,6 +149,12 @@ impl CartridgeSnapshot {
         self.machine.cartridge_controller_pak()
     }
 
+    /// Committed bytes of the Controller Pak in port 2, 3 or 4 (`port` 1–3)
+    /// included in the checkpoint, or `None` without one.
+    pub fn extra_controller_pak(&self, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.machine.extra_controller_pak(port)
+    }
+
     fn rendered(&self) -> bool {
         #[cfg(feature = "rdp")]
         {

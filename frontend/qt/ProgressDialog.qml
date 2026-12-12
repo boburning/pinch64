@@ -45,8 +45,8 @@ Dialog {
         spacing: Theme.space
         Label {
             Layout.fillWidth: true
-            visible: progressDialog.player.installedPak === PlayerModel.ControllerPak
-            text: qsTr("Controller 1’s Pak is shared across games in this profile. Initialize a new Pak from the game if asked.")
+            visible: progressDialog.player.installedPaks.includes(PlayerModel.ControllerPak)
+            text: qsTr("Each controller’s memory card is shared across games in this profile. Initialize new cards from the game if asked.")
             color: Theme.secondary
             wrapMode: Text.WordWrap
         }
