@@ -90,7 +90,9 @@ impl Machine {
         self.idle_hint = false;
         // Native code reaches cached RDRAM without these checks.
         self.rdp_defer_active = self.rdp_deferral && !NATIVE;
-        if NATIVE {
+        if !self.rdp_defer_active {
+            // Without deferral no access checks a footprint, so output an
+            // earlier request deferred is published before anything runs.
             self.publish_rdp_output();
         }
         let exit = loop {

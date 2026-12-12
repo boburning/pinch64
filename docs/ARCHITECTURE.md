@@ -2303,8 +2303,11 @@ submissions join the same deferred batch and extend its footprint, unless
 they read pages the batch writes: paraLLEl-RDP checks such feedback only
 against declared image bases, so that DPC write is refused, the batch is
 published, and the write retries after publication. Writes to pages the
-batch reads are split the same way as a margin. Feedback within one DPC
-write is unchanged and behaves as under immediate publication. Every
+batch reads are split the same way as a margin, and so are draws whose
+color image lies on pages the batch uses as depth, or the reverse: a pass
+keeps the two apart unless their raw bases are equal, so a wrapped alias
+would read stale bytes. Feedback within one DPC write is unchanged and
+behaves as under immediate publication. Every
 guest access to RDRAM checks the footprint before it has an effect:
 instruction and data cache fills and victim writes, uncached loads and
 stores, cache operations, DPC command fetches, and RDRAM and RI register
@@ -2327,8 +2330,8 @@ test writes refuse it. State digests taken while output is deferred are
 comparable only with each other.
 A renderer failure surfaces at the batch's publication rather than at the
 submission, so the host halts after any audio, IS-Viewer text or save writes
-the guest produced in between. The native engine does not defer and
-publishes on entry.
+the guest produced in between. Any request without deferral, including
+every native one, publishes deferred output on entry.
 
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,

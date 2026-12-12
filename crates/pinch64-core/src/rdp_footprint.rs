@@ -67,8 +67,8 @@ impl ImageRegisters {
             0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
                 if let Some((address, width, bytes)) = self.color {
                     let pixels = u64::from(width) * (u64::from(self.scissor_yh >> 2) + 1);
-                    footprint.add(Access::Write, u64::from(address), pixels * u64::from(bytes));
-                    footprint.add(Access::Write, u64::from(self.depth), pixels * 2);
+                    footprint.add_image(false, u64::from(address), pixels * u64::from(bytes));
+                    footprint.add_image(true, u64::from(self.depth), pixels * 2);
                 }
             }
             0x30 | 0x33 | 0x34 => {
@@ -121,6 +121,10 @@ pub(crate) struct RdpFootprint {
     ram_bytes: usize,
     read: Vec<u64>,
     write: Vec<u64>,
+    /// Write pages of color images and of depth images, which draws also
+    /// read.
+    color: Vec<u64>,
+    depth: Vec<u64>,
 }
 
 impl RdpFootprint {
@@ -130,6 +134,8 @@ impl RdpFootprint {
             ram_bytes,
             read: vec![0; words],
             write: vec![0; words],
+            color: vec![0; words],
+            depth: vec![0; words],
         }
     }
 
@@ -139,26 +145,22 @@ impl RdpFootprint {
 
     /// Add `bytes` from `address`, wrapping at the RDRAM size.
     fn add(&mut self, access: Access, address: u64, bytes: u64) {
-        if bytes == 0 || self.ram_bytes == 0 {
-            return;
-        }
-        let ram = self.ram_bytes as u64;
         let pages = match access {
             Access::Read => &mut self.read,
             Access::Write => &mut self.write,
         };
-        if bytes >= ram {
-            set_pages(pages, 0..self.ram_bytes);
-            return;
-        }
-        let start = address % ram;
-        let end = start + bytes;
-        if end > ram {
-            set_pages(pages, start as usize..self.ram_bytes);
-            set_pages(pages, 0..(end - ram) as usize);
+        mark(pages, self.ram_bytes, address, bytes);
+    }
+
+    /// Add a draw's color (or `depth`) image, which it reads and writes.
+    fn add_image(&mut self, depth: bool, address: u64, bytes: u64) {
+        self.add(Access::Write, address, bytes);
+        let pages = if depth {
+            &mut self.depth
         } else {
-            set_pages(pages, start as usize..end as usize);
-        }
+            &mut self.color
+        };
+        mark(pages, self.ram_bytes, address, bytes);
     }
 
     /// Whether a guest `access` to the RAM bytes `range` would observe or
@@ -193,14 +195,19 @@ impl RdpFootprint {
             || end > SPACE && self.blocks(&(0..to_usize(end - SPACE)), access)
     }
 
-    /// Whether `later` commands, in a separate submission, read pages these
-    /// commands write, or write pages they read. The renderer checks a read
-    /// of earlier output only against declared image bases, so the two must
-    /// not share a publication. The reverse direction is ordered by the
-    /// renderer today and is split only as a margin.
+    /// Whether `later` commands, in a separate submission, depend on these
+    /// in a way the renderer orders only across publications: they read
+    /// pages these write (it checks texture feedback only against declared
+    /// bases), or use a color image on pages these use as depth or the
+    /// reverse (a pass keeps the two separately unless their raw bases are
+    /// equal, so a wrapped alias reads stale bytes). Writes to pages these
+    /// read are split too, as a margin.
     pub(crate) fn feeds(&self, later: &Self) -> bool {
         let meets = |a: &[u64], b: &[u64]| a.iter().zip(b).any(|(a, b)| a & b != 0);
-        meets(&self.write, &later.read) || meets(&self.read, &later.write)
+        meets(&self.write, &later.read)
+            || meets(&self.read, &later.write)
+            || meets(&self.color, &later.depth)
+            || meets(&self.depth, &later.color)
     }
 
     /// Add the pages `other` touches.
@@ -208,6 +215,8 @@ impl RdpFootprint {
         for (pages, more) in [
             (&mut self.read, &other.read),
             (&mut self.write, &other.write),
+            (&mut self.color, &other.color),
+            (&mut self.depth, &other.depth),
         ] {
             for (page, more) in pages.iter_mut().zip(more) {
                 *page |= more;
@@ -221,6 +230,26 @@ impl RdpFootprint {
             || range.end <= self.ram_bytes
                 && (range.start / WRITTEN_PAGE_BYTES..=(range.end - 1) / WRITTEN_PAGE_BYTES)
                     .all(|page| self.write[page / 64] & 1 << (page % 64) != 0)
+    }
+}
+
+/// Mark the pages of `bytes` from `address`, wrapping at `ram_bytes`.
+fn mark(pages: &mut [u64], ram_bytes: usize, address: u64, bytes: u64) {
+    if bytes == 0 || ram_bytes == 0 {
+        return;
+    }
+    let ram = ram_bytes as u64;
+    if bytes >= ram {
+        set_pages(pages, 0..ram_bytes);
+        return;
+    }
+    let start = address % ram;
+    let end = start + bytes;
+    if end > ram {
+        set_pages(pages, start as usize..ram_bytes);
+        set_pages(pages, 0..(end - ram) as usize);
+    } else {
+        set_pages(pages, start as usize..end as usize);
     }
 }
 
@@ -410,6 +439,32 @@ mod tests {
         assert!(!draw.feeds(&draw.clone()), "draws after draws are ordered");
         draw.extend(&elsewhere);
         assert!(draw.blocks(&(0x30_0000..0x30_0001), Access::Write));
+    }
+
+    /// A depth image that wraps onto an earlier color image, or the reverse,
+    /// needs a publication between the draws; the same images do not.
+    #[test]
+    fn color_and_depth_aliases_across_draws_are_feedback() {
+        let draw = |color: u32, depth: u32| {
+            let mut footprint = RdpFootprint::new(4 * MIB);
+            let mut registers = ImageRegisters::default();
+            observe(
+                &mut registers,
+                &mut footprint,
+                &[
+                    [0x3f10_013f, color],
+                    [0x3e00_0000, depth],
+                    [0x2d00_0000, 0x0000_03c0],
+                    [0x3600_0000, 0],
+                ],
+            );
+            footprint
+        };
+        let first = draw(0x10_0000, 0x20_0000);
+        assert!(!first.feeds(&draw(0x10_0000, 0x20_0000)));
+        // Depth at 5 MiB wraps onto the 4 MiB RDRAM's color image.
+        assert!(first.feeds(&draw(0x30_0000, 0x50_0000)));
+        assert!(first.feeds(&draw(0x20_0000, 0x30_0000)));
     }
 
     #[test]

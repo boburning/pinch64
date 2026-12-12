@@ -350,3 +350,27 @@ fn a_load_of_deferred_draw_output_waits_for_it() {
     );
     assert_eq!(deferred.state_digest(), immediate.state_digest());
 }
+
+/// Output deferred by an earlier request is published before a request
+/// without deferral runs anything, since nothing then checks its pages.
+#[test]
+fn disabling_deferral_publishes_deferred_output_first() {
+    let mut p = Program::new();
+    let mut commands = IMAGES.to_vec();
+    commands.push(FILL_RECTANGLE);
+    let end = p.submit(&commands);
+    p.lw(COLOR, 4);
+
+    let mut machine = p.machine(true);
+    let report = run_once(&mut machine, end + 1);
+    assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+    assert!(machine.rdp_output_deferred());
+    machine.set_rdp_deferral(false);
+    assert_eq!(
+        run_once(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 0,
+        }
+    );
+}
