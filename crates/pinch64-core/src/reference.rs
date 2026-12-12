@@ -2592,12 +2592,12 @@ impl Machine {
         value: u64,
     ) -> Result<(), ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
+        let bus_word = PhysicalAddress(mapped.physical.0 & !1);
+        let save = self.cartridge_save.as_ref();
         let cartridge_pio = self.cartridge.is_some()
-            && (Pi::cartridge_pio_word(PhysicalAddress(mapped.physical.0 & !1))
-                || Pi::sram_pio_word(
-                    PhysicalAddress(mapped.physical.0 & !1),
-                    self.cartridge_save.as_ref(),
-                ));
+            && (Pi::cartridge_pio_word(bus_word)
+                || Pi::sram_pio_word(bus_word, save)
+                || Pi::empty_save_pio_word(bus_word, save));
         if WIDTH == 8
             && !mapped.cached
             && (cartridge_pio || self.uses_rcp_word_lanes(mapped.physical))

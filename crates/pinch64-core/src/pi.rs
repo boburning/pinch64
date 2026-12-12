@@ -284,6 +284,8 @@ impl Dma {
 enum PioTarget {
     /// Read-only ROM, or an unpopulated part of its aperture.
     Rom,
+    /// No parallel save chip. A read here can still consume this write.
+    EmptySave,
     Sram(PhysicalAddress),
     IsViewer(PhysicalAddress),
 }
@@ -463,6 +465,15 @@ impl Pi {
         self.pio_write.is_some() && CartridgeImage::in_rom_aperture(address)
     }
 
+    pub(crate) fn empty_save_pio_word(
+        address: PhysicalAddress,
+        save: Option<&ParallelSave>,
+    ) -> bool {
+        // Narrow PIO starts on a halfword boundary. Both halfwords
+        // must be in the empty window, never straddling into ROM.
+        save.is_none() && (SRAM_BASE..=SAVE_WINDOW_END - 4).contains(&address.0)
+    }
+
     pub(crate) fn sram_pio_word(address: PhysicalAddress, save: Option<&ParallelSave>) -> bool {
         matches!(save, Some(ParallelSave::Sram(sram)) if sram_word(address, sram.len()).is_some())
     }
@@ -475,6 +486,8 @@ impl Pi {
     ) -> Option<u32> {
         let transfer = self.pio_write?;
         if Self::cartridge_pio_word(address)
+            || matches!(transfer.target, PioTarget::EmptySave)
+                && Self::empty_save_pio_word(address, save.as_deref())
             || matches!(transfer.target, PioTarget::Sram(_))
                 && Self::sram_pio_word(address, save.as_deref())
         {
@@ -491,7 +504,7 @@ impl Pi {
         is_viewer: Option<&mut IsViewer>,
     ) {
         match transfer.target {
-            PioTarget::Rom => {}
+            PioTarget::Rom | PioTarget::EmptySave => {}
             PioTarget::Sram(address) => {
                 let Some(ParallelSave::Sram(sram)) = save else {
                     unreachable!("accepted SRAM PIO must have a save board");
@@ -573,6 +586,8 @@ impl Pi {
         } = bus;
         let target = if Self::sram_pio_word(physical, save) {
             Some(PioTarget::Sram(physical))
+        } else if Self::empty_save_pio_word(physical, save) {
+            Some(PioTarget::EmptySave)
         } else if has_is_viewer && IsViewer::contains(physical) {
             Some(PioTarget::IsViewer(physical))
         } else {
@@ -948,6 +963,7 @@ impl Pi {
         if let Some(transfer) = self.pio_write {
             match transfer.target {
                 PioTarget::Rom => hash.update(b"PIPW\0"),
+                PioTarget::EmptySave => hash.update(b"PIEW\0"),
                 PioTarget::Sram(address) => {
                     hash.update(b"PISW\0");
                     hash.update(address.0.to_be_bytes());

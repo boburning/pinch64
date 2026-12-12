@@ -1297,6 +1297,18 @@ ROM store retains its cursor across a read of these open-bus windows.
 Byte and halfword loads use the same PI halfword alignment and CPU lane
 selection as ROM loads. EEPROM uses Joybus independently.
 
+With no parallel board, an uncached store whose PI word fits wholly in
+the save window starts a Domain 2 PIO write without a device recipient.
+The usual SysAD lanes, first-write latch, busy flag and cursor apply.
+A data read of a complete PI word in that window can consume this pending
+write, as can the existing ROM and upper cartridge read paths. Once idle,
+the window still answers with the address pattern. This follows the
+[pinned ares PI latch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp#L27-L81)
+for an absent device, with Pinch64's nominal domain timing. It allows
+[libdragon's EverDrive probe](https://github.com/DragonMinded/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/libcart/cart.c#L1069-L1076)
+to run without emulating a flashcart. Stores during active DMA and
+narrow stores straddling into ROM remain unsupported.
+
 The same idle PIO read rule applies when both halfwords of a CPU data
 access are beyond the mounted ROM image in Domain 1, outside an
 attached IS-Viewer board's window. This models the image's decoded bytes and unpopulated
@@ -2496,7 +2508,8 @@ guest tick and the cumulative deadline in half CPU ticks
 Direction 7 appends the initial flash region index (one byte, 0–3).
 Direction 8 appends the starting halfword index (BE u16). The PI cursor
 and domain page size determine subsequent page selections.
-A pending ROM write appends `PIPW` and a zero. A pending SRAM write appends
+A pending ROM write appends `PIPW` and a zero. A pending empty save
+window write appends `PIEW` and a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
 IS-Viewer write appends `PIIW`, a zero and the same address. Each
 appends the latched word (BE u32), its start retirement and its duration
