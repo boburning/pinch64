@@ -162,6 +162,11 @@ impl fmt::Display for Ipl3BootError {
 impl std::error::Error for Ipl3BootError {}
 
 impl Machine {
+    /// The normalized, immutable image currently mounted in this machine.
+    pub fn cartridge_image(&self) -> Option<&Arc<CartridgeImage>> {
+        self.cartridge.as_ref()
+    }
+
     /// Authenticate the IPL3 against each supported CIC and enter it using the
     /// cartridge destination.
     ///
