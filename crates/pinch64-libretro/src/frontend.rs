@@ -1231,9 +1231,9 @@ pub unsafe extern "C" fn retro_run() {
 
 /// Convert a scanout into `pending`. An allocation too small for it is moved
 /// to `retired` rather than freed (see `Frontend::retired`), and the new one
-/// at least doubles. Followed through swaps, each of the two frame buffers
+/// at least doubles. Followed through swaps, each of the three frame buffers
 /// retires allocations totalling at most its current one, so `retired`
-/// totals at most `pending` and `shown` together.
+/// totals at most `pending`, `shown` and `deferred` together.
 fn convert(frame: &VideoFrame, pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32>>) {
     reserve(frame.rgba5551_be.len() / 2, pending, retired);
     host::to_xrgb8888(frame, pending);
@@ -2187,34 +2187,34 @@ mod tests {
             .collect()
     }
 
+    static VIDEO_ENABLED: AtomicBool = AtomicBool::new(false);
+    unsafe extern "C" fn selective_video(command: c_uint, data: *mut c_void) -> bool {
+        if command == sys::RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE {
+            // SAFETY: per-run writable flags, re-enter without a held core lock.
+            unsafe {
+                let _ = retro_serialize_size();
+                data.cast::<sys::retro_av_enable_flags>().write(
+                    if VIDEO_ENABLED.load(Ordering::SeqCst) {
+                        VIDEO
+                    } else {
+                        0
+                    },
+                );
+            }
+            return true;
+        }
+        // SAFETY: forwarding the same frontend request and buffer.
+        unsafe { plain_environment(command, data) }
+    }
+
     #[test]
     fn declined_scanouts_survive_a_refusal_but_not_a_timeline_change() {
-        static ENABLED: AtomicBool = AtomicBool::new(false);
-        unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
-            if command == sys::RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE {
-                // SAFETY: per-run writable flags, re-enter without a held core lock.
-                unsafe {
-                    let _ = retro_serialize_size();
-                    data.cast::<sys::retro_av_enable_flags>().write(
-                        if ENABLED.load(Ordering::SeqCst) {
-                            VIDEO
-                        } else {
-                            0
-                        },
-                    );
-                }
-                return true;
-            }
-            // SAFETY: forwarding the same frontend request and buffer.
-            unsafe { plain_environment(command, data) }
-        }
-
         let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
         let program = delayed_scanouts();
         FRAMES.lock().unwrap().clear();
         // SAFETY: one frontend thread, live image and state buffers for each call.
         unsafe {
-            retro_set_environment(Some(environment));
+            retro_set_environment(Some(selective_video));
             retro_set_video_refresh(Some(recorded_video));
             retro_init();
             let game = sys::retro_game_info {
@@ -2227,7 +2227,7 @@ mod tests {
             let mut state = vec![0; retro_serialize_size()];
             assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
             for action in 0..3 {
-                ENABLED.store(false, Ordering::SeqCst);
+                VIDEO_ENABLED.store(false, Ordering::SeqCst);
                 for _ in 0..12 {
                     retro_run();
                 }
@@ -2237,7 +2237,7 @@ mod tests {
                     1 => retro_reset(),
                     _ => assert!(retro_unserialize(state.as_ptr().cast(), state.len())),
                 }
-                ENABLED.store(true, Ordering::SeqCst);
+                VIDEO_ENABLED.store(true, Ordering::SeqCst);
                 retro_run();
                 let expected = if action == 0 {
                     // The current 800-wide image is refused. Replay the hidden 160-wide one.
@@ -2382,6 +2382,7 @@ mod tests {
     fn a_new_scanout_of_the_same_size_replaces_the_presented_frame() {
         let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
         TOP_LEFT.lock().unwrap().clear();
+        VIDEO_ENABLED.store(true, Ordering::SeqCst);
         let bit = |id: c_uint| 1_u16 << id;
         let run = |held: u16, fields: usize| {
             *HELD.lock().unwrap() = held;
@@ -2394,7 +2395,7 @@ mod tests {
         // SAFETY: a single-threaded test frontend calling the entry points in
         // the documented order with valid arguments.
         unsafe {
-            retro_set_environment(Some(plain_environment));
+            retro_set_environment(Some(selective_video));
             retro_set_video_refresh(Some(top_left_video));
             retro_set_audio_sample_batch(Some(discarded_audio));
             retro_set_input_poll(Some(poll));
@@ -2423,6 +2424,20 @@ mod tests {
             8,
         );
         assert_eq!(second, (false, 320, 240, 0x42_00_84));
+
+        // Repeated hidden frames fit the same allocation. The frontend can
+        // still redraw the delivered pixels until the next enabled callback.
+        let delivered = frontend().shown.as_ptr();
+        let calls = TOP_LEFT.lock().unwrap().len();
+        VIDEO_ENABLED.store(false, Ordering::SeqCst);
+        run(0, 8);
+        assert_eq!(TOP_LEFT.lock().unwrap().len(), calls);
+        {
+            let state = frontend();
+            assert_eq!(state.shown.as_ptr(), delivered);
+            assert_eq!(state.shown[0] & 0x00ff_ffff, second.3);
+            assert_eq!(state.deferred[0] & 0x00ff_ffff, 0);
+        }
         // SAFETY: as above.
         unsafe {
             retro_unload_game();
