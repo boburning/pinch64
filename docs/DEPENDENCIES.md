@@ -464,17 +464,21 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   swap. Load Tile copies aligned, nonwrapping RGBA16 uploads with at least
   two rows, overlapping source spans and packed, disjoint TMEM rows. An odd
   destination row exchanges the two 32-bit words in each group of four
-  texels. Both paths use the pinned renderer's normalized upload descriptor
+  texels. Load TLUT copies one aligned 256-entry RGBA16 palette into the
+  upper half of TMEM, replicating each halfword four times. These paths use
+  the pinned renderer's normalized upload descriptor
   and retain ordinary tile updates and FIFO publication. Each requires
   native scale, imported coherent RDRAM, a coherent TMEM mapping and a
   successful tracked GPU retirement since the last scanout, rebuild or
   unknown work. Other cases use Vulkan.
-  `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE` independently select
-  the two paths. Mode `1` enables the named copy and mode `2` also reports
-  its count at renderer teardown. The default `0` uses Vulkan. Review the
-  normalized upload and retirement conditions on each renderer pin update.
+  `PINCH64_RDP_HOST_BLOCK`, `PINCH64_RDP_HOST_TILE`, and
+  `PINCH64_RDP_HOST_TLUT` select the paths independently. Mode `1` enables
+  the named copy. Mode `2` also reports counts at renderer teardown.
+  The default `0` uses Vulkan. Review the normalized upload and retirement
+  conditions on each renderer pin update.
   [Block patch](../crates/pinch64-rdp/native/host-texture-block.patch) ·
   [Tile patch](../crates/pinch64-rdp/native/host-tile-overlap.patch) ·
+  [TLUT patch](../crates/pinch64-rdp/native/host-full-tlut.patch) ·
   [Granite allocation patch](../crates/pinch64-rdp/native/host-texture-allocation.patch) ·
   [RDP word interleave](https://hcs64.com/files/RDP_COMMANDS.pdf#page=9) ·
   [Vulkan host-write ordering](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-submission-host-writes)

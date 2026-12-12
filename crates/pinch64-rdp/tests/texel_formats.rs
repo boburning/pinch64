@@ -207,6 +207,65 @@ fn ci8_texels_look_up_an_rgba16_palette() {
     );
 }
 
+#[test]
+fn guarded_host_tlut_feeds_later_ci8_draws() {
+    use pinch64_rdp::RDRAM_BASE_BYTES;
+
+    for enabled in [false, true] {
+        let mut rdp = Rdp::new_for_host_tlut_probe(RDRAM_BASE_BYTES, enabled).unwrap();
+        eprintln!("paraLLEl-RDP device: {}", rdp.device());
+        let capable = rdp.host_tlut_probe_stats().unwrap().capable;
+        if enabled && std::env::var_os("PINCH64_RDP_HOST_TLUT_TEST_REQUIRE_CAPABLE").is_some() {
+            assert_eq!(capable, 1, "expected the host palette path to be available");
+        }
+        if std::env::var_os("PINCH64_RDP_HOST_TLUT_TEST_REQUIRE_MIRROR").is_some() {
+            assert!(!rdp.device().rdram_imported, "expected mirrored RDRAM");
+            assert_eq!(capable, 0);
+        }
+        assert!(capable == 0 || (enabled && rdp.device().rdram_imported));
+
+        let palette = load_palette(&mut rdp);
+        let texels = ci8_texels();
+        let loads = load_bytes(&mut rdp, FORMAT_CI, SIZE, &texels);
+
+        // First retire an ordinary shader upload to seed the host-copy proof.
+        submit(&mut rdp, &loads);
+        rdp.flush_commands().unwrap();
+        drop(rdp.tmem().unwrap());
+
+        let before = rdp.host_tlut_probe_stats().unwrap().copied;
+        assert_eq!(before, 0);
+        submit(&mut rdp, &palette);
+        rdp.flush_commands().unwrap();
+        drop(rdp.tmem().unwrap());
+        let after = rdp.host_tlut_probe_stats().unwrap().copied;
+        assert_eq!(after, before + capable, "isolated palette upload");
+
+        // With no upload in the draw pass, the GPU binds ordinary TMEM.
+        draw_and_check(
+            &mut rdp,
+            &[],
+            (FORMAT_CI, SIZE_8, 5),
+            TLUT_RGBA16,
+            |s, t| palette_entry(ci8_index(s, t)),
+        );
+        assert_eq!(rdp.host_tlut_probe_stats().unwrap().copied, after);
+
+        // A later index upload takes the transient TMEM instance path. Its
+        // new indices select different entries from the same upper palette.
+        let changed: Vec<u8> = texels.into_iter().map(|index| index ^ 0x80).collect();
+        let loads = load_bytes(&mut rdp, FORMAT_CI, SIZE, &changed);
+        draw_and_check(
+            &mut rdp,
+            &loads,
+            (FORMAT_CI, SIZE_8, 5),
+            TLUT_RGBA16,
+            |s, t| palette_entry(ci8_index(s, t) ^ 0x80),
+        );
+        assert_eq!(rdp.host_tlut_probe_stats().unwrap().copied, after);
+    }
+}
+
 /// With TLUT type IA 16 the same entries read as intensity (high byte) and
 /// alpha, so every RGB channel shows the entry's high byte.
 #[test]

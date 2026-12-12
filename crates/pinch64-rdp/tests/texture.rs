@@ -562,3 +562,147 @@ fn guarded_host_tile_copies_overlapping_source_rows_into_packed_tmem() {
         assert_eq!(rdp.host_tile_probe_stats().unwrap().1, 2 * copied);
     }
 }
+
+#[test]
+fn guarded_host_tlut_replicates_the_exact_upper_half_and_refuses_other_shapes() {
+    use pinch64_rdp::RDRAM_BASE_BYTES;
+
+    const PALETTE: u32 = TEX + 0x2000;
+    const FIRST_WORD: u32 = 256;
+    const OUTSIDE: u8 = 0x9c;
+    // 260 distinct entries distinguish an aligned palette from one that starts
+    // at the second halfword. The first two colors also name the expected words
+    // across the first little-endian 32-bit allocation boundary.
+    let entries: Vec<u16> = (0..260).map(|index| 0x1234 + index * 0x00a7).collect();
+    let palette: Vec<u8> = entries
+        .iter()
+        .flat_map(|entry| entry.to_be_bytes())
+        .collect();
+
+    for enabled in [false, true] {
+        let mut rdp = Rdp::new_for_host_tlut_probe(RDRAM_BASE_BYTES, enabled).unwrap();
+        eprintln!("paraLLEl-RDP device: {}", rdp.device());
+        let capable = rdp.host_tlut_probe_stats().unwrap().capable;
+        if enabled && std::env::var_os("PINCH64_RDP_HOST_TLUT_TEST_REQUIRE_CAPABLE").is_some() {
+            assert_eq!(capable, 1, "expected actual host palette activation");
+        }
+        if std::env::var_os("PINCH64_RDP_HOST_TLUT_TEST_REQUIRE_MIRROR").is_some() {
+            assert!(
+                !rdp.device().rdram_imported,
+                "expected actual mirrored RDRAM"
+            );
+            assert_eq!(capable, 0);
+        }
+        assert!(capable == 0 || (enabled && rdp.device().rdram_imported));
+        assert_eq!(rdp.host_tlut_probe_stats().unwrap().copied, 0);
+
+        let mut expected = vec![OUTSIDE; TMEM_BYTES];
+        {
+            let mut rdram = rdp.rdram().unwrap();
+            rdram.write(TEX as usize, &expected).unwrap();
+            rdram.write(PALETTE as usize, &palette).unwrap();
+        }
+        // This ordinary shader upload establishes a tracked real fence and a
+        // known sentinel over both TMEM banks.
+        submit(
+            &mut rdp,
+            &[
+                set_texture_image(FORMAT_RGBA, SIZE_16, 1, TEX),
+                set_tile(FORMAT_RGBA, SIZE_16, 0, 0, 0),
+                [0x3300_0000, 0x007f_f000],
+                sync_load(),
+            ],
+        );
+        assert_eq!(rdp.tmem().unwrap(), expected);
+
+        let load_palette = |rdp: &mut Rdp, source, first_word, count: u32, format| {
+            submit(
+                rdp,
+                &[
+                    set_texture_image(FORMAT_RGBA, SIZE_16, 1, source),
+                    set_tile(format, SIZE_4, 0, first_word, 7),
+                    load_tlut(7, 0, 0, px(count - 1), 0),
+                    sync_load(),
+                ],
+            );
+            rdp.flush_commands().unwrap();
+        };
+        // Nintendo Programming Manual §12.4 defines a complete 256-entry
+        // palette as four copies of each 16-bit entry in TMEM's upper 2 KiB.
+        let write_word = |output: &mut [u8], offset: usize, entry: u16| {
+            for lane in output[offset..offset + 8].chunks_exact_mut(2) {
+                lane.copy_from_slice(&entry.to_be_bytes());
+            }
+        };
+        let full_palette = |output: &mut [u8], first_entry: usize| {
+            for (index, &entry) in entries[first_entry..first_entry + 256].iter().enumerate() {
+                write_word(output, 0x800 + 8 * index, entry);
+            }
+        };
+
+        load_palette(&mut rdp, PALETTE, FIRST_WORD, 256, FORMAT_RGBA);
+        full_palette(&mut expected, 0);
+        let tmem = rdp.tmem().unwrap();
+        assert_eq!(tmem, expected);
+        assert_eq!(
+            &tmem[0x800..0x810],
+            &[
+                0x12, 0x34, 0x12, 0x34, 0x12, 0x34, 0x12, 0x34, 0x12, 0xdb, 0x12, 0xdb, 0x12, 0xdb,
+                0x12, 0xdb
+            ]
+        );
+        assert_eq!(rdp.host_tlut_probe_stats().unwrap().copied, capable);
+
+        load_palette(&mut rdp, PALETTE + 2, FIRST_WORD, 256, FORMAT_RGBA);
+        full_palette(&mut expected, 1);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        let stats = rdp.host_tlut_probe_stats().unwrap();
+        assert_eq!(stats.copied, capable);
+        assert_eq!(stats.source_interval, u64::from(enabled));
+
+        // A full table one qword above the canonical base wraps its last
+        // value to lower TMEM in the pinned shader. The guard must refuse it.
+        load_palette(&mut rdp, PALETTE, FIRST_WORD + 1, 256, FORMAT_RGBA);
+        for (index, &entry) in entries[..255].iter().enumerate() {
+            write_word(&mut expected, 0x808 + index * 8, entry);
+        }
+        write_word(&mut expected, 0, entries[255]);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        let stats = rdp.host_tlut_probe_stats().unwrap();
+        assert_eq!(stats.copied, capable);
+        assert_eq!(stats.target_interval, u64::from(enabled));
+
+        // A short palette lands in the upper bank but cannot take this full
+        // table specialization. Its bytes beyond the fourth entry survive.
+        load_palette(&mut rdp, PALETTE + 8, FIRST_WORD, 4, FORMAT_RGBA);
+        for (index, &entry) in entries[4..8].iter().enumerate() {
+            write_word(&mut expected, 0x800 + index * 8, entry);
+        }
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        let stats = rdp.host_tlut_probe_stats().unwrap();
+        assert_eq!(stats.copied, capable);
+        assert_eq!(stats.layout, u64::from(enabled));
+
+        // Scanout invalidates the old retirement epoch. A subsequent normal
+        // retirement permits the canonical I4 load-tile format as well.
+        rdp.scanout().unwrap();
+        load_palette(&mut rdp, PALETTE, FIRST_WORD, 256, FORMAT_I);
+        full_palette(&mut expected, 0);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        let stats = rdp.host_tlut_probe_stats().unwrap();
+        assert_eq!(stats.copied, capable);
+        if enabled {
+            assert!(stats.epoch + stats.context > 0);
+        }
+
+        load_palette(&mut rdp, PALETTE + 8, FIRST_WORD, 256, FORMAT_I);
+        full_palette(&mut expected, 4);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        let stats = rdp.host_tlut_probe_stats().unwrap();
+        assert_eq!(stats.copied, 2 * capable);
+        assert_eq!(stats.mapping, 0);
+        if enabled {
+            assert_eq!((stats.first_word, stats.last_word), (256, 257));
+        }
+    }
+}

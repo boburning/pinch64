@@ -251,6 +251,23 @@ pub struct Continuation {
     vi_previous_frame_blank: u32,
 }
 
+/// Completed native counts from the private TLUT experiment.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+#[doc(hidden)]
+pub struct HostTlutStats {
+    pub capable: u64,
+    pub copied: u64,
+    pub layout: u64,
+    pub source_interval: u64,
+    pub target_interval: u64,
+    pub context: u64,
+    pub epoch: u64,
+    pub mapping: u64,
+    pub first_word: u64,
+    pub last_word: u64,
+}
+
 /// A paraLLEl-RDP renderer over its own RDRAM.
 pub struct Rdp {
     raw: NonNull<ffi::Rdp>,
@@ -277,19 +294,44 @@ impl Rdp {
             alignment,
             mode("PINCH64_RDP_HOST_BLOCK"),
             mode("PINCH64_RDP_HOST_TILE"),
+            mode("PINCH64_RDP_HOST_TLUT"),
         )
     }
 
     /// Select the Vulkan or counted host Block path for a directed regression.
     #[doc(hidden)]
     pub fn new_for_host_block_probe(rdram_bytes: usize, enabled: bool) -> Result<Self, RdpError> {
-        Self::with_host_upload_modes(rdram_bytes, RDRAM_ALIGNMENT, if enabled { 2 } else { 0 }, 0)
+        Self::with_host_upload_modes(
+            rdram_bytes,
+            RDRAM_ALIGNMENT,
+            if enabled { 2 } else { 0 },
+            0,
+            0,
+        )
     }
 
     /// Keep counted host Block enabled and select the ordinary or counted Tile path.
     #[doc(hidden)]
     pub fn new_for_host_tile_probe(rdram_bytes: usize, enabled: bool) -> Result<Self, RdpError> {
-        Self::with_host_upload_modes(rdram_bytes, RDRAM_ALIGNMENT, 2, if enabled { 2 } else { 0 })
+        Self::with_host_upload_modes(
+            rdram_bytes,
+            RDRAM_ALIGNMENT,
+            2,
+            if enabled { 2 } else { 0 },
+            0,
+        )
+    }
+
+    /// Keep host Block and Tile enabled and select ordinary or counted TLUT uploads.
+    #[doc(hidden)]
+    pub fn new_for_host_tlut_probe(rdram_bytes: usize, enabled: bool) -> Result<Self, RdpError> {
+        Self::with_host_upload_modes(
+            rdram_bytes,
+            RDRAM_ALIGNMENT,
+            1,
+            1,
+            if enabled { 2 } else { 0 },
+        )
     }
 
     fn with_host_upload_modes(
@@ -297,6 +339,7 @@ impl Rdp {
         alignment: usize,
         host_block_mode: u32,
         host_tile_mode: u32,
+        host_tlut_mode: u32,
     ) -> Result<Self, RdpError> {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
             return Err(RdpError::InvalidArgument);
@@ -314,6 +357,7 @@ impl Rdp {
                 rdram_bytes / HIDDEN_DIVISOR,
                 host_block_mode,
                 host_tile_mode,
+                host_tlut_mode,
                 &mut raw,
                 &mut info,
             )
@@ -467,6 +511,15 @@ impl Rdp {
             ffi::p64_rdp_host_tile_stats(self.raw.as_ptr(), &mut capable, &mut copied)
         })?;
         Ok((capable != 0, copied))
+    }
+
+    /// Report the counted TLUT outcomes after the caller has retired work.
+    #[doc(hidden)]
+    pub fn host_tlut_probe_stats(&self) -> Result<HostTlutStats, RdpError> {
+        let mut stats = HostTlutStats::default();
+        // SAFETY: raw and the C-layout output remain live throughout the call.
+        check(unsafe { ffi::p64_rdp_host_tlut_stats(self.raw.as_ptr(), &mut stats) })?;
+        Ok(stats)
     }
 
     /// Enqueues a render-pass flush before the next commands without waiting.

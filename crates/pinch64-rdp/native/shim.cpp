@@ -29,6 +29,7 @@ struct p64_rdp
 	bool processor_work_pending = false;
 	bool count_host_blocks = false;
 	bool count_host_tiles = false;
+	bool count_host_tluts = false;
 
 	// Each mapping still performs its own host cache maintenance. Reuse only
 	// the completed processor wait while no operation can enqueue more work.
@@ -87,7 +88,8 @@ bool power_of_two(size_t value)
 }
 
 extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
-                              unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out, p64_rdp_device_info *info)
+                              unsigned host_block_mode, unsigned host_tile_mode, unsigned host_tlut_mode,
+                              p64_rdp **out, p64_rdp_device_info *info)
 {
 	if (!rdram || !out || !info || !power_of_two(rdram_size) || !power_of_two(rdram_alignment) ||
 	    (reinterpret_cast<uintptr_t>(rdram) & (rdram_alignment - 1)) != 0)
@@ -114,10 +116,12 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 
 		rdp->count_host_blocks = host_block_mode == 2;
 		rdp->count_host_tiles = host_tile_mode == 2;
+		rdp->count_host_tluts = host_tlut_mode == 2;
 		rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
 		                                               hidden_rdram_size, flags,
 		                                               host_block_mode != 0, rdp->count_host_blocks,
-		                                               host_tile_mode != 0, rdp->count_host_tiles));
+		                                               host_tile_mode != 0, rdp->count_host_tiles,
+		                                               host_tlut_mode != 0, rdp->count_host_tluts));
 		if (!rdp->processor->device_is_supported())
 			return P64_RDP_DEVICE_UNSUPPORTED;
 		// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and
@@ -159,6 +163,18 @@ extern "C" void p64_rdp_destroy(p64_rdp *rdp)
 				std::fprintf(stderr, "p64-host-tile capable=%u copied=%" PRIu64 "\n",
 				             unsigned(rdp->processor->host_tile_probe_capable()),
 				             rdp->processor->copied_host_tiles());
+			if (rdp->count_host_tluts)
+			{
+				p64_rdp_tlut_stats stats{};
+				p64_rdp_host_tlut_stats(rdp, &stats);
+				std::fprintf(stderr, "p64-host-tlut capable=%" PRIu64 " copied=%" PRIu64
+				             " layout=%" PRIu64 " source_interval=%" PRIu64 " target_interval=%" PRIu64
+				             " context=%" PRIu64 " epoch=%" PRIu64 " mapping=%" PRIu64
+				             " first_word=%" PRIu64 " last_word=%" PRIu64 "\n",
+				             stats.capable, stats.copied, stats.layout, stats.source_interval,
+				             stats.target_interval, stats.context, stats.epoch, stats.mapping,
+				             stats.first_word, stats.last_word);
+			}
 		}
 		rdp->processor.reset();
 		rdp->device.wait_idle();
@@ -308,6 +324,24 @@ extern "C" int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size)
 	{
 		return P64_RDP_INTERNAL_ERROR;
 	}
+}
+
+extern "C" int p64_rdp_host_tlut_stats(const p64_rdp *rdp, p64_rdp_tlut_stats *stats)
+{
+	if (!rdp || !stats)
+		return P64_RDP_INVALID_ARGUMENT;
+	using Outcome = RDP::Renderer::TlutOutcome;
+	stats->capable = rdp->processor->host_tlut_probe_capable();
+	stats->copied = rdp->processor->host_tlut_count(Outcome::Copied);
+	stats->layout = rdp->processor->host_tlut_count(Outcome::Layout);
+	stats->source_interval = rdp->processor->host_tlut_count(Outcome::SourceInterval);
+	stats->target_interval = rdp->processor->host_tlut_count(Outcome::TargetInterval);
+	stats->context = rdp->processor->host_tlut_count(Outcome::Context);
+	stats->epoch = rdp->processor->host_tlut_count(Outcome::Epoch);
+	stats->mapping = rdp->processor->host_tlut_count(Outcome::Mapping);
+	stats->first_word = rdp->processor->host_tlut_min_word();
+	stats->last_word = rdp->processor->host_tlut_max_word();
+	return P64_RDP_OK;
 }
 
 extern "C" int p64_rdp_host_tile_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied)
