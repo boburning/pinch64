@@ -10,26 +10,32 @@ Dialog {
     required property var revealScrollItem
     readonly property bool busy: player.pending !== PlayerModel.None
     readonly property bool recover: player.stateResult === PlayerModel.RecoverRenderer
-    readonly property bool canRestart: !busy && player.phase === PlayerModel.Paused && !player.saveBlocked
+    readonly property bool canRestart: canCapture && !player.saveBlocked
     property Item restoreFocusTo: null
-    property bool confirmingRestart: false
+    property Item confirmationSource: null
+    readonly property bool replacing: confirmationSource === captureButton
+    readonly property bool confirming: confirmationSource !== null
+    readonly property bool canConfirm: replacing ? canCapture && player.hasState
+        : confirmationSource === restartButton && canRestart
+    readonly property bool canCapture: !busy && player.phase === PlayerModel.Paused
     property bool restartRefused: false
     modal: true
     focus: true
     padding: 2 * Theme.space
-    title: confirmingRestart ? qsTr("Restart game?") : qsTr("Game progress")
+    title: replacing ? qsTr("Replace temporary state?")
+        : confirming ? qsTr("Restart game?") : qsTr("Game progress")
     closePolicy: Popup.CloseOnPressOutside
 
     // The new pane can put Confirm under the opening click. Keep it out
     // of both hit testing and controller navigation for the double-click
     // interval, including commands already queued in this input batch.
     Timer {
-        id: restartGuard
+        id: confirmationGuard
         interval: Application.styleHints.mouseDoubleClickInterval
     }
 
     function actions() {
-        return confirmingRestart ? [cancelRestart, confirmRestart]
+        return confirming ? [cancelProgress, confirmProgress]
             : [captureButton, loadButton, restartButton, closeButton]
     }
 
@@ -41,14 +47,34 @@ Dialog {
             revealScrollItem(scroll.viewport, button)
     }
 
+    function askToConfirm(source: Item) {
+        restartRefused = false
+        confirmationGuard.restart()
+        confirmationSource = source
+        cancelProgress.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    function saveState() {
+        restartRefused = false
+        restoreFocusTo = captureButton
+        player.captureState()
+        // The first poll can already see completion, with no pendingChanged.
+        if (!busy && restoreFocusTo) {
+            restoreFocusTo = null
+            const target = captureButton.enabled ? captureButton : closeButton
+            target.forceActiveFocus(Qt.TabFocusReason)
+        }
+    }
+
     function cancelConfirmation() {
-        confirmingRestart = false
-        const target = restartButton.enabled ? restartButton : closeButton
+        const source = confirmationSource
+        confirmationSource = null
+        const target = source && source.enabled ? source : closeButton
         target.forceActiveFocus(Qt.TabFocusReason)
     }
 
     function goBack() {
-        if (confirmingRestart)
+        if (confirming)
             cancelConfirmation()
         else
             close()
@@ -60,11 +86,11 @@ Dialog {
     }
     onClosed: {
         restoreFocusTo = null
-        confirmingRestart = false
+        confirmationSource = null
         restartRefused = false
     }
-    onCanRestartChanged: {
-        if (confirmingRestart && !canRestart)
+    onCanConfirmChanged: {
+        if (confirmationSource && !canConfirm)
             cancelConfirmation()
     }
 
@@ -75,7 +101,7 @@ Dialog {
                 const target = progressDialog.restoreFocusTo
                 progressDialog.restoreFocusTo = null
                 Qt.callLater(() => {
-                    if (progressDialog.opened && !progressDialog.confirmingRestart)
+                    if (progressDialog.opened && !progressDialog.confirming)
                         (target.enabled ? target : closeButton).forceActiveFocus(Qt.TabFocusReason)
                 })
             }
@@ -126,7 +152,7 @@ Dialog {
 
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: !progressDialog.confirmingRestart
+                visible: !progressDialog.confirming
                 enabled: visible
                 spacing: Theme.space
                 Label {
@@ -153,13 +179,14 @@ Dialog {
                     id: captureButton
                     objectName: "captureStateButton"
                     Layout.fillWidth: true
-                    enabled: !progressDialog.busy && progressDialog.player.phase === PlayerModel.Paused
+                    enabled: progressDialog.canCapture
                     text: progressDialog.player.pending === PlayerModel.CapturingState ? qsTr("Saving state…")
-                        : progressDialog.player.hasState ? qsTr("Replace temporary state") : qsTr("Save temporary state")
+                        : progressDialog.player.hasState ? qsTr("Replace temporary state…") : qsTr("Save temporary state")
                     onClicked: {
-                        progressDialog.restartRefused = false
-                        progressDialog.restoreFocusTo = captureButton
-                        progressDialog.player.captureState()
+                        if (progressDialog.player.hasState)
+                            progressDialog.askToConfirm(captureButton)
+                        else
+                            progressDialog.saveState()
                     }
                 }
                 ProgressButton {
@@ -182,12 +209,7 @@ Dialog {
                     Layout.fillWidth: true
                     enabled: progressDialog.canRestart
                     text: qsTr("Restart game…")
-                    onClicked: {
-                        progressDialog.restartRefused = false
-                        restartGuard.restart()
-                        progressDialog.confirmingRestart = true
-                        cancelRestart.forceActiveFocus(Qt.TabFocusReason)
-                    }
+                    onClicked: progressDialog.askToConfirm(restartButton)
                 }
                 Label {
                     objectName: "stateFeedback"
@@ -233,38 +255,44 @@ Dialog {
 
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: progressDialog.confirmingRestart
+                visible: progressDialog.confirming
                 enabled: visible
                 spacing: Theme.space
                 Label {
-                    id: restartWarning
+                    id: progressWarning
                     Layout.fillWidth: true
-                    text: qsTr("Unsaved progress will be lost. Cartridge and Controller Pak saves will be kept.")
+                    text: progressDialog.replacing
+                        ? qsTr("You’ll lose the previous temporary state. You can’t undo this.")
+                        : qsTr("Unsaved progress will be lost. Cartridge and Controller Pak saves will be kept.")
                     color: Theme.text
                     wrapMode: Text.WordWrap
                     Accessible.role: Accessible.Paragraph
                 }
                 ProgressButton {
-                    id: cancelRestart
-                    objectName: "cancelRestartButton"
+                    id: cancelProgress
+                    objectName: "cancelProgressButton"
                     Layout.fillWidth: true
                     text: qsTr("Cancel")
-                    Accessible.description: restartWarning.text
+                    Accessible.description: progressWarning.text
                     onClicked: progressDialog.cancelConfirmation()
                 }
                 ProgressButton {
-                    id: confirmRestart
-                    objectName: "confirmRestartButton"
+                    id: confirmProgress
+                    objectName: "confirmProgressButton"
                     Layout.fillWidth: true
-                    enabled: progressDialog.canRestart && !restartGuard.running
-                    text: qsTr("Restart game")
-                    Accessible.description: restartWarning.text
+                    enabled: progressDialog.canConfirm && !confirmationGuard.running
+                    text: progressDialog.replacing ? qsTr("Replace state") : qsTr("Restart game")
+                    Accessible.description: progressWarning.text
                     onClicked: {
-                        progressDialog.confirmingRestart = false
+                        const replace = progressDialog.replacing
+                        progressDialog.confirmationSource = null
                         closeButton.forceActiveFocus(Qt.TabFocusReason)
-                        if (!progressDialog.player.restartGame()) {
+                        if (replace) {
+                            progressDialog.saveState()
+                        } else if (!progressDialog.player.restartGame()) {
                             progressDialog.restartRefused = true
-                            progressDialog.cancelConfirmation()
+                            const target = restartButton.enabled ? restartButton : closeButton
+                            target.forceActiveFocus(Qt.TabFocusReason)
                         }
                     }
                 }

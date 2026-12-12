@@ -271,6 +271,8 @@ keyboard editor. A failed replacement leaves the current bindings in effect. If 
 
 Open **Game progress…** in Pause to save or load one temporary state for the
 current session. It is stored in memory and clears when the session ends.
+The first save is immediate. To replace it, choose **Replace temporary
+state…** and confirm **Replace state**. Cancel keeps the previous point.
 The load stays paused and refuses to replace changed or uncommitted cartridge
 or Controller Pak progress. If graphics stop during a load, use **Recover current game** when
 offered to rebuild the live session before attempting another load.
