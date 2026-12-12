@@ -386,6 +386,7 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     let field = &step["fields"][0];
     assert_eq!(field["field"], 0);
     assert_eq!(field["focus"], true, "the offscreen window has focus");
+    assert_eq!(field.get("pacing"), Some(&Value::Null)); // --no-pacing
     let polls = field["polls"].as_array().expect("poll receipts");
     assert_eq!(polls.len(), 4);
     for (index, (buttons, x, y)) in expected.into_iter().enumerate() {
@@ -559,6 +560,46 @@ fn a_disconnected_pad_empties_its_port_and_a_new_one_takes_the_lowest_free_port(
         [read(0, 0, 0), read(0, 0, 0), read(0x1000, 0, 0), None]
     );
     desktop.quit(&mut client);
+}
+
+#[test]
+fn control_pacing_resumes_on_the_guest_clock_and_stops_at_the_frame_limit() {
+    let dir = out_dir("desktop-control-pacing");
+    let mut desktop =
+        Desktop::launch_paced(&dir, "paced", &probe(false, false), &["--frames", "4"]);
+    let (mut client, hello) = desktop.client();
+    let before = client.ok(json!({ "op": "observe" }))["guest_ticks"]
+        .as_u64()
+        .unwrap();
+    let step = client.step(2);
+    let first = &step["fields"][0]["pacing"];
+    let second = &step["fields"][1]["pacing"];
+    assert_eq!(first["resumed"], true);
+    assert_eq!(second["resumed"], false);
+    let after = client.ok(json!({ "op": "observe" }))["guest_ticks"]
+        .as_u64()
+        .unwrap();
+    let mut total = 0;
+    for plan in [first, second] {
+        let period = plan["period_ns"].as_u64().unwrap();
+        let late = plan["late_ns"].as_u64().unwrap();
+        let delay = plan["delay_ns"].as_u64().unwrap();
+        assert!(late == 0 || delay == 0);
+        assert_eq!(plan["rebased"], late > 4 * period);
+        total += period;
+    }
+    // Two independently rounded requests at 93.75 MHz. Do not depend on
+    // the scheduler meeting deadlines on the test machine.
+    assert!(total.abs_diff(((after - before) * 32 + 1) / 3) <= 1);
+
+    client.ok(json!({
+        "op": "reset", "session": hello["session"], "timeline": 0, "request": 1
+    }));
+    let step = client.ok(json!({ "op": "step", "fields": 2 }));
+    assert_eq!(step["stop"], "frames");
+    assert_eq!(step["fields"][0]["pacing"]["resumed"], true);
+    assert_eq!(step["fields"][1].get("pacing"), Some(&Value::Null));
+    desktop.wait();
 }
 
 #[test]

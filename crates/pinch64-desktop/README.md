@@ -456,6 +456,17 @@ A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
   VI was blank, or `halted`, with the `halt`;
 - `image`: the serial of the new image that the field presented, or `null`. A
   screenshot with an older serial is stale;
+- `pacing`: the scheduling decision after the host present call and before
+  sending the reply. `period_ns` follows the guest ticks for this request
+  (one nominal 60 Hz interval if halted without advancing). `delay_ns` is the
+  remaining time until the deadline and `late_ns` is the lag before any
+  schedule restart. `rebased` means the lag exceeded four periods. `resumed`
+  marks a fresh schedule at startup, after the adapter waited for commands,
+  or after a timeline change. Paused time does not count as overload.
+  Back-to-back requests can share the schedule. Reply processing uses part
+  of the delay. These values do not measure actual sleep or display latency.
+  With `--no-pacing` or on the last request at a frame or recording limit,
+  the entry is `null`;
 - `focus`;
 - `pads`: each pad's `port` and the `sdl` state read just before the field
   sampled its input;

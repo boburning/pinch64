@@ -472,9 +472,20 @@ impl Polls {
     }
 }
 
+#[derive(serde::Serialize)]
+pub struct Pacing {
+    pub period_ns: u128,
+    pub delay_ns: u128,
+    pub late_ns: u128,
+    pub rebased: bool,
+    pub resumed: bool,
+}
+
 /// One field a step ran.
 pub struct FieldRun<'a> {
     pub polls: &'a Polls,
+    /// Guest period and pre-sleep pacing decision, if another request can run.
+    pub pacing: Option<Pacing>,
     /// The adapter will finish the session after this request.
     pub last: bool,
     pub timeline: u64,
@@ -1070,6 +1081,7 @@ impl Control {
             "pads": readings,
             "ports": ports,
             "polls": run.polls.ports,
+            "pacing": run.pacing,
             "rumble": rumble,
             "focus": focus,
             "files": files,

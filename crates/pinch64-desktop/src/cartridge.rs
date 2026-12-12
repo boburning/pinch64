@@ -42,7 +42,7 @@ use sdl3::sys::render::SDL_RendererLogicalPresentation;
 use std::borrow::Cow;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Committed bytes as last written to (or read from) their file: the
 /// cartridge save, a Controller Pak or a Game Boy save.
@@ -836,6 +836,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut reported_no_pad_rumble = [false; gamepad::PORTS];
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(60.0);
+    let mut paused = control.is_some();
     let mut slot = None;
     let mut reported = Reported::default();
     let mut run = 0u64;
@@ -906,6 +907,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                         }
                         sound.clear();
                         output.replace_timeline();
+                        paused = control.is_some();
                         texture = None;
                         // A paused control client may not request another field.
                         draw(&mut canvas, None)?;
@@ -986,6 +988,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                     }
                     control::Next::Pump => continue 'fields,
                     control::Next::Idle => {
+                        paused = true;
                         std::thread::sleep(Duration::from_millis(2));
                         continue 'fields;
                     }
@@ -994,6 +997,12 @@ pub fn run(options: &Options) -> Result<(), String> {
                         break 'fields;
                     }
                 }
+            }
+            // Time waiting for a control client is not guest execution lag.
+            // Keep the running schedule across back-to-back queued requests.
+            let resumed = std::mem::take(&mut paused);
+            if resumed {
+                pacer = Pacer::new(60.0);
             }
             let readings = control
                 .as_ref()
@@ -1130,6 +1139,13 @@ pub fn run(options: &Options) -> Result<(), String> {
                 screenshot_taken = true;
             }
             canvas.present();
+            // Schedule at completion of the host work. Reporting a field may
+            // take part of the wait, especially when sending a step reply.
+            let schedule = (!last && !options.no_pacing).then(|| {
+                let period = pace_for(elapsed);
+                let now = Instant::now();
+                (now, period, pacer.advance_at(period, now))
+            });
             if let (Some(control), Some(readings)) = (control.as_mut(), readings) {
                 let polls =
                     output
@@ -1138,6 +1154,13 @@ pub fn run(options: &Options) -> Result<(), String> {
                 control.field_run(
                     control::FieldRun {
                         polls,
+                        pacing: schedule.map(|(_, period, decision)| control::Pacing {
+                            period_ns: period.as_nanos(),
+                            delay_ns: decision.delay.as_nanos(),
+                            late_ns: decision.late.as_nanos(),
+                            rebased: decision.rebased,
+                            resumed,
+                        }),
                         last,
                         field: run - 1,
                         timeline: output.generation,
@@ -1161,11 +1184,11 @@ pub fn run(options: &Options) -> Result<(), String> {
                 stop = "frames";
                 break;
             }
-            if !options.no_pacing {
-                // Guest time, not a nominal rate: each request lasts as long as
-                // the nominal ticks it retired, so PAL, NTSC and blank requests
-                // all pace correctly.
-                pacer.wait_for(pace_for(elapsed));
+            if let Some((at, _, decision)) = schedule {
+                let remaining = decision.delay.saturating_sub(at.elapsed());
+                if !remaining.is_zero() {
+                    std::thread::sleep(remaining);
+                }
             }
         }
         Ok(())
