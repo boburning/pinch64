@@ -638,8 +638,11 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     auto *loadState = item(window, "loadStateButton");
     auto *closeProgress = item(window, "closeProgressButton");
     auto *restart = item(window, "restartGameButton");
+    auto *cancelProgress = item(window, "cancelProgressButton");
+    auto *confirmProgress = item(window, "confirmProgressButton");
     QTRY_VERIFY(visibleFocus(closeProgress));
     QVERIFY(captureState && restart && !restart->isEnabled());
+    QVERIFY(cancelProgress && confirmProgress);
     player.controllerCommand(PlayerModel::NextControl);
     QTRY_VERIFY(visibleFocus(captureState));
     player.controllerCommand(PlayerModel::ActivateControl);
@@ -647,6 +650,16 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto blockedTicks = player.guestTicks();
     press(loadState);
     QTRY_COMPARE(player.stateResult(), PlayerModel::SavePending);
+    QCOMPARE(player.guestTicks(), blockedTicks);
+    // A blocked game save still permits replacing the temporary state.
+    press(captureState);
+    QTRY_VERIFY(visibleFocus(cancelProgress));
+    QCOMPARE(player.stateResult(), PlayerModel::SavePending);
+    QTRY_VERIFY(confirmProgress->isEnabled());
+    press(confirmProgress);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
+    QTRY_VERIFY(visibleFocus(captureState));
+    QVERIFY(player.saveBlocked());
     QCOMPARE(player.guestTicks(), blockedTicks);
     press(closeProgress);
     QTRY_VERIFY(visibleFocus(progressButton));
@@ -952,8 +965,38 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(player.stateResult(), PlayerModel::ProtectControllerPak);
     QCOMPARE(player.guestTicks(), pakProtectedTicks);
     QCOMPARE(readPak(), expectedPak);
+
     press(captureState);
+    QTRY_VERIFY(visibleFocus(cancelProgress));
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(visibleFocus(captureState));
+    QCOMPARE(player.stateResult(), PlayerModel::ProtectControllerPak);
+    QCOMPARE(player.pending(), PlayerModel::None);
+
+    // One poll can queue both activations and the move toward Confirm.
+    player.controllerCommand(PlayerModel::ActivateControl);
+    player.controllerCommand(PlayerModel::NextControl);
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(visibleFocus(captureState));
+    QCOMPARE(player.stateResult(), PlayerModel::ProtectControllerPak);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.guestTicks(), pakProtectedTicks);
+
+    press(captureState);
+    QTRY_VERIFY(visibleFocus(cancelProgress));
+    QVERIFY(!confirmProgress->isEnabled());
+    const auto replacePoint = confirmProgress->mapToScene(confirmProgress->boundingRect().center()).toPoint();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, replacePoint);
+    QTRY_VERIFY(confirmProgress->isEnabled());
+    QCOMPARE(player.stateResult(), PlayerModel::ProtectControllerPak);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    press(confirmProgress);
     QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
+    QTRY_VERIFY(visibleFocus(captureState));
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Loaded);
+    QCOMPARE(player.guestTicks(), pakProtectedTicks);
+    QCOMPARE(readPak(), expectedPak);
     press(closeProgress);
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
@@ -1265,8 +1308,8 @@ void Workflow::restartGame()
     auto *progress = item(window, "progressButton");
     auto *close = item(window, "closeProgressButton");
     auto *restart = item(window, "restartGameButton");
-    auto *cancel = item(window, "cancelRestartButton");
-    auto *confirm = item(window, "confirmRestartButton");
+    auto *cancel = item(window, "cancelProgressButton");
+    auto *confirm = item(window, "confirmProgressButton");
     QVERIFY(progress && close && restart && cancel && confirm);
     press(progress);
     QTRY_VERIFY(visibleFocus(close));
