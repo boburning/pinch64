@@ -32,7 +32,9 @@ pub fn pak_space(card: &[u8; CONTROLLER_PAK_BYTES]) -> PakSpace {
     let sum = id[..28].as_chunks::<2>().0.iter().fold(0u16, |sum, &pair| {
         sum.wrapping_add(u16::from_be_bytes(pair))
     });
-    if id[26] != 1
+    // osPfsInitPak requires the memory device bit even on a checksummed ID.
+    if id[25] & 1 == 0
+        || id[26] != 1
         || id[28..30] != sum.to_be_bytes()
         || id[30..] != 0xfff2u16.wrapping_sub(sum).to_be_bytes()
         || [0x60, 0x80, 0xc0]
@@ -58,7 +60,9 @@ pub fn pak_space(card: &[u8; CONTROLLER_PAK_BYTES]) -> PakSpace {
     let mut used = [false; PAGES];
     let mut free_notes = 0;
     for note in card[0x300..0x500].as_chunks::<32>().0 {
-        if *note == [0; 32] {
+        // libreultra osPfsDeleteFile clears the directory fields but
+        // leaves reserved byte 9 alone (libdragon sets it to 3).
+        if note[..9] == [0; 9] && note[10..] == [0; 22] {
             free_notes += 1;
             continue;
         }

@@ -135,6 +135,21 @@ fn rejects_overlapping_chains() {
 }
 
 #[test]
+fn a_deleted_note_can_retain_the_reserved_byte() {
+    let mut card = empty_formatted();
+    entry(&mut card, 0)[9] = 3;
+    assert_eq!(
+        pak_space(&card),
+        PakSpace::Formatted {
+            free_pages: 123,
+            free_notes: 16
+        }
+    );
+    entry(&mut card, 0)[10] = 1;
+    assert_eq!(pak_space(&card), PakSpace::Unknown);
+}
+
+#[test]
 fn rejects_malformed_nonempty_directory_entries() {
     for (case, fields) in [
         ("game ID", 0..4),
@@ -168,6 +183,15 @@ fn rejects_bad_or_disagreeing_id_records() {
     card[0xc1] = 0x35;
     card[0xdd] = 0x35;
     card[0xdf] = 0xbd;
+    assert_eq!(pak_space(&card), PakSpace::Unknown);
+
+    let mut card = empty_formatted();
+    // Clear the memory device bit and correct both checksums.
+    for offset in ID_OFFSETS {
+        card[offset + 25] = 0;
+        card[offset + 29] = 0x33;
+        card[offset + 31] = 0xbf;
+    }
     assert_eq!(pak_space(&card), PakSpace::Unknown);
 
     let mut card = empty_formatted();
