@@ -482,6 +482,8 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     mod conflicts;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    mod interruption;
     use super::*;
     use crate::guest;
     use crate::player::changed_paks;
