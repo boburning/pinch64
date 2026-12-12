@@ -79,7 +79,10 @@ fn main() {
         &manifest,
         &renderer,
         "-p1",
-        &["native/host-tile-overlap.patch"],
+        &[
+            "native/host-tile-overlap.patch",
+            "native/rdram-readback.patch",
+        ],
     );
 
     let granite = staging.join("vulkan");

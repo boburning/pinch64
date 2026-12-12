@@ -491,9 +491,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   lets VI staging and the [snapshot mappings](../crates/pinch64-rdp/native/snapshot-readback.patch)
   return null on failure. The shim reports an internal renderer error before
   copying pixels, reading TMEM or transferring hidden RDRAM in either direction.
-  The dump writer and asynchronous workers retain their upstream behavior
-  because they assume readable mappings. Remove the patches when the export
-  propagates invalidation failure to these checked callers.
+  The [visible RDRAM patch](../crates/pinch64-rdp/native/rdram-readback.patch)
+  checks imported pages directly and checks both data and mask for each
+  mirrored copy. A failed copy leaves a permanent error on that renderer.
+  The worker still releases page counters and signals the timeline so the
+  caller can retire the renderer. Optional upstream dump and debug reads
+  remain unchecked. Remove the patches when the export propagates these
+  failures to the host without blocking teardown.
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).

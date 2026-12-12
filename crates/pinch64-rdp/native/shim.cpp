@@ -31,7 +31,7 @@ struct p64_rdp
 
 	// Each mapping still performs its own host cache maintenance. Reuse only
 	// the completed processor wait while no operation can enqueue more work.
-	void synchronize_processor()
+	bool synchronize_processor()
 	{
 		if (processor_work_pending)
 		{
@@ -44,9 +44,13 @@ struct p64_rdp
 				processor->invalidate_host_block_retirement();
 				throw;
 			}
+			// A missing mirror copy cannot be repaired by waiting again.
+			if (processor->mirror_read_failed())
+				return false;
 			processor->arm_host_block_after_idle();
 			processor_work_pending = false;
 		}
+		return true;
 	}
 };
 
@@ -122,8 +126,13 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 		// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and
 		// import success. Only an imported buffer maps to the caller's own pages.
 		rdp->processor->idle();
-		info->rdram_imported = rdp->processor->begin_read_rdram() == rdram ? 1u : 0u;
-		rdp->processor->end_write_rdram();
+		info->rdram_imported = rdp->processor->uses_imported_rdram() ? 1u : 0u;
+		if (info->rdram_imported)
+		{
+			if (rdp->processor->begin_read_rdram(true) != rdram)
+				return P64_RDP_INTERNAL_ERROR;
+			rdp->processor->end_write_rdram();
+		}
 		rdp->processor->set_host_block_imported(info->rdram_imported != 0);
 		rdp->hidden_rdram_size = hidden_rdram_size;
 		*out = rdp.release();
@@ -212,11 +221,13 @@ extern "C" int p64_rdp_begin_host_access(p64_rdp *rdp)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		rdp->synchronize_processor();
+		if (!rdp->synchronize_processor())
+			return P64_RDP_INTERNAL_ERROR;
 		// For imported memory this maps the same pages and invalidates host caches when the
 		// memory type requires it. In upstream's copy fallback the caller's pointer is already
 		// authoritative after the timeline wait, and the device mirror is not host-mapped.
-		rdp->processor->begin_read_rdram();
+		if (rdp->processor->uses_imported_rdram() && !rdp->processor->begin_read_rdram(true))
+			return P64_RDP_INTERNAL_ERROR;
 		rdp->host_access = true;
 		return P64_RDP_OK;
 	}
@@ -232,7 +243,8 @@ extern "C" int p64_rdp_end_host_access(p64_rdp *rdp)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		rdp->processor->end_write_rdram();
+		if (rdp->processor->uses_imported_rdram())
+			rdp->processor->end_write_rdram();
 		rdp->host_access = false;
 		return P64_RDP_OK;
 	}
@@ -249,7 +261,8 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *o
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		rdp->synchronize_processor();
+		if (!rdp->synchronize_processor())
+			return P64_RDP_INTERNAL_ERROR;
 		auto *hidden = static_cast<const uint8_t *>(rdp->processor->begin_read_hidden_rdram(true));
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
@@ -273,7 +286,8 @@ extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uin
 		// The buffer is host-visible (COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT).
 		// After the timeline wait no command reads or writes it; unmapping with write
 		// access flushes the host writes for the next command.
-		rdp->synchronize_processor();
+		if (!rdp->synchronize_processor())
+			return P64_RDP_INTERNAL_ERROR;
 		auto *hidden = static_cast<uint8_t *>(rdp->processor->begin_read_hidden_rdram(true));
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
@@ -296,7 +310,8 @@ extern "C" int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size)
 	{
 		// After the timeline wait, upstream's TMEM update pass has written the final
 		// contents back to this buffer.
-		rdp->synchronize_processor();
+		if (!rdp->synchronize_processor())
+			return P64_RDP_INTERNAL_ERROR;
 		auto *tmem = static_cast<const uint8_t *>(rdp->processor->get_tmem());
 		if (!tmem)
 			return P64_RDP_INTERNAL_ERROR;
