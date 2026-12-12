@@ -24,7 +24,9 @@
 //!   they come from angrylion-rdp-plus
 //!   `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc` (MIT),
 //!   `src/core/n64video/rdp/`: `tcoord.c` `tcshift_cycle` (lines 83–126)
-//!   shifts first and `tcclamp_cycle` (lines 128–170) then clamps to the
+//!   shifts first and, on this point-sampled path, `tcclamp_cycle_light`
+//!   (lines 173–199; `tcclamp_cycle`, lines 128–170, on the filtered path)
+//!   then clamps to the
 //!   tile's lower-right texel when clamping is enabled, which `tex.c`
 //!   `calculate_tile_derivs` (lines 109–112) sets for clamp or mask 0;
 //!   `tex.c` `tcmask` (lines 3–31) then, with a mask, inverts the coordinate
@@ -115,7 +117,16 @@ fn tile_clamp_wrap_mirror_and_shift_map_s() {
             sh: 7,
             expected: |s| (s << 1) & 7,
         },
+        Case {
+            name: "shift right 1, then clamp",
+            mode: s_mode(true, false, 0, 1),
+            sh: 5,
+            expected: |s| (s >> 1).min(5),
+        },
     ];
+    // Eight tiles (the tile index is 3 bits; tile 7 is reused after the
+    // load) and eight 4-row bands fill the 32-row image.
+    assert!(cases.len() <= 8);
     let y = |i: usize| 1 + 4 * i as u32;
 
     let mut rdp = renderer();
@@ -178,11 +189,17 @@ fn tile_clamp_wrap_mirror_and_shift_map_s() {
                     ));
                 }
             }
-            for px in [X - 1, X + SPAN] {
-                let actual = pixel16(&mut rdp, FB, FB_WIDTH, px, py);
+            for x in [X - 1, X + SPAN] {
+                let actual = pixel16(&mut rdp, FB, FB_WIDTH, x, py);
                 if actual != SENTINEL {
-                    mismatches.push(format!("{} outside ({px}, {py}): {actual:#06x}", case.name));
+                    mismatches.push(format!("{} outside ({x}, {py}): {actual:#06x}", case.name));
                 }
+            }
+        }
+        for py in [y(i) - 1, y(i) + TEX_HEIGHT] {
+            let actual = pixel16(&mut rdp, FB, FB_WIDTH, X + SPAN / 2, py);
+            if actual != SENTINEL {
+                mismatches.push(format!("{} outside row {py}: {actual:#06x}", case.name));
             }
         }
     }
