@@ -18,9 +18,9 @@
 
 mod audio;
 mod cartridge;
-mod input;
 #[cfg(feature = "archive-content")]
 pub mod content;
+mod input;
 mod pacing;
 #[cfg(feature = "rdp")]
 mod render;
