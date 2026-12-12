@@ -2213,11 +2213,6 @@ mod tests {
         check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));
         assert!(!buffer.available());
-        assert!(sdl3::hint::set_with_priority(
-            "SDL_AUDIO_DRIVER",
-            "dummy",
-            &sdl3::hint::Hint::Override,
-        ));
         io.audio.as_mut().unwrap().check_init_retry(&io.sdl);
         assert!(buffer.available());
         io.open_audio(Arc::clone(&buffer));

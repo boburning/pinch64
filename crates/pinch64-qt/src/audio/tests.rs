@@ -105,7 +105,18 @@ fn queue_limit_counts_only_frames_that_do_not_fit() {
 impl DeviceOutput {
     pub(crate) fn check_init_retry(&mut self, sdl: &Sdl) {
         assert!(self.subsystem.is_none());
+        self.retry_at = Instant::now();
+        let before = Instant::now();
+        self.poll(sdl, before);
+        assert!(self.subsystem.is_none());
         let deadline = self.retry_at;
+        assert!(deadline >= before + Duration::from_secs(1));
+        assert!(deadline <= Instant::now() + Duration::from_secs(1));
+        assert!(sdl3::hint::set_with_priority(
+            "SDL_AUDIO_DRIVER",
+            "dummy",
+            &sdl3::hint::Hint::Override,
+        ));
         self.poll(sdl, deadline - Duration::from_millis(1));
         assert!(self.subsystem.is_none());
         self.poll(sdl, deadline);
