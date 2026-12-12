@@ -387,6 +387,9 @@ impl RdpState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RdpCapture {
     pub commands: Vec<RdpCommand>,
+    /// A new RDRAM-effecting submission starts at each of these command
+    /// indexes. The host preserves these pass boundaries inside one capture.
+    pub submission_boundaries: Vec<usize>,
     /// Later commands exceeded the host budget and were not captured. The guest
     /// consumed them normally; a renderer must not present this capture as complete.
     pub incomplete: bool,
@@ -760,6 +763,12 @@ impl Dpc {
                 }
             }
         }
+        let capture_size = self.captured_doublewords + self.partial.len() / 2 + data.len();
+        if deferred && capture_size > CAPTURE_DOUBLEWORDS {
+            // The earlier capture must drain before this write commits.
+            self.publish_requested = true;
+            return false;
+        }
         let starts = self.cursor.start_pending && !cursor.start_pending;
         let rdram_access = completes_rdram_access(&self.partial, &data);
         if rdram_access && self.output == RdpOutput::Unavailable {
@@ -814,9 +823,7 @@ impl Dpc {
         if rdram_access || deferred {
             // Keep the undrained capture well inside its budget and every
             // transfer still in flight clear of the commands.
-            let room = !self.capture.incomplete
-                && self.captured_doublewords + self.partial.len() / 2 + data.len()
-                    <= CAPTURE_DOUBLEWORDS / 2;
+            let room = !self.capture.incomplete && capture_size <= CAPTURE_DOUBLEWORDS / 2;
             let defer = room
                 && deferral
                     .zip(footprint.as_ref())
@@ -840,6 +847,11 @@ impl Dpc {
             if let Some(footprint) = footprint {
                 self.footprint = footprint;
             }
+        }
+        if deferred && rdram_access {
+            self.capture
+                .submission_boundaries
+                .push(self.capture.commands.len());
         }
         let now = rcp_counter_clock(time);
         let pipe_before = self.pipe_busy;
@@ -1729,5 +1741,73 @@ mod tests {
         assert_eq!(clock(25_165_825), 0);
         assert_eq!(clock(25_165_826), 1);
         assert_eq!(counter_elapsed(clock(25_165_826), clock(25_165_823)), 2);
+    }
+}
+
+#[cfg(test)]
+mod capture_capacity_witness {
+    use super::*;
+
+    #[test]
+    fn two_independently_admissible_transfers_fit_the_publication_boundary() {
+        // Both command lists reuse the same base. Their one texture load only
+        // reads, so there is no feedback from the first into the second.
+        let fetch = |address: u32, _: bool| {
+            Some(
+                match address {
+                    0 => 0x3d10_001f_0070_0000u64,
+                    8 => 0x3510_0200_0000_0000u64,
+                    16 => 0x3400_0000_0000_0000u64,
+                    _ => 0,
+                }
+                .to_be_bytes(),
+            )
+        };
+        let deferral = Deferral {
+            ram_bytes: 8 << 20,
+            dma: [None; 6],
+        };
+        let new_dpc = || Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let write = |dp: &mut Dpc, register, value, defer| {
+            dp.write(
+                register,
+                value,
+                GuestTime::from_ticks(10),
+                fetch,
+                Submitter::Rsp,
+                defer,
+            )
+        };
+        let sizes = [3 << 20, 6 << 20];
+        for size in sizes {
+            let mut standalone = new_dpc();
+            assert!(write(&mut standalone, 0, 0, None));
+            assert!(write(&mut standalone, 4, size, None));
+            assert!(standalone.output_pending());
+            assert!(!standalone.take_capture().incomplete);
+        }
+
+        let mut joined = new_dpc();
+        assert!(write(&mut joined, 0, 0, Some(&deferral)));
+        assert!(write(&mut joined, 4, sizes[0], Some(&deferral)));
+        assert_eq!(joined.stage, OutputStage::Deferred);
+        assert!(write(&mut joined, 0, 0, Some(&deferral)));
+        if !write(&mut joined, 4, sizes[1], Some(&deferral)) {
+            assert!(
+                joined.take_publish_request(),
+                "the prior output must be requested"
+            );
+            assert!(!joined.take_capture().incomplete);
+            joined.stage = OutputStage::Idle;
+            joined.footprint = RdpFootprint::default();
+            assert!(write(&mut joined, 4, sizes[1], Some(&deferral)));
+        }
+        assert!(
+            !joined.take_capture().incomplete,
+            "no accepted list loses commands"
+        );
     }
 }

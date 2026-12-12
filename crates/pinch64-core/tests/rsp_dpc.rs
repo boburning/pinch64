@@ -151,6 +151,7 @@ fn the_rsp_submits_an_xbus_list_through_its_dpc_registers() {
         machine.take_rdp_commands(),
         Some(RdpCapture {
             commands: vec![command(SET_FILL_COLOR), command(SYNC_FULL)],
+            submission_boundaries: Vec::new(),
             incomplete: false,
         })
     );

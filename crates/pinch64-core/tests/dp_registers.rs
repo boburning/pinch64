@@ -229,6 +229,7 @@ fn end_write_runs_the_pending_transfer_and_sync_full_raises_dp() {
                 command(&TEXTURE_RECTANGLE),
                 command(&[SYNC_FULL]),
             ],
+            submission_boundaries: Vec::new(),
             incomplete: false,
         })
     );

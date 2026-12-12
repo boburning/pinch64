@@ -2299,18 +2299,15 @@ the DPC keeps a conservative 4 KiB page footprint of the pending output
 up to the scissor's lower bound, the bound the renderer reads back. Texture
 and TLUT loads read their texels plus 16 bytes, since paraLLEl-RDP reads
 each line in doublewords from its unaligned start. Further
-submissions join the same deferred batch and extend its footprint, unless
-they read pages the batch writes: paraLLEl-RDP checks such feedback only
-against declared image bases, so that DPC write is refused, the batch is
-published, and the write retries after publication. Writes to pages the
-batch reads are split the same way as a margin. A submission that draws
-is also split from a batch that draws when either contains a draw whose
-color and depth images overlap without being shared storage (shared means
-equal raw 24-bit bases and 16-bit color). Without an image change, which
-flushes, both would share a render pass that loads separate copies of the
-images before either side writes, so the later draws would read stale bytes
-and the writebacks would race. Feedback within one DPC write is unchanged and
-behaves as under immediate publication. Every
+submissions join the same deferred batch and extend its footprint. An
+incoming transfer that would overflow the capture first publishes the old
+batch, then retries before committing its DPC write. A transfer also
+publishes the batch if it reads pages the batch writes. The renderer's
+texture feedback check uses the declared image base, so this DPC write
+retries once the earlier output is published. Writes to pages the
+batch reads are split the same way as a margin. Within a single DPC write,
+the renderer receives the same uninterrupted command stream as under
+immediate publication. Every
 guest access to RDRAM checks the footprint before it has an effect:
 instruction and data cache fills and victim writes, uncached loads and
 stores, cache operations, DPC command fetches, and RDRAM and RI register
@@ -2322,10 +2319,11 @@ published at once. An RSP access is refused through its owed-tick mechanism,
 so `run` stops with `RdpOutputPending` before the RSP step. That owed tick
 then runs before the engine reports a request boundary its tick already
 reached, as the move does under immediate publication. The host publishes
-the whole batch with one sync, one enqueue, one readback and one wait at the
-first conflict, field presentation, budget exhaustion or halt, so every
-request ends published. Every observer therefore sees the same bytes, in the
-same order, as under immediate publication; only the host round trips move.
+the whole batch with one sync and one readback at the first conflict,
+field presentation, budget exhaustion or halt. It queues a renderer pass
+flush at each recorded boundary so later draws reload the bytes an earlier
+submission stored. Field and checkpoint observers see the published bytes
+in the same order as under immediate publication.
 DP interrupts and DPC status already behave as complete at the store, so
 deferral changes no register or interrupt timing. A deferred batch is not a
 restore point: session snapshots, restoration records, manual RSP runs and

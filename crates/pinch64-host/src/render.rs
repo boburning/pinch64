@@ -398,7 +398,11 @@ impl Renderer {
     fn enqueue_capture(&mut self, capture: &RdpCapture) -> Result<Vec<Range<usize>>, RenderError> {
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
-        for command in &capture.commands {
+        let mut boundaries = capture.submission_boundaries.iter().peekable();
+        for (index, command) in capture.commands.iter().enumerate() {
+            if boundaries.next_if(|&&boundary| boundary == index).is_some() {
+                self.rdp.flush_commands().map_err(RenderError::Renderer)?;
+            }
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
             if let Some(draws) = &mut self.draws {
@@ -997,6 +1001,58 @@ mod tests {
             renderer.rdp.read_hidden_rdram(address, &mut value).unwrap();
             assert_eq!(value, [expected]);
         }
+    }
+
+    #[test]
+    fn publishing_deferred_intensity_draws_preserves_their_pass_boundary() {
+        const BASE: usize = 0x0010_0000;
+        const INTERIOR_PAIR: usize = 10 * 32 + 10;
+        const RECTANGLE: [u32; 2] = [0x3604_0040, 0x0002_0020];
+
+        let first = [
+            [0x3f08_001f, BASE as u32], // I8, 32 pixels wide
+            [0x2d00_0000, 0x0008_0080], // 32×32 scissor
+            [0x3cff_ffff, 0xfffd_f6fb], // primitive color and alpha
+            DEPTH,
+            [0x2f00_00f0, 0x000f_0000], // 1-cycle, unblended, no dither
+            [0x3a00_0000, 0xa020_00ff], // red a0, green 20
+            RECTANGLE,
+        ];
+        let second = [
+            [0x2700_0000, 0],           // SyncPipe
+            [0x2f00_00f0, 0xf550_4040], // force blend with framebuffer memory
+            [0x3a00_0000, 0x0000_00ff],
+            [0x3800_0000, 0], // zero fog alpha selects the framebuffer color
+            RECTANGLE,
+        ];
+        let capture = RdpCapture {
+            commands: first
+                .into_iter()
+                .chain(second)
+                .map(Box::<[u32]>::from)
+                .collect(),
+            submission_boundaries: vec![first.len()],
+            incomplete: false,
+        };
+
+        let mut renderer = Renderer::new().unwrap();
+        renderer
+            .rdp
+            .rdram()
+            .unwrap()
+            .write(BASE, &[0; 1024])
+            .unwrap();
+        renderer.enqueue_capture(&capture).unwrap();
+        let mut bytes = [0; 2];
+        renderer
+            .rdp
+            .rdram()
+            .unwrap()
+            .read(BASE + INTERIOR_PAIR, &mut bytes)
+            .unwrap();
+        // I8 stores red at even addresses and green at odd addresses. The
+        // second pass reloads those actual bytes as its framebuffer colors.
+        assert_eq!(bytes, [0xa0, 0x20]);
     }
 
     #[test]

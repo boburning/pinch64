@@ -375,3 +375,26 @@ fn disabling_deferral_publishes_deferred_output_first() {
         }
     );
 }
+
+#[test]
+fn successive_draws_retain_their_submission_boundary_in_one_capture() {
+    let mut p = Program::new();
+    let mut first = IMAGES.to_vec();
+    first.push(FILL_RECTANGLE);
+    p.submit(&first);
+    let state = [[0x3700_0000, 0x1122_3344]];
+    p.submit(&state);
+    p.submit(&[FILL_RECTANGLE]);
+
+    let mut machine = p.machine(true);
+    assert_eq!(
+        run_once(&mut machine, p.here()).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    assert!(machine.publish_rdp_output());
+    let capture = machine.take_rdp_commands().unwrap();
+    assert!(!capture.incomplete);
+    let next_draw = first.len() + state.len();
+    assert_eq!(capture.submission_boundaries, [next_draw]);
+    assert_eq!(*capture.commands[next_draw], FILL_RECTANGLE);
+}
