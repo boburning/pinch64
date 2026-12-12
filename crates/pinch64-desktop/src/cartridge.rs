@@ -56,18 +56,30 @@ struct SaveFile<'a> {
     /// Where the session writes instead, once another program changed the
     /// file.
     diverted: Option<PathBuf>,
+    /// The session's other inputs and outputs, which a `.conflict` name
+    /// must not alias.
+    reserved: Vec<PathBuf>,
 }
 
-/// The first of `FILE.conflict`, `FILE.conflict-2`, … that does not exist,
-/// so an earlier session's diverted save is kept.
-fn conflict_path(path: &Path) -> Result<PathBuf, String> {
+/// The first of `FILE.conflict`, `FILE.conflict-2`, … that does not exist
+/// and is none of the session's other files (`reserved`), so an earlier
+/// session's diverted save is kept and no output written later replaces it.
+fn conflict_path(path: &Path, reserved: &[PathBuf]) -> Result<PathBuf, String> {
+    let reserved: Vec<(&str, &Path)> = reserved
+        .iter()
+        .map(|path| ("another option", path.as_path()))
+        .collect();
     for n in 1u32.. {
         let candidate = match n {
             1 => path.with_added_extension("conflict"),
             n => path.with_added_extension(format!("conflict-{n}")),
         };
         match std::fs::symlink_metadata(&candidate) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if host::check_output_paths(&reserved, &[("a conflict file", &candidate)]).is_ok() {
+                    return Ok(candidate);
+                }
+            }
             Err(e) => return Err(format!("cannot check {}: {e}", candidate.display())),
             Ok(_) => {}
         }
@@ -94,6 +106,7 @@ impl<'a> SaveFile<'a> {
             error: None,
             on_disk: existing,
             diverted: None,
+            reserved: Vec::new(),
         }
     }
 
@@ -110,7 +123,7 @@ impl<'a> SaveFile<'a> {
             if current.is_none() || current == self.on_disk {
                 return Ok(target);
             }
-            let diverted = conflict_path(path)?;
+            let diverted = conflict_path(path, &self.reserved)?;
             eprintln!(
                 "{} was changed by another program while this session used it; it is left as \
                  it is, and the session's {} goes to {} (restart to use the changed file)",
@@ -120,6 +133,8 @@ impl<'a> SaveFile<'a> {
             );
             self.diverted = Some(diverted);
             self.on_disk = None;
+            // The new file holds nothing yet: the next write always goes ahead.
+            self.persisted = None;
         }
     }
 }
@@ -142,8 +157,6 @@ impl SaveFile<'_> {
                     .target(path)
                     .inspect_err(|e| self.error = Some(e.clone()))?;
                 let written = write_state(&target, current);
-                // The file now is this session's own, even when only the
-                // directory sync after the rename failed.
                 // The file now holds these bytes, even when only the directory
                 // sync after the replacement failed.
                 if !matches!(written, Err(host::WriteStateError::BeforeReplacement(_))) {
@@ -452,7 +465,7 @@ impl<'a> Launch<'a> {
             pak,
             ports,
         };
-        let files = SaveFiles {
+        let mut files = SaveFiles {
             save: SaveFile::new(
                 "save",
                 "save",
@@ -462,6 +475,12 @@ impl<'a> Launch<'a> {
             ),
             paks: files,
         };
+        for file in std::iter::once(&mut files.save).chain(files.paks.iter_mut().flatten()) {
+            file.reserved = protected_paths
+                .iter()
+                .map(|(_, path)| path.to_path_buf())
+                .collect();
+        }
         Ok(Self {
             session,
             files,
@@ -1070,6 +1089,7 @@ mod tests {
             error: Some("directory sync failed".into()),
             on_disk: None,
             diverted: None,
+            reserved: Vec::new(),
         };
         assert_eq!(
             save.status().unwrap(),

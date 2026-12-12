@@ -1312,3 +1312,66 @@ fn the_sessions_own_writes_are_not_taken_for_another_programs() {
     assert!(!save.with_added_extension("conflict").exists());
     assert!(!log.contains("another program"), "{log}");
 }
+
+/// A blank save whose file another program rewrites before the session's
+/// first write, with `extra` options.
+fn launch_with_their_save(dir: &Path, extra: &[&str]) -> (Desktop, PathBuf, Vec<u8>) {
+    let save = dir.join("saving.sav");
+    std::fs::write(&save, vec![0xff; 32 * 1024]).unwrap();
+    let desktop = Desktop::launch(
+        dir,
+        "saving",
+        &saving_probe(true),
+        &[&["--save", save.to_str().unwrap()], extra].concat(),
+    );
+    let mut theirs = vec![0xff; 32 * 1024];
+    theirs[..4].copy_from_slice(&0xaaaa_aaaau32.to_be_bytes());
+    std::fs::write(&save, &theirs).unwrap();
+    (desktop, save, theirs)
+}
+
+#[test]
+fn a_conflict_file_changed_by_another_program_is_diverted_again() {
+    let dir = out_dir("desktop-control-save-conflict-again");
+    let (desktop, save, theirs) = launch_with_their_save(&dir, &[]);
+    let (mut client, _) = desktop.client();
+    let first = save.with_added_extension("conflict");
+    let step = client.step(1);
+    assert_eq!(step["files"][0]["conflict"], json!(first), "{step}");
+    assert_eq!(first_save_word(&first), SAVED);
+    // Another program changes the conflict file too.
+    std::fs::write(&first, b"also theirs").unwrap();
+    let second = save.with_added_extension("conflict-2");
+    let step = client.step(60);
+    assert_eq!(step["files"][0]["conflict"], json!(second), "{step}");
+    assert_eq!(step["files"][0]["error"], Value::Null, "{step}");
+    let log = desktop.quit(&mut client);
+    assert_eq!(std::fs::read(&save).unwrap(), theirs);
+    assert_eq!(std::fs::read(&first).unwrap(), b"also theirs");
+    assert_eq!(first_save_word(&second), 0xffff_ffff);
+    assert_eq!(
+        log.matches("was changed by another program").count(),
+        2,
+        "{log}"
+    );
+}
+
+#[test]
+fn a_conflict_file_is_never_another_options_file() {
+    // --record names what would be the first conflict file; it is written
+    // only at exit, so the diverted save takes the next name.
+    let dir = out_dir("desktop-control-save-conflict-reserved");
+    let record = dir.join("saving.sav.conflict");
+    let (desktop, save, _) = launch_with_their_save(&dir, &["--record", record.to_str().unwrap()]);
+    let (mut client, _) = desktop.client();
+    let step = client.step(1);
+    let second = save.with_added_extension("conflict-2");
+    assert_eq!(step["files"][0]["conflict"], json!(second), "{step}");
+    desktop.quit(&mut client);
+    assert_eq!(first_save_word(&second), SAVED);
+    assert!(
+        std::fs::read_to_string(&record)
+            .unwrap()
+            .contains("start boot")
+    );
+}
