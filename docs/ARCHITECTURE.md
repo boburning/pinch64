@@ -2914,7 +2914,7 @@ until reset or restore. `take_audio` drains guest PCM, and `save` exposes the
 committed EEPROM, SRAM or FlashRAM bytes for the adapter's single persistence
 owner, and `controller_pak` the committed Pak contents. `reset` cold-boots the
 same image with the committed save and inserted Paks. `reset_with_save`
-replaces the cartridge bytes and keeps the accessories. `reset_with_accessory`
+replaces the cartridge save bytes and keeps the accessories. `reset_with_accessory`
 changes the accessory on port 1 and keeps the save. `reset_with_media` accepts
 both the port 1 accessory and an optional replacement save in one cold boot.
 A refused save leaves the session unchanged. Libretro adopts frontend storage
