@@ -11,6 +11,11 @@ pub(super) const PORTS: usize = EEPROM_CHANNEL;
 pub(super) const TX_SKIP: u8 = 0x80;
 pub(super) const RX_TIMEOUT: u8 = 0x40;
 pub(super) const RESET_INFO: u8 = 0xff;
+/// Real-time clock status, block read and block write. Only a cartridge
+/// with a clock answers them; no modeled board has one.
+pub(super) const RTC_STATUS: u8 = 0x06;
+pub(super) const RTC_READ: u8 = 0x07;
+pub(super) const RTC_WRITE: u8 = 0x08;
 const TX_RESET: u8 = 0x40;
 const LENGTH: u8 = 0x3f;
 #[derive(Clone, PartialEq)]
@@ -97,7 +102,12 @@ fn supported(
         EEPROM_CHANNEL if has_eeprom => {
             matches!(
                 (tx, rx, command),
-                (1, 3, 0 | RESET_INFO) | (2, 8.., 4) | (10, 1, 5)
+                (1, 3, 0 | RESET_INFO)
+                    | (2, 8.., 4)
+                    | (10, 1, 5)
+                    | (1, 3, RTC_STATUS)
+                    | (2, 9, RTC_READ)
+                    | (10, 1, RTC_WRITE)
             )
         }
         _ => rx != 0, // An absent device cannot supply any requested reply.

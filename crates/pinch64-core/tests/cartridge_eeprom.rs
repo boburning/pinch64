@@ -1317,3 +1317,35 @@ fn joybus_rejects_the_unsupported_counted_reset() {
     );
     assert_eq!(machine.state_digest(), before);
 }
+
+#[test]
+fn real_time_clock_commands_get_no_response_from_an_eeprom_board() {
+    // Only a cartridge with a clock answers Joybus commands 6–8, and no
+    // modeled board has one. Pinned ares leaves them invalid without a clock,
+    // so its PIF sets bit 7 of the receive length and writes no reply bytes.
+    for packet in [
+        &[1, 3, 0x06, 0xa1, 0xa2, 0xa3][..],
+        &[
+            2, 9, 0x07, 2, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9,
+        ],
+        &[10, 1, 0x08, 2, 1, 2, 3, 4, 5, 6, 7, 8, 0xa1],
+    ] {
+        let mut machine = Machine::load_cartridge_test_program_with_eeprom(
+            cartridge(&TRANSFER),
+            ENTRY,
+            [0x5a; 512],
+        )
+        .unwrap();
+        frame(&mut machine, packet);
+        run(&mut machine, 13);
+        let mut expected = packet.to_vec();
+        expected[1] |= 0x80;
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY + 4), packet.len()),
+            Some(expected.as_slice()),
+            "command {:#04x}",
+            packet[2]
+        );
+        assert_eq!(machine.observe_cpu().register(2), Some(0x1000));
+    }
+}
