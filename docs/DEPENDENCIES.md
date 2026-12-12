@@ -534,6 +534,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   asynchronous specialization and `1` requests synchronous compilation.
   Recheck first-use stalls and mixed draws on renderer or driver updates.
   Remove the patch when upstream handles the cold fallback cost.
+- **Linux CPU indirect dispatch reset.** On the same Linux x86-64 llvmpipe
+  build as the shader policy, the [reset patch](../crates/pinch64-rdp/native/indirect-update.patch)
+  records a 1 KiB Vulkan buffer update in place of each remaining clear
+  dispatch. This avoids scheduling a compute grid for constant data. It
+  writes the clear shader’s 64 records of `(0, 1, 1, 0)`. Barriers order
+  the transfer against compute storage access and indirect command reads.
+  The shader compilation override does not select this path. Recheck
+  Granite’s transfer destination usage, the record layout and both memory
+  modes on pin changes. Remove the substitution if upstream changes the
+  reset or a measured benefit no longer holds.
 - **VI staging allocation.** The pinned scanout helper can receive an empty
   Vulkan staging handle. The
   [staged patch](../crates/pinch64-rdp/native/vi-staging-allocation.patch)
