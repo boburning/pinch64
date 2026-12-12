@@ -112,6 +112,30 @@ impl DeviceOutput {
         let deadline = self.retry_at;
         assert!(deadline >= before + Duration::from_secs(1));
         assert!(deadline <= Instant::now() + Duration::from_secs(1));
+        #[cfg(target_os = "linux")]
+        let deadline = {
+            // Initialization succeeds, but a directory cannot take PCM.
+            // Retaining this fallback would prevent switching to dummy.
+            for (name, value) in [
+                ("SDL_AUDIO_DISK_OUTPUT_FILE", "."),
+                ("SDL_AUDIO_DRIVER", "disk"),
+            ] {
+                assert!(sdl3::hint::set_with_priority(
+                    name,
+                    value,
+                    &sdl3::hint::Hint::Override
+                ));
+            }
+            self.subsystem = Some(sdl.audio().unwrap());
+            assert_eq!(
+                self.subsystem.as_ref().unwrap().current_audio_driver(),
+                "disk"
+            );
+            self.poll(sdl, deadline);
+            assert!(self.subsystem.is_none());
+            assert!(!self.buffer.available());
+            self.retry_at
+        };
         assert!(sdl3::hint::set_with_priority(
             "SDL_AUDIO_DRIVER",
             "dummy",
@@ -121,6 +145,29 @@ impl DeviceOutput {
         assert!(self.subsystem.is_none());
         self.poll(sdl, deadline);
         assert!(self.subsystem.is_some());
+    }
+
+    pub(crate) fn check_migration_deadline(&mut self, sdl: &Sdl) {
+        // Exercise the deferred decision with dummy SDL's real physical
+        // device and an invalid ID standing in for a retired endpoint.
+        let audio = self.subsystem.as_ref().unwrap();
+        let live = audio.audio_playback_device_ids().unwrap()[0].id();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        self.retry_at = deadline + Duration::from_secs(1);
+        self.pulse_removal = Some((SDL_AudioDeviceID(0), deadline));
+        self.poll(sdl, deadline);
+        assert!(self.pulse_removal.is_none());
+        assert!(self.buffer.available());
+
+        self.pulse_removal = Some((live, deadline));
+        self.poll(sdl, deadline - Duration::from_millis(1));
+        assert!(self.buffer.available());
+        self.poll(sdl, deadline);
+        assert!(self.pulse_removal.is_none());
+        assert!(!self.buffer.available());
+        assert!(self.stream.is_none());
+        self.poll(sdl, self.retry_at);
+        assert!(self.buffer.available());
     }
 
     pub(crate) fn check_write_failure(&mut self, sdl: &Sdl) {

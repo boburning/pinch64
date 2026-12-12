@@ -169,7 +169,12 @@ SDL audio initialization once per second while the game stays open.
 If a callback write fails or SDL reports loss of the last playback
 endpoint, the player drops queued PCM and checks for a usable output once
 per second while the game stays open. SDL handles migration between live
-outputs. The worker also owns the shared cartridge session, host pacing,
+outputs. If PulseAudio retains a removed output alongside other sinks,
+the player allows one second for migration before reconnecting. On Linux,
+failed playback opens retry driver selection so an empty PipeWire server
+or unusable ALSA fallback cannot prevent recovery when PulseAudio returns.
+
+The worker also owns the shared cartridge session, host pacing,
 renderer and ordinary cartridge save.
 It accepts a single pending operation and publishes completion at a session
 boundary. A save failure keeps the session open for retry. The first profile
