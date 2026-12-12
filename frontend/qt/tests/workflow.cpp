@@ -752,6 +752,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(resume);
     QTRY_VERIFY(view->hasActiveFocus());
     QTRY_VERIFY(!player.saveBlocked());
+    QVERIFY(player.copyFeedback().isEmpty());
     QTRY_COMPARE(readPak(), expectedPak);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);

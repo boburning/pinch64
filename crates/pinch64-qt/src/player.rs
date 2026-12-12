@@ -1283,6 +1283,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.problem = Problem::None;
                 output.state_result = StateResult::Idle;
                 output.pak_result = PakResult::Idle;
+                output.save_copy = None;
                 output.pending = Pending::None;
             }
             Action::CopySaves(parent) => {
@@ -1313,6 +1314,9 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.save_blocked = active.save_blocked;
                 output.conflicts = active.conflicts;
                 output.installed_paks = PakChoice::installed(&active.session);
+                if matches!(result, PakResult::Inserted | PakResult::Removed) {
+                    output.save_copy = None;
+                }
                 output.pak_result = result;
                 output.pending = Pending::None;
             }
@@ -1336,6 +1340,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.problem = Problem::GameStopped;
                     }
                     if result == StateResult::Loaded {
+                        output.save_copy = None;
                         output.guest_ticks = active.session.machine().observe_cpu().time.ticks();
                         output.frame = None;
                         output.frame_changed = true;

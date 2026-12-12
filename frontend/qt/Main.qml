@@ -412,7 +412,7 @@ ApplicationWindow {
         acceptLabel: qsTr("Copy saves")
         onAccepted: {
             window.focusRestoreTarget = copyButton
-            copyButton.invalidFolder = !player.copySaves(selectedFolder)
+            copyButton.invalidFolder = !window.player.copySaves(selectedFolder)
             window.requestFocusRestore()
         }
         onRejected: {
@@ -948,8 +948,11 @@ ApplicationWindow {
 
         function revealFocusedAction() {
             const focused = window.activeFocusItem
-            if (opened && actions().includes(focused))
+            if (opened && actions().includes(focused)) {
+                if (focused === copyButton && copyFeedback.visible)
+                    window.revealScrollItem(pauseScroll.contentItem, copyFeedback)
                 window.revealScrollItem(pauseScroll.contentItem, focused)
+            }
         }
 
         Overlay.modal: Rectangle { color: "#9e100d15" }
@@ -1089,8 +1092,8 @@ ApplicationWindow {
                         id: copyButton
                         property bool invalidFolder: false
                         objectName: "copySavesButton"
-                        visible: player.cartridgeSave || player.installedPaks.includes(PlayerModel.ControllerPak)
-                        text: player.pending === PlayerModel.CopyingSaves ? qsTr("Copying saves…") : qsTr("Copy saves…")
+                        visible: window.player.cartridgeSave || window.player.installedPaks.includes(PlayerModel.ControllerPak)
+                        text: window.player.pending === PlayerModel.CopyingSaves ? qsTr("Copying saves…") : qsTr("Copy saves…")
                         enabled: !window.busy && !saveCopyPicker.visible
                         onClicked: saveCopyPicker.open()
                     }
@@ -1102,12 +1105,13 @@ ApplicationWindow {
                         onClicked: reportDialog.preview(pauseDiagnosticButton)
                     }
                 }
-                Label {
+                Basic.Label {
+                    id: copyFeedback
                     objectName: "copyFeedback"
                     Layout.fillWidth: true
                     visible: copyButton.visible && text.length > 0
                     text: copyButton.invalidFolder ? qsTr("Choose a local folder for your copy.")
-                        : player.copyFeedback
+                        : window.player.copyFeedback
                     color: Theme.text
                     wrapMode: Text.Wrap
                     onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
