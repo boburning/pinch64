@@ -371,6 +371,15 @@ column of that field's `--trace` row. The response names the **next**
 field. Omit the flag or set it to false to skip hashing guest memory and
 omit the result. Older builds may ignore the flag.
 
+When `hello.scanout_digest` is true, `{"op":"observe","scanout_digest":true}`
+returns `scanout_digest` for the last completed request. It matches the
+third trace column before window scaling, for example `640x480:` followed
+by the lowercase SHA-256 of the row-major XRGB8888 pixels in little-endian
+order. JSON null corresponds to `-` or no completed request on this
+timeline. A window can still show an older `image` when this value is null.
+Omission or false skips the hash and reply field. Request both digests
+in one observation to compare a restored boundary after the trace ends.
+
 Use matching builds, content, initial media, renderer and device. Compare
 corresponding guest boundaries across a restore using the receipt and guest
 ticks, since the field counter keeps advancing. A matching digest alone

@@ -243,6 +243,8 @@ enum Command {
     Observe {
         #[serde(default)]
         state_digest: bool,
+        #[serde(default)]
+        scanout_digest: bool,
     },
     ReadMemory {
         address: u32,
@@ -326,6 +328,8 @@ pub struct View<'a> {
     pub field: u64,
     pub timeline: u64,
     pub image: Option<Image>,
+    /// New scanout from the last request, independent of the retained image.
+    pub scanout: Option<(u16, u16, &'a [u32])>,
     /// Whether the window has keyboard focus. Without it SDL ignores gamepad
     /// input unless background events are allowed.
     pub focus: bool,
@@ -869,6 +873,7 @@ impl Control {
                 reply["max_step"] = json!(MAX_STEP);
                 reply["checkpoints"] = json!(true);
                 reply["state_digest"] = json!(true);
+                reply["scanout_digest"] = json!(true);
                 reply["controller_polls"] = json!(true);
                 reply["quit_completion"] = json!(true);
                 reply["engine"] = json!(view.engine());
@@ -992,12 +997,22 @@ impl Control {
                     Err("checkpoint unavailable at this renderer boundary".into())
                 }
             }
-            Command::Observe { state_digest } => {
+            Command::Observe {
+                state_digest,
+                scanout_digest,
+            } => {
                 let mut reply = observe(view, &client.pads);
-                if state_digest {
-                    // Hashing reads all guest RAM. Pump SDL between pipelined
-                    // digests so a paused window keeps processing events.
+                if state_digest || scanout_digest {
+                    // Pump SDL between pipelined digests so a paused
+                    // window keeps processing events.
                     next = Next::Pump;
+                }
+                if scanout_digest {
+                    reply["scanout_digest"] = json!(view.scanout.map(|(width, height, pixels)| {
+                        pinch64_host::trace_video(width, height, pixels)
+                    }));
+                }
+                if state_digest {
                     reply["state_digest"] = json!(hex(&view.session.machine().state_digest()));
                 }
                 reply["session"] = json!(self.session);

@@ -1183,7 +1183,7 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
     let desktop = Desktop::launch(&dir, "reset", &audio_probe(), &[]);
     let (mut client, hello) = desktop.client();
     let session = hello["session"].as_str().unwrap();
-    let observe = json!({ "op": "observe" });
+    let observe = json!({ "op": "observe", "scanout_digest": true });
     let initial = client.ok(observe.clone());
     assert_eq!(initial.get("last_reset"), Some(&Value::Null));
 
@@ -1193,6 +1193,11 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
     assert_eq!(before["field"], 4);
     assert_eq!(before["audio"]["guest"]["total_frames"], AUDIO_FRAMES);
     assert_eq!(before["audio"]["guest"]["field"], 3);
+    if cfg!(feature = "rdp") {
+        assert!(before["scanout_digest"].is_string());
+    } else {
+        assert_eq!(before.get("scanout_digest"), Some(&Value::Null));
+    }
     let reset = json!({
         "op": "reset", "session": session, "timeline": hello["timeline"], "request": 42,
     });
@@ -1201,7 +1206,13 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
     let error = client.error(wrong_session);
     assert!(error.contains("different session"), "{error}");
     let unchanged = client.ok(observe.clone());
-    for key in ["field", "timeline", "guest_ticks", "last_reset"] {
+    for key in [
+        "field",
+        "timeline",
+        "guest_ticks",
+        "last_reset",
+        "scanout_digest",
+    ] {
         assert_eq!(unchanged[key], before[key], "{unchanged}");
     }
 
@@ -1225,6 +1236,7 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
     assert_eq!(paused["halted"], Value::Null);
     assert_eq!(paused["image"], Value::Null);
     assert_eq!(paused["image_field"], Value::Null);
+    assert_eq!(paused.get("scanout_digest"), Some(&Value::Null));
     assert_eq!(
         paused["audio"]["guest"],
         json!({ "field": null, "last": null, "total_frames": AUDIO_FRAMES })
@@ -1240,6 +1252,7 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
     let restarted = client.ok(observe);
     assert_eq!(restarted["field"], 8);
     assert_eq!(restarted["guest_ticks"], before["guest_ticks"]);
+    assert_eq!(restarted["scanout_digest"], before["scanout_digest"]);
     assert_eq!(
         restarted["audio"]["guest"]["total_frames"],
         2 * AUDIO_FRAMES
@@ -1258,6 +1271,81 @@ fn slot_request(op: &str, state: &Value, revision: u64, request: u64) -> Value {
         "op": op, "session": state["session"], "timeline": state["timeline"],
         "field": state["field"], "revision": revision, "request": request,
     })
+}
+
+#[test]
+fn observe_reports_only_the_latest_requests_scanout_digest() {
+    let mut code = vi_ntsc(FB);
+    // VI_V_VIDEO starts at half-line 0x25. Wait until VI_CURRENT advances
+    // past the first field start, then blank video for subsequent requests.
+    code.extend([
+        0x8d0a_0010, // loop: lw t2, VI_CURRENT
+        0x2d4a_0026, // sltiu t2, t2, $26
+        0x1540_fffd, // bnez t2, loop
+        0,
+        0xad00_0000, // sw zero, VI_CONTROL
+        0x1000_ffff, // b .
+        0,
+    ]);
+    let dir = out_dir("desktop-control-scanout-digest");
+    let trace = dir.join("guest.trace");
+    let desktop = Desktop::launch(
+        &dir,
+        "video",
+        &rom(code),
+        &["--trace", trace.to_str().unwrap()],
+    );
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["scanout_digest"], true);
+    let observe = json!({ "op": "observe", "scanout_digest": true, "state_digest": true });
+    let initial = client.ok(observe.clone());
+    assert_eq!(initial.get("scanout_digest"), Some(&Value::Null));
+    client.ok(slot_request("checkpoint", &initial, 0, 41));
+
+    let step = client.step(1);
+    assert_eq!(step["fields"][0]["outcome"], "field");
+    let first = client.ok(observe.clone());
+    let video = first.get("scanout_digest").unwrap();
+    if cfg!(feature = "rdp") {
+        let hash = video.as_str().unwrap().strip_prefix("640x240:").unwrap();
+        assert_eq!(hash.len(), 64, "{video}");
+        assert!(hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert!(first["image"].is_u64());
+    } else {
+        assert_eq!(video, &Value::Null);
+    }
+    let omitted = client.ok(json!({ "op": "observe" }));
+    assert!(omitted.get("scanout_digest").is_none());
+    let disabled = client.ok(json!({ "op": "observe", "scanout_digest": false }));
+    assert!(disabled.get("scanout_digest").is_none());
+    assert_eq!(
+        client.ok(observe.clone()).get("scanout_digest"),
+        Some(video)
+    );
+
+    client.ok(slot_request("restore", &first, 1, 42));
+    let restored = client.ok(observe.clone());
+    assert_eq!(restored.get("scanout_digest"), Some(&Value::Null));
+    assert_eq!(restored["state_digest"], initial["state_digest"]);
+    client.step(1);
+    let replayed = client.ok(observe.clone());
+    assert_eq!(replayed.get("scanout_digest"), Some(video));
+
+    let step = client.step(1);
+    assert_eq!(step["fields"][0]["outcome"], "no_field");
+    let blank = client.ok(observe);
+    assert_eq!(blank["image"], replayed["image"]);
+    assert_eq!(blank.get("scanout_digest"), Some(&Value::Null));
+
+    desktop.quit(&mut client);
+    let traced = std::fs::read_to_string(trace).unwrap();
+    let mut columns = traced.lines().next().unwrap().split_ascii_whitespace();
+    assert_eq!(columns.next(), Some("0"));
+    assert_eq!(
+        columns.next(),
+        Some(first["state_digest"].as_str().unwrap())
+    );
+    assert_eq!(columns.next(), Some(video.as_str().unwrap_or("-")));
 }
 
 #[test]
