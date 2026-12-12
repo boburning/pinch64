@@ -73,6 +73,9 @@ pub struct CartridgeImage {
 }
 
 impl CartridgeImage {
+    /// PI timing word of a dump already in canonical byte order.
+    pub const Z64_SIGNATURE: [u8; 4] = [0x80, 0x37, 0x12, 0x40];
+
     /// Recognize the standard PI timing word in a raw z64, v64 or n64 dump
     /// and normalize the bytes in place. Images with other PI timing words
     /// fall outside automatic detection. IPL3 and the game have not been run.
@@ -105,7 +108,7 @@ impl CartridgeImage {
             return Err(CartridgeImageError::OutsideRomAperture);
         }
         let unit = match signature {
-            [0x80, 0x37, 0x12, 0x40] => 1,
+            Self::Z64_SIGNATURE => 1,
             [0x37, 0x80, 0x40, 0x12] => 2,
             [0x40, 0x12, 0x37, 0x80] => 4,
             _ => return Err(CartridgeImageError::UnknownSignature),
