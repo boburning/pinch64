@@ -166,6 +166,22 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         {QStringLiteral("primary_controller_pause"), controllerPauseAvailable()},
     };
     if (phase() != Home) {
+        QJsonObject failures;
+        const auto record = [&](std::uint32_t mask, const QString &reason) {
+            if (mask & 1u)
+                failures.insert(QStringLiteral("cartridge"), reason);
+            for (int card = 1; card <= 4; ++card) {
+                if (mask & (1u << card))
+                    failures.insert(QStringLiteral("card_%1").arg(card), reason);
+            }
+        };
+        record(m_view.conflicts, QStringLiteral("conflict"));
+        record(m_view.writes.full, QStringLiteral("storage_full"));
+        record(m_view.writes.unconfirmed, QStringLiteral("replacement_unconfirmed"));
+        record(m_view.writes.other, QStringLiteral("write_failed"));
+        if (!failures.isEmpty())
+            session.insert(QStringLiteral("save_failures"), failures);
+
         const auto &audio = m_view.audioHealth;
         session.insert(QStringLiteral("audio_producer"), QJsonObject{
             {QStringLiteral("batches"), qint64(audio.batches)},
