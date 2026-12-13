@@ -419,8 +419,12 @@ name, game code and block count to identify a note before swapping cards.
 **Next note** cycles through the other entries on that card. Names show
 the Latin subset of the Pak alphabet with a replacement character for
 unsupported symbols. Game codes outside A–Z and 0–9 appear in hex.
-Blank means the
-entire card is zero. If free space is unknown, the card may use another
+Some homebrew notes have a zero game code. The player can show their
+names and `00000000` when the [libdragon writer](https://github.com/DragonMinded/libdragon/blob/07f1977bbb66a8f61d949983342c27915932d5a5/src/joybus/mempak.c#L941-L952)
+layout and allocation checks pass. Free space stays unknown because another
+reader may interpret these slots differently. A listed note does not
+guarantee that a game can reload it. Blank means the entire card is zero.
+If free space is unknown, the card may use another
 layout or the game may still be updating it. Use **Copy saves…** before
 letting a game format a card. The panel reads the current session's
 bytes without changing them or checking the contents of individual saves.
