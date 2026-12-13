@@ -172,7 +172,7 @@ impl CartridgeJoybus {
                     self.connected(),
                     self.eeprom.is_some(),
                 )
-                && joybus::poll_ports(frame, &active).is_some()
+                && joybus::poll(frame, &active).is_some()
             {
                 // Fresh minus settled four-port RD64B, in CPU ticks.
                 let Some(end) = due.ticks().checked_add(48_400) else {
@@ -1049,8 +1049,8 @@ impl Si {
         {
             transfer.due = deadline(ticks)?;
         } else if timed
-            && let Some(ports) = joybus::poll_ports(frame, &layout)
-            && let Some(ticks) = joybus::poll_ticks(ports, cartridge.connected())
+            && let Some(poll) = joybus::poll(frame, &layout)
+            && let Some(ticks) = joybus::poll_ticks(poll, cartridge.connected())
         {
             let start = time.ticks().max(cartridge.poll_ready.unwrap_or_default());
             let end = start.checked_add(ticks)?;
