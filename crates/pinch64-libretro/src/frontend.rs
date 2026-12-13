@@ -25,9 +25,11 @@
 //! `retro_set_environment` and `retro_get_system_av_info` from inside
 //! `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO` while it reinitialises its drivers.
 //! So no lock is held while a frontend callback runs. The callbacks live in
-//! [`CALLBACKS`], copied out under a brief lock; the session and its buffers
-//! live in [`FRONTEND`], released before any callback; and the announced AV
-//! parameters use atomics so driver reinitialisation can query them.
+//! [`CALLBACKS`]. Copy each replaceable callback out under a brief lock
+//! immediately before use, even between reads or batches in a single run.
+//! The session and its buffers live in [`FRONTEND`], released before any
+//! callback. The announced AV parameters use atomics so driver
+//! reinitialisation can query them.
 //!
 //! A panic that reaches any entry point aborts the host process, because
 //! unwinding out of an `extern "C"` function aborts. Core invariant failures
@@ -54,7 +56,6 @@ use pinch64_host::{
     Session,
 };
 
-#[derive(Clone, Copy)]
 struct Callbacks {
     pacing: Option<pacing::Audio>,
     environment: sys::retro_environment_t,
@@ -1253,13 +1254,8 @@ fn larger_max(max: (u16, u16), size: (u16, u16)) -> Option<(u16, u16)> {
 /// `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`. They are recorded first, so a
 /// re-entrant `retro_get_system_av_info` during the frontend's driver
 /// reinitialisation already reports them, and restored if the frontend refuses.
-fn announce_av(
-    current: &mut Callbacks,
-    cadence: Option<f64>,
-    rate: Option<(u32, u16)>,
-    max: (u16, u16),
-) -> bool {
-    let Some(environment) = current.environment else {
+fn announce_av(cadence: Option<f64>, rate: Option<(u32, u16)>, max: (u16, u16)) -> bool {
+    let Some(environment) = environment() else {
         return false;
     };
     let previous = (announced_rate(), ANNOUNCED_MAX.load(Ordering::Relaxed));
@@ -1274,9 +1270,6 @@ fn announce_av(
             (&raw mut info).cast(),
         )
     };
-    // Reinitializing drivers may replace the registered callbacks even
-    // before this run delivers its audio and video.
-    *current = *callbacks();
     if !accepted {
         if let Some(old) = old_fps {
             ANNOUNCED_FPS.store(old, Ordering::Relaxed);
@@ -1290,6 +1283,10 @@ fn announce_av(
 /// The frontend's environment callback, copied out of its lock.
 pub(crate) fn environment() -> sys::retro_environment_t {
     callbacks().environment
+}
+
+pub(crate) fn video_refresh() -> sys::retro_video_refresh_t {
+    callbacks().video
 }
 
 /// A multi-command exchange belongs to one registration. A frontend can
@@ -1723,21 +1720,21 @@ fn requested_outputs(environment: sys::retro_environment_t) -> sys::retro_av_ena
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_run() {
-    let mut current = *callbacks();
-    if current.pacing.is_some() {
-        pacing::observe();
-        current = *callbacks();
-    }
-    let outputs = requested_outputs(current.environment);
+    pacing::observe();
+    let outputs = requested_outputs(environment());
     let updated_paks = PakRequest::updates();
     #[cfg(feature = "rdp")]
     let mut renderer_refused = false;
     let mut pak_notice = None;
     let mut eeprom_notice = false;
     let mut pak_report = None;
-    let mut callbacks = *callbacks();
-    let ports = read_pads(callbacks.input_poll, callbacks.input_state)
-        .map(|pad| pad.map(retro::controller));
+    let ports = read_pads().map(|pad| pad.map(retro::controller));
+    // These interfaces are acquired at load and have no per-run setters.
+    let Callbacks {
+        log,
+        rumble: set_rumble,
+        ..
+    } = *callbacks();
     let mut cadence = None;
     // Whether frames go to the frontend's Vulkan device (#33).
     #[cfg_attr(not(feature = "rdp"), allow(unused_mut))]
@@ -1791,7 +1788,7 @@ pub unsafe extern "C" fn retro_run() {
                 if std::mem::take(&mut cartridge.refused_card) {
                     pak_notice = Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may format the card.");
                 }
-                if callbacks.log.is_some()
+                if log.is_some()
                     && (updated_paks.is_some() || before != cartridge.pak || pak_notice.is_some())
                 {
                     pak_report = Some((requested, cartridge.pak, cartridge.pending_paks));
@@ -1868,11 +1865,11 @@ pub unsafe extern "C" fn retro_run() {
         (audio, audio_gap, halt, fresh, rumble, notice)
     };
 
-    set_rumbles(callbacks.rumble, rumble);
+    set_rumbles(set_rumble, rumble);
     #[cfg(feature = "rdp")]
     if renderer_refused {
         warn(
-            callbacks.log,
+            log,
             c"Pinch64: the session refused the RDP renderer; a guest that draws will stop\n",
         );
     }
@@ -1881,14 +1878,18 @@ pub unsafe extern "C" fn retro_run() {
             "Pinch64: Paks 1-4 requested {requested:?}, active {active:?}, waiting for SI {pending:?}\n"
         ))
     {
-        log_line(callbacks.log, sys::retro_log_level::RETRO_LOG_INFO, &line);
+        log_line(log, sys::retro_log_level::RETRO_LOG_INFO, &line);
     }
-    if let (Some(environment), Some(message)) = (callbacks.environment, pak_notice) {
+    if let Some(message) = pak_notice
+        && let Some(environment) = environment()
+    {
         notify_warning(environment, message);
     }
     if let Some((message, notice)) = halted {
         warn_text(&message);
-        if let (Some(environment), Some(notice)) = (callbacks.environment, notice) {
+        if let Some(notice) = notice
+            && let Some(environment) = environment()
+        {
             // The detailed reason already went to the log.
             display_warning(
                 environment,
@@ -1899,7 +1900,7 @@ pub unsafe extern "C" fn retro_run() {
     }
     if audio_gap {
         warn(
-            callbacks.log,
+            log,
             c"Pinch64: guest audio capture was incomplete; delivering the captured samples\n",
         );
     }
@@ -1910,34 +1911,32 @@ pub unsafe extern "C" fn retro_run() {
         .filter(|&rate| announced_rate() != Some(rate));
     let growth = fresh.and_then(|size| larger_max(announced_max(), size));
     let new = if cadence.is_some() || rate.is_some() || growth.is_some() {
-        negotiate_output(&mut callbacks, cadence, rate, growth);
+        negotiate_output(cadence, rate, growth);
         fresh.filter(|&size| larger_max(announced_max(), size).is_none())
     } else {
         fresh
     };
     if let Some(batch) = audio.filter(|_| outputs & AUDIO != 0) {
-        submit_audio(&callbacks, &batch);
+        submit_audio(&batch);
     }
     // A frontend can announce a successful file read before asking the
     // core to load it. Request the correction outside the load callback
     // and after any driver restart.
-    if notice.is_some() || eeprom_notice {
-        if let Some(environment) = environment() {
-            if let Some(text) = notice {
-                display_warning(
-                    environment,
-                    text,
-                    sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
-                );
-            } else {
-                notify_warning(
-                    environment,
-                    c"Game accessed busy EEPROM. Saves may be incomplete.",
-                );
-            }
+    if (notice.is_some() || eeprom_notice)
+        && let Some(environment) = environment()
+    {
+        if let Some(text) = notice {
+            display_warning(
+                environment,
+                text,
+                sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
+            );
+        } else {
+            notify_warning(
+                environment,
+                c"Game accessed busy EEPROM. Saves may be incomplete.",
+            );
         }
-        // A message callback can replace the video driver.
-        callbacks.video = self::callbacks().video;
     }
     // On the frontend's device, an image stays undelivered while video is
     // declined; the latest is passed at the next enabled run, else the image
@@ -1953,11 +1952,8 @@ pub unsafe extern "C" fn retro_run() {
             .and_then(crate::vulkan::SyncIndex::wait)
             .and_then(|completed| frontend().hardware_frame(new, completed));
         match shown {
-            Some(shown) => crate::vulkan::show(callbacks.video, &shown),
-            None => crate::vulkan::show_nothing(
-                callbacks.video,
-                (BASE_WIDTH as u16, BASE_HEIGHT as u16),
-            ),
+            Some(shown) => crate::vulkan::show(&shown),
+            None => crate::vulkan::show_nothing((BASE_WIDTH as u16, BASE_HEIGHT as u16)),
         }
         return;
     }
@@ -2000,7 +1996,7 @@ pub unsafe extern "C" fn retro_run() {
         (std::mem::take(&mut state.shown), size)
     };
     debug_assert_eq!(shown.len(), usize::from(width) * usize::from(height));
-    if let Some(video) = callbacks.video {
+    if let Some(video) = video_refresh() {
         // SAFETY: `shown` holds width × height XRGB8888 pixels (checked when
         // converted, or the black frame) with row pitch width × 4, alive for
         // the call. Its allocation is not freed before load, unload or deinit,
@@ -2400,28 +2396,25 @@ fn log_line(log: sys::retro_log_printf_t, level: sys::retro_log_level, message: 
 }
 
 /// Poll once and sample each port that has a controller.
-fn read_pads(
-    poll: sys::retro_input_poll_t,
-    input: sys::retro_input_state_t,
-) -> [Option<RetroPad>; PORTS] {
+fn read_pads() -> [Option<RetroPad>; PORTS] {
+    let poll = callbacks().input_poll;
     if let Some(poll) = poll {
         // SAFETY: frontend callback (module contract).
         unsafe { poll() };
     }
-    let input = poll.and(input);
     std::array::from_fn(|port| {
         CONNECTED[port]
             .load(Ordering::Relaxed)
-            .then(|| input.map_or_else(RetroPad::default, |read| read_pad(read, port)))
+            .then(|| poll.map_or_else(RetroPad::default, |_| read_pad(port)))
     })
 }
 
-fn read_pad(
-    input: unsafe extern "C" fn(c_uint, c_uint, c_uint, c_uint) -> i16,
-    port: usize,
-) -> RetroPad {
+fn read_pad(port: usize) -> RetroPad {
     let port = port as c_uint;
     let read = |device, index, id| {
+        let Some(input) = callbacks().input_state else {
+            return 0;
+        };
         // SAFETY: frontend callback (module contract), after this run's poll.
         unsafe { input(port, device, index, id) }
     };
@@ -2451,12 +2444,7 @@ fn read_pad(
     }
 }
 
-fn negotiate_output(
-    current: &mut Callbacks,
-    cadence: Option<f64>,
-    rate: Option<(u32, u16)>,
-    growth: Option<(u16, u16)>,
-) {
+fn negotiate_output(cadence: Option<f64>, rate: Option<(u32, u16)>, growth: Option<(u16, u16)>) {
     // SET_SYSTEM_AV_INFO can tear down both drivers, including queued
     // audio. Finish negotiation before either callback. Cartridges change
     // cadence and direct-load programs change sample rate.
@@ -2464,37 +2452,38 @@ fn negotiate_output(
     let target_rate = rate.or_else(announced_rate);
     if timing
         && let Some(max) = growth
-        && announce_av(current, cadence, target_rate, max)
+        && announce_av(cadence, target_rate, max)
     {
         return;
     }
 
     // If the combined proposal failed, retain the previous priority:
     // offer timing alone, then grow at the accepted timing if possible.
-    let accepted_timing = timing && announce_av(current, cadence, target_rate, announced_max());
+    let accepted_timing = timing && announce_av(cadence, target_rate, announced_max());
+    let log = callbacks().log;
     if cadence.is_some() && !accepted_timing {
         warn(
-            current.log,
+            log,
             c"Pinch64: frontend declined the VI field rate change; retaining previous timing\n",
         );
     }
     if let Some(max) = growth {
         // With timing alone accepted, the larger proposal at that timing
         // was already refused. A later oversized frame can retry it.
-        if (accepted_timing || !announce_av(current, None, announced_rate(), max))
+        if (accepted_timing || !announce_av(None, announced_rate(), max))
             && !REPORTED_SIZE_REFUSAL.swap(true, Ordering::Relaxed)
         {
-            warn(current.log, SIZE_REFUSED);
+            warn(log, SIZE_REFUSED);
         }
     }
 }
 
-fn submit_audio(current: &Callbacks, batch: &AudioBatch) {
-    let Some(audio_batch) = current.audio_batch else {
-        return;
-    };
+fn submit_audio(batch: &AudioBatch) {
     let mut frames = batch.samples.as_flattened();
     while !frames.is_empty() {
+        let Some(audio_batch) = callbacks().audio_batch else {
+            break;
+        };
         // SAFETY: frontend callback; `frames` holds interleaved stereo i16 pairs.
         let taken = unsafe { audio_batch(frames.as_ptr(), frames.len() / 2) };
         if taken == 0 {
