@@ -475,7 +475,7 @@ desktop's `--input` format ([desktop README](../crates/pinch64-desktop/README.md
 parsed by the shared `pinch64_host::script`. Field `N` of the script is request
 `N`, counted from 0. A run refuses a script whose `program` line names another
 cartridge or whose `start` line is not `start boot` with this run's `--save`
-contents and no accessory. A cartridge clock starts at 2000-01-01 00:00:00 in
+contents and per-port Pak identities. A cartridge clock starts at 2000-01-01 00:00:00 in
 guest time; a script's `clock` part replaces it before the first request. A
 `start boot` line without one is refused for a cartridge with a clock, and one
 with a clock for a cartridge without. It also refuses one that ends before the last
@@ -485,6 +485,29 @@ Its start line begins with `start boot expansion-pak`, before any save
 identity. A mismatch in either direction refuses replay. A declared start
 still excludes `--is-viewer`. Scripts without a start line use the requested
 launch hardware.
+
+For a recording with controller accessories, supply the same starting media.
+Use `--controller-pak FILE` or `--rumble-pak` on port 1 and repeat
+`--port-controller-pak PORT=FILE` or `--port-rumble-pak PORT` for ports 2–4.
+Each port accepts one Pak. Omitted slots are empty. Mounting a Pak leaves
+the script's pad connections unchanged. Transfer Pak starts cannot replay here.
+A Controller Pak input must already exist and contain exactly 32 KiB of raw
+card data. Keep a copy from **before** the recording. The desktop may have
+updated its working card since then. Headless runs use independent in-memory
+copies and refuse outputs that alias the inputs.
+
+For example, replay a recording made with a card on port 1 and rumble on port 3.
+
+```sh
+pinch64 cartridge run --fields 180 --input play.script --controller-pak start.pak \
+  --port-rumble-pak 3 --format json IMAGE.z64
+```
+
+With any Pak mounted, JSON includes `paks` in port order 1–4. An empty
+slot is `null`. A `controller` entry reports `initial_sha256`, `final_sha256`
+and `changed` for the entire card. A `rumble` entry reports the guest's
+final `motor_on` bit. The bit does not capture earlier pulses or establish
+physical vibration. Both entries identify their type in `kind`.
 
 ```sh
 cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
@@ -602,7 +625,8 @@ For example, when the build lacks the requested renderer, the result is
 ```
 
 Check `format` before interpreting a report. Startup stages are
-`output_paths` (destination checks), `read_image`, `read_save`, `boot`
+`output_paths` (destination checks), `read_image`, `read_save`,
+`read_pak` (Pak files or conflicting assignments), `boot`
 (including image or save rejection), `input` (script loading or validation)
 and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
