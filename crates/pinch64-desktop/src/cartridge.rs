@@ -15,8 +15,9 @@
 //! field per request, except that scripts and recordings cover all four
 //! controllers. With `--control`, an agent drives virtual gamepads and steps
 //! the session ([`crate::control`]). A recording names the cartridge by its canonical
-//! SHA-256, so it replays on any dump byte order, and its start by the save
-//! and Controller Pak files read at boot: `start boot`, then `save SHA256` and
+//! SHA-256, so it replays on any dump byte order. After `start boot` it lists
+//! the selected hardware (`expansion-pak` and/or `buffered-eeprom`), then
+//! `save SHA256` for a save file read at boot, the clock when present and
 //! `pak SHA256` for each that was read (a new all-zero Pak included), or
 //! `rumble` for a Rumble Pak, or `transfer SHA256 [gbsave SHA256]` for a
 //! Transfer Pak's Game Boy ROM and save, then the same after `port P` for
@@ -734,6 +735,11 @@ impl<'a> Launch<'a> {
             existing.clone().map(Vec::into_boxed_slice),
             LaunchHardware {
                 expansion_pak: options.expansion_pak,
+                eeprom_mode: if options.buffered_eeprom {
+                    pinch64_core::EepromMode::Buffered
+                } else {
+                    pinch64_core::EepromMode::Timed
+                },
                 ..LaunchHardware::default()
             },
             accessory,
@@ -802,6 +808,7 @@ impl<'a> Launch<'a> {
         // does not add a save-file identity to a recording.
         let start = script::Start::Boot {
             expansion_pak: session.hardware().expansion_pak,
+            eeprom_mode: session.hardware().eeprom_mode,
             save: existing.as_deref().map(host::sha256_hex),
             clock: session
                 .cartridge_clock()

@@ -504,8 +504,11 @@ guest time; a script's `clock` part replaces it before the first request. A
 with a clock for a cartridge without. It also refuses one that ends before the last
 request. A legacy `start boot` selects 4 MiB. For an 8 MiB recording,
 use `--expansion-pak` on both the SDL recording and the headless replay.
-Its start line begins with `start boot expansion-pak`, before any save
-identity. A mismatch in either direction refuses replay. A declared start
+Its start line begins with `start boot expansion-pak`. For buffered EEPROM,
+use `--buffered-eeprom` on both runs. Its `buffered-eeprom` marker follows
+`boot` or `expansion-pak` and precedes the save identity. Without that marker a
+boot declaration requires timed writes. A hardware mismatch in either
+direction refuses replay before the first request. A declared start
 still excludes `--is-viewer`. Scripts without a start line use the requested
 launch hardware.
 
@@ -742,6 +745,14 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
+
+For homebrew that declares 4 or 16 Kbit EEPROM and assumes back-to-back
+writes, `pinch64 cartridge run --buffered-eeprom` commits an accepted block
+when the SI read reply completes. Other boards refuse this launch. The text
+report identifies buffering and JSON adds `"buffered_eeprom": true` only
+when selected. Omitting the flag keeps the normal programming interval.
+Keep a backup of the original save and use a separate export. Changing the
+timing cannot repair missing data.
 
 The EEPROM counters cover cartridge Joybus commands at the time of each
 exchange. `writes_accepted` counts commands that started programming.

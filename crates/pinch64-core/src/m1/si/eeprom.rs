@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    GuestTime,
+    EepromMode, GuestTime,
     cartridge::{EEPROM_4K_BYTES, EEPROM_16K_BYTES},
 };
 use std::ops::Range;
@@ -23,6 +23,7 @@ struct Write {
 
 #[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Eeprom {
+    pub(super) mode: EepromMode,
     bytes: Box<[u8]>,
     pending: Option<Write>,
 }
@@ -31,6 +32,7 @@ impl Eeprom {
     pub(super) fn new(bytes: Box<[u8]>) -> Self {
         debug_assert!(matches!(bytes.len(), EEPROM_4K_BYTES | EEPROM_16K_BYTES));
         Self {
+            mode: EepromMode::Timed,
             bytes,
             pending: None,
         }
@@ -44,6 +46,7 @@ impl Eeprom {
         &mut self,
         packet: &mut [u8],
         time: GuestTime,
+        reply_due: GuestTime,
         activity: &mut crate::EepromActivity,
     ) -> bool {
         let busy = if self.pending.is_some() { 0x80 } else { 0 };
@@ -68,11 +71,17 @@ impl Eeprom {
             }
             0x05 => {
                 if busy == 0 {
-                    let Some(due) = time.ticks().checked_add(WRITE_TICKS) else {
-                        return false;
+                    let due = match self.mode {
+                        EepromMode::Timed => {
+                            let Some(end) = time.ticks().checked_add(WRITE_TICKS) else {
+                                return false;
+                            };
+                            GuestTime::from_ticks(end)
+                        }
+                        EepromMode::Buffered => reply_due,
                     };
                     self.pending = Some(Write {
-                        due: GuestTime::from_ticks(due),
+                        due,
                         block: self.block(packet[3]),
                         bytes: packet[4..12].try_into().expect("EEPROM write block"),
                     });
@@ -111,7 +120,11 @@ impl Eeprom {
     }
 
     pub(super) fn encode(&self, output: &mut Vec<u8>) {
-        output.push(u8::from(self.bytes.len() == EEPROM_16K_BYTES));
+        // Keep timed fingerprints at capacity tags 0 and 1.
+        output.push(
+            u8::from(self.bytes.len() == EEPROM_16K_BYTES)
+                | u8::from(self.mode == EepromMode::Buffered) << 1,
+        );
         output.extend_from_slice(&self.bytes);
         output.push(u8::from(self.pending.is_some()));
         if let Some(write) = &self.pending {

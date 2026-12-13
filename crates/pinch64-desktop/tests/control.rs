@@ -2272,6 +2272,50 @@ fn eeprom_probe(contend: bool) -> Vec<u8> {
 }
 
 #[test]
+fn buffered_eeprom_records_its_board_and_persists_both_guest_writes() {
+    let dir = out_dir("desktop-control-buffered-eeprom");
+    let save = dir.join("progress.sav");
+    let recording = dir.join("buffered.script");
+    let seed = [0x35; 2048];
+    std::fs::write(&save, seed).unwrap();
+    let mut image = eeprom_probe(true);
+    image[0x3f] = 0x20; // 16 Kbit EEPROM
+    let desktop = Desktop::launch(
+        &dir,
+        "buffered",
+        &image,
+        &[
+            "--buffered-eeprom",
+            "--save",
+            save.to_str().unwrap(),
+            "--record",
+            recording.to_str().unwrap(),
+        ],
+    );
+    let (mut client, hello) = desktop.client();
+    let start = format!("start boot buffered-eeprom save {}", sha256_hex(&seed));
+    assert_eq!(hello["start"], start);
+    let step = client.step(2);
+    assert_eq!(
+        step["fields"][1]["eeprom_activity"],
+        json!({"writes_accepted": 2, "writes_busy": 0, "reads_busy": 0})
+    );
+    for (offset, bytes) in [(64 + 16, "00"), (128 + 8, "0102030405060708")] {
+        let reply = client.ok(json!({
+            "op": "read_memory", "address": REPLY + offset, "length": bytes.len() / 2
+        }));
+        assert_eq!(reply["bytes"], bytes);
+    }
+    let log = desktop.quit(&mut client);
+    assert!(!log.contains("EEPROM contention"), "{log}");
+    let mut expected = seed;
+    expected[..16].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(std::fs::read(save).unwrap(), expected);
+    let text = std::fs::read_to_string(recording).unwrap();
+    assert_eq!(text.lines().nth(1), Some(start.as_str()));
+}
+
+#[test]
 fn eeprom_contention_remains_observable_after_a_successful_commit() {
     let dir = out_dir("desktop-control-eeprom");
     let save = dir.join("eeprom.sav");

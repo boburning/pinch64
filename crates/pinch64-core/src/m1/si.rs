@@ -350,16 +350,26 @@ impl Si {
         cartridge.x105_challenge = true;
     }
 
-    pub(crate) fn enter_cold_handoff(&mut self) {
+    pub(crate) fn enter_cold_handoff(&mut self, eeprom_mode: crate::EepromMode) {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             unreachable!("cold IPL3 uses cartridge SI")
         };
+        if let Some(eeprom) = &mut cartridge.eeprom {
+            eeprom.mode = eeprom_mode;
+        }
         // The external RAM starts at zero, and IPL2 and SM5 use the
         // earlier OSInfo and checksum bytes. The final command word is
         // cleared by the time application code can terminate cold boot.
         self.pif = Some([0; PIF_BYTES]);
         cartridge.written_words = 1 << (PIF_BYTES / 4 - 1);
         cartridge.awaiting_boot_termination = true;
+    }
+
+    pub(crate) fn eeprom_mode(&self) -> Option<crate::EepromMode> {
+        match &self.joybus {
+            Joybus::Cartridge(cartridge) => cartridge.eeprom.as_ref().map(|eeprom| eeprom.mode),
+            Joybus::Diagnostic => None,
+        }
     }
 
     pub(crate) fn eeprom_contents(&self) -> Option<&[u8]> {
@@ -1314,7 +1324,9 @@ impl Si {
                             return None;
                         }
                     } else if let Some(eeprom) = &mut cartridge.eeprom {
-                        if !eeprom.exchange(packet, time, activity) {
+                        // A controller poll with separate beats cannot include
+                        // an EEPROM packet. This is the whole reply deadline.
+                        if !eeprom.exchange(packet, time, transfer.due, activity) {
                             return None;
                         }
                     } else {
@@ -1727,7 +1739,7 @@ mod tests {
     #[test]
     fn the_x105_challenge_appends_its_digest_tag() {
         let mut plain = Si::cartridge(None);
-        plain.enter_cold_handoff();
+        plain.enter_cold_handoff(crate::EepromMode::Timed);
         let mut x105 = plain.clone();
         x105.attach_x105_challenge();
         let mut without = Vec::new();
@@ -2016,6 +2028,42 @@ mod tests {
                     &[1, 2, 3, 4, 5, 6, 7, 8]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn buffered_eeprom_publishes_one_complete_block_with_the_si_reply() {
+        // Block 0xff aliases the final block on either device. An isolated
+        // WRITE waits for preparation and service. A combined controller
+        // ID and WRITE uses the ordinary two-tick reply.
+        let write = [10, 1, 5, 0xff, 1, 2, 3, 4, 5, 6, 7, 8, 0xaa, 0xfe];
+        let read_at = 10_000;
+        for (capacity, prefix, reply_due) in [
+            (512, &[0; 4][..], 6_098 + 25_050 + 57_100),
+            (2048, &[1, 3, 0, 0xaa, 0xaa, 0xaa, 0, 0, 0][..], read_at + 2),
+        ] {
+            let initial = vec![0x52; capacity];
+            let mut si = Si::cartridge(Some(initial.clone().into_boxed_slice()));
+            si.enter_cold_handoff(crate::EepromMode::Buffered);
+            let request = [prefix, &write].concat();
+            let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
+            let layout = RdramMap::Linear(ram.len());
+            si.advance(GuestTime::from_ticks(reply_due - 1), &mut ram, None, layout);
+            assert!(si.eeprom_programming());
+            assert_eq!(si.eeprom_contents(), Some(initial.as_slice()));
+            assert_eq!(&ram[64..], &[0xa5; 64]);
+
+            let mut reply = request;
+            reply[prefix.len() + 12] = 0;
+            if prefix[0] == 1 {
+                reply[3..6].copy_from_slice(&[5, 0, 2]);
+            }
+            complete_reply(&mut si, &mut ram, reply_due, &reply);
+            assert!(!si.eeprom_programming());
+            let mut expected = initial;
+            expected[capacity - 8..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+            assert_eq!(si.eeprom_contents(), Some(expected.as_slice()));
+            assert_eq!(si.next_due(), None);
         }
     }
 

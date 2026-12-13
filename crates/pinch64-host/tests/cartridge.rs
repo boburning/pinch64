@@ -7,7 +7,7 @@
 //! libdragon's `vi_ntsc_p` preset (`src/vi.h` at e356bf3f).
 
 use pinch64_core::{
-    Access, AudioBatch, CartridgeImageError, ControllerState, ExecutionExit, GuestTime,
+    Access, AudioBatch, CartridgeImageError, ControllerState, EepromMode, ExecutionExit, GuestTime,
     Ipl3BootError, Machine, PhysicalAddress, RunRequest, SnapshotError, SoftwareException,
     VirtualAddress,
 };
@@ -688,14 +688,16 @@ fn restoring_a_snapshot_replays_the_same_fields() {
     }
     // The unrendered header ends after tag, flags and length. Earlier
     // envelopes (v1 without the header checksum, v2 over a SHA-256 core
-    // trailer) are explicitly incompatible.
-    assert_eq!(&bytes[..30], b"pinch64/cartridge-snapshot/v3\0");
+    // trailer, v3 without an EEPROM mode) are explicitly incompatible.
+    assert_eq!(&bytes[..30], b"pinch64/cartridge-snapshot/v4\0");
+    let mut v3 = bytes.clone();
+    v3[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v3\0");
     let mut v2 = bytes.clone();
     v2[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v2\0");
     let mut v1 = bytes.clone();
     v1[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v1\0");
     v1.drain(40..72);
-    for old in [v1, v2] {
+    for old in [v1, v2, v3] {
         assert_eq!(
             CartridgeSnapshot::from_bytes(&old, &other).err(),
             Some(RestoreError::State(SnapshotError::Incompatible))
@@ -974,6 +976,7 @@ fn launch_hardware_adds_rdram_and_the_viewer_and_survives_reset() {
     let hardware = LaunchHardware {
         expansion_pak: true,
         is_viewer: true,
+        ..LaunchHardware::default()
     };
     let image = expansion_and_viewer_guest().image();
     let mut session = CartridgeSession::boot_with_hardware(image.clone(), None, hardware).unwrap();
@@ -1013,11 +1016,64 @@ fn launch_hardware_adds_rdram_and_the_viewer_and_survives_reset() {
 }
 
 #[test]
+fn eeprom_mode_is_part_of_reset_and_snapshot_identity() {
+    let image = Guest {
+        save_code: Some(0x20),
+        ..Guest::default()
+    }
+    .idle()
+    .image();
+    let hardware = LaunchHardware {
+        eeprom_mode: EepromMode::Buffered,
+        ..LaunchHardware::default()
+    };
+    let mut timed = CartridgeSession::boot(image.clone(), None).unwrap();
+    let mut buffered = CartridgeSession::boot_with_hardware(image, None, hardware).unwrap();
+    assert_eq!(timed.save(), buffered.save());
+    assert_eq!(timed.cartridge_sha256(), buffered.cartridge_sha256());
+    let timed_state = timed.snapshot().unwrap();
+    let buffered_state = buffered.snapshot().unwrap();
+    let initial = buffered.machine().state_digest();
+    for (target, other) in [(&mut timed, &buffered_state), (&mut buffered, &timed_state)] {
+        let before = target.machine().state_digest();
+        assert_eq!(target.restore(other), Err(RestoreError::OtherHardware));
+        assert_eq!(
+            target.restore_owned(other.clone()),
+            Err(RestoreError::OtherHardware)
+        );
+        assert_eq!(
+            CartridgeSnapshot::from_bytes(&other.to_bytes(), target).err(),
+            Some(RestoreError::OtherHardware)
+        );
+        assert_eq!(target.machine().state_digest(), before);
+    }
+
+    buffered.reset();
+    assert_eq!(buffered.machine().state_digest(), initial);
+    let card = [0x56; CONTROLLER_PAK_BYTES];
+    assert!(buffered.set_extra_accessory(1, Some(Accessory::ControllerPak(Box::new(card)))));
+    let replacement = [0x6c; 2048];
+    buffered.reset_with_save(Box::new(replacement)).unwrap();
+    let digest = buffered.machine().state_digest();
+    assert!(buffered.reset_with_save(Box::new([0; 512])).is_err());
+    assert_eq!(buffered.machine().state_digest(), digest);
+    let (header, payload) = buffered.encoded_snapshot_parts().unwrap();
+    let state = CartridgeSnapshot::from_bytes(&[header, payload].concat(), &buffered).unwrap();
+    buffered.reset_with_save(Box::new([0; 2048])).unwrap();
+    buffered.restore_owned(state).unwrap();
+    assert_eq!(buffered.hardware(), hardware);
+    assert_eq!(buffered.machine().state_digest(), digest);
+    assert_eq!(buffered.save(), Some(replacement.as_slice()));
+    assert_eq!(buffered.extra_controller_pak(1), Some(&card));
+}
+
+#[test]
 fn snapshots_restore_only_with_the_same_launch_hardware() {
     let image = expansion_and_viewer_guest().image();
     let expanded = LaunchHardware {
         expansion_pak: true,
         is_viewer: true,
+        ..LaunchHardware::default()
     };
     let mut session = CartridgeSession::boot_with_hardware(image.clone(), None, expanded).unwrap();
     let start = session.snapshot().unwrap();
@@ -1037,6 +1093,7 @@ fn snapshots_restore_only_with_the_same_launch_hardware() {
     let viewer_only = LaunchHardware {
         expansion_pak: false,
         is_viewer: true,
+        ..LaunchHardware::default()
     };
     let mut other = CartridgeSession::boot_with_hardware(image, None, viewer_only).unwrap();
     assert_eq!(
@@ -1940,6 +1997,7 @@ mod rendered {
         let expanded = LaunchHardware {
             expansion_pak: true,
             is_viewer: false,
+            ..LaunchHardware::default()
         };
         let mut session =
             CartridgeSession::boot_with_hardware(image.clone(), None, expanded).unwrap();

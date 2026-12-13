@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, GuestTime, Ipl3BootError, Machine, PhysicalAddress, RdpOutput,
-    RunReport, RunRequest, VirtualAddress,
+    CartridgeImage, EepromMode, ExecutionExit, GuestTime, Ipl3BootError, Machine, PhysicalAddress,
+    RdpOutput, RunReport, RunRequest, Snapshot, SnapshotError, VirtualAddress,
 };
 
 const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
@@ -2969,8 +2969,7 @@ fn direct_pif_load_waits_for_the_controller_reply_without_publishing_dma_early()
     assert_eq!(machine.state_digest(), replay.state_digest());
 }
 
-#[test]
-fn direct_pif_load_waits_for_eeprom_reply_but_not_for_programming() {
+fn eeprom_write_and_direct_load(save_code: u8) -> (CartridgeImage, VirtualAddress, VirtualAddress) {
     // Joybus WRITE block 0. Its response byte at PIF offset 16 is
     // initially 0xff. The first accepted write should return zero.
     let mut words = vec![
@@ -3002,9 +3001,14 @@ fn direct_pif_load_waits_for_eeprom_reply_but_not_for_programming() {
     words.push(1);
     words.resize(0x240 / 4, 0xa5a5_a5a5);
     let mut rom = production_ipl3_rom(&words);
-    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x10]);
-    let mut machine =
-        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', save_code]);
+    (CartridgeImage::from_bytes(rom).unwrap(), loaded, done)
+}
+
+#[test]
+fn direct_pif_load_waits_for_eeprom_reply_but_not_for_programming() {
+    let (image, loaded, done) = eeprom_write_and_direct_load(0x10);
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
     let run = |machine: &mut Machine, stop_at, event_at| {
         machine.run(RunRequest {
             stop_at,
@@ -3047,4 +3051,52 @@ fn direct_pif_load_waits_for_eeprom_reply_but_not_for_programming() {
         );
     }
     assert_eq!(machine.state_digest(), restored.state_digest());
+}
+
+#[test]
+fn a_buffered_write_survives_a_checkpoint_before_the_si_reply() {
+    let (image, loaded, done) = eeprom_write_and_direct_load(0x20);
+    let image = std::sync::Arc::new(image);
+    let boot =
+        |mode| Machine::start_shared_cartridge_ipl3(image.clone(), None, None, mode).unwrap();
+    let timed = boot(EepromMode::Timed);
+    let mut buffered = boot(EepromMode::Buffered);
+    assert_ne!(timed.state_digest(), buffered.state_digest());
+    let run_to = |machine: &mut Machine, pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+    run_to(&mut buffered, loaded);
+    assert_eq!(buffered.observe_cpu().register(16), Some(0));
+    assert!(buffered.cartridge_save_busy());
+    assert_eq!(
+        buffered.observe_bytes(PhysicalAddress(0x2610), 4),
+        Some(&[0xa5; 4][..])
+    );
+    assert_eq!(buffered.cartridge_eeprom_bytes().unwrap(), &[0xff; 2048]);
+    let bytes = buffered.snapshot().to_bytes();
+    assert_eq!(
+        Snapshot::from_bytes(&bytes, &timed).err(),
+        Some(SnapshotError::Incompatible)
+    );
+    let mut restored = boot(EepromMode::Buffered);
+    restored.restore_owned(Snapshot::from_bytes(&bytes, &restored).unwrap());
+    assert_eq!(restored.state_digest(), buffered.state_digest());
+    let mut expected = [0xff; 2048];
+    expected[..8].copy_from_slice(&0x1234_5678_9abc_def0u64.to_be_bytes());
+    for current in [&mut buffered, &mut restored] {
+        run_to(current, done);
+        assert_eq!(current.observe_cpu().register(17), Some(0x1000));
+        assert_eq!(
+            current.observe_bytes(PhysicalAddress(0x2610), 4),
+            Some(&[0, 0xfe, 0, 0][..])
+        );
+        assert!(!current.cartridge_save_busy());
+        assert_eq!(current.cartridge_eeprom_bytes().unwrap(), &expected);
+    }
+    assert_eq!(restored.state_digest(), buffered.state_digest());
 }

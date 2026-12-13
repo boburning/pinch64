@@ -120,6 +120,12 @@ or in `pinch64 cartridge run` for recordings without controller accessories.
 The diagnostic memory choice is independent of the Qt and libretro Auto
 setting.
 
+For homebrew that declares 4 or 16 Kbit EEPROM and expects consecutive
+writes to succeed, add `--buffered-eeprom` to `--cartridge`. Each block
+commits when its SI reply completes. Other boards refuse that option.
+The default keeps the normal EEPROM programming interval. Use a copy of
+your save when trying this option. It cannot recover missed writes.
+
 Build with `--features rdp,native-cpu` and launch with `--cartridge --engine native`
 to try Cranelift in this SDL diagnostic. Reference execution is the default.
 A build without the compiler feature reports an error for `--engine native`.
@@ -210,8 +216,10 @@ qualification.
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
 (blank and halted requests included). A recording's `program` line is the
 cartridge's canonical SHA-256, so it replays from any dump byte order. Its start
-is `start boot` for 4 MiB or `start boot expansion-pak` for 8 MiB,
-followed by `save SHA256` for a save file read at boot, `clock HEX` with a
+is `start boot` for 4 MiB or `start boot expansion-pak` for 8 MiB.
+The next word is `buffered-eeprom` only for a buffered launch. Replay
+requires the same EEPROM mode. Then come `save SHA256` for a save file read
+at boot, `clock HEX` with a
 cartridge clock's three blocks at boot (48 hexadecimal digits; see the Clock
 row), and
 `pak SHA256` for an inserted Controller Pak's starting memory (a new, all-zero Pak
