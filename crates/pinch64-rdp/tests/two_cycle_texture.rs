@@ -6,7 +6,7 @@
 //!
 //! Two distinct 8x8 RGBA 16-bit textures sit in TMEM behind tiles 2 and 3.
 //! Each rectangle names tile 2, samples one texel per pixel and passes one
-//! combiner input through to the framebuffer with every other input zero.
+//! combiner input through to the framebuffer as D, with A, B and C zero.
 //!
 //! Sources:
 //! - libdragon `39d0d6096130836a65710da6730290701d060272` (Unlicense),
@@ -14,7 +14,8 @@
 //!   drawn" (line 367); the first combiner pass encodes `TEX0` as input 1 and
 //!   `TEX1` as 2 (`_RDPQ_COMB2A_RGB_ADD_TEX1`, line 165), and the second pass
 //!   encodes `TEX1` as 1 (`_RDPQ_COMB2B_RGB_ADD_TEX1`, line 175), noting that
-//!   "TEX0 not available in 2nd cycle (pipelined)" (line 205).
+//!   "TEX0 not available in 2nd cycle (pipelined)" (line 205, on the alpha
+//!   macro `_RDPQ_COMB2B_ALPHA_ADDSUB_TEX1`).
 //! - angrylion-rdp-plus `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc` (MIT),
 //!   `src/core/n64video/rdp/`: without LOD, `rasterizer.c`
 //!   `render_spans_2cycle_complete` samples TEXEL0 from the primitive's tile
@@ -49,35 +50,15 @@ const TEXTURE_WORDS: u32 = SIZE * SIZE * 2 / 8;
 /// A distinct opaque texel for every (`s`, `t`) of texture `which` (0 or 1).
 /// Opaque matters: the first cycle always blends (angrylion-rdp-plus
 /// `blender_2cycle_cycle0`, line 317, in `blender.c`), weighting P by the
-/// combined alpha with B zero, so an alpha of 0 would turn the pixel black.
+/// combined alpha with B zero and M (the same color) carrying the rest, so
+/// an opaque texel passes through exactly and an alpha of 0 would turn the
+/// pixel black.
 fn texel(which: u32, s: u32, t: u32) -> u16 {
     if which == 0 {
         rgb5((s * 4 + 1) as u16, (t * 4 + 2) as u16, 3) | 1
     } else {
         rgb5(28, (s * 3 + 4) as u16, (t * 3 + 5) as u16) | 1
     }
-}
-
-/// Set Combine Mode with RGB and alpha D inputs `first` in the first cycle and
-/// `second` in the second, A, B and C zero (A and B 15, C 31, alpha 7).
-fn combine_d2(first: u32, second: u32) -> [u32; 2] {
-    let [high, _] = combine_d(0);
-    let low = 15 << 28
-        | 15 << 24
-        | 7 << 21
-        | 7 << 18
-        | first << 15
-        | 7 << 12
-        | first << 9
-        | second << 6
-        | 7 << 3
-        | second;
-    [high, low]
-}
-
-/// Blender selectors for both cycles: P 31:30, A 27:26, M 23:22, B 19:18.
-fn blender(p: u32, a: u32, m: u32, b: u32) -> u32 {
-    p << 30 | p << 28 | a << 26 | a << 24 | m << 22 | m << 20 | b << 18 | b << 16
 }
 
 #[test]
