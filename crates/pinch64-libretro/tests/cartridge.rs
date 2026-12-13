@@ -685,6 +685,7 @@ static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(Non
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
+static REPLUG_SECOND: Mutex<bool> = Mutex::new(false);
 static OFFER_RUMBLE: Mutex<bool> = Mutex::new(false);
 static REFUSE_RUMBLE: Mutex<Option<(c_uint, c_uint, u16)>> = Mutex::new(None);
 static RUMBLE: Mutex<Vec<(c_uint, c_uint, u16)>> = Mutex::new(Vec::new());
@@ -694,6 +695,13 @@ unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u1
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push((port, effect, strength));
+    if (port, effect, strength) == ON && std::mem::take(&mut *REPLUG_SECOND.lock().unwrap()) {
+        // SAFETY: the frontend changes another port during a callback.
+        unsafe {
+            retro_set_controller_port_device(1, DEVICE_NONE);
+            retro_set_controller_port_device(1, DEVICE_JOYPAD);
+        }
+    }
     // Re-enter the core as RetroArch does from other callbacks: the core must
     // hold no lock across this call.
     // SAFETY: a frontend may call this entry point from inside a callback.
@@ -2486,16 +2494,20 @@ fn retry_refused_rumble_stop_on_the_next_run() {
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON_2]);
     *REFUSE_RUMBLE.lock().unwrap() = Some(OFF_2);
-    // SAFETY: content is loaded. Unplug controller 2 before the next run.
-    unsafe { retro_set_controller_port_device(1, DEVICE_NONE) };
-    let core = returns(core, retro_run);
+    // SAFETY: the frontend repeats its device choice while paused.
+    unsafe {
+        retro_set_controller_port_device(1, DEVICE_NONE);
+        retro_set_controller_port_device(1, DEVICE_NONE);
+    }
     assert_eq!(rumble_calls(), [ON_2, OFF_2]);
+    let core = returns(core, retro_run);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2]);
     *REFUSE_RUMBLE.lock().unwrap() = None;
     let core = returns(core, retro_run);
-    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2]);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2, OFF_2]);
     core.0.run(RUNS);
     let _core = returns(core, retro_unload_game);
-    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2]);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2, OFF_2]);
 }
 
 #[test]
@@ -2525,14 +2537,49 @@ fn disconnecting_port_1_stops_its_rumble() {
     let core = load_with_pak(Some(c"rumble"), &rumbler());
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON]);
-    // SAFETY: content is loaded. Update the port before running again.
+    let active = serialize();
+    // SAFETY: content is loaded. Neither change advances the guest.
+    unsafe { retro_set_controller_port_device(3, DEVICE_NONE) };
+    assert_eq!(rumble_calls(), [ON]);
     unsafe { retro_set_controller_port_device(0, DEVICE_NONE) };
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    assert!(serialize() == active);
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON, OFF]);
     // Reconnection alone does not restart the motor.
     // SAFETY: the core is still loaded.
     unsafe { retro_set_controller_port_device(0, DEVICE_JOYPAD) };
     core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+}
+
+#[test]
+fn replug_during_restore_cancels_the_second_pending_start() {
+    let mut code = Vec::new();
+    for frame in 0..4 {
+        code.extend(pif_exchange(PAK_FRAMES + frame * 0x40));
+    }
+    code.extend([0x1000_ffff, 0]); // idle
+    code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
+    for port in [0, 1] {
+        code.extend(pif_frame(port, &[1, 3, 0], 3));
+        let mut motor = [1; 37];
+        motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
+        code.extend(pif_frame(port, &motor, 1));
+    }
+    let rumble = Some(c"rumble");
+    let core = load_with_paks(
+        [rumble, rumble, None, None],
+        &compatibility_rom(code, false),
+    );
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, ON_2]);
+    let active = serialize();
+    core.0.reset();
+    RUMBLE.lock().unwrap().clear();
+    *REPLUG_SECOND.lock().unwrap() = true;
+    assert!(unserialize(&active));
+    let _core = returns(core, retro_unload_game);
     assert_eq!(rumble_calls(), [ON, OFF]);
 }
 
