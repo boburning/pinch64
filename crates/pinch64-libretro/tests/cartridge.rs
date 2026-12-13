@@ -2329,22 +2329,22 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
         [
             (
                 "pinch64_pak1".to_owned(),
-                "Controller 1 Pak (auto on reset, remove via none); memory|rumble|none|auto"
+                "Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none"
                     .to_owned()
             ),
             (
                 "pinch64_pak2".to_owned(),
-                "Controller 2 Pak (auto on reset, remove via none); none|memory|rumble|auto"
+                "Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none"
                     .to_owned()
             ),
             (
                 "pinch64_pak3".to_owned(),
-                "Controller 3 Pak (auto on reset, remove via none); none|memory|rumble|auto"
+                "Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none"
                     .to_owned()
             ),
             (
                 "pinch64_pak4".to_owned(),
-                "Controller 4 Pak (auto on reset, remove via none); none|memory|rumble|auto"
+                "Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none"
                     .to_owned()
             ),
             (
@@ -2982,8 +2982,8 @@ fn a_halted_guest_does_not_keep_controller_2_vibrating() {
 }
 
 #[test]
-fn an_unknown_pak_option_value_is_that_controllers_default() {
-    // Controller 1's default is a Controller Pak, which the guest counts in.
+fn an_unknown_pak_option_value_uses_the_legacy_fallback() {
+    // Controller 1's fallback is a Controller Pak, which the guest counts in.
     let mut core = load_with_paks([Some(c"transfer"), None, None, None], &pak_counter());
     core.0.run(RUNS);
     assert_eq!(core.0.save_ram()[PAK_COUNTER], 1);

@@ -81,24 +81,23 @@ const PROTECT_SAVES: &CStr = c"pinch64_protect_saves";
 
 /// The core options for controller Paks, console memory and save protection, with
 /// their descriptions and values, the first being the default, in the
-/// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Controller 1 has a Controller Pak
-/// by default and the others none, as in Mupen64Plus-Next.
+/// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
 const OPTIONS: [(&CStr, &CStr); PORTS + 2] = [
     (
         c"pinch64_pak1",
-        c"Controller 1 Pak (auto on reset, remove via none); memory|rumble|none|auto",
+        c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         c"pinch64_pak2",
-        c"Controller 2 Pak (auto on reset, remove via none); none|memory|rumble|auto",
+        c"Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         c"pinch64_pak3",
-        c"Controller 3 Pak (auto on reset, remove via none); none|memory|rumble|auto",
+        c"Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         c"pinch64_pak4",
-        c"Controller 4 Pak (auto on reset, remove via none); none|memory|rumble|auto",
+        c"Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         EXPANSION_PAK,
@@ -309,8 +308,9 @@ impl PakRequest {
         }
     }
 
-    /// The frontend's current choice for controller `port + 1`; the default
-    /// when it offers no value.
+    /// Option-aware frontends supply the advertised Auto default or a
+    /// saved choice. Keep the historical layout on hosts that cannot
+    /// supply a valid value, so their controller 1 card stays accessible.
     fn current(environment: sys::retro_environment_t, port: usize) -> Self {
         Self::requested(environment, port).unwrap_or(Self::Manual(if port == 0 {
             PakChoice::Memory
