@@ -1007,6 +1007,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     let mut stop = "quit";
     let mut quit = None;
     let mut reported_no_pad_rumble = [false; gamepad::PORTS];
+    let mut reported_eeprom_contention = false;
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(60.0);
     let mut paused = control.is_some();
@@ -1213,6 +1214,15 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             };
             #[cfg(not(feature = "native-cpu"))]
             let outcome = session.run_field_with_ports(ports);
+            let eeprom_activity = session.machine().eeprom_activity();
+            if !reported_eeprom_contention
+                && eeprom_activity.is_some_and(|a| a.writes_busy != 0 || a.reads_busy != 0)
+            {
+                reported_eeprom_contention = true;
+                diagnostic!(
+                    "EEPROM contention: the game accessed a busy save chip. Progress may be incomplete unless the game retries."
+                );
+            }
             let started = matches!(outcome, CartridgeField::Field);
             for (port, reported) in reported_no_pad_rumble.iter_mut().enumerate() {
                 let rumble = match port {
@@ -1364,6 +1374,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                             .map(|image| image.serial),
                         audio: guest_audio.clone(),
                         cartridge_save_busy: session.machine().cartridge_save_busy(),
+                        eeprom_activity,
                         files: files.status(),
                     },
                     readings,
@@ -1432,7 +1443,12 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     }
     if let Some(request) = quit {
         drop(control);
-        request.complete(files.status(), cartridge_save_busy, &failures);
+        request.complete(
+            files.status(),
+            cartridge_save_busy,
+            session.machine().eeprom_activity(),
+            &failures,
+        );
     }
     if !failures.is_empty() {
         return Err(last_failure(failures));

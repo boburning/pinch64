@@ -679,6 +679,20 @@ predict future writes. Older adapters omit it. Exit never advances guest
 time to finish a write. A true flag at exit means the unfinished operation
 was lost, even if `quit` succeeded. The adapter also warns on stderr.
 
+The same replies include `eeprom_activity`, or `null` without EEPROM.
+Older adapters omit it. These counts cover Joybus commands since the last
+cold boot or reset, including any retries. Loading a checkpoint keeps them.
+
+- `writes_accepted` counts writes that started programming, including one
+  still in progress.
+- `writes_busy` counts writes rejected during programming.
+- `reads_busy` counts reads that returned erased bytes during programming.
+
+The desktop warns once per session on stderr when a read or write finds
+the EEPROM busy. The game may retry. Even when `cartridge_save_busy` is
+false and the file was written successfully, check the saved progress
+after a cold launch.
+
 `files` lists each file this session writes, in order: the `--save` file
 (`"file": "save"`), then the `--clock` file (`"file": "clock"`), then each Controller Pak or Game Boy save file by its
 controller (`controller_pak_1` to `controller_pak_4`, `game_boy_save_1` to

@@ -2246,6 +2246,102 @@ fn a_failed_save_write_is_reported_to_the_client_until_it_succeeds() {
     assert!(log.contains("the save is up to date again"), "{log}");
 }
 
+/// Write block zero, optionally try a second block and read twice while the
+/// first is programming, then leave the guest idle long enough to commit.
+fn eeprom_probe(contend: bool) -> Vec<u8> {
+    let mut code = pif_exchange(FRAMES, REPLY);
+    if contend {
+        for offset in [64, 128, 128] {
+            code.extend(pif_exchange(FRAMES + offset, REPLY + offset));
+        }
+    }
+    code.extend(vi_ntsc(FB));
+    code.extend([0x1000_ffff, 0]); // idle
+    code.resize(((FRAMES - 0x400) / 4) as usize, 0);
+    for block in [0, 1] {
+        code.extend(support::pif_frame(
+            4,
+            &[10, 1, 5, block, 1, 2, 3, 4, 5, 6, 7, 8],
+            1,
+        ));
+    }
+    code.extend(support::pif_frame(4, &[2, 8, 4, 0], 8));
+    let mut image = rom(code);
+    image[0x3f] = 0x10; // libdragon header extension for 4 Kbit EEPROM
+    image
+}
+
+#[test]
+fn eeprom_contention_remains_observable_after_a_successful_commit() {
+    let dir = out_dir("desktop-control-eeprom");
+    let save = dir.join("eeprom.sav");
+    let options = ["--save", save.to_str().unwrap()];
+    let mut expected = [0x35; 512];
+    std::fs::write(&save, expected).unwrap();
+    expected[..8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let observe = json!({ "op": "observe", "save_digests": true });
+    let idle = json!({"writes_accepted": 0, "writes_busy": 0, "reads_busy": 0});
+    let contended = json!({"writes_accepted": 1, "writes_busy": 1, "reads_busy": 2});
+
+    let image = eeprom_probe(true);
+    let mut desktop = Desktop::launch(&dir, "contended", &image, &options);
+    let (mut client, _) = desktop.client();
+    let initial = client.ok(observe.clone());
+    client.ok(slot_request("checkpoint", &initial, 0, 1));
+    let step = client.step(2);
+    let after = client.ok(observe.clone());
+    assert_eq!(after["cartridge_save_busy"], false);
+    assert_eq!(after["files"][0].get("error"), Some(&Value::Null));
+    assert_eq!(std::fs::read(&save).unwrap(), expected);
+    // The guest received a busy reply to the second write and erased bytes
+    // on the read, even though programming has finished by this point.
+    let mut reply = |offset: u32, length: u32| {
+        client.ok(json!({ "op": "read_memory", "address": REPLY + offset, "length": length }))
+    };
+    assert_eq!(reply(64 + 16, 1)["bytes"], "80");
+    assert_eq!(reply(128 + 8, 8)["bytes"], "ffffffffffffffff");
+    assert_eq!(after["eeprom_activity"], contended);
+    assert_eq!(initial["eeprom_activity"], idle);
+    assert_eq!(step["fields"][1]["eeprom_activity"], contended);
+
+    // Restore rolls back the guest but keeps the machine's host counters.
+    client.ok(slot_request("restore", &after, 1, 2));
+    assert_eq!(client.ok(observe.clone())["eeprom_activity"], contended);
+    client.step(2);
+    let quit = client.ok(json!({ "op": "quit" }));
+    assert_eq!(
+        quit["eeprom_activity"],
+        json!({"writes_accepted": 2, "writes_busy": 2, "reads_busy": 4})
+    );
+    let log = desktop.wait();
+    assert_eq!(log.matches("EEPROM contention").count(), 1, "{log}");
+
+    // A cold launch mounts only the committed block.
+    let desktop = Desktop::launch(&dir, "cold", &image, &options);
+    let (mut client, _) = desktop.client();
+    let cold = client.ok(observe.clone());
+    assert_eq!(cold["save_digests"]["cartridge"], sha256_hex(&expected));
+    assert_eq!(cold["eeprom_activity"], idle);
+    desktop.quit(&mut client);
+
+    // A lone accepted write raises no warning. A reset starts fresh counters.
+    let desktop = Desktop::launch(&dir, "clean", &eeprom_probe(false), &options);
+    let (mut client, _) = desktop.client();
+    client.step(2);
+    let state = client.ok(observe.clone());
+    assert_eq!(
+        state["eeprom_activity"],
+        json!({"writes_accepted": 1, "writes_busy": 0, "reads_busy": 0})
+    );
+    client.ok(json!({
+        "op": "reset", "session": state["session"], "timeline": state["timeline"],
+        "request": 3,
+    }));
+    assert_eq!(client.ok(observe)["eeprom_activity"], idle);
+    let log = desktop.quit(&mut client);
+    assert!(!log.contains("EEPROM contention"), "{log}");
+}
+
 #[test]
 fn control_reports_flash_erase_progress_through_quit() {
     let dir = out_dir("desktop-control-flash-erase");
@@ -2263,6 +2359,7 @@ fn control_reports_flash_erase_progress_through_quit() {
     let (mut client, _) = desktop.client();
     let initial = client.ok(observe.clone());
     assert_eq!(initial["cartridge_save_busy"], false, "{initial}");
+    assert_eq!(initial.get("eeprom_activity"), Some(&Value::Null));
     assert_eq!(initial["save_digests"]["cartridge"], seed_digest);
 
     let step = client.step(1);
