@@ -23,7 +23,10 @@ fn sources(directory: &Path, files: &mut Vec<PathBuf>) {
 }
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Cargo runs build scripts in the package root. A shared target directory
+    // can reuse the executable from another checkout, so never bake that
+    // checkout's path into either the source walk or the rebuild trigger.
+    let root = Path::new(".");
     let source = root.join("src");
     println!("cargo:rerun-if-changed={}", source.display());
     let mut files = Vec::new();
