@@ -695,7 +695,10 @@ impl<'a> Launch<'a> {
         let mut session = CartridgeSession::boot_image(
             image,
             existing.clone().map(Vec::into_boxed_slice),
-            LaunchHardware::default(),
+            LaunchHardware {
+                expansion_pak: options.expansion_pak,
+                ..LaunchHardware::default()
+            },
             accessory,
         )
         .map_err(|e| format!("cannot boot {}: {e}", options.program.display()))?;
@@ -716,6 +719,7 @@ impl<'a> Launch<'a> {
         // An existing file is the board's starting contents; a new board
         // does not add a save-file identity to a recording.
         let start = script::Start::Boot {
+            expansion_pak: session.hardware().expansion_pak,
             save: existing.as_deref().map(host::sha256_hex),
             pak,
             ports,
@@ -845,7 +849,13 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
         );
     }
     #[cfg(feature = "rdp")]
-    match pinch64_host::Renderer::new() {
+    let renderer = if session.hardware().expansion_pak {
+        pinch64_host::Renderer::with_expansion_pak()
+    } else {
+        pinch64_host::Renderer::new()
+    };
+    #[cfg(feature = "rdp")]
+    match renderer {
         Ok(renderer) => {
             assert!(
                 session.attach_renderer(renderer),

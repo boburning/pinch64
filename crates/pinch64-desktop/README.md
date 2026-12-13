@@ -114,6 +114,12 @@ through `pinch64-host`'s cartridge session: the core authenticates the image
 and runs the guest's own IPL3, and each loop iteration runs to the next VI
 field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 
+The SDL diagnostic boots with 4 MiB by default. Add `--expansion-pak` for
+8 MiB, including on reset. Use the same option for replay in this adapter
+or in `pinch64 cartridge run` for recordings without controller accessories.
+The diagnostic memory choice is independent of the Qt and libretro Auto
+setting.
+
 Build with `--features rdp,native-cpu` and launch with `--cartridge --engine native`
 to try Cranelift in this SDL diagnostic. Reference execution is the default.
 A build without the compiler feature reports an error for `--engine native`.
@@ -194,14 +200,15 @@ qualification.
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
 (blank and halted requests included). A recording's `program` line is the
 cartridge's canonical SHA-256, so it replays from any dump byte order. Its start
-is `start boot`, followed by `save SHA256` for a save file read at boot and
+is `start boot` for 4 MiB or `start boot expansion-pak` for 8 MiB,
+followed by `save SHA256` for a save file read at boot and
 `pak SHA256` for an inserted Controller Pak's starting memory (a new, all-zero Pak
 included), or `rumble` for a Rumble Pak, then `port P pak SHA256` or `port P
 rumble` for each of controllers 2–4 that holds a Pak, in port order. A save file that holds a blank board still counts as a save file.
 Cartridge and direct-load starts never match, so neither mode replays the
 other's recordings, even for the same file. A run replaces the save and Pak
 files as the guest writes them, so to replay a recording again, put the starting
-files back first; a replay with other files, or another choice of Pak, is
+files back first; a replay with other files, memory size or accessory choices is
 refused. The trace's scanout is the renderer's image at each field start, so it
 is `-` without `--features rdp` or a usable Vulkan device. Traces compare only
 between runs with the same renderer and device: the renderer writes RDRAM, which

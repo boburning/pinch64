@@ -715,6 +715,7 @@ fn cartridge_options_are_refused_where_they_do_not_apply() {
             dir.join("x.pak").as_os_str(),
             rom.as_os_str(),
         ],
+        &["--expansion-pak".as_ref(), rom.as_os_str()],
         &["--rumble-pak".as_ref(), rom.as_os_str()],
         &[
             "--port-controller-pak".as_ref(),
