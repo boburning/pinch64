@@ -1325,6 +1325,69 @@ fn boot_mapped_loop() -> Machine {
 }
 
 #[test]
+fn native_mapped_caller_checks_both_pages_at_the_delay_slot() {
+    const START: VirtualAddress = VirtualAddress(0x0040_0ff8);
+    const SLOT: VirtualAddress = VirtualAddress(0x0040_1000);
+    const ODD_PFN: u32 = 3;
+    let mut machine = boot_loop();
+    map_cached_page(&mut machine, 0, 0x0040_0000, 0, MAPPED_ASID, false);
+    let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+    assert!(tlb.write_word(3, u64::from((ODD_PFN << 6) | 0x1a)));
+    assert!(tlb.execute(TlbOperation::WriteIndexed));
+
+    let cache = machine.icache.as_mut().unwrap();
+    let mut even_line = [0; 32];
+    even_line[24..28].copy_from_slice(&0x256b_0003u32.to_be_bytes()); // addiu t3, t3, 3
+    even_line[28..32].copy_from_slice(&0x1520_fffeu32.to_be_bytes()); // bne t1, zero, START
+    cache.fill(START, PhysicalAddress(0x0ff8), even_line);
+    let mut odd_line = [0; 32];
+    odd_line[..4].copy_from_slice(&0x2529_ffffu32.to_be_bytes()); // addiu t1, t1, -1
+    cache.fill(SLOT, PhysicalAddress(ODD_PFN << 12), odd_line);
+    machine.cpu.pc = START;
+    machine.cpu.gpr[9] = 4;
+    machine.cpu.gpr[11] = 0;
+
+    let warm = machine.snapshot();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let finish = VirtualAddress(SLOT.0 + 4);
+    let request = RunRequest {
+        stop_at: Some(finish),
+        ..budget(40)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 15, // five iterations, including the final untaken branch and slot
+    };
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    check_prefix(&machine, finish, u64::MAX, 15);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let before = native.stats();
+    assert!(before.retired > 0, "{before:?}");
+
+    machine.restore(&warm);
+    machine
+        .icache
+        .as_mut()
+        .unwrap()
+        .write_indexed_tag(SLOT, 1, true); // valid contiguous-page tag, stale for this mapping
+    let before_miss = machine.state_digest();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(SLOT.0 - 4),
+        resume_pc: START,
+    };
+    assert_eq!(
+        machine.try_native_loop(&request, 0, edge, &mut native),
+        None
+    );
+    let after = native.stats();
+    assert_eq!(after.instruction_view, before.instruction_view + 1);
+    assert_eq!(after.entries, before.entries);
+    assert_eq!(machine.state_digest(), before_miss);
+}
+
+#[test]
 fn native_mapped_loop_reuses_code_across_non_global_asids() {
     const SECOND_ASID: u64 = 0x6d;
     const SECOND_DATA: PhysicalAddress = PhysicalAddress(0x3000);
