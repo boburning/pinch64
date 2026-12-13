@@ -1985,29 +1985,45 @@ fn record(core: &Core, runs: usize) -> (Vec<Frame>, Vec<[i16; 2]>) {
     )
 }
 
+fn capture_state_notices(extended: bool) {
+    *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+        version: Some(1),
+        accepts_extended: extended,
+        accepts_legacy: true,
+        ..MessageFrontend::default()
+    });
+}
+
+fn take_state_notices() -> Vec<Notification> {
+    std::mem::take(&mut MESSAGES.lock().unwrap().as_mut().unwrap().notifications)
+}
+
+fn assert_protection_notice(reason: &str) {
+    let notices = take_state_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].details, Some((2, 1, 0)));
+    let text = &notices[0].text;
+    assert!(text.contains("State not loaded"), "{text}");
+    assert!(text.contains(reason), "{text}");
+}
+
 #[test]
 fn refused_states_warn_once_on_visible_play() {
     let rom = counter();
     for (context, extended) in [(Some(0), true), (None, false)] {
         let core = Core::load_with(&rom, || {
-            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
-                version: Some(1),
-                accepts_extended: extended,
-                accepts_legacy: true,
-                ..MessageFrontend::default()
-            });
+            capture_state_notices(extended);
             *STATE_CONTEXT.lock().unwrap() = context;
         })
         .unwrap();
-        let take = || std::mem::take(&mut MESSAGES.lock().unwrap().as_mut().unwrap().notifications);
         assert!(!unserialize(&[0]));
         assert!(!unserialize(&[1]));
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO);
         core.run(1);
-        assert!(take().is_empty());
+        assert!(take_state_notices().is_empty());
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         core.run(2);
-        let notices = take();
+        let notices = take_state_notices();
         assert_eq!(notices.len(), if extended { 1 } else { 2 });
         assert_eq!(notices[0].details, Some((2, 1, 0)));
         if !extended {
@@ -2023,14 +2039,14 @@ fn refused_states_warn_once_on_visible_play() {
             assert!(!unserialize(&[0]));
         }
         core.run(1);
-        assert!(take().is_empty());
+        assert!(take_state_notices().is_empty());
         *STATE_CONTEXT.lock().unwrap() = context;
         assert!(!unserialize(&[0]));
         // SAFETY: this test holds the loaded core's turn.
         unsafe { retro_unload_game() };
         assert!(core.load_content(None, &rom));
         core.run(1);
-        assert!(take().is_empty());
+        assert!(take_state_notices().is_empty());
     }
 }
 
@@ -2237,9 +2253,11 @@ fn protected_state_loads_check_the_board_and_each_mounted_pak() {
     drop(source);
 
     let mut target = load();
+    capture_state_notices(true);
     target.0.set_first_word(70);
     assert!(!unserialize(&state));
     target.0.run(RUNS);
+    assert_protection_notice("cartridge or Controller Pak");
     assert_eq!(target.0.first_word(), 71);
     assert!(!unserialize(&state));
     assert!(unserialize(&serialize()), "matching progress can resume");
@@ -2247,12 +2265,14 @@ fn protected_state_loads_check_the_board_and_each_mounted_pak() {
 
     for port in 0..4 {
         let mut target = load();
+        capture_state_notices(true);
         target.0.set_first_word(41);
         let offset = PAK_COUNTER + port * PAK.len();
         target.0.save_ram()[offset] ^= 1;
         let before = target.0.save_ram()[offset];
         assert!(!unserialize(&state), "port {}", port + 1);
         target.0.run(RUNS);
+        assert_protection_notice("cartridge or Controller Pak");
         assert_eq!(target.0.save_ram()[offset], before);
     }
 }
@@ -3708,12 +3728,14 @@ fn progress_protection_refuses_a_transfer_pak_state_before_first_run() {
     save[0] = 17;
     save[clock.clone()].copy_from_slice(&newer_clock);
     let game_boy_save = save.to_vec();
+    capture_state_notices(true);
     assert!(!unserialize(&state));
     assert_eq!(protected.save_ram(), n64_save);
     assert_eq!(protected.game_boy_save(), game_boy_save);
     // A refused restore still lets the first run adopt the frontend's file.
     protected.game_boy_save()[0] = 18;
     protected.run(RUNS);
+    assert_protection_notice("Game Boy");
     assert_eq!(protected.save_ram(), n64_save);
     let save = protected.game_boy_save();
     assert_eq!(save[0], 19);
@@ -4059,10 +4081,30 @@ fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
     })
     .unwrap();
     protected.clock_memory().copy_from_slice(&other_file);
+    capture_state_notices(true);
+    // Only the latest ordinary failure should reach the next visible run.
+    assert!(!unserialize(&[0]));
     assert!(
         !unserialize(&boot_state),
         "a different clock at the same tick"
     );
+    *STATE_CONTEXT.lock().unwrap() = Some(1);
+    assert!(!unserialize(&[0]));
+    *STATE_CONTEXT.lock().unwrap() = None;
+    assert!(take_state_notices().is_empty());
+    *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO);
+    protected.run(1);
+    assert!(take_state_notices().is_empty());
+    *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
+    protected.run(2);
+    assert_protection_notice("cartridge clock");
+    for speculative in 1..=4 {
+        *STATE_CONTEXT.lock().unwrap() = Some(speculative);
+        assert!(!unserialize(&boot_state));
+    }
+    *STATE_CONTEXT.lock().unwrap() = None;
+    protected.run(1);
+    assert!(take_state_notices().is_empty());
     drop(protected);
     let mut protected = Core::load_with(&clock_cartridge(), || {
         *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");

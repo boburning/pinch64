@@ -604,6 +604,22 @@ fn fresh_card(port: usize) -> host::ControllerPak {
     host::new_controller_pak((port + 1) as u64)
 }
 
+/// Keep detailed diagnostics in the log. Only fixed player-facing text
+/// crosses the frontend message interface.
+struct StateRefusal {
+    detail: String,
+    notice: &'static CStr,
+}
+
+impl StateRefusal {
+    fn other(detail: impl ToString) -> Self {
+        Self {
+            detail: detail.to_string(),
+            notice: c"Pinch64: a save state was not loaded.",
+        }
+    }
+}
+
 impl Cartridge {
     /// A booted session with controller 1's accessory for `pak[0]`; the other
     /// controllers' accessories are inserted here, before anything runs.
@@ -693,35 +709,43 @@ impl Cartridge {
 
     /// Prepare the current media and renderer for a pre-run restore.
     /// On refusal the frontend may still finish loading its save files.
-    fn load_state(&mut self, input: &[u8]) -> Result<(), String> {
+    fn load_state(&mut self, input: &[u8]) -> Result<(), StateRefusal> {
         if !self.started {
             self.adopt_memory(None);
         }
         #[cfg(feature = "rdp")]
         if !self.attach_initial_renderer() {
-            return Err("the renderer is not ready".into());
+            return Err(StateRefusal::other("the renderer is not ready"));
         }
         let state = host::CartridgeSnapshot::from_bytes(input, &self.session)
-            .map_err(|error| error.to_string())?;
+            .map_err(StateRefusal::other)?;
         if self.protect_saves {
             // The frontend may copy its SRAM backup back immediately after
             // unserialize. We publish at retro_run, so refuse conflicts here.
             if !state.matches_save(&self.session) || !state.matches_controller_paks(&self.session) {
-                return Err(
-                    "save protection blocked a change to cartridge or Controller Pak progress"
-                        .into(),
-                );
+                return Err(StateRefusal {
+                    detail:
+                        "save protection blocked a change to cartridge or Controller Pak progress"
+                            .into(),
+                    notice: c"State not loaded. Protecting cartridge or Controller Pak progress.",
+                });
             }
             if !state.matches_transfer_pak_saves(&self.session) {
-                return Err("save protection blocked a change to Game Boy progress".into());
+                return Err(StateRefusal {
+                    detail: "save protection blocked a change to Game Boy progress".into(),
+                    notice: c"State not loaded. Protecting Game Boy progress.",
+                });
             }
             if !state.matches_cartridge_clock(&self.session) {
-                return Err("save protection blocked a change to the cartridge clock".into());
+                return Err(StateRefusal {
+                    detail: "save protection blocked a change to the cartridge clock".into(),
+                    notice: c"State not loaded. Protecting the cartridge clock.",
+                });
             }
         }
         self.session
             .restore_owned(state)
-            .map_err(|error| error.to_string())?;
+            .map_err(StateRefusal::other)?;
         // Only a completed restore supersedes later pre-run memory writes.
         self.started = true;
         self.pending_paks = [None; PORTS];
@@ -1056,8 +1080,8 @@ struct Frontend {
     reported_audio_gap: bool,
     /// A guest halt was reported; cleared when reset or a state load resumes.
     reported_halt: bool,
-    /// Coalesce refused state loads until the next video-enabled run.
-    state_refused: bool,
+    /// Show only the latest ordinary refusal on the next video-enabled run.
+    state_notice: Option<&'static CStr>,
 }
 
 static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
@@ -1070,7 +1094,7 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     retired: Vec::new(),
     reported_audio_gap: false,
     reported_halt: false,
-    state_refused: false,
+    state_notice: None,
 });
 
 /// Keep region queries and every AV announcement on the same boot profile.
@@ -1418,7 +1442,7 @@ pub unsafe extern "C" fn retro_deinit() {
 fn unload(state: &mut Frontend) -> [Option<bool>; PORTS] {
     ANNOUNCED_FPS.store(0, Ordering::Relaxed);
     ANNOUNCED_PAL.store(false, Ordering::Relaxed);
-    state.state_refused = false;
+    state.state_notice = None;
     match state.content.take() {
         Some(Content::Cartridge(cartridge)) => {
             cartridge.motors.map(|mut motor| motor.request(false))
@@ -1588,7 +1612,7 @@ pub unsafe extern "C" fn retro_run() {
     // Whether frames go to the frontend's Vulkan device (#33).
     #[cfg_attr(not(feature = "rdp"), allow(unused_mut))]
     let mut hardware = false;
-    let (audio, audio_gap, halted, fresh, rumble, refused) = {
+    let (audio, audio_gap, halted, fresh, rumble, notice) = {
         let mut guard = frontend();
         let state = &mut *guard;
         // A halted guest keeps presenting its last frame until reset (or, for
@@ -1692,8 +1716,12 @@ pub unsafe extern "C" fn retro_run() {
         state.reported_halt |= halt.is_some();
         let audio_gap = audio.as_ref().is_some_and(|batch| batch.incomplete)
             && !std::mem::replace(&mut state.reported_audio_gap, true);
-        let refused = outputs & VIDEO != 0 && std::mem::take(&mut state.state_refused);
-        (audio, audio_gap, halt, fresh, rumble, refused)
+        let notice = if outputs & VIDEO != 0 {
+            state.state_notice.take()
+        } else {
+            None
+        };
+        (audio, audio_gap, halt, fresh, rumble, notice)
     };
 
     set_rumbles(callbacks.rumble, rumble);
@@ -1749,10 +1777,10 @@ pub unsafe extern "C" fn retro_run() {
     // A frontend can announce a successful file read before asking the
     // core to load it. Request the correction outside the load callback
     // and after any driver restart.
-    if refused && let Some(environment) = callbacks.environment {
+    if let (Some(text), Some(environment)) = (notice, callbacks.environment) {
         display_warning(
             environment,
-            c"Pinch64: a save state was not loaded.",
+            text,
             sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
         );
     }
@@ -2384,7 +2412,7 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
             Some(Content::Program(session)) => session
                 .restore_state(input)
                 .map(|()| [None; PORTS])
-                .map_err(|error| error.to_string()),
+                .map_err(StateRefusal::other),
             Some(Content::Cartridge(cartridge)) => cartridge
                 .load_state(input)
                 .map(|()| cartridge.rumble_change(false)),
@@ -2417,10 +2445,13 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
                 };
                 if !known || context == sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL
                 {
-                    frontend().state_refused = true;
+                    frontend().state_notice = Some(error.notice);
                 }
             }
-            warn_text(&format!("Pinch64: the state was not loaded: {error}\n"));
+            warn_text(&format!(
+                "Pinch64: the state was not loaded: {}\n",
+                error.detail
+            ));
             false
         }
     }
@@ -2650,7 +2681,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             let max = (cfg!(feature = "rdp") && matches!(content, Content::Cartridge(_)))
                 .then_some((MAX_WIDTH as u16, CARTRIDGE_MAX_HEIGHT));
             state.content = Some(content);
-            state.state_refused = false;
+            state.state_notice = None;
             state.reported_audio_gap = false;
             state.reported_halt = false;
             state.release_frames();
