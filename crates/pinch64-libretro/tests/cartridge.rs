@@ -2537,6 +2537,31 @@ fn disconnecting_port_1_stops_its_rumble() {
 }
 
 #[test]
+fn restoring_an_active_motor_respects_the_current_frontend_port() {
+    let core = load_with_pak(Some(c"rumble"), &rumbler());
+    core.0.run(RUNS);
+    let active = serialize();
+    // SAFETY: the port changes between calls while content is loaded.
+    unsafe { retro_set_controller_port_device(0, DEVICE_NONE) };
+    core.0.run(1);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    assert!(unserialize(&active));
+    // A paused frontend might not request another field for a long time.
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    assert!(
+        serialize() == active,
+        "guest motor still belongs to the state"
+    );
+    core.0.run(1);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+
+    // SAFETY: the core is still loaded.
+    unsafe { retro_set_controller_port_device(0, DEVICE_JOYPAD) };
+    assert!(unserialize(&active));
+    assert_eq!(rumble_calls(), [ON, OFF, ON]);
+}
+
+#[test]
 fn disconnecting_port_1_keeps_its_frontend_pak_bytes() {
     let mut core = Core::load(&pak_counter()).unwrap();
     for (port, pak) in core.save_ram()[PAKS]

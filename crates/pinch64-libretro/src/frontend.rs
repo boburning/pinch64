@@ -879,7 +879,10 @@ impl Cartridge {
             } else {
                 self.session.extra_rumble(port)
             };
-            let motor = !halted && motor.unwrap_or(false);
+            // A restored guest can still have a motor running on a port
+            // the frontend has since disconnected, even before retro_run.
+            let motor =
+                !halted && motor.unwrap_or(false) && CONNECTED[port].load(Ordering::Relaxed);
             self.motors[port].request(motor)
         })
     }
