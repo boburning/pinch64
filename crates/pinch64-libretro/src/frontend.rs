@@ -539,6 +539,9 @@ type Card = Box<[u8; pinch64_core::CONTROLLER_PAK_BYTES]>;
 pub(crate) struct Cartridge {
     cadence: Cadence,
     session: CartridgeSession,
+    /// Host counters survive state restore. Ignore activity from the
+    /// previous timeline, including any hidden fields the frontend undid.
+    busy_at_restore: (u64, u64),
     /// Created at load, or at the frontend's context reset. No machine has
     /// submitted work to this device yet.
     #[cfg(feature = "rdp")]
@@ -653,6 +656,7 @@ impl Cartridge {
             save_memory,
             protect_saves,
             started: false,
+            busy_at_restore: (0, 0),
             pak,
             pending_paks: [None; PORTS],
             removed_after_restore: None,
@@ -746,6 +750,7 @@ impl Cartridge {
         self.session
             .restore_owned(state)
             .map_err(StateRefusal::other)?;
+        self.busy_at_restore = self.busy_accesses();
         // Only a completed restore supersedes later pre-run memory writes.
         self.started = true;
         self.pending_paks = [None; PORTS];
@@ -822,6 +827,13 @@ impl Cartridge {
         self.pak[port] = choice;
     }
 
+    fn busy_accesses(&self) -> (u64, u64) {
+        self.session
+            .machine()
+            .eeprom_activity()
+            .map_or((0, 0), |counts| (counts.writes_busy, counts.reads_busy))
+    }
+
     /// Cold-boot again with the committed save, as `retro_reset` does, with
     /// `choices` in the controllers' Pak slots. A slot whose choice is
     /// unchanged keeps its accessory and contents.
@@ -857,6 +869,7 @@ impl Cartridge {
                 }
             }
         }
+        self.busy_at_restore = (0, 0);
         // Cold-boot first: a halted session may have stopped inside an
         // unfinished tick, and the new machine has not run. The boot keeps
         // the old extras; a changed choice then replaces them before anything
@@ -1078,6 +1091,8 @@ struct Frontend {
     retired: Vec<Vec<u32>>,
     /// An incomplete guest audio capture was already reported for this content.
     reported_audio_gap: bool,
+    /// One advisory per loaded game, including resets and state loads.
+    reported_eeprom_busy: bool,
     /// A guest halt was reported; cleared when reset or a state load resumes.
     reported_halt: bool,
     /// Show only the latest ordinary refusal on the next video-enabled run.
@@ -1093,6 +1108,7 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     presented: None,
     retired: Vec::new(),
     reported_audio_gap: false,
+    reported_eeprom_busy: false,
     reported_halt: false,
     state_notice: None,
 });
@@ -1604,6 +1620,7 @@ pub unsafe extern "C" fn retro_run() {
     #[cfg(feature = "rdp")]
     let mut renderer_refused = false;
     let mut pak_notice = None;
+    let mut eeprom_notice = false;
     let mut pak_report = None;
     let mut callbacks = *callbacks();
     let ports = read_pads(callbacks.input_poll, callbacks.input_state)
@@ -1669,6 +1686,17 @@ pub unsafe extern "C" fn retro_run() {
                     ports.map(|port| port.map(|pad| host::gameplay_input(pad, Default::default())));
                 let outcome = cartridge.session.run_field_with_ports(ports);
                 let started = matches!(outcome, CartridgeField::Field);
+                // Give halts, state refusals and Pak warnings priority.
+                if started
+                    && !state.reported_eeprom_busy
+                    && outputs & VIDEO != 0
+                    && state.state_notice.is_none()
+                    && pak_notice.is_none()
+                    && cartridge.busy_accesses() != cartridge.busy_at_restore
+                {
+                    state.reported_eeprom_busy = true;
+                    eeprom_notice = true;
+                }
                 cadence = cartridge.cadence.observe(if started {
                     cartridge.session.machine().cartridge_field_rate()
                 } else {
@@ -1777,12 +1805,23 @@ pub unsafe extern "C" fn retro_run() {
     // A frontend can announce a successful file read before asking the
     // core to load it. Request the correction outside the load callback
     // and after any driver restart.
-    if let (Some(text), Some(environment)) = (notice, callbacks.environment) {
-        display_warning(
-            environment,
-            text,
-            sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
-        );
+    if notice.is_some() || eeprom_notice {
+        if let Some(environment) = environment() {
+            if let Some(text) = notice {
+                display_warning(
+                    environment,
+                    text,
+                    sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
+                );
+            } else {
+                notify_warning(
+                    environment,
+                    c"Game accessed busy EEPROM. Saves may be incomplete.",
+                );
+            }
+        }
+        // A message callback can replace the video driver.
+        callbacks.video = self::callbacks().video;
     }
     // On the frontend's device, an image stays undelivered while video is
     // declined; the latest is passed at the next enabled run, else the image
@@ -2683,6 +2722,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             state.content = Some(content);
             state.state_notice = None;
             state.reported_audio_gap = false;
+            state.reported_eeprom_busy = false;
             state.reported_halt = false;
             state.release_frames();
             announce_rate(rate);

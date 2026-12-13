@@ -70,6 +70,27 @@ fn pi_wait() -> [u32; 6] {
     ]
 }
 
+/// Libdragon `vi_ntsc_p` (src/vi.h at e356bf3f), 16-bit output.
+fn configure_ntsc_vi(code: &mut Vec<u32>) {
+    code.push(0x3c08_a440); // lui t0, VI
+    for (offset, value) in [
+        (0x04, FB),
+        (0x08, 640),
+        (0x14, 0x03e5_2239),
+        (0x18, 0x0000_020d),
+        (0x1c, 0x0000_0c15),
+        (0x20, 0x0c15_0c15),
+        (0x24, 0x006c_02ec),
+        (0x28, 0x0025_01ff),
+        (0x2c, 0x000e_0204),
+        (0x30, 0x400),
+        (0x34, 0x400),
+        (0x00, 0x3302),
+    ] {
+        code.extend(store(offset, value));
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Parts {
     /// Declare 32 KiB SRAM and add one to its first word.
@@ -153,24 +174,7 @@ fn build_guest(parts: Parts, channel: usize, audio_frames: u32, repeat_pak: bool
         ]);
         code.extend(pi_wait());
     }
-    // libdragon `vi_ntsc_p` (src/vi.h at e356bf3f), 16-bit output.
-    code.push(0x3c08_a440); // lui t0, VI
-    for (offset, value) in [
-        (0x04, FB),
-        (0x08, 640),
-        (0x14, 0x03e5_2239),
-        (0x18, 0x0000_020d),
-        (0x1c, 0x0000_0c15),
-        (0x20, 0x0c15_0c15),
-        (0x24, 0x006c_02ec),
-        (0x28, 0x0025_01ff),
-        (0x2c, 0x000e_0204),
-        (0x30, 0x400),
-        (0x34, 0x400),
-        (0x00, 0x3302),
-    ] {
-        code.extend(store(offset, value));
-    }
+    configure_ntsc_vi(&mut code);
     // N64brew "Reality Display Processor/Commands" rev. 5947 encodings.
     let list = [
         0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640
@@ -589,6 +593,7 @@ struct Notification {
 
 #[derive(Default)]
 struct MessageFrontend {
+    restart_video_on_message: bool,
     version: Option<c_uint>,
     accepts_extended: bool,
     accepts_legacy: bool,
@@ -809,6 +814,10 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             // queries the published save size from inside the notification.
             let save_size = unsafe { retro_get_memory_size(MEMORY_SAVE_RAM) };
             messages.commands.push(command);
+            if messages.restart_video_on_message {
+                // SAFETY: the replacement has the libretro video signature.
+                unsafe { retro_set_video_refresh(Some(restarted_video)) };
+            }
             messages.notifications.push(Notification {
                 text,
                 duration,
@@ -1563,6 +1572,125 @@ fn each_board_gets_its_save_memory_size_and_keeps_a_loaded_file() {
         core.run(RUNS);
         assert_eq!(core.save_ram(), file.as_slice(), "save type {code}");
     }
+}
+
+const EEPROM_BLOCK: [u8; 8] = [0x71, 0x25, 0x39, 0xe8, 0xb0, 0xc2, 0x7a, 0xd1];
+
+/// Program block 0, exchange a second packet within the 6 ms programming
+/// window, then idle so a withheld notification cannot come from a new retry.
+fn eeprom_programmer(during_write: &[u8]) -> Vec<u8> {
+    const REQUEST: u32 = 0xe00;
+    let mut code = pif_exchange(REQUEST);
+    code.extend(pif_exchange(REQUEST + 0x40));
+    configure_ntsc_vi(&mut code);
+    code.extend([0x1000_ffff, 0]);
+    code.resize(((REQUEST - 0x400) / 4) as usize, 0);
+    let mut write = [10, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    write[4..].copy_from_slice(&EEPROM_BLOCK);
+    code.extend(pif_frame(4, &write, 1));
+    code.extend(pif_frame(4, during_write, usize::from(during_write[1])));
+    let mut rom = compatibility_rom(code, false);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x10"); // 4 Kbit EEPROM
+    rom
+}
+
+#[test]
+fn busy_eeprom_access_warns_once_per_content_on_visible_play() {
+    for (case, packet, warns, defer) in [
+        ("write with Identify poll", &[1, 3, 0][..], false, false),
+        ("read while busy", &[2, 8, 4, 1][..], true, true),
+        (
+            "write while busy",
+            &[10, 1, 5, 1, 1, 2, 3, 4, 5, 6, 7, 8][..],
+            true,
+            false,
+        ),
+    ] {
+        let mut core = Core::load_with(&eeprom_programmer(packet), || {
+            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+                restart_video_on_message: defer,
+                version: Some(1),
+                accepts_extended: true,
+                ..MessageFrontend::default()
+            });
+            // Only the message callback should replace the video driver.
+            *ACCEPT_AV_INFO.lock().unwrap() = false;
+            let outputs = if defer { AV_AUDIO } else { AV_AUDIO | AV_VIDEO };
+            *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(outputs);
+        })
+        .unwrap();
+        let take_notices = || {
+            let mut messages = MESSAGES.lock().unwrap();
+            std::mem::take(&mut messages.as_mut().unwrap().notifications)
+        };
+        assert!(take_notices().is_empty(), "{case} at load");
+        core.save_ram()[..16].fill(0x5a);
+        core.run(RUNS);
+        assert_eq!(core.save_ram()[..8], EEPROM_BLOCK, "{case}");
+        assert_eq!(core.save_ram()[8..16], [0x5a; 8], "{case}");
+
+        if defer {
+            assert!(take_notices().is_empty(), "{case} without video");
+            assert!(FRAMES.lock().unwrap().is_empty());
+            *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO | AV_VIDEO);
+            // The callback installed by the notice must get this very frame.
+            *RESTARTED_FRAMES.lock().unwrap() = 0;
+            core.run(1);
+            assert_eq!(*RESTARTED_FRAMES.lock().unwrap(), 1);
+        } else {
+            assert_eq!(FRAMES.lock().unwrap().len(), RUNS);
+        }
+        let notices = take_notices();
+        assert_eq!(notices.len(), usize::from(warns), "{case}");
+        for notice in notices {
+            assert!(
+                notice.text.contains("EEPROM") && notice.text.contains("busy"),
+                "{case}: {}",
+                notice.text
+            );
+            assert_eq!(notice.details.map(|(level, _, _)| level), Some(2)); // RETRO_LOG_WARN
+        }
+
+        // The guest repeats its exchanges after reset, within the same load.
+        core.reset();
+        core.run(RUNS);
+        assert!(take_notices().is_empty(), "{case} after reset");
+    }
+}
+
+#[test]
+fn restoring_an_idle_guest_discards_unseen_busy_accesses() {
+    let rom = eeprom_programmer(&[2, 8, 4, 1]);
+    let core = Core::load_with(&rom, || {
+        *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+            version: Some(1),
+            accepts_extended: true,
+            ..MessageFrontend::default()
+        });
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO);
+    })
+    .unwrap();
+    core.run(RUNS);
+    let idle = serialize();
+    core.reset();
+    core.run(RUNS);
+    assert!(unserialize(&idle));
+    *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO | AV_VIDEO);
+    core.run(RUNS);
+    let count = || {
+        MESSAGES
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .notifications
+            .len()
+    };
+    assert_eq!(count(), 0);
+    // A fresh boot can still report a new rejection after the restore.
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(count(), 1);
 }
 
 #[test]

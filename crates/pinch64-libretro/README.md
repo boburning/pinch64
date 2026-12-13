@@ -239,6 +239,17 @@ selected save device and its exact cartridge byte count at info level. The log
 identifies a homebrew declaration or a header hint as the source and reports
 the board as unresolved when the core cannot select one.
 
+**“Game accessed busy EEPROM”** means a write was rejected or a read
+returned erased bytes while an earlier write was programming. A game can
+retry, so this alone cannot tell you whether the save is intact. Keep a
+backup and check your progress after reopening. Waiting lets the accepted
+write finish but cannot replay a rejected command.
+
+The core requests this warning once per loaded game during video-enabled
+play. Reset and state load do not rearm it. A halt or a restore that
+discards activity before the next visible field can prevent the warning.
+The frontend controls message display and save file writes.
+
 RetroArch v1.22.2 [sorts saves into per-core directories by default](https://github.com/libretro/RetroArch/blob/v1.22.2/config.def.h#L917-L921).
 A shared save directory is a frontend configuration. Treat a file copied
 between core directories as explicit interchange and copy it while both
