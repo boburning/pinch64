@@ -101,6 +101,8 @@ fn dry_restart_requires_continuous_playback() {
 
         let target = Sound::TARGET_QUEUE as usize;
         assert_eq!(pull_frames(&buffer, target), vec![[0, 0]; target]);
+        // Allow the resampler to warm up, but reject a second reserve.
+        assert_eq!(&pull_frames(&buffer, 16)[8..], &[PCM; 8], "{reason}");
         assert_eq!(mixer.health.batches, 2);
         assert_eq!(mixer.health.dry_restarts, 0, "resume after {reason}");
         assert_eq!(mixer.health.pulls.requests, 1);
