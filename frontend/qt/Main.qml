@@ -20,6 +20,13 @@ ApplicationWindow {
     color: Theme.background
     palette.window: Theme.surface
     palette.windowText: Theme.text
+    // Qt Quick file dialogs use Light for the footer and Button for the path bar.
+    palette.light: Theme.surface
+    palette.button: Theme.raised
+    palette.buttonText: Theme.text
+    palette.disabled.buttonText: Theme.controlLine
+    palette.dark: Theme.secondary
+    palette.mid: Theme.controlLine
     palette.base: Theme.background
     palette.text: Theme.text
     palette.highlight: Theme.action
@@ -66,10 +73,6 @@ ApplicationWindow {
         id: field
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        palette.button: Theme.raised
-        palette.buttonText: Theme.text
-        palette.dark: Theme.secondary
-        palette.mid: Theme.controlLine
         palette.highlight: Theme.selection
         palette.highlightedText: Theme.text
         textRole: "label"
