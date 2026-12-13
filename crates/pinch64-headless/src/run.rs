@@ -9,7 +9,7 @@
 //! separate headless model.
 
 mod paks;
-pub use paks::PakInputs;
+pub use paks::PakOptions;
 
 use crate::Format;
 use crate::result::{Outcome, hex32, hex64, lower_hex, stop_reason};
@@ -79,7 +79,7 @@ pub struct RunOptions<'a> {
     pub save: Option<&'a Path>,
     /// Where to write the save board's committed bytes after the run.
     pub save_out: Option<&'a Path>,
-    pub paks: &'a PakInputs,
+    pub paks: &'a PakOptions,
     pub hardware: LaunchHardware,
     /// With an IS-Viewer: stop after the request in which this text appears.
     pub until_output: Option<&'a str>,
@@ -340,6 +340,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     ]
     .into_iter()
     .flatten()
+    .chain(options.paks.outputs())
     .collect();
     pinch64_host::check_output_paths(&inputs, &outputs)
         .inspect_err(|_| failed(StartupStage::OutputPaths))?;
@@ -646,7 +647,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let (kind, detail) = describe_halt(halt);
         (kind, detail, hex64(cpu.pc.0), cpu.time.ticks())
     });
-    let paks = paks::reports(&session, initial_paks);
+    let exported = options.paks.export(&session, &mut problems);
+    let paks = paks::reports(&session, initial_paks, exported);
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -740,10 +742,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     Some(paks::Report::Controller {
                         initial_sha256,
                         final_sha256,
+                        written,
                         ..
-                    }) => println!(
-                        "Port {port} Controller Pak initial {initial_sha256} final {final_sha256}"
-                    ),
+                    }) => {
+                        println!(
+                            "Port {port} Controller Pak initial {initial_sha256} final {final_sha256}"
+                        );
+                        if let Some(written) = written {
+                            println!("Port {port} Controller Pak written: {written}");
+                        }
+                    }
                     Some(paks::Report::Rumble { motor_on }) => {
                         println!("Port {port} Rumble Pak motor on: {motor_on}")
                     }

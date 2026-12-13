@@ -89,8 +89,8 @@ enum CartridgeAction {
     /// Reports each request's outcome, the guest time in CPU ticks and, with a
     /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
     /// request ran without halting (with --until-output: when the text
-    /// appeared), every --memory range was observable and any --scanout and
-    /// --save-out file was written; otherwise 1. Reports the save board's
+    /// appeared), every --memory range was observable and all requested
+    /// --scanout, --save-out and --pak-out files were written; otherwise 1. Reports the save board's
     /// kind and the digests of its committed bytes at boot and at the end.
     Run {
         /// A raw z64, v64 or n64 image.
@@ -156,7 +156,7 @@ enum CartridgeAction {
         #[arg(long, value_name = "FILE")]
         save_out: Option<PathBuf>,
         #[command(flatten)]
-        paks: Box<run::PakInputs>,
+        paks: Box<run::PakOptions>,
         /// Replay this per-field controller script, in the desktop's
         /// `--input` format, for controllers 1–4. Without it every request
         /// holds controller 1 at rest and ports 2–4 empty. A script that
