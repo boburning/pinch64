@@ -2730,7 +2730,7 @@ The immediate terminator and settled service time use that extrapolation.
 
 For these timed polls, RD64B publishes eight ascending eight-byte beats
 to RDRAM. The first lands 2,688 CPU ticks (1,344 Count) before MI.SI,
-inside all five first-data to IRQ brackets above. The
+inside all seven first-data to IRQ brackets above. The
 [uncached observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L783-L803)
 show new first data alongside old last data, intermediate busy cursors
 and a retained offset of +56 after ACK. The model advances the cursor
