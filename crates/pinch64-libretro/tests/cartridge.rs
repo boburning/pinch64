@@ -2525,8 +2525,13 @@ fn disconnecting_port_1_stops_its_rumble() {
     let core = load_with_pak(Some(c"rumble"), &rumbler());
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON]);
-    // SAFETY: content is loaded. Update the port before running again.
+    let active = serialize();
+    // SAFETY: content is loaded. Neither change advances the guest.
+    unsafe { retro_set_controller_port_device(3, DEVICE_NONE) };
+    assert_eq!(rumble_calls(), [ON]);
     unsafe { retro_set_controller_port_device(0, DEVICE_NONE) };
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    assert!(serialize() == active);
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON, OFF]);
     // Reconnection alone does not restart the motor.
@@ -2534,6 +2539,22 @@ fn disconnecting_port_1_stops_its_rumble() {
     unsafe { retro_set_controller_port_device(0, DEVICE_JOYPAD) };
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON, OFF]);
+}
+
+#[test]
+fn disconnect_retries_a_refused_stop_on_resume() {
+    let core = load_with_pak(Some(c"rumble"), &rumbler());
+    core.0.run(RUNS);
+    *REFUSE_RUMBLE.lock().unwrap() = Some(OFF);
+    // SAFETY: the frontend repeats its choice while paused.
+    unsafe {
+        retro_set_controller_port_device(0, DEVICE_NONE);
+        retro_set_controller_port_device(0, DEVICE_NONE);
+    }
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    *REFUSE_RUMBLE.lock().unwrap() = None;
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF, OFF]);
 }
 
 #[test]

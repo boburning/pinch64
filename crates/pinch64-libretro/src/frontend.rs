@@ -348,6 +348,10 @@ fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PO
     let Some(set) = rumble else { return };
     for (port, change) in changes.into_iter().enumerate() {
         let Some(on) = change else { continue };
+        // A callback for an earlier port may have disconnected this one.
+        if on && !CONNECTED[port].load(Ordering::Relaxed) {
+            continue;
+        }
         // SAFETY: the frontend supplied this interface for the loaded content.
         // Even retro_deinit delivers final stops before returning.
         let honored = unsafe {
@@ -1371,15 +1375,25 @@ fn av_info() -> sys::retro_system_av_info {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_controller_port_device(port: c_uint, device: c_uint) {
     // Any device but none, subclassed or not, is a standard controller.
-    if let Some(connected) = usize::try_from(port)
-        .ok()
-        .and_then(|index| CONNECTED.get(index))
-    {
-        connected.store(
-            device & DEVICE_MASK != sys::RETRO_DEVICE_NONE,
-            Ordering::Relaxed,
-        );
+    let Ok(port) = usize::try_from(port) else {
+        return;
+    };
+    let Some(connected) = CONNECTED.get(port) else {
+        return;
+    };
+    let present = device & DEVICE_MASK != sys::RETRO_DEVICE_NONE;
+    if !connected.swap(present, Ordering::Relaxed) || present {
+        return;
     }
+
+    // A paused frontend may never run another field. Stop only the host
+    // motor here. The guest samples the port on its next run as usual.
+    let mut changes = [None; PORTS];
+    if let Some(Content::Cartridge(cartridge)) = frontend().content.as_mut() {
+        changes[port] = cartridge.motors[port].request(false);
+    }
+    let rumble = callbacks().rumble;
+    set_rumbles(rumble, changes);
 }
 
 #[unsafe(no_mangle)]
