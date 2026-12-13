@@ -1741,6 +1741,14 @@ retires owes stall ticks for its accesses:
 | Writing back the dirty line that a data-cache fill replaces | 44 |
 | Dirty D-cache hit write-back (CACHE 0x15 or 0x19) | 44 |
 
+A cached kernel loop polling the low two PI or SI status bits can
+advance by whole taken iterations before the next event when the RSP
+and its DMA are idle. The uncached status load, mask, branch and NOP
+or cached doubleword load in the delay slot must leave registers and
+caches unchanged. Each iteration advances time by 42 ticks and Random
+by four retirements. A load spanning DMA completion still samples on
+issue and owes its remaining stall after the device event.
+
 For an uncached CPU data read served by the ROM image on an idle PI,
 use the longer of the base 38 ticks and the programmed PI word transfer.
 Even a byte or halfword load reads two halfwords starting at the

@@ -37,6 +37,8 @@ pub(crate) mod native;
 mod nop_prefix_tests;
 #[cfg(feature = "rdp-output-window")]
 mod rdp_window;
+#[cfg(test)]
+mod status_poll_tests;
 #[cfg(feature = "rdp-output-window")]
 pub use rdp_window::RdpDrawProgress;
 
@@ -430,13 +432,13 @@ impl Machine {
         let (pc, delay_slot) = match flow? {
             InstructionFlow::Sequential => match prior_slot {
                 Some(slot) => {
-                    // Probe longer padded loops beyond the native 24-word
-                    // region limit. Keep shorter backedges available to it.
-                    self.idle_hint = instruction == 0
-                        && matches!(
-                            slot.branch_pc.0.wrapping_sub(slot.resume_pc.0),
-                            0 | 12 | 96..=256
-                        );
+                    // Probe self-branches, status and Count waits, and padded
+                    // loops beyond the native 24-word region limit.
+                    self.idle_hint = match slot.branch_pc.0.wrapping_sub(slot.resume_pc.0) {
+                        8 => instruction == 0 || instruction >> 26 == 0x37, // status poll
+                        0 | 12 | 96..=256 => instruction == 0,
+                        _ => false,
+                    };
                     (slot.resume_pc, None)
                 }
                 None => (next_pc, None),
@@ -608,7 +610,8 @@ impl Machine {
 
     /// Whole cached idle iterations change only time and Random.
     /// A cached NOP prefix also advances PC. Leave the first possible
-    /// event and all device accesses to ordinary stepping.
+    /// event to ordinary stepping. Status polls include uncached
+    /// stalls, which advance guest time without changing Random.
     #[cold]
     #[inline(never)]
     fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) -> u64 {
@@ -639,11 +642,20 @@ impl Machine {
             .instruction_budget
             .saturating_sub(retired_in_request)
             .saturating_sub(1);
-        let available = limit.saturating_sub(now.ticks() + 1).min(budget_left);
+        let room = limit.saturating_sub(now.ticks() + 1);
+        let available = room.min(budget_left);
+        let mut stalls = 0;
         let (ticks, advance_pc) = if self.cached_idle_loop(cop0, pc) {
             (available & !1, false)
         } else if let Some(ticks) = self.count_wait_ticks(cop0, request, available) {
             (ticks, false)
+        } else if self.fixed_status_poll(cop0, request) {
+            // An iteration retires four instructions but the uncached LW
+            // also interlocks the CPU. Leave any partial iteration to step.
+            let cost = u64::from(cpu_stall::UNCACHED_ACCESS);
+            let iterations = (room / (4 + cost)).min(budget_left / 4);
+            stalls = iterations * cost;
+            (iterations * 4, false)
         } else {
             (self.cached_nop_prefix(cop0, request, available), true)
         };
@@ -657,8 +669,9 @@ impl Machine {
             .as_mut()
             .expect("checked")
             .advance_without_timer(now, ticks);
-        self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + ticks);
+        self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + ticks + stalls);
         self.idle_ticks_skipped += ticks;
+        self.stall_ticks_skipped += stalls;
         // `due` is monotonic, so the window's last tick covers all of it.
         debug_assert!(
             !self.any_device_due(self.cpu.time),
@@ -812,6 +825,82 @@ impl Machine {
         let until = (bound - elapsed) * 2 - (now.ticks() & 1);
         let span = available.min(until);
         Some(span - span % 5)
+    }
+
+    /// LW status / ANDI r,r,3 / BNE r,zero,-3 / NOP or cached LD.
+    /// Both status registers are side-effect free and stay constant until
+    /// the scheduled device deadline. Require the whole register file to
+    /// be unchanged after each iteration, including the delay-slot load.
+    fn fixed_status_poll(&self, cop0: &Cop0, request: &RunRequest) -> bool {
+        let pc = self.cpu.pc;
+        if self.cpu_stall.is_none()
+            || cop0.address_mode().0 != OperatingMode::Kernel
+            || !pc.0.is_multiple_of(4)
+            || !cop0.cached_kseg0()
+            || cop0.watch_lo & 3 != 0
+            || self.mi_repeat_active()
+            || self.mi_upper_active()
+        {
+            return false;
+        }
+        let word = |offset| {
+            let address = VirtualAddress(pc.0.wrapping_add(offset));
+            if !address.is_kseg0() || request.stop_at == Some(address) {
+                return None;
+            }
+            self.icache
+                .as_ref()?
+                .read(address, address.direct_physical(true)?)
+        };
+        let Some(load) = word(0) else { return false };
+        let r = (load >> 16) & 31;
+        if load >> 26 != 0x23
+            || r == 0
+            || (load >> 21) & 31 == r
+            || word(4) != Some(0x3000_0003 | r << 21 | r << 16)
+            || word(8) != Some(0x1400_fffd | r << 21)
+        {
+            return false;
+        }
+        let address = |op: u32| {
+            VirtualAddress(
+                self.cpu.gpr[((op >> 21) & 31) as usize].wrapping_add_signed(i64::from(op as i16)),
+            )
+        };
+        let status = match address(load).kseg1_physical() {
+            Some(p @ PhysicalAddress(0x0460_0010)) if self.cartridge.is_some() => {
+                self.pi.as_ref().and_then(|pi| pi.read_word(p))
+            }
+            Some(PhysicalAddress(0x0480_0018)) => {
+                self.cartridge_si.as_ref().and_then(|si| si.read(0x18))
+            }
+            _ => None,
+        };
+        if !status.is_some_and(|s| s & 3 != 0 && u64::from(s & 3) == self.cpu.gpr[r as usize]) {
+            return false;
+        }
+        match word(12) {
+            Some(0) => true,
+            Some(slot) if slot >> 26 == 0x37 => {
+                let stack = address(slot);
+                if !stack.is_kseg0() || !stack.0.is_multiple_of(8) {
+                    return false;
+                }
+                let Some(p) = stack.direct_physical(true) else {
+                    return false;
+                };
+                self.rdram_map().range(p, 8).is_some()
+                    && self
+                        .dcache
+                        .as_ref()
+                        .and_then(|cache| cache.hit(stack, p))
+                        .is_some_and(|line| {
+                            u64::from_be_bytes(line.read(p))
+                                == self.cpu.gpr[((slot >> 16) & 31) as usize]
+                        })
+            }
+            _ => false,
+        }
     }
 
     /// Both fetches are side-effect-free hits for the current kernel mapping.

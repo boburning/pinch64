@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::{CartridgeImage, GuestTime};
+use std::sync::Arc;
+
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
+const LOOP: VirtualAddress = VirtualAddress(ENTRY.0 + 4);
+const ANDI: VirtualAddress = VirtualAddress(LOOP.0 + 4);
+const AFTER: VirtualAddress = VirtualAddress(LOOP.0 + 16);
+const PI_BASE: u64 = 0xffff_ffff_a460_0000;
+const DESTINATION: PhysicalAddress = PhysicalAddress(0x3000);
+const PAYLOAD: [u8; 8] = [0xf0, 0x19, 0xc8, 0x37, 0xa6, 0x55, 0x84, 0x73];
+const RETURN_ADDRESS: u64 = 0x1234_5678_9abc_def0;
+
+fn pi_poll() -> Machine {
+    let words = [
+        0xdfbf_0038u32, // ld ra, 56(sp), warm the stack line
+        0x8c62_0010,    // poll: lw v0, PI_STATUS(v1)
+        0x3042_0003,    // andi v0, v0, 3
+        0x1440_fffd,    // bne v0, zero, poll
+        0xdfbf_0038,    // ld ra, 56(sp)
+    ];
+    let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    let mut machine =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), ENTRY, &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+    machine.cpu.gpr[3] = PI_BASE;
+    machine.cpu.gpr[29] = 0xffff_ffff_8000_2000;
+    machine.ram[0x2038..0x2040].copy_from_slice(&RETURN_ADDRESS.to_be_bytes());
+    assert_eq!(machine.run_integer_ir(request(1)).run.retired, 1);
+    assert_eq!(machine.cpu.pc, LOOP);
+    assert_eq!(machine.cpu.gpr[31], RETURN_ADDRESS);
+    machine.cpu_stall = Some(Default::default());
+
+    let mut rom = vec![0; 0x1000 + PAYLOAD.len()];
+    rom[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+    rom[0x1000..].copy_from_slice(&PAYLOAD);
+    machine.cartridge = Some(Arc::new(CartridgeImage::from_bytes(rom).unwrap()));
+    machine.pi = Some(Pi::default());
+    for (offset, value) in [
+        (0x14, 64),            // Domain 1 latency
+        (0x18, 18),            // Domain 1 pulse width
+        (0x1c, 1),             // Eight-byte PI pages
+        (0x20, 3),             // Domain 1 release time
+        (0x00, DESTINATION.0), // PI_DRAM_ADDR
+        (0x04, 0x1000_1000),   // PI_CART_ADDR
+        (0x0c, 7),             // PI_WR_LEN, eight bytes
+    ] {
+        machine
+            .write_word(VirtualAddress(PI_BASE + offset), value)
+            .unwrap();
+    }
+    assert_eq!(pi_status(&machine), 1);
+    machine
+}
+
+fn pi_status(machine: &Machine) -> u32 {
+    machine
+        .pi
+        .as_ref()
+        .unwrap()
+        .read_word(PhysicalAddress(0x0460_0010))
+        .unwrap()
+}
+
+fn request(instruction_budget: u64) -> RunRequest {
+    RunRequest {
+        stop_at: None,
+        instruction_budget,
+        event_at: None,
+    }
+}
+
+fn check_run(
+    candidate: &mut Machine,
+    control: &mut Machine,
+    request: RunRequest,
+    exit: ExecutionExit,
+    retired: u64,
+) {
+    let expected = RunReport { exit, retired };
+    assert_eq!(control.run_integer_ir(request).run, expected);
+    assert_eq!(candidate.run(request), expected);
+    assert_eq!(candidate.state_digest(), control.state_digest());
+}
+
+#[test]
+fn pi_status_poll_preserves_stalls_and_resamples_after_dma_completion() {
+    let mut candidate = pi_poll();
+    let mut control = Machine::new(ENTRY);
+    control.restore(&candidate.snapshot());
+    let start = candidate.cpu.time.ticks();
+
+    // Six full polls consume 252 ticks and retire 24 instructions. The next
+    // LW retires on tick 253 and owes 38 stall ticks. With one address strobe
+    // and four halfwords, PI takes 79 + 4*23 RCP clocks. Setup and writeback
+    // add 34 half CPU ticks, for 274 CPU ticks from DMA issue to publication.
+    for (offset, retired, stall, status, v0) in
+        [(263, 25, 28, 1, 1), (274, 0, 17, 8, 1), (295, 4, 38, 8, 8)]
+    {
+        let at = GuestTime::from_ticks(start + offset);
+        check_run(
+            &mut candidate,
+            &mut control,
+            RunRequest {
+                event_at: Some(at),
+                ..request(100)
+            },
+            ExecutionExit::EventDue { at },
+            retired,
+        );
+        assert_eq!(candidate.cpu.time, at);
+        assert_eq!(candidate.cpu.pc, ANDI);
+        assert_eq!(candidate.cpu.delay_slot, None);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, stall);
+        assert_eq!(candidate.cpu.gpr[2], v0);
+        assert_eq!(candidate.cpu.gpr[31], RETURN_ADDRESS);
+        assert_eq!(pi_status(&candidate), status);
+        let data = if status == 1 { [0; 8] } else { PAYLOAD };
+        assert_eq!(
+            candidate.observe_bytes(DESTINATION, data.len()),
+            Some(data.as_slice())
+        );
+    }
+    assert!(candidate.idle_ticks_skipped() > 0);
+    assert_eq!(control.idle_ticks_skipped(), 0);
+
+    check_run(
+        &mut candidate,
+        &mut control,
+        RunRequest {
+            stop_at: Some(AFTER),
+            ..request(100)
+        },
+        ExecutionExit::ReachedPc,
+        3,
+    );
+    assert_eq!(candidate.cpu.time.ticks(), start + 336);
+    assert_eq!(candidate.cpu.pc, AFTER);
+    assert_eq!(candidate.cpu.gpr[2], 0);
+}
+
+#[test]
+fn pi_status_poll_delivers_dma_interrupt_after_the_current_stall() {
+    let mut candidate = pi_poll();
+    let mi = candidate.mi.get_or_insert_with(Default::default);
+    assert!(mi.write_word(PhysicalAddress(0x0430_000c), 0x0200)); // Unmask PI.
+    candidate.cop0.as_mut().unwrap().status = 0x0401; // IE and IM2.
+    let mut control = Machine::new(ENTRY);
+    control.restore(&candidate.snapshot());
+    let start = candidate.cpu.time.ticks();
+
+    check_run(
+        &mut candidate,
+        &mut control,
+        request(100),
+        ExecutionExit::InterruptDelivered,
+        25,
+    );
+    assert!(candidate.idle_ticks_skipped() > 0);
+    assert_eq!(candidate.cpu.time.ticks(), start + 291);
+    assert_eq!(candidate.cpu_stall.unwrap().pending, 0);
+    assert_eq!(candidate.cpu.gpr[2], 1);
+    assert_eq!(candidate.cpu.pc, VirtualAddress(0xffff_ffff_8000_0180));
+    let cop0 = candidate.cop0.as_ref().unwrap();
+    assert_eq!(cop0.epc, ANDI);
+    assert_eq!(
+        cop0.cause(candidate.rcp_interrupt_requested()) & 0x8000_047c,
+        0x0400
+    ); // BD clear, IP2 set, ExcCode zero.
+    assert_eq!(pi_status(&candidate), 8);
+}
+
+#[test]
+fn si_status_poll_observes_upload_completion_in_a_load_stall() {
+    let words = [0x8c62_0018u32, 0x3042_0003, 0x1440_fffd, 0, 0];
+    let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    let mut candidate =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), ENTRY, &program).unwrap();
+    candidate.cop0.as_mut().unwrap().config |= 1;
+    candidate.cpu.gpr[3] = 0xffff_ffff_a480_0000;
+    candidate.cpu_stall = Some(Default::default());
+    let mut si = Si::cartridge(None);
+    assert!(si.write(
+        0x10,
+        0x1fc0_07c0,
+        candidate.cpu.time,
+        &candidate.ram,
+        candidate.rdram_map(),
+        true
+    ));
+    candidate.cartridge_si = Some(si);
+    let mut control = Machine::new(ENTRY);
+    control.restore(&candidate.snapshot());
+
+    // 48 cold fetch ticks and 144 polls of 42 ticks put the next LW
+    // one tick before the 4065 RCP-clock transfer completes.
+    let at = GuestTime::from_ticks(6098);
+    check_run(
+        &mut candidate,
+        &mut control,
+        RunRequest {
+            event_at: Some(at),
+            ..request(600)
+        },
+        ExecutionExit::EventDue { at },
+        577,
+    );
+    assert_eq!(candidate.cpu.gpr[2], 1);
+    assert_eq!(candidate.cpu_stall.unwrap().pending, 37);
+    assert_eq!(
+        candidate.cartridge_si.as_ref().unwrap().read(0x18),
+        Some(0x1000)
+    );
+    assert!(candidate.idle_ticks_skipped() > 0);
+    check_run(
+        &mut candidate,
+        &mut control,
+        RunRequest {
+            stop_at: Some(VirtualAddress(ENTRY.0 + 16)),
+            ..request(10)
+        },
+        ExecutionExit::ReachedPc,
+        7,
+    );
+    assert_eq!(candidate.cpu.time.ticks(), 6180);
+    assert_eq!(candidate.cpu.gpr[2], 0);
+}
+
+#[test]
+fn pi_status_poll_requires_stable_registers_and_unobserved_instructions() {
+    let mut machine = pi_poll();
+    machine.cpu.gpr[2] = 1;
+    let accepts = |m: &Machine, stop_at| {
+        m.fixed_status_poll(
+            m.cop0.as_ref().unwrap(),
+            &RunRequest {
+                stop_at,
+                ..request(100)
+            },
+        )
+    };
+    assert!(accepts(&machine, None));
+    for offset in [0, 4, 8, 12] {
+        assert!(!accepts(&machine, Some(VirtualAddress(LOOP.0 + offset))));
+    }
+    machine.cpu.gpr[31] ^= 1;
+    assert!(!accepts(&machine, None));
+    machine.cpu.gpr[31] ^= 1;
+    machine.cpu.gpr[29] += 1;
+    assert!(!accepts(&machine, None));
+    machine.cpu.gpr[29] -= 1;
+    machine.cpu.gpr[2] = 0;
+    assert!(!accepts(&machine, None));
+    machine.cpu.gpr[2] = 1;
+    machine.cop0.as_mut().unwrap().watch_lo = 2;
+    assert!(!accepts(&machine, None));
+}
