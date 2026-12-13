@@ -179,6 +179,44 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7670787430"
           ],
           "compared_with": "jam-restart"
+        },
+        {
+          "id": "jam-restart-timed",
+          "origin": "project",
+          "build": "bb3954da855b8641edbe5864ddf2013f0ba2f818",
+          "host": "WSL2 Ubuntu 24.04.5 x86-64, Rust 1.100.1 release, Ryzen 7 5700X, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased 4 Kibit EEPROM, default timed writes. Port 1 connected, other ports empty, no Paks. Restart from a copy of the exported save.",
+          "scenario": "Use the 64Beats save in a fresh process. Press A during the recovery window and check for a normal restart by request 1280.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The 1889-request playthrough reached P1 score 163. One write was accepted and two were busy. The cold launch showed a guest invalid read at PC 800201C0 during minigame restoration. Opening the same file with buffering reproduced the exception.",
+          "limits": "The test used the default Yes recovery choice. Pinch64 kept running. No physical EEPROM comparison.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680745913"
+          ],
+          "compared_with": "jam-recovery-choice"
+        },
+        {
+          "id": "jam-restart-buffered",
+          "origin": "project",
+          "build": "bb3954da855b8641edbe5864ddf2013f0ba2f818",
+          "host": "WSL2 Ubuntu 24.04.5 x86-64, Rust 1.100.1 release, Ryzen 7 5700X, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased 4 Kibit EEPROM, opt-in buffered writes. Port 1 connected, other ports empty, no Paks. Restart from a copy of the exported save.",
+          "scenario": "Repeat the same 64Beats and cold-start inputs. On another cold launch, use Start and A to reach player selection.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "All three writes completed. The first run matched timed video and audio. The cold launch played the intro, including when the file was read with timed writes. The separate launch reached the join screen at request 1189 and matched every field of the fresh boot through that point. Neither restart changed the file.",
+          "limits": "Requires explicit buffering when writing the save. No recovery of a real interrupted match or qualification of flashcart timing.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680745913"
+          ],
+          "compared_with": "jam-restart-timed"
         }
       ]
     },
@@ -359,6 +397,44 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7673791438"
           ],
           "compared_with": "strikers-highpri-timeout"
+        },
+        {
+          "id": "strikers-restart-timed",
+          "origin": "project",
+          "build": "bb3954da855b8641edbe5864ddf2013f0ba2f818",
+          "host": "WSL2 Ubuntu 24.04.5 x86-64, Rust 1.100.1 release, Ryzen 7 5700X, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased 4 Kibit EEPROM, default timed writes. Port 1 connected, other ports empty, no Paks. Restart from a copy of the exported save.",
+          "scenario": "Set Duration to three minutes, save and exit at request 1207. Reopen Options in a fresh process at request 1049.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "Of 76 writes, 12 were accepted and 64 were busy. Options showed two minutes after restart. Reopening the same save with buffering still showed two minutes. Neither restart changed the file.",
+          "limits": "This tests the Duration setting only. No physical cartridge comparison.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680745913"
+          ],
+          "compared_with": "strikers-restart-prepared"
+        },
+        {
+          "id": "strikers-restart-buffered",
+          "origin": "project",
+          "build": "bb3954da855b8641edbe5864ddf2013f0ba2f818",
+          "host": "WSL2 Ubuntu 24.04.5 x86-64, Rust 1.100.1 release, Ryzen 7 5700X, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased 4 Kibit EEPROM, opt-in buffered writes. Port 1 connected, other ports empty, no Paks. Restart from a copy of the exported save.",
+          "scenario": "Repeat the Duration change, Save and cold Options check with the same inputs.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "All 76 writes completed. The first run matched timed video and audio. Options showed three minutes after restart, including when the exported save was read with timed writes. Both restarts left the 512 bytes unchanged.",
+          "limits": "Requires explicit buffering when writing the save. Other options and physical flashcart timing remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680745913"
+          ],
+          "compared_with": "strikers-restart-timed"
         }
       ]
     },
