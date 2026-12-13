@@ -2440,7 +2440,14 @@ impl Machine {
         }
         if let Some(si) = self.cartridge_si.as_mut() {
             let written = if let Some(register) = Si::register(physical) {
-                si.write(register, value, self.cpu.time, &self.ram, layout)
+                si.write(
+                    register,
+                    value,
+                    self.cpu.time,
+                    &self.ram,
+                    layout,
+                    self.cpu_stall.is_some(),
+                )
             } else {
                 si.write_pif_word(physical, value, self.cpu.time)
             };

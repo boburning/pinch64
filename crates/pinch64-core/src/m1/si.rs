@@ -708,6 +708,7 @@ impl Si {
         time: GuestTime,
         ram: &[u8],
         layout: RdramMap,
+        timed: bool,
     ) -> bool {
         if register != 0x18 && self.word_write_pending() {
             return false;
@@ -715,7 +716,14 @@ impl Si {
         match register {
             0 if self.pending.is_none() => self.dram = value & 0x00ff_ffff,
             0x04 | 0x10 if value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc => {
-                let Some(due) = time.checked_next().and_then(GuestTime::checked_next) else {
+                // n64-systembench's PIF RAM upload takes 4065 RCP cycles
+                // to busy-clear. Round up to the next CPU clock.
+                let ticks = if timed && register == 0x10 {
+                    (4065_u64 * 3).div_ceil(2)
+                } else {
+                    2
+                };
+                let Some(due) = time.ticks().checked_add(ticks).map(GuestTime::from_ticks) else {
                     return false;
                 };
                 let start = self.dram as usize;
@@ -1143,6 +1151,40 @@ mod tests {
     use crate::m1::codec::Reader;
 
     #[test]
+    fn timed_upload_publishes_the_latched_frame_and_interrupt_on_busy_clear() {
+        let mut si = Si::cartridge(None);
+        let mut ram = [0; 64];
+        let layout = RdramMap::Linear(ram.len());
+        let at = GuestTime::from_ticks;
+        // Prime an acknowledged frame so the read can fail only on busy.
+        assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, true));
+        si.advance(at(6098), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(6099), &ram, layout, true));
+        assert!(si.clone().write(4, 0x7c0, at(6100), &ram, layout, true));
+
+        ram[0] = 0x42;
+        assert!(si.write(0x10, 0x7c0, at(6100), &ram, layout, true));
+        ram[0] = 0x99;
+        // 4065 RCP cycles at 62.5 MHz span 6097.5 CPU ticks at 93.75 MHz.
+        assert_eq!(si.next_due(), Some(12198));
+        si.advance(at(12197), &mut ram, None, layout);
+        assert_eq!(si.read(0x18), Some(1));
+        assert_eq!(si.pif.unwrap()[0], 0);
+        assert!(!si.write(4, 0x7c0, at(12197), &ram, layout, true));
+        let mut restored = si.clone();
+        for pending in [&mut si, &mut restored] {
+            pending.advance(at(12198), &mut ram, None, layout);
+            assert_eq!(pending.read(0x18), Some(0x1000));
+            assert_eq!(pending.pif.unwrap()[0], 0x42);
+            assert_eq!(pending.next_due(), None);
+            assert!(pending.write(0x18, 0, at(12199), &ram, layout, true));
+            pending.advance(at(12200), &mut ram, None, layout);
+            assert_eq!(pending.read(0x18), Some(0));
+            assert!(pending.write(4, 0x7c0, at(12200), &ram, layout, true));
+        }
+    }
+
+    #[test]
     fn changing_a_pak_waits_for_si_and_preserves_the_sampled_reply() {
         use super::{PIF_RAM_ADDRESS, PakChange, PakChangeError};
         use crate::PhysicalAddress;
@@ -1171,11 +1213,11 @@ mod tests {
             );
             assert_eq!(encode(si), before);
         };
-        assert!(si.write(0x10, 0x7c0, at(0), &ram, layout));
+        assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, false));
         busy(&mut si);
         si.advance(at(2), &mut ram, None, layout);
-        assert!(si.write(0, 64, at(3), &ram, layout));
-        assert!(si.write(4, 0x7c0, at(4), &ram, layout));
+        assert!(si.write(0, 64, at(3), &ram, layout, false));
+        assert!(si.write(4, 0x7c0, at(4), &ram, layout, false));
         busy(&mut si);
         si.advance(at(6), &mut ram, None, layout);
         assert_eq!(&ram[67..70], &[5, 0, 3]);
@@ -1231,10 +1273,10 @@ mod tests {
         ram[7] = 0xfe;
         ram[63] = 1;
         let mut si = Si::default();
-        assert!(si.write(0x10, 0x7c0, GuestTime::from_ticks(0), &ram, layout));
+        assert!(si.write(0x10, 0x7c0, GuestTime::from_ticks(0), &ram, layout, false));
         si.advance(GuestTime::from_ticks(2), &mut ram, None, layout);
-        assert!(si.write(0, 64, GuestTime::from_ticks(3), &ram, layout));
-        assert!(si.write(0x04, 0x7c0, GuestTime::from_ticks(4), &ram, layout));
+        assert!(si.write(0, 64, GuestTime::from_ticks(3), &ram, layout, false));
+        assert!(si.write(0x04, 0x7c0, GuestTime::from_ticks(4), &ram, layout, false));
         let time = GuestTime::from_ticks(5);
         let can_decode = |state: &Si| {
             let mut bytes = Vec::new();

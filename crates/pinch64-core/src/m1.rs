@@ -74,7 +74,7 @@ impl Devices {
                 .write(address - 0x0450_0000, value, time.ticks(), layout),
             0x0480_0000 => self
                 .si
-                .write(address - 0x0480_0000, value, time, ram, layout),
+                .write(address - 0x0480_0000, value, time, ram, layout, false),
             _ => false,
         }
     }
