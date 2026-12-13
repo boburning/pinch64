@@ -13,6 +13,7 @@ rdp-output-window = []
 sha2.workspace = true
 
 [dependencies]
+crc32fast.workspace = true
 pinch64-native = { path = "../pinch64-native", optional = true }
 postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 rustc_apfloat = { version = "=0.2.3", default-features = false }

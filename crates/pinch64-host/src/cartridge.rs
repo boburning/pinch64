@@ -217,13 +217,14 @@ pub struct CartridgeSnapshot {
 /// Expansion Pak, bit 1 IS-Viewer), a renderer byte (0 none, 1 three
 /// little-endian continuation words follow), the length of the core's
 /// snapshot bytes as a little-endian u64, SHA-256 of this header and the
-/// core snapshot's SHA-256 trailer, then the core bytes including that trailer.
-const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v2\0";
+/// core snapshot's 4-byte CRC-32 trailer, then the core bytes including that
+/// trailer.
+const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v3\0";
 
 // Bind the continuation to the same checkpoint without hashing RDRAM
 // twice. The core validates the trailer against its own body on decode.
 fn header_digest(header: &[u8], machine: &[u8]) -> Option<[u8; 32]> {
-    let trailer = machine.last_chunk::<32>()?;
+    let trailer = machine.last_chunk::<4>()?;
     Some(
         Sha256::new()
             .chain_update(header)
@@ -252,7 +253,7 @@ impl CartridgeSnapshot {
         let machine = self.machine.to_bytes();
         bytes.extend_from_slice(&(machine.len() as u64).to_le_bytes());
         let digest =
-            header_digest(&bytes, &machine).expect("core snapshots carry a SHA-256 trailer");
+            header_digest(&bytes, &machine).expect("core snapshots carry a CRC-32 trailer");
         bytes.extend_from_slice(&digest);
         bytes.extend_from_slice(&machine);
         bytes

@@ -681,15 +681,27 @@ fn restoring_a_snapshot_replays_the_same_fields() {
         assert_eq!(other.run_field(input), CartridgeField::Field);
         assert_eq!(other.machine().state_digest(), digest);
     }
-    // The unrendered header ends after tag, flags and length. A v1
-    // checkpoint has no header checksum and is explicitly incompatible.
-    assert_eq!(&bytes[..30], b"pinch64/cartridge-snapshot/v2\0");
-    let mut old = bytes.clone();
-    old[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v1\0");
-    old.drain(40..72);
+    // The unrendered header ends after tag, flags and length. Earlier
+    // envelopes (v1 without the header checksum, v2 over a SHA-256 core
+    // trailer) are explicitly incompatible.
+    assert_eq!(&bytes[..30], b"pinch64/cartridge-snapshot/v3\0");
+    let mut v2 = bytes.clone();
+    v2[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v2\0");
+    let mut v1 = bytes.clone();
+    v1[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v1\0");
+    v1.drain(40..72);
+    for old in [v1, v2] {
+        assert_eq!(
+            CartridgeSnapshot::from_bytes(&old, &other).err(),
+            Some(RestoreError::State(SnapshotError::Incompatible))
+        );
+    }
+    // The header checksum covers the core's CRC-32 trailer, the last 4 bytes.
+    let mut trailer = bytes.clone();
+    *trailer.last_mut().unwrap() ^= 1;
     assert_eq!(
-        CartridgeSnapshot::from_bytes(&old, &other).err(),
-        Some(RestoreError::State(SnapshotError::Incompatible))
+        CartridgeSnapshot::from_bytes(&trailer, &other).err(),
+        Some(RestoreError::State(SnapshotError::InvalidState))
     );
     let mut damaged = bytes.clone();
     damaged[40] ^= 1;

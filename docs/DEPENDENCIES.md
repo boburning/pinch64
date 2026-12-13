@@ -157,6 +157,7 @@ the boundary expands enough that generated bindings would remove manual code.
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop` | Snapshot state types (D31); typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
+| `crc32fast` 1.5.6 | `pinch64-core`; optional `pinch64-host` (`archive-content`) | Snapshot trailer (D31); decoded ZIP entry CRCs | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result`, `pinch64-cartridge-run` and `pinch64-cartridge-startup` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
@@ -167,8 +168,12 @@ the boundary expands enough that generated bindings would remove manual code.
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
 - **Core boundary.** `pinch64-core` depends on `sha2`, `rustc_apfloat`,
-  `serde` and `postcard`, and on `sha2` at build time for the snapshot schema
-  fingerprint. The core owns snapshot contents and so their bytes (D31);
+  `serde`, `postcard` and `crc32fast`, and on `sha2` at build time for the
+  snapshot schema fingerprint. The snapshot trailer is a CRC-32 rather than a
+  SHA-256 because it only detects damage and a state may be encoded every
+  frame for rewind. `crc32fast` was already locked for ZIP loading and adds no
+  crate to the core graph (`cfg-if` already comes with `sha2`); like `sha2`, it
+  uses `unsafe` SIMD intrinsics behind runtime CPU feature detection. The core owns snapshot contents and so their bytes (D31);
   Postcard without default features builds only `cobs`, which brings `thiserror`;
   `Cargo.lock` also records its optional `embedded-io` 0.4 and 0.6, which no
   enabled feature builds.
@@ -931,7 +936,7 @@ current releases, maintenance, features, and compatibility at adoption.
 | --- | --- | --- |
 | Commands and structured evidence | Clap; Serde/serde_json (adopted in M0-04; see [adopted inputs](#adopted-inputs)) | Command package and typed result/manifests. Define stable consumed schemas; do not grow a custom parser or report encoder unnecessarily. |
 | Errors, identity, observation | thiserror; BLAKE3; tracing | Add where useful. Preserve explicit guest outcomes, canonical bytes for digests, and bounded host logging separate from deterministic guest records. |
-| Compact snapshots | Postcard 1.2.0, adopted for persistent snapshots (D31; see the [Cargo graph](#cargo-graph)) | Bincode is unmaintained; Postcard's defaults selected an older heapless, so only `alloc` is enabled. The codec does not define compatibility: the core's source fingerprint refuses states from other builds, a trailer digest refuses damaged bytes, and decoding is bounded by the input. Floats are encoded as their bits. |
+| Compact snapshots | Postcard 1.2.0, adopted for persistent snapshots (D31; see the [Cargo graph](#cargo-graph)) | Bincode is unmaintained; Postcard's defaults selected an older heapless, so only `alloc` is enabled. The codec does not define compatibility: the core's source fingerprint refuses states from other builds, a CRC-32 trailer refuses damaged bytes, and decoding is bounded by the input. Floats are encoded as their bits. |
 | Standalone save replacement | Shared host writer (`write_state`) used by Qt and SDL. Evaluated and deferred atomic-write-file. | M4-03 qualifies ownership, durability and recovery across both callers and their filesystems. Qt holds a per-content lock and SDL requires exclusive explicit destinations. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests. A failed commit left a temporary file behind, and the candidate added native/transitive inputs. Reassess a maintained facility when reproduced failure, temporary-file lifetime, or platform semantics justify changing the shared writer. |
 | CPU floating-point reference | Berkeley SoftFloat/TestFloat; rustc_apfloat evaluation | Bounded M2 COP1 comparison/slow-path investigation. Check operation coverage, guest NaN/rounding/flag behavior, and instance state. These do not replace RSP vector semantics or require all runtime arithmetic in software. |
 | Focused testing and measurement | cargo test first; Proptest, cargo-fuzz, Criterion, or another tool at an actual need | Reuse generation/shrinking/benchmarks instead of custom frameworks. Preserve minimized regression inputs and independent expectations. Keep specialist toolchains separate when appropriate. |
