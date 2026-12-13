@@ -789,10 +789,10 @@
           "cpu": "reference",
           "rdram_mib": 4,
           "setup": "Erased EEPROM, port 1 connected, no Paks. Open paused with default timed programming.",
-          "scenario": "Earn the first score with paced keyboard input. Compare the Huge Gains table at field 6181 with Copy saves and the active file. Reopen in a fresh process for 401 fields and copy again.",
+          "scenario": "Try to rank the first score with paced keyboard input. Compare the Huge Gains table at field 6181 with Copy saves and the active file. Reopen in a fresh process for 401 fields and copy again.",
           "level": "Gameplay demonstrated",
           "outcome": "failed",
-          "result": "The game highlighted 300 at rank 10, but all ten saved scores were 4294967295. The guest checksum 0xAF was valid despite the lost score. Both verified copies and the reopened save agreed. The cartridge rejected 58 writes while busy.",
+          "result": "The game showed 300 below ten ranked entries of 4294967295. The score did not rank. Both verified copies and the reopened save contained the same ten entries with a valid checksum of 0xAF. The cartridge rejected 58 writes while busy.",
           "limits": "Synthetic input and frame readback. No physical controller, display or cartridge timing qualification. Keep a separate backup before playing.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7680649474"
@@ -807,7 +807,7 @@
           "cpu": "reference",
           "rdram_mib": 4,
           "setup": "Erased EEPROM, port 1 connected, no Paks. Choose Open buffered for each session.",
-          "scenario": "Earn the first score with paced keyboard input. Compare the Huge Gains table at field 6181 with Copy saves and the active file. Reopen in a fresh process for 401 fields and copy again.",
+          "scenario": "Try to rank the first score with paced keyboard input. Compare the Huge Gains table at field 6181 with Copy saves and the active file. Reopen in a fresh process for 401 fields and copy again.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "The game displayed 300 at rank 1 and nine zeros. The active file and both verified copies matched all ten scores with guest checksum 0xD2. All 70 writes succeeded. Reopening produced no writes.",
