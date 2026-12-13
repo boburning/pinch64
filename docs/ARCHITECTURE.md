@@ -2648,7 +2648,16 @@ busy interval. [Raw MI.SI observations](https://github.com/rcombs/Accu64/blob/1f
 with a different setup and observer were shorter. The model does not
 resolve individual beats or a separate interrupt phase.
 
-Diagnostic uploads retain two ticks. RD64B runs prepared commands and
+At timed WR64B completion, SI_DRAM_ADDR advances to the last
+eight-byte burst (+56), as checked before ACK in
+[Accu64 #545 and #546](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1150-L1195).
+ACK preserves the cursor. A following RD64B uses that address unless
+the guest sets another one. An in-place reply requires resetting the
+address. The pending transfer tag in the cartridge fingerprint is 3
+for a timed upload, 1 for an untimed upload and 2 for a read.
+
+Diagnostic uploads retain two ticks and their original source address.
+RD64B runs prepared commands and
 latches the response at issue. On a normal timed cartridge boot, when
 all four controller channels are skipped and an EEPROM is present,
 these live channel 4 packets delay RDRAM publication and SI completion.

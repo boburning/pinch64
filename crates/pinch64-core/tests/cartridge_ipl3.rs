@@ -629,10 +629,11 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
         0x8dcb_0018, // poll SI_STATUS before read issue
         0x316b_0003,
         0x1560_fffd,
-        0,
+        0x340b_0000 | POLL, // delay slot restores the frame address
     ];
     payload.extend([
         0xadc0_0018, // acknowledge upload so the next IRQ belongs to RD64B
+        0xadcb_0000, // reset SI_DRAM_ADDR for an in-place reply
         0x3c0a_a000, // t2 = uncached RDRAM
     ]);
     let poll_issue = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
@@ -2305,6 +2306,70 @@ fn an_rdp_host_resyncs_everything_until_the_ipl3_maps_rdram_in_order() {
     }
     assert!(identity_after.is_some(), "IPL3 maps RDRAM in order");
     assert!(machine.take_rdram_writes_for_rdp().is_some());
+}
+
+#[test]
+fn production_ipl3_reads_si_response_from_completed_upload_cursor() {
+    // Accu64 #545 and #546 observe the last burst address after WR64B.
+    let wait = [
+        0x8d0b_0018, // lw t3, SI_STATUS
+        0x316b_0001, // andi t3, t3, DMA_BUSY
+        0x1560_fffd,
+        0,
+    ];
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_1fc0,
+        0x3529_07c0, // PIF RAM
+        0x340a_2500, // packet
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+    ];
+    words.extend(wait);
+    words.extend([
+        0x8d10_0000, // s0: completed upload cursor
+        0xad00_0018, // ACK
+        0x8d11_0018, // s1: status after ACK
+        0x8d12_0000, // s2: cursor after ACK
+        0xad09_0004, // RD64B without another SI_DRAM_ADDR
+    ]);
+    words.extend(wait);
+    words.extend([
+        0x8d13_0000, // s3: completed read cursor
+        0x8d14_0018, // s4: completed read status
+    ]);
+    let end = VirtualAddress(0xffff_ffff_8000_2400 + 4 * words.len() as u64);
+    let mut packet = [0x1234_5678u32; 16];
+    packet[0] = 0xfe00_0000; // End-of-frame before any channel request.
+    packet[15] = 1; // Configure Joybus.
+    words.resize(0x100 / 4, 0);
+    words.extend(packet);
+    words.resize(0x180 / 4, 0xa5a5_a5a5);
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let report = machine.run(RunRequest {
+        stop_at: Some(end),
+        event_at: None,
+        instruction_budget: 2_000_000,
+    });
+    assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(16), Some(0x2538));
+    assert_eq!(cpu.register(17), Some(0));
+    assert_eq!(cpu.register(18), Some(0x2538));
+    assert_eq!(cpu.register(19), Some(0x2570));
+    assert_eq!(cpu.register(20), Some(0x1000));
+
+    let packet = packet.map(u32::to_be_bytes).concat();
+    let mut expected = [0xa5; 128];
+    expected[..56].copy_from_slice(&packet[..56]);
+    expected[56..120].copy_from_slice(&packet);
+    expected[119] = 0; // PIF clears the configure flag.
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x2500), expected.len()),
+        Some(expected.as_slice())
+    );
 }
 
 #[test]
