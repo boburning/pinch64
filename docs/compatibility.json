@@ -933,6 +933,88 @@
           ]
         }
       ]
+    },
+    {
+      "title": "Free64Doom",
+      "revision": "v0.23 (FREEDOOM.z64)",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/RetroGamer02/free64doom/releases/tag/v0.23",
+      "sha256": "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe",
+      "save_board": null,
+      "observations": [
+        {
+          "id": "free64doom-save-without-card",
+          "origin": "project",
+          "build": "35edc8d92cc69ef97d31f60a325ca279bed11947",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto expansion, four pads with no Paks and fresh save memory.",
+          "scenario": "Start the first level, move, choose Save Game and confirm. Check for refusal without a card.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "At call 860 the game reported a bad or absent Pak. All 296,960 bytes stayed unchanged.",
+          "limits": "Negative control. Passing means the refusal was observed.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7679100676"
+          ]
+        },
+        {
+          "id": "free64doom-manual-card",
+          "origin": "project",
+          "build": "35edc8d92cc69ef97d31f60a325ca279bed11947",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto expansion, four pads, formatted Controller Pak on port 1 and other slots empty.",
+          "scenario": "Start the first level, move and save. Supply just the resulting save memory to a fresh process. Select Load Game and confirm the slot.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game confirmed the save at call 860 and the load over the level at call 661 of the next run. All 13,325 changed bytes were in the port 1 region. Reload preserved every byte.",
+          "limits": "Explicit accessory. Saving can replace another note whose name starts with FREEDOOM. No frontend disk persistence check in this harness.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7679100676"
+          ]
+        },
+        {
+          "id": "free64doom-qt-card",
+          "origin": "project",
+          "build": "8bc081539ffa3bbac60d8f915d2f63c39a8f3180",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "Qt 6.12.1 player, XCB, software Quick, SDL dummy audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto expansion. Connected ports 1, 2 and 4 with formatted profile card 1, Rumble Pak and no Pak respectively. Port 3 empty.",
+          "scenario": "Use the keyboard to start the first level, move, save, close the player and load the slot on a cold launch.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game confirmed both save and load over the level. The 32 KiB card remained byte-identical on reload.",
+          "limits": "Explicit shared card. Saving can replace another note whose name starts with FREEDOOM. A faster input sequence missed a menu choice. No listening test or physical controller.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/35#issuecomment-7679254369"
+          ]
+        },
+        {
+          "id": "free64doom-retroarch-auto",
+          "origin": "project",
+          "build": "8c3f75854d9ed2bf7bcdf064c10d70c8eef71797",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, RetroArch 1.20.0, frontend Vulkan, PulseAudio null sink",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Fresh profile. Auto expansion and all four Pak options on Auto selected the port 1 Controller Pak and three empty slots.",
+          "scenario": "Start the first level, move, save and exit. Reopen the game, choose Load Game and confirm the slot.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game confirmed the save. One cold run stopped at the slot menu. Confirming the slot on another cold run restored the level and displayed the load confirmation. All three resulting SRAM files matched.",
+          "limits": "First level only. Saving can replace another note whose name starts with FREEDOOM. No cross-build state or audio quality claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/pull/943#issuecomment-7679207914"
+          ]
+        }
+      ]
     }
   ]
 }
