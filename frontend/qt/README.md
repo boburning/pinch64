@@ -41,7 +41,12 @@ selected in the file picker, dropped on Home as a single copy-capable local
 file, or passed as a positional path. The picker, drop target and positional
 argument accept raw cartridges and standard single-volume ZIPs using Store or
 Deflate. A ZIP with one game opens immediately. Use the chooser for multiple
-games, including entries with the same name. With controller 1, use the D-pad
+games. Long paths keep their beginning and end. If labels match or a name already
+looks like it ends in a revision hint, the player
+adds the cartridge header version and the first eight SHA-256 digits of the
+uncompressed member in its original byte order. These are display hints.
+Use the row number to distinguish identical entries. The game’s normalized
+bytes still determine which save it uses. With controller 1, use the D-pad
 to highlight a game, the bottom face button to open it, and Back to cancel.
 Release the confirming button before using it in the game. Press Cancel to
 abandon preparation or selection. Game data stays in memory and the original

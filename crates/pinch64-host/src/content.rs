@@ -45,6 +45,7 @@ pub struct ArchiveChoices {
 struct Member {
     ordinal: usize,
     label: String,
+    version: u8,
     digest: [u8; 32],
 }
 
@@ -284,6 +285,7 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         members.push(Member {
             ordinal,
             label,
+            version: boot_area.header().version,
             digest,
         });
     }
@@ -294,6 +296,8 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
     }
     check_overlaps(&mut ranges)?;
     drop(archive);
+    distinguish_labels(&mut members);
+    control.check()?;
     let choices = ArchiveChoices {
         source,
         len,
@@ -703,24 +707,44 @@ fn invalid_zip(reason: &'static str) -> Error {
     Error::Archive(ZipError::InvalidArchive(reason.into()))
 }
 
+// Compare the final display strings, including collisions caused by elision
+// or sanitization. Sort references only: selection still uses archive order.
+fn distinguish_labels(members: &mut [Member]) {
+    let mut sorted: Vec<_> = members.iter_mut().collect();
+    sorted.sort_unstable_by(|a, b| a.label.cmp(&b.label));
+    for group in sorted.chunk_by_mut(|a, b| a.label == b.label) {
+        // Give names that imitate a generated suffix their own hint too.
+        let label = &group[0].label;
+        if group.len() > 1 || (label.ends_with(']') && label.contains(" [v")) {
+            for member in group {
+                // A short hint about the file as stored, never a progress key.
+                let digest = crate::hex(&member.digest);
+                member
+                    .label
+                    .push_str(&format!(" [v{} · {}]", member.version, &digest[..8]));
+            }
+        }
+    }
+}
+
 fn member_label(name: &str) -> String {
-    const MAX_LABEL_CHARS: usize = 240;
-    let mut chars = name.chars();
-    let mut label: String = chars
-        .by_ref()
-        .take(MAX_LABEL_CHARS)
-        .map(|ch| match ch {
-            '\u{061c}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}' => '�',
-            ch if ch.is_control() => '�',
-            ch => ch,
-        })
-        .collect();
-    if chars.next().is_some() {
+    const HALF: usize = 120;
+    let mut chars = name.chars().map(|ch| match ch {
+        '\u{061c}'
+        | '\u{200e}'
+        | '\u{200f}'
+        | '\u{2028}'..='\u{202e}'
+        | '\u{2066}'..='\u{2069}' => '�',
+        ch if ch.is_control() => '�',
+        ch => ch,
+    });
+    let mut label: String = chars.by_ref().take(HALF).collect();
+    if chars.clone().nth(HALF).is_some() {
         label.push('…');
+        let tail: Vec<_> = chars.rev().take(HALF).collect();
+        label.extend(tail.into_iter().rev());
+    } else {
+        label.extend(chars);
     }
     label
 }
