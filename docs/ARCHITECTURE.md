@@ -2548,8 +2548,13 @@ sizes and save board. It refuses truncated, extended or corrupt bytes, and
 builds the snapshot before anything is restored. Values inside the parts are
 trusted to come from this build's encoder: the trailer detects damage, not
 crafted bytes. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own
-tag, launch hardware and renderer continuation, and accepts trailing zero
-padding for libretro buffers. Its tag changes when that envelope or the
+v2 tag, launch hardware, optional renderer continuation and core byte length.
+A separate SHA-256 covers that header through the length followed by the
+core snapshot’s 32-byte SHA-256 trailer. This binds the renderer continuation
+to the same machine checkpoint without hashing RAM twice. A change to the
+core trailer format also requires revisiting this envelope. The decoder refuses
+v1 envelopes without this check and accepts trailing zero padding for
+libretro buffers. Its tag changes when that envelope or the
 continuation's meaning changes, which the core fingerprint does not cover.
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
