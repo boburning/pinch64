@@ -13,6 +13,13 @@ const DESTINATION: PhysicalAddress = PhysicalAddress(0x3000);
 const PAYLOAD: [u8; 8] = [0xf0, 0x19, 0xc8, 0x37, 0xa6, 0x55, 0x84, 0x73];
 const RETURN_ADDRESS: u64 = 0x1234_5678_9abc_def0;
 
+fn test_cartridge() -> Arc<CartridgeImage> {
+    let mut rom = vec![0; 0x1000 + PAYLOAD.len()];
+    rom[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+    rom[0x1000..].copy_from_slice(&PAYLOAD);
+    Arc::new(CartridgeImage::from_bytes(rom).unwrap())
+}
+
 fn pi_poll() -> Machine {
     let words = [
         0xdfbf_0038u32, // ld ra, 56(sp), warm the stack line
@@ -33,10 +40,7 @@ fn pi_poll() -> Machine {
     assert_eq!(machine.cpu.gpr[31], RETURN_ADDRESS);
     machine.cpu_stall = Some(Default::default());
 
-    let mut rom = vec![0; 0x1000 + PAYLOAD.len()];
-    rom[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
-    rom[0x1000..].copy_from_slice(&PAYLOAD);
-    machine.cartridge = Some(Arc::new(CartridgeImage::from_bytes(rom).unwrap()));
+    machine.cartridge = Some(test_cartridge());
     machine.pi = Some(Pi::default());
     for (offset, value) in [
         (0x14, 64),            // Domain 1 latency
@@ -181,6 +185,7 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
     candidate.cop0.as_mut().unwrap().config |= 1;
     candidate.cpu.gpr[3] = 0xffff_ffff_a480_0000;
     candidate.cpu_stall = Some(Default::default());
+    candidate.cartridge = Some(test_cartridge()); // Include SI in the state digest.
     let mut si = Si::cartridge(None);
     assert!(si.write(
         0x10,
