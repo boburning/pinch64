@@ -3435,6 +3435,106 @@ fn progress_protection_refuses_a_transfer_pak_state_before_first_run() {
 }
 
 #[test]
+fn protected_transfer_pak_restore_checks_all_battery_ram() {
+    let n64 = game_boy_counter();
+    let mut game_boy = game_boy_rom();
+    game_boy[0x147] = 0x03; // MBC1 with RAM and battery.
+
+    let mut source = Core::load_transfer_pak(&n64, &game_boy).unwrap();
+    source.set_first_word(73);
+    let n64_save = source.save_ram().to_vec();
+    let save = source.game_boy_save();
+    assert_eq!(save.len(), GB_RAM_BYTES);
+    save[0] = 5;
+    save[GB_RAM_BYTES - 1] = 0x77;
+    let game_boy_save = save.to_vec();
+    let state = serialize();
+    drop(source);
+
+    let mut target =
+        Core::load_transfer_pak_with_protection(&n64, &game_boy, Some(c"enabled")).unwrap();
+    target.save_ram().copy_from_slice(&n64_save);
+    for offset in [0, GB_RAM_BYTES - 1] {
+        let mut changed = game_boy_save.clone();
+        changed[offset] ^= 1;
+        target.game_boy_save().copy_from_slice(&changed);
+        assert!(!unserialize(&state), "changed RAM byte {offset:#x}");
+        assert_eq!(target.save_ram(), n64_save);
+        assert_eq!(target.game_boy_save(), changed);
+    }
+
+    // The guest enables the mapper's RAM and advances the counter to the
+    // state's value. Matching battery RAM lets it return to the earlier boot.
+    target.game_boy_save().copy_from_slice(&game_boy_save);
+    target.game_boy_save()[0] = 4;
+    target.run(RUNS);
+    assert_eq!(target.save_ram(), n64_save);
+    assert_eq!(target.game_boy_save(), game_boy_save);
+    assert!(unserialize(&state));
+    target.run(RUNS);
+    let save = target.game_boy_save();
+    assert_eq!(save[0], 6);
+    assert_eq!(save[1..], game_boy_save[1..]);
+}
+
+#[test]
+fn protected_transfer_pak_restore_checks_the_running_clock() {
+    let n64 = game_boy_counter();
+    let game_boy = game_boy_rom();
+    let written_at = GB_RAM_BYTES + 40;
+    let clock = GB_RAM_BYTES..written_at;
+    let registers = clock_registers([11, 22, 3, 14, 1]);
+
+    let mut source = Core::load_transfer_pak(&n64, &game_boy).unwrap();
+    source.set_first_word(73);
+    let n64_save = source.save_ram().to_vec();
+    let save = source.game_boy_save();
+    save[0] = 5;
+    save[clock.clone()].copy_from_slice(&registers);
+    let initial_save = save.to_vec();
+    let initial_state = serialize();
+    source.run(RUNS);
+    assert_eq!(source.save_ram(), n64_save);
+    let game_boy_save = source.game_boy_save().to_vec();
+    assert_eq!(game_boy_save[0], 6);
+    assert_eq!(game_boy_save[clock.clone()], registers);
+    let running_state = serialize();
+    drop(source);
+
+    let mut target =
+        Core::load_transfer_pak_with_protection(&n64, &game_boy, Some(c"enabled")).unwrap();
+    target.save_ram().copy_from_slice(&n64_save);
+    let mut changed = initial_save.clone();
+    changed[clock].copy_from_slice(&clock_registers([12, 22, 3, 14, 1]));
+    target.game_boy_save().copy_from_slice(&changed);
+    assert!(!unserialize(&initial_state), "changed RTC seconds");
+    assert_eq!(target.save_ram(), n64_save);
+    assert_eq!(target.game_boy_save(), changed);
+
+    let assert_same_files = |core: &mut Core| {
+        assert_eq!(core.save_ram(), n64_save);
+        let save = core.game_boy_save();
+        // The export's Unix write time can differ across calls.
+        save[written_at..].copy_from_slice(&game_boy_save[written_at..]);
+        assert_eq!(save, game_boy_save);
+    };
+    target.game_boy_save().copy_from_slice(&initial_save);
+    target.run(RUNS);
+    assert_same_files(&mut target);
+    assert!(
+        unserialize(&running_state),
+        "same RTC at the same guest tick"
+    );
+
+    // The running RTC gains a fraction of a second during one more run.
+    // Both ordinary files still match because the footer has whole seconds.
+    target.run(1);
+    assert_same_files(&mut target);
+    assert!(!unserialize(&running_state), "different RTC subsecond");
+    assert_eq!(target.game_boy_save(), game_boy_save);
+}
+
+#[test]
 fn a_file_of_ram_alone_starts_the_clock_at_day_0() {
     let mut core = Core::load_transfer_pak(&game_boy_counter(), &game_boy_rom()).unwrap();
     // RetroArch copies a shorter file into the start of the memory: the

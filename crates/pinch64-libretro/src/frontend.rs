@@ -609,13 +609,8 @@ impl Cartridge {
                         .into(),
                 );
             }
-            // A file comparison cannot establish equal emulated clock state.
-            if self
-                .game_boy
-                .as_ref()
-                .is_some_and(|gb| !gb.memory.is_empty())
-            {
-                return Err("save protection is enabled for a Game Boy save".into());
+            if !state.matches_transfer_pak_saves(&self.session) {
+                return Err("save protection blocked a change to Game Boy progress".into());
             }
         }
         self.session

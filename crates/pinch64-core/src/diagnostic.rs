@@ -295,6 +295,29 @@ impl Snapshot {
             (Some(saved), Some(live)) if saved.same_cartridge_paks(live))
     }
 
+    /// Compare Transfer Pak battery RAM and timers on all ports, including
+    /// disconnected controllers. Hardware and ROM identity are separate checks.
+    pub fn matches_transfer_pak_saves(&self, machine: &Machine) -> bool {
+        let (Some(saved), Some(live)) = (&self.cartridge_si, &machine.cartridge_si) else {
+            return false;
+        };
+        let same_tick = self.cpu.time == machine.cpu.time;
+        let first = (saved.transfer_pak(), live.transfer_pak());
+        let others = (1..4).map(|port| {
+            (
+                saved.extra_transfer_pak(port),
+                live.extra_transfer_pak(port),
+            )
+        });
+        std::iter::once(first)
+            .chain(others)
+            .all(|(a, b)| match (a.flatten(), b.flatten()) {
+                (Some(a), Some(b)) => a.same_progress(b, same_tick),
+                (None, None) => true,
+                _ => false,
+            })
+    }
+
     /// The checkpoint's controller 1 memory Pak bytes.
     pub fn cartridge_controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         self.cartridge_si.as_ref()?.controller_pak_contents()

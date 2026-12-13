@@ -357,6 +357,12 @@ impl CartridgeSnapshot {
                 .all(|port| self.extra_controller_pak(port) == session.extra_controller_pak(port))
     }
 
+    /// Compare all Transfer Pak battery RAM. Timers also require identical
+    /// clock state at the same tick. Restore checks mounted ROMs separately.
+    pub fn matches_transfer_pak_saves(&self, session: &CartridgeSession) -> bool {
+        self.machine.matches_transfer_pak_saves(&session.machine)
+    }
+
     /// Controller 1's memory Pak contents included in the checkpoint.
     pub fn controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         self.machine.cartridge_controller_pak()
