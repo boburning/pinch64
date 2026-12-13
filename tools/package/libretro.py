@@ -30,16 +30,8 @@ CORE = "pinch64_libretro"
 SUBMODULE = "third_party/parallel-rdp-standalone"
 REPOSITORY = "https://github.com/boburning/pinch64"
 EXPORT_REPOSITORY = "https://github.com/Themaister/parallel-rdp-standalone"
-CARGO_ARGS = [
-    "--locked",
-    "--release",
-    "--target",
-    TARGET,
-    "-p",
-    "pinch64-libretro",
-    "--features",
-    "rdp",
-]
+PACKAGE_ARGS = ["-p", "pinch64-libretro", "--features", "rdp"]
+CARGO_ARGS = ["--locked", "--release", "--target", TARGET, *PACKAGE_ARGS]
 # Native sources compiled into the core, with the notices that cover them.
 NATIVE = [
     # (component, version, license, notice in the checkout, name in the package)
@@ -84,10 +76,11 @@ LICENSE_FILE = re.compile(
 )
 # Environment that would change the build or its flags behind the script.
 DROPPED_ENV = re.compile(
-    r"^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|CARGO_INCREMENTAL"
-    r"|RUSTUP_TOOLCHAIN|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CRATE_CC_NO_DEFAULTS"
-    r"|CARGO_PROFILE_\w+|CARGO_BUILD_\w+|CARGO_TARGET_\w+"
-    r"|(HOST_|TARGET_)?(CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_\w+)?)$"
+    r"^(RUSTC|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|CARGO_INCREMENTAL"
+    r"|RUSTUP_TOOLCHAIN|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP"
+    r"|CRATE_CC_NO_DEFAULTS|CARGO_UNSTABLE_\w+"
+    r"|CARGO_PROFILE_\w+|CARGO_BUILD_\w+|CARGO_TARGET_[\w.-]+"
+    r"|(HOST_|TARGET_)?(CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_[\w.-]+)?)$"
 )
 
 
@@ -130,11 +123,16 @@ def checkout(repo, commit, dest):
         ) from None
     target = dest / SUBMODULE
     target.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["tar", "-x", "-C", str(target)], input=exported, check=True)
+    try:
+        subprocess.run(["tar", "-x", "-C", str(target)], input=exported, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        raise Failure(f"could not unpack the submodule into {target}") from None
     return pinned
 
 
 def remove_checkout(repo, dest):
+    if not dest.exists():
+        return
     removed = subprocess.run(
         ["git", "worktree", "remove", "--force", str(dest)],
         cwd=repo,
@@ -148,7 +146,11 @@ def remove_checkout(repo, dest):
 
 
 def build_env(source, target, epoch, environ=os.environ):
-    cargo_home = Path(environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    cargo_home = environ.get("CARGO_HOME") or Path.home() / ".cargo"
+    cargo_home = Path(cargo_home).resolve()
+    for path in (source, target, cargo_home):
+        if any(c.isspace() for c in str(path)):
+            raise Failure(f"{path}: build paths must not contain whitespace")
     env = {k: v for k, v in environ.items() if not DROPPED_ENV.match(k)}
     rust_maps = [
         f"--remap-path-prefix={source}=/pinch64",
@@ -175,6 +177,8 @@ def build(source, target, epoch):
     env = build_env(source, target, epoch)
     try:
         subprocess.run(["cargo", "build", *CARGO_ARGS], cwd=source, env=env, check=True)
+    except FileNotFoundError:
+        raise Failure("cargo is not installed") from None
     except subprocess.CalledProcessError as error:
         raise Failure(f"cargo build exited with {error.returncode}") from None
     return target / TARGET / "release" / f"lib{CORE}.so", env
@@ -204,7 +208,7 @@ def parse_tree(tree, packages):
 def crates(source, env):
     """Crates linked into the core: normal edges without proc macros."""
     tree = run(
-        ["cargo", "tree", "--offline", *CARGO_ARGS[:1], *CARGO_ARGS[4:]]
+        ["cargo", "tree", "--offline", "--locked", *PACKAGE_ARGS]
         + ["-e", "normal,no-proc-macro", "--target", TARGET]
         + ["--prefix", "none", "-f", "{p}|{l}"],
         cwd=source,
@@ -366,7 +370,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
 
 def archive(stage_dir, out, epoch):
     """A zip whose bytes depend only on the staged contents, the epoch and
-    the zlib version."""
+    the zlib version. The staged MANIFEST.json records tool versions."""
     when = datetime.datetime.fromtimestamp(max(epoch, 315532800), datetime.timezone.utc)
     stamp = when.timetuple()[:6]
     with zipfile.ZipFile(out, "w") as zf:
@@ -447,5 +451,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Failure as error:
+    except (Failure, OSError) as error:
         sys.exit(f"error: {error}")

@@ -7,7 +7,7 @@ identical bytes, whatever directories the checkout and the Cargo target are
 in. The script publishes nothing. Part of [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
 
 ```bash
-python3 tools/package/libretro.py --out /tmp/pinch64-package --verify
+python3 -I tools/package/libretro.py --out /tmp/pinch64-package --verify
 ```
 
 It needs Python 3.9 or later, the pinned toolchain from `rust-toolchain.toml`,
@@ -28,7 +28,8 @@ offline once the Cargo registry holds the locked crates.
    `-ffile-prefix-map` map the checkout to `/pinch64`, the target directory
    to `/target` and Cargo home to `/cargo`. `SOURCE_DATE_EPOCH` is the commit
    time and `LC_ALL` is `C`. The script drops environment variables that would
-   change the build: `RUSTFLAGS`, compiler wrappers, `RUSTUP_TOOLCHAIN`,
+   change the build: `RUSTC`, `RUSTFLAGS`, compiler wrappers,
+   `RUSTUP_TOOLCHAIN`, `RUSTC_BOOTSTRAP`, `CARGO_UNSTABLE_*`,
    `CARGO_PROFILE_*`, `CARGO_BUILD_*`, `CARGO_TARGET_*`, `CARGO_INCREMENTAL`,
    `CRATE_CC_NO_DEFAULTS` and every `CFLAGS`/`CXXFLAGS`/`CPPFLAGS`/`LDFLAGS`
    variant. It does not neutralize Cargo configuration files outside the
@@ -58,9 +59,13 @@ offline once the Cargo registry holds the locked crates.
    Cargo home is mapped but stays the same in both builds.
 
 It prints the archive's SHA-256 and the core's. The core's digest is the
-stable identity of a build; the archive's also depends on the zlib version.
+stable identity of a build. The archive's also depends on the zlib version
+and on the tool versions that `MANIFEST.json` records.
 Exit status is 0 on success, 1 when a step fails or the builds differ, and 2
 for a usage error.
+
+The parsing and archive steps have unit tests:
+`python3 -I -B -m unittest discover -s tools/package`.
 
 ## Scope and limits
 
@@ -79,9 +84,10 @@ for a usage error.
   whether to keep separate debug symbols, and add an SBOM if a distribution
   channel needs one.
 - On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, binutils 2.42,
-  Rust 1.100.1), two builds of `3d1b283` in different directories were
-  byte-identical (core SHA-256 `aaae61d5…87b76b`, unchanged from `cf52cbc`). RetroArch 1.18 loaded the
-  packaged core and drew the same final frame as an ordinary release build.
+  Rust 1.100.1), two builds in different directories were byte-identical
+  (core SHA-256 `aaae61d5…87b76b` at `cf52cbc` and later script revisions).
+  RetroArch 1.18 loaded the packaged core and drew the same final frame as an
+  ordinary release build.
   Windows, macOS, Android and the Qt player have no package yet. No package
   has been installed and played through the release workflow that #41
   requires.

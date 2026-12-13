@@ -2,6 +2,7 @@
 """Checks of the package script's parsing and archive steps (no build)."""
 
 import hashlib
+import os
 import tempfile
 import unittest
 import zipfile
@@ -88,6 +89,10 @@ class BuildEnv(unittest.TestCase):
             "CARGO_PROFILE_RELEASE_DEBUG": "true",
             "CARGO_INCREMENTAL": "1",
             "RUSTUP_TOOLCHAIN": "nightly",
+            "RUSTC": "/other/rustc",
+            "CFLAGS_x86_64-unknown-linux-gnu": "-march=native",
+            "CARGO_TARGET_DIR": "/old",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER": "clang",
         }
         env = libretro.build_env(Path("/s"), Path("/t"), 7, environ)
         for name in (
@@ -96,6 +101,9 @@ class BuildEnv(unittest.TestCase):
             "CARGO_PROFILE_RELEASE_DEBUG",
             "CARGO_INCREMENTAL",
             "RUSTUP_TOOLCHAIN",
+            "RUSTC",
+            "CFLAGS_x86_64-unknown-linux-gnu",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
         ):
             self.assertNotIn(name, env)
         self.assertEqual(env["PATH"], "/bin")
@@ -104,6 +112,12 @@ class BuildEnv(unittest.TestCase):
         self.assertEqual(env["LC_ALL"], "C")
         self.assertNotIn("native", env["RUSTFLAGS"])
         self.assertIn("--remap-path-prefix=/s=/pinch64", env["RUSTFLAGS"])
+        self.assertIn("--remap-path-prefix=/home/u/.cargo=/cargo", env["RUSTFLAGS"])
+        self.assertEqual(env["CARGO_HOME"], "/home/u/.cargo")
+
+    def test_refuses_whitespace_in_paths(self):
+        with self.assertRaises(libretro.Failure):
+            libretro.build_env(Path("/a b"), Path("/t"), 7, {"CARGO_HOME": "/c"})
 
 
 class Archive(unittest.TestCase):
@@ -117,6 +131,8 @@ class Archive(unittest.TestCase):
                     (stage / name).write_bytes(name.encode() * 100)
                 (stage / "licenses/x.txt").write_text("text")
                 (stage / "a.so").chmod(0o600)
+                for path in stage.rglob("*"):
+                    os.utime(path, (run * 86400, run * 86400))
                 out = Path(tmp) / f"out{run}.zip"
                 digests.append(libretro.archive(stage, out, 1_700_000_000))
                 self.assertEqual(
@@ -126,6 +142,7 @@ class Archive(unittest.TestCase):
                 self.assertEqual(zf.namelist(), ["a.so", "b", "licenses/x.txt"])
                 self.assertEqual(zf.getinfo("a.so").external_attr >> 16, 0o100755)
                 self.assertEqual(zf.getinfo("b").external_attr >> 16, 0o100644)
+                self.assertEqual(zf.getinfo("b").date_time, (2023, 11, 14, 22, 13, 20))
         self.assertEqual(digests[0], digests[1])
 
 
