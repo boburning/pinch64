@@ -934,6 +934,7 @@ pub(crate) fn native_execution(stats: pinch64_core::NativeCpuStats) -> serde_jso
         "byte_reads": stats.byte_reads,
         "byte_writes": stats.byte_writes,
         "word_reads": stats.reads,
+        "halfword_writes": stats.halfword_writes,
         "word_writes": stats.writes,
         "doubleword_writes": stats.doubleword_writes,
         "compiled_regions": stats.compiled_regions,
@@ -975,12 +976,14 @@ mod tests {
         let report = native_execution(pinch64_core::NativeCpuStats {
             byte_reads: 5,
             byte_writes: 5,
+            halfword_writes: 11,
             writes: 3,
             doubleword_writes: 7,
             ..Default::default()
         });
         assert_eq!(report["byte_reads"], 5);
         assert_eq!(report["byte_writes"], 5);
+        assert_eq!(report["halfword_writes"], 11);
         assert_eq!(report["word_writes"], 3);
         assert_eq!(report["doubleword_writes"], 7);
     }

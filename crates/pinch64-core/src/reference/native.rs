@@ -37,6 +37,7 @@ pub struct NativeCpuStats {
     pub reference_retired: u64,
     pub byte_reads: u64,
     pub byte_writes: u64,
+    pub halfword_writes: u64,
     pub reads: u64,
     pub writes: u64,
     pub doubleword_writes: u64,
@@ -275,8 +276,7 @@ impl Machine {
         let mut stalls = 0;
         let progress = match &region.data {
             RegionData::Fill(fill) => {
-                // All stores precede the branch, so every admitted iteration
-                // pays the entire interlock before reaching its next edge.
+                // Reserve the whole interlock even for a taken slot store.
                 let cost = if self.cpu_stall.is_some() {
                     u64::from(crate::cpu_stall::UNCACHED_ACCESS) * u64::from(fill.stores)
                 } else {
@@ -297,9 +297,21 @@ impl Machine {
                     0,
                     NonZeroU32::new(count).expect("an aligned store fits"),
                 );
-                fill.commit(self, start, progress.iterations);
+                if progress.iterations != 0 {
+                    fill.commit(self, start, progress.iterations);
+                }
                 fill.count_writes(&mut engine.stats, progress.iterations);
                 stalls = cost * u64::from(progress.iterations);
+                // A taken slot ends on the store retirement. A budget stop
+                // there must still expose the pending interlock. Fallthrough
+                // annuls the slot and has already paid every earlier stall.
+                if fill.store_in_slot()
+                    && matches!(progress.exit, LoopExit::BackEdge)
+                    && let Some(stall) = self.cpu_stall.as_mut()
+                {
+                    stall.pending = crate::cpu_stall::UNCACHED_ACCESS;
+                    stalls -= cost;
+                }
                 progress
             }
             RegionData::ByteStream(stream) => {
@@ -558,10 +570,12 @@ fn decode_loop(
         };
         side_exits.push((branch, prefix));
     }
-    let fill = if !likely && side_exits.is_empty() {
-        fill::Fill::extract(&mut operations)
-    } else {
+    let fill = if !side_exits.is_empty() {
         None
+    } else if likely {
+        fill::Fill::likely_slot(&mut operations)
+    } else {
+        fill::Fill::extract(&mut operations)
     };
     let mut registers_written = 0u32;
     let mut base_register = None;

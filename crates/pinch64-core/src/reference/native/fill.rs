@@ -5,11 +5,12 @@ use crate::integer_ir::CheckedArithmetic;
 
 #[derive(Clone, Copy)]
 enum Width {
+    Halfword = 2,
     Word = 4,
     Doubleword = 8,
 }
 
-/// Contiguous invariant stores followed by a pointer increment.
+/// Contiguous invariant stores with a fixed pointer increment.
 /// Generated code computes the exact iteration count and all register effects.
 /// The caller commits just that prefix of the destination before returning.
 pub(super) struct Fill {
@@ -20,6 +21,49 @@ pub(super) struct Fill {
 }
 
 impl Fill {
+    // ADDIU before the likely backedge, SH in its taken-only slot.
+    // Leave the increment and branch in generated code. Its existing
+    // fallthrough exit retires both without counting a store iteration.
+    pub(super) fn likely_slot(ops: &mut [IntegerOp]) -> Option<Self> {
+        let [increment, slot] = ops else {
+            return None;
+        };
+        let Action::Write {
+            output: base,
+            expression:
+                Expression::Binary(Binary::WordAdd, Operand::Register(input), Operand::Constant(2)),
+        } = increment.0
+        else {
+            return None;
+        };
+        let Action::Store {
+            base: Operand::Register(pointer),
+            source,
+            displacement: 0,
+            width: DataWidth::Halfword,
+        } = slot.0
+        else {
+            return None;
+        };
+        if base != input || base != pointer || source == Operand::Register(base) {
+            return None;
+        }
+        slot.0 = Action::Write {
+            output: 0,
+            expression: Expression::Value(Operand::Constant(0)),
+        };
+        Some(Self {
+            base,
+            source,
+            width: Width::Halfword,
+            stores: 1,
+        })
+    }
+
+    pub(super) fn store_in_slot(&self) -> bool {
+        matches!(self.width, Width::Halfword)
+    }
+
     pub(super) fn extract(ops: &mut Vec<IntegerOp>) -> Option<Self> {
         let (slot, body) = ops.split_last()?;
         if matches!(slot.0, Action::Write { output: 0, .. }) {
@@ -138,6 +182,7 @@ impl Fill {
 
     pub(super) fn count_writes(&self, stats: &mut super::NativeCpuStats, iterations: u32) {
         let counter = match self.width {
+            Width::Halfword => &mut stats.halfword_writes,
             Width::Word => &mut stats.writes,
             Width::Doubleword => &mut stats.doubleword_writes,
         };
@@ -145,7 +190,13 @@ impl Fill {
     }
 
     pub(super) fn destination(&self, machine: &Machine, limit: u32) -> Option<(usize, u32)> {
-        let address = VirtualAddress(machine.cpu.gpr[self.base]);
+        let base = machine.cpu.gpr[self.base];
+        let address = VirtualAddress(if self.store_in_slot() {
+            // Guard the first address after ADDIU, including word sign extension.
+            (base as i32).wrapping_add(2) as u64
+        } else {
+            base
+        });
         let physical = address.kseg1_physical()?;
         if !physical.0.is_multiple_of(self.width as u32)
             || machine.cop0.as_ref()?.watch_lo & 3 != 0
@@ -172,6 +223,10 @@ impl Fill {
         let value = self.source.evaluate(&machine.cpu.gpr);
         let bytes = &mut machine.ram[range.clone()];
         match self.width {
+            Width::Halfword => bytes
+                .as_chunks_mut::<2>()
+                .0
+                .fill((value as u16).to_be_bytes()),
             Width::Word => bytes
                 .as_chunks_mut::<4>()
                 .0
