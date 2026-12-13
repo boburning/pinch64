@@ -348,22 +348,38 @@ impl Machine {
                     0
                 };
                 // Reserve the longer path even if the lookup may be skipped.
-                stalls = lookup.store_stall(self);
-                if with_stalls(cost + stalls).is_none() {
+                let store = lookup.store_stall(self);
+                let Some(bound) = with_stalls(cost + store) else {
                     engine.stats.observation_boundary += 1;
                     return None;
-                }
-                let Some((progress, loaded)) = lookup.run(self, &region.code) else {
+                };
+                let Some((mut progress, loaded)) = lookup.run(self, &region.code) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                if loaded {
-                    stalls += cost;
-                } else {
-                    skipped = conditional::SKIPPED;
+                // Hits and direct RDRAM stores cannot change the instruction
+                // view. Recheck every data access, including the store's
+                // timing class, before committing another iteration.
+                let mut loads = u64::from(loaded);
+                while progress.exit == LoopExit::BackEdge
+                    && progress.iterations < bound.get()
+                    && lookup.store_stall(self) == store
+                {
+                    let Some((next, loaded)) = lookup.run(self, &region.code) else {
+                        engine.stats.data_guard += 1;
+                        break;
+                    };
+                    progress.exit = next.exit;
+                    progress.iterations += 1;
+                    loads += u64::from(loaded);
                 }
-                engine.stats.halfword_reads += 1 + u64::from(loaded);
-                engine.stats.halfword_writes += 1;
+                let calls = u64::from(progress.iterations);
+                stalls = store * calls + cost * loads;
+                skipped = conditional::SKIPPED * (calls - loads);
+                // The first entry is counted with the other regions below.
+                engine.stats.entries += calls - 1;
+                engine.stats.halfword_reads += calls + loads;
+                engine.stats.halfword_writes += calls;
                 progress
             }
             RegionData::Indexed(indexed) => {

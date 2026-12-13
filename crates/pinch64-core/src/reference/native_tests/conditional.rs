@@ -84,7 +84,7 @@ fn check_generated_iteration(machine: &mut Machine, retired: u64, ticks: u64, re
     let start = machine.observe_cpu().time.ticks();
     let destination = machine.cpu.gpr[11];
     assert_eq!(
-        machine.try_native_loop(&budget(100), 0, BACKEDGE, &mut native),
+        machine.try_native_loop(&budget(17), 0, BACKEDGE, &mut native),
         Some(retired)
     );
     assert_eq!(reference.run(budget(retired)).retired, retired);
@@ -251,4 +251,47 @@ fn native_conditional_lookup_bypasses_a_dirty_alias_and_sets_hidden_bits() {
     assert!(machine.read_hidden_rdram_for_rdp(dst, &mut hidden));
     assert_eq!(hidden, [3]);
     check_dirty_cache_bytes(&mut machine, dst, &[0x55, 0x55]);
+}
+
+#[test]
+fn native_conditional_lookup_rechecks_each_row_and_stops_at_the_first_miss() {
+    for miss in [false, true] {
+        let mut machine = boot_conditional_lookup();
+        machine.cpu.gpr[11] |= 0x2000_0000;
+        if !miss {
+            // -1 - (-3) selects row 2, index 18 - 2*7 = 4. The
+            // next input is zero, so row -1 fails the unsigned check.
+            machine.cpu.gpr[13] = u64::MAX;
+            machine.cpu.gpr[8] = 18;
+            machine.cpu.gpr[15] = 20;
+        }
+        // With the original registers the second lookup is at TABLE+52,
+        // outside the resident line. Leave that iteration untouched.
+        let mut reference = copy(&machine);
+        let mut native = NativeCpu::default();
+        let start = machine.cpu.time.ticks();
+        let (retired, ticks, entries, reads) = if miss {
+            (17, 59, 1, 2)
+        } else {
+            (28, 108, 2, 3)
+        };
+        assert_eq!(
+            machine.try_native_loop(&budget(34), 0, BACKEDGE, &mut native),
+            Some(retired)
+        );
+        assert_eq!(reference.run(budget(retired)).retired, retired);
+        assert_eq!(machine.cpu.time.ticks(), start + ticks);
+        let stats = native.stats();
+        assert_eq!(
+            (
+                stats.entries,
+                stats.halfword_reads,
+                stats.halfword_writes,
+                stats.data_guard
+            ),
+            (entries, reads, entries, u64::from(miss))
+        );
+        assert_eq!(machine.cpu.pc, if miss { HEAD } else { END });
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
 }
