@@ -103,6 +103,7 @@ pub(crate) enum PakResult {
     SavePending,
     Locked,
     Unreadable,
+    BusIdle,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -333,6 +334,7 @@ pub(crate) enum Action {
     CancelChoice,
     Pause,
     Resume,
+    ResumeForPaks,
     Restart,
     Return {
         discard_programming: bool,
@@ -511,6 +513,22 @@ impl Output {
                     .then_some(port as u32 + 1)
             })
             .unwrap_or(0)
+    }
+
+    fn finish_state_action(&mut self, result: StateResult, halted: bool) {
+        self.state_result = result;
+        if matches!(result, StateResult::Loaded | StateResult::Recovered) {
+            self.phase = Phase::Paused;
+            self.problem = Problem::None;
+        } else if halted {
+            self.phase = Phase::Interrupted;
+            self.problem = Problem::GameStopped;
+        }
+        if result == StateResult::Loaded {
+            // The restored SI may be at a different point in a transfer.
+            self.pak_result = PakResult::Idle;
+            self.save_copy = None;
+        }
     }
 
     fn retire_frame(&mut self, session: &CartridgeSession) {
@@ -936,6 +954,11 @@ impl Player {
             }
             (Action::Pause, Phase::Playing, Pending::None) => Pending::Pausing,
             (Action::Resume, Phase::Paused, Pending::None) => Pending::Resuming,
+            (Action::ResumeForPaks, Phase::Paused, Pending::None)
+                if output.pak_result == PakResult::Busy && !output.save_blocked =>
+            {
+                Pending::Resuming
+            }
             (
                 Action::Return {
                     discard_programming: false,
@@ -990,7 +1013,11 @@ impl Player {
         }
         let prepare_input = matches!(&action, Action::Open(_) | Action::Select(_));
         let importing = output.recovery == Recovery::Selecting;
-        let entering_game = !importing && matches!(&action, Action::Resume | Action::Select(_));
+        let entering_game = !importing
+            && matches!(
+                &action,
+                Action::Resume | Action::ResumeForPaks | Action::Select(_)
+            );
         if self.requests.as_ref().unwrap().send(action).is_err() {
             output.problem = Problem::Worker;
             return false;
@@ -1905,8 +1932,32 @@ impl Active {
     }
 }
 
+// Roughly one second of NTSC play. Count steps even when no field arrives.
+const PAK_WAIT_STEPS: u8 = 60;
+
+fn pause_for_paks(output: &mut Output, remaining: &mut u8, idle: bool) -> bool {
+    // Never consume an explicit pause or return queued during the field.
+    if output.phase != Phase::Playing || output.pending != Pending::None {
+        return false;
+    }
+    *remaining -= 1;
+    if !idle && *remaining != 0 && !output.save_blocked {
+        return false;
+    }
+    output.pak_result = if output.save_blocked {
+        PakResult::SavePending
+    } else if idle {
+        PakResult::BusIdle
+    } else {
+        PakResult::Busy
+    };
+    output.pending = Pending::Pausing;
+    true
+}
+
 fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameReady) {
     let mut active: Option<Active> = None;
+    let mut pak_wait = 0;
     let mut choice: Option<(OpenGame, ArchiveChoices)> = None;
     let mut deadline = Instant::now();
     loop {
@@ -1936,12 +1987,23 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 Err(_) => break,
             }
         };
-        let Some(action) = action else {
-            if let Some(active) = &mut active {
-                deadline = active.step(exchange, frame_ready);
+        let action = if let Some(action) = action {
+            action
+        } else {
+            let Some(game) = &mut active else { continue };
+            deadline = game.step(exchange, frame_ready);
+            if pak_wait == 0
+                || !pause_for_paks(
+                    &mut exchange.output.lock().unwrap(),
+                    &mut pak_wait,
+                    game.session.machine().pak_bus_idle(),
+                )
+            {
+                continue;
             }
-            continue;
+            Action::Pause
         };
+        pak_wait = 0;
         match action {
             action @ (Action::Open(_) | Action::Select(_) | Action::CancelChoice) => {
                 let prepared = match action {
@@ -2072,7 +2134,10 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.rumble_motors.fill(false);
                 output.pending = Pending::None;
             }
-            Action::Resume => {
+            Action::Resume | Action::ResumeForPaks => {
+                if matches!(action, Action::ResumeForPaks) {
+                    pak_wait = PAK_WAIT_STEPS;
+                }
                 if let Some(active) = &mut active {
                     active.pacer = Pacer::new(60.0);
                 }
@@ -2173,16 +2238,8 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     let mut output = exchange.output.lock().unwrap();
                     output.vulkan = VulkanDevice::attached(&active.session);
                     output.has_state = active.state.is_some();
-                    output.state_result = result;
-                    if matches!(result, StateResult::Loaded | StateResult::Recovered) {
-                        output.phase = Phase::Paused;
-                        output.problem = Problem::None;
-                    } else if active.session.halted().is_some() {
-                        output.phase = Phase::Interrupted;
-                        output.problem = Problem::GameStopped;
-                    }
+                    output.finish_state_action(result, active.session.halted().is_some());
                     if result == StateResult::Loaded {
-                        output.save_copy = None;
                         output.retire_frame(&active.session);
                     }
                     output.pending = Pending::None;
@@ -2963,6 +3020,54 @@ mod tests {
             assert!(!player.request(Action::Restart));
             assert!(player.exchange.output.lock().unwrap().pending == pending);
         }
+    }
+
+    #[test]
+    fn restoring_a_timeline_retires_both_busy_and_idle_pak_feedback() {
+        for prior in [PakResult::Busy, PakResult::BusIdle] {
+            let mut output = Output {
+                phase: Phase::Paused,
+                pak_result: prior,
+                ..Output::default()
+            };
+            for unchanged in [
+                StateResult::Captured,
+                StateResult::LoadFailed,
+                StateResult::Recovered,
+            ] {
+                output.finish_state_action(unchanged, false);
+                assert_eq!(output.pak_result, prior);
+            }
+            output.finish_state_action(StateResult::Loaded, false);
+            assert_eq!(output.pak_result, PakResult::Idle);
+        }
+    }
+
+    #[test]
+    fn pak_wait_stops_at_idle_or_limit_and_yields_to_controls() {
+        let mut output = Output {
+            phase: Phase::Playing,
+            ..Output::default()
+        };
+        let mut remaining = PAK_WAIT_STEPS;
+        for _ in 1..PAK_WAIT_STEPS {
+            assert!(!pause_for_paks(&mut output, &mut remaining, false));
+        }
+        assert!(pause_for_paks(&mut output, &mut remaining, false));
+        assert_eq!(remaining, 0);
+        assert_eq!(output.pak_result, PakResult::Busy);
+        assert!(output.pending == Pending::Pausing);
+        remaining = PAK_WAIT_STEPS;
+        output.pending = Pending::Returning;
+        assert!(!pause_for_paks(&mut output, &mut remaining, true));
+        assert!(output.pending == Pending::Returning);
+        output.pending = Pending::None;
+        assert!(pause_for_paks(&mut output, &mut remaining, true));
+        assert_eq!(output.pak_result, PakResult::BusIdle);
+        output.pending = Pending::None;
+        output.save_blocked = true;
+        assert!(pause_for_paks(&mut output, &mut remaining, false));
+        assert_eq!(output.pak_result, PakResult::SavePending);
     }
 
     #[test]

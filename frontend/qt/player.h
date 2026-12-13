@@ -65,6 +65,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool selectingSave READ selectingSave NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryFeedback READ recoveryFeedback NOTIFY statusChanged)
     Q_PROPERTY(QString copyFeedback READ copyFeedback NOTIFY statusChanged)
+    Q_PROPERTY(bool pakBusy READ pakBusy NOTIFY statusChanged)
     Q_PROPERTY(QString pakFeedback READ pakFeedback NOTIFY statusChanged)
     Q_PROPERTY(StateResult stateResult READ stateResult NOTIFY statusChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
@@ -148,6 +149,7 @@ public:
     QString recoveryFeedback() const;
     QString copyFeedback() const;
     Q_INVOKABLE bool copySaves(const QUrl &folder, bool endAfterCopy);
+    bool pakBusy() const;
     QString pakFeedback() const;
     Q_INVOKABLE void changePak(int port, PakChoice choice, int card);
     Q_INVOKABLE void setRequestedPak(int port, PakChoice requested);
@@ -176,6 +178,7 @@ public:
     Q_INVOKABLE void cancelOpen();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void resume();
+    Q_INVOKABLE void resumeForPaks();
     Q_INVOKABLE void endSession();
     Q_INVOKABLE void endDuringSave();
     Q_INVOKABLE void captureState();

@@ -173,6 +173,12 @@ impl Machine {
             .is_some_and(|si| si.set_cartridge_controller(port, input))
     }
 
+    /// Whether the current tick is finished and cartridge SI has no pending
+    /// DMA or direct PIF write. Returns `false` without cartridge SI.
+    pub fn pak_bus_idle(&self) -> bool {
+        !self.input_closed() && self.cartridge_si.as_ref().is_some_and(Si::pak_bus_idle)
+    }
+
     /// Change one standard cartridge controller slot at a finished tick with
     /// idle SI. Ports are zero-based. Removal returns any outgoing card bytes.
     pub fn change_pak(

@@ -233,6 +233,11 @@ extern "C" fn pinch_player_resume(player: &mut Player) -> bool {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_resume_for_paks(player: &mut Player) -> bool {
+    player.request(Action::ResumeForPaks)
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_restart(player: &mut Player) -> bool {
     player.request(Action::Restart)
 }

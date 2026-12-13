@@ -159,6 +159,7 @@ bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t se
 bool pinch_player_reconnect_gamepad(PinchPlayer *, std::int32_t port, std::uint32_t revision);
 bool pinch_player_pause(PinchPlayer *);
 bool pinch_player_resume(PinchPlayer *);
+bool pinch_player_resume_for_paks(PinchPlayer *);
 bool pinch_player_return(PinchPlayer *, bool discardProgramming);
 bool pinch_player_capture_state(PinchPlayer *);
 bool pinch_player_load_state(PinchPlayer *);

@@ -2127,7 +2127,8 @@ void Workflow::openPausedAndCopySaves()
     QTRY_VERIFY(visibleFocus(closePaks));
     auto *create = item(window, "createPausedCard");
     QVERIFY(create && create->isVisible() && create->isEnabled());
-    create->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(visibleFocus(create));
     QTest::keyClick(window, Qt::Key_Space);
     QTRY_VERIFY(visibleFocus(closePaks));
     QTRY_VERIFY(pakFeedback->property("text").toString().startsWith(QStringLiteral("Created card 3.")));
