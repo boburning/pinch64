@@ -996,7 +996,14 @@ the annulled slot. On cartridge, charge each skipped head slot one clock
 even when the head cannot rejoin. A terminal annul leaves one tick pending
 at fallthrough, including after a halfword fill. Check each prefix against guest time,
 retired instructions, and executed reads. Mixed loops support
-aligned words in one cached line. For a linear fill, a loop can instead store
+aligned words in one cached line. Check an adjacent LW and dependent
+ADDIU at a deadline, with Compare enabled and during SP DMA. A cached
+load in a branch slot can leave a clock pending on either exit. Change the
+fallthrough instruction outside the compiled region and recheck the
+decision. Include a forward exit with a load in its slot and a read-only
+leaf that exits before TEQ after a completed load delay.
+
+For a linear fill, a loop can instead store
 one invariant word or doubleword to uncached KSEG1 RDRAM and advance the
 pointer by the store width in the branch slot. A four-byte ADDI is safe
 only under the same destination guard, including on the final iteration.
@@ -1033,9 +1040,11 @@ accesses in `byte_reads` and `byte_writes`.
 
 For a signed halfword selecting a table row, verify the unsigned bound
 before the conditional MULT and LHU. In the conditional lookup fixture,
-a hit retires 17 instructions in 21 cartridge clocks and reads two
-halfwords. An out-of-range row retires 11 in 11, reads one halfword,
+a hit retires 17 instructions in 22 cartridge clocks and reads two
+halfwords. An out-of-range row retires 11 in 12, reads one halfword,
 preserves HI/LO and stores zero even with an invalid table base. The entry
+LH feeds SUBU on both paths. When the first common instruction consumes
+the LHU result, charge one additional clock only on a hit. The entry
 guard computes the row, product and selected address from live inputs.
 Generated code commits the register results, common updates, store value
 and branch decision. Count one halfword write on either path. Check that

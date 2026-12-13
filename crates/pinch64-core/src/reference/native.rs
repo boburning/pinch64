@@ -6,7 +6,7 @@ use pinch64_native::{CompiledLoop, ExitSlot, Loop, LoopExit, Operation, SideExit
 
 use super::OperatingMode;
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
-use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, dcache};
+use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, cpu_stall, dcache};
 
 const MAX_INSTRUCTIONS: usize = 24;
 const REGION_SLOTS: usize = 32;
@@ -81,8 +81,33 @@ enum Plan {
 struct Region {
     annul_head_slot: bool,
     data: RegionData,
-    side_exits: Box<[PrefixExit]>,
+    loads: LoadTiming,
+    side_exits: Box<[(PrefixExit, LoadTiming)]>,
     code: CompiledLoop,
+}
+
+/// One path through the verified guest words. A load in the final slot
+/// needs the actual successor, which may be outside the region.
+#[derive(Clone, Copy, Default)]
+struct LoadTiming {
+    internal: u32,
+    trailing: usize,
+}
+
+impl LoadTiming {
+    fn for_path(words: &[u32], cop0: &super::Cop0) -> Self {
+        let mut timing = Self::default();
+        for &word in words {
+            if timing.trailing != 0 && cpu_stall::integer_alu_matches(word, timing.trailing) {
+                timing.internal += cpu_stall::READ_INTERLOCK;
+            }
+            timing.trailing = match IntegerOp::lower(word, Some(cop0)) {
+                Some(IntegerOp(Action::Load { output, .. })) => output,
+                _ => 0,
+            };
+        }
+        timing
+    }
 }
 
 enum RegionData {
@@ -248,7 +273,7 @@ impl Machine {
                 decode_loop(words, start, end, cop0)
             };
             let plan = decoded.map_or(Plan::Unsupported, |region| {
-                region.compile(&mut engine.stats)
+                region.compile(&mut engine.stats, words, cop0)
             });
             if let Some(old) = region_slot.take()
                 && matches!(old.plan, Plan::Ready(_))
@@ -287,26 +312,46 @@ impl Machine {
         };
         // A rejoining slot retires only when taken. On cartridge even a
         // discarded slot takes a clock, including on a non-rejoining path.
-        let timed_head = region.annul_head_slot && self.cpu_stall.is_some();
+        let timed = self.cpu_stall.is_some();
+        let timed_head = region.annul_head_slot && timed;
         let base_retired = elapsed - u64::from(region.annul_head_slot);
         let longest = base_retired + u64::from(region.code.rejoins() || timed_head);
         let limit = NonZeroU32::new((available / longest).min(u64::from(u32::MAX)) as u32)
             .expect("at least one iteration fits");
+        let across = if timed
+            && region.loads.trailing != 0
+            && cpu_stall::integer_alu_matches(words[0], region.loads.trailing)
+        {
+            u64::from(cpu_stall::READ_INTERLOCK)
+        } else {
+            0
+        };
+        let load_cost = if timed {
+            u64::from(region.loads.internal) + across
+        } else {
+            0
+        };
         // Owed ticks count against the deadline, never the retirement budget.
         let with_stalls = |cost: u64| {
+            let cost = cost + load_cost;
             if cost == 0 {
                 Some(limit)
             } else {
                 NonZeroU32::new((ticks / (longest + cost)).min(u64::from(limit.get())) as u32)
             }
         };
+        let Some(limit) = with_stalls(0) else {
+            engine.stats.observation_boundary += 1;
+            return None;
+        };
         let mut skipped = 0;
+        let mut skipped_stalls = 0;
         let mut stalls = 0;
         let progress = match &region.data {
             RegionData::Fill(fill) => {
                 // Reserve the whole interlock even for a taken slot store.
-                let cost = if self.cpu_stall.is_some() {
-                    u64::from(crate::cpu_stall::UNCACHED_ACCESS) * u64::from(fill.stores)
+                let cost = if timed {
+                    u64::from(cpu_stall::UNCACHED_ACCESS) * u64::from(fill.stores)
                 } else {
                     0
                 };
@@ -336,14 +381,14 @@ impl Machine {
                     && matches!(progress.exit, LoopExit::BackEdge)
                     && let Some(stall) = self.cpu_stall.as_mut()
                 {
-                    stall.pending = crate::cpu_stall::UNCACHED_ACCESS;
+                    stall.pending = cpu_stall::UNCACHED_ACCESS;
                     stalls -= cost;
                 }
                 progress
             }
             RegionData::Conditional(lookup) => {
-                let cost = if self.cpu_stall.is_some() {
-                    u64::from(crate::cpu_stall::MULTIPLY_WORD)
+                let cost = if timed {
+                    u64::from(cpu_stall::MULTIPLY_WORD)
                 } else {
                     0
                 };
@@ -376,6 +421,12 @@ impl Machine {
                 let calls = u64::from(progress.iterations);
                 stalls = store * calls + cost * loads;
                 skipped = conditional::SKIPPED * (calls - loads);
+                if timed {
+                    // LH feeds SUBU on every row. Only the other load
+                    // (LHU before the common tail) can be skipped.
+                    let table = load_cost - u64::from(cpu_stall::READ_INTERLOCK);
+                    skipped_stalls = table * (calls - loads);
+                }
                 // The first entry is counted with the other regions below.
                 engine.stats.entries += calls - 1;
                 engine.stats.halfword_reads += calls + loads;
@@ -454,8 +505,8 @@ impl Machine {
                     .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
             }
             RegionData::ReadOnly { inputs, divides } => {
-                let cost = if self.cpu_stall.is_some() {
-                    u64::from(crate::cpu_stall::DIVIDE_WORD) * divides.len() as u64
+                let cost = if timed {
+                    u64::from(cpu_stall::DIVIDE_WORD) * divides.len() as u64
                 } else {
                     0
                 };
@@ -474,12 +525,13 @@ impl Machine {
                 {
                     // Only divides before the last retirement have elapsed.
                     // An exit to a trapping TEQ can end on DIV itself.
-                    let retired = region.side_exits[usize::from(index)].retired;
+                    let (prefix, _) = &region.side_exits[usize::from(index)];
+                    let retired = prefix.retired;
                     for &divide in divides {
                         if divide < retired {
-                            stalls += u64::from(crate::cpu_stall::DIVIDE_WORD);
+                            stalls += u64::from(cpu_stall::DIVIDE_WORD);
                         } else if divide == retired {
-                            stall.pending = crate::cpu_stall::DIVIDE_WORD;
+                            stall.pending = cpu_stall::DIVIDE_WORD;
                         }
                     }
                 }
@@ -489,6 +541,8 @@ impl Machine {
         let iterations = u64::from(progress.iterations);
         let taken_slots = u64::from(progress.extra_slots);
         let mut count = base_retired * iterations + taken_slots - skipped;
+        stalls += load_cost * iterations - skipped_stalls;
+        let mut trailing = region.loads.trailing;
         if timed_head {
             // Exit zero stops at the head or commits its taken slot. Later
             // exits have passed the head, including any rejoining slot.
@@ -499,7 +553,11 @@ impl Machine {
             LoopExit::BackEdge => start,
             LoopExit::Fallthrough => end,
             LoopExit::SideExit(index) => {
-                let prefix = &region.side_exits[usize::from(index)];
+                let (prefix, loads) = &region.side_exits[usize::from(index)];
+                if timed {
+                    stalls += u64::from(loads.internal);
+                }
+                trailing = loads.trailing;
                 if prefix.annuls_slot
                     && let Some(stall) = self.cpu_stall.as_mut()
                 {
@@ -512,6 +570,19 @@ impl Machine {
                 prefix.target
             }
         };
+        // A final load has retired but its consumer has not. Only
+        // interlocks between completed iterations have already elapsed.
+        if timed && trailing != 0 {
+            if !matches!(progress.exit, LoopExit::SideExit(_)) {
+                stalls -= across;
+            }
+            if self
+                .cached_kernel_instruction(self.cpu.pc)
+                .is_some_and(|word| cpu_stall::integer_alu_matches(word, trailing))
+            {
+                self.cpu_stall.as_mut().expect("timed").pending = cpu_stall::READ_INTERLOCK;
+            }
+        }
         if matches!(region.data, RegionData::Indexed(_)) {
             // The generated branch selects the successor, but its store
             // still has to execute on either outcome, including fallthrough.
@@ -586,9 +657,32 @@ struct DecodedLoop {
 }
 
 impl DecodedLoop {
-    fn compile(self, stats: &mut NativeCpuStats) -> Plan {
+    fn compile(self, stats: &mut NativeCpuStats, words: &[u32], cop0: &super::Cop0) -> Plan {
         let (delay_slot, body) = self.operations.split_last().expect("loop has a slot");
         let (side_exits, prefixes): (Vec<_>, Vec<_>) = self.side_exits.into_iter().unzip();
+        // The four-word caller has no loads. Its call and slot retire
+        // before the leaf. A paired likely head counts as one retirement
+        // on the continuing path and never executes a memory slot there.
+        let (path, before) = if matches!(self.data, RegionData::ReadOnly { .. }) {
+            (&words[4..], 2)
+        } else if self.annul_head_slot {
+            (&words[2..], 1)
+        } else {
+            (words, 0)
+        };
+        let loads = LoadTiming::for_path(path, cop0);
+        let prefixes = prefixes
+            .into_iter()
+            .enumerate()
+            .map(|(index, prefix)| {
+                let timing = if self.annul_head_slot && index == 0 {
+                    LoadTiming::default()
+                } else {
+                    LoadTiming::for_path(&path[..usize::from(prefix.retired) - before], cop0)
+                };
+                (prefix, timing)
+            })
+            .collect();
         let begin = Instant::now();
         let compiled = CompiledLoop::compile(Loop {
             body,
@@ -606,7 +700,8 @@ impl DecodedLoop {
         Plan::Ready(Box::new(Region {
             annul_head_slot: self.annul_head_slot,
             data: self.data,
-            side_exits: prefixes.into(),
+            loads,
+            side_exits: prefixes,
             code,
         }))
     }

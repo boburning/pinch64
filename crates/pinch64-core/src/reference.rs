@@ -341,7 +341,7 @@ impl Machine {
                     width,
                     unsigned,
                 } => self
-                    .load_integer_value(address, width, unsigned)
+                    .load_integer_value(address, width, unsigned, output)
                     .map(|value| {
                         self.write_register(output, value);
                         InstructionFlow::Sequential
@@ -665,7 +665,7 @@ impl Machine {
             // SUBU immediately consumes MFC0. Direct diagnostics have no
             // stall clock and continue to take five ticks per iteration.
             let cost = if self.cpu_stall.is_some() {
-                u64::from(cpu_stall::COP0_READ_INTERLOCK)
+                u64::from(cpu_stall::READ_INTERLOCK)
             } else {
                 0
             };
@@ -1271,10 +1271,12 @@ impl Machine {
                 let transfer = MergeTransfer::decode(opcode).expect("decoded merge instruction");
                 return self.execute_merge(address, rt, transfer);
             }
-            0x20 | 0x24 => self.load_integer_value(address, DataWidth::Byte, opcode == 0x24)?,
-            0x21 | 0x25 => self.load_integer_value(address, DataWidth::Halfword, opcode == 0x25)?,
-            0x23 | 0x27 => self.load_integer_value(address, DataWidth::Word, opcode == 0x27)?,
-            0x37 => self.load_integer_value(address, DataWidth::Doubleword, false)?,
+            0x20 | 0x24 => self.load_integer_value(address, DataWidth::Byte, opcode == 0x24, rt)?,
+            0x21 | 0x25 => {
+                self.load_integer_value(address, DataWidth::Halfword, opcode == 0x25, rt)?
+            }
+            0x23 | 0x27 => self.load_integer_value(address, DataWidth::Word, opcode == 0x27, rt)?,
+            0x37 => self.load_integer_value(address, DataWidth::Doubleword, false, rt)?,
             0x28 | 0x29 | 0x2b | 0x3f => {
                 let width = DataWidth::store(opcode).expect("decoded store");
                 self.store_integer_value(address, width, target)?;
@@ -1382,14 +1384,26 @@ impl Machine {
         self.mi.as_ref().is_some_and(MipsInterface::upper)
     }
 
-    /// Inspect the actual successor of a sequential instruction, including
-    /// a branch's delay slot. Never fetch, fill a line or touch the bus.
-    fn cached_kernel_successor(&self) -> Option<u32> {
-        let cop0 = self.cop0.as_ref()?;
+    /// The instruction after a delay slot is at the branch's resume PC.
+    fn charge_read_interlock(&mut self, gpr: usize) {
+        if self.cpu_stall.is_none() || gpr == 0 {
+            return;
+        }
         let pc = self.cpu.delay_slot.map_or_else(
             || VirtualAddress(self.cpu.pc.0.wrapping_add(4)),
             |slot| slot.resume_pc,
         );
+        if self
+            .cached_kernel_instruction(pc)
+            .is_some_and(|word| cpu_stall::integer_alu_matches(word, gpr))
+        {
+            self.charge_stall(cpu_stall::READ_INTERLOCK);
+        }
+    }
+
+    /// Never fetch, fill a line or touch the bus during timing inspection.
+    fn cached_kernel_instruction(&self, pc: VirtualAddress) -> Option<u32> {
+        let cop0 = self.cop0.as_ref()?;
         if cop0.address_mode().0 != OperatingMode::Kernel || !pc.0.is_multiple_of(4) {
             return None;
         }
@@ -1437,13 +1451,7 @@ impl Machine {
             }
             .ok_or(unsupported)?;
             self.write_register(gpr, value);
-            if self.cpu_stall.is_some()
-                && self
-                    .cached_kernel_successor()
-                    .is_some_and(|word| cpu_stall::integer_alu_matches(word, gpr))
-            {
-                self.charge_stall(cpu_stall::COP0_READ_INTERLOCK);
-            }
+            self.charge_read_interlock(gpr);
         }
         Ok(InstructionFlow::Sequential)
     }
@@ -1708,11 +1716,13 @@ impl Machine {
             .full_fpr_width();
         match operation {
             Cop1MemoryOp::LoadWord => {
-                let word = self.read_word(address)?;
+                let mapped = self.data_address(address, 4, Access::Load)?;
+                let word = self.read_word(address, mapped)?;
                 self.cop1.write_word(ft, full, word);
             }
             Cop1MemoryOp::LoadDoubleword => {
-                let doubleword = self.read_doubleword(address)?;
+                let mapped = self.data_address(address, 8, Access::Load)?;
+                let doubleword = u64::from_be_bytes(self.read_data(address, mapped)?);
                 self.cop1.write_doubleword(ft, full, doubleword);
             }
             Cop1MemoryOp::StoreWord => self.write_word(address, self.cop1.read_word(ft, full))?,
@@ -1960,10 +1970,19 @@ impl Machine {
         address: VirtualAddress,
         width: DataWidth,
         unsigned: bool,
+        output: usize,
     ) -> Result<u64, ExecutionExit> {
-        Ok(match width {
+        let bytes = match width {
+            DataWidth::Byte => 1,
+            DataWidth::Halfword => 2,
+            DataWidth::Word => 4,
+            DataWidth::Doubleword => 8,
+        };
+        let mapped = self.data_address(address, bytes, Access::Load)?;
+        let cached = mapped.cached;
+        let value = match width {
             DataWidth::Byte => {
-                let [byte] = self.read_data(address)?;
+                let [byte] = self.read_data(address, mapped)?;
                 if unsigned {
                     u64::from(byte)
                 } else {
@@ -1971,7 +1990,7 @@ impl Machine {
                 }
             }
             DataWidth::Halfword => {
-                let halfword = u16::from_be_bytes(self.read_data(address)?);
+                let halfword = u16::from_be_bytes(self.read_data(address, mapped)?);
                 if unsigned {
                     u64::from(halfword)
                 } else {
@@ -1979,15 +1998,19 @@ impl Machine {
                 }
             }
             DataWidth::Word => {
-                let word = self.read_word(address)?;
+                let word = self.read_word(address, mapped)?;
                 if unsigned {
                     u64::from(word)
                 } else {
                     sign_extend_word(word)
                 }
             }
-            DataWidth::Doubleword => self.read_doubleword(address)?,
-        })
+            DataWidth::Doubleword => u64::from_be_bytes(self.read_data(address, mapped)?),
+        };
+        if cached {
+            self.charge_read_interlock(output);
+        }
+        Ok(value)
     }
 
     fn store_integer_value(
@@ -2425,9 +2448,13 @@ impl Machine {
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 
-    fn read_word(&mut self, address: VirtualAddress) -> Result<u32, ExecutionExit> {
+    fn read_word(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+    ) -> Result<u32, ExecutionExit> {
         let access = Access::Load;
-        let TranslatedAddress { physical, cached } = self.data_address(address, 4, access)?;
+        let TranslatedAddress { physical, cached } = mapped;
         if cached {
             let line = self.cached_data_line(address, physical, access)?;
             return Ok(u32::from_be_bytes(line.read(physical)));
@@ -2741,7 +2768,11 @@ impl Machine {
         let mut bytes = self.cpu.gpr[register].to_be_bytes();
         if transfer.access == Access::Load {
             let loads_word_sign = transfer.width == 4 && lanes.start == 4;
+            let cached = mapped.cached;
             self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
+            if cached {
+                self.charge_read_interlock(register);
+            }
             let value = u64::from_be_bytes(bytes);
             self.write_register(
                 register,
@@ -2787,10 +2818,6 @@ impl Machine {
             },
             register_start..register_start + length,
         ))
-    }
-
-    fn read_doubleword(&mut self, address: VirtualAddress) -> Result<u64, ExecutionExit> {
-        Ok(u64::from_be_bytes(self.read_data(address)?))
     }
 
     /// PI changes only on a read that this answers. Those changes do not feed
@@ -2902,8 +2929,8 @@ impl Machine {
     fn read_data<const WIDTH: usize>(
         &mut self,
         address: VirtualAddress,
+        mapped: TranslatedAddress,
     ) -> Result<[u8; WIDTH], ExecutionExit> {
-        let mapped = self.data_address(address, WIDTH, Access::Load)?;
         if matches!(WIDTH, 1 | 2) && !mapped.cached {
             // PI starts its two halfwords at the halfword-aligned address.
             // The CPU still extracts a lane using the original address.
@@ -3091,6 +3118,7 @@ impl Machine {
                 let access = Access::Load;
                 let mapped = self.linked_address(address, width, access)?;
                 let ll_addr = mapped.physical.0 >> 4;
+                let cached = mapped.cached;
                 let value = if width == 4
                     && !mapped.cached
                     && self.pi.is_some()
@@ -3114,6 +3142,9 @@ impl Machine {
                     .expect("linked instruction requires COP0");
                 cop0.ll_addr = ll_addr;
                 cop0.ll_bit = true;
+                if cached {
+                    self.charge_read_interlock(register);
+                }
                 value
             }
             LinkedTransfer::StoreWord | LinkedTransfer::StoreDoubleword => {
