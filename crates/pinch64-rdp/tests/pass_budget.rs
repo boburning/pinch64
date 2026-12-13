@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The render-pass budget: after a set number of submitted passes, the next
-//! command first rotates the native frame context, which recycles the
-//! descriptor sets those passes allocated. Guest-visible output must not
-//! change, whether a rotation lands between passes or not.
+//! The render-pass budget: after a set number of submitted passes, the
+//! renderer rotates the native frame context, which recycles the descriptor
+//! sets those passes allocated. It rotates right after a pass, so no pass
+//! boundary moves and guest-visible output does not change.
 //!
 //! Each change of color image starts a pass in paraLLEl-RDP
 //! (`set_color_framebuffer` flushes the queued work), so fills that
@@ -49,10 +49,6 @@ fn draw(budget: Option<u64>) -> (Vec<u16>, u64, u64) {
                 ],
             );
         }
-        // Passes are counted as the worker submits them. Draining the ring
-        // here makes the count current before the next row's commands, so
-        // where rotations land does not depend on worker timing.
-        rdp.continuation().unwrap();
     }
     submit(&mut rdp, &[sync_full()]);
     let mut pixels = Vec::new();
@@ -82,11 +78,84 @@ fn rotating_on_the_pass_budget_keeps_output() {
     let (pixels, passes, rotations) = draw(None);
     assert_eq!(pixels, expected);
     // One pass per fill; the default budget is far above that.
-    assert!(passes >= u64::from(2 * ROWS) - 1, "{passes} passes");
+    assert!(passes >= u64::from(2 * ROWS), "{passes} passes");
     assert_eq!(rotations, 0);
 
-    let (pixels, passes, rotations) = draw(Some(2));
-    assert_eq!(pixels, expected);
-    assert!(passes >= u64::from(2 * ROWS) - 1, "{passes} passes");
-    assert!(rotations >= 4, "{rotations} rotations");
+    // Nothing else rotates the frame context here, so the renderer rotates
+    // after every `budget` passes, whatever the worker's timing.
+    for budget in [1, 2, 5] {
+        let (pixels, passes, rotations) = draw(Some(budget));
+        assert_eq!(pixels, expected, "budget {budget}");
+        assert!(passes >= u64::from(2 * ROWS), "{passes} passes");
+        assert_eq!(
+            rotations,
+            passes / budget,
+            "budget {budget}, {passes} passes"
+        );
+    }
+}
+
+const COLOR: u32 = 0x0010_0000;
+const SIDE: u32 = 32;
+
+/// A fill, then a Z-tested blue rectangle in the same pass, over a depth
+/// image that wraps onto the color image in 4 MiB of RDRAM. In one pass the
+/// test reads the depth the renderer keeps for the fill; after a pass
+/// boundary it reloads depth from the filled color, so the output depends on
+/// where passes end. A pass on another image comes first, so a budget of 1
+/// is reached before the aliased pass starts. Returns the pixel at (10, 10).
+fn aliased_pass(budget: Option<u64>, split: bool) -> u16 {
+    let mut rdp = renderer();
+    if let Some(budget) = budget {
+        rdp.set_render_pass_budget(budget).unwrap();
+    }
+    submit(
+        &mut rdp,
+        &[
+            set_scissor(0, 0, px(SIDE), px(SIDE)),
+            set_other_modes_cycle(CYCLE_FILL),
+            set_color_image(FORMAT_RGBA, SIZE_16, WIDTH, B),
+            set_fill_color(0x0001_0001),
+            fill_rectangle(0, 0, px(WIDTH - 1), px(1)),
+        ],
+    );
+    submit(
+        &mut rdp,
+        &[
+            set_color_image(FORMAT_RGBA, SIZE_16, SIDE, COLOR),
+            [0x3e00_0000, COLOR + 0x0040_0000], // depth image
+            [0x2f30_0000, 0],                   // fill cycle
+            [0x3700_0000, 0xfffc_fffc],         // far depth when read as Z
+            [0x3cff_ffff, 0xfffd_f6fb],         // primitive color and alpha
+            [0x3607_c07c, 0],                   // whole image
+        ],
+    );
+    // With the ring drained, a rotation decided outside the renderer from
+    // a current pass count would land inside the pass that follows.
+    rdp.continuation().unwrap();
+    if split {
+        rdp.rotate_frame_context().unwrap();
+    }
+    submit(
+        &mut rdp,
+        &[
+            [0x2700_0000, 0],           // SyncPipe
+            [0x3cff_ffff, 0xfffd_f6fb], // primitive color and alpha
+            [0x2f00_00f0, 0x000f_0034], // 1-cycle, primitive Z, compare and update
+            [0x2e00_0000, 0x4000_0000], // primitive depth
+            [0x3a00_0000, 0x0000_ffff], // blue
+            [0x3604_0040, 0x0002_0020], // interior
+            sync_full(),
+        ],
+    );
+    pixel16(&mut rdp, COLOR, SIDE, 10, 10)
+}
+
+#[test]
+fn budget_rotation_moves_no_pass_boundary() {
+    let merged = aliased_pass(None, false);
+    // The case depends on the boundary: a forced rotation, which seals the
+    // open pass, changes the pixel.
+    assert_ne!(aliased_pass(None, true), merged);
+    assert_eq!(aliased_pass(Some(1), false), merged);
 }

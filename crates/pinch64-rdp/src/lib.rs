@@ -737,8 +737,8 @@ impl Rdp {
         Ok((capable != 0, copied))
     }
 
-    /// Set how many render passes may be submitted before an enqueue first
-    /// rotates the native frame context (512 by default). For tests.
+    /// Set how many render passes the renderer submits before it rotates the
+    /// native frame context, between passes (512 by default). For tests.
     #[doc(hidden)]
     pub fn set_render_pass_budget(&mut self, passes: u64) -> Result<(), RdpError> {
         // SAFETY: `raw` is live and the mutable borrow excludes other calls.

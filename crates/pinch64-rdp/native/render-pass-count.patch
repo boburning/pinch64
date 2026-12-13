@@ -8,41 +8,80 @@
  
  namespace RDP
  {
-@@ -138,6 +139,8 @@
+@@ -138,6 +139,14 @@
  	void set_enable_primitive_depth(bool enable);
  	void set_convert(uint16_t k0, uint16_t k1, uint16_t k2, uint16_t k3, uint16_t k4, uint16_t k5);
  	void seal_render_pass() { flush_queues(); }
-+	// Render passes submitted so far; any thread may read it.
++	// Render passes submitted so far, and frame contexts rotated because a
++	// budget of passes was reached since the last rotation. Any thread may
++	// read them.
 +	uint64_t get_render_pass_count() const { return render_pass_count.load(std::memory_order_relaxed); }
++	uint64_t get_budget_rotations() const { return budget_rotations.load(std::memory_order_relaxed); }
++	// 0 disables budget rotation.
++	void set_render_pass_budget(uint64_t passes) { render_pass_budget.store(passes, std::memory_order_relaxed); }
++	void reset_passes_in_frame_context() { passes_in_frame_context.store(0, std::memory_order_relaxed); }
  	void set_color_key(unsigned component, uint32_t width, uint32_t center, uint32_t scale);
  
  	// Called when the command thread has not seen any activity in a given period of time.
-@@ -173,6 +176,7 @@
+@@ -173,6 +182,11 @@
  	void unlock_command_processing();
  
  private:
 +	std::atomic<uint64_t> render_pass_count{0};
++	std::atomic<uint64_t> budget_rotations{0};
++	std::atomic<uint64_t> render_pass_budget{0};
++	std::atomic<uint64_t> passes_in_frame_context{0};
++	void count_render_pass();
  	friend class CommandProcessor;
  
  	CommandProcessor &processor;
 --- a/rdp_renderer.cpp
 +++ b/rdp_renderer.cpp
-@@ -3176,6 +3176,8 @@
- 		return;
- 	}
+@@ -3254,6 +3254,25 @@
  
+ 	begin_new_context();
+ 	maintain_queues();
++	count_render_pass();
++}
++
++void Renderer::count_render_pass()
++{
 +	render_pass_count.fetch_add(1, std::memory_order_relaxed);
 +
- 	if (host_uploads_enabled() && host_block_armed.exchange(false, std::memory_order_acquire) &&
- 	    try_host_upload())
- 	{
++	// Each pass allocates descriptor sets in the current frame context, and
++	// only a rotation recycles them. Rotating here, after a pass and before
++	// the next command, moves no pass boundary. The frame context waits for
++	// every requested command buffer, so submit this thread's first.
++	const uint64_t budget = render_pass_budget.load(std::memory_order_relaxed);
++	if (budget && passes_in_frame_context.fetch_add(1, std::memory_order_relaxed) + 1 >= budget)
++	{
++		submit_to_queue();
++		device->next_frame_context();
++		passes_in_frame_context.store(0, std::memory_order_relaxed);
++		budget_rotations.fetch_add(1, std::memory_order_relaxed);
++	}
+ }
+ 
+ bool Renderer::render_pass_is_upscaled() const
 --- a/rdp_device.hpp
 +++ b/rdp_device.hpp
-@@ -130,6 +130,7 @@
+@@ -135,6 +135,9 @@
  	// Synchronization.
  	void flush();
  	void seal_render_pass();
 +	uint64_t get_render_pass_count() const { return renderer.get_render_pass_count(); }
++	uint64_t get_budget_rotations() const { return renderer.get_budget_rotations(); }
++	void set_render_pass_budget(uint64_t passes) { renderer.set_render_pass_budget(passes); }
  	uint64_t signal_timeline();
  	void wait_for_timeline(uint64_t index);
  	void idle();
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -178,6 +178,7 @@
+ 	flush();
+ 	drain_command_ring();
+ 	device.next_frame_context();
++	renderer.reset_passes_in_frame_context();
+ }
+ 
+ void CommandProcessor::init_renderer()

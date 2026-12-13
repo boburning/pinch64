@@ -63,12 +63,6 @@ struct p64_rdp
 	bool processor_work_pending = false;
 	bool count_host_blocks = false;
 	bool count_host_tiles = false;
-	// Every pass allocates descriptor sets in the current frame context,
-	// which only rotation recycles. A guest can submit thousands of short
-	// passes between scanouts, so rotate once this many have been submitted.
-	uint64_t pass_budget = 512;
-	uint64_t passes_at_rotation = 0;
-	uint64_t budget_rotations = 0;
 
 	// Each mapping still performs its own host cache maintenance. Reuse only
 	// the completed processor wait while no operation can enqueue more work.
@@ -99,8 +93,6 @@ struct p64_rdp
 		// Flushing and rotating can enqueue work even after the last readback.
 		processor_work_pending = true;
 		processor->begin_frame_context();
-		// The ring is drained, so the count includes every queued pass.
-		passes_at_rotation = processor->get_render_pass_count();
 		processor->invalidate_host_block_retirement();
 		return !processor->mirror_read_failed();
 	}
@@ -216,6 +208,11 @@ int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, 
 	                                               enabled(host_tile_mode), rdp->count_host_tiles));
 	if (!rdp->processor->device_is_supported() || (!rdp->owned_context && rdp->processor->has_workers()))
 		return P64_RDP_DEVICE_UNSUPPORTED;
+	// Each pass allocates descriptor sets in the current frame context, which
+	// only rotation recycles, and a guest can submit thousands of short passes
+	// between scanouts. The renderer rotates after this many passes since the
+	// last rotation, between passes, so no pass boundary moves.
+	rdp->processor->set_render_pass_budget(512);
 	// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and
 	// import success. Only an imported buffer maps to the caller's own pages.
 	rdp->processor->idle();
@@ -532,14 +529,6 @@ extern "C" int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		// Passes are counted as the worker submits them, so the count can
-		// trail by at most the command ring's contents.
-		if (rdp->processor->get_render_pass_count() - rdp->passes_at_rotation >= rdp->pass_budget)
-		{
-			if (!rdp->rotate_frame_context())
-				return P64_RDP_INTERNAL_ERROR;
-			rdp->budget_rotations++;
-		}
 		// Enqueue can fail after handing off work to the processor.
 		rdp->processor_work_pending = true;
 		rdp->processor->enqueue_command(num_words, words);
@@ -707,7 +696,7 @@ extern "C" int p64_rdp_set_pass_budget(p64_rdp *rdp, uint64_t passes)
 {
 	if (!rdp || passes == 0)
 		return P64_RDP_INVALID_ARGUMENT;
-	rdp->pass_budget = passes;
+	rdp->processor->set_render_pass_budget(passes);
 	return P64_RDP_OK;
 }
 
@@ -716,7 +705,7 @@ extern "C" int p64_rdp_pass_budget_stats(const p64_rdp *rdp, uint64_t *passes, u
 	if (!rdp || !passes || !rotations)
 		return P64_RDP_INVALID_ARGUMENT;
 	*passes = rdp->processor->get_render_pass_count();
-	*rotations = rdp->budget_rotations;
+	*rotations = rdp->processor->get_budget_rotations();
 	return P64_RDP_OK;
 }
 

@@ -134,8 +134,6 @@ int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size);
 
 // Scratch diagnostics from completed work. Does not drain queued commands.
 int p64_rdp_host_block_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied);
-int p64_rdp_set_pass_budget(p64_rdp *rdp, uint64_t passes);
-int p64_rdp_pass_budget_stats(const p64_rdp *rdp, uint64_t *passes, uint64_t *rotations);
 int p64_rdp_host_tile_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied);
 
 // Scalar continuation for the current scanout options. No Vulkan resources.
@@ -155,6 +153,12 @@ int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t value);
 
 // Rotate Granite's frame context after a completed rendering request without VI.
 int p64_rdp_rotate_frame_context(p64_rdp *rdp);
+// Test hooks. The renderer also rotates the frame context after this many
+// passes since the last rotation (512 unless set; 0 is refused). The stats
+// read the passes submitted so far and the rotations the budget caused; they
+// do not drain queued commands.
+int p64_rdp_set_pass_budget(p64_rdp *rdp, uint64_t passes);
+int p64_rdp_pass_budget_stats(const p64_rdp *rdp, uint64_t *passes, uint64_t *rotations);
 
 // Synchronously scans out with upstream default options; `out_rgba` receives
 // width * height RGBA8 pixels when `capacity` bytes suffice.
