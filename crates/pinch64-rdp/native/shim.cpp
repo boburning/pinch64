@@ -27,7 +27,7 @@
 struct p64_rdp_frontend_context
 {
 	Vulkan::Context context;
-	// The frontend's queue lock, from the latest renderer on the context.
+	// The frontend's queue lock, replaced at a serialized context reset.
 	// Destroying the context waits for the device idle, which needs every
 	// queue externally synchronized.
 	p64_rdp_queue_lock_fn lock = nullptr;
@@ -449,26 +449,22 @@ extern "C" void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context
 	frontend->lock_handle = lock_handle;
 }
 
-extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
-                                          p64_rdp_queue_lock_fn unlock, void *lock_handle, void *rdram,
+extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, void *rdram,
                                           size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                                           unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out,
                                           struct p64_rdp_device_info *info)
 {
-	if (!frontend || !lock || !unlock || !out || !info || !valid_rdram(rdram, rdram_size, rdram_alignment))
+	if (!frontend || !frontend->lock || !frontend->unlock || !out || !info || !valid_rdram(rdram, rdram_size, rdram_alignment))
 		return P64_RDP_INVALID_ARGUMENT;
 	*out = nullptr;
 	try
 	{
 		std::lock_guard<std::mutex> hold(creation_lock);
 		std::unique_ptr<p64_rdp> rdp(new p64_rdp);
-		frontend->lock = lock;
-		frontend->unlock = unlock;
-		frontend->lock_handle = lock_handle;
 		// set_context initializes frame contexts with vkDeviceWaitIdle.
 		// Even this first wait must exclude deferred frontend submissions.
-		rdp->device.set_queue_lock([lock, lock_handle] { lock(lock_handle); },
-		                           [unlock, lock_handle] { unlock(lock_handle); });
+		rdp->device.set_queue_lock([frontend] { frontend->lock(frontend->lock_handle); },
+		                           [frontend] { frontend->unlock(frontend->lock_handle); });
 		rdp->device.set_context(frontend->context);
 		return finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
 		                     host_block_mode, host_tile_mode, out, info);

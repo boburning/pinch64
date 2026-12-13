@@ -139,9 +139,6 @@ unsafe extern "C" {
     ) -> i32;
     pub(crate) fn p64_rdp_create_on_frontend(
         frontend: *mut FrontendContext,
-        lock: QueueLockFn,
-        unlock: QueueLockFn,
-        lock_handle: *mut c_void,
         rdram: *mut c_void,
         rdram_size: usize,
         rdram_alignment: usize,

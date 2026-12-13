@@ -96,14 +96,12 @@ void p64_rdp_test_instance_destroy(p64_rdp_test_instance *owner);
 // packed) to `out`.
 int p64_rdp_test_read_retained_image(p64_rdp_retained_image *held, uint8_t *out, size_t capacity);
 
-// Sets the frontend's queue lock for destroying the context, as a renderer
-// created on it does.
+// Install or replace the shared queue lock between renderer calls.
 void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
                                              p64_rdp_queue_lock_fn unlock, void *lock_handle);
 // As p64_rdp_create, on a frontend context. Every queue submission holds the
-// frontend's queue lock through `lock` and `unlock`, called with `lock_handle`.
-int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
-                               p64_rdp_queue_lock_fn unlock, void *lock_handle, void *rdram, size_t rdram_size,
+// current queue lock installed on the context.
+int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, void *rdram, size_t rdram_size,
                                size_t rdram_alignment, size_t hidden_rdram_size, unsigned host_block_mode,
                                unsigned host_tile_mode, p64_rdp **out, struct p64_rdp_device_info *info);
 

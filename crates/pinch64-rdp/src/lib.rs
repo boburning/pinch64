@@ -308,11 +308,12 @@ impl FrontendContext {
         Ok((Self { raw }, device))
     }
 
-    /// Hold `lock` while dropping this context, which waits for the device
-    /// idle. A renderer created on the context sets its own lock too.
+    /// Install the queue lock before creating a renderer. All devices on
+    /// this context, including those retained by images, use the current
+    /// lock for submissions and destruction.
     pub fn set_queue_lock(&self, lock: QueueLock) {
         // SAFETY: `raw` is live; `QueueLock::new`'s caller guaranteed the
-        // functions for the context's lifetime.
+        // functions while installed.
         unsafe {
             ffi::p64_rdp_frontend_context_set_queue_lock(
                 self.raw.as_ptr(),
@@ -344,10 +345,9 @@ impl QueueLock {
     /// # Safety
     ///
     /// `lock` and `unlock` called with `handle` must lock and unlock the
-    /// frontend's queue during construction, use and destruction of every
-    /// renderer created with this lock and every image retained from it.
-    /// They must also remain valid through destruction of any frontend
-    /// context on which the lock remains installed, even without a renderer.
+    /// frontend's queue for every renderer and retained image on the
+    /// context. They must remain valid until replaced between calls or
+    /// until the context has been destroyed, even without a renderer.
     pub unsafe fn new(
         lock: unsafe extern "C" fn(*mut c_void),
         unlock: unsafe extern "C" fn(*mut c_void),
@@ -368,7 +368,6 @@ pub enum RdpDevice {
     Own,
     Frontend {
         context: Rc<FrontendContext>,
-        lock: QueueLock,
     },
 }
 
@@ -569,13 +568,10 @@ impl Rdp {
             },
             // SAFETY: as above; the context is live and outlives the renderer
             // through the `Rc` kept below, and `QueueLock::new`'s caller
-            // guaranteed the lock functions for that long.
-            RdpDevice::Frontend { context, lock } => unsafe {
+            // guaranteed the currently installed lock functions.
+            RdpDevice::Frontend { context } => unsafe {
                 ffi::p64_rdp_create_on_frontend(
                     context.raw.as_ptr(),
-                    lock.lock,
-                    lock.unlock,
-                    lock.handle,
                     rdram.ptr.as_ptr().cast(),
                     rdram_bytes,
                     rdram.layout.align(),
@@ -1073,11 +1069,11 @@ pub mod test_support {
 
         /// The negotiated device, as a renderer's [`RdpDevice`].
         pub fn device(&self) -> RdpDevice {
-            RdpDevice::Frontend {
-                context: Rc::clone(self.context.as_ref().expect("live until drop")),
-                // SAFETY: the no-op functions accept any handle, forever.
-                lock: unsafe { QueueLock::new(no_lock, no_lock, std::ptr::null_mut()) },
-            }
+            let context = Rc::clone(self.context.as_ref().expect("live until drop"));
+            // SAFETY: the no-op functions accept any handle, forever.
+            context
+                .set_queue_lock(unsafe { QueueLock::new(no_lock, no_lock, std::ptr::null_mut()) });
+            RdpDevice::Frontend { context }
         }
 
         /// Read a retained image after delivery, as a delayed frontend would.
