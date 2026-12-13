@@ -320,6 +320,7 @@ impl PakRequest {
             Self::Manual(choice) => choice,
             Self::Auto => match automatic[port] {
                 host::AutoPak::Empty => PakChoice::Empty,
+                host::AutoPak::ControllerSave => PakChoice::Memory,
                 host::AutoPak::OptionalRumble => PakChoice::Rumble,
             },
         })
@@ -333,7 +334,8 @@ impl PakRequest {
             let reason = match choices[port] {
                 PakChoice::Rumble => "optional Rumble Pak verified for this revision",
                 PakChoice::Empty => "no verified Pak recommendation, leaving slot empty",
-                PakChoice::Transfer | PakChoice::Memory => continue,
+                PakChoice::Memory => "Controller Pak verified for saving on this revision",
+                PakChoice::Transfer => continue,
             };
             let message = std::ffi::CString::new(format!(
                 "Pinch64: controller {} Pak auto, {reason}\n",
@@ -2949,6 +2951,27 @@ mod tests {
             PakRequest::resolve(requests, [0; 32]),
             [Memory, Empty, Empty, Empty]
         );
+    }
+
+    #[test]
+    fn freedoom_save_card_only_uses_auto_port_one() {
+        use PakChoice::{Empty, Memory, Rumble};
+        use PakRequest::{Auto, Manual};
+        let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
+        let mut sha256 =
+            std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
+        assert_eq!(
+            PakRequest::resolve([Auto; PORTS], sha256),
+            [Memory, Empty, Empty, Empty]
+        );
+        for choice in [Empty, Rumble] {
+            assert_eq!(
+                PakRequest::resolve([Manual(choice), Auto, Manual(Memory), Auto], sha256),
+                [choice, Empty, Memory, Empty]
+            );
+        }
+        sha256[31] ^= 1;
+        assert_eq!(PakRequest::resolve([Auto; PORTS], sha256), [Empty; PORTS]);
     }
 
     /// The M1 diagnostic: it programs the AI, so a run announces the guest

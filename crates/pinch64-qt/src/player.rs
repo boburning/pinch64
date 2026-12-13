@@ -298,7 +298,9 @@ pub(crate) enum GameChoice {
 impl PakChoice {
     fn automatic(digest: [u8; 32]) -> [Self; gamepad::PORTS] {
         pinch64_host::AutoPak::for_cartridge(digest).map(|recommendation| match recommendation {
-            pinch64_host::AutoPak::Empty => Self::NoPak,
+            // Profile cards are shared across titles. Only an explicit
+            // selection authorizes mounting one for a recommended save.
+            pinch64_host::AutoPak::Empty | pinch64_host::AutoPak::ControllerSave => Self::NoPak,
             pinch64_host::AutoPak::OptionalRumble => Self::Rumble,
         })
     }
@@ -2227,6 +2229,18 @@ mod progress_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_recommendation_does_not_mount_a_shared_profile_card() {
+        let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
+        let sha256 =
+            std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
+        assert_eq!(
+            pinch64_host::AutoPak::for_cartridge(sha256)[0],
+            pinch64_host::AutoPak::ControllerSave
+        );
+        assert!(PakChoice::automatic(sha256) == [PakChoice::NoPak; gamepad::PORTS]);
+    }
 
     #[test]
     fn clearing_overrides_preserves_unsaved_options_and_an_unreadable_profile() {
