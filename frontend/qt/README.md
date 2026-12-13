@@ -59,7 +59,9 @@ and solo pause off. Save again to make those the profile defaults. Neither
 action changes saves, cards, keyboard or gamepad bindings.
 
 **Console memory** defaults to Auto. Homebrew that recommends or requires
-the Expansion Pak in its `ED` header gets 8 MiB. Other games get 4 MiB.
+the Expansion Pak in its `ED` header gets 8 MiB. When the header leaves
+memory unspecified, [verified revisions](../../docs/HARDWARE_RESEARCH.md#expansion-pak-requirements)
+also get 8 MiB. Other games get 4 MiB.
 Choose **Expansion Pak (8 MB)** for a game that needs more memory without
 declaring it. **Standard (4 MB)** forces the base console even for a required
 Pak. In that case the player explains how to return to Auto. End the session
@@ -121,7 +123,7 @@ Empty ports retain their accessory choice for later use. An
 unreadable or incompatible record stays untouched and disables saving
 defaults until restart. A competing edit requires reopening the player.
 The pause overlay shows the active memory and whether the cartridge has an
-ordinary save. Exact-title automatic selection remains under
+ordinary save. Further automatic hardware selection remains under
 [M4-01 / #34](https://github.com/boburning/pinch64/issues/34).
 Pass `--profile <directory>` to isolate validation data. To evaluate the
 unpublished v3.1 artwork privately, pass `--brand-dir <production/runtime>`.

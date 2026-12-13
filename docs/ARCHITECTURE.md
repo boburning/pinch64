@@ -3720,6 +3720,13 @@ community corrections as ordinary source changes with a scoped evidence record
 and regression, without requiring a separate service. See the
 [source audit](HARDWARE_RESEARCH.md#data-sources-and-adoption).
 
+For Qt and libretro, Auto uses 8 MiB when the normalized `ED` header
+recommends or requires it. If memory use is unspecified, an exact match in
+[Expansion Pak requirements](HARDWARE_RESEARCH.md#expansion-pak-requirements)
+also selects 8 MiB. Otherwise Auto keeps 4 MiB. A manual 4 MiB selection
+still boots and reports a conflict for either kind of requirement. This
+table supplies no cartridge board, port or save identity.
+
 M2-02's existing ares-derived header board lookup and `ED` declaration are
 separate evidence mechanisms inside the current boot path. Inventory their
 covered cases and converge on one selection path before switching product
