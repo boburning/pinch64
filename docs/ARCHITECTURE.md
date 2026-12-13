@@ -3320,8 +3320,9 @@ time, and `WallClock::now` reads the host's local time through jiff. The
 desktop adapter keeps the file with `--clock`, and the libretro core
 exposes it as `RETRO_MEMORY_RTC` for the frontend's `.rtc` file and mounts
 it before the first field. The Qt player keeps
-`saves/<image SHA-256>.rtc` in its profile and writes it when the guest
-changes the control or block 1 and when the session ends.
+`saves/<image SHA-256>.rtc` in its profile and writes it when none exists,
+when the guest changes the control or block 1, and when the session ends;
+clock write failures are logged and retried without blocking the session.
 A recording's boot start names the clock's blocks (`clock HEX`), and a
 replay in the desktop adapter or `pinch64 cartridge run` boots that state
 instead of one corrected for the time now. `cartridge run` itself starts a

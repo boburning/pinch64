@@ -230,11 +230,16 @@ the 32-byte ares `save.rtc` layout, locked by its own `.rtc.lock` (see
 [ARCHITECTURE](../../docs/ARCHITECTURE.md#cartridge-si-eeprom-and-controller-pak)).
 Without that file the clock starts at the host's local time. A written
 clock counts on by the wall time since its write, unless the game stopped
-it. The player writes the file on the first field, whenever the game
-changes the clock's control or block 1, and when the session ends, so its
-time is current for the next launch. Conflicts and write failures on it
-count as the cartridge save's. A file of another length does not open.
-Explicit copies do not include it yet.
+it. The player writes the file after the first field when none exists,
+whenever the game changes the clock's control or block 1, and when the
+session ends, so its time is current for the next launch; earlier
+versions go to `saves/<canonical-image-sha256>.rtc.previous/` like other
+saves. A time the game sets without changing those blocks is kept only at
+the session end. If the file changed outside Pinch64 or cannot be written,
+the player keeps it, logs the problem and retries, without blocking the
+session: only clock time since the last write is at risk. A file of
+another length is left untouched and the clock runs from its default
+without being saved. Explicit copies do not include it yet.
 
 Open stops before mounting cards if the selected image has an existing
 save but no detected cartridge save hardware, or if its save has the wrong
@@ -358,8 +363,9 @@ The load stays paused and refuses to replace changed or uncommitted cartridge
 or Controller Pak progress. Even with identical save bytes, a load is
 blocked if it would discard, introduce or change an EEPROM write or a
 FlashRAM program or erase operation already accepted by the cartridge.
-A load also needs the same cartridge clock control and block 1; the
-clock's time goes back with the state.
+A load also needs the same cartridge clock control and block 1. The
+clock's time goes back with the state, and the clock file keeps that time
+when the session ends.
 Resume to let a live operation finish. Save a new temporary state to keep
 the resulting progress. This check starts when the save device accepts the
 operation. Earlier bus transfers and command setup rewind with gameplay.

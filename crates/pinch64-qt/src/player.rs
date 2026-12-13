@@ -1647,8 +1647,9 @@ impl Active {
         if self.save_blocked {
             return StateResult::SavePending;
         }
-        // A cartridge clock's control and block 1 are progress; its time
-        // may go back with the state, as on a console.
+        // A cartridge clock's control and block 1 are progress. Its time
+        // goes back with the state, and the file keeps that time when the
+        // session ends; libretro's save protection refuses any difference.
         let steady = |clock: Option<pinch64_core::CartridgeClock>| {
             clock.map(|clock| (clock.control, clock.block1))
         };

@@ -33,9 +33,12 @@ pub(crate) struct Progress {
     profile: PathBuf,
     cartridge: Option<SaveFile>,
     /// For a cartridge with a Joybus clock, its file in the ares layout
-    /// (`pinch64_host::cartridge_clock`). Its conflicts and write failures
-    /// count as the cartridge's (slot 0).
+    /// (`pinch64_host::cartridge_clock`). A conflict or write failure is
+    /// logged and retried, but does not block the session: losing it loses
+    /// only time since the last write, never cartridge or Pak progress.
     clock: Option<SaveFile>,
+    /// The last clock write failed; log again only after a success.
+    clock_failed: bool,
     controller_paks: [Option<MountedCard>; PORTS],
 }
 
@@ -351,18 +354,25 @@ impl Progress {
             .transpose()?;
         let clock = clock_paths
             .map(|paths| {
-                let file = SaveFile::open(paths, CLOCK_FILE_BYTES)
-                    .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
-                if file
+                SaveFile::open(paths, CLOCK_FILE_BYTES)
+                    .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))
+            })
+            .transpose()?
+            .filter(|file| {
+                // Leave a file of another length untouched: the clock then
+                // counts guest time from its default, unsaved.
+                let fits = file
                     .committed
                     .as_ref()
-                    .is_some_and(|bytes| bytes.len() != CLOCK_FILE_BYTES)
-                {
-                    return Err(Problem::SaveSize);
+                    .is_none_or(|bytes| bytes.len() == CLOCK_FILE_BYTES);
+                if !fits {
+                    report_error!(
+                        "cartridge clock {} is not {CLOCK_FILE_BYTES} bytes; it is not used or written",
+                        file.path.display()
+                    );
                 }
-                Ok(file)
-            })
-            .transpose()?;
+                fits
+            });
         let mut controller_paks: [_; PORTS] = Default::default();
         let mut accessories: [_; PORTS] = Default::default();
         for (port, (pak, paths)) in paks.into_iter().zip(pak_paths).enumerate() {
@@ -415,7 +425,7 @@ impl Progress {
         if let Some(file) = &clock {
             // A missing file starts at local time; the first sync writes it.
             let mounted = cartridge_clock::mount(file.committed.as_deref(), Some(WallClock::now()))
-                .map_err(|_| Problem::SaveSize)?;
+                .expect("the clock file has its length");
             if !session.set_cartridge_clock(mounted) {
                 return Err(Problem::Boot);
             }
@@ -427,6 +437,7 @@ impl Progress {
                 profile: profile.to_owned(),
                 cartridge,
                 clock,
+                clock_failed: false,
                 controller_paks,
             },
         ))
@@ -635,9 +646,10 @@ impl Progress {
     }
 
     /// Write each medium the guest changed. A cartridge clock's file is
-    /// written when the guest changes its control or block 1, or when none
-    /// exists yet; its time counts on with the wall clock between writes, so
-    /// [`Self::sync_closing`] writes it once more when the session ends.
+    /// written when the guest changes its control or block 1, when none
+    /// exists yet, or to retry a failure; its time counts on with the wall
+    /// clock between writes, so [`Self::sync_closing`] writes it once more
+    /// when the session ends. Clock failures are logged, not returned.
     pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), SyncFailure> {
         self.sync_with(session, false)
     }
@@ -669,7 +681,18 @@ impl Progress {
             save(0, file, session.save());
         }
         if let Some(file) = &mut self.clock {
-            save(0, file, clock_file.as_ref().map(|bytes| bytes.as_slice()));
+            match file.sync(clock_file.as_ref().map(|bytes| bytes.as_slice())) {
+                Ok(()) => self.clock_failed = false,
+                Err(error) => {
+                    if !self.clock_failed {
+                        report_error!(
+                            "write cartridge clock {}: {error:?}; retrying",
+                            file.path.display()
+                        );
+                    }
+                    self.clock_failed = true;
+                }
+            }
         }
         for (port, mounted) in self.controller_paks.iter_mut().enumerate() {
             if let Some(MountedCard { index, file }) = mounted {
@@ -2039,8 +2062,10 @@ mod tests {
         let written = u64::from_be_bytes(first[24..].try_into().unwrap());
         assert!((before..=after).contains(&written));
 
-        // Time alone does not rewrite it; a guest change to block 1 does.
+        // Time alone does not rewrite it, however far the guest's clock
+        // has counted; a guest change to block 1 does.
         std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(session.set_cartridge_clock(clock.advanced(5)));
         progress.sync(&session).unwrap();
         assert_eq!(fs::read(&path).unwrap(), first);
         let changed = pinch64_core::CartridgeClock {
@@ -2101,15 +2126,55 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_file_of_the_wrong_size_does_not_boot() {
+    fn a_clock_file_of_the_wrong_size_is_left_alone() {
         let scratch = scratch("clock-size");
         let (game, profile) = clock_game(&scratch);
         let path = clock_path(&profile, &game);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, [0; 31]).unwrap();
-        assert_eq!(
-            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).err(),
-            Some(Problem::SaveSize)
-        );
+        fs::write(&path, [7; 31]).unwrap();
+        let (session, mut progress) =
+            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        // The clock runs from its default, unsaved.
+        assert_eq!(session.cartridge_clock(), Some(Default::default()));
+        progress.sync_closing(&session).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), [7; 31]);
+    }
+
+    #[test]
+    fn a_clock_file_changed_outside_is_kept_and_does_not_block_the_session() {
+        let scratch = scratch("clock-conflict");
+        let (game, profile) = clock_game(&scratch);
+        let path = clock_path(&profile, &game);
+        let (session, mut progress) =
+            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        progress.sync(&session).unwrap();
+        let outside = cartridge_clock::file(&stopped_clock(), 1);
+        fs::write(&path, outside).unwrap();
+        progress.recheck_published();
+        progress.sync(&session).unwrap();
+        progress.sync_closing(&session).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), outside);
+    }
+
+    #[test]
+    fn a_cartridge_save_and_clock_each_keep_their_file_and_lock() {
+        let scratch = scratch("clock-and-save");
+        let game = scratch.0.join("game.z64");
+        // 32 KiB SRAM and a clock, as on the Dobutsu no Mori board.
+        fs::write(&game, cartridge_bytes(0x31)).unwrap();
+        let profile = scratch.0.join("profile");
+        let (mut session, mut progress) =
+            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        let sram = vec![0x5a; 32 * 1024];
+        session
+            .reset_with_media(Some(sram.clone().into_boxed_slice()), None)
+            .unwrap();
+        progress.sync_closing(&session).unwrap();
+        let save = progress.cartridge.as_ref().unwrap().path.clone();
+        let clock = clock_path(&profile, &game);
+        assert_eq!(fs::read(&save).unwrap(), sram);
+        assert_eq!(fs::read(&clock).unwrap().len(), CLOCK_FILE_BYTES);
+        assert!(save.with_extension("lock").exists());
+        assert!(clock.with_extension("rtc.lock").exists());
     }
 }
