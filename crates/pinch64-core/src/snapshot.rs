@@ -52,8 +52,14 @@ fn take_digest(field: &[u8]) -> Result<Option<[u8; 32]>, SnapshotError> {
     }
 }
 
-pub(crate) fn encode<T: serde::Serialize>(identity: &Identity, state: &T) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(HEADER_BYTES);
+/// Encode `state`; `payload_hint` is the expected payload size, which saves
+/// reallocating a large buffer while it grows.
+pub(crate) fn encode<T: serde::Serialize>(
+    identity: &Identity,
+    state: &T,
+    payload_hint: usize,
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(HEADER_BYTES + payload_hint + TRAILER_BYTES);
     bytes.extend_from_slice(TAG);
     bytes.extend_from_slice(&SCHEMA);
     put_digest(&mut bytes, identity.cartridge);

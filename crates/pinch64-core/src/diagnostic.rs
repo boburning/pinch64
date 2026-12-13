@@ -171,7 +171,9 @@ impl Snapshot {
                 .as_ref()
                 .map(|rom| Sha256::digest(&rom[..]).into()),
         };
-        crate::snapshot::encode(&identity, &Encoded(self))
+        // RDRAM and its hidden bits dominate; the rest is far below 1 MiB.
+        let hint = self.ram.len() + self.ram.len() / 2 + (1 << 20);
+        crate::snapshot::encode(&identity, &Encoded(self), hint)
     }
 
     /// Decode bytes from [`Snapshot::to_bytes`] for `machine`, which must hold
@@ -182,7 +184,7 @@ impl Snapshot {
     ///
     /// The machine's parts, buffer sizes and save board are checked against
     /// `machine`. Values inside them are trusted to come from this build's
-    /// encoder: the trailer digest detects damage, not crafted bytes.
+    /// encoder: the CRC-32 trailer detects damage, not crafted bytes.
     pub fn from_bytes(bytes: &[u8], machine: &Machine) -> Result<Self, SnapshotError> {
         let (identity, Decoded(mut snapshot)) = crate::snapshot::decode(bytes)?;
         let current = crate::snapshot::Identity {
@@ -195,8 +197,14 @@ impl Snapshot {
         if identity != current || snapshot.ram.len() != machine.ram.len() {
             return Err(SnapshotError::Incompatible);
         }
-        let ri_decoded = snapshot.ri.as_mut().is_none_or(RdramInterface::decoded);
-        if !ri_decoded || !snapshot.shaped_like(machine) {
+        // Rebuild the RI's derived decode before anything reads it; this
+        // also refuses chains no machine has.
+        if let Some(ri) = &mut snapshot.ri
+            && !ri.finish_decode()
+        {
+            return Err(SnapshotError::InvalidState);
+        }
+        if !snapshot.shaped_like(machine) {
             return Err(SnapshotError::InvalidState);
         }
         if let (Some(saved), Some(live)) = (&mut snapshot.cartridge_si, &machine.cartridge_si)
@@ -243,6 +251,8 @@ impl Snapshot {
                     machine.cartridge_si.as_ref(),
                     machine.cartridge_save.as_ref(),
                 )
+            // The RI chain must match RDRAM; its size alone was checked
+            // while finishing the decode.
             && match (&self.ri, &machine.ri) {
                 (Some(saved), Some(live)) => saved.installed_bytes() == live.installed_bytes(),
                 _ => true,

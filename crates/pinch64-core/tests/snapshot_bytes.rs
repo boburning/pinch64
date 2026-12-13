@@ -4,8 +4,8 @@
 //! machine that produced it, and unusable bytes leave the machine alone.
 
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunRequest, Snapshot, SnapshotError,
-    VirtualAddress,
+    CartridgeImage, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunRequest, Snapshot,
+    SnapshotError, VirtualAddress,
 };
 
 const PAYLOAD_END: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2410);
@@ -119,45 +119,77 @@ fn unusable_bytes_are_refused_and_leave_the_machine_unchanged() {
     assert_eq!(target.state_digest(), machine.state_digest());
 }
 
-/// Bytes a checkpoint changes between nearby steps of the boot: device and
-/// processor fields rather than bulk memory.
-fn changing_positions(states: &[Vec<u8>]) -> Vec<usize> {
-    let first = &states[0];
-    (0..first.len())
-        .filter(|&i| states.iter().any(|state| state[i] != first[i]))
-        .collect()
+/// The checkpoint bytes `checkpoints` takes, one run of `budget`
+/// instructions apart, after the first boot step.
+fn checkpoints(count: usize, budget: u64, mut keep: impl FnMut(&[u8]) -> bool) -> Vec<Vec<u8>> {
+    let mut machine = Machine::start_cartridge_ipl3(aplib_cartridge()).unwrap();
+    step(&mut machine);
+    let mut kept = Vec::new();
+    for _ in 0..count {
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: budget,
+            event_at: None,
+        });
+        let bytes = machine.snapshot().to_bytes();
+        if keep(&bytes) {
+            kept.push(bytes);
+        }
+    }
+    kept
+}
+
+/// The byte range of the first Postcard byte string of `length` bytes at or
+/// after `from`: its varint length prefix, then the bytes.
+fn byte_string(bytes: &[u8], from: usize, length: usize) -> std::ops::Range<usize> {
+    let mut prefix = Vec::new();
+    let mut rest = length;
+    while rest >= 0x80 {
+        prefix.push(rest as u8 | 0x80);
+        rest >>= 7;
+    }
+    prefix.push(rest as u8);
+    let start = from
+        + bytes[from..]
+            .windows(prefix.len())
+            .position(|window| window == prefix)
+            .expect("byte string prefix")
+        + prefix.len();
+    start..start + length
 }
 
 #[test]
-fn crafted_fields_behind_a_valid_trailer_never_panic() {
-    let mut machine = Machine::start_cartridge_ipl3(aplib_cartridge()).unwrap();
-    step(&mut machine);
-    let mut states = Vec::new();
-    for _ in 0..40 {
-        machine.run(RunRequest {
-            stop_at: None,
-            instruction_budget: 1_500,
-            event_at: None,
-        });
-        states.push(machine.snapshot().to_bytes());
-    }
-    // Postcard's variable-length integers move later fields, so compare
-    // only checkpoints of one length.
-    let length = (states.iter().map(Vec::len))
-        .max_by_key(|&length| states.iter().filter(|state| state.len() == length).count())
-        .unwrap();
-    states.retain(|state| state.len() == length);
+fn mutated_machine_fields_behind_a_valid_trailer_decode_restore_and_run() {
+    const COUNT: usize = 40;
+    const BUDGET: u64 = 1_500;
+    // Postcard's variable-length integers move later fields, so compare only
+    // checkpoints of the most common length. The run is deterministic, so a
+    // second pass keeps just those few instead of every 6 MB checkpoint.
+    let mut lengths = std::collections::BTreeMap::<usize, usize>::new();
+    checkpoints(COUNT, BUDGET, |bytes| {
+        *lengths.entry(bytes.len()).or_default() += 1;
+        false
+    });
+    let (&length, _) = lengths.iter().max_by_key(|&(_, count)| count).unwrap();
+    let states = checkpoints(COUNT, BUDGET, |bytes| bytes.len() == length);
     assert!(
         states.len() >= 4,
         "{} equal-length checkpoints",
         states.len()
     );
-    let trailer = states[0].len() - 4;
-    let changing: Vec<usize> = changing_positions(&states)
-        .into_iter()
-        .filter(|&i| i < trailer)
+
+    // Skip RDRAM and its hidden bits: the decoder trusts their contents, and
+    // the fields between and after them are the ones it must not panic on.
+    const HEADER: usize = 20 + 32 + 2 * 33 + 8;
+    let ram = byte_string(&states[0], HEADER, 4 << 20);
+    let hidden = byte_string(&states[0], ram.end, 2 << 20);
+    let trailer = length - 4;
+    let first = &states[0];
+    let fields: Vec<usize> = (HEADER..trailer)
+        .filter(|i| !ram.contains(i) && !hidden.contains(i))
+        .filter(|&i| states.iter().any(|state| state[i] != first[i]))
         .collect();
-    assert!(changing.len() > 50, "{} changing bytes", changing.len());
+    assert!(fields.len() > 20, "{} changing field bytes", fields.len());
 
     // A fixed xorshift sequence keeps the cases reproducible.
     let mut seed = 0x1234_5678_9abc_def0_u64;
@@ -171,7 +203,7 @@ fn crafted_fields_behind_a_valid_trailer_never_panic() {
     for case in 0..64 {
         let mut bytes = states[case % states.len()].clone();
         for _ in 0..=next() % 3 {
-            let position = changing[next() as usize % changing.len()];
+            let position = fields[next() as usize % fields.len()];
             bytes[position] = match next() % 3 {
                 0 => bytes[position] ^ (1 << (next() % 8)),
                 1 => 0xff,
@@ -182,15 +214,17 @@ fn crafted_fields_behind_a_valid_trailer_never_panic() {
         bytes[trailer..].copy_from_slice(&crc.to_le_bytes());
 
         let mut target = Machine::start_cartridge_ipl3(aplib_cartridge()).unwrap();
-        // Accepted values are trusted, so the only requirement is that
-        // decoding, restoring and running on stay free of panics.
+        // D31 trusts accepted values, so some crafted values can still stop
+        // or abort the core; these changes to fields a boot already varies
+        // must decode, restore and run on without a panic.
         match Snapshot::from_bytes(&bytes, &target) {
             Ok(snapshot) => {
                 target.restore(&snapshot);
+                let now = target.observe_cpu().time.ticks();
                 target.run(RunRequest {
                     stop_at: None,
                     instruction_budget: 20_000,
-                    event_at: None,
+                    event_at: Some(GuestTime::from_ticks(now.saturating_add(200_000))),
                 });
                 accepted += 1;
             }

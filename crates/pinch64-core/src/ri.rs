@@ -274,7 +274,7 @@ pub(crate) struct RdramInterface {
     /// The chip decode that [`Self::memory_map`] reports, derived from the
     /// fields above whenever a method changes them. Every CPU memory access
     /// needs it, and the chips change only through rare RI programming.
-    /// Not persisted: [`Self::decoded`] derives it again.
+    /// Not persisted: [`Self::finish_decode`] derives it again.
     #[serde(skip)]
     decode: ChipDecode,
 }
@@ -318,9 +318,9 @@ impl RdramInterface {
         self.refresh_decode();
     }
 
-    /// Finish decoded snapshot state: whether its chain is a supported size,
-    /// after deriving the chip decode the snapshot does not persist.
-    pub(crate) fn decoded(&mut self) -> bool {
+    /// Finish decoded snapshot state: refuse a chain of an unsupported size,
+    /// then derive the chip decode the snapshot does not persist.
+    pub(crate) fn finish_decode(&mut self) -> bool {
         if ![BASE_CHIPS, MAX_CHIPS].contains(&self.installed) {
             return false;
         }
@@ -703,11 +703,13 @@ mod tests {
         let bytes = postcard::to_allocvec(&ri).unwrap();
         let mut decoded: RdramInterface = postcard::from_bytes(&bytes).unwrap();
         assert!(!decoded.decode_is_current());
-        assert!(decoded.decoded());
+        assert!(decoded.finish_decode());
         assert!(decoded.decode_is_current());
 
-        decoded.installed = 3;
-        assert!(!decoded.decoded());
+        for installed in [0, 3, MAX_CHIPS + 1, usize::MAX] {
+            decoded.installed = installed;
+            assert!(!decoded.finish_decode(), "{installed} chips");
+        }
     }
 
     fn chips(selected: [Option<u32>; MAX_CHIPS], current: [u8; MAX_CHIPS]) -> RdramMap {

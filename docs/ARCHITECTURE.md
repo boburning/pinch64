@@ -2538,7 +2538,8 @@ preceding bytes. The payload is serialized in place after the header, so
 encoding copies the state once.
 The payload is every snapshot field in Serde's derived layout, encoded by
 Postcard, except the shared ROM, the PIF ROM, Transfer Pak Game Boy ROMs (named
-by their digests) and the AI's memoized sample deadline. A crate-private
+by their digests), the AI's memoized sample deadline, the RI chip decode and
+the TLB's recent lookups. A crate-private
 remote derive keeps the snapshot's encoding out of the public API; small value
 types inside it, such as addresses, CPU observations and controller state,
 expose their Serde derives. The layout follows
@@ -2549,10 +2550,10 @@ ROM, mounted Game Boy ROMs and RDRAM size and the same machine parts, buffer
 sizes and save board. It refuses truncated, extended or corrupt bytes, and
 builds the snapshot before anything is restored. Values inside the parts are
 trusted to come from this build's encoder: the trailer detects damage, not
-crafted bytes. Caches derived from other fields (the RI chip decode, the TLB's
-recent lookups) are not persisted but rebuilt after decoding, so a state
-cannot carry a cache that disagrees with its source, and an RI chain of
-another size than the restoring machine's is refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own
+crafted bytes. The RI chip decode is derived again after decoding and the TLB's
+recent lookups start empty, so a state cannot carry a cache that disagrees with
+its source; an RI chain of another size than the restoring machine's is
+refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own
 tag, launch hardware and renderer continuation, and accepts trailing zero
 padding for libretro buffers. Its tag changes when that envelope or the
 continuation's meaning changes, which the core fingerprint does not cover.
