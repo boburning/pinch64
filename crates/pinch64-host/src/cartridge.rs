@@ -17,7 +17,8 @@ use sha2::{Digest, Sha256};
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage, CartridgeImageError,
     ControllerState, ExceptionRegisters, ExecutionExit, ExpansionPakError, GameBoyCartridge,
-    Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Snapshot, SnapshotError,
+    Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Sc64AttachError, SdCardImage,
+    Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -839,7 +840,12 @@ impl CartridgeSession {
         // The battery-backed clock keeps counting across a reset.
         let clock = self.machine.cartridge_clock();
         let image = Arc::clone(self.image());
-        self.machine = Self::start(image, save, self.hardware, accessory)?;
+        let mut machine = Self::start(image, save, self.hardware, accessory)?;
+        // The SD card keeps what the guest wrote to it.
+        machine
+            .carry_sc64_from(&self.machine)
+            .expect("a fresh machine with a cartridge takes the board");
+        self.machine = machine;
         if let Some(clock) = clock {
             let accepted = self.machine.set_cartridge_clock(clock);
             assert!(
@@ -1138,6 +1144,14 @@ impl CartridgeSession {
     /// Drain the IS-Viewer text sent so far. Empty without the board.
     pub fn take_is_viewer_output(&mut self) -> IsViewerOutput {
         self.machine.take_is_viewer_output()
+    }
+
+    /// Attach a SummerCart64 board with `card`, or an empty SD slot, before
+    /// the first field. The board and the card's written sectors stay across
+    /// resets. Snapshots name the card by its image digest, so they restore
+    /// only into a session with the same card image.
+    pub fn attach_sd_card(&mut self, card: Option<SdCardImage>) -> Result<(), Sc64AttachError> {
+        self.machine.attach_sc64(card)
     }
 
     /// The console hardware chosen at boot.

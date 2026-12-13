@@ -85,6 +85,10 @@ pub struct RunOptions<'a> {
     pub until_output: Option<&'a str>,
     /// A per-field controller script for ports 1–4, in the desktop's format.
     pub input: Option<&'a Path>,
+    /// A raw SD card image for an attached SummerCart64 board.
+    pub sd_card: Option<&'a Path>,
+    /// A new file for the SD card image with the guest's writes applied.
+    pub sd_card_out: Option<&'a Path>,
     pub format: Format,
 }
 
@@ -329,6 +333,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.save.map(|p| ("--save", p)),
         Some(("cartridge image", options.image)),
         options.input.map(|p| ("--input", p)),
+        options.sd_card.map(|p| ("--sd-card", p)),
     ]
     .into_iter()
     .flatten()
@@ -337,6 +342,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let outputs: Vec<_> = [
         options.save_out.map(|p| ("--save-out", p)),
         options.scanout.map(|p| ("--scanout", p.as_path())),
+        options.sd_card_out.map(|p| ("--sd-card-out", p)),
     ]
     .into_iter()
     .flatten()
@@ -344,6 +350,21 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     .collect();
     pinch64_host::check_output_paths(&inputs, &outputs)
         .inspect_err(|_| failed(StartupStage::OutputPaths))?;
+    if let Some(out) = options.sd_card_out
+        && out.symlink_metadata().is_ok()
+    {
+        failed(StartupStage::OutputPaths);
+        return Err(format!(
+            "--sd-card-out: {} already exists; name a new file",
+            out.display()
+        ));
+    }
+    let sd_card = match options.sd_card {
+        Some(path) => {
+            Some(crate::sd_card::read(path).inspect_err(|_| failed(StartupStage::ReadImage))?)
+        }
+        None => None,
+    };
     let bytes = crate::case::read_bounded(
         options.image,
         pinch64_core::CARTRIDGE_ROM_MAX_BYTES as u64,
@@ -369,6 +390,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         CartridgeSession::boot_with_accessory(bytes, save, options.hardware, accessories[0].take())
             .inspect_err(|_| failed(StartupStage::Boot))
             .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    if options.sd_card.is_some() {
+        session
+            .attach_sd_card(sd_card)
+            .expect("a freshly booted cartridge session takes the board");
+    }
     for (port, accessory) in accessories.into_iter().enumerate().skip(1) {
         if accessory.is_some() {
             assert!(
@@ -397,6 +423,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 &mut start,
                 options.fields,
                 options.hardware,
+                options.sd_card.is_some(),
             )
             .map(|(script, clock)| {
                 // A recorded clock replaces the default before any field.
@@ -639,6 +666,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
 
+    let sd_card_report = if options.sd_card.is_some() {
+        match crate::sd_card::report(session.machine(), options.sd_card_out) {
+            Ok(report) => Some(report),
+            Err(error) => {
+                problems.push(error);
+                None
+            }
+        }
+    } else {
+        None
+    };
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
     let state_digest = lower_hex(&session.machine().state_digest());
     // A halted session runs no further, so the machine is where it stopped.
@@ -783,6 +821,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if options.hardware.expansion_pak {
                 println!("Expansion Pak installed");
             }
+            if let Some(card) = &sd_card_report {
+                println!("SD card written sectors {}", card.written_sectors);
+                println!("SD card SHA-256 {}", card.sha256);
+            }
             if options.hardware.is_viewer {
                 println!("IS-Viewer bytes {}", output.bytes.len());
                 println!("IS-Viewer dropped {}", output.dropped);
@@ -846,6 +888,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 json["execution"] = crate::result::native_execution(cpu.stats());
+            }
+            if let Some(card) = &sd_card_report {
+                json["sd_card"] = serde_json::json!({
+                    "written_sectors": card.written_sectors,
+                    "sha256": card.sha256,
+                });
             }
             if options.hardware.is_viewer {
                 json["is_viewer"] = serde_json::json!({
@@ -957,6 +1005,7 @@ fn load_script(
     start: &mut Start,
     fields: u32,
     hardware: LaunchHardware,
+    sd_card: bool,
 ) -> Result<(Script, Option<pinch64_core::CartridgeClock>), String> {
     let bytes = crate::case::read_bounded(path, INPUT_READ_LIMIT, "input script")
         .map_err(|error| error.to_string())?;
@@ -971,6 +1020,12 @@ fn load_script(
     if script.start().is_some() && hardware.is_viewer {
         return Err(format!(
             "{}: the input script declares a start without IS-Viewer; omit --is-viewer to replay it",
+            path.display()
+        ));
+    }
+    if script.start().is_some() && sd_card {
+        return Err(format!(
+            "{}: the input script declares a start without a SummerCart64; omit --sd-card to replay it",
             path.display()
         ));
     }

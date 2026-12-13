@@ -404,8 +404,10 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
   --sd-card-out card-after.img --until-output "done"
 ```
 
-`cartridge run` takes the same `--expansion-pak` and `--is-viewer` launch
-hardware, but not yet the SD card; see
+`cartridge run` takes the same `--expansion-pak`, `--is-viewer`,
+`--sd-card` and `--sd-card-out` launch hardware and reports `sd_card` the
+same way. An input script that declares a start describes a console without
+the board, so `--sd-card` refuses it; see
 [Headless cartridge field runs](#headless-cartridge-field-runs).
 
 The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`

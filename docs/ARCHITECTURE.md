@@ -1472,9 +1472,12 @@ The card image is read-only media. The machine keeps each sector the guest
 writes that differs from the image, and snapshots carry those sectors and
 name the image by its SHA-256; decoding a snapshot requires the same
 image, and an in-memory snapshot carries the image like the cartridge. A host
-exports the image with the written sectors applied as a new file. Only
-headless `cartridge boot` attaches the board so far, and no host keeps it
-across a reset.
+exports the image with the written sectors applied as a new file. The host cartridge session attaches the board at launch and keeps it, and
+the card's written sectors, across a reset: a reset is a power cycle, so
+the board starts locked with its card uninitialized while the card keeps
+its contents. A restored state brings back the card contents it was taken
+with. Headless `cartridge boot` and `cartridge run` attach it so far; the
+players do not yet.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI

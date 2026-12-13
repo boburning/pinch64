@@ -452,6 +452,55 @@ fn cartridge_boot_writes_the_guest_sd_card_sectors_to_a_new_image() {
     ]);
     assert_eq!(replace_input.status.code(), Some(1));
     assert_eq!(std::fs::read(&card).unwrap(), vec![0xa5; 4 * 512]);
+
+    // A field run attaches the same board.
+    let run_out = dir.join("card-run-out.img");
+    let _ = std::fs::remove_file(&run_out);
+    let run = |extra: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "run"])
+            .arg(&image)
+            .args(["--fields", "2", "--format", "json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let written = run(&[
+        "--sd-card".as_ref(),
+        card.as_os_str(),
+        "--sd-card-out".as_ref(),
+        run_out.as_os_str(),
+    ]);
+    assert!(written.status.success(), "{written:?}");
+    let report: serde_json::Value = serde_json::from_slice(&written.stdout).unwrap();
+    assert_eq!(report["sd_card"]["written_sectors"], 1);
+    assert_eq!(std::fs::read(&run_out).unwrap(), expected);
+    let again = run(&[
+        "--sd-card".as_ref(),
+        card.as_os_str(),
+        "--sd-card-out".as_ref(),
+        run_out.as_os_str(),
+    ]);
+    assert_eq!(again.status.code(), Some(1));
+    // A script that declares a start describes a console without the board.
+    let script = dir.join("start.script");
+    let sha = report["cartridge_sha256"].as_str().unwrap();
+    std::fs::write(
+        &script,
+        format!("program {sha}\nstart boot\n0 0x0000 0 0\nend 2\n"),
+    )
+    .unwrap();
+    let declared = run(&[
+        "--sd-card".as_ref(),
+        card.as_os_str(),
+        "--input".as_ref(),
+        script.as_os_str(),
+    ]);
+    assert_eq!(declared.status.code(), Some(1), "{declared:?}");
+    assert!(
+        String::from_utf8_lossy(&declared.stderr).contains("omit --sd-card"),
+        "{declared:?}"
+    );
 }
 
 #[test]

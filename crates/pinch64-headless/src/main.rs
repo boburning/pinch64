@@ -166,6 +166,15 @@ enum CartridgeAction {
         save_out: Option<PathBuf>,
         #[command(flatten)]
         paks: Box<run::PakOptions>,
+        /// Attach a SummerCart64 board with this raw disk image in its SD
+        /// slot. The file is only read; guest writes stay in the session,
+        /// across resets. A script that declares a start excludes it.
+        #[arg(long, value_name = "FILE")]
+        sd_card: Option<PathBuf>,
+        /// After the run, write the SD card image with the guest's writes
+        /// applied to this new file, whatever ended the run.
+        #[arg(long, value_name = "FILE", requires = "sd_card")]
+        sd_card_out: Option<PathBuf>,
         /// Replay this per-field controller script, in the desktop's
         /// `--input` format, for controllers 1–4. Without it every request
         /// holds controller 1 at rest and ports 2–4 empty. A script that
@@ -310,6 +319,8 @@ fn main() -> ExitCode {
                     is_viewer,
                     until_output,
                     input,
+                    sd_card,
+                    sd_card_out,
                     format,
                 } => run::run(&run::RunOptions {
                     image: &image,
@@ -333,6 +344,8 @@ fn main() -> ExitCode {
                     },
                     until_output: until_output.as_deref(),
                     input: input.as_deref(),
+                    sd_card: sd_card.as_deref(),
+                    sd_card_out: sd_card_out.as_deref(),
                     format,
                 }),
             };

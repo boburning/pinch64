@@ -905,6 +905,25 @@ impl crate::Machine {
         Ok(())
     }
 
+    /// Attach a SummerCart64 board like `previous`'s to this cold machine,
+    /// with the same card image and the sectors the guest wrote to it, as
+    /// the card keeps its contents across a power cycle. The board itself
+    /// starts locked with its card uninitialized. Returns `Ok(false)` and
+    /// attaches nothing when `previous` has no board.
+    pub fn carry_sc64_from(&mut self, previous: &Self) -> Result<bool, Sc64AttachError> {
+        let Some(board) = &previous.sc64 else {
+            return Ok(false);
+        };
+        self.attach_sc64(board.card_image().cloned())?;
+        if let (Some(new), Some(old)) = (
+            self.sc64.as_mut().and_then(|board| board.card.as_mut()),
+            board.card.as_ref(),
+        ) {
+            new.written.clone_from(&old.written);
+        }
+        Ok(true)
+    }
+
     /// The SD card image in an attached SummerCart64 board, as mounted.
     pub fn sd_card_image(&self) -> Option<&SdCardImage> {
         self.sc64.as_ref().and_then(Sc64::card_image)
