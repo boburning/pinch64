@@ -1,0 +1,48 @@
+name: Windows libretro package
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/windows-libretro.yml"
+      - "tools/package/*.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-libretro-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    name: Rebuild and load the Windows x64 core
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out the tested source and renderer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Fetch locked crates for offline license inventory
+        run: cargo fetch --locked
+      - name: Test the packaging helpers
+        run: python -I -B -m unittest discover -s tools/package
+      - name: Build twice in different paths and verify identical archives
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 -vcvars_ver=14.44 || exit /b 1
+          set "PATH=%ProgramFiles%\LLVM\bin;%PATH%"
+          clang-cl --version || exit /b 1
+          lld-link --version || exit /b 1
+          python -I tools/package/libretro.py --out "%RUNNER_TEMP%\package" --verify
+      - name: Load the extracted DLL outside the build environment
+        run: |
+          $archives = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/package" -Filter *.zip)
+          if ($archives.Count -ne 1) { throw "Expected one archive" }
+          python -I tools/package/check_libretro.py $archives[0].FullName
