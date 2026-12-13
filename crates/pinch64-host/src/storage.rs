@@ -292,11 +292,25 @@ pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErro
 /// always revalidated before removal, even for a remembered path.
 #[derive(Default)]
 pub struct SaveHistory {
+    protected: Option<PathBuf>,
     last: Option<PathBuf>,
     older: Option<PathBuf>,
 }
 
 impl SaveHistory {
+    /// Keep the existing file's recovery copy for this mount. A single guest
+    /// save can span many publications, including deletion of the old note.
+    /// The first replacement still creates and validates the copy as usual.
+    pub fn for_mounted_card(path: &Path, original: &[u8]) -> Self {
+        Self {
+            protected: Some(
+                path.with_added_extension("previous")
+                    .join(previous_save_name(original)),
+            ),
+            ..Self::default()
+        }
+    }
+
     /// Replace profile progress while retaining the supplied, previously confirmed
     /// raw bytes. The caller owns the profile and checks the destination under its
     /// publication lock. Pass None when there is no prior file to preserve.
@@ -341,7 +355,13 @@ impl SaveHistory {
         result: &Result<(), WriteStateError>,
     ) {
         self.older = match result {
-            Ok(()) => prune_previous(&copy, size, self.last.take(), self.older.take()),
+            Ok(()) => prune_previous(
+                &copy,
+                size,
+                self.last.take(),
+                self.older.take(),
+                self.protected.as_deref(),
+            ),
             // Rename succeeded. Remember the new order even if the caller
             // retries with identical bytes, but never prune on a failed sync.
             Err(WriteStateError::DirectorySync(_)) => self.last.take(),
@@ -413,6 +433,7 @@ fn prune_previous(
     size: usize,
     last: Option<PathBuf>,
     older: Option<PathBuf>,
+    protected: Option<&Path>,
 ) -> Option<PathBuf> {
     // Spend up to two of the 16 checks on known generations. A stable
     // prefix of unrelated entries must not hide every new recovery file.
@@ -446,7 +467,7 @@ fn prune_previous(
         {
             if keep.is_none() {
                 keep = Some(path);
-            } else {
+            } else if Some(path.as_path()) != protected {
                 let _ = fs::remove_file(path);
             }
         }

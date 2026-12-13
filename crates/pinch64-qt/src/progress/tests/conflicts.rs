@@ -296,6 +296,39 @@ fn replacing_a_card_retains_two_raw_generations_across_reopen_and_failed_stage()
 }
 
 #[test]
+fn a_multi_write_save_keeps_the_card_from_mount_until_remount() {
+    let scratch = scratch("mount-history");
+    let paths = || SavePaths::pak(&scratch.0, 0);
+    let path = paths().data;
+    let history = path.with_added_extension("previous");
+    let image = |byte: u8| vec![byte; CONTROLLER_PAK_BYTES];
+    let copy = |byte| history.join(pinch64_host::previous_save_name(&image(byte)));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, image(1)).unwrap();
+    let mut card = SaveFile::open_card(paths()).unwrap();
+    assert!(!history.exists());
+    for byte in 2..=7 {
+        card.sync(Some(&image(byte))).unwrap();
+        assert_eq!(fs::read(copy(1)).unwrap(), image(1));
+    }
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 3);
+    assert_eq!(fs::read(copy(5)).unwrap(), image(5));
+    assert_eq!(fs::read(copy(6)).unwrap(), image(6));
+    drop(card);
+
+    let mut card = SaveFile::open_card(paths()).unwrap();
+    for byte in 8..=11 {
+        card.sync(Some(&image(byte))).unwrap();
+    }
+    assert!(!copy(1).exists());
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 3);
+    for byte in [7, 9, 10] {
+        assert_eq!(fs::read(copy(byte)).unwrap(), image(byte));
+    }
+    assert_eq!(fs::read(path).unwrap(), image(11));
+}
+
+#[test]
 fn card_history_rotates_after_reusing_earlier_bytes() {
     let scratch = scratch("reused-card-bytes");
     let paths = SavePaths::pak(&scratch.0, 0);
