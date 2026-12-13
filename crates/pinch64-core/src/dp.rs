@@ -1495,10 +1495,6 @@ impl DpcBus<'_> {
 
 impl crate::rsp::DpcPort for DpcBus<'_> {
     fn read(&mut self, register: u32) -> Option<u32> {
-        // The interface documentation only qualifies DPC_CLOCK as an RSP counter.
-        if matches!(register, 0x14 | 0x18 | 0x1c) {
-            return None;
-        }
         self.dp.as_ref()?.read(register, self.time)
     }
 
