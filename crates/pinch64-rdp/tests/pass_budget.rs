@@ -104,7 +104,7 @@ const SIDE: u32 = 32;
 /// boundary it reloads depth from the filled color, so the output depends on
 /// where passes end. A pass on another image comes first, so a budget of 1
 /// is reached before the aliased pass starts. Returns the pixel at (10, 10).
-fn aliased_pass(budget: Option<u64>, split: bool) -> u16 {
+fn aliased_pass(budget: Option<u64>, split: bool, pause: bool) -> u16 {
     let mut rdp = renderer();
     if let Some(budget) = budget {
         rdp.set_render_pass_budget(budget).unwrap();
@@ -130,9 +130,19 @@ fn aliased_pass(budget: Option<u64>, split: bool) -> u16 {
             [0x3607_c07c, 0],                   // whole image
         ],
     );
+    if pause {
+        // Bring the open pass to 32 primitives, the upstream idle-flush
+        // threshold. Repeating the same fill leaves both images unchanged.
+        submit(&mut rdp, &[[0x3607_c07c, 0]; 31]);
+    }
     // With the ring drained, a rotation decided outside the renderer from
     // a current pass count would land inside the pass that follows.
     rdp.continuation().unwrap();
+    if pause {
+        // Allow the old 500 us timeout to fire. No timing assumption is
+        // needed for the expected output: the pass must stay open.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     if split {
         rdp.rotate_frame_context().unwrap();
     }
@@ -153,9 +163,16 @@ fn aliased_pass(budget: Option<u64>, split: bool) -> u16 {
 
 #[test]
 fn budget_rotation_moves_no_pass_boundary() {
-    let merged = aliased_pass(None, false);
+    let merged = aliased_pass(None, false, false);
     // The case depends on the boundary: a forced rotation, which seals the
     // open pass, changes the pixel.
-    assert_ne!(aliased_pass(None, true), merged);
-    assert_eq!(aliased_pass(Some(1), false), merged);
+    assert_ne!(aliased_pass(None, true, false), merged);
+    assert_eq!(aliased_pass(Some(1), false, false), merged);
+}
+
+#[test]
+fn host_delay_does_not_split_a_pass() {
+    let merged = aliased_pass(None, false, false);
+    assert_ne!(aliased_pass(None, true, true), merged);
+    assert_eq!(aliased_pass(None, false, true), merged);
 }
