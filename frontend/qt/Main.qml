@@ -860,6 +860,7 @@ ApplicationWindow {
                         Label {
                             id: recoveryNotice
                             objectName: "recoveryNotice"
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             visible: window.home && !window.busy && text.length > 0
                             text: window.home ? (window.player.recoveryFeedback || window.player.copyFeedback) : ""

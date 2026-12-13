@@ -67,6 +67,7 @@ enum Recovery {
     Occupied,
     Storage,
     Unconfirmed,
+    InUse,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1809,11 +1810,13 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                             Ok(()) => Recovery::Imported,
                             Err(RecoveryError::Invalid) => Recovery::Invalid,
                             Err(RecoveryError::Occupied) => Recovery::Occupied,
+                            Err(RecoveryError::InUse) => Recovery::InUse,
                             Err(RecoveryError::Storage) => Recovery::Storage,
                             Err(RecoveryError::Unconfirmed) => Recovery::Unconfirmed,
                         };
                     *exchange.output.lock().unwrap() = Output {
                         recovery,
+                        save_digest: image.sha256(),
                         ..Output::default()
                     };
                     continue;

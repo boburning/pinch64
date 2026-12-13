@@ -333,12 +333,14 @@ QString PlayerModel::saveBoard() const
                                  : tr("%1 declared by the game").arg(device);
 }
 
+QString PlayerModel::savePath() const
+{
+    const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
+    return QDir(m_profile).filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest.toHex())));
+}
+
 QString PlayerModel::sessionProblem() const
 {
-    const auto savePath = [this] {
-        const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
-        return QDir(m_profile).filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest.toHex())));
-    };
     if (saveConflict()) {
         QStringList files;
         const QDir profile(m_profile);
@@ -431,7 +433,11 @@ QString PlayerModel::recoveryFeedback() const
     switch (m_view.recovery) {
     case Imported: return tr("Cartridge save imported. Open the game to continue. Controller Paks are imported separately.");
     case InvalidCopy: return tr("Choose the matching game and an unchanged save. Keep the .sav with complete.sha256 or the older complete file or the .raw in its original .sav.previous folder.");
-    case Occupied: return tr("This game already has a save or is in use. End other sessions and move any existing save to a safe place before importing.");
+    case Occupied:
+        return tr("This game already has a file or folder at the save location. Close all players first. "
+                  "If this is your save file, back it up and move it outside the profile before importing.\n%1")
+            .arg(QDir::toNativeSeparators(savePath()));
+    case InUse: return tr("This game’s save is in use. End other sessions and retry the import.");
     case Storage: return tr("Couldn’t import the cartridge save. Check that the profile is writable and supports hard links.");
     case Unconfirmed: return tr("The save was created, but storage confirmation failed. Keep your copy and check the profile before playing.");
     default: return {};
