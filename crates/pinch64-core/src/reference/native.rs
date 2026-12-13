@@ -18,9 +18,9 @@ mod leaf;
 #[derive(Default)]
 pub struct NativeCpu {
     regions: [Option<CachedRegion>; REGION_SLOTS],
-    // Keep four displaced regions across collisions with loops
+    // Keep five displaced regions across collisions with loops
     // that cannot compile. All entries require the same live guards.
-    displaced: [Option<CachedRegion>; 4],
+    displaced: [Option<CachedRegion>; 5],
     stats: NativeCpuStats,
 }
 
@@ -271,10 +271,10 @@ impl Machine {
         let mut stalls = 0;
         let progress = match &region.data {
             RegionData::Fill(fill) => {
-                // The store precedes the branch, so every admitted iteration
+                // All stores precede the branch, so every admitted iteration
                 // pays the entire interlock before reaching its next edge.
                 let cost = if self.cpu_stall.is_some() {
-                    u64::from(crate::cpu_stall::UNCACHED_ACCESS)
+                    u64::from(crate::cpu_stall::UNCACHED_ACCESS) * u64::from(fill.stores)
                 } else {
                     0
                 };

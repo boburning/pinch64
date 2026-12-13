@@ -141,6 +141,63 @@ fn check_linear_stores(machine: &Machine, count: u32) {
 }
 
 #[test]
+fn native_store_runs_charge_each_word_and_leave_partial_iterations_to_reference() {
+    // Six 64-byte fills. The third crosses 0x3000.
+    let mut program = vec![
+        0x3c04_a000,
+        0x3484_2f60,
+        0x2487_0180, // a0 = KSEG1 pointer, a3 = end
+        0x3c05_89ab,
+        0x34a5_4566,
+        0,
+        0,
+        0, // a1 = fill pattern
+    ];
+    program.extend((0..16).map(|i| 0xac85_0000 + 4 * i)); // sw a1, 4*i(a0)
+    program.extend([0x2484_0040, 0x1487_ffee, 0, 0]); // addiu a0,64; bne a0,a3; nop
+    let mut machine = boot_payload(&program);
+    // Let the native request see the first completed backedge.
+    assert_eq!(machine.run(budget(18)).retired, 18);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    // Interrupt the eighth store's interlock in the fourth iteration.
+    let at = machine.cpu.time.ticks() + 1 + 2 * (19 + 16 * 38) + 7 * 39 + 1 + 7;
+    let request = RunRequest {
+        event_at: Some(GuestTime::from_ticks(at)),
+        ..budget(200)
+    };
+    assert_eq!(
+        machine.run_native(request, &mut native),
+        reference.run(request)
+    );
+    assert_eq!(machine.cpu_stall.unwrap().pending, 31);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(native.stats().writes, 16, "{:?}", native.stats());
+    let finish = RunRequest {
+        stop_at: Some(VirtualAddress(LOOP_PC.0 + 19 * 4)),
+        ..budget(200)
+    };
+    assert_eq!(
+        machine.run_native(finish, &mut native),
+        reference.run(finish)
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(native.stats().writes, 48);
+    assert_eq!(native.stats().retired, 3 * 19);
+    assert_eq!(
+        machine.observe_cpu().register(4),
+        Some(0xffff_ffff_a000_30e0)
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x2f60), 384).unwrap(),
+        [0x89, 0xab, 0x45, 0x66].repeat(96)
+    );
+    let mut hidden = [0; 192];
+    assert!(machine.read_hidden_rdram_for_rdp(0x2f60, &mut hidden));
+    assert_eq!(hidden.as_slice(), [3, 0].repeat(96));
+}
+
+#[test]
 fn native_word_fill_matches_uncached_stalls_and_page_crossing() {
     for slot in [0x2084_0004, 0x2484_0004] {
         // ADDI and ADDIU
@@ -209,6 +266,17 @@ fn native_linear_store_rejects_changes_to_the_fill_value_or_pointer() {
     ] {
         let end = VirtualAddress(LOOP_PC.0 + 12);
         assert!(super::decode_loop(&[store, 0x1485_fffe, slot], LOOP_PC, end, cop0).is_none());
+    }
+    for (first, second, step) in [
+        (0xac85_0000, 0xac85_0000, 8), // duplicate destination
+        (0xac85_0000, 0xac85_0008, 8), // gap
+        (0xac85_0000, 0xac86_0004, 8), // different value
+        (0xac84_0000, 0xac84_0004, 8), // value is the pointer
+        (0xac85_0000, 0xac85_0004, 4), // overlapping iterations
+    ] {
+        let words = [first, second, 0x2484_0000 + step, 0x1487_fffc, 0];
+        let end = VirtualAddress(LOOP_PC.0 + 20);
+        assert!(super::decode_loop(&words, LOOP_PC, end, cop0).is_none());
     }
     for change in [
         0x24a5_0001, // addiu a1, a1, 1 (changing value)
@@ -1135,6 +1203,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
     const THIRD_COLLISION: VirtualAddress = VirtualAddress(SECOND.0 + 256);
     const THIRD: VirtualAddress = VirtualAddress(LOOP_PC.0 + 64);
     const FOURTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 96);
+    const FIFTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
     let mut payload = [0; 83];
     payload[8..11].copy_from_slice(&[
         0x256b_0003, // addiu t3, t3, 3
@@ -1149,7 +1218,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
     payload.copy_within(8..11, 16);
     payload.copy_within(40..43, 48);
     payload.copy_within(40..43, 80);
-    for index in [24, 32] {
+    for index in [12, 24, 32] {
         payload.copy_within(8..11, index);
         payload.copy_within(40..43, index + 32);
     }
@@ -1169,11 +1238,13 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
         (VirtualAddress(THIRD.0 + 128), None, 25, 3),
         (FOURTH, None, 15, 4),
         (VirtualAddress(FOURTH.0 + 128), None, 25, 4),
-        (SECOND, None, 15, 4),
-        (THIRD_COLLISION, None, 25, 4),
-        (LOOP_PC, None, 15, 4),
-        (COLLIDING_PC, None, 25, 4),
-        (LOOP_PC, Some(11), 55, 5),
+        (FIFTH, None, 15, 5),
+        (VirtualAddress(FIFTH.0 + 128), None, 25, 5),
+        (SECOND, None, 15, 5),
+        (THIRD_COLLISION, None, 25, 5),
+        (LOOP_PC, None, 15, 5),
+        (COLLIDING_PC, None, 25, 5),
+        (LOOP_PC, Some(11), 55, 6),
     ] {
         for state in [&mut machine, &mut reference] {
             if let Some(immediate) = replacement {
@@ -1205,7 +1276,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
         check_prefix(&machine, finish, u64::MAX, word);
         assert_eq!(machine.state_digest(), reference.state_digest());
         let stats = native.stats();
-        let compiled = [LOOP_PC, SECOND, THIRD, FOURTH].contains(&pc);
+        let compiled = [LOOP_PC, SECOND, THIRD, FOURTH, FIFTH].contains(&pc);
         assert_eq!(stats.entries > before.entries, compiled, "{stats:?}");
         assert_eq!(stats.retired > before.retired, compiled, "{stats:?}");
         assert_eq!(
