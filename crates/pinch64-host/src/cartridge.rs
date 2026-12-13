@@ -414,6 +414,12 @@ impl CartridgeSnapshot {
         self.machine.matches_transfer_pak_saves(&session.machine)
     }
 
+    /// The cartridge clock state included in the checkpoint, or `None`
+    /// without one.
+    pub fn cartridge_clock(&self) -> Option<CartridgeClock> {
+        self.machine.cartridge_clock()
+    }
+
     /// Whether the cartridge clock matches: both without one, or the same
     /// state at the same tick.
     pub fn matches_cartridge_clock(&self, session: &CartridgeSession) -> bool {

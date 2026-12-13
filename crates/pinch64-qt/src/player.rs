@@ -26,7 +26,7 @@ use sdl3::{EventPump, Sdl};
 
 use crate::FrameReady;
 use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer};
-use crate::progress::{Progress, WriteStatus, card_bytes};
+use crate::progress::{Progress, SyncFailure, WriteStatus, card_bytes};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u32)]
@@ -1667,7 +1667,15 @@ impl Active {
         if self.save_blocked {
             return StateResult::SavePending;
         }
-        if !state.matches_save(&self.session) {
+        // A cartridge clock's control and block 1 are progress. Its time
+        // goes back with the state, and the file keeps that time when the
+        // session ends; libretro's save protection refuses any difference.
+        let steady = |clock: Option<pinch64_core::CartridgeClock>| {
+            clock.map(|clock| (clock.control, clock.block1))
+        };
+        if !state.matches_save(&self.session)
+            || steady(state.cartridge_clock()) != steady(self.session.cartridge_clock())
+        {
             return StateResult::ProtectProgress;
         }
         if *paks != PakChoice::installed(&self.session) || *cards != self.progress.cards() {
@@ -1693,11 +1701,23 @@ impl Active {
     // machine, even when the last published view was idle.
     fn prepare_return(&mut self, discard_programming: bool) -> bool {
         self.progress.recheck_published();
-        self.sync_save() && (discard_programming || !self.session.machine().cartridge_save_busy())
+        self.sync_closing()
+            && (discard_programming || !self.session.machine().cartridge_save_busy())
     }
 
     fn sync_save(&mut self) -> bool {
         let result = self.progress.sync(&self.session);
+        self.record_sync(result)
+    }
+
+    /// [`Self::sync_save`] as the session ends, also writing a cartridge
+    /// clock's current time.
+    fn sync_closing(&mut self) -> bool {
+        let result = self.progress.sync_closing(&self.session);
+        self.record_sync(result)
+    }
+
+    fn record_sync(&mut self, result: Result<(), SyncFailure>) -> bool {
         if let Err(error) = &result
             && !self.save_blocked
         {
@@ -2095,7 +2115,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
         }
     }
     if let Some(mut active) = active
-        && !active.sync_save()
+        && !active.sync_closing()
     {
         report_error!("game progress was not written before shutdown");
     }
