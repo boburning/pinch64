@@ -2034,8 +2034,9 @@ fn states_before_first_run_capture_frontend_sram_without_consuming_it() {
     fresh.set_first_word(23);
     fresh.reset();
     let reset = serialize();
+    fresh.set_first_word(38);
     fresh.run(RUNS);
-    assert_eq!(fresh.first_word(), 24);
+    assert_eq!(fresh.first_word(), 39);
     assert!(unserialize(&reset));
     fresh.run(RUNS);
     assert_eq!(fresh.first_word(), 24);
@@ -2229,6 +2230,29 @@ fn protected_state_loads_check_the_board_and_each_mounted_pak() {
         target.0.run(RUNS);
         assert_eq!(target.0.save_ram()[offset], before);
     }
+}
+
+#[test]
+fn early_reset_checks_protection_against_the_completed_frontend_load() {
+    let mut core = PakCore(
+        Core::load_with(&counter(), || {
+            *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+            *PAK_OPTION.lock().unwrap() = [Some(c"memory"); 4];
+        })
+        .unwrap(),
+    );
+    core.0.set_first_word(41);
+    core.0.reset();
+    let before = serialize();
+    // Only the last card changed since the reset.
+    let offset = PAK_COUNTER + 3 * PAK.len();
+    core.0.save_ram()[offset] ^= 1;
+    assert!(!unserialize(&before));
+    let loaded = core.0.save_ram()[offset];
+    core.0.set_first_word(70);
+    core.0.run(RUNS);
+    assert_eq!(core.0.first_word(), 71);
+    assert_eq!(core.0.save_ram()[offset], loaded);
 }
 
 #[test]
@@ -3559,6 +3583,11 @@ fn progress_protection_refuses_a_transfer_pak_state_before_first_run() {
     // Keep the N64 save identical to the state's so the Game Boy progress
     // is the only difference. The frontend writes both files before running.
     protected.set_first_word(73);
+    protected.game_boy_save()[0] = 5;
+    protected.game_boy_save()[clock.clone()].copy_from_slice(&older_clock);
+    protected.reset();
+    // At reset both saves matched the state. The frontend now finishes
+    // loading the newer Game Boy RAM and clock.
     let n64_save = protected.save_ram().to_vec();
     let save = protected.game_boy_save();
     save[0] = 17;
