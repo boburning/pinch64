@@ -553,8 +553,9 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   llvmpipe with Mesa 25.0.7-2+deb13u1, LLVM 19.1.7 and 256-bit vectors.
   The [first-output comparison](https://github.com/boburning/pinch64/issues/10#issuecomment-7647371607)
   found a large cold start cost when Mesa compiled the generic pipeline as
-  well. A new raster state can still block on compilation. Other configurations
-  retain upstream scheduling. `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
+  well. A new raster state can still block on compilation. Other private
+  device configurations retain upstream scheduling. On private devices
+  `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
   asynchronous specialization and `1` requests synchronous compilation.
   Recheck first-use stalls and mixed draws on renderer or driver updates.
   Remove the patch when upstream handles the cold fallback cost.
