@@ -467,8 +467,9 @@ affects every game on it. Keep separate copies for longer history or
 before starting a game that might format a card.
 
 Save errors and conflicts stay visible during fullscreen play. Pause to
-see which cartridge save or card needs help. Free space on the profile drive if it is full. If a replacement
-could not be confirmed, the new file may already be visible. Keep the drive
+see which cartridge save or card needs help. Free space on the profile
+drive if it is full. If a replacement could not be confirmed, the new
+file may already be visible. Keep the drive
 connected and use **Copy saves…** on another drive to protect live progress.
 Other installed media can still save. The player retries during play and
 when ending the session.
