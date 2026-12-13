@@ -483,7 +483,7 @@ fn busy_reads_preserve_destinations_and_the_implicit_cursor() {
             si.advance(at(TIMED_UPLOAD_DONE), &mut ram, None, layout);
             assert!(si.write(0x18, 0, at(TIMED_UPLOAD_DONE + 1), &ram, layout, true));
             assert!(si.write(0, A, at(read_at), &ram, layout, true));
-            assert!(si.requested_span(4, 0x7c0).is_some());
+            assert!(si.requested_span(4, 0x7c0, true).is_some());
             assert!(si.write(4, 0x7c0, at(read_at), &ram, layout, true));
             assert_eq!(si.next_due(), Some(first));
 
@@ -495,7 +495,7 @@ fn busy_reads_preserve_destinations_and_the_implicit_cursor() {
             si.advance(at(attempt), &mut ram, None, layout);
             assert_eq!(si.read(0), Some(A + published));
             assert_eq!(si.read(0x18), Some(1));
-            assert_eq!(si.requested_span(4, 0x7c0), None);
+            assert_eq!(si.requested_span(4, 0x7c0, true), None);
             let next = si.next_due();
             let before = ram;
             if retarget {

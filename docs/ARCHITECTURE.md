@@ -2836,11 +2836,16 @@ a committed direct PIF RAM write clears it, and an accepted read consumes
 it. Repeated reads use only service time. Other RD64B transfers, including
 mixed command lists and untimed diagnostics, retain two ticks.
 
-During one of these eight-beat reads, writing SI_DRAM_ADDR or repeating
-a supported RD64B start sets SI_STATUS.DMA_ERROR (bit 3). The active
-read continues to its original destination. The rejected request reserves
-no memory and produces no interrupt. After completion an unaddressed
-read starts at the retained +56 cursor and overlaps the last eight bytes.
+On the timed cartridge path, writing SI_DRAM_ADDR or repeating a
+supported RD64B start during any pending RD64B sets SI_STATUS.DMA_ERROR
+(bit 3). The active read continues to its original destination.
+The rejected request reserves no memory and produces no interrupt.
+For eight-beat reads an unaddressed
+read after completion starts at the retained +56 cursor and overlaps the
+last eight bytes. Applying the same busy rejection to atomically published
+replies, including EEPROM and two-tick fallback reads, is an extrapolation
+from SI ownership. Those replies retain their +60 cursor and original
+deadline. Untimed diagnostics keep their separate overlap behavior.
 See [Accu64 #500–507](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L5-L39).
 The error survives ACK and snapshots until reset. Its presence appends
 `SDME` and a zero byte before any `JCFR` in the cartridge fingerprint.

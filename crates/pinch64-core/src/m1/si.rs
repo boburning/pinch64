@@ -572,21 +572,20 @@ impl Si {
         Some((start as u32, PIF_BYTES as u64, Access::Write))
     }
 
-    // Accu64 #501–503 and #506 cover read contention. Apply the same
-    // arbitration on a timed upload. A blocked RD64B never requests a new
-    // RDRAM span, even when the active read has moved its visible cursor.
-    fn blocked_by_dma(&self, register: u32, value: u32) -> bool {
-        (register == 0 || (register == 4 && value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc))
-            && self
-                .pending
-                .as_ref()
-                .is_some_and(|transfer| transfer.timed_upload || transfer.poll_beat.is_some())
+    // Accu64 #501–503 and #506 cover read contention. On the timed
+    // cartridge path the bus belongs to the active DMA regardless of
+    // whether the reply publishes in beats or all at once. Reject the
+    // duplicate before it can request another RDRAM span.
+    fn blocked_by_dma(&self, register: u32, value: u32, timed: bool) -> bool {
+        timed
+            && self.pending.is_some()
+            && (register == 0 || (register == 4 && value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc))
     }
 
     /// RDRAM a write of `value` to `register` would transfer: an RDRAM-to-PIF
     /// write reads it at once, a PIF-to-RDRAM read writes it later.
-    pub(crate) fn requested_span(&self, register: u32, value: u32) -> Option<DmaSpan> {
-        if self.blocked_by_dma(register, value) {
+    pub(crate) fn requested_span(&self, register: u32, value: u32, timed: bool) -> Option<DmaSpan> {
+        if self.blocked_by_dma(register, value, timed) {
             return None;
         }
         let access = match register {
@@ -843,7 +842,7 @@ impl Si {
         layout: RdramMap,
         timed: bool,
     ) -> bool {
-        if self.blocked_by_dma(register, value)
+        if self.blocked_by_dma(register, value, timed)
             && let Joybus::Cartridge(cartridge) = &mut self.joybus
         {
             cartridge.dma_error = true;
@@ -1392,7 +1391,7 @@ mod tests {
         assert!(si.write(0, 64, at(50), &ram, layout, true));
         assert_eq!(si.read(0), Some(0));
         assert_eq!(si.read(0x18), Some(9));
-        assert_eq!(si.requested_span(4, 0x7c0), None);
+        assert_eq!(si.requested_span(4, 0x7c0, true), None);
         assert!(si.write(4, 0x7c0, at(100), &ram, layout, true));
         let word = PhysicalAddress(super::PIF_RAM_ADDRESS + 4);
         assert_eq!(si.read_pif_word(word, at(150)), Some((0x1234_5678, 5948)));
@@ -1611,6 +1610,33 @@ mod tests {
         let mut expected = [0; 64];
         expected[..reply.len()].copy_from_slice(reply);
         assert_eq!(&ram[64..], &expected);
+    }
+
+    #[test]
+    fn a_rejected_eeprom_retrigger_never_requests_a_second_dma_span() {
+        let frame = [0, 0, 0, 0, 1, 3, 0, 0xaa, 0xaa, 0xaa, 0xfe];
+        for timed in [false, true] {
+            let mut si = Si::cartridge(Some(Box::new([0xff; 512])));
+            let mut ram = issue_reply(&mut si, &frame, 0, 6_100, timed);
+            let layout = RdramMap::Linear(ram.len());
+            let at = GuestTime::from_ticks;
+            let due = if timed {
+                6_098 + 25_050 + 35_500
+            } else {
+                6_102
+            };
+            let span = si.rdram_span().unwrap();
+            assert_eq!(si.requested_span(4, 0x7c0, timed).is_none(), timed);
+            assert_eq!(si.write(4, 0x7c0, at(due - 1), &ram, layout, timed), timed);
+            assert_eq!(si.rdram_span(), Some(span));
+            assert_eq!(si.next_due(), Some(due));
+            assert!(!si.interrupt_pending());
+            assert_eq!(si.read(0x18), Some(if timed { 9 } else { 1 }));
+            si.advance(at(due), &mut ram, None, layout);
+            assert_eq!(&ram[71..74], &[0, 0x80, 0]);
+            assert!(si.interrupt_pending());
+            assert!(si.requested_span(4, 0x7c0, timed).is_some());
+        }
     }
 
     #[test]

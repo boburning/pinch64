@@ -2233,7 +2233,11 @@ impl Machine {
             })
             .or_else(|| {
                 let register = Si::register(physical)?;
-                self.cartridge_si.as_ref()?.requested_span(register, value)
+                self.cartridge_si.as_ref()?.requested_span(
+                    register,
+                    value,
+                    self.cpu_stall.is_some(),
+                )
             })
             .or_else(|| {
                 let register = Ai::register(physical)?;
