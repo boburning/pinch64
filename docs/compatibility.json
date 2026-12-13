@@ -164,6 +164,92 @@
       ]
     },
     {
+      "title": "Driving Strikers 64",
+      "revision": "1.03 (release_103)",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/SpookyIluha/Driving-Strikers-64/releases/tag/release_103",
+      "sha256": "b1b8475b0b3d7ee0f9f554f1818305d347ebb0e5453918c0801d7788bf7b1185",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "strikers-boot-before",
+          "origin": "project",
+          "build": "4cecf9e7ae5a4b1b38c3c598138fe78234f93816",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased EEPROM. Neutral controller on port 1, other ports empty, no Paks.",
+          "scenario": "Cold boot to the first rendered output.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The game halted on request 2 while reading SP_PC at A4080000 from PC FFFFFFFF8005EF18 after 11,336,273 ticks.",
+          "limits": "No video or audio output before the halt.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/pull/786"
+          ]
+        },
+        {
+          "id": "strikers-boot-after",
+          "origin": "project",
+          "build": "20064efcbb62f34e610532771ed2039d63911cbe",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased EEPROM. Neutral controller on port 1, other ports empty, no Paks.",
+          "scenario": "Cold boot to the first rendered output.",
+          "level": "Boots",
+          "outcome": "passed",
+          "result": "Request 2 produced a 640 × 480 scanout. The first 120 requests delivered 94,391 audio frames and matched the opt-in native run outside execution statistics.",
+          "limits": "The running SP_PC value is a deterministic model choice. No physical GPU or audio playback qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/pull/786",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7662323271"
+          ],
+          "compared_with": "strikers-boot-before"
+        },
+        {
+          "id": "strikers-options",
+          "origin": "project",
+          "build": "20064efcbb62f34e610532771ed2039d63911cbe",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased EEPROM. SDL agent pad on port 1, other ports empty, no Paks.",
+          "scenario": "Open Options, change Duration from two to three minutes, choose Save and return to Mode Select.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "The display changed to three minutes. Save returned to Mode Select. The 1,207-request native replay matched the reference state, video and PCM trace and the save bytes.",
+          "limits": "Unpaced dummy audio had underruns. The separate restart check failed.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7662323271",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7662414346"
+          ]
+        },
+        {
+          "id": "strikers-restart",
+          "origin": "project",
+          "build": "20064efcbb62f34e610532771ed2039d63911cbe",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Copy of the 512-byte EEPROM from strikers-options, fresh process. SDL agent pad on port 1, other ports empty, no Paks.",
+          "scenario": "Reopen Options after clean exit and check that Duration remains three minutes.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "Options showed two minutes again. The file was unchanged. Only the first of 12 EEPROM writes at Save was accepted. The other 11 received busy replies.",
+          "limits": "This build models two-tick SI transfers and a 6 ms EEPROM write. Physical cartridge behavior remains unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7662323271",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7662414346"
+          ]
+        }
+      ]
+    },
+    {
       "title": "libdragon EEPROMFS Test 4k",
       "revision": "98154dafd5ac50e74ee09a5de1035d24a53f54f0",
       "region": "Unspecified (00), NTSC default",
