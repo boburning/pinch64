@@ -468,9 +468,12 @@ card. The status line points out a missing card during play. Pause shows
 setup steps for a missing or blank card.
 
 For a game that expects an initialized card, choose **Game setup → Create card**
-before opening it. The player shows the number of the new, formatted card.
-Choose Controller Pak on that port or insert the card from Pause. Creation
-uses the first unused, unlocked slot and never replaces an existing file,
+and select Controller Pak on the matching port before opening the game.
+If a game is already open, choose **Pause → Paks → Create card**.
+The player shows the number of the new, formatted card. Use **Insert card**
+with that number on an empty Pak slot. Some games check only at boot.
+In that case, save the assignment for the next launch and reopen the game.
+Creation uses the first unused, unlocked slot and never replaces an existing file,
 even a blank or damaged one. It requires the same storage support as import.
 It does not change controller assignments. A new one-bank card has 123 free
 blocks, 16 free notes and a random 64-bit serial stored in its ID copies.

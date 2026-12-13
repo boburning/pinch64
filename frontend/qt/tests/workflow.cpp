@@ -623,6 +623,21 @@ void Workflow::titleCardBinding()
     QCOMPARE(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files), QStringList{cardName});
     QVERIFY(card.open(QIODevice::ReadOnly));
     QCOMPARE(card.readAll(), original);
+    card.close();
+
+    // A mounted blank card owns its slot even before the guest first writes it.
+    inherited.openPaused(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(inherited.phase(), PlayerModel::Paused, 15000);
+    inherited.changePak(0, PlayerModel::ControllerPak, 2);
+    QTRY_COMPARE(inherited.cards().first(), 3);
+    QVERIFY(inherited.createCard().startsWith(QStringLiteral("Created card 1.")));
+    QVERIFY(inherited.createCard().startsWith(QStringLiteral("Created card 4.")));
+    QVERIFY(inherited.createCard().startsWith(QStringLiteral("No unused card")));
+    QCOMPARE(inherited.cards().first(), 3);
+    QCOMPARE(inherited.guestTicks(), qulonglong(0));
+    inherited.endSession();
+    QTRY_COMPARE(inherited.phase(), PlayerModel::Home);
+    QVERIFY(!QFile::exists(paks.filePath(QStringLiteral("controller-3.mpk"))));
 }
 
 void Workflow::unreadableTitleCardBinding()
@@ -1764,6 +1779,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto first = QStringLiteral("Note 1 of 2 · PAK.A · Game NPQE · Blocks: 1");
     QCOMPARE(note->property("text").toString(), first);
     player.controllerCommand(PlayerModel::PreviousControl);
+    QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("createPausedCard"));
+    QVERIFY(visibleFocus(window->activeFocusItem()));
+    player.controllerCommand(PlayerModel::PreviousControl);
     QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("removePak4"));
     player.controllerCommand(PlayerModel::PreviousControl);
     QTRY_VERIFY(visibleFocus(nextNote));
@@ -2107,6 +2125,21 @@ void Workflow::openPausedAndCopySaves()
 
     press(paksButton);
     QTRY_VERIFY(visibleFocus(closePaks));
+    auto *create = item(window, "createPausedCard");
+    QVERIFY(create && create->isVisible() && create->isEnabled());
+    create->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(visibleFocus(closePaks));
+    QTRY_VERIFY(pakFeedback->property("text").toString().startsWith(QStringLiteral("Created card 3.")));
+    const auto thirdPath = paks.filePath(QStringLiteral("controller-3.mpk"));
+    const auto third = readBytes(thirdPath);
+    QCOMPARE(third.size(), 32 * 1024);
+    QCOMPARE(third.mid(0x20, 32), third.mid(0xc0, 32));
+    QVERIFY(third.at(0x39) & 1);
+    QCOMPARE(player.guestTicks(), qulonglong(0));
+    QCOMPARE(player.cards(), (QList<int>{1, 0, 0, 0}));
+    QCOMPARE(readBytes(card1Path), card1);
+    QCOMPARE(readBytes(card2Path), card2);
     press(visualItem(window->contentItem(), QStringLiteral("removePak1")));
     QTRY_COMPARE(player.installedPaks().first(), PlayerModel::NoPak);
     QTRY_VERIFY(pakFeedback->isVisible()

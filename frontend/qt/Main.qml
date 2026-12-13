@@ -1172,7 +1172,7 @@ ApplicationWindow {
             return qsTr("Controller %1 has a blank card. Use a dedicated card. If saving fails, see Paks to swap in a formatted card.").arg(port)
         if (pak === PlayerModel.RumblePak)
             return qsTr("Follow the swap steps in Paks to use a dedicated card on controller %1.").arg(port)
-        return qsTr("Use Paks to insert a dedicated card on controller %1. To make one, choose Game setup → Create card on Home.").arg(port)
+        return qsTr("In Paks, create or choose a dedicated card and insert it on controller %1.").arg(port)
     }
 
     readonly property string memoryWarning: player.expansionConflict

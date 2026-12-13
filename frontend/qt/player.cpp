@@ -514,12 +514,16 @@ void PlayerModel::cancelOpen()
 
 QString PlayerModel::createCard()
 {
-    if (!m_player || phase() != Home || pending() != None)
-        return tr("End the game before creating a card.");
+    if (!m_player || pending() != None || (phase() != Home && phase() != Paused))
+        return tr("Pause the game before creating a card.");
+    if (phase() == Paused && saveBlocked())
+        return tr("Resolve the save problem before creating a card.");
     std::uint8_t number = 0;
     const auto serial = QRandomGenerator::system()->generate64();
     switch (pinch_create_card(borrowed(m_profile.toUtf8()), serial, &number)) {
     case PinchCardImport::Imported:
+        if (phase() == Paused)
+            return tr("Created card %1. Choose Insert card %1 on an empty Pak slot.").arg(int(number));
         return tr("Created card %1. Choose Controller Pak on port %1. For another port, choose Open paused, then Paks.").arg(int(number));
     case PinchCardImport::Full:
         return tr("No unused card is available. Close other sessions or use another profile.");
