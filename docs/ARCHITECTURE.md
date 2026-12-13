@@ -1745,9 +1745,12 @@ A cached kernel loop polling the low two PI or SI status bits can
 advance by whole taken iterations before the next event when the RSP
 and its DMA are idle. The uncached status load, mask, branch and NOP
 or cached doubleword load in the delay slot must leave registers and
-caches unchanged. Each iteration advances time by 42 ticks and Random
-by four retirements. A load spanning DMA completion still samples on
-issue and owes its remaining stall after the device event.
+caches unchanged. A loop waiting for VI_CURRENT to equal an immediate
+can advance under the same conditions with an uncached word load, XORI,
+branch on nonzero and NOP. The next VI line always bounds that wait,
+including when interrupts are masked. Each iteration advances time by 42
+ticks and Random by four retirements. A load spanning a device event
+still samples on issue and owes its remaining stall after the event.
 
 For an uncached PIF RAM load, use 1,999 stall ticks instead of the base
 38, plus any wait for the current SI DMA. See
