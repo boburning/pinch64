@@ -375,6 +375,109 @@ fn native_register_loop_commits_the_taken_forward_branch_slot_and_exact_prefix()
     assert_eq!(restored.state_digest(), reference.state_digest());
 }
 
+fn boot_terminal_likely_loop(backedge_slot: u32) -> Machine {
+    let mut machine = boot_payload(&[
+        0x2408_0000, // addiu t0, zero, 0 (iteration number)
+        0x2406_0008, // addiu a2, zero, 8 (forward exit threshold)
+        0x3c09_8000, // lui t1, 0x8000
+        0x3529_2000, // ori t1, t1, 0x2000
+        0x240b_0004, // addiu t3, zero, 4 (terminal threshold)
+        0xad2b_0000, // sw t3, 0(t1) (warm, dirty cache line)
+        0x240a_0000, // addiu t2, zero, 0 (forward slot effects)
+        0x240d_0000, // addiu t5, zero, 0 (backedge slot effects)
+        0x2508_0001, // loop: addiu t0, t0, 1
+        0x1106_0006, // beq t0, a2, forward_exit
+        0x254a_0007, // addiu t2, t2, 7
+        0x8d22_0000, // lw v0, 0(t1)
+        0x0102_602b, // sltu t4, t0, v0
+        0x5580_fffa, // bnel t4, zero, loop
+        backedge_slot,
+        0, // terminal fallthrough
+        0, // forward_exit
+    ]);
+    assert_eq!(machine.run(budget(7)).retired, 7);
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    assert_eq!(machine.observe_cpu().register(8), Some(1));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    machine
+}
+
+#[test]
+fn native_terminal_likely_loop_counts_annulled_and_forward_exit_prefixes() {
+    let machine = boot_terminal_likely_loop(0x25ad_000b); // addiu t5, t5, 11
+    let now = machine.observe_cpu().time;
+    // Each request observes its first backedge after the seven instructions
+    // at t0 = 2. The terminal exit annuls the BNEL slot at t0 = 4. The forward
+    // exit at t0 = 3 executes its own slot and skips the load and backedge.
+    for (forward, stop, retired, [native_retired, iterations, reads], [t0, t2, t4, t5]) in [
+        (
+            8,
+            VirtualAddress(LOOP_PC.0 + 28),
+            20,
+            [13, 1, 2],
+            [4, 28, 0, 33],
+        ),
+        (
+            3,
+            VirtualAddress(LOOP_PC.0 + 32),
+            10,
+            [3, 0, 0],
+            [3, 21, 1, 22],
+        ),
+    ] {
+        let mut generated = copy(&machine);
+        generated.cpu.gpr[6] = forward;
+        let mut reference = copy(&generated);
+        let mut native = NativeCpu::default();
+        let request = RunRequest {
+            stop_at: Some(stop),
+            ..budget(200)
+        };
+        let expected = RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired,
+        };
+        assert_eq!(generated.run_native(request, &mut native), expected);
+        assert_eq!(reference.run(request), expected);
+        let stats = native.stats();
+        assert_eq!(stats.entries, 1, "{stats:?}");
+        assert_eq!(stats.iterations, iterations, "{stats:?}");
+        assert_eq!(stats.side_exits, 1, "{stats:?}");
+        assert_eq!(stats.retired, native_retired, "{stats:?}");
+        assert_eq!(stats.reads, reads, "{stats:?}");
+        let cpu = generated.observe_cpu();
+        assert_eq!(cpu.pc, stop);
+        assert_eq!(cpu.time.ticks(), now.ticks() + retired);
+        assert_eq!(cpu.register(2), Some(4));
+        assert_eq!(cpu.register(8), Some(t0));
+        assert_eq!(cpu.register(10), Some(t2));
+        assert_eq!(cpu.register(12), Some(t4));
+        assert_eq!(cpu.register(13), Some(t5));
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(generated.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
+fn native_terminal_likely_loop_refuses_a_backedge_slot_that_changes_the_load_base() {
+    let mut machine = boot_terminal_likely_loop(0x2529_0001); // addiu t1, t1, 1
+    machine.cpu.gpr[9] -= 1; // undo the warming iteration's slot, keeping the load valid
+    let before = machine.state_digest();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 20),
+        resume_pc: LOOP_PC,
+    };
+    let mut native = NativeCpu::default();
+    assert_eq!(
+        machine.try_native_loop(&budget(40), 0, edge, &mut native),
+        None
+    );
+    let stats = native.stats();
+    assert_eq!(stats.unsupported_region, 1, "{stats:?}");
+    assert_eq!(stats.entries, 0, "{stats:?}");
+    assert_eq!(machine.state_digest(), before);
+}
+
 const ANNULLED_FINISH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 36);
 const ANNULLED_FORWARD_EXIT: VirtualAddress = VirtualAddress(LOOP_PC.0 + 44);
 const ANNULLED_REGISTER_SLOT: u32 = 0x24e7_0010; // addiu a3, a3, 16

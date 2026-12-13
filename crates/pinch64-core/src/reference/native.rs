@@ -453,7 +453,14 @@ fn decode_loop(
     // A taken likely head can commit a pure register slot on exit.
     // Other slots replay from the branch. On fallthrough the slot is
     // annulled, so neither path changes the loop's data guards.
-    if likely {
+    // A likely backedge can also end an ordinary straight-line body.
+    // Only a paired head annuls a slot on the continuing path.
+    let annul_head_slot = likely
+        && matches!(
+            operations.first(),
+            Some(IntegerOp(Action::Branch { likely: true, .. }))
+        );
+    if annul_head_slot {
         if body.len() < 2 {
             return None;
         }
@@ -507,7 +514,7 @@ fn decode_loop(
         else {
             return None;
         };
-        let target = (start.0 + (index as u64 + 1 + u64::from(likely)) * 4)
+        let target = (start.0 + (index as u64 + 1 + u64::from(annul_head_slot)) * 4)
             .checked_add_signed(i64::from(displacement) * 4)?;
         if target < end.0 {
             return None;
@@ -525,7 +532,7 @@ fn decode_loop(
         };
         side_exits.push((branch, prefix));
     }
-    let fill = if side_exits.is_empty() {
+    let fill = if !likely && side_exits.is_empty() {
         fill::Fill::extract(&mut operations)
     } else {
         None
@@ -538,7 +545,7 @@ fn decode_loop(
     let mut writes = 0;
     let mut arithmetic = false;
     // The first operation in a paired likely loop is exit-only or a no-op.
-    for op in &operations[usize::from(likely)..] {
+    for op in &operations[usize::from(annul_head_slot)..] {
         let (base, displacement) = match op.0 {
             Action::Write { output, .. } => {
                 arithmetic |= output != 0;
@@ -579,7 +586,7 @@ fn decode_loop(
     // A displacement of one joins the annul path at the same PC. If
     // the slot changes the cached address, keep the original side exit
     // so the next load translates again with the new base.
-    if likely
+    if annul_head_slot
         && side_exits[0].1.target.0 == start.0 + 8
         && let Action::Write { output, .. } = operations[0].0
         && base_register != Some(output)
@@ -590,7 +597,8 @@ fn decode_loop(
         RegionData::Fill(fill)
     } else if let Some(base) = base_register {
         let width = i32::from(max_displacement) - i32::from(min_displacement) + 4;
-        if (!side_exits.is_empty() && (!likely || writes != 0))
+        if (likely && writes != 0)
+            || (!likely && !side_exits.is_empty())
             || registers_written & (1 << base) != 0
             || width > dcache::LINE_BYTES as i32
         {
@@ -643,7 +651,7 @@ fn decode_loop(
                 slot: ExitSlot::ContinueOnly,
             },
             PrefixExit {
-                retired: words.len() as u8 - 2,
+                retired: words.len() as u8 - 1 - u8::from(annul_head_slot),
                 reads: 0,
                 target: end,
             },
@@ -664,7 +672,7 @@ fn decode_loop(
             .count() as u8;
     }
     Some(DecodedLoop {
-        annul_head_slot: likely,
+        annul_head_slot,
         operations,
         condition,
         take_when_true,
