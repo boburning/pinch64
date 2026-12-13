@@ -239,8 +239,8 @@ impl Rdram {
 
 impl Drop for Rdram {
     fn drop(&mut self) {
-        // SAFETY: allocated in `new` with this layout; `Rdp::drop` destroys the
-        // renderer first, which retires every access to this memory.
+        // SAFETY: allocated in `new` with this layout. The renderer and
+        // every retained image drop their device references first.
         unsafe { dealloc(self.ptr.as_ptr(), self.layout) }
     }
 }
@@ -421,6 +421,10 @@ impl From<ffi::Image> for ScanoutImage {
 /// across renderer replacement. Drop before destroying the frontend device.
 pub struct RetainedImage {
     raw: NonNull<ffi::RetainedImage>,
+    // Granite can defer releasing imported host memory until the final
+    // device drain, including if renderer teardown encounters an exception.
+    // This keeps the allocation alive without exposing or copying its bytes.
+    _rdram: Rc<Rdram>,
     _frontend: Rc<FrontendContext>,
 }
 
@@ -435,7 +439,7 @@ impl Drop for RetainedImage {
 pub struct Rdp {
     raw: NonNull<ffi::Rdp>,
     // Declared after `raw`; `Drop` destroys the renderer explicitly before this frees.
-    rdram: Rdram,
+    rdram: Rc<Rdram>,
     device: DeviceInfo,
     // Keeps a frontend context alive until `Drop` has destroyed the renderer.
     frontend: Option<Rc<FrontendContext>>,
@@ -545,7 +549,7 @@ impl Rdp {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
             return Err(RdpError::InvalidArgument);
         }
-        let rdram = Rdram::new(rdram_bytes, alignment)?;
+        let rdram = Rc::new(Rdram::new(rdram_bytes, alignment)?);
         let mut info = ffi::DeviceInfo::zeroed();
         let mut raw = std::ptr::null_mut();
         let status = match device {
@@ -845,6 +849,7 @@ impl Rdp {
         let raw = unsafe { ffi::p64_rdp_retain_delivered_image(self.raw.as_ptr()) };
         Some(RetainedImage {
             raw: NonNull::new(raw)?,
+            _rdram: Rc::clone(&self.rdram),
             _frontend: Rc::clone(context),
         })
     }
@@ -1313,7 +1318,11 @@ mod frontend_device_tests {
             rdp.scanout_image().unwrap().unwrap();
             rdp.deliver_image().unwrap();
         }
+        let backing = Rc::downgrade(&rdp.rdram);
         drop(rdp);
+        assert!(backing.upgrade().is_some());
         assert!(TestFrontend::read_retained_image(&mut held, &image) == texels);
+        drop(held);
+        assert!(backing.upgrade().is_none());
     }
 }

@@ -36,7 +36,7 @@ struct p64_rdp_frontend_context
 };
 
 // The image must release its Granite resources before the allocating device.
-// Neither the processor nor its guest memory needs to survive a guest reset.
+// Rust keeps the backing allocation and context live until the device drops.
 struct p64_rdp_retained_image
 {
 	std::shared_ptr<Vulkan::Device> owner;

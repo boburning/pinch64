@@ -185,8 +185,8 @@ int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out);
 // a latest image.
 int p64_rdp_deliver_image(p64_rdp *rdp, struct p64_rdp_image *out);
 // Keep a delivered frontend image and its allocating device across renderer
-// replacement. Returns NULL on failure. The caller keeps the frontend context
-// and queue lock live until it releases this reference exactly once.
+// replacement. Returns NULL on failure. Keep the RDRAM allocation, frontend
+// context and queue lock live until releasing this reference exactly once.
 p64_rdp_retained_image *p64_rdp_retain_delivered_image(const p64_rdp *rdp);
 void p64_rdp_release_image(p64_rdp_retained_image *held);
 
