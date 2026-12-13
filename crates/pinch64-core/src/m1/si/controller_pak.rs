@@ -59,8 +59,6 @@ impl ControllerPak {
         }
     }
 
-    // A restore can rewind mutable memory and protocol state. It cannot
-    // insert a different device or replace a Transfer Pak's cartridge.
     /// Supply decoded state's Game Boy ROM from `live`, the restoring
     /// machine's accessory in the same slot.
     pub(super) fn adopt_game_boy_rom(&mut self, live: Option<&Self>) -> bool {
@@ -74,6 +72,8 @@ impl ControllerPak {
         pak.adopt_rom(live)
     }
 
+    // A restore can rewind mutable memory and protocol state. It cannot
+    // insert a different device or replace a Transfer Pak's cartridge.
     pub(super) fn same_hardware(&self, other: &Self) -> bool {
         match (&self.kind, &other.kind) {
             (Kind::Memory(_), Kind::Memory(_)) | (Kind::Rumble { .. }, Kind::Rumble { .. }) => true,

@@ -2537,7 +2537,9 @@ payload length (LE u64); the payload; and a SHA-256 of all preceding bytes.
 The payload is every snapshot field in Serde's derived layout, encoded by
 Postcard, except the shared ROM, the PIF ROM, Transfer Pak Game Boy ROMs (named
 by their digests) and the AI's memoized sample deadline. A crate-private
-remote derive keeps that encoding out of the public API. The layout follows
+remote derive keeps the snapshot's encoding out of the public API; small value
+types inside it, such as addresses, CPU observations and controller state,
+expose their Serde derives. The layout follows
 the Rust types, so bytes from any other core build are refused as
 incompatible rather than reinterpreted; they are pre-release states, not a
 compatibility promise. Decoding requires a machine with the same image, PIF

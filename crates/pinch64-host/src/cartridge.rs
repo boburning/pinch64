@@ -340,7 +340,8 @@ impl CartridgeSnapshot {
     }
 }
 
-/// Why a snapshot was not restored. The confirmed guest machine remains intact.
+/// Why a snapshot was not restored, or its bytes were not decoded
+/// ([`CartridgeSnapshot::from_bytes`]). The confirmed guest machine remains intact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RestoreError {
     /// The snapshot belongs to another cartridge image.
@@ -351,6 +352,10 @@ pub enum RestoreError {
     OtherAccessories,
     /// The snapshot and session differ in whether a renderer is configured.
     OtherRenderer,
+    /// A renderer is configured but detached, waiting for a device: nothing
+    /// was changed, and the state can be restored once a device returns.
+    #[cfg(feature = "rdp")]
+    NoRenderDevice,
     /// The bytes are not a state this build can restore in this session
     /// ([`CartridgeSnapshot::from_bytes`]).
     State(SnapshotError),
@@ -392,6 +397,10 @@ impl std::fmt::Display for RestoreError {
             Self::OtherRenderer => formatter.write_str(
                 "the state was saved with the RDP renderer attached in one session and not the other",
             ),
+            #[cfg(feature = "rdp")]
+            Self::NoRenderDevice => formatter.write_str(
+                "no video device to rebuild the renderer on; load the state once the video context returns",
+            ),
             Self::State(SnapshotError::Incompatible) => formatter.write_str(
                 "the state is from another Pinch64 build, or names a cartridge, PIF ROM or Game Boy ROM this session does not hold",
             ),
@@ -417,7 +426,14 @@ impl std::fmt::Display for RestoreError {
     }
 }
 
-impl std::error::Error for RestoreError {}
+impl std::error::Error for RestoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::State(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// The configured renderer is absent. Keep the last frame on the CPU and
 /// enough information to rebuild the unchanged machine's renderer, if it
@@ -1055,10 +1071,7 @@ impl CartridgeSession {
         // anything, so the session and its recovery stay as they are.
         #[cfg(feature = "rdp")]
         if snapshot.rendered() && device.is_none() {
-            return Err(RestoreError::Renderer {
-                error: RenderError::Detached,
-                recovery_error: None,
-            });
+            return Err(RestoreError::NoRenderDevice);
         }
         self.restore_with(
             snapshot,

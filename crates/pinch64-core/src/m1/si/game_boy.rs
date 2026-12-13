@@ -192,6 +192,7 @@ pub(super) mod persisted {
     }
 
     #[derive(Deserialize)]
+    #[serde(transparent)]
     struct Owned(#[serde(with = "Persisted")] GameBoyCartridge);
 
     pub(in crate::m1::si) fn serialize<S: Serializer>(

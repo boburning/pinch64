@@ -223,6 +223,7 @@ impl Snapshot {
             (self.mi.is_some(), machine.mi.is_some()),
             (self.dp.is_some(), machine.dp.is_some()),
             (self.hidden_rdram.is_some(), machine.hidden_rdram.is_some()),
+            (self.is_viewer_ram.is_some(), machine.is_viewer.is_some()),
             (self.ri.is_some(), machine.ri.is_some()),
             (self.cpu_stall.is_some(), machine.cpu_stall.is_some()),
         ];
