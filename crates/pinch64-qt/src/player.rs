@@ -515,6 +515,22 @@ impl Output {
             .unwrap_or(0)
     }
 
+    fn finish_state_action(&mut self, result: StateResult, halted: bool) {
+        self.state_result = result;
+        if matches!(result, StateResult::Loaded | StateResult::Recovered) {
+            self.phase = Phase::Paused;
+            self.problem = Problem::None;
+        } else if halted {
+            self.phase = Phase::Interrupted;
+            self.problem = Problem::GameStopped;
+        }
+        if result == StateResult::Loaded {
+            // The restored SI may be at a different point in a transfer.
+            self.pak_result = PakResult::Idle;
+            self.save_copy = None;
+        }
+    }
+
     fn retire_frame(&mut self, session: &CartridgeSession) {
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
@@ -2222,16 +2238,8 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     let mut output = exchange.output.lock().unwrap();
                     output.vulkan = VulkanDevice::attached(&active.session);
                     output.has_state = active.state.is_some();
-                    output.state_result = result;
-                    if matches!(result, StateResult::Loaded | StateResult::Recovered) {
-                        output.phase = Phase::Paused;
-                        output.problem = Problem::None;
-                    } else if active.session.halted().is_some() {
-                        output.phase = Phase::Interrupted;
-                        output.problem = Problem::GameStopped;
-                    }
+                    output.finish_state_action(result, active.session.halted().is_some());
                     if result == StateResult::Loaded {
-                        output.save_copy = None;
                         output.retire_frame(&active.session);
                     }
                     output.pending = Pending::None;
@@ -3011,6 +3019,27 @@ mod tests {
             };
             assert!(!player.request(Action::Restart));
             assert!(player.exchange.output.lock().unwrap().pending == pending);
+        }
+    }
+
+    #[test]
+    fn restoring_a_timeline_retires_both_busy_and_idle_pak_feedback() {
+        for prior in [PakResult::Busy, PakResult::BusIdle] {
+            let mut output = Output {
+                phase: Phase::Paused,
+                pak_result: prior,
+                ..Output::default()
+            };
+            for unchanged in [
+                StateResult::Captured,
+                StateResult::LoadFailed,
+                StateResult::Recovered,
+            ] {
+                output.finish_state_action(unchanged, false);
+                assert_eq!(output.pak_result, prior);
+            }
+            output.finish_state_action(StateResult::Loaded, false);
+            assert_eq!(output.pak_result, PakResult::Idle);
         }
     }
 
