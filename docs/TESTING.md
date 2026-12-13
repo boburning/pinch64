@@ -1272,7 +1272,10 @@ current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference
 when comparing reference and IR. It covers cached self-branches and the
 cached kernel Count wait `MFC0 Count; SUBU; SLTU; BNE; NOP` when whole
 taken iterations preserve the register state before the next deadline.
-The native engine can also use this shortcut during reference fallback.
+It can also advance a prefix of cached KSEG0 NOPs at a loop head. Check
+the exact PC at stops inside the prefix and keep the next device access
+and branch in ordinary execution. The native engine can use these
+shortcuts during reference fallback. Count these retirements as reference work.
 A focused direct-stepping case or diagnostic control can isolate the mechanism
 when needed; it does not introduce a normal player-facing backend or fidelity mode.
 

@@ -33,6 +33,8 @@ mod count_wait_tests;
 mod interrupt_cache_tests;
 #[cfg(feature = "native-cpu")]
 pub(crate) mod native;
+#[cfg(test)]
+mod nop_prefix_tests;
 #[cfg(feature = "rdp-output-window")]
 mod rdp_window;
 #[cfg(feature = "rdp-output-window")]
@@ -204,7 +206,17 @@ impl Machine {
                         continue;
                     }
                 } else {
-                    retired += self.skip_idle_loop(&request, retired);
+                    let skipped = self.skip_idle_loop(&request, retired);
+                    if skipped != 0 {
+                        retired += skipped;
+                        // A NOP prefix may end at a stop or inside the loop.
+                        // The observed backedge then no longer describes entry.
+                        #[cfg(feature = "native-cpu")]
+                        {
+                            observed_edge = None;
+                        }
+                        continue;
+                    }
                 }
             }
             #[cfg(feature = "native-cpu")]
@@ -419,7 +431,10 @@ impl Machine {
             InstructionFlow::Sequential => match prior_slot {
                 Some(slot) => {
                     self.idle_hint = instruction == 0
-                        && matches!(slot.branch_pc.0.wrapping_sub(slot.resume_pc.0), 0 | 12);
+                        && matches!(
+                            slot.branch_pc.0.wrapping_sub(slot.resume_pc.0),
+                            0 | 12 | 64..=256
+                        );
                     (slot.resume_pc, None)
                 }
                 None => (next_pc, None),
@@ -589,9 +604,9 @@ impl Machine {
         .unwrap_or(u64::MAX)
     }
 
-    /// Whole taken iterations of a cached self-branch or Count wait can
-    /// change only time and Random. Leave the first possible event and
-    /// any partial iteration to ordinary stepping.
+    /// Whole cached idle iterations change only time and Random.
+    /// A cached NOP prefix also advances PC. Leave the first possible
+    /// event and all device accesses to ordinary stepping.
     #[cold]
     #[inline(never)]
     fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) -> u64 {
@@ -623,13 +638,18 @@ impl Machine {
             .saturating_sub(retired_in_request)
             .saturating_sub(1);
         let available = limit.saturating_sub(now.ticks() + 1).min(budget_left);
-        let ticks = if self.cached_idle_loop(cop0, pc) {
-            available & !1
+        let (ticks, advance_pc) = if self.cached_idle_loop(cop0, pc) {
+            (available & !1, false)
+        } else if let Some(ticks) = self.count_wait_ticks(cop0, request, available) {
+            (ticks, false)
         } else {
-            self.count_wait_ticks(cop0, request, available).unwrap_or(0)
+            (self.cached_nop_prefix(cop0, request, available), true)
         };
         if ticks < 4 {
             return 0;
+        }
+        if advance_pc {
+            self.cpu.pc = VirtualAddress(pc.0 + 4 * ticks);
         }
         self.cop0
             .as_mut()
@@ -643,6 +663,33 @@ impl Machine {
             "a device became due inside a skipped idle loop"
         );
         ticks
+    }
+
+    /// Some busy polls pad the loop head with NOPs. The branch distance
+    /// only hints when to look. Require live instruction hits for every word.
+    fn cached_nop_prefix(&self, cop0: &Cop0, request: &RunRequest, available: u64) -> u64 {
+        let pc = self.cpu.pc;
+        if cop0.address_mode().0 != OperatingMode::Kernel || !pc.0.is_multiple_of(4) {
+            return 0;
+        }
+        let Some(cache) = self.icache.as_ref() else {
+            return 0;
+        };
+        let mut count = 0;
+        while count < available.min(64) {
+            let address = VirtualAddress(pc.0.wrapping_add(count * 4));
+            if request.stop_at == Some(address) || !address.is_kseg0() {
+                break;
+            }
+            let Some(physical) = Self::cached_kernel_physical(cop0, address, Access::Fetch) else {
+                break;
+            };
+            if cache.read(address, physical) != Some(0) {
+                break;
+            }
+            count += 1;
+        }
+        count
     }
 
     /// Passes owed stall ticks at once while each would change nothing but
