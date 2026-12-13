@@ -21,6 +21,10 @@ const PIF_ROM_ADDRESS: u32 = 0x1fc0_0000;
 const PIF_RAM_ADDRESS: u32 = PIF_ROM_ADDRESS + crate::machine::PIF_ROM_BYTES as u32;
 const PIF_BYTES: usize = 64;
 const RDRAM_BEAT_BYTES: usize = 8;
+// Interpolate the Accu64 #553–556 first-data to IRQ interval of
+// approximately 1,344 Count over seven gaps. One Count is two ticks.
+const POLL_BEAT_TICKS: u64 = 384;
+const LAST_BEAT: usize = PIF_BYTES / RDRAM_BEAT_BYTES - 1;
 const CONFIGURE_JOYBUS: u8 = 1;
 const CIC_CHALLENGE: u8 = 2;
 const TERMINATE_BOOT: u8 = 8;
@@ -257,6 +261,8 @@ struct Transfer {
     bytes: [u8; PIF_BYTES],
     // A read commits to RDRAM and a write replaces PIF RAM.
     rdram_destination: Option<usize>,
+    // For timed polls due is the next publication, including beat zero.
+    poll_beat: Option<u8>,
 }
 
 #[derive(Clone, Default)]
@@ -620,6 +626,14 @@ impl Si {
             output.extend(b"JPRD\0");
             output.extend(ready.to_be_bytes());
         }
+        if let Some(beat) = self
+            .pending
+            .as_ref()
+            .and_then(|transfer| transfer.poll_beat)
+        {
+            output.extend(b"JPBT\0");
+            output.push(beat);
+        }
         if cartridge.x105_challenge {
             output.extend(b"JCHL\0");
         }
@@ -797,22 +811,16 @@ impl Si {
                         due,
                         bytes,
                         rdram_destination: None,
+                        poll_beat: None,
                     })
                 } else {
-                    let Some(mut bytes) = self.pif else {
-                        return false;
-                    };
-                    let Some(due) = self.exchange(&mut bytes, time, timed) else {
+                    let Some(reply) = self.exchange(start, time, timed) else {
                         return false;
                     };
                     if let Joybus::Cartridge(cartridge) = &mut self.joybus {
                         cartridge.poll_ready = None;
                     }
-                    Some(Transfer {
-                        due,
-                        bytes,
-                        rdram_destination: Some(start),
-                    })
+                    Some(reply)
                 };
             }
             0x18 => self.interrupt = false,
@@ -894,14 +902,32 @@ impl Si {
         if let Some(mut transfer) = self.pending.take_if(|transfer| transfer.due <= time) {
             if let Some(start) = transfer.rdram_destination {
                 let (beats, _) = transfer.bytes.as_chunks::<RDRAM_BEAT_BYTES>();
-                for (index, beat) in beats.iter().enumerate() {
+                let first = usize::from(transfer.poll_beat.unwrap_or(0));
+                for (index, beat) in beats.iter().enumerate().skip(first) {
                     let address = PhysicalAddress((start + index * RDRAM_BEAT_BYTES) as u32);
                     if let Some(range) = layout.range(address, RDRAM_BEAT_BYTES) {
                         ram[range.clone()].copy_from_slice(beat);
                         crate::hidden_rdram::transfer(hidden.as_deref_mut(), ram, range);
                     }
+                    if transfer.poll_beat.is_none() || index == LAST_BEAT {
+                        continue;
+                    }
+                    // Issue checked the final deadline. Drain elapsed beats
+                    // before returning the next event to the scheduler.
+                    transfer.due = GuestTime::from_ticks(transfer.due.ticks() + POLL_BEAT_TICKS);
+                    if transfer.due > time {
+                        transfer.poll_beat = Some((index + 1) as u8);
+                        self.dram = (start + (index + 1) * RDRAM_BEAT_BYTES) as u32;
+                        self.pending = Some(transfer);
+                        return;
+                    }
                 }
-                self.dram = (start + PIF_BYTES - 4) as u32;
+                let retained = if transfer.poll_beat.is_some() {
+                    RDRAM_BEAT_BYTES
+                } else {
+                    4
+                };
+                self.dram = (start + PIF_BYTES - retained) as u32;
             } else {
                 if let Joybus::Cartridge(cartridge) = &mut self.joybus {
                     cartridge.written_words = u16::MAX;
@@ -933,18 +959,19 @@ impl Si {
         self.sampled_at
     }
 
-    fn exchange(
-        &mut self,
-        frame: &mut [u8; PIF_BYTES],
-        time: GuestTime,
-        timed: bool,
-    ) -> Option<GuestTime> {
+    fn exchange(&mut self, destination: usize, time: GuestTime, timed: bool) -> Option<Transfer> {
         let deadline = |ticks| time.ticks().checked_add(ticks).map(GuestTime::from_ticks);
-        let mut due = deadline(2)?;
+        let mut transfer = Transfer {
+            due: deadline(2)?,
+            bytes: self.pif?,
+            rdram_destination: Some(destination),
+            poll_beat: None,
+        };
+        let frame = &mut transfer.bytes;
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             frame[3..7].copy_from_slice(&self.controller.reply());
             self.sampled_at = Some(time);
-            return Some(due);
+            return Some(transfer);
         };
 
         // SM5 PIF firmware: a 64-byte read with the challenge bit runs the
@@ -963,14 +990,14 @@ impl Si {
                     .expect("15 challenge bytes");
                 cic::x105_respond(challenge);
             }
-            return Some(due);
+            return Some(transfer);
         }
 
         if cartridge.configure_refused {
             return None;
         }
         let Some(layout) = &cartridge.layout else {
-            return (cartridge.written_words == u16::MAX).then_some(due);
+            return (cartridge.written_words == u16::MAX).then_some(transfer);
         };
 
         // A write without the configure bit may have edited the bytes since
@@ -986,13 +1013,15 @@ impl Si {
             && cartridge.eeprom.is_some()
             && let Some(ticks) = joybus::eeprom_reply_ticks(frame, &layout)
         {
-            due = deadline(ticks)?;
+            transfer.due = deadline(ticks)?;
         } else if timed
             && let Some(ports) = joybus::poll_ports(frame, &layout)
             && let Some(ticks) = joybus::poll_ticks(ports, cartridge.connected())
         {
             let start = time.ticks().max(cartridge.poll_ready.unwrap_or_default());
-            due = GuestTime::from_ticks(start.checked_add(ticks)?);
+            let end = start.checked_add(ticks)?;
+            transfer.due = GuestTime::from_ticks(end - LAST_BEAT as u64 * POLL_BEAT_TICKS);
+            transfer.poll_beat = Some(0);
         }
         // An out-of-range axis is unqualified. Check only requested bytes,
         // in every polled port, and stop before this frame executes any channel.
@@ -1083,7 +1112,7 @@ impl Si {
                 _ => packet[1] |= 0x80,
             }
         }
-        Some(due)
+        Some(transfer)
     }
 }
 
@@ -1185,6 +1214,7 @@ impl Si {
                     due,
                     bytes,
                     rdram_destination,
+                    poll_beat: None,
                 })
             }
             _ => return None,

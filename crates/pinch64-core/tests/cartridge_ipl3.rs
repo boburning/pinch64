@@ -631,12 +631,25 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
         0x1560_fffd,
         0,
     ];
+    payload.extend([
+        0xadc0_0018, // acknowledge upload so the next IRQ belongs to RD64B
+        0x3c0a_a000, // t2 = uncached RDRAM
+    ]);
     let poll_issue = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
     payload.push(0xadcf_0004); // SI RD64B samples held controller state
     let poll_pending = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
     payload.extend([
         0,
-        0x8dd2_0018, // s2 = SI_STATUS after the old two-tick read deadline
+        0x8dd2_0018,              // s2 = SI_STATUS after the old two-tick read deadline
+        0x9153_0000 | (POLL + 3), // lbu s3, first button byte
+        0x1260_fffe,              // wait for the first changed beat
+        0,
+        0x8d54_0000 | (POLL + 60), // lw s4, last word (still configure)
+        0x8dd5_0018,               // s5 = SI_STATUS during publication
+        0x8dd6_0000,               // s6 = SI_DRAM_ADDR
+    ]);
+    let split = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
+    payload.extend([
         0x8dcb_0018, // wait for the reply before SP DMA reads it
         0x316b_0003,
         0x1560_fffd,
@@ -744,7 +757,23 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
             x: -7,
             y: 34,
         }));
+        let observed = run(candidate, Some(split), 90_000);
+        assert_eq!(observed.exit, ExecutionExit::ReachedPc, "{observed:?}");
+        let cpu = candidate.observe_cpu();
+        assert_eq!(cpu.register(19), Some(0x85));
+        assert_eq!(cpu.register(20), Some(1));
+        assert_eq!(cpu.register(21), Some(1));
+        assert_eq!(cpu.register(22), Some(u64::from(POLL + 8)));
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
         let started = run(candidate, Some(rsp_started), 90_000);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(POLL + 60), 4),
+            Some(&[0; 4][..])
+        );
         assert_eq!(candidate.observe_cpu().register(18).unwrap() & 1, 1);
         assert_eq!(started.exit, ExecutionExit::ReachedPc, "{started:?}");
         assert_eq!(candidate.last_controller_sample(), Some(sampled_at));

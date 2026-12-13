@@ -2677,7 +2677,7 @@ active channel. For two and three ports every addressed pad must respond.
 A configuring WR64B reserves preparation through 48,400 CPU ticks after
 upload completion. RD64B latches the inputs and responding ports at issue.
 Service starts at the later of issue and the end of preparation. The
-following nominal intervals delay the whole reply and MI.SI together.
+following nominal intervals end at the last reply beat and MI.SI.
 
 | Ports addressed | Responders in those ports | Service in CPU ticks |
 | --- | --- | --- |
@@ -2695,8 +2695,25 @@ at a two-tick gap after upload and [one to four responding pads](https://github.
 at an 800-tick gap representing the second fixture's sentinel stores.
 These gaps are model inputs. The console observations bound raw interrupt
 timing, leaving the exact preparation curve, packed versus padded lists,
-other settled intervals and repeated reads approximate. Hardware exposes
-intermediate bursts before IRQ. The model still publishes atomically.
+other settled intervals and repeated reads approximate.
+
+For these timed polls, RD64B publishes eight ascending eight-byte beats
+to RDRAM. The first lands 2,688 CPU ticks (1,344 Count) before MI.SI,
+inside all four first-data to IRQ brackets above. The
+[uncached observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L783-L800)
+show new first data alongside old last data, intermediate busy cursors
+and a retained offset of +56 after ACK. The model advances the cursor
+to the next beat after each publication, capped at +56. It interpolates
+384 ticks between beats, commits the PIF reply, clears busy and asserts
+MI.SI on the last beat. Exact spacing, cursor phase, simultaneous final
+events and extending this pattern to all timed poll shapes are assumptions.
+Other transfers retain their existing atomic publication.
+
+A snapshot retains the latched reply, original destination, next beat
+and its deadline. For a pending timed read the usual transfer deadline
+is the next publication. The cartridge fingerprint also includes `JPBT`,
+a zero byte and the zero-based next beat as one byte before any `JCHL`.
+A resume never republishes an earlier beat over an intervening CPU store.
 
 Snapshots preserve a pending preparation deadline. The fingerprint
 appends `JPRD`, a zero byte and the big-endian u64 deadline before any
