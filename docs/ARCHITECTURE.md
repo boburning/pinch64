@@ -1841,6 +1841,23 @@ above. Adding a stall to that model advances the third read too soon.
 The timing probes do not establish the exact register visibility edge
 or pipeline overlap.
 
+On the same cartridge clock, MFC0 and DMFC0 owe one extra PClock when
+the next resident kernel instruction is an integer arithmetic, logic or
+shift operation with the nonzero destination in its encoded rs or rt.
+The [Wired dependency pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L8956-L8980)
+expect three clocks for a read followed by a dependent ADDIU and two for
+an independent pair. The [Compare polling loop](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs#L112-L155)
+counts six clocks for five instructions including MFC0 Cause followed
+by SRL. Extending this to the other integer operations, including an
+immediate destination in rt, is an inference from the [integer load
+pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L8996-L9043).
+
+The read retires with its value and a pending stall. In a delay slot the
+comparison uses the branch's resume PC. Inspection requires a live I-cache
+hit through the cached kernel translation and never performs a fetch.
+Other successors, cache misses, uncached fetches and the precise interrupt
+edge remain unqualified. Direct diagnostics keep their retirement clock.
+
 For cold cartridge execution, integer multiplication and division stall
 the whole pipeline. [NEC Table 3-12](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=76)
 gives the required PClocks. The [pinned nemu64-test interlock probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L661-L761)

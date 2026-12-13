@@ -617,8 +617,8 @@ impl Machine {
 
     /// Whole cached idle iterations change only time and Random.
     /// A cached NOP prefix also advances PC. Leave the first possible
-    /// event to ordinary stepping. Status polls include uncached
-    /// stalls, which advance guest time without changing Random.
+    /// event to ordinary stepping. Polling stalls advance guest time
+    /// without changing Random or consuming the retirement budget.
     #[cold]
     #[inline(never)]
     fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) -> u64 {
@@ -654,8 +654,17 @@ impl Machine {
         let mut stalls = 0;
         let (ticks, advance_pc) = if self.cached_idle_loop(cop0, pc) {
             (available & !1, false)
-        } else if let Some(ticks) = self.count_wait_ticks(cop0, request, available) {
-            (ticks, false)
+        } else if let Some(until) = self.count_wait_span(cop0, request) {
+            // SUBU immediately consumes MFC0. Direct diagnostics have no
+            // stall clock and continue to take five ticks per iteration.
+            let cost = if self.cpu_stall.is_some() {
+                u64::from(cpu_stall::COP0_READ_INTERLOCK)
+            } else {
+                0
+            };
+            let iterations = (room.min(until) / (5 + cost)).min(budget_left / 5);
+            stalls = iterations * cost;
+            (iterations * 5, false)
         } else if self.fixed_status_poll(cop0, request) {
             // An iteration retires four instructions but the uncached LW
             // also interlocks the CPU. Leave any partial iteration to step.
@@ -789,7 +798,7 @@ impl Machine {
     /// Recognize MFC0 r,Count / SUBU r,r,start / SLTU r,r,bound /
     /// BNE r,zero,-4 / NOP. Recheck live I-cache hits and the complete
     /// register invariant even when resuming after an external stop.
-    fn count_wait_ticks(&self, cop0: &Cop0, request: &RunRequest, available: u64) -> Option<u64> {
+    fn count_wait_span(&self, cop0: &Cop0, request: &RunRequest) -> Option<u64> {
         let pc = self.cpu.pc;
         if cop0.address_mode().0 != OperatingMode::Kernel
             || !pc.0.is_multiple_of(4)
@@ -829,9 +838,7 @@ impl Machine {
         }
         // Finish by the first failing value on the current Count phase,
         // with r still one and PC back at MFC0.
-        let until = cop0.ticks_until_count(now, bound - elapsed);
-        let span = available.min(until);
-        Some(span - span % 5)
+        Some(cop0.ticks_until_count(now, bound - elapsed))
     }
 
     /// LW status / ANDI r,r,3 / BNE r,zero,-3 / NOP or cached LD.
@@ -1363,6 +1370,21 @@ impl Machine {
         self.mi.as_ref().is_some_and(MipsInterface::upper)
     }
 
+    /// Inspect the actual successor of a sequential instruction, including
+    /// a branch's delay slot. Never fetch, fill a line or touch the bus.
+    fn cached_kernel_successor(&self) -> Option<u32> {
+        let cop0 = self.cop0.as_ref()?;
+        let pc = self.cpu.delay_slot.map_or_else(
+            || VirtualAddress(self.cpu.pc.0.wrapping_add(4)),
+            |slot| slot.resume_pc,
+        );
+        if cop0.address_mode().0 != OperatingMode::Kernel || !pc.0.is_multiple_of(4) {
+            return None;
+        }
+        let physical = Self::cached_kernel_physical(cop0, pc, Access::Fetch)?;
+        self.icache.as_ref()?.read(pc, physical)
+    }
+
     fn execute_cop0_move(
         &mut self,
         instruction: u32,
@@ -1403,6 +1425,13 @@ impl Machine {
             }
             .ok_or(unsupported)?;
             self.write_register(gpr, value);
+            if self.cpu_stall.is_some()
+                && self
+                    .cached_kernel_successor()
+                    .is_some_and(|word| cpu_stall::integer_alu_matches(word, gpr))
+            {
+                self.charge_stall(cpu_stall::COP0_READ_INTERLOCK);
+            }
         }
         Ok(InstructionFlow::Sequential)
     }

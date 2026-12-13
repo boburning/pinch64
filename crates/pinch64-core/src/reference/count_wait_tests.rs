@@ -46,6 +46,73 @@ fn check_run(machine: &mut Machine, request: RunRequest, exit: ExecutionExit, re
     assert_eq!(machine.state_digest(), control.state_digest());
 }
 
+fn warm_cartridge_wait(start: u64) -> Machine {
+    let mut machine = setup(WORDS, start, 0xffff_fff7, 13);
+    machine.cpu_stall = Some(Default::default());
+    let line = PHYSICAL.0 as usize;
+    let bytes = machine.ram[line..line + LINE_BYTES].try_into().unwrap();
+    machine
+        .icache
+        .get_or_insert_with(Box::default)
+        .fill(LOOP, PHYSICAL, bytes);
+    machine
+}
+
+#[test]
+fn cartridge_wait_counts_six_clocks_but_five_retirements() {
+    for start in [20, 21] {
+        // The fifth MFC0 samples base + 12 = 3, across Count wrap.
+        // Its consumer must wait one more tick in either divider phase.
+        for (offset, pending) in [(25, 1), (26, 0)] {
+            let mut machine = warm_cartridge_wait(start);
+            let at = GuestTime::from_ticks(start + offset);
+            let run = RunRequest {
+                event_at: Some(at),
+                ..request(80)
+            };
+            check_run(&mut machine, run, ExecutionExit::EventDue { at }, 21);
+            assert!(machine.stall_ticks_skipped() > 0);
+            assert_eq!(machine.cpu_stall.unwrap().pending, pending);
+            assert_eq!(machine.cpu.time, at);
+            assert_eq!(machine.cpu.pc, VirtualAddress(LOOP.0 + 4));
+            assert_eq!(machine.cpu.register(2), Some(3));
+        }
+
+        // 0, 3, 6, 9, 12, 15: the sixth sample ends the wait.
+        let mut machine = warm_cartridge_wait(start);
+        let run = RunRequest {
+            stop_at: Some(AFTER),
+            ..request(80)
+        };
+        check_run(&mut machine, run, ExecutionExit::ReachedPc, 30);
+        assert!(machine.idle_ticks_skipped() > 0);
+        assert_eq!(machine.cpu.time.ticks(), start + 36);
+        assert_eq!(machine.cpu.register(2), Some(0));
+        let cop0 = machine.cop0.as_ref().unwrap();
+        assert_eq!(cop0.read_word(1, machine.cpu.time, false), Some(1)); // Random
+    }
+}
+
+#[test]
+fn compare_during_a_cartridge_wait_interlock_interrupts_before_subu() {
+    let mut machine = warm_cartridge_wait(20);
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status = 0x8001;
+    cop0.compare = 4; // Base + 13, at the end of the fifth interlock.
+    check_run(
+        &mut machine,
+        request(80),
+        ExecutionExit::InterruptDelivered,
+        21,
+    );
+    assert!(machine.stall_ticks_skipped() > 0);
+    assert_eq!(machine.cpu.time.ticks(), 46);
+    assert_eq!(machine.cpu.register(2), Some(3));
+    let cop0 = machine.cop0.as_ref().unwrap();
+    assert_eq!(cop0.epc, VirtualAddress(LOOP.0 + 4));
+    assert_eq!(cop0.cause & 0x8000_8000, 0x8000);
+}
+
 #[test]
 fn count_wait_preserves_each_request_phase_and_count_wrap() {
     // At tick start + 20, the fifth MFC0 samples base + 10 in both clock phases.

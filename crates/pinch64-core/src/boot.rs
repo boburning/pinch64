@@ -1166,6 +1166,99 @@ mod tests {
     const UNCACHED_ROM: u64 = 0xffff_ffff_b000_0000;
 
     #[test]
+    fn immediate_integer_use_of_a_cop0_read_takes_one_more_clock() {
+        fn pair_clocks(read: u32, next: u32) -> u64 {
+            let mut machine = stall_probe(CACHED_CODE, &[0, 0, read, next]);
+            // Warm the line, then make backing RAM disagree with the
+            // instruction the CPU will actually see.
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            machine.ram[12..16].fill(0);
+            let start = machine.cpu.time.ticks();
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            assert_eq!(pending_stall(&machine), 0);
+            machine.cpu.time.ticks() - start
+        }
+
+        // nemu64-test 9a8b9f7d CPURegisterDependency measures the first
+        // two pairs with both transfer widths. Cause polling also uses
+        // the result in rt (SRL). A destination in rd is independent.
+        for read in [0x4006_3000, 0x4026_3000] {
+            // mfc0 / dmfc0 a2, Wired
+            for (next, clocks) in [
+                (0x24c7_0001, 3), // addiu a3, a2, 1
+                (0x24e7_0001, 2), // addiu a3, a3, 1
+                (0x0006_3bc2, 3), // srl a3, a2, 15
+                (0x00e7_3021, 2), // addu a2, a3, a3
+                (0x00c6_3023, 3), // subu a2, a2, a2 (one interlock)
+                (0x24e6_0001, 3), // addiu a2, a3, 1 (encoded rt)
+                (0x3c06_0001, 3), // lui a2, 1
+                (0x0006_383c, 3), // dsll32 a3, a2, 0
+            ] {
+                assert_eq!(
+                    pair_clocks(read, next),
+                    clocks,
+                    "{read:08x} then {next:08x}"
+                );
+            }
+        }
+        // A write discarded by $zero cannot create a dependency.
+        assert_eq!(pair_clocks(0x4000_3000, 0x2407_0001), 2);
+    }
+
+    #[test]
+    fn cop0_read_does_not_fetch_a_cold_successor() {
+        let mut program = [0; 9];
+        program[7] = 0x4006_3000; // mfc0 a2, Wired
+        program[8] = 0x24c7_0001; // addiu a3, a2, 1 on the next line
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        assert_eq!(run_probe(&mut machine, 8).retired, 8);
+        assert_eq!(pending_stall(&machine), 0);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.gpr[7], 1);
+        assert_eq!(pending_stall(&machine), 48);
+    }
+
+    #[test]
+    fn cop0_read_in_a_slot_interlocks_the_resumed_instruction_across_restore() {
+        let dependent = 0x24c7_0001; // addiu a3, a2, 1
+        let unrelated = 0x2407_002a; // addiu a3, zero, 42
+        for (skipped, target, stall, value) in
+            [(unrelated, dependent, 1, 1), (dependent, unrelated, 0, 42)]
+        {
+            let program = [
+                0,           // pay the cold fill
+                0x1000_0002, // beq zero, zero, target
+                0x4026_3000, // dmfc0 a2, Wired
+                skipped,
+                target,
+            ];
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            assert_eq!(run_probe(&mut machine, 3).retired, 3);
+            assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 16));
+            assert_eq!(pending_stall(&machine), stall);
+            let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+            let before = machine.cpu.time.ticks();
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(machine.cpu.gpr[7], value);
+            assert_eq!(machine.cpu.time.ticks(), before + u64::from(stall) + 1);
+            let finished = machine.state_digest();
+
+            machine.restore_owned(saved);
+            let at = crate::GuestTime::from_ticks(before + u64::from(stall));
+            let report = machine.run_integer_ir(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: Some(at),
+            });
+            assert_eq!(report.run.exit, ExecutionExit::EventDue { at });
+            assert_eq!(report.run.retired, 0);
+            assert_eq!(machine.cpu.time, at);
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(machine.state_digest(), finished);
+        }
+    }
+
+    #[test]
     fn count_sees_two_clocks_per_cop0_write_and_one_per_read() {
         // nemu64-test 9a8b9f7d, SingleInstructionCPUTiming. Two writes
         // between the samples keep both reads on the same Count phase.

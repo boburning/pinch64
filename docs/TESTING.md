@@ -1501,6 +1501,10 @@ current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference
 when comparing reference and IR. It covers cached self-branches and the
 cached kernel Count wait `MFC0 Count; SUBU; SLTU; BNE; NOP` when whole
 taken iterations preserve the register state before the next deadline.
+Compare the cartridge wait against stepped IR at both ends of the
+MFC0-to-SUBU interlock, across Count wrap and at an enabled Compare
+interrupt. Each iteration retires five instructions and advances Random
+five times in six cartridge clocks or five direct diagnostic clocks.
 For PI and SI busy polls, compare against stepped integer IR across
 DMA completion in an uncached load stall. Check the sampled register,
 remaining stall, interrupt EPC and the first subsequent status read.

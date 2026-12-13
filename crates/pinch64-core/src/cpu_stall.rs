@@ -16,6 +16,29 @@ pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 /// probes, even for read-only Random. Count has its own divider timing.
 pub(crate) const COP0_WRITE: u32 = 2 - 1;
 
+/// One extra clock between MFC0/DMFC0 and a dependent integer ALU op.
+pub(crate) const COP0_READ_INTERLOCK: u32 = 1;
+
+/// Compare the encoded rs and rt fields, even for an immediate operation
+/// that writes rt. Only integer arithmetic, logic and shifts are covered.
+pub(crate) fn integer_alu_matches(word: u32, register: usize) -> bool {
+    let rs = ((word >> 21) & 31) as usize;
+    let rt = ((word >> 16) & 31) as usize;
+    if register == 0 || (rs != register && rt != register) {
+        return false;
+    }
+    match word >> 26 {
+        0 => match word & 63 {
+            0 | 2 | 3 => rs == 0,
+            4 | 6 | 7 | 0x20..=0x27 | 0x2a..=0x2f => word & 0x7c0 == 0,
+            _ => crate::integer_ir::DoublewordShift::decode(word).is_some(),
+        },
+        8..=14 | 0x18 | 0x19 => true,
+        0x0f => rs == 0, // LUI
+        _ => false,
+    }
+}
+
 /// Base interlock for any uncached access (CEN64 `MEMORY_WORD_DELAY`).
 /// An idle ROM data read can take longer under the live PI domain timing.
 pub(crate) const UNCACHED_ACCESS: u32 = 38;
