@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
-    ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError, IsViewerAttachError,
-    IsViewerOutput, Machine, Snapshot, SnapshotError,
+    ExceptionRegisters, ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError,
+    IsViewerAttachError, IsViewerOutput, Machine, Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -787,7 +787,17 @@ impl CartridgeSession {
     /// Run a field with explicit occupancy on all four cartridge ports.
     /// Paks stay with their logical ports through a disconnect.
     pub fn run_field_with_ports(&mut self, ports: [Option<ControllerState>; 4]) -> CartridgeField {
-        self.run_field_with_cpu::<true>(ports, Machine::run_to_field)
+        self.run_field_observing_exceptions(ports, None)
+    }
+
+    /// Like [Self::run_field_with_ports], optionally reporting each synchronous
+    /// CPU exception after delivery, before executing the guest handler.
+    pub fn run_field_observing_exceptions(
+        &mut self,
+        ports: [Option<ControllerState>; 4],
+        observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
+    ) -> CartridgeField {
+        self.run_field_with_cpu::<true>(ports, observe, Machine::run_to_field)
     }
 
     /// Run the ordinary cartridge field with a caller-owned native CPU engine.
@@ -797,7 +807,18 @@ impl CartridgeSession {
         ports: [Option<ControllerState>; 4],
         engine: &mut pinch64_core::NativeCpu,
     ) -> CartridgeField {
-        self.run_field_with_cpu::<false>(ports, |machine, budget| {
+        self.run_native_field_observing_exceptions(ports, engine, None)
+    }
+
+    /// Native engine counterpart to [Self::run_field_observing_exceptions].
+    #[cfg(feature = "native-cpu")]
+    pub fn run_native_field_observing_exceptions(
+        &mut self,
+        ports: [Option<ControllerState>; 4],
+        engine: &mut pinch64_core::NativeCpu,
+        observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
+    ) -> CartridgeField {
+        self.run_field_with_cpu::<false>(ports, observe, |machine, budget| {
             machine.run_native_to_vi_field(budget, engine)
         })
     }
@@ -805,6 +826,7 @@ impl CartridgeSession {
     fn run_field_with_cpu<const EXTEND_DRAWS: bool>(
         &mut self,
         ports: [Option<ControllerState>; 4],
+        mut observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
         mut run: impl FnMut(&mut Machine, u64) -> Option<pinch64_core::RunReport>,
     ) -> CartridgeField {
         if let Some(halt) = &self.halted {
@@ -851,6 +873,15 @@ impl CartridgeSession {
                 | ExecutionExit::SoftwareExceptionDelivered { .. }
                 | ExecutionExit::ReservedInstructionDelivered { .. }
                 | ExecutionExit::TlbFaultDelivered { .. } => {
+                    if !matches!(report.exit, ExecutionExit::InterruptDelivered)
+                        && let Some(observer) = &mut observe
+                    {
+                        observer(
+                            self.machine
+                                .exception_registers()
+                                .expect("cartridge has CP0"),
+                        );
+                    }
                     if std::mem::take(&mut retired_since_delivery) {
                         continue;
                     }

@@ -1221,7 +1221,7 @@ impl Machine {
         self.immediate_mi_interrupt_sources() | self.scheduled_mi_interrupt_sources()
     }
 
-    fn rcp_interrupt_requested(&self) -> bool {
+    pub(crate) fn rcp_interrupt_requested(&self) -> bool {
         self.mi
             .as_ref()
             .is_some_and(|mi| mi.interrupt_requested(self.mi_interrupt_sources()))

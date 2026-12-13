@@ -83,6 +83,16 @@ pub struct DelaySlot {
     pub resume_pc: VirtualAddress,
 }
 
+/// Architectural registers sampled at a CPU exception boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExceptionRegisters {
+    pub time: GuestTime,
+    /// Can name a branch or an earlier exception on nested delivery.
+    pub epc: VirtualAddress,
+    pub cause: u32,
+    pub fcsr: u32,
+}
+
 /// Explicit CPU fields at an instruction boundary. `pc` is the next instruction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CpuObservation {
@@ -246,6 +256,17 @@ impl Machine {
     /// The CPU's explicit fields at the current instruction boundary.
     pub fn observe_cpu(&self) -> CpuObservation {
         self.cpu
+    }
+
+    /// Current exception registers without a guest access. Absent without CP0.
+    pub fn exception_registers(&self) -> Option<ExceptionRegisters> {
+        let cp0 = self.cop0.as_ref()?;
+        Some(ExceptionRegisters {
+            time: self.cpu.time,
+            epc: cp0.epc,
+            cause: cp0.cause(self.rcp_interrupt_requested()),
+            fcsr: self.cop1.fcsr(),
+        })
     }
 
     /// Inspect bytes in the implemented physical RAM window without a CPU access.
