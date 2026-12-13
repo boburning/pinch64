@@ -609,6 +609,7 @@ struct GameInfo {
 
 // libretro.h values used by this frontend.
 const MEMORY_SAVE_RAM: c_uint = 0;
+const MEMORY_RTC: c_uint = 1;
 const ENVIRONMENT_SET_MESSAGE: c_uint = 6;
 const ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
 const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
@@ -1168,6 +1169,22 @@ impl Core {
     /// Store the first SRAM word as Mupen64Plus-Next's file holds it.
     fn set_first_word(&mut self, value: u32) {
         self.save_ram()[SRAM][..4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// The cartridge clock's file memory, empty without a clock, as a
+    /// frontend reads it to write `<content>.rtc` and loads that file.
+    fn clock_memory(&mut self) -> &mut [u8] {
+        // SAFETY: as for `save_ram`.
+        unsafe {
+            let size = retro_get_memory_size(MEMORY_RTC);
+            let data = retro_get_memory_data(MEMORY_RTC);
+            if size == 0 {
+                assert!(data.is_null());
+                return &mut [];
+            }
+            assert!(!data.is_null());
+            std::slice::from_raw_parts_mut(data.cast::<u8>(), size)
+        }
     }
 
     fn address(&self) -> usize {
@@ -3586,7 +3603,10 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
                     "N64 Cartridge".to_owned(),
                     "n64|v64|z64".to_owned(),
                     true,
-                    vec![("srm".to_owned(), MEMORY_SAVE_RAM)],
+                    vec![
+                        ("srm".to_owned(), MEMORY_SAVE_RAM),
+                        ("rtc".to_owned(), MEMORY_RTC),
+                    ],
                 ),
                 (
                     "Game Boy Cartridge".to_owned(),
@@ -3861,4 +3881,208 @@ fn the_transfer_pak_subsystem_refuses_what_it_cannot_load() {
     assert!(Core::load_transfer_pak(&partial, &game_boy_rom()).is_none());
     // A direct-load program cannot hold a Transfer Pak.
     assert!(Core::load_transfer_pak(&[0; 64], &game_boy_rom()).is_none());
+}
+
+/// An idle guest on a cartridge whose header extension declares a Joybus
+/// clock and no save.
+fn clock_cartridge() -> Vec<u8> {
+    let mut rom = compatibility_rom(vec![0x1000_ffff, 0], false); // b . ; nop
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x01");
+    rom
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// The clock in a published file, and its write time.
+fn published_clock(file: &[u8]) -> (pinch64_core::CartridgeClock, u64) {
+    let clock = pinch64_host::cartridge_clock::mount(Some(file), None).unwrap();
+    (clock, u64::from_be_bytes(file[24..32].try_into().unwrap()))
+}
+
+/// `clock`'s time `seconds` later, for some `seconds` in `range`: the guest
+/// and the host may each have crossed a second boundary.
+fn advanced_within(
+    clock: pinch64_core::CartridgeClock,
+    range: std::ops::RangeInclusive<u64>,
+    time: [u8; 8],
+) -> bool {
+    range
+        .into_iter()
+        .any(|seconds| clock.advanced(seconds).time == time)
+}
+
+#[test]
+fn a_cartridge_without_a_clock_exposes_no_clock_memory() {
+    let mut core = Core::load(&counter()).unwrap();
+    assert!(core.clock_memory().is_empty());
+    core.run(1);
+    assert!(core.clock_memory().is_empty());
+}
+
+#[test]
+fn the_clock_file_counts_the_time_since_it_was_written() {
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    // Before the frontend loads a file, the memory is an unwritten file.
+    let blank = pinch64_host::cartridge_clock::file(&Default::default(), u64::MAX);
+    assert_eq!(core.clock_memory(), blank);
+    // A file another session wrote a day, an hour and a minute ago, with
+    // block 1 holding the game's bytes.
+    let saved = pinch64_core::CartridgeClock {
+        block1: [1, 2, 3, 4, 5, 6, 7, 8],
+        time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+        ..Default::default()
+    };
+    let before = unix_now();
+    let file = pinch64_host::cartridge_clock::file(&saved, before - 90_061);
+    core.clock_memory().copy_from_slice(&file);
+    core.run(RUNS);
+    let after = unix_now();
+    let (clock, written) = published_clock(core.clock_memory());
+    assert!((before..=after).contains(&written));
+    assert_eq!(clock.block1, saved.block1);
+    assert_eq!(clock.control, saved.control);
+    assert!(
+        advanced_within(saved, 90_061..=90_061 + (after - before) + 2, clock.time),
+        "{:02x?}",
+        clock.time
+    );
+    // The guest has seen less than a second, so the next session continues
+    // from that file.
+    let next = core.clock_memory().to_vec();
+    drop(core);
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    core.clock_memory().copy_from_slice(&next);
+    core.run(RUNS);
+    let later = unix_now();
+    let (continued, _) = published_clock(core.clock_memory());
+    assert!(advanced_within(
+        clock,
+        0..=later - written + 2,
+        continued.time
+    ));
+}
+
+#[test]
+fn a_stopped_clock_keeps_its_time_between_sessions() {
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    let stopped = pinch64_core::CartridgeClock {
+        control: [0x00, 0x04, 0, 0, 0, 0, 0, 0],
+        time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+        ..Default::default()
+    };
+    let file = pinch64_host::cartridge_clock::file(&stopped, unix_now() - 90_061);
+    core.clock_memory().copy_from_slice(&file);
+    core.run(RUNS);
+    let (clock, _) = published_clock(core.clock_memory());
+    assert_eq!(clock, stopped);
+}
+
+#[test]
+fn without_a_file_the_clock_starts_at_local_time() {
+    let start = pinch64_host::cartridge_clock::mount(
+        None,
+        Some(pinch64_host::cartridge_clock::WallClock::now()),
+    )
+    .unwrap();
+    let before = unix_now();
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    core.run(RUNS);
+    let after = unix_now();
+    let (clock, written) = published_clock(core.clock_memory());
+    assert!((before..=after).contains(&written));
+    assert!(advanced_within(start, 0..=after - before + 2, clock.time));
+}
+
+#[test]
+fn an_early_reset_mounts_the_loaded_clock_file() {
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    let saved = pinch64_core::CartridgeClock {
+        block1: [8, 7, 6, 5, 4, 3, 2, 1],
+        time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+        ..Default::default()
+    };
+    let before = unix_now();
+    let file = pinch64_host::cartridge_clock::file(&saved, before - 3_600);
+    core.clock_memory().copy_from_slice(&file);
+    // A reset before the first run cold-boots and still takes the file.
+    // The first run mounts it again, so this pins the result, not the
+    // reset's own mount, which nothing outside the core can observe.
+    core.reset();
+    core.run(RUNS);
+    let after = unix_now();
+    let (clock, _) = published_clock(core.clock_memory());
+    assert_eq!(clock.block1, saved.block1);
+    assert!(advanced_within(
+        saved,
+        3_600..=3_600 + (after - before) + 2,
+        clock.time
+    ));
+}
+
+#[test]
+fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
+    let stopped = pinch64_core::CartridgeClock {
+        control: [0x00, 0x04, 0, 0, 0, 0, 0, 0],
+        block1: [1, 1, 1, 1, 1, 1, 1, 1],
+        time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+        ..Default::default()
+    };
+    let mut source = Core::load(&clock_cartridge()).unwrap();
+    let file = pinch64_host::cartridge_clock::file(&stopped, unix_now());
+    source.clock_memory().copy_from_slice(&file);
+    // At the boot tick, before any run.
+    let boot_state = serialize();
+    source.run(1);
+    let state = serialize();
+    drop(source);
+
+    // Another file: a different stopped time. A restore uses the state's.
+    let other = pinch64_core::CartridgeClock {
+        time: [0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x00, 0x01],
+        ..stopped
+    };
+    let other_file = pinch64_host::cartridge_clock::file(&other, unix_now());
+    let mut target = Core::load(&clock_cartridge()).unwrap();
+    target.clock_memory().copy_from_slice(&other_file);
+    assert!(unserialize(&state));
+    target.run(1);
+    assert_eq!(published_clock(target.clock_memory()).0, stopped);
+    drop(target);
+
+    let mut protected = Core::load_with(&clock_cartridge(), || {
+        *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+    })
+    .unwrap();
+    protected.clock_memory().copy_from_slice(&other_file);
+    assert!(
+        !unserialize(&boot_state),
+        "a different clock at the same tick"
+    );
+    drop(protected);
+    let mut protected = Core::load_with(&clock_cartridge(), || {
+        *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+    })
+    .unwrap();
+    protected.clock_memory().copy_from_slice(&file);
+    assert!(
+        !unserialize(&state),
+        "the same stopped clock at another tick"
+    );
+    assert!(unserialize(&boot_state), "the same clock at the same tick");
+    drop(protected);
+    let mut protected = Core::load_with(&clock_cartridge(), || {
+        *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+    })
+    .unwrap();
+    protected.clock_memory().copy_from_slice(&other_file);
+    protected.run(1);
+    assert_eq!(published_clock(protected.clock_memory()).0, other);
+    // The same clock at the same tick is accepted.
+    let same = serialize();
+    assert!(unserialize(&same));
 }

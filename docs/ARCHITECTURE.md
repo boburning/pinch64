@@ -3317,7 +3317,9 @@ replay must start from the mounted state or mount without a wall clock. The
 ares layout has no version field; the format is that fixed layout.
 `CartridgeSession::cartridge_clock_file` gives the file at the current guest
 time, and `WallClock::now` reads the host's local time through jiff. The
-desktop adapter keeps the file with `--clock`; libretro and Qt do not yet.
+desktop adapter keeps the file with `--clock`, and the libretro core
+exposes it as `RETRO_MEMORY_RTC` for the frontend's `.rtc` file and mounts
+it before the first field; Qt does not yet.
 A recording's boot start names the clock's blocks (`clock HEX`), and a
 replay in the desktop adapter or `pinch64 cartridge run` boots that state
 instead of one corrected for the time now. `cartridge run` itself starts a
