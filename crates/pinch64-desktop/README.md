@@ -357,7 +357,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | --- | --- |
 | `{"op":"hello","token":T}` | Must come first. The cartridge's SHA-256, its `start` line (as in recordings), the next `field`, `max_step` (600), `focus` and `ports`. A wrong token closes the connection; a second `hello` is refused. |
 | `{"op":"attach","pad":NAME,"port":P}` | Attaches a pad (`NAME`: 1–32 letters, digits, `_` or `-`). The reply comes after SDL has assigned it, with its `port` (1–4). With `port`, a pad that would get another port is detached and refused, so a physical pad never silently moves a test's assignment. A pad that finds all four ports taken, or that SDL does not open as a gamepad (for example because of `SDL_GAMECONTROLLER_IGNORE_DEVICES`), is detached and refused with that reason. |
-| `{"op":"detach","pad":NAME}` | Stops the pad's vibration and detaches it. The reply comes after SDL has removed it, with the `port` it freed. The port is empty from the next field. |
+| `{"op":"detach","pad":NAME}` | Stops the pad's vibration and detaches it. The reply comes after SDL has removed it, with the `port` it freed. By default port 1 retains the keyboard controller. Other freed ports are empty from the next field, including port 1 with `--control-gamepads-only`. |
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |

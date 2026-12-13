@@ -769,11 +769,23 @@ fn gamepads_only_keeps_sparse_ports_through_the_guest_and_replay() {
     );
     let (mut client, hello) = desktop.client();
     assert_eq!(hello["keyboard_controller"], false);
-    let moved = client.error(json!({ "op": "attach", "pad": "p3", "port": 3 }));
+    // Queue both requests together. The refused pad must already be gone
+    // when the client inspects the ports, even without a round trip.
+    let attach = json!({"op": "attach", "pad": "p3", "port": 3, "id": 101});
+    let observe = json!({"op": "observe", "id": 102});
+    let requests = format!("{attach}\n{observe}\n");
+    client.writer.write_all(requests.as_bytes()).unwrap();
+    let refused = client.reply();
+    assert_eq!(refused["id"], 101);
+    assert_eq!(refused["ok"], false);
+    let moved = refused["error"].as_str().unwrap();
     assert!(moved.contains("would be controller 1, not 3"), "{moved}");
     assert!(moved.contains("lowest free"), "{moved}");
     assert!(!moved.contains("already has"), "{moved}");
-    let observed = client.ok(json!({ "op": "observe" }));
+    let observed = client.reply();
+    assert_eq!(observed["id"], 102);
+    assert_eq!(observed["ok"], true);
+    assert_eq!(observed["ports"][0]["sdl"], Value::Null, "{observed}");
     assert_eq!(observed["keyboard_controller"], false);
     assert_eq!(observed["pads"], json!({}));
 

@@ -742,8 +742,14 @@ impl Control {
             return Next::Idle;
         };
         if let Some(waiting) = client.waiting.take() {
+            let before = client.pads.len();
             let reply = client.resolve(waiting, view.gamepads.as_deref());
             client.send(reply);
+            if client.pads.len() < before {
+                // A refused attach dropped its SDL connection. Consume the
+                // removal before answering a pipelined port observation.
+                return Next::Pump;
+            }
         }
         if let Some(step) = &client.step {
             // A keyboard reset or load can intervene on any event pump,
