@@ -140,6 +140,31 @@ impl Drop for SaveLock {
     }
 }
 
+/// Serialize cooperating local Windows writers in this directory from
+/// comparison through replacement. Windows byte-range locks would also
+/// block reads through other handles and cannot cover a missing target.
+/// Create exclusively so we never open or delete a pre-existing entry.
+/// The OS releases the reservation on last close, even on process exit.
+#[cfg(windows)]
+pub fn lock_save_target(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(parent(path).join(".pinch64-publish.lock"))
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                ".pinch64-publish.lock already exists",
+            ),
+            _ => error,
+        })
+}
+
 /// Coordinate local Linux save writers without blocking a running session.
 /// Keep the returned guard alive from before reading the destination through
 /// publication. Requires stable directories and links. A first publication
@@ -435,6 +460,8 @@ pub fn create_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErr
     // replacing this import after it already checked for an absent file.
     #[cfg(target_os = "linux")]
     let _directory = lock_save_directory(path)?;
+    #[cfg(windows)]
+    let _directory = lock_save_target(path)?;
     publish_state_file(path, bytes, None, |stage| {
         fs::hard_link(stage, path)?;
         // Once linked, the destination exists. A leftover temporary name
@@ -534,6 +561,29 @@ mod tests {
         assert_eq!(fs::read(raw(b"C")).unwrap(), b"C");
         assert!(!raw(b"A").exists());
         assert!(!raw(b"0").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publication_reservation_preserves_existing_names_and_excludes_imports() {
+        let dir = std::env::temp_dir().join(format!("pinch64-reserve-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("save");
+        let marker = dir.join(".pinch64-publish.lock");
+        fs::write(&marker, b"unrelated").unwrap();
+        assert!(lock_save_target(&path).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), b"unrelated");
+        fs::remove_file(&marker).unwrap();
+
+        let owner = lock_save_target(&path).unwrap();
+        assert!(create_owned_state(&path, b"import").is_err());
+        assert!(!path.exists());
+        drop(owner);
+        assert!(!marker.exists());
+        create_owned_state(&path, b"import").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"import");
+        assert!(!marker.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 

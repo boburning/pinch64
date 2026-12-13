@@ -924,7 +924,7 @@ impl SaveFile {
         // The lifetime profile lock excludes other Qt sessions. The SDL
         // desktop can name this same save explicitly. Coordinate with it
         // before comparing bytes, without opening a substituted profile link.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let _publication = {
             self.destination()?;
             pinch64_host::lock_save_target(&self.path)?

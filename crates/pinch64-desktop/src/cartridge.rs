@@ -133,6 +133,8 @@ struct SaveTarget {
     matches_baseline: bool,
     #[cfg(target_os = "linux")]
     _lock: host::SaveLock,
+    #[cfg(windows)]
+    _lock: std::fs::File,
 }
 
 impl<'a> SaveFile<'a> {
@@ -172,7 +174,7 @@ impl<'a> SaveFile<'a> {
     fn target(&mut self, path: &'a Path) -> Result<SaveTarget, String> {
         loop {
             let target = self.diverted.clone().unwrap_or_else(|| path.to_path_buf());
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             let lock = host::lock_save_target(&target).map_err(|error| {
                 format!(
                     "cannot write the {} to {}: cannot lock destination: {error}",
@@ -196,7 +198,7 @@ impl<'a> SaveFile<'a> {
                 return Ok(SaveTarget {
                     path: target,
                     matches_baseline: current == SaveComparison::Same || self.on_disk.is_none(),
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", windows))]
                     _lock: lock,
                 });
             }

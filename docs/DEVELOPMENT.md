@@ -707,8 +707,10 @@ runs when a PR changes that workflow or on manual dispatch. Use
 `gh workflow run windows-session.yml --ref main` for a fresh Windows x64
 MSVC check. Verify the run's SHA, toolchain, selected tests and outcome.
 It exercises generated code in the core, headless cartridge sessions and
-offscreen SDL control with virtual pads. It does not exercise rendered native
-CPU sessions, Qt, physical devices or release packaging.
+offscreen SDL control with virtual pads. It also checks overlapping SDL
+saves and Qt profile conflicts in the Rust adapter, building the renderer
+submodule without a Qt SDK. It does not exercise rendered native CPU
+sessions, Qt UI, physical devices or release packaging.
 
 On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
 determined), the pinned Renovate validator runs with npm install scripts disabled.

@@ -156,7 +156,7 @@ fn returning_to_the_original_guest_bytes_does_not_clear_a_conflict() {
     assert_eq!(fs::read(aside).unwrap(), external);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn desktop_publication_keeps_a_reverted_profile_save_pending() {
     let scratch = scratch("desktop-save");
@@ -167,8 +167,14 @@ fn desktop_publication_keeps_a_reverted_profile_save_pending() {
     fs::write(&path, original).unwrap();
     let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
 
-    let desktop = File::open(&path).unwrap();
-    desktop.try_lock().unwrap();
+    #[cfg(target_os = "linux")]
+    let desktop = {
+        let file = File::open(&path).unwrap();
+        file.try_lock().unwrap();
+        file
+    };
+    #[cfg(windows)]
+    let desktop = pinch64_host::lock_save_target(&path).unwrap();
     assert!(matches!(
         card.sync(Some(&[0x19; CONTROLLER_PAK_BYTES])),
         Err(FileFailure::Write(WriteStateError::BeforeReplacement(error)))
@@ -189,7 +195,7 @@ fn desktop_publication_keeps_a_reverted_profile_save_pending() {
     assert_eq!(fs::read(path).unwrap(), original);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn desktop_first_publication_excludes_card_import_and_autosave() {
     let scratch = scratch("desktop-first-save");
@@ -200,8 +206,14 @@ fn desktop_first_publication_excludes_card_import_and_autosave() {
     let paths = SavePaths::pak(profile, 0);
     let path = paths.data.clone();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let desktop = File::open(path.parent().unwrap()).unwrap();
-    desktop.try_lock().unwrap();
+    #[cfg(target_os = "linux")]
+    let desktop = {
+        let file = File::open(path.parent().unwrap()).unwrap();
+        file.try_lock().unwrap();
+        file
+    };
+    #[cfg(windows)]
+    let desktop = pinch64_host::lock_save_target(&path).unwrap();
     assert_eq!(import_card(profile, &source), Err(ImportError::Storage));
     let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
     assert!(matches!(
