@@ -23,7 +23,7 @@
 //! the protocol.
 
 use crate::gamepad::{self, Gamepads};
-use pinch64_core::{AudioBatch, ControllerState, PhysicalAddress};
+use pinch64_core::{AudioBatch, ControllerState, EepromActivity, PhysicalAddress};
 use pinch64_host::{CartridgeSession, CartridgeSnapshot};
 use pinch64_sdl::{HostAudio, diagnostic};
 use sdl3::JoystickSubsystem;
@@ -266,7 +266,13 @@ pub struct Quit {
 }
 
 impl Quit {
-    pub fn complete(mut self, files: Value, cartridge_save_busy: bool, failures: &[String]) {
+    pub fn complete(
+        mut self,
+        files: Value,
+        cartridge_save_busy: bool,
+        eeprom_activity: Option<EepromActivity>,
+        failures: &[String],
+    ) {
         let mut reply = if failures.is_empty() {
             json!({ "id": self.id, "ok": true })
         } else {
@@ -274,6 +280,7 @@ impl Quit {
         };
         reply["files"] = files;
         reply["cartridge_save_busy"] = json!(cartridge_save_busy);
+        reply["eeprom_activity"] = eeprom_json(eeprom_activity);
         self.client.send(reply);
     }
 }
@@ -446,6 +453,16 @@ impl GuestAudio {
     }
 }
 
+fn eeprom_json(activity: Option<EepromActivity>) -> Value {
+    activity.map_or(Value::Null, |counts| {
+        json!({
+            "writes_accepted": counts.writes_accepted,
+            "writes_busy": counts.writes_busy,
+            "reads_busy": counts.reads_busy,
+        })
+    })
+}
+
 fn host_audio_json(audio: HostAudio) -> Value {
     json!({
         "output": audio.output,
@@ -514,6 +531,7 @@ pub struct FieldRun<'a> {
     /// The guest PCM this field's request produced.
     pub audio: GuestAudio,
     pub cartridge_save_busy: bool,
+    pub eeprom_activity: Option<EepromActivity>,
     /// Each file the session writes, after this field's writes.
     pub files: Value,
 }
@@ -1194,6 +1212,7 @@ impl Control {
             "rumble": rumble,
             "focus": focus,
             "cartridge_save_busy": run.cartridge_save_busy,
+            "eeprom_activity": eeprom_json(run.eeprom_activity),
             "files": files,
         }));
         step.remaining -= 1;
@@ -1375,6 +1394,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
             "host": host_audio_json((view.audio.host)()),
         },
         "cartridge_save_busy": view.session.machine().cartridge_save_busy(),
+        "eeprom_activity": eeprom_json(view.session.machine().eeprom_activity()),
         "files": (view.files)(),
     });
     #[cfg(feature = "native-cpu")]
