@@ -299,6 +299,7 @@ pub(crate) enum Action {
 }
 
 pub(crate) struct OpenGame {
+    start_paused: bool,
     recovery: Option<PathBuf>,
     game: PathBuf,
     profile: PathBuf,
@@ -597,8 +598,10 @@ impl Player {
         game: PathBuf,
         profile: PathBuf,
         recovery: Option<PathBuf>,
+        start_paused: bool,
     ) -> bool {
         self.request(Action::Open(OpenGame {
+            start_paused,
             recovery,
             game,
             profile,
@@ -1809,7 +1812,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     }
                     digest = image.sha256();
                     board = image.save_board();
-                    Active::open(image, &request)
+                    Active::open(image, &request).map(|opened| (opened, request.start_paused))
                 });
                 let mut output = exchange.output.lock().unwrap();
                 *output = Output::default();
@@ -1817,7 +1820,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     continue;
                 }
                 match result {
-                    Ok((session, game_ports, usage)) => {
+                    Ok(((session, game_ports, usage), start_paused)) => {
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
@@ -1828,9 +1831,17 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.cards = session.progress.cards();
                         exchange.audio.begin_session();
+                        // Publish the mounted media before the worker can run a field.
+                        // A later pause request could race a save during startup.
+                        if start_paused {
+                            output.inspect_progress(&session.session);
+                            output.retire_frame(&session.session);
+                            output.phase = Phase::Paused;
+                        } else {
+                            output.phase = Phase::Playing;
+                        }
                         active = Some(session);
                         deadline = Instant::now();
-                        output.phase = Phase::Playing;
                     }
                     Err(problem) => {
                         if matches!(problem, Problem::UnmatchedSave | Problem::SaveSize) {

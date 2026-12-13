@@ -160,6 +160,7 @@ public:
     QUrl mascot() const;
 
     Q_INVOKABLE void openGame(const QUrl &file);
+    Q_INVOKABLE void openPaused(const QUrl &file);
     Q_INVOKABLE bool recoverSave(const QUrl &game, const QUrl &source);
     Q_INVOKABLE void selectGame(int row);
     Q_INVOKABLE void cancelOpen();
@@ -192,7 +193,7 @@ signals:
 private:
     QString sessionProblem() const;
     enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed };
-    bool requestGame(const QUrl &game, const QByteArray &source);
+    bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused);
     void poll(bool serviceIo);
     static void scheduleFrame(void *context) noexcept;
     void request(bool accepted);

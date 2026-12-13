@@ -356,10 +356,18 @@ ApplicationWindow {
     FileDialog {
         id: gamePicker
         objectName: "gamePicker"
-        title: qsTr("Open an N64 game")
+        property bool startPaused: false
+        function choose(paused) {
+            startPaused = paused
+            open()
+        }
+        title: startPaused ? qsTr("Open a game paused") : qsTr("Open an N64 game")
         nameFilters: [qsTr("N64 games (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)"), qsTr("All files (*)")]
         onAccepted: {
-            player.openGame(selectedFile)
+            if (startPaused)
+                player.openPaused(selectedFile)
+            else
+                player.openGame(selectedFile)
             window.requestFocusRestore()
         }
         onVisibleChanged: if (!visible) window.requestFocusRestore()
@@ -696,7 +704,7 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Open]
         enabled: window.canOpen
-        onActivated: gamePicker.open()
+        onActivated: gamePicker.choose(false)
     }
     Shortcut {
         sequence: "Escape"
@@ -805,7 +813,7 @@ ApplicationWindow {
             if (window.home && focused === createCardButton && setupMessage.visible)
                 window.revealScrollItem(homeView, setupMessage)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
-                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, homeDiagnosticButton].includes(focused))
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, openPausedButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -879,7 +887,7 @@ ApplicationWindow {
                                     : window.player.pending === PlayerModel.Opening ? (window.player.selectingSave ? qsTr("Checking game…") : qsTr("Opening game…"))
                                     : qsTr("Open game")
                                 enabled: window.canOpen
-                                onClicked: gamePicker.open()
+                                onClicked: gamePicker.choose(false)
                             }
                             PlayerButton {
                                 id: gameSetupButton
@@ -1024,6 +1032,14 @@ ApplicationWindow {
                                         window.setupFeedback = ""
                                         recoveryPicker.open()
                                     }
+                                }
+                                PlayerButton {
+                                    id: openPausedButton
+                                    objectName: "openPausedButton"
+                                    text: qsTr("Open paused…")
+                                    Accessible.description: qsTr("Copy saves before the game can change them.")
+                                    enabled: window.canOpen
+                                    onClicked: gamePicker.choose(true)
                                 }
                             }
                             Basic.Label {

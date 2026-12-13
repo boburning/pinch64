@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMimeData>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -43,6 +44,16 @@ QQuickItem *visualItem(QQuickItem *root, const QString &name)
             return found;
     }
     return nullptr;
+}
+
+// XCB can activate a separate dialog window after visible becomes
+// true. Dismissing it too early can leave that window holding focus.
+bool pickerReady(QQuickWindow *window, QObject *dialog, QWindow *previous = nullptr)
+{
+    auto *focused = QGuiApplication::focusWindow();
+    return dialog->property("visible").toBool()
+        && (QGuiApplication::platformName() != QStringLiteral("xcb")
+            || (focused && focused != window && focused != previous));
 }
 
 bool visibleFocus(QQuickItem *control)
@@ -130,6 +141,7 @@ private slots:
     void titlePorts();
     void refuseUnmatchedSave_data();
     void refuseUnmatchedSave();
+    void openPausedAndCopySaves();
     void restartGame();
     void endDuringCartridgeSave();
     void closeWithExternallyEditedProgress_data();
@@ -566,11 +578,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Space);
     auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
     QVERIFY(picker);
-    QTRY_VERIFY(picker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(window, picker));
     if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
-        // The Qt Quick fallback puts the picker in a separate window. Wait
-        // for the window manager to hand it the keyboard before cancelling.
-        QTRY_VERIFY(QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window);
         QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
     } else {
         QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
@@ -604,7 +613,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     save.close();
     QVERIFY(picker->setProperty("selectedFile", archive));
     press(open);
-    QTRY_VERIFY(picker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
         window->requestActivate();
@@ -1217,7 +1226,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     for (bool accept : {false, true}) {
         QVERIFY(importPicker->setProperty("selectedFile", importUrl));
         QTest::keyClick(window, Qt::Key_Space);
-        QTRY_VERIFY(importPicker->property("visible").toBool());
+        QTRY_VERIFY(pickerReady(window, importPicker));
         QVERIFY(!open->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(importPicker, accept ? "accept" : "reject"));
         if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
@@ -1490,9 +1499,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     // As with the game picker, let XCB activate the separate picker
     // window before closing it or its late activation can steal focus.
     press(copyButton);
-    QTRY_VERIFY(copyPicker->property("visible").toBool());
-    if (QGuiApplication::platformName() == QStringLiteral("xcb"))
-        QTRY_VERIFY(QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window);
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "reject"));
     QTRY_VERIFY(!copyPicker->property("visible").toBool());
     if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
@@ -1500,9 +1507,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(copyButton));
     QVERIFY(QDir(destination).isEmpty());
     press(copyButton);
-    QTRY_VERIFY(copyPicker->property("visible").toBool());
-    if (QGuiApplication::platformName() == QStringLiteral("xcb"))
-        QTRY_VERIFY(QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window);
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(copyPicker->setProperty("selectedFolder", QUrl::fromLocalFile(destination)));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
     if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
@@ -1665,6 +1670,138 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.pending(), PlayerModel::None);
 }
 
+void Workflow::openPausedAndCopySaves()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QTemporaryDir recovery;
+    QVERIFY(profile.isValid() && recovery.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("playback.raw"))));
+
+    const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    const auto archive = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE")));
+    const auto readBytes = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto rom = readBytes(fixture.toLocalFile());
+    QVERIFY(!rom.isEmpty());
+    const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256).toHex();
+    const auto saveName = QString::fromLatin1(digest) + QStringLiteral(".sav");
+    const QDir saves(profile.filePath(QStringLiteral("saves")));
+    QVERIFY(QDir().mkpath(saves.path()));
+    const auto savePath = saves.filePath(saveName);
+    QByteArray original(32 * 1024, char(0x5a));
+    original.replace(0, 4, QByteArray::fromHex("0000002a"));
+    QFile save(savePath);
+    QVERIFY(save.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(save.write(original), original.size());
+    save.close();
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *openPaused = item(window, "openPausedButton");
+    auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
+    auto *games = item(window, "archiveGames");
+    auto *copyButton = item(window, "copySavesButton");
+    auto *copyPicker = window->findChild<QObject *>(QStringLiteral("saveCopyPicker"));
+    auto *resume = item(window, "resumeButton");
+    auto *view = item(window, "gameView");
+    QVERIFY(openPaused && picker && games && copyButton && copyPicker && resume && view);
+    const bool xcb = QGuiApplication::platformName() == QStringLiteral("xcb");
+    const auto pickerClosed = [window](QObject *dialog) {
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+            window->requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+    };
+
+    QSignalSpy phaseChanges(&player, &PlayerModel::phaseChanged);
+    press(item(window, "gameSetupButton"));
+    QTRY_VERIFY(openPaused->isVisible());
+    QVERIFY(picker->setProperty("selectedFile", archive));
+    press(openPaused);
+    QTRY_VERIFY(pickerReady(window, picker));
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    pickerClosed(picker);
+    QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
+    QTRY_VERIFY(games->hasActiveFocus());
+    QCOMPARE(player.archiveGames(), (QStringList{QStringLiteral("alternate.z64"), QStringLiteral("fill-input.z64")}));
+    QTest::keyClick(window, Qt::Key_Down);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 1);
+    press(item(window, "openArchiveGame"));
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.gameName(), QStringLiteral("fill-input.z64"));
+    QTRY_VERIFY(visibleFocus(resume));
+    QCOMPARE(player.guestTicks(), qulonglong(0));
+    QCOMPARE(player.fields(), qulonglong(0));
+    QCOMPARE(readBytes(savePath), original);
+
+    press(copyButton);
+    QTRY_VERIFY(pickerReady(window, copyPicker));
+    QVERIFY(copyPicker->setProperty("selectedFolder", QUrl::fromLocalFile(recovery.path())));
+    QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
+    pickerClosed(copyPicker);
+    QTRY_VERIFY(player.copyFeedback().contains(QStringLiteral("Pinch64-copy-1")));
+    QTRY_VERIFY(visibleFocus(copyButton));
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QCOMPARE(phaseChanges.count(), 1);
+    QCOMPARE(player.guestTicks(), qulonglong(0));
+    QCOMPARE(player.fields(), qulonglong(0));
+    QCOMPARE(readBytes(savePath), original);
+    const QDir copy(recovery.filePath(QStringLiteral("Pinch64-copy-1")));
+    QCOMPARE(readBytes(copy.filePath(saveName)), original);
+    QCOMPARE(readBytes(copy.filePath(QStringLiteral("complete.sha256"))),
+        QByteArray("Pinch64 copy 2\n") + receiptEntry(original, saveName) + "end\n");
+
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_VERIFY_WITH_TIMEOUT(player.fields() > 0, 15000);
+    QVERIFY(player.guestTicks() > 0);
+    auto advanced = original;
+    advanced[3] = 0x2b; // The authored guest increments the first SRAM word at boot.
+    QTRY_COMPARE_WITH_TIMEOUT(readBytes(savePath), advanced, 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(item(window, "returnButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+
+    // Dismissing a paused picker must allow the next ordinary open to play.
+    press(openPaused);
+    QTRY_VERIFY(pickerReady(window, picker));
+    if (xcb)
+        QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
+    else
+        QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
+    pickerClosed(picker);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(player.pending(), PlayerModel::None);
+
+    QVERIFY(picker->setProperty("selectedFile", fixture));
+    press(item(window, "openGameButton"));
+    QTRY_VERIFY(pickerReady(window, picker));
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    pickerClosed(picker);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(player.fields() > 0, 15000);
+}
+
 void Workflow::restartGame()
 {
     if (QQuickStyle::name() != QStringLiteral("Basic"))
@@ -1711,10 +1848,11 @@ void Workflow::restartGame()
     auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
     QVERIFY(picker && picker->setProperty("selectedFile", QUrl::fromLocalFile(source)));
     press(item(window, "openGameButton"));
-    QTRY_VERIFY(picker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
         window->requestActivate();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     auto *view = item(window, "gameView");
     QTRY_VERIFY(view && view->hasActiveFocus());
@@ -2072,13 +2210,6 @@ void Workflow::copyAndEndAfterFailedReturn()
     auto *view = item(window, "gameView");
     QVERIFY(open && picker && copyPicker && copyAndEnd && notice && view);
     QVERIFY(!notice->isVisible());
-    // XCB can activate a separate dialog window after visible becomes
-    // true. Dismissing it too early can leave that window holding focus.
-    const auto pickerReady = [window](QObject *dialog) {
-        auto *focused = QGuiApplication::focusWindow();
-        return dialog->property("visible").toBool()
-            && (QGuiApplication::platformName() != QStringLiteral("xcb") || (focused && focused != window));
-    };
     const auto reactivateOffscreen = [&] {
         if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
             window->requestActivate();
@@ -2086,7 +2217,7 @@ void Workflow::copyAndEndAfterFailedReturn()
 
     QVERIFY(picker->setProperty("selectedFile", fixture));
     press(open);
-    QTRY_VERIFY(pickerReady(picker));
+    QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     reactivateOffscreen();
     QTRY_COMPARE(QGuiApplication::focusWindow(), window);
@@ -2156,7 +2287,7 @@ void Workflow::copyAndEndAfterFailedReturn()
 
     QVERIFY(copyPicker->setProperty("currentFolder", destination));
     press(copyAndEnd);
-    QTRY_VERIFY(pickerReady(copyPicker));
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "reject"));
     reactivateOffscreen();
     QTRY_COMPARE(QGuiApplication::focusWindow(), window);
@@ -2174,7 +2305,7 @@ void Workflow::copyAndEndAfterFailedReturn()
     const auto unavailable = QUrl::fromLocalFile(recovery.filePath(QStringLiteral("unavailable")));
     QVERIFY(recoveryDir.mkdir(QStringLiteral("unavailable")));
     press(copyAndEnd);
-    QTRY_VERIFY(pickerReady(copyPicker));
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(copyPicker->setProperty("selectedFolder", unavailable));
     QVERIFY(recoveryDir.rmdir(QStringLiteral("unavailable")));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
@@ -2193,7 +2324,7 @@ void Workflow::copyAndEndAfterFailedReturn()
     QVERIFY(recoveryDir.isEmpty());
 
     press(copyAndEnd);
-    QTRY_VERIFY(pickerReady(copyPicker));
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(copyPicker->setProperty("selectedFolder", destination));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
     reactivateOffscreen();
@@ -2443,19 +2574,23 @@ void Workflow::importRecoverySave()
     press(setup);
     QTRY_VERIFY(importSave->isVisible());
 
-    const auto reactivateOffscreen = [&] {
+    const auto waitForPlayer = [&] {
         if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
             window->requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     };
     const auto selectRecoveryGame = [&](const QUrl &game) {
         QVERIFY(sourcePicker->setProperty("selectedFile", QUrl::fromLocalFile(source.fileName())));
         QVERIFY(recoveryGamePicker->setProperty("selectedFile", game));
         press(importSave);
-        QTRY_VERIFY(sourcePicker->property("visible").toBool());
+        QTRY_VERIFY(pickerReady(window, sourcePicker));
+        // Accept opens the next dialog immediately. Its predecessor can
+        // still have focus while the new popup is becoming visible.
+        const QPointer<QWindow> first = QGuiApplication::focusWindow();
         QVERIFY(QMetaObject::invokeMethod(sourcePicker, "accept"));
-        QTRY_VERIFY(recoveryGamePicker->property("visible").toBool());
+        QTRY_VERIFY(pickerReady(window, recoveryGamePicker, first.data()));
         QVERIFY(QMetaObject::invokeMethod(recoveryGamePicker, "accept"));
-        reactivateOffscreen();
+        waitForPlayer();
     };
 
     selectRecoveryGame(alternate);
@@ -2511,9 +2646,9 @@ void Workflow::importRecoverySave()
     auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
     QVERIFY(picker && picker->setProperty("selectedFile", fixture));
     press(open);
-    QTRY_VERIFY(picker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
-    reactivateOffscreen();
+    waitForPlayer();
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     auto advanced = original;
     advanced[3] = 0x2b; // The authored guest increments its first SRAM word at boot.
