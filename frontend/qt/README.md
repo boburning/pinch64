@@ -465,9 +465,18 @@ When Qt replaces an existing cartridge save or Controller Pak with changed
 bytes, it keeps the preceding raw file in a folder beside the active file.
 For example, look in `paks/controller-1.mpk.previous/` for card 1 or in
 `saves/<canonical-image-sha256>.sav.previous/` for a game. Reserve these
-folders for the player. A normal save leaves one `pinch64-<sha256>.raw`
-file named for the SHA-256 of its contents. Rotation can temporarily need
-space for both generations of the active file and both recovery copies.
+folders for the player. After two different replacements you normally have two
+`pinch64-<sha256>.raw` files, each named for the SHA-256 of its contents.
+The second copy can help if a game writes damaged progress and changes
+it again on the next launch. Within a session the player keeps the two
+most recent distinct outgoing files. After reopening, it keeps the outgoing
+file and prefers the most recently modified verified copy it finds.
+Reused copies keep their original modification times. Times can be tied or misleading. A matching digest does
+not mean the game can load the data. Make a separate copy before play
+if you need to keep a particular version.
+
+Rotation can temporarily need space for the active file, its replacement
+and three recovery copies.
 After an interrupted save or failed cleanup, you may see extra copies.
 Only complete files matching their digest are recovery candidates. A copy
 identical to the active file may come from an interrupted replacement.

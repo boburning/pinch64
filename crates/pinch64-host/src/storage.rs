@@ -266,6 +266,7 @@ pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErro
 #[derive(Default)]
 pub struct SaveHistory {
     last: Option<PathBuf>,
+    older: Option<PathBuf>,
 }
 
 impl SaveHistory {
@@ -292,19 +293,34 @@ impl SaveHistory {
         };
         let previous = previous.filter(|old| *old != bytes && permissions.is_some());
         let mut retained = None;
-        publish_state_file(path, bytes, permissions, |stage| {
+        let result = publish_state_file(path, bytes, permissions, |stage| {
             // Stage first. A full disk or failed flush must leave both the active
             // save and the last recovery copy alone.
             if let Some(old) = previous {
                 retained = Some(retain_previous(path, old)?);
             }
             fs::rename(stage, path)
-        })?;
+        });
         if let Some(copy) = retained {
-            prune_previous(&copy, bytes.len(), self.last.take());
-            self.last = Some(copy);
+            self.finish_replacement(copy, bytes.len(), &result);
         }
-        Ok(())
+        result
+    }
+
+    fn finish_replacement(
+        &mut self,
+        copy: PathBuf,
+        size: usize,
+        result: &Result<(), WriteStateError>,
+    ) {
+        self.older = match result {
+            Ok(()) => prune_previous(&copy, size, self.last.take(), self.older.take()),
+            // Rename succeeded. Remember the new order even if the caller
+            // retries with identical bytes, but never prune on a failed sync.
+            Err(WriteStateError::DirectorySync(_)) => self.last.take(),
+            Err(WriteStateError::BeforeReplacement(_)) => return,
+        };
+        self.last = Some(copy);
     }
 }
 
@@ -365,27 +381,50 @@ fn retain_previous(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 
 // Only after confirmation. Leave interrupted stages, links, unrelated files
 // and edited copies alone. Failed cleanup costs space, not a failed save.
-fn prune_previous(retained: &Path, size: usize, last: Option<PathBuf>) {
-    // A stable prefix of unrelated files can otherwise hide every new
-    // generation. Spend the first of the 16 checks on the known candidate.
+fn prune_previous(
+    retained: &Path,
+    size: usize,
+    last: Option<PathBuf>,
+    older: Option<PathBuf>,
+) -> Option<PathBuf> {
+    // Spend up to two of the 16 checks on known generations. A stable
+    // prefix of unrelated entries must not hide every new recovery file.
     let directory = parent(retained);
-    let known = last.filter(|path| parent(path) == directory);
-    let budget = 16 - usize::from(known.is_some());
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    let scanned = entries.take(budget).flatten().map(|entry| entry.path());
-    for path in known.into_iter().chain(scanned) {
-        if path != retained
-            && path.extension().is_some_and(|ext| ext == "raw")
-            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size as u64)
+    let mut paths: Vec<_> = [last.clone(), older]
+        .into_iter()
+        .flatten()
+        .filter(|path| parent(path) == directory)
+        .collect();
+    if let Ok(entries) = fs::read_dir(directory) {
+        let budget = 16 - paths.len();
+        paths.extend(entries.take(budget).flatten().map(|entry| entry.path()));
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    paths.retain(|path| path != retained && path.extension().is_some_and(|ext| ext == "raw"));
+
+    // Keep one more distinct copy in addition to the outgoing save.
+    // Prefer known publication order. On reopen, modification time is
+    // only a hint; a tied or missing timestamp falls back to filename.
+    paths.sort_by_cached_key(|path| {
+        let modified = fs::symlink_metadata(path).and_then(|m| m.modified()).ok();
+        (Some(path) == last.as_ref(), modified)
+    });
+    let mut keep = None;
+    for path in paths.into_iter().rev() {
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size as u64)
             && let Ok(bytes) = read_generation(&path, size)
             && bytes.len() == size
             && path == retained.with_file_name(previous_save_name(&bytes))
         {
-            let _ = fs::remove_file(path);
+            if keep.is_none() {
+                keep = Some(path);
+            } else {
+                let _ = fs::remove_file(path);
+            }
         }
     }
+    keep
 }
 
 /// Publish a complete new profile file without replacing even a racing
@@ -463,6 +502,40 @@ fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_failed_directory_sync_advances_history_without_pruning() {
+        let dir = std::env::temp_dir().join(format!("pinch64-history-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("save");
+        let raw = |bytes| {
+            path.with_added_extension("previous")
+                .join(previous_save_name(bytes))
+        };
+        let mut history = SaveHistory::default();
+        fs::write(&path, b"0").unwrap();
+        history.write(&path, b"A", Some(b"0")).unwrap();
+        history.write(&path, b"B", Some(b"A")).unwrap();
+
+        // The rename is visible even though its durability is uncertain.
+        let copy = retain_previous(&path, b"B").unwrap();
+        fs::write(&path, b"C").unwrap();
+        history.finish_replacement(
+            copy,
+            1,
+            &Err(WriteStateError::DirectorySync(io::Error::other("test"))),
+        );
+        assert_eq!(fs::read(raw(b"0")).unwrap(), b"0");
+        assert_eq!(fs::read(raw(b"A")).unwrap(), b"A");
+        assert_eq!(fs::read(raw(b"B")).unwrap(), b"B");
+        history.write(&path, b"C", Some(b"C")).unwrap();
+        history.write(&path, b"D", Some(b"C")).unwrap();
+        assert_eq!(fs::read(raw(b"B")).unwrap(), b"B");
+        assert_eq!(fs::read(raw(b"C")).unwrap(), b"C");
+        assert!(!raw(b"A").exists());
+        assert!(!raw(b"0").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
