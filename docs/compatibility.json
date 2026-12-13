@@ -973,7 +973,7 @@
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "The game confirmed the save at call 860 and the load over the level at call 661 of the next run. All 13,325 changed bytes were in the port 1 region. Reload preserved every byte.",
-          "limits": "Explicit accessory. Saving can replace another note whose name starts with FREEDOOM. No frontend disk persistence check in this harness.",
+          "limits": "Explicit accessory. The guest can format a damaged card at boot and replace a note starting with FREEDOOM on save. No frontend disk persistence check in this harness.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7679100676"
           ]
@@ -991,7 +991,7 @@
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "The game confirmed both save and load over the level. The 32 KiB card remained byte-identical on reload.",
-          "limits": "Explicit shared card. Saving can replace another note whose name starts with FREEDOOM. A faster input sequence missed a menu choice. No listening test or physical controller.",
+          "limits": "Explicit shared card. The guest can format a damaged card at boot and replace a note starting with FREEDOOM on save. A faster input sequence missed a menu choice. No listening test or physical controller.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/35#issuecomment-7679254369"
           ]
@@ -1009,7 +1009,7 @@
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "The game confirmed the save. One cold run stopped at the slot menu. Confirming the slot on another cold run restored the level and displayed the load confirmation. All three resulting SRAM files matched.",
-          "limits": "First level only. Saving can replace another note whose name starts with FREEDOOM. No cross-build state or audio quality claim.",
+          "limits": "First level only. The guest can format a damaged card at boot and replace a note starting with FREEDOOM on save. No cross-build state or audio quality claim.",
           "evidence": [
             "https://github.com/boburning/pinch64/pull/943#issuecomment-7679207914"
           ]
