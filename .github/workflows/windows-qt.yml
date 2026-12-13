@@ -63,7 +63,17 @@ jobs:
       - name: Exercise keyboard, setup and card recovery without a guest GPU
         run: |
           $env:PATH = "$env:RUNNER_TEMP\sdk\bin;$env:PATH"
-          .\target\qt\pinch64-workflow.exe keyboardProfile unsupportedSetupPaks createControllerCards refuseCartridgeSaveAsCard
+          $cases = 'keyboardProfile', 'unsupportedSetupPaks', 'createControllerCards', 'refuseCartridgeSaveAsCard'
+          $arguments = @('-o', 'qt-results.xml,xml') + $cases
+          $test = Start-Process .\target\qt\pinch64-workflow.exe -ArgumentList $arguments -Wait -PassThru
+          Get-Content qt-results.xml
+          if ($test.ExitCode -ne 0) { throw "Qt tests exited with $($test.ExitCode)" }
+          [xml]$results = Get-Content qt-results.xml -Raw
+          foreach ($case in $cases) {
+            if (!$results.SelectSingleNode("/TestCase/TestFunction[@name='$case']/Incident[@type='pass']")) {
+              throw "No passing result for $case"
+            }
+          }
       - name: Open and close Home outside the SDK and build tree
         run: |
           Rename-Item -LiteralPath "$env:RUNNER_TEMP\sdk" -NewName sdk-away
