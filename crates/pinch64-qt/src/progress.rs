@@ -386,7 +386,7 @@ impl Progress {
         let mut cartridge = save_paths
             .zip(capacity)
             .map(|(paths, capacity)| {
-                let file = SaveFile::open(paths, capacity)
+                let file = SaveFile::open_media(paths, capacity)
                     .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
                 if file
                     .committed
@@ -872,9 +872,13 @@ fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
 
 impl SaveFile {
     fn open_card(paths: SavePaths) -> io::Result<Self> {
-        let mut file = Self::open(paths, CONTROLLER_PAK_BYTES)?;
+        Self::open_media(paths, CONTROLLER_PAK_BYTES)
+    }
+
+    fn open_media(paths: SavePaths, capacity: usize) -> io::Result<Self> {
+        let mut file = Self::open(paths, capacity)?;
         if let Some(bytes) = &file.committed {
-            file.history = SaveHistory::for_mounted_card(&file.path, bytes);
+            file.history = SaveHistory::for_mounted_media(&file.path, bytes);
         }
         Ok(file)
     }

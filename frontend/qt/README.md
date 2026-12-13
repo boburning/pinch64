@@ -633,12 +633,13 @@ The second copy can help if a game writes damaged progress and changes
 it again on the next launch. Within a session the player keeps the two
 most recent distinct outgoing files.
 
-For an existing Controller Pak, the player also keeps the version read when
-it inserted the card. A game can delete a note and write many blocks before
-a single save finishes. The two most recent copies might both be from the
-middle of that operation. The extra copy uses the same digest naming and
-does not appear until the card changes. Removing and reinserting the card
-or relaunching starts a new rotation from the card then on disk.
+For an existing cartridge save or Controller Pak, the player also keeps
+the version it read when you opened the game or inserted the card. A game
+can rewrite a score table in several blocks or delete a note before writing
+its replacement. The two most recent copies could both be from the middle
+of that operation. The extra copy uses the same digest naming and appears
+only when the file changes. Opening the game again or reinserting a card
+starts a new rotation from the file then on disk.
 
 After reopening, the first replacement keeps the outgoing file and prefers
 the most recently modified verified copy it finds.
@@ -647,7 +648,7 @@ not mean the game can load the data. Make a separate copy before play
 if you need to keep a particular version.
 
 Rotation can temporarily need space for the active file, its replacement
-and three recovery copies, or four recovery copies for a Controller Pak.
+and four recovery copies for each cartridge save or Controller Pak.
 After an interrupted save or failed cleanup, you may see extra copies.
 Only complete files matching their digest are recovery candidates. A copy
 identical to the active file may come from an interrupted replacement.
