@@ -1031,6 +1031,21 @@ a load that consumes an earlier store, and verify misses or watchpoints
 return to ordinary execution before the load. Headless reports generated
 accesses in `byte_reads` and `byte_writes`.
 
+For a signed halfword selecting a table row, verify the unsigned bound
+before the conditional MULT and LHU. In the conditional lookup fixture,
+a hit retires 17 instructions in 21 cartridge clocks and reads two
+halfwords. An out-of-range row retires 11 in 11, reads one halfword,
+preserves HI/LO and stores zero even with an invalid table base. The entry
+guard computes the row, product and selected address from live inputs.
+Generated code commits the register results, common updates, store value
+and branch decision. Count one halfword write on either path. Check that
+a needed miss, fault or intervening deadline leaves the entire iteration
+to ordinary execution. For a KSEG1 destination add 38 cartridge clocks
+on either path. Verify the halfword and hidden bits in RDRAM and check
+that a dirty cached alias retains its original bytes. Revalidate the inputs
+and destination on every backedge. Check one generated entry per committed
+iteration and leave the first miss at the loop head.
+
 For a cached unsigned byte indexing a signed word table, check each hit
 against the live cache. A miss or an intervening write to the index or
 a still-needed table base must leave the loop to ordinary execution.

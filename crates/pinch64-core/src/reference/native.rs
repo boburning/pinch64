@@ -10,6 +10,7 @@ use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, d
 
 const MAX_INSTRUCTIONS: usize = 24;
 const REGION_SLOTS: usize = 32;
+mod conditional;
 mod fill;
 mod indexed;
 mod leaf;
@@ -90,6 +91,7 @@ enum RegionData {
     CacheMiss {
         base: usize,
     },
+    Conditional(conditional::Lookup),
     Stream(stream::Stream),
     Indexed(indexed::Indexed),
     Fill(fill::Fill),
@@ -298,6 +300,7 @@ impl Machine {
                 NonZeroU32::new((ticks / (longest + cost)).min(u64::from(limit.get())) as u32)
             }
         };
+        let mut skipped = 0;
         let mut stalls = 0;
         let progress = match &region.data {
             RegionData::Fill(fill) => {
@@ -336,6 +339,47 @@ impl Machine {
                     stall.pending = crate::cpu_stall::UNCACHED_ACCESS;
                     stalls -= cost;
                 }
+                progress
+            }
+            RegionData::Conditional(lookup) => {
+                let cost = if self.cpu_stall.is_some() {
+                    u64::from(crate::cpu_stall::MULTIPLY_WORD)
+                } else {
+                    0
+                };
+                // Reserve the longer path even if the lookup may be skipped.
+                let store = lookup.store_stall(self);
+                let Some(bound) = with_stalls(cost + store) else {
+                    engine.stats.observation_boundary += 1;
+                    return None;
+                };
+                let Some((mut progress, loaded)) = lookup.run(self, &region.code) else {
+                    engine.stats.data_guard += 1;
+                    return None;
+                };
+                // Hits and direct RDRAM stores cannot change the instruction
+                // view. Recheck every data access, including the store's
+                // timing class, before committing another iteration.
+                let mut loads = u64::from(loaded);
+                while progress.exit == LoopExit::BackEdge
+                    && progress.iterations < bound.get()
+                    && lookup.store_stall(self) == store
+                {
+                    let Some((next, loaded)) = lookup.run(self, &region.code) else {
+                        engine.stats.data_guard += 1;
+                        break;
+                    };
+                    progress.exit = next.exit;
+                    progress.iterations += 1;
+                    loads += u64::from(loaded);
+                }
+                let calls = u64::from(progress.iterations);
+                stalls = store * calls + cost * loads;
+                skipped = conditional::SKIPPED * (calls - loads);
+                // The first entry is counted with the other regions below.
+                engine.stats.entries += calls - 1;
+                engine.stats.halfword_reads += calls + loads;
+                engine.stats.halfword_writes += calls;
                 progress
             }
             RegionData::Indexed(indexed) => {
@@ -444,7 +488,7 @@ impl Machine {
         };
         let iterations = u64::from(progress.iterations);
         let taken_slots = u64::from(progress.extra_slots);
-        let mut count = base_retired * iterations + taken_slots;
+        let mut count = base_retired * iterations + taken_slots - skipped;
         if timed_head {
             // Exit zero stops at the head or commits its taken slot. Later
             // exits have passed the head, including any rejoining slot.
@@ -627,6 +671,13 @@ fn decode_loop(
             }
             DataWidth::Byte => {
                 return stream::Stream::decode(operations, condition, take_when_true);
+            }
+            DataWidth::Halfword
+                if operations
+                    .iter()
+                    .any(|op| matches!(op.0, Action::Branch { .. })) =>
+            {
+                return conditional::Lookup::decode(operations, condition, take_when_true);
             }
             DataWidth::Halfword => {
                 return stream::Stream::halfword_copy(operations, condition, take_when_true);
