@@ -269,6 +269,7 @@ impl Tlb {
 
     /// [`Self::translate`], remembering the entry lookup for the next
     /// translation with the same tag.
+    #[inline(always)]
     pub(crate) fn translate_cached(
         &mut self,
         address: VirtualAddress,
