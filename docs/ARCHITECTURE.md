@@ -598,6 +598,12 @@ Pipeline-specific Cause.CE lookahead is outside the nominal clock.
 See NEC §6.4.16, §7.2.3–4 and the
 [pinned FCSR control cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
+The [pinned register dependency probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L11360-L12592)
+execute S and D SQRT, ABS, NEG, MOV, CVT.W, CVT.L and conversions between S
+and D with a nonzero `ft`. Only `fs` supplies operand data. Keep nonzero
+`ft` outside the supported profile for explicit rounding operations,
+fixed-point sources and same-precision conversion encodings.
+
 Reserved COP1 selectors, BC1 selectors above three, and undefined
 function codes in S, D, W and L formats deliver Unimplemented Operation
 through FPE with CU1 set. FCSR.Cause becomes E and the floating-point
