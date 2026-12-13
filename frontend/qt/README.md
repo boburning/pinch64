@@ -378,9 +378,11 @@ In **Game setup**, choose how each of the four ports appears to the game.
 is available. **Empty** hides the controller and accessory from the game,
 even on port 1. Menu controls still work.
 
-Choose No accessory, Controller Pak or Rumble Pak per port. These choices
-apply to games opened in this window. Accessories stay with their ports
-when pads change. Auto reserves a selected card even without a pad.
+For each accessory slot choose Auto, No accessory, Controller Pak or
+Rumble Pak. Accessory Auto uses the game recommendation shown under
+**Next launch of this game**. These choices apply to games opened in this
+window. Accessories stay with their ports when pads change. A connection
+set to Auto reserves a selected Controller Pak even without a gamepad.
 Empty remembers the choice without opening the card. A Rumble Pak vibrates the assigned gamepad when the game starts
 its motor and the gamepad supports vibration. Pause, focus loss and End
 session stop vibration. The virtual Controller Pak is shared across games within the
