@@ -245,6 +245,8 @@ enum Command {
         state_digest: bool,
         #[serde(default)]
         scanout_digest: bool,
+        #[serde(default)]
+        save_digests: bool,
     },
     ReadMemory {
         address: u32,
@@ -876,6 +878,7 @@ impl Control {
                 reply["checkpoints"] = json!(true);
                 reply["state_digest"] = json!(true);
                 reply["scanout_digest"] = json!(true);
+                reply["save_digests"] = json!(true);
                 reply["controller_polls"] = json!(true);
                 reply["quit_completion"] = json!(true);
                 reply["engine"] = json!(view.engine());
@@ -1002,9 +1005,10 @@ impl Control {
             Command::Observe {
                 state_digest,
                 scanout_digest,
+                save_digests,
             } => {
                 let mut reply = observe(view, &client.pads);
-                if state_digest || scanout_digest {
+                if state_digest || scanout_digest || save_digests {
                     // Pump SDL between pipelined digests so a paused
                     // window keeps processing events.
                     next = Next::Pump;
@@ -1013,6 +1017,9 @@ impl Control {
                     reply["scanout_digest"] = json!(view.scanout.map(|(width, height, pixels)| {
                         pinch64_host::trace_video(width, height, pixels)
                     }));
+                }
+                if save_digests {
+                    reply["save_digests"] = mounted_save_digests(view.session);
                 }
                 if state_digest {
                     reply["state_digest"] = json!(hex(&view.session.machine().state_digest()));
@@ -1298,6 +1305,23 @@ fn ports_json(gamepads: Option<&Gamepads>, pads: &[Pad]) -> Value {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The guest can be back at a checkpoint while the adapter's files
+/// still contain later progress. Read only the mounted media here.
+fn mounted_save_digests(session: &CartridgeSession) -> Value {
+    let cards: [Option<String>; gamepad::PORTS] = std::array::from_fn(|port| {
+        let card = if port == 0 {
+            session.controller_pak()
+        } else {
+            session.extra_controller_pak(port)
+        };
+        card.map(|bytes| pinch64_host::sha256_hex(bytes))
+    });
+    json!({
+        "cartridge": session.save().map(pinch64_host::sha256_hex),
+        "controller_paks": cards,
+    })
 }
 
 fn observe(view: &View<'_>, pads: &[Pad]) -> Value {

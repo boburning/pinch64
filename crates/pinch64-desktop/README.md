@@ -386,14 +386,33 @@ column of that field's `--trace` row. The response names the **next**
 field. Omit the flag or set it to false to skip hashing guest memory and
 omit the result. Older builds may ignore the flag.
 
+When `hello.save_digests` is true, request
+`{"op":"observe","save_digests":true}` before the first step to identify
+starting progress or after a restore to check the active media. The
+`save_digests` object contains lowercase SHA-256 hashes of the committed
+raw bytes in the machine:
+
+- `cartridge` covers the EEPROM, SRAM or FlashRAM, even without a save
+  path. It is null without a supported save board. Check
+  `cartridge_save_busy` separately for unfinished programming.
+- `controller_paks` lists ports 1–4 in order. Each entry covers the
+  mounted 32 KiB card, even when its pad is disconnected, or is null
+  without a Controller Pak.
+
+Omission or false skips the hashes and the reply field. Clock and
+Transfer Pak data are outside their scope. A digest does not confirm a
+file write. Immediately after restore, the machine can hold older bytes
+than the file on disk. Check `files` for write errors and conflicts.
+
 When `hello.scanout_digest` is true, `{"op":"observe","scanout_digest":true}`
 returns `scanout_digest` for the last completed request. It matches the
 third trace column before window scaling, for example `640x480:` followed
 by the lowercase SHA-256 of the row-major XRGB8888 pixels in little-endian
 order. JSON null corresponds to `-` or no completed request on this
 timeline. A window can still show an older `image` when this value is null.
-Omission or false skips the hash and reply field. Request both digests
-in one observation to compare a restored boundary after the trace ends.
+Omission or false skips the hash and reply field. Request the state and
+scanout digests together to compare a restored boundary after the trace
+ends. You can include save digests in the same observation.
 
 Use matching builds, content, initial media, renderer and device. Compare
 corresponding guest boundaries across a restore using the receipt and guest
