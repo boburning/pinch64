@@ -184,9 +184,17 @@ pub(super) fn prepared_packets(
     Some(channels)
 }
 
-/// Nominal long-gap RD64B service, from the SC64 Count intervals in
+pub(super) struct EepromTiming {
+    pub preparation: u64,
+    pub service: u64,
+}
+
+/// Nominal preparation after WR64B and settled RD64B service, from
 /// ARCHITECTURE.md. Only classify live, validated packets after TX flags.
-pub(super) fn eeprom_reply_ticks(frame: &[u8; PIF_BYTES], layout: &PacketLayout) -> Option<u64> {
+pub(super) fn eeprom_timing(
+    frame: &[u8; PIF_BYTES],
+    layout: &PacketLayout,
+) -> Option<EepromTiming> {
     let [
         Channel::Skip,
         Channel::Skip,
@@ -198,13 +206,21 @@ pub(super) fn eeprom_reply_ticks(frame: &[u8; PIF_BYTES], layout: &PacketLayout)
         return None;
     };
     let packet = &frame[window.clone()];
-    let count = match (packet[0], packet[1] & LENGTH, *packet.get(2)?) {
-        (1, 3, 0) => 17_750,
-        (2, 8, 4) => 27_250,
-        (10, 1, 5) => 28_550,
+    let padded = window.start == 5 && frame[..5] == [0, 0, 0, 0, 0xff];
+    let (prepare, service) = match (packet[0], packet[1] & LENGTH, *packet.get(2)?) {
+        // The measured STATUS and READ with an FF after the four skips
+        // take longer than the unpadded control at short gaps.
+        (1, 3, 0) if padded => (13_050, 17_750),
+        (1, 3, 0) => (12_525, 17_750),
+        (2, 8, 4) if padded => (13_050, 27_050),
+        (2, 8, 4) => (12_525, 27_250),
+        (10, 1, 5) => (12_525, 28_550),
         _ => return None,
     };
-    Some(2 * count)
+    Some(EepromTiming {
+        preparation: 2 * prepare,
+        service: 2 * service,
+    })
 }
 
 pub(super) struct PollRequest {

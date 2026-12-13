@@ -118,8 +118,8 @@ struct CartridgeJoybus {
     configure_refused: bool,
     // Busy DMA rejects retargets and read starts. ACK leaves this set.
     dma_error: bool,
-    // Timed WR64B can finish before the PIF finishes preparing a poll.
-    poll_ready: Option<u64>,
+    // Timed WR64B can finish before the PIF finishes preparing a reply.
+    joybus_ready: Option<u64>,
     written_words: u16,
     layout: Option<joybus::PacketLayout>,
     word_write: Option<WordWrite>,
@@ -152,7 +152,7 @@ impl CartridgeJoybus {
         command & !(CONFIGURE_JOYBUS | challenge | TERMINATE_BOOT) == 0
     }
 
-    /// Reserve preparation only for a full upload configuring standard polls.
+    /// Reserve preparation only for a full upload configuring a timed request.
     /// A rejected replacement must leave the previous preparation intact.
     fn begin_upload(&mut self, frame: &[u8; PIF_BYTES], due: GuestTime, timed: bool) -> bool {
         let command = frame[PIF_BYTES - 1];
@@ -172,16 +172,24 @@ impl CartridgeJoybus {
                     self.connected(),
                     self.eeprom.is_some(),
                 )
-                && joybus::poll(frame, &active).is_some()
             {
-                // Fresh minus settled four-port RD64B, in CPU ticks.
-                let Some(end) = due.ticks().checked_add(48_400) else {
-                    return false;
+                let preparation = if joybus::poll(frame, &active).is_some() {
+                    // Fresh minus settled four-port RD64B, in CPU ticks.
+                    Some(48_400)
+                } else if self.eeprom.is_some() {
+                    joybus::eeprom_timing(frame, &active).map(|timing| timing.preparation)
+                } else {
+                    None
                 };
-                ready = Some(end);
+                if let Some(ticks) = preparation {
+                    let Some(end) = due.ticks().checked_add(ticks) else {
+                        return false;
+                    };
+                    ready = Some(end);
+                }
             }
         }
-        self.poll_ready = ready;
+        self.joybus_ready = ready;
         true
     }
 
@@ -665,7 +673,7 @@ impl Si {
         if cartridge.configure_refused {
             output.extend(b"JCFR\0");
         }
-        if let Some(ready) = cartridge.poll_ready {
+        if let Some(ready) = cartridge.joybus_ready {
             output.extend(b"JPRD\0");
             output.extend(ready.to_be_bytes());
         }
@@ -895,7 +903,7 @@ impl Si {
                         return false;
                     };
                     if let Joybus::Cartridge(cartridge) = &mut self.joybus {
-                        cartridge.poll_ready = None;
+                        cartridge.joybus_ready = None;
                     }
                     Some(reply)
                 };
@@ -910,7 +918,9 @@ impl Si {
     /// otherwise is exact.
     pub(crate) fn due(&self, time: GuestTime) -> bool {
         if let Joybus::Cartridge(cartridge) = &self.joybus
-            && (cartridge.poll_ready.is_some_and(|end| end <= time.ticks())
+            && (cartridge
+                .joybus_ready
+                .is_some_and(|end| end <= time.ticks())
                 || cartridge
                     .eeprom
                     .as_ref()
@@ -933,7 +943,7 @@ impl Si {
         let mut next = self.pending.as_ref().map(|transfer| transfer.due.ticks());
         if let Joybus::Cartridge(cartridge) = &self.joybus {
             for due in [
-                cartridge.poll_ready,
+                cartridge.joybus_ready,
                 cartridge.eeprom.as_ref().and_then(Eeprom::next_due),
                 cartridge.word_write.as_ref().map(|write| write.due.ticks()),
             ]
@@ -959,7 +969,7 @@ impl Si {
             return;
         }
         if let Joybus::Cartridge(cartridge) = &mut self.joybus {
-            cartridge.poll_ready.take_if(|end| *end <= time.ticks());
+            cartridge.joybus_ready.take_if(|end| *end <= time.ticks());
             if let Some(eeprom) = &mut cartridge.eeprom {
                 eeprom.advance(time);
             }
@@ -967,7 +977,7 @@ impl Si {
                 if let Some((offset, bytes)) = write.ram {
                     let frame = self.pif.get_or_insert([0; PIF_BYTES]);
                     frame[offset..offset + 4].copy_from_slice(&bytes);
-                    cartridge.poll_ready = None;
+                    cartridge.joybus_ready = None;
                     cartridge.written_words |= 1 << (offset / 4);
                     if offset == PIF_BYTES - 4 {
                         cartridge.apply_control(frame);
@@ -1092,16 +1102,16 @@ impl Si {
             cartridge.connected(),
             cartridge.eeprom.is_some(),
         )?;
+        let start = time.ticks().max(cartridge.joybus_ready.unwrap_or_default());
         if timed
             && cartridge.eeprom.is_some()
-            && let Some(ticks) = joybus::eeprom_reply_ticks(frame, &layout)
+            && let Some(timing) = joybus::eeprom_timing(frame, &layout)
         {
-            transfer.due = deadline(ticks)?;
+            transfer.due = GuestTime::from_ticks(start.checked_add(timing.service)?);
         } else if timed
             && let Some(poll) = joybus::poll(frame, &layout)
             && let Some(ticks) = joybus::poll_ticks(poll, cartridge.connected())
         {
-            let start = time.ticks().max(cartridge.poll_ready.unwrap_or_default());
             let end = start.checked_add(ticks)?;
             transfer.due = GuestTime::from_ticks(end - LAST_BEAT as u64 * POLL_BEAT_TICKS);
             transfer.poll_beat = Some(0);
@@ -1604,7 +1614,7 @@ mod tests {
     }
 
     #[test]
-    fn isolated_eeprom_status_and_read_wait_from_rd64b_issue() {
+    fn isolated_eeprom_status_and_read_wait_for_preparation_and_service() {
         for (capacity, id) in [(512, 0x80), (2048, 0xc0)] {
             let mut initial = vec![0xff; capacity];
             initial[capacity - 8..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
@@ -1619,7 +1629,7 @@ mod tests {
             complete_reply(
                 &mut si,
                 &mut ram,
-                6_100 + 35_500,
+                6_098 + 25_050 + 35_500,
                 &[0, 0, 0, 0, 1, 3, 0, 0, id, 0, 0xfe],
             );
             assert_eq!(si.next_due(), None);
@@ -1628,14 +1638,83 @@ mod tests {
             let request = [
                 0, 0, 0, 0, 2, 8, 4, 0xff, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xfe,
             ];
-            let mut ram = issue_reply(&mut si, &request, 50_000, 79_000, true);
+            let mut ram = issue_reply(&mut si, &request, 70_000, 115_000, true);
             complete_reply(
                 &mut si,
                 &mut ram,
-                79_000 + 54_500,
+                115_000 + 54_500,
                 &[0, 0, 0, 0, 2, 8, 4, 0xff, 1, 2, 3, 4, 5, 6, 7, 8, 0xfe],
             );
             assert_eq!(si.next_due(), None);
+        }
+    }
+
+    #[test]
+    fn eeprom_preparation_overlaps_the_gap_after_upload_only_once() {
+        // Accu64 #589 reports requested waits. These are representative
+        // issue gaps in Count, including time to acknowledge and start RD.
+        let mut padded_status = [0xff; 63];
+        padded_status[..8].copy_from_slice(&[0, 0, 0, 0, 0xff, 1, 3, 0]);
+        padded_status[12] = 0xfe; // One FF after the three receive bytes.
+        let padded_read = [0, 0, 0, 0, 0xff, 2, 8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfe];
+        for (request, service, observations) in [
+            (
+                &padded_status[..],
+                35_500,
+                [30_251..=30_529, 22_468..=22_584, 17_710..=17_821],
+            ),
+            (
+                &padded_read[..],
+                54_100,
+                [39_662..=39_753, 31_754..=31_857, 26_978..=27_084],
+            ),
+            // Drop the extra FF for stock READ, keeping all four skips.
+            (
+                &[0, 0, 0, 0, 2, 8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfe][..],
+                54_500,
+                [39_362..=39_494, 31_466..=31_561, 27_218..=27_324],
+            ),
+        ] {
+            for (gap, observed) in [400, 8_275, 30_720].into_iter().zip(observations) {
+                let mut si = Si::cartridge(Some(vec![0; 512].into_boxed_slice()));
+                let read = 6_098 + 2 * gap;
+                let mut ram = issue_reply(&mut si, request, 0, read, true);
+                let end = si.next_due().unwrap();
+                assert!(observed.contains(&((end - read) / 2)));
+                let mut expected = request.to_vec();
+                if request == padded_status {
+                    expected[8..11].copy_from_slice(&[0, 0x80, 0]);
+                }
+                complete_reply(&mut si, &mut ram, end, &expected);
+                let layout = RdramMap::Linear(ram.len());
+                let again = GuestTime::from_ticks(end + 1);
+                assert!(si.write(0x18, 0, again, &ram, layout, true));
+                assert!(si.write(0, 64, again, &ram, layout, true));
+                ram[64..].fill(0xa5);
+                assert!(si.write(4, 0x7c0, again, &ram, layout, true));
+                complete_reply(&mut si, &mut ram, end + 1 + service, &expected);
+            }
+        }
+    }
+
+    #[test]
+    fn eeprom_write_tracks_the_measured_short_and_settled_gaps() {
+        // Accu64 #585 SC64. Choose a gap inside each measured WR IRQ
+        // to RD issue interval. Check both raw IRQ intervals in Count.
+        let request = [0, 0, 0, 0, 10, 1, 5, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0xfe];
+        for (gap, from_upload, from_read) in [
+            (72, 41_040..=41_094, 40_976..=41_014),
+            (8_234, 41_042..=41_131, 32_816..=32_889),
+            (49_195, 77_715..=77_806, 28_527..=28_606),
+        ] {
+            let mut si = Si::cartridge(Some(vec![0; 512].into_boxed_slice()));
+            let read = 6_098 + 2 * gap;
+            let mut ram = issue_reply(&mut si, &request, 0, read, true);
+            let end = si.next_due().unwrap();
+            assert!(from_upload.contains(&((end - 6_098) / 2)));
+            assert!(from_read.contains(&((end - read) / 2)));
+            complete_reply(&mut si, &mut ram, end, &request);
+            assert_eq!(si.next_due(), Some(read + 562_500));
         }
     }
 
@@ -1663,7 +1742,7 @@ mod tests {
             let mut restored = si.clone();
             for pending in [&mut si, &mut restored] {
                 let mut ram = ram;
-                complete_reply(pending, &mut ram, write_at + 57_100, &accepted);
+                complete_reply(pending, &mut ram, 6_098 + 25_050 + 57_100, &accepted);
                 assert!(pending.eeprom_programming());
                 assert_eq!(pending.next_due(), Some(program_due));
 
@@ -1692,7 +1771,12 @@ mod tests {
                     &[1, 2, 3, 4, 5, 6, 7, 8]
                 );
 
-                complete_reply(pending, &mut ram, program_due - 1 + 57_100, &busy_reply);
+                complete_reply(
+                    pending,
+                    &mut ram,
+                    program_due - 7_000 + 6_098 + 25_050 + 57_100,
+                    &busy_reply,
+                );
                 assert_eq!(pending.next_due(), None);
                 assert!(!pending.eeprom_programming());
                 assert_eq!(
