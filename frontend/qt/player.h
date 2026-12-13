@@ -18,6 +18,9 @@
 #include <atomic>
 #include <memory>
 
+// Call before constructing the Qt application.
+void configurePlayerWindowUpdates();
+
 class PlayerModel final : public QObject {
     Q_OBJECT
     QML_ELEMENT

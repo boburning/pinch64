@@ -3,6 +3,7 @@
 #include "player.h"
 
 #include <QAccessible>
+#include <QColor>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -92,16 +93,20 @@ void press(QQuickItem *button)
     action->doAction(QAccessibleActionInterface::pressAction());
 }
 
-// Read a point in the actual Qt scene graph. Compare the five useful bits of
-// each channel to the fixture's two independently specified fill colors.
+// Compare the five useful bits of each channel to the fixture's fill colors.
+QString rgb5(const QColor &color)
+{
+    return QStringLiteral("%1,%2,%3").arg(color.red() >> 3).arg(color.green() >> 3).arg(color.blue() >> 3);
+}
+
+// Read a point in the actual Qt scene graph.
 QString center(QQuickWindow *window, QQuickItem *view)
 {
     const auto frame = window->grabWindow();
     if (frame.isNull())
         return {};
     const auto point = view->mapToScene(QPointF(view->width() / 2, view->height() / 2));
-    const auto color = frame.pixelColor((point * frame.devicePixelRatio()).toPoint());
-    return QStringLiteral("%1,%2,%3").arg(color.red() >> 3).arg(color.green() >> 3).arg(color.blue() >> 3);
+    return rgb5(frame.pixelColor((point * frame.devicePixelRatio()).toPoint()));
 }
 
 void verifyGuestVulkan(const QJsonObject &report)
@@ -132,6 +137,7 @@ class Workflow : public QObject {
 public:
     static void initMain()
     {
+        configurePlayerWindowUpdates();
         // QTest sends synthetic accept/reject to the in-process Qt Quick
         // picker. Exercise the packaged platform picker through native UI.
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -1007,7 +1013,19 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
 #else
     Q_UNUSED(pcm);
 #endif
-    QTest::keyPress(window, Qt::Key_X);
+    {
+        // grabWindow() can draw a stalled window. First require Qt to start
+        // a scene update on its own with the guest's response to X.
+        QString staged;
+        QObject observer;
+        connect(window, &QQuickWindow::afterAnimating, &observer, [&] {
+            const auto &frame = player.frame();
+            if (!frame.isNull())
+                staged = rgb5(frame.pixelColor(frame.rect().center()));
+        });
+        QTest::keyPress(window, Qt::Key_X);
+        QTRY_COMPARE_WITH_TIMEOUT(staged, QStringLiteral("0,31,0"), 15000);
+    }
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
     // Leave the other window mapped after switching back. Closing it during
     // the focus test would also request activation changes from the WM.
