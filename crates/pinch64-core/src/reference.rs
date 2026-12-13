@@ -1875,9 +1875,15 @@ impl Machine {
                 operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
             let kseg1_instruction_cache =
                 matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
+            // Match the physical tag through the direct uncached alias.
+            // Keep other D-cache hits and non-RDRAM targets out of scope.
+            let kseg1_data_writeback = operation == 0x19
+                && address.kseg1_physical().is_some()
+                && layout.range(physical, 4).is_some();
             // The split-page guest uses both index invalidations through
             // uncached RDRAM mappings. The operand still selects a virtual index.
             let supported = direct_data_index
+                || kseg1_data_writeback
                 || kseg1_instruction_cache
                 || (matches!(operation, 0 | 1) && layout.range(physical, 4).is_some());
             if !supported {
