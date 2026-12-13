@@ -1565,6 +1565,80 @@ fn each_board_gets_its_save_memory_size_and_keeps_a_loaded_file() {
     }
 }
 
+const EEPROM_BLOCK: [u8; 8] = [0x71, 0x25, 0x39, 0xe8, 0xb0, 0xc2, 0x7a, 0xd1];
+
+/// Program block 0, exchange a second packet within the 6 ms programming
+/// window, then idle so a withheld notification cannot come from a new retry.
+fn eeprom_programmer(during_write: &[u8]) -> Vec<u8> {
+    const REQUEST: u32 = 0xe00;
+    let mut code = pif_exchange(REQUEST);
+    code.extend(pif_exchange(REQUEST + 0x40));
+    code.extend([0x1000_ffff, 0]);
+    code.resize(((REQUEST - 0x400) / 4) as usize, 0);
+    let mut write = [10, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    write[4..].copy_from_slice(&EEPROM_BLOCK);
+    code.extend(pif_frame(4, &write, 1));
+    code.extend(pif_frame(4, during_write, usize::from(during_write[1])));
+    let mut rom = compatibility_rom(code, false);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x10"); // 4 Kbit EEPROM
+    rom
+}
+
+#[test]
+fn busy_eeprom_access_warns_once_per_content_on_visible_play() {
+    for (case, packet, warns, defer) in [
+        ("write with Identify poll", &[1, 3, 0][..], false, false),
+        ("read while busy", &[2, 8, 4, 1][..], true, true),
+        (
+            "write while busy",
+            &[10, 1, 5, 1, 1, 2, 3, 4, 5, 6, 7, 8][..],
+            true,
+            false,
+        ),
+    ] {
+        let mut core = Core::load_with(&eeprom_programmer(packet), || {
+            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+                version: Some(1),
+                accepts_extended: true,
+                ..MessageFrontend::default()
+            });
+            let outputs = if defer { AV_AUDIO } else { AV_AUDIO | AV_VIDEO };
+            *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(outputs);
+        })
+        .unwrap();
+        let take_notices = || {
+            let mut messages = MESSAGES.lock().unwrap();
+            std::mem::take(&mut messages.as_mut().unwrap().notifications)
+        };
+        assert!(take_notices().is_empty(), "{case} at load");
+        core.save_ram()[..16].fill(0x5a);
+        core.run(RUNS);
+        assert_eq!(core.save_ram()[..8], EEPROM_BLOCK, "{case}");
+        assert_eq!(core.save_ram()[8..16], [0x5a; 8], "{case}");
+
+        if defer {
+            assert!(take_notices().is_empty(), "{case} without video");
+            *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO | AV_VIDEO);
+            core.run(1);
+        }
+        let notices = take_notices();
+        assert_eq!(notices.len(), usize::from(warns), "{case}");
+        for notice in notices {
+            assert!(
+                notice.text.contains("EEPROM") && notice.text.contains("busy"),
+                "{case}: {}",
+                notice.text
+            );
+            assert_eq!(notice.details.map(|(level, _, _)| level), Some(2)); // RETRO_LOG_WARN
+        }
+
+        // The guest repeats its exchanges after reset, within the same load.
+        core.reset();
+        core.run(RUNS);
+        assert!(take_notices().is_empty(), "{case} after reset");
+    }
+}
+
 #[test]
 fn extended_sram_warns_once_when_loaded() {
     let query = ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION;

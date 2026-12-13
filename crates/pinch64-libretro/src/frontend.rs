@@ -1078,6 +1078,8 @@ struct Frontend {
     retired: Vec<Vec<u32>>,
     /// An incomplete guest audio capture was already reported for this content.
     reported_audio_gap: bool,
+    /// One advisory per loaded game, including resets and state loads.
+    reported_eeprom_busy: bool,
     /// A guest halt was reported; cleared when reset or a state load resumes.
     reported_halt: bool,
     /// Show only the latest ordinary refusal on the next video-enabled run.
@@ -1093,6 +1095,7 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     presented: None,
     retired: Vec::new(),
     reported_audio_gap: false,
+    reported_eeprom_busy: false,
     reported_halt: false,
     state_notice: None,
 });
@@ -1604,6 +1607,7 @@ pub unsafe extern "C" fn retro_run() {
     #[cfg(feature = "rdp")]
     let mut renderer_refused = false;
     let mut pak_notice = None;
+    let mut eeprom_notice = false;
     let mut pak_report = None;
     let mut callbacks = *callbacks();
     let ports = read_pads(callbacks.input_poll, callbacks.input_state)
@@ -1669,6 +1673,25 @@ pub unsafe extern "C" fn retro_run() {
                     ports.map(|port| port.map(|pad| host::gameplay_input(pad, Default::default())));
                 let outcome = cartridge.session.run_field_with_ports(ports);
                 let started = matches!(outcome, CartridgeField::Field);
+                // Consult the current machine on visible play. A restore can
+                // discard a hidden field before we ever show it. Let a halt,
+                // state refusal or Pak warning take precedence this field.
+                if started
+                    && !state.reported_eeprom_busy
+                    && outputs & VIDEO != 0
+                    && state.state_notice.is_none()
+                    && pak_notice.is_none()
+                    && cartridge
+                        .session
+                        .machine()
+                        .eeprom_activity()
+                        .is_some_and(|activity| {
+                            activity.writes_busy != 0 || activity.reads_busy != 0
+                        })
+                {
+                    state.reported_eeprom_busy = true;
+                    eeprom_notice = true;
+                }
                 cadence = cartridge.cadence.observe(if started {
                     cartridge.session.machine().cartridge_field_rate()
                 } else {
@@ -1782,6 +1805,12 @@ pub unsafe extern "C" fn retro_run() {
             environment,
             text,
             sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
+        );
+    }
+    if eeprom_notice && let Some(environment) = callbacks.environment {
+        notify_warning(
+            environment,
+            c"Game accessed busy EEPROM. Saves may be incomplete.",
         );
     }
     // On the frontend's device, an image stays undelivered while video is
@@ -2683,6 +2712,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             state.content = Some(content);
             state.state_notice = None;
             state.reported_audio_gap = false;
+            state.reported_eeprom_busy = false;
             state.reported_halt = false;
             state.release_frames();
             announce_rate(rate);
