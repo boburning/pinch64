@@ -678,8 +678,9 @@ struct Variable {
 static OPTION_UPDATE: Mutex<Option<bool>> = Mutex::new(None);
 /// The values this frontend gives the core's Pak options, by port, if any.
 static PAK_OPTION: Mutex<[Option<&'static std::ffi::CStr>; 4]> = Mutex::new([None; 4]);
-/// The value this frontend gives the core's Expansion Pak option, if any.
+/// The value this frontend gives the core's save protection option, if any.
 static PROTECT_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The value this frontend gives the core's Expansion Pak option, if any.
 static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());

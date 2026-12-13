@@ -613,7 +613,7 @@ impl Cartridge {
             if self
                 .game_boy
                 .as_ref()
-                .is_some_and(|gb| gb.memory.len() != 0)
+                .is_some_and(|gb| !gb.memory.is_empty())
             {
                 return Err("save protection is enabled for a Game Boy save".into());
             }
