@@ -236,10 +236,12 @@ session ends, so its time is current for the next launch; earlier
 versions go to `saves/<canonical-image-sha256>.rtc.previous/` like other
 saves. A time the game sets without changing those blocks is kept only at
 the session end. If the file changed outside Pinch64 or cannot be written,
-the player keeps it, logs the problem and retries, without blocking the
-session: only clock time since the last write is at risk. A file of
-another length is left untouched and the clock runs from its default
-without being saved. Explicit copies do not include it yet.
+the player keeps it, reports the problem on standard error and tries
+again at the next change and when the session ends, without blocking the
+session: only the clock's state since the last successful write is at
+risk. A file of another length is left untouched; the clock starts at
+local time and is not saved. An unreadable clock path refuses to open the
+game, as for the save. Explicit copies do not include it yet.
 
 Open stops before mounting cards if the selected image has an existing
 save but no detected cartridge save hardware, or if its save has the wrong

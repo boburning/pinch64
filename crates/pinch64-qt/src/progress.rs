@@ -34,8 +34,9 @@ pub(crate) struct Progress {
     cartridge: Option<SaveFile>,
     /// For a cartridge with a Joybus clock, its file in the ares layout
     /// (`pinch64_host::cartridge_clock`). A conflict or write failure is
-    /// logged and retried, but does not block the session: losing it loses
-    /// only time since the last write, never cartridge or Pak progress.
+    /// reported on standard error and retried, but does not block the
+    /// session: it risks only the clock's state since the last successful
+    /// write, never cartridge or Pak progress.
     clock: Option<SaveFile>,
     /// The last clock write failed; log again only after a success.
     clock_failed: bool,
@@ -360,7 +361,7 @@ impl Progress {
             .transpose()?
             .filter(|file| {
                 // Leave a file of another length untouched: the clock then
-                // counts guest time from its default, unsaved.
+                // starts at local time, unsaved.
                 let fits = file
                     .committed
                     .as_ref()
@@ -422,9 +423,10 @@ impl Progress {
                 file.committed = controller_pak(&session, port).map(Box::from);
             }
         }
-        if let Some(file) = &clock {
+        if session.cartridge_clock().is_some() {
             // A missing file starts at local time; the first sync writes it.
-            let mounted = cartridge_clock::mount(file.committed.as_deref(), Some(WallClock::now()))
+            let file = clock.as_ref().and_then(|file| file.committed.as_deref());
+            let mounted = cartridge_clock::mount(file, Some(WallClock::now()))
                 .expect("the clock file has its length");
             if !session.set_cartridge_clock(mounted) {
                 return Err(Problem::Boot);
@@ -646,8 +648,8 @@ impl Progress {
     }
 
     /// Write each medium the guest changed. A cartridge clock's file is
-    /// written when the guest changes its control or block 1, when none
-    /// exists yet, or to retry a failure; its time counts on with the wall
+    /// written when the guest changes its control or block 1 or when none
+    /// exists yet; its time counts on with the wall
     /// clock between writes, so [`Self::sync_closing`] writes it once more
     /// when the session ends. Clock failures are logged, not returned.
     pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), SyncFailure> {
@@ -669,7 +671,7 @@ impl Progress {
             };
             session
                 .cartridge_clock_file(unix_now())
-                .filter(|bytes| closing || file.retry_sync || steady_changed(bytes))
+                .filter(|bytes| closing || steady_changed(bytes))
         });
         let mut failure = SyncFailure::default();
         let mut save = |slot, file: &mut SaveFile, bytes| {
@@ -680,13 +682,19 @@ impl Progress {
         if let Some(file) = &mut self.cartridge {
             save(0, file, session.save());
         }
-        if let Some(file) = &mut self.clock {
-            match file.sync(clock_file.as_ref().map(|bytes| bytes.as_slice())) {
+        // A failed clock write is retried at the next steady change or at
+        // the session end, not every field: `SaveFile::sync` retries any
+        // bytes it is given once a write failed.
+        if let Some(file) = &mut self.clock
+            && let Some(bytes) = &clock_file
+        {
+            match file.sync(Some(bytes)) {
                 Ok(()) => self.clock_failed = false,
                 Err(error) => {
                     if !self.clock_failed {
                         report_error!(
-                            "write cartridge clock {}: {error:?}; retrying",
+                            "write cartridge clock {}: {error:?}; it is kept and tried again \
+                             at the next change or when the session ends",
                             file.path.display()
                         );
                     }
@@ -2134,8 +2142,10 @@ mod tests {
         fs::write(&path, [7; 31]).unwrap();
         let (session, mut progress) =
             boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
-        // The clock runs from its default, unsaved.
-        assert_eq!(session.cartridge_clock(), Some(Default::default()));
+        // The clock starts at local time, unsaved.
+        let start = cartridge_clock::mount(None, Some(WallClock::now())).unwrap();
+        let booted = session.cartridge_clock().unwrap();
+        assert!((0..=2).any(|seconds| booted.advanced(seconds).time == start.time));
         progress.sync_closing(&session).unwrap();
         assert_eq!(fs::read(&path).unwrap(), [7; 31]);
     }
