@@ -115,6 +115,7 @@ struct ReadWord {
 }
 
 struct PrefixExit {
+    annuls_slot: bool,
     retired: u8,
     reads: u8,
     target: VirtualAddress,
@@ -282,11 +283,11 @@ impl Machine {
                 return None;
             }
         };
-        // Revalidate all words, even when the first likely branch skips
-        // its slot. Only executed instructions retire and advance time.
-        let elapsed = elapsed - u64::from(region.annul_head_slot);
-        // Reserve a slot on every iteration when both head paths continue.
-        let longest = elapsed + u64::from(region.code.rejoins());
+        // A rejoining slot retires only when taken. On cartridge even a
+        // discarded slot takes a clock, including on a non-rejoining path.
+        let timed_head = region.annul_head_slot && self.cpu_stall.is_some();
+        let base_retired = elapsed - u64::from(region.annul_head_slot);
+        let longest = base_retired + u64::from(region.code.rejoins() || timed_head);
         let limit = NonZeroU32::new((available / longest).min(u64::from(u32::MAX)) as u32)
             .expect("at least one iteration fits");
         // Owed ticks count against the deadline, never the retirement budget.
@@ -442,12 +443,25 @@ impl Machine {
             }
         };
         let iterations = u64::from(progress.iterations);
-        let mut count = elapsed * iterations + u64::from(progress.extra_slots);
+        let taken_slots = u64::from(progress.extra_slots);
+        let mut count = base_retired * iterations + taken_slots;
+        if timed_head {
+            // Exit zero stops at the head or commits its taken slot. Later
+            // exits have passed the head, including any rejoining slot.
+            let partial = matches!(progress.exit, LoopExit::SideExit(index) if index != 0);
+            stalls += iterations + u64::from(partial) - taken_slots;
+        }
         self.cpu.pc = match progress.exit {
             LoopExit::BackEdge => start,
             LoopExit::Fallthrough => end,
             LoopExit::SideExit(index) => {
                 let prefix = &region.side_exits[usize::from(index)];
+                if prefix.annuls_slot
+                    && let Some(stall) = self.cpu_stall.as_mut()
+                {
+                    // A stop at fallthrough still observes the owed clock.
+                    stall.pending = 1;
+                }
                 count += u64::from(prefix.retired);
                 engine.stats.reads += u64::from(prefix.reads);
                 engine.stats.side_exits += 1;
@@ -659,6 +673,7 @@ fn decode_loop(
                 slot,
             },
             PrefixExit {
+                annuls_slot: false,
                 retired,
                 reads: 0,
                 target,
@@ -696,6 +711,7 @@ fn decode_loop(
             slot: ExitSlot::Always,
         };
         let prefix = PrefixExit {
+            annuls_slot: false,
             retired: index as u8 + 2,
             reads: 0,
             target: VirtualAddress(target),
@@ -833,6 +849,7 @@ fn decode_loop(
                 slot: ExitSlot::ContinueOnly,
             },
             PrefixExit {
+                annuls_slot: true,
                 retired: words.len() as u8 - 1 - u8::from(annul_head_slot),
                 reads: 0,
                 target: end,

@@ -992,7 +992,9 @@ code. Reserve the longer path for every iteration. Count the slot only
 when taken, including on an iteration ending in a later side exit. Other
 register slots exit at the target. Unsupported slots return to ordinary
 execution at the branch on a taken head. Backedge fallthrough counts as a side exit before
-the annulled slot. Check each prefix against guest time,
+the annulled slot. On cartridge, charge each skipped head slot one clock
+even when the head cannot rejoin. A terminal annul leaves one tick pending
+at fallthrough, including after a halfword fill. Check each prefix against guest time,
 retired instructions, and executed reads. Mixed loops support
 aligned words in one cached line. For a linear fill, a loop can instead store
 one invariant word or doubleword to uncached KSEG1 RDRAM and advance the

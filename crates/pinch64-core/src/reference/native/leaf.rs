@@ -179,6 +179,7 @@ pub(super) fn decode(
                         slot: ExitSlot::Always,
                     },
                     PrefixExit {
+                        annuls_slot: false,
                         retired: index as u8 + 4, // call, its slot, prefix, branch and slot
                         reads: inputs.len() as u8,
                         target: VirtualAddress(
@@ -202,6 +203,7 @@ pub(super) fn decode(
                         slot: ExitSlot::ContinueOnly,
                     },
                     PrefixExit {
+                        annuls_slot: false,
                         retired: index as u8 + 2,
                         reads: inputs.len() as u8,
                         target: VirtualAddress(pc),
