@@ -113,6 +113,12 @@ impl Machine {
         edge: DelaySlot,
         engine: &mut NativeCpu,
     ) -> Option<u64> {
+        // Generated accesses bypass ordinary RDP footprint checks. Let
+        // ordinary execution continue until the host publishes the output.
+        if self.rdp_output_deferred() {
+            engine.stats.observation_boundary += 1;
+            return None;
+        }
         let start = edge.resume_pc;
         let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
         let caller_len = end.0.checked_sub(start.0)? / 4;

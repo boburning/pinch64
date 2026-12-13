@@ -1559,3 +1559,103 @@ fn generated_timer_callback_restores_inside_a_partially_completed_iteration() {
     assert_eq!(resumed.state_digest(), reference.state_digest());
     assert_eq!(resumed.observe_word(RESULT), Some(72));
 }
+
+#[test]
+fn native_fill_waits_for_deferred_rdp_output_before_writing_the_color_page() {
+    use crate::{RdpOutput, RdpWrite};
+
+    const START: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
+    const FILL: VirtualAddress = VirtualAddress(START.0 + 8);
+    const COLOR: usize = 0x10_0000;
+    const VALUE: u64 = 0x1122_3344_5566_7788;
+    let program = [
+        0xad0a_0000u32, // sw t2, DPC_START(t0)
+        0xad0b_0004,    // sw t3, DPC_END(t0)
+        0xfdac_0000,    // fill: sd t4, 0(t5)
+        0x25ce_ffff,    // addiu t6, t6, -1
+        0x15c0_fffd,    // bnez t6, fill
+        0x25ad_0008,    // addiu t5, t5, 8
+        0,
+    ];
+    let commands = [
+        0x3f10_000fu32,
+        COLOR as u32, // 16-bit color, width 16
+        0x3e00_0000,
+        0x20_0000, // depth
+        0x2d00_0000,
+        4 << 2, // scissor
+        0x3605_0028,
+        0, // fill rectangle
+    ];
+    let mut rom = vec![0; 0x1004];
+    rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    let mut machine = Machine::load_cartridge_test_program(
+        CartridgeImage::from_bytes(rom).unwrap(),
+        VirtualAddress(0xffff_ffff_b000_1000),
+    )
+    .unwrap();
+    machine.cpu.pc = START;
+    machine.cop0.as_mut().unwrap().config |= 1;
+    machine.cpu.gpr[8] = 0xffff_ffff_a410_0000;
+    machine.cpu.gpr[10] = 0x2000;
+    machine.cpu.gpr[11] = 0x2000 + 4 * commands.len() as u64;
+    machine.cpu.gpr[12] = VALUE;
+    machine.cpu.gpr[13] = 0xffff_ffff_a00f_fff8;
+    machine.cpu.gpr[14] = 6;
+    for (address, words) in [(0x1000, program.as_slice()), (0x2000, commands.as_slice())] {
+        for (bytes, word) in machine.ram[address..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(words)
+        {
+            *bytes = word.to_be_bytes();
+        }
+    }
+    assert!(machine.set_rdp_output(RdpOutput::Host));
+    machine.set_rdp_deferral(true);
+    let run = RunRequest {
+        stop_at: Some(VirtualAddress(FILL.0 + 16)),
+        ..budget(100)
+    };
+    let mut native = NativeCpu::default();
+
+    // The ordinary first store is outside the draw's page. The next store
+    // reaches the protected page at a native loop entry.
+    assert_eq!(
+        machine.run_native(run, &mut native),
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 6
+        }
+    );
+    assert_eq!(machine.observe_cpu().pc, FILL);
+    assert_eq!(machine.observe_cpu().register(14), Some(5));
+    assert_eq!(
+        machine.observe_cpu().register(13),
+        Some(0xffff_ffff_a010_0000)
+    );
+    assert_eq!(machine.ram[COLOR - 8..COLOR], VALUE.to_be_bytes());
+    assert_eq!(machine.ram[COLOR..COLOR + 8], [0; 8]);
+    assert_eq!(native.stats().entries, 0);
+
+    machine
+        .complete_rdp(&[RdpWrite {
+            address: COLOR as u32,
+            bytes: &[0xaa; 8],
+        }])
+        .unwrap();
+    assert_eq!(machine.ram[COLOR..COLOR + 8], [0xaa; 8]);
+    assert_eq!(
+        machine.run_native(run, &mut native),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 20
+        }
+    );
+    assert!(native.stats().doubleword_writes > 0, "{:?}", native.stats());
+    assert_eq!(
+        machine.ram[COLOR - 8..COLOR + 40],
+        VALUE.to_be_bytes().repeat(6)
+    );
+}

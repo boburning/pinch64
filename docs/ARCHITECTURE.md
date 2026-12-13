@@ -2433,8 +2433,10 @@ test writes refuse it. State digests taken while output is deferred are
 comparable only with each other.
 A renderer failure surfaces at the batch's publication rather than at the
 submission, so the host halts after any audio, IS-Viewer text or save writes
-the guest produced in between. Any request without deferral, including
-every native one, publishes deferred output on entry.
+the guest produced in between. Any request without deferral publishes
+deferred output on entry. A native CPU request with deferral uses ordinary
+execution while output remains deferred. Generated regions may resume after
+publication and revalidation.
 
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,
