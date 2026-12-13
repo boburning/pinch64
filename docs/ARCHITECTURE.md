@@ -2753,9 +2753,11 @@ control takes less time and shares the stock preparation estimate.
 The [staged reads](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1349-L1361)
 supply settled service and short-gap reply ranges. The nominal waits
 exclude ACK and setup, so they are lower bounds on issue gaps. The
-stock READ total of 39,775 Count also fits the separate
+stock READ interval of 39,775 Count from WR IRQ to RD IRQ fits the separate
 [short-gap raw IRQ observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1427-L1451).
-The preparation split is inferred. Other padding uses the stock times.
+This comparison excludes upload time. Our 3,049 Count upload exceeds the
+2,294–2,410 Count measured there. The preparation split is inferred.
+Other padding uses the stock times.
 Both capacities and busy replies use the same estimates. Programming
 and busy sampling still start at RD64B issue. Retail chip timing and
 the exact programming edge remain unqualified.

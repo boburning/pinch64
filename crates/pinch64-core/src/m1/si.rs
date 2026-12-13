@@ -1653,7 +1653,9 @@ mod tests {
     fn eeprom_preparation_overlaps_the_gap_after_upload_only_once() {
         // Accu64 #589 reports requested waits. These are representative
         // issue gaps in Count, including time to acknowledge and start RD.
-        let padded_status = [0, 0, 0, 0, 0xff, 1, 3, 0, 0, 0, 0, 0xfe];
+        let mut padded_status = [0xff; 63];
+        padded_status[..8].copy_from_slice(&[0, 0, 0, 0, 0xff, 1, 3, 0]);
+        padded_status[12] = 0xfe; // One FF after the three receive bytes.
         let padded_read = [0, 0, 0, 0, 0xff, 2, 8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xfe];
         for (request, service, observations) in [
             (
@@ -1681,7 +1683,7 @@ mod tests {
                 assert!(observed.contains(&((end - read) / 2)));
                 let mut expected = request.to_vec();
                 if request == padded_status {
-                    expected[9] = 0x80;
+                    expected[8..11].copy_from_slice(&[0, 0x80, 0]);
                 }
                 complete_reply(&mut si, &mut ram, end, &expected);
                 let layout = RdramMap::Linear(ram.len());
