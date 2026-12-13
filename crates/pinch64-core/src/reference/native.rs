@@ -77,7 +77,7 @@ enum Plan {
 }
 
 struct Region {
-    annul_head_slot: bool,
+    annulled_slots: u8,
     data: RegionData,
     side_exits: Box<[PrefixExit]>,
     code: CompiledLoop,
@@ -268,9 +268,9 @@ impl Machine {
                 return None;
             }
         };
-        // Revalidate all words, even when the first likely branch skips
-        // its slot. Only executed instructions retire and advance time.
-        let elapsed = elapsed - u64::from(region.annul_head_slot);
+        // Revalidate all words, including annulled slots.
+        // Only executed instructions retire and advance time.
+        let elapsed = elapsed - u64::from(region.annulled_slots);
         // Reserve a slot on every iteration when both head paths continue.
         let longest = elapsed + u64::from(region.code.rejoins());
         let limit = NonZeroU32::new((available / longest).min(u64::from(u32::MAX)) as u32)
@@ -448,7 +448,7 @@ impl Machine {
 }
 
 struct DecodedLoop {
-    annul_head_slot: bool,
+    annulled_slots: u8,
     operations: Vec<Operation>,
     condition: Expression,
     take_when_true: bool,
@@ -475,7 +475,7 @@ impl DecodedLoop {
         stats.compiled_regions += 1;
         stats.compiled_bytes += code.code_bytes() as u64;
         Plan::Ready(Box::new(Region {
-            annul_head_slot: self.annul_head_slot,
+            annulled_slots: self.annulled_slots,
             data: self.data,
             side_exits: prefixes.into(),
             code,
@@ -550,40 +550,46 @@ fn decode_loop(
             _ => {}
         }
     }
-    // A taken likely head can commit a pure register slot on exit.
-    // Other slots replay from the branch. On fallthrough the slot is
-    // annulled, so neither path changes the loop's data guards.
-    // A likely backedge can also end an ordinary straight-line body.
-    // Only a paired head annuls a slot on the continuing path.
-    let annul_head_slot = likely
-        && matches!(
-            operations.first(),
-            Some(IntegerOp(Action::Branch { likely: true, .. }))
-        );
-    if annul_head_slot {
-        if body.len() < 2 {
-            return None;
-        }
+    // Each leading branch-likely contributes one retirement and one
+    // annulled slot on the continuing path. Keep one operation per pair
+    // for the side exit, so its index is also the retired prefix length.
+    let mut annulled_slots = 0u8;
+    while matches!(
+        operations.get(usize::from(annulled_slots)),
+        Some(IntegerOp(Action::Branch { likely: true, .. }))
+    ) {
+        let index = usize::from(annulled_slots);
         let IntegerOp(Action::Branch {
             condition,
             take_when_true,
             likely: true,
             link: false,
             displacement,
-        }) = operations.remove(0)
+        }) = operations.remove(index)
         else {
             return None;
         };
-        let (slot, retired, target) = if matches!(operations[0].0, Action::Write { .. }) {
-            let target = (start.0 + 4).wrapping_add_signed(i64::from(displacement) * 4);
-            (ExitSlot::ExitOnly, 2, VirtualAddress(target))
+        if index + 1 >= operations.len() {
+            return None; // The backedge cannot supply a delay slot.
+        }
+        let pc = start.0 + index as u64 * 8;
+        let (slot, retired, target) = if matches!(operations[index].0, Action::Write { .. }) {
+            let target = (pc + 4).wrapping_add_signed(i64::from(displacement) * 4);
+            (ExitSlot::ExitOnly, annulled_slots + 2, target)
         } else {
-            operations[0] = IntegerOp::lower(0, Some(cop0))?;
-            (ExitSlot::ContinueOnly, 0, start)
+            // For ordinary backedges require progress even on the first
+            // exit. Preserve the existing paired-likely replay path.
+            if index == 0 && !likely {
+                return None;
+            }
+            // Replay at this branch so a taken memory slot can fault
+            // with the original branch PC and delay-slot state.
+            operations[index] = IntegerOp::lower(0, Some(cop0))?;
+            (ExitSlot::ContinueOnly, annulled_slots, pc)
         };
         side_exits.push((
             SideExit {
-                operation: 0,
+                operation: index,
                 condition: lower_expression(condition),
                 take_when_true,
                 slot,
@@ -591,9 +597,10 @@ fn decode_loop(
             PrefixExit {
                 retired,
                 reads: 0,
-                target,
+                target: VirtualAddress(target),
             },
         ));
+        annulled_slots += 1;
     }
     if let Some(index) = operations
         .iter()
@@ -614,7 +621,7 @@ fn decode_loop(
         else {
             return None;
         };
-        let target = (start.0 + (index as u64 + 1 + u64::from(annul_head_slot)) * 4)
+        let target = (start.0 + (index as u64 + 1 + u64::from(annulled_slots)) * 4)
             .checked_add_signed(i64::from(displacement) * 4)?;
         if target < end.0 {
             return None;
@@ -646,8 +653,8 @@ fn decode_loop(
     let mut reads = 0;
     let mut writes = 0;
     let mut arithmetic = false;
-    // The first operation in a paired likely loop is exit-only or a no-op.
-    for op in &operations[usize::from(annul_head_slot)..] {
+    // Leading likely slots are exit-only or no-ops on the continuing path.
+    for op in &operations[usize::from(annulled_slots)..] {
         let (base, displacement) = match op.0 {
             Action::Write { output, .. } => {
                 arithmetic |= output != 0;
@@ -696,7 +703,7 @@ fn decode_loop(
     // A displacement of one joins the annul path at the same PC. If
     // the slot changes the cached address, keep the original side exit
     // so the next load translates again with the new base.
-    if annul_head_slot
+    if annulled_slots == 1
         && side_exits[0].1.target.0 == start.0 + 8
         && let Action::Write { output, .. } = operations[0].0
         && base_register != Some(output)
@@ -763,7 +770,7 @@ fn decode_loop(
                 slot: ExitSlot::ContinueOnly,
             },
             PrefixExit {
-                retired: words.len() as u8 - 1 - u8::from(annul_head_slot),
+                retired: words.len() as u8 - 1 - annulled_slots,
                 reads: 0,
                 target: end,
             },
@@ -784,7 +791,7 @@ fn decode_loop(
             .count() as u8;
     }
     Some(DecodedLoop {
-        annul_head_slot,
+        annulled_slots,
         operations,
         condition,
         take_when_true,

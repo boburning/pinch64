@@ -1155,6 +1155,188 @@ fn native_register_loop_commits_the_taken_forward_branch_slot_and_exact_prefix()
     assert_eq!(restored.state_digest(), reference.state_digest());
 }
 
+const LIKELY_PREFIX_FALLTHROUGH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 36);
+const LIKELY_PREFIX_STORE: VirtualAddress = VirtualAddress(LOOP_PC.0 + 20);
+const LIKELY_PREFIX_STORE_TARGET: VirtualAddress = VirtualAddress(LOOP_PC.0 + 64);
+
+fn boot_consecutive_likely_prefix() -> Machine {
+    let mut payload = [0; 25];
+    payload[8..17].copy_from_slice(&[
+        0x5082_0006, // loop: beql a0, v0, backedge
+        0x2442_0001, // addiu v0, v0, 1
+        0x50a2_0004, // beql a1, v0, backedge
+        0x2442_0001, // addiu v0, v0, 1
+        0x54c2_000b, // bnel a2, v0, store_target
+        0xaf82_8028, // sw v0, -32728(gp)
+        0x2442_0001, // addiu v0, v0, 1
+        0x1462_fff8, // backedge: bne v1, v0, loop
+        0,           // nop
+    ]);
+    let mut machine = boot_payload(&payload);
+    machine.cpu.gpr[2..=6].copy_from_slice(&[1, 8, 8, 8, 1]);
+    // Warm both instruction lines and leave the second backedge slot pending.
+    assert_eq!(machine.run(budget(6)).retired, 6);
+    machine.cpu.gpr[6] = 2;
+    assert_eq!(machine.run(budget(5)).retired, 5);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, VirtualAddress(LOOP_PC.0 + 32));
+    assert_eq!(cpu.register(2), Some(3));
+    assert_eq!(
+        cpu.delay_slot,
+        Some(DelaySlot {
+            branch_pc: VirtualAddress(LOOP_PC.0 + 28),
+            resume_pc: LOOP_PC,
+        })
+    );
+    machine
+}
+
+#[test]
+fn native_consecutive_likely_prefix_counts_each_register_route() {
+    let machine = boot_consecutive_likely_prefix();
+    let now = machine.observe_cpu().time.ticks();
+    let request = RunRequest {
+        stop_at: Some(LIKELY_PREFIX_FALLTHROUGH),
+        ..budget(100)
+    };
+    // Every run starts by retiring the pending NOP. A taken BEQL commits its
+    // slot and exits to the BNE. All three annulled slots leave a six-word loop.
+    for (label, [a0, a1], retired, [native_retired, iterations, side_exits]) in [
+        ("all annulled", [8, 8], 7, [6, 1, 0]),
+        ("first taken", [3, 3], 5, [2, 0, 1]),
+        ("second taken", [8, 3], 6, [3, 0, 1]),
+    ] {
+        let mut generated = copy(&machine);
+        generated.cpu.gpr[3..=6].copy_from_slice(&[4, a0, a1, 3]);
+        let mut reference = copy(&generated);
+        let mut ir = copy(&generated);
+        let mut native = NativeCpu::default();
+        let expected = RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired,
+        };
+        assert_eq!(
+            generated.run_native(request, &mut native),
+            expected,
+            "{label}"
+        );
+        assert_eq!(reference.run(request), expected, "{label}");
+        assert_eq!(ir.run_integer_ir(request).run, expected, "{label}");
+        let stats = native.stats();
+        assert_eq!(stats.entries, 1, "{label}: {stats:?}");
+        assert_eq!(stats.retired, native_retired, "{label}: {stats:?}");
+        assert_eq!(stats.iterations, iterations, "{label}: {stats:?}");
+        assert_eq!(stats.side_exits, side_exits, "{label}: {stats:?}");
+        let cpu = generated.observe_cpu();
+        assert_eq!(cpu.pc, LIKELY_PREFIX_FALLTHROUGH, "{label}");
+        assert_eq!(cpu.time.ticks(), now + retired, "{label}");
+        assert_eq!(cpu.register(2), Some(4), "{label}");
+        assert_eq!(cpu.delay_slot, None, "{label}");
+        assert_eq!(
+            generated.state_digest(),
+            reference.state_digest(),
+            "{label}"
+        );
+        assert_eq!(generated.state_digest(), ir.state_digest(), "{label}");
+    }
+}
+
+#[test]
+fn native_consecutive_likely_prefix_replays_a_store_slot_fault() {
+    let mut generated = boot_consecutive_likely_prefix();
+    generated.cpu.gpr[28] = 0x7fd9; // the store's effective address is 1
+    let now = generated.observe_cpu().time.ticks();
+    let mut reference = copy(&generated);
+    let mut ir = copy(&generated);
+    let mut native = NativeCpu::default();
+    let request = budget(100);
+    let expected = RunReport {
+        exit: ExecutionExit::AddressErrorDelivered {
+            address: VirtualAddress(1),
+            access: Access::Store,
+        },
+        retired: 4, // pending NOP, two annulled BEQLs, and the replayed BNEL
+    };
+    assert_eq!(generated.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(ir.run_integer_ir(request).run, expected);
+    let stats = native.stats();
+    assert_eq!(
+        (
+            stats.entries,
+            stats.iterations,
+            stats.side_exits,
+            stats.retired
+        ),
+        (1, 0, 1, 2)
+    );
+    assert_eq!(stats.writes, 0);
+    let cpu = generated.observe_cpu();
+    assert_eq!(cpu.time.ticks(), now + 4);
+    assert_eq!(cpu.register(2), Some(3));
+    assert_eq!(cpu.delay_slot, None);
+    let exception = generated.exception_registers().unwrap();
+    assert_eq!(exception.epc, VirtualAddress(LOOP_PC.0 + 16));
+    assert_eq!(exception.cause & 0x8000_007c, 0x8000_0014); // BD and AdES
+    assert_eq!(generated.state_digest(), reference.state_digest());
+    assert_eq!(generated.state_digest(), ir.state_digest());
+}
+
+#[test]
+fn native_consecutive_likely_prefix_respects_budget_before_store_slot() {
+    let mut generated = boot_consecutive_likely_prefix();
+    generated.cpu.gpr[6] = 3;
+    generated.cpu.gpr[28] = 0xffff_ffff_a000_9fd8; // uncached alias of DATA after displacement
+    let now = generated.observe_cpu().time.ticks();
+    let mut reference = copy(&generated);
+    let mut ir = copy(&generated);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 10, // pending NOP, six loop retirements, then three likely branches
+    };
+    assert_eq!(generated.run_native(budget(10), &mut native), expected);
+    assert_eq!(reference.run(budget(10)), expected);
+    assert_eq!(ir.run_integer_ir(budget(10)).run, expected);
+    let stats = native.stats();
+    assert_eq!(
+        (
+            stats.entries,
+            stats.iterations,
+            stats.side_exits,
+            stats.retired
+        ),
+        (1, 1, 0, 6)
+    );
+    let cpu = generated.observe_cpu();
+    assert_eq!(cpu.pc, LIKELY_PREFIX_STORE);
+    assert_eq!(cpu.time.ticks(), now + 10);
+    assert_eq!(cpu.register(2), Some(4));
+    assert_eq!(
+        cpu.delay_slot,
+        Some(DelaySlot {
+            branch_pc: VirtualAddress(LOOP_PC.0 + 16),
+            resume_pc: LIKELY_PREFIX_STORE_TARGET,
+        })
+    );
+    assert_eq!(generated.observe_word(DATA), Some(0));
+    assert_eq!(generated.state_digest(), reference.state_digest());
+    assert_eq!(generated.state_digest(), ir.state_digest());
+
+    let mut restored = copy(&generated);
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 1,
+    };
+    assert_eq!(restored.run(budget(1)), expected);
+    assert_eq!(reference.run(budget(1)), expected);
+    assert_eq!(restored.observe_cpu().pc, LIKELY_PREFIX_STORE_TARGET);
+    assert_eq!(restored.observe_cpu().delay_slot, None);
+    assert_eq!(restored.observe_word(DATA), Some(4));
+    assert_eq!(restored.cpu_stall.unwrap().pending, 38);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+}
+
 fn boot_terminal_likely_loop(backedge_slot: u32) -> Machine {
     let mut machine = boot_payload(&[
         0x2408_0000, // addiu t0, zero, 0 (iteration number)
