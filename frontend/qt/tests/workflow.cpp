@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMimeData>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -47,11 +48,12 @@ QQuickItem *visualItem(QQuickItem *root, const QString &name)
 
 // XCB can activate a separate dialog window after visible becomes
 // true. Dismissing it too early can leave that window holding focus.
-bool pickerReady(QQuickWindow *window, QObject *dialog)
+bool pickerReady(QQuickWindow *window, QObject *dialog, QWindow *previous = nullptr)
 {
     auto *focused = QGuiApplication::focusWindow();
     return dialog->property("visible").toBool()
-        && (QGuiApplication::platformName() != QStringLiteral("xcb") || (focused && focused != window));
+        && (QGuiApplication::platformName() != QStringLiteral("xcb")
+            || (focused && focused != window && focused != previous));
 }
 
 bool visibleFocus(QQuickItem *control)
@@ -576,11 +578,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Space);
     auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
     QVERIFY(picker);
-    QTRY_VERIFY(picker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(window, picker));
     if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
-        // The Qt Quick fallback puts the picker in a separate window. Wait
-        // for the window manager to hand it the keyboard before cancelling.
-        QTRY_VERIFY(QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window);
         QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
     } else {
         QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
@@ -614,7 +613,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     save.close();
     QVERIFY(picker->setProperty("selectedFile", archive));
     press(open);
-    QTRY_VERIFY(picker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
         window->requestActivate();
@@ -1227,7 +1226,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     for (bool accept : {false, true}) {
         QVERIFY(importPicker->setProperty("selectedFile", importUrl));
         QTest::keyClick(window, Qt::Key_Space);
-        QTRY_VERIFY(importPicker->property("visible").toBool());
+        QTRY_VERIFY(pickerReady(window, importPicker));
         QVERIFY(!open->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(importPicker, accept ? "accept" : "reject"));
         if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
@@ -1500,9 +1499,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     // As with the game picker, let XCB activate the separate picker
     // window before closing it or its late activation can steal focus.
     press(copyButton);
-    QTRY_VERIFY(copyPicker->property("visible").toBool());
-    if (QGuiApplication::platformName() == QStringLiteral("xcb"))
-        QTRY_VERIFY(QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window);
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "reject"));
     QTRY_VERIFY(!copyPicker->property("visible").toBool());
     if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
@@ -1510,9 +1507,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(copyButton));
     QVERIFY(QDir(destination).isEmpty());
     press(copyButton);
-    QTRY_VERIFY(copyPicker->property("visible").toBool());
-    if (QGuiApplication::platformName() == QStringLiteral("xcb"))
-        QTRY_VERIFY(QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window);
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(copyPicker->setProperty("selectedFolder", QUrl::fromLocalFile(destination)));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
     if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
@@ -2579,19 +2574,23 @@ void Workflow::importRecoverySave()
     press(setup);
     QTRY_VERIFY(importSave->isVisible());
 
-    const auto reactivateOffscreen = [&] {
+    const auto waitForPlayer = [&] {
         if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
             window->requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     };
     const auto selectRecoveryGame = [&](const QUrl &game) {
         QVERIFY(sourcePicker->setProperty("selectedFile", QUrl::fromLocalFile(source.fileName())));
         QVERIFY(recoveryGamePicker->setProperty("selectedFile", game));
         press(importSave);
-        QTRY_VERIFY(sourcePicker->property("visible").toBool());
+        QTRY_VERIFY(pickerReady(window, sourcePicker));
+        // Accept opens the next dialog immediately. Its predecessor can
+        // still have focus while the new popup is becoming visible.
+        const QPointer<QWindow> first = QGuiApplication::focusWindow();
         QVERIFY(QMetaObject::invokeMethod(sourcePicker, "accept"));
-        QTRY_VERIFY(recoveryGamePicker->property("visible").toBool());
+        QTRY_VERIFY(pickerReady(window, recoveryGamePicker, first.data()));
         QVERIFY(QMetaObject::invokeMethod(recoveryGamePicker, "accept"));
-        reactivateOffscreen();
+        waitForPlayer();
     };
 
     selectRecoveryGame(alternate);
@@ -2647,9 +2646,9 @@ void Workflow::importRecoverySave()
     auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
     QVERIFY(picker && picker->setProperty("selectedFile", fixture));
     press(open);
-    QTRY_VERIFY(picker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
-    reactivateOffscreen();
+    waitForPlayer();
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     auto advanced = original;
     advanced[3] = 0x2b; // The authored guest increments its first SRAM word at boot.
