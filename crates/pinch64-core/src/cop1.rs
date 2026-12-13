@@ -128,34 +128,43 @@ impl Cop1Unary {
     pub(crate) fn execute(self, cop1: &mut Cop1, full: bool) -> Computation {
         let destination = self.destination;
         let source = self.source;
-        let exception = match self.operation {
+        let (exception, clocks) = match self.operation {
             UnaryOperation::Move => {
                 cop1.move_register(destination, source, full);
-                false
+                (false, 1)
             }
             UnaryOperation::SquareRoot { single } => {
                 return cop1.square_root(destination, source, full, single);
             }
-            UnaryOperation::Sign { single, negate } => {
-                cop1.sign_operation(destination, source, full, single, negate)
-            }
-            UnaryOperation::ToFixed { single, function } => {
-                cop1.convert_to_fixed(destination, source, full, single, function)
-            }
+            UnaryOperation::Sign { single, negate } => (
+                cop1.sign_operation(destination, source, full, single, negate),
+                1,
+            ),
+            UnaryOperation::ToFixed { single, function } => (
+                cop1.convert_to_fixed(destination, source, full, single, function),
+                5,
+            ),
             UnaryOperation::FromFixed { long, single } => {
-                cop1.convert_from_fixed(destination, source, full, long, single)
+                return cop1.convert_from_fixed(destination, source, full, long, single);
             }
             UnaryOperation::ConvertPrecision {
                 source_single,
                 destination_single,
-            } => {
-                cop1.convert_precision(destination, source, full, source_single, destination_single)
-            }
+            } => (
+                cop1.convert_precision(
+                    destination,
+                    source,
+                    full,
+                    source_single,
+                    destination_single,
+                ),
+                if source_single { 1 } else { 2 },
+            ),
         };
         if exception {
             Computation::Exception
         } else {
-            Computation::Complete { clocks: 1 }
+            Computation::Complete { clocks }
         }
     }
 }
@@ -645,15 +654,14 @@ impl Cop1 {
     }
 
     /// Convert a signed word or long to single or double precision.
-    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
-    pub(crate) fn convert_from_fixed(
+    fn convert_from_fixed(
         &mut self,
         destination: usize,
         source: usize,
         full: bool,
         long: bool,
         single: bool,
-    ) -> bool {
+    ) -> Computation {
         let raw = self.read_doubleword(source, full);
         let value = if long {
             raw as i64
@@ -665,7 +673,7 @@ impl Cop1 {
         const LIMIT: i64 = 1 << 55;
         if !(-LIMIT..LIMIT).contains(&value) {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
-            return true;
+            return Computation::Exception;
         }
         let round = self.rounding_mode();
         let result = if single {
@@ -674,10 +682,12 @@ impl Cop1 {
             Double::from_i128_r(i128::from(value), round).map(|float| float.to_bits())
         };
         if result.status.contains(Status::INEXACT) && self.signal_flags(Self::INEXACT) {
-            return true;
+            return Computation::Exception;
         }
         self.registers[destination] = result.value as u64;
-        false
+        Computation::Complete {
+            clocks: if value == 0 { 2 } else { 5 },
+        }
     }
 
     /// Convert between the guest single and double formats.

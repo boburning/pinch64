@@ -1859,11 +1859,17 @@ Invalid masked takes two. Cancellation to zero and overflow from ordinary
 inputs do not select a shorter path. The original register values determine
 the cost even if the destination aliases a source.
 
+Conversions to word or long take five clocks, including ROUND, TRUNC,
+CEIL and FLOOR and conversion of floating zero. The reverse conversions
+take five clocks for nonzero integers and two for integer zero at the
+selected width. CVT.S.D takes two and CVT.D.S takes one. See the same
+[pinned conversion cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L3280-L8616).
+
 The result and FCSR commit at retirement. Remaining ticks stall issue
 under the same model as integer multiplication. Direct diagnostics retain
 their retirement clock. This model leaves trapping instructions on the
-existing precise exception path and omits exception latency, conversion
-timing and the extra clock for an immediately dependent consumer.
+existing precise exception path and omits exception latency
+and the extra clock for an immediately dependent consumer.
 
 Cold cartridge execution also charges the VR4300 memory stalls of
 [#497](https://github.com/boburning/pinch64/issues/497). An instruction that

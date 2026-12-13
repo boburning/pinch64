@@ -107,17 +107,25 @@ fn cartridge_cop1_compute_clocks_use_the_original_operands() {
         ),
         ("SQRT.D exact", SQRT_D, [d(16.0), 0], d(4.0), 58),
         ("SQRT.D negative zero", SQRT_D, [d(-0.0), 0], d(-0.0), 2),
+        ("CVT.S.D", 0x4620_10a0, [d(1.5), 0], s(1.5), 2),
+        ("CVT.D.S", 0x4600_10a1, [s(1.5), 0], d(1.5), 1),
+        ("TRUNC.W.S zero", 0x4600_108d, [s(0.0), 0], 0, 5),
+        ("ROUND.L.D", 0x4620_1088, [d(-1.75), 0], (-2i64) as u64, 5),
+        ("CVT.S.W low zero", 0x4680_10a0, [1 << 32, 0], s(0.0), 2),
+        (
+            "CVT.D.L nonzero",
+            0x46a0_10a1,
+            [1 << 32, 0],
+            d(4294967296.0),
+            5,
+        ),
     ];
     for (name, instruction, operands, result, clocks) in cases {
         let mut machine = warm_cartridge(instruction, operands);
         run_through_readback(&mut machine);
         assert_eq!(machine.cpu.time.ticks(), START + clocks + 1, "{name}");
         let value = machine.cpu.register(2).unwrap();
-        if instruction & 0x0020_0000 == 0 {
-            assert_eq!(value as u32, result as u32, "{name}");
-        } else {
-            assert_eq!(value, result, "{name}");
-        }
+        assert_eq!(value, result, "{name}");
     }
 }
 
