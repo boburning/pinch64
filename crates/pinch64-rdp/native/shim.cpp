@@ -126,6 +126,20 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 	copy_string(info.device_name, props.deviceName);
 	copy_string(info.driver_name, features.vk12_props.driverName);
 	copy_string(info.driver_info, features.vk12_props.driverInfo);
+	// Granite reads the driver properties only through the Vulkan 1.2 core
+	// query, which it skips on a frontend instance it treats as 1.1. Query
+	// them from the physical device, which supports them from 1.2 on.
+	const auto properties2 = device.get_instance_table().vkGetPhysicalDeviceProperties2;
+	if (info.driver_name[0] == '\0' && props.apiVersion >= VK_API_VERSION_1_2 && properties2)
+	{
+		VkPhysicalDeviceDriverProperties driver = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+		VkPhysicalDeviceProperties2 queried = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+		queried.pNext = &driver;
+		properties2(device.get_physical_device(), &queried);
+		info.driver_id = uint32_t(driver.driverID);
+		copy_string(info.driver_name, driver.driverName);
+		copy_string(info.driver_info, driver.driverInfo);
+	}
 }
 
 constexpr bool default_host_uploads_for(bool windows, const p64_rdp_device_info &info)
