@@ -830,23 +830,27 @@ restore with ordinary execution.
 
 The native diagnostic discovers short loops that already took a backward edge.
 Register-only loops can leave through a forward, non-link, non-likely branch
-with its delay slot committed and its exact prefix retired. A loop with a
-likely backedge can also take this exit and read cached words in one line.
-Count an ordinary head instruction on every path and check its writes
-against the load base. For consecutive branch-likely instructions at
-the head, count each branch and skip its slot on fallthrough. On a
-taken branch, commit a supported register slot and exit at the target.
-For other slots, exit before that branch and replay it with its slot.
-Earlier annulled slots still consume no time. An ordinary backedge
-requires a supported register slot on the first such branch to avoid a
-zero-retirement exit.
+with its delay slot committed and its exact prefix retired. A leading
+branch-likely can jump straight to an ordinary backedge. With two
+register-only slots the generated path retires the head, its slot, the
+backedge and its slot in that order. If the head falls through, retire
+just that branch, annul its slot and resume at the next word after the
+slot. Revalidate the whole instruction range, including skipped words.
 
-A single leading likely branch can rejoin when its target immediately
-follows its register slot and the slot leaves the cached load base alone.
-Reserve the longer path for every iteration. Count the slot only when
-taken, including on an iteration with a later side exit. A likely
-backedge's fallthrough exits before its annulled slot. Check each prefix against
-guest time, retired instructions, and executed reads. Mixed loops support
+A loop with a likely backedge can take a forward exit and read cached
+words in one line.
+When the head is an ordinary instruction, count it on every path and check
+its writes against the load base. When the head is itself a likely branch,
+generated execution skips the head slot on fallthrough.
+A taken head with a supported register write commits the branch and its
+slot. When its target is the instruction immediately after the slot and
+the slot leaves the cached load base alone, both paths continue in generated
+code. Reserve the longer path for every iteration. Count the slot only
+when taken, including on an iteration ending in a later side exit. Other
+register slots exit at the target. Unsupported slots return to ordinary
+execution at the branch on a taken head. Backedge fallthrough counts as a side exit before
+the annulled slot. Check each prefix against guest time,
+retired instructions, and executed reads. Mixed loops support
 aligned words in one cached line. For a linear fill, a loop can instead store
 one invariant word or doubleword to uncached KSEG1 RDRAM and advance the
 pointer by the store width in the branch slot. A four-byte ADDI is safe

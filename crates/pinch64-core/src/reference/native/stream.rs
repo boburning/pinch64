@@ -70,7 +70,7 @@ impl Stream {
             });
         }
         advanced.then_some(DecodedLoop {
-            annulled_slots: 0,
+            skipped_words: 0,
             operations: lowered,
             condition,
             take_when_true,
@@ -126,7 +126,7 @@ impl Stream {
             return None;
         }
         Some(DecodedLoop {
-            annulled_slots: 0,
+            skipped_words: 0,
             operations: vec![
                 Operation::LoadByte {
                     output,
@@ -195,7 +195,7 @@ impl Stream {
             _ => None,
         };
         Some(DecodedLoop {
-            annulled_slots: 0,
+            skipped_words: 0,
             operations: vec![
                 Operation::LoadSignedHalfword {
                     output,
