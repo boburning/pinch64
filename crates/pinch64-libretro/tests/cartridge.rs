@@ -1847,6 +1847,38 @@ fn record(core: &Core, runs: usize) -> (Vec<Frame>, Vec<[i16; 2]>) {
     )
 }
 
+#[test]
+fn states_before_first_run_capture_frontend_sram_without_consuming_it() {
+    let rom = counter();
+    let mut core = Core::load(&rom).unwrap();
+    core.set_first_word(41);
+    core.save_ram()[PAK_COUNTER] = 55;
+    let before = serialize();
+    assert_eq!(core.first_word(), 41);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 55);
+    // A frontend can prepare state buffers before finishing the SRAM load.
+    core.set_first_word(70);
+    core.save_ram()[PAK_COUNTER] = 88;
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 71);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 88);
+    assert!(unserialize(&before));
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 42);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 55);
+
+    drop(core);
+    let mut fresh = Core::load(&rom).unwrap();
+    fresh.set_first_word(23);
+    fresh.reset();
+    let reset = serialize();
+    fresh.run(RUNS);
+    assert_eq!(fresh.first_word(), 24);
+    assert!(unserialize(&reset));
+    fresh.run(RUNS);
+    assert_eq!(fresh.first_word(), 24);
+}
+
 /// A cartridge state (#13) restores the machine, its save and, with `rdp`,
 /// the renderer: every restore of the same state plays and shows the same
 /// fields, also in a newly loaded core before its first run.
