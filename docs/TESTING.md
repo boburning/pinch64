@@ -382,8 +382,24 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
   --instruction-budget 4000000000 --is-viewer --until-output "Finished in"
 ```
 
+`--sd-card FILE` attaches a SummerCart64 board with that raw disk image in
+its SD slot. The file is only read. The report gives the number of sectors
+the guest wrote and the SHA-256 of the image with them applied (`sd_card`
+in JSON). `--sd-card-out NEW` writes that image to a file that must not
+exist yet, and is refused before the run when it does or names the input.
+The board is covered by the `cartridge_sc64` core tests and the headless
+`cli` test. A libdragon program using `debug_init_sdfs("sd:/", -1)` can
+read and write files on a FAT image this way:
+
+```sh
+cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
+  --instruction-budget 400000000 --is-viewer --sd-card card.img \
+  --sd-card-out card-after.img --until-output "done"
+```
+
 `cartridge run` takes the same `--expansion-pak` and `--is-viewer` launch
-hardware; see [Headless cartridge field runs](#headless-cartridge-field-runs).
+hardware, but not yet the SD card; see
+[Headless cartridge field runs](#headless-cartridge-field-runs).
 
 The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`
 uses the pinned production IPL3 with an authored single-segment ELF.

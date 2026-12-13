@@ -5,6 +5,7 @@
 mod case;
 mod result;
 mod run;
+mod sd_card;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pinch64_core::{
@@ -72,6 +73,14 @@ enum CartridgeAction {
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
+        /// Attach a SummerCart64 board with this raw disk image in its SD
+        /// slot. The file is only read; guest writes stay in the machine.
+        #[arg(long, value_name = "FILE")]
+        sd_card: Option<PathBuf>,
+        /// After the run, write the SD card image with the guest's writes
+        /// applied to this new file. It never replaces the --sd-card file.
+        #[arg(long, value_name = "FILE", requires = "sd_card")]
+        sd_card_out: Option<PathBuf>,
         /// Stop successfully once the IS-Viewer text contains this string.
         ///
         /// Checked between slices of at most 1,000,000 instructions, so
@@ -262,6 +271,8 @@ fn main() -> ExitCode {
                     engine,
                     is_viewer,
                     expansion_pak,
+                    sd_card,
+                    sd_card_out,
                     until_output,
                 } => boot_cartridge(
                     &image,
@@ -275,6 +286,8 @@ fn main() -> ExitCode {
                     BootBoard {
                         is_viewer,
                         expansion_pak,
+                        sd_card,
+                        sd_card_out,
                     },
                 ),
                 CartridgeAction::Run {
@@ -385,6 +398,8 @@ struct BootLimits {
 struct BootBoard {
     is_viewer: bool,
     expansion_pak: bool,
+    sd_card: Option<PathBuf>,
+    sd_card_out: Option<PathBuf>,
 }
 
 const OUTPUT_CHECK_SLICE: u64 = 1_000_000;
@@ -399,6 +414,8 @@ fn boot_cartridge(
     let BootBoard {
         is_viewer,
         expansion_pak,
+        sd_card,
+        sd_card_out,
     } = board;
     let image = read_cartridge(path)?;
     let cartridge_sha256 = result::lower_hex(&image.sha256());
@@ -413,6 +430,30 @@ fn boot_cartridge(
         machine
             .attach_is_viewer()
             .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    if let Some(card_path) = &sd_card {
+        let card = sd_card::read(card_path)?;
+        machine
+            .attach_sc64(Some(card))
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    if let Some(out) = &sd_card_out {
+        // Refuse before running; the write itself also refuses to replace.
+        if sd_card
+            .as_deref()
+            .is_some_and(|card| sd_card::same_file(card, out))
+        {
+            return Err(format!(
+                "SD card output {} is the input image; choose a new file",
+                out.display()
+            ));
+        }
+        if out.exists() {
+            return Err(format!(
+                "SD card output {} already exists; choose a new file",
+                out.display()
+            ));
+        }
     }
     let slice = if limits.until_output.is_some() {
         OUTPUT_CHECK_SLICE
@@ -469,6 +510,11 @@ fn boot_cartridge(
             break;
         }
     }
+    let sd_card_report = if sd_card.is_some() {
+        Some(sd_card::report(&machine, sd_card_out.as_deref())?)
+    } else {
+        None
+    };
     let stop_at = limits.stop_at;
     let pc = result::hex64(machine.observe_cpu().pc.0);
     let state_digest = result::lower_hex(&machine.state_digest());
@@ -491,6 +537,10 @@ fn boot_cartridge(
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 println!("Engine native: {:?}", cpu.stats());
+            }
+            if let Some(card) = &sd_card_report {
+                println!("SD card written sectors {}", card.written_sectors);
+                println!("SD card SHA-256 {}", card.sha256);
             }
             if is_viewer {
                 println!("IS-Viewer bytes {}", output.bytes.len());
@@ -521,6 +571,12 @@ fn boot_cartridge(
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 json["execution"] = result::native_execution(cpu.stats());
+            }
+            if let Some(card) = &sd_card_report {
+                json["sd_card"] = serde_json::json!({
+                    "written_sectors": card.written_sectors,
+                    "sha256": card.sha256,
+                });
             }
             if is_viewer {
                 json["is_viewer"] = serde_json::json!({

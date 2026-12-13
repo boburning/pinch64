@@ -11,6 +11,7 @@ use crate::{
     machine::RDRAM_ROW_BYTES,
     rdp_footprint::Access,
     ri::RdramMap,
+    sc64::Sc64,
 };
 use sha2::{Digest, Sha256};
 use std::ops::Range;
@@ -22,6 +23,8 @@ const SAVE_WINDOW_END: u32 = 0x1000_0000;
 const UPPER_PI_START: u32 = 0x1fd0_0000;
 const UPPER_PI_END: u32 = 0x8000_0000;
 const SRAM_BANK_STRIDE: usize = 0x40000;
+/// The end of the SummerCart64's SDRAM ROM window.
+const SC64_ROM_END: u32 = 0x1400_0000;
 
 /// Where the SRAM bytes of a PI request at `cart` fall in committed storage:
 /// request byte `i` is `base + (start + i) % size`.
@@ -242,6 +245,9 @@ enum DmaKind {
     RdramToFlash,
     OpenBusToRdram,
     RdramToOpenBus,
+    /// The SummerCart64 data buffer.
+    Sc64ToRdram,
+    RdramToSc64,
 }
 
 impl DmaKind {
@@ -256,6 +262,8 @@ impl DmaKind {
             Self::RdramToOpenBus => 6,
             Self::FlashToRdram(FlashRead::Wrapping { .. }) => 7,
             Self::FlashToRdram(FlashRead::WordIndexed { .. }) => 8,
+            Self::Sc64ToRdram => 9,
+            Self::RdramToSc64 => 10,
         }
     }
 }
@@ -288,6 +296,7 @@ enum PioTarget {
     IgnoredSave,
     Sram(PhysicalAddress),
     IsViewer(PhysicalAddress),
+    Sc64(PhysicalAddress),
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -304,6 +313,14 @@ pub(crate) struct CartridgeBus<'a> {
     pub(crate) rom: &'a CartridgeImage,
     pub(crate) save: Option<&'a ParallelSave>,
     pub(crate) has_is_viewer: bool,
+    pub(crate) sc64: Option<&'a Sc64>,
+}
+
+/// The development boards a completing PI transfer can change.
+#[derive(Default)]
+pub(crate) struct DevelopmentBoards<'a> {
+    pub(crate) is_viewer: Option<&'a mut IsViewer>,
+    pub(crate) sc64: Option<&'a mut Sc64>,
 }
 
 /// Cartridge PI registers and pending transfers.
@@ -357,7 +374,10 @@ impl Pi {
         let transfer = self.pending?;
         let to_rdram = !matches!(
             transfer.kind,
-            DmaKind::RdramToSram | DmaKind::RdramToFlash | DmaKind::RdramToOpenBus
+            DmaKind::RdramToSram
+                | DmaKind::RdramToFlash
+                | DmaKind::RdramToOpenBus
+                | DmaKind::RdramToSc64
         );
         Some(Self::span(self.dram, transfer.remaining, to_rdram))
     }
@@ -495,7 +515,7 @@ impl Pi {
         &mut self,
         address: PhysicalAddress,
         save: Option<&mut ParallelSave>,
-        is_viewer: Option<&mut IsViewer>,
+        boards: DevelopmentBoards<'_>,
     ) -> Option<u32> {
         let transfer = self.pio_write?;
         // A read beyond a mounted chip still reaches the busy PI.
@@ -517,7 +537,7 @@ impl Pi {
             }
         };
         if Self::cartridge_pio_word(address) || consumes_save_latch {
-            self.finish_pio_write(transfer, save, is_viewer);
+            self.finish_pio_write(transfer, save, boards);
             return Some(transfer.word);
         }
         None
@@ -527,7 +547,7 @@ impl Pi {
         &mut self,
         transfer: PioWrite,
         save: Option<&mut ParallelSave>,
-        is_viewer: Option<&mut IsViewer>,
+        boards: DevelopmentBoards<'_>,
     ) {
         match transfer.target {
             PioTarget::Rom | PioTarget::IgnoredSave => {}
@@ -539,8 +559,13 @@ impl Pi {
                     .expect("validated SRAM PIO word")
                     .write(sram, &transfer.word.to_be_bytes());
             }
-            PioTarget::IsViewer(address) => is_viewer
+            PioTarget::IsViewer(address) => boards
+                .is_viewer
                 .expect("accepted IS-Viewer PIO must have the board")
+                .write_word(address, transfer.word),
+            PioTarget::Sc64(address) => boards
+                .sc64
+                .expect("accepted SummerCart64 PIO must have the board")
                 .write_word(address, transfer.word),
         }
         self.pio_write = None;
@@ -629,6 +654,7 @@ impl Pi {
             rom: cartridge,
             save,
             has_is_viewer,
+            sc64,
         } = bus;
         // While this latch owns the bus even a write inside the chip
         // (including the command port) cannot reach the device.
@@ -645,6 +671,8 @@ impl Pi {
             Some(PioTarget::IgnoredSave)
         } else if has_is_viewer && IsViewer::contains(physical) {
             Some(PioTarget::IsViewer(physical))
+        } else if sc64.is_some_and(|board| board.decodes_write(physical)) {
+            Some(PioTarget::Sc64(physical))
         } else {
             Self::cartridge_pio_word(physical).then_some(PioTarget::Rom)
         };
@@ -653,6 +681,20 @@ impl Pi {
                 return false;
             }
             if self.pio_write.is_none() {
+                // The board's ROM is modeled read-only: a store it would
+                // write to SDRAM, or one outside its modeled registers,
+                // stops before any effect.
+                let modeled = match (target, sc64) {
+                    (PioTarget::Sc64(address), Some(board)) => board.accepts_write(address, word),
+                    (PioTarget::Rom, Some(board)) => {
+                        !board.rom_writable()
+                            || !(CARTRIDGE_ROM_BASE..SC64_ROM_END).contains(&physical.0)
+                    }
+                    _ => true,
+                };
+                if !modeled {
+                    return false;
+                }
                 self.latch_pio(physical, word);
                 self.pio_write = Some(PioWrite {
                     target,
@@ -686,7 +728,9 @@ impl Pi {
             0x00 => self.dram = word & 0x00ff_fffe,
             0x04 => self.cart = word & !1,
             0x08 | 0x0c => {
-                let open_bus_end = open_bus_end.or_else(|| {
+                let sc64_buffer =
+                    sc64.is_some_and(|board| board.decodes_read(PhysicalAddress(self.cart)));
+                let open_bus_end = open_bus_end.filter(|_| !sc64_buffer).or_else(|| {
                     if offset == 0x0c {
                         Self::unpopulated_rom_window_end(
                             PhysicalAddress(self.cart),
@@ -700,6 +744,8 @@ impl Pi {
                 let length = (word & 0x00ff_ffff) + 1;
                 let buffer = DmaBuffer::plan(length, self.dram, BUFFER_BYTES, true);
                 let kind = match (offset, save) {
+                    (0x08, _) if sc64_buffer => DmaKind::RdramToSc64,
+                    (_, _) if sc64_buffer => DmaKind::Sc64ToRdram,
                     (0x08, _) if open_bus_end.is_some() => DmaKind::RdramToOpenBus,
                     (0x08, Some(ParallelSave::Sram(_))) => DmaKind::RdramToSram,
                     (0x08, Some(ParallelSave::Flash(_))) => DmaKind::RdramToFlash,
@@ -757,6 +803,9 @@ impl Pi {
                     (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                         flash.can_write_dma(self.cart, length as usize)
                     }
+                    (DmaKind::Sc64ToRdram | DmaKind::RdramToSc64, _) => {
+                        Sc64::buffer_span(self.cart, length)
+                    }
                     (DmaKind::OpenBusToRdram | DmaKind::RdramToOpenBus, _) => open_bus_end
                         .is_some_and(|end| self.cart + length.next_multiple_of(2) <= end),
                     _ => unreachable!("PI transfer retains its selected save device"),
@@ -768,7 +817,7 @@ impl Pi {
                 // save and open-bus write transfers stay limited to even
                 // lengths and eight-byte-aligned RDRAM.
                 let qualified_shape = match kind {
-                    DmaKind::RomToRdram | DmaKind::OpenBusToRdram => true,
+                    DmaKind::RomToRdram | DmaKind::OpenBusToRdram | DmaKind::Sc64ToRdram => true,
                     DmaKind::SramToRdram => length.is_multiple_of(2),
                     _ => self.dram.is_multiple_of(8) && length.is_multiple_of(2),
                 };
@@ -847,7 +896,7 @@ impl Pi {
         ram: crate::hidden_rdram::Rdram<'_>,
         cartridge: &CartridgeImage,
         mut save: Option<&mut ParallelSave>,
-        is_viewer: Option<&mut IsViewer>,
+        boards: DevelopmentBoards<'_>,
         layout: RdramMap,
     ) {
         // Advancing is a no-op unless due. `advance_tick` also checks `due` first
@@ -858,10 +907,21 @@ impl Pi {
         if let Some(ParallelSave::Flash(flash)) = save.as_deref_mut() {
             flash.advance(time);
         }
+        let DevelopmentBoards {
+            is_viewer,
+            mut sc64,
+        } = boards;
         if let Some(transfer) = self.pio_write
             && time.ticks() - transfer.start.ticks() >= transfer.half_ticks.div_ceil(2)
         {
-            self.finish_pio_write(transfer, save.as_deref_mut(), is_viewer);
+            self.finish_pio_write(
+                transfer,
+                save.as_deref_mut(),
+                DevelopmentBoards {
+                    is_viewer,
+                    sc64: sc64.as_deref_mut(),
+                },
+            );
         }
         let Some(mut transfer) = self.pending else {
             return;
@@ -876,7 +936,10 @@ impl Pi {
         let range = layout.range(PhysicalAddress(self.dram), length);
         let to_rdram = !matches!(
             transfer.kind,
-            DmaKind::RdramToSram | DmaKind::RdramToFlash | DmaKind::RdramToOpenBus
+            DmaKind::RdramToSram
+                | DmaKind::RdramToFlash
+                | DmaKind::RdramToOpenBus
+                | DmaKind::RdramToSc64
         );
         let written = range.clone().filter(|_| to_rdram);
         let ram_bytes = if !to_rdram {
@@ -954,6 +1017,19 @@ impl Pi {
                 transfer.open_bus_latch
             }
             (DmaKind::RdramToOpenBus, _) => last_half(ram_bytes),
+            (DmaKind::Sc64ToRdram, _) => {
+                let bytes = sc64
+                    .as_deref()
+                    .expect("a pending buffer transfer has the board")
+                    .buffer_bytes(self.cart, transfer.buffer.fetched as usize);
+                ram_bytes.copy_from_slice(&bytes[..length]);
+                last_half(bytes)
+            }
+            (DmaKind::RdramToSc64, _) => {
+                sc64.expect("a pending buffer transfer has the board")
+                    .write_buffer(self.cart, ram_bytes);
+                last_half(ram_bytes)
+            }
             _ => unreachable!("pending PI transfer retains its selected cartridge device"),
         };
         self.bus_latch = u32::from(last) * 0x0001_0001;
@@ -1025,6 +1101,10 @@ impl Pi {
                 }
                 PioTarget::IsViewer(address) => {
                     hash.update(b"PIIW\0");
+                    hash.update(address.0.to_be_bytes());
+                }
+                PioTarget::Sc64(address) => {
+                    hash.update(b"PI6W\0");
                     hash.update(address.0.to_be_bytes());
                 }
             }

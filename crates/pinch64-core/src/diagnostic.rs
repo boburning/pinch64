@@ -117,6 +117,7 @@ struct SnapshotState<Ram> {
     cartridge_save: Option<ParallelSave>,
     #[serde(with = "crate::snapshot::option_bytes")]
     is_viewer_ram: Option<Box<[u8]>>,
+    sc64: Option<crate::sc64::Sc64>,
     #[serde(skip)]
     pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
     rsp: Option<Rsp>,
@@ -216,6 +217,7 @@ impl SnapshotState<Box<[u8]>> {
             (self.dp.is_some(), machine.dp.is_some()),
             (self.hidden_rdram.is_some(), machine.hidden_rdram.is_some()),
             (self.is_viewer_ram.is_some(), machine.is_viewer.is_some()),
+            (self.sc64.is_some(), machine.sc64.is_some()),
             (self.ri.is_some(), machine.ri.is_some()),
             (self.cpu_stall.is_some(), machine.cpu_stall.is_some()),
         ];
@@ -248,6 +250,11 @@ impl SnapshotState<Box<[u8]>> {
                 .is_viewer_ram
                 .as_ref()
                 .is_none_or(|ram| ram.len() == crate::is_viewer::WINDOW_BYTES)
+            // The restoring machine supplies the same SD card image.
+            && match (&self.sc64, &machine.sc64) {
+                (Some(saved), Some(live)) => live.same_media(saved),
+                _ => true,
+            }
     }
 }
 
@@ -814,6 +821,7 @@ impl Machine {
             cartridge: self.cartridge.clone(),
             cartridge_save: self.cartridge_save.clone(),
             is_viewer_ram: self.is_viewer.as_ref().map(|viewer| viewer.ram().into()),
+            sc64: self.sc64.clone(),
             pif_rom: self.pif_rom.clone(),
             rsp: self.rsp.clone(),
             pi: self.pi,
@@ -870,6 +878,10 @@ impl Machine {
                 .is_viewer
                 .get_or_insert_with(crate::is_viewer::IsViewer::new)
                 .restore_ram(ram),
+        }
+        match (&snapshot.sc64, self.sc64.as_mut()) {
+            (Some(saved), Some(live)) => live.restore(saved),
+            _ => self.sc64 = None,
         }
         self.pif_rom.clone_from(&snapshot.pif_rom);
         self.rsp.clone_from(&snapshot.rsp);
@@ -1005,6 +1017,9 @@ impl Machine {
             }
             if let Some(viewer) = &self.is_viewer {
                 viewer.hash_state(&mut hash);
+            }
+            if let Some(board) = &self.sc64 {
+                board.hash_state(&mut hash);
             }
         }
         if let Some(stall) = &self.cpu_stall {
