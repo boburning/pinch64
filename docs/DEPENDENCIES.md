@@ -208,8 +208,9 @@ the boundary expands enough that generated bindings would remove manual code.
   on Android it loads libc dynamically to read `persist.sys.timezone`.
   `Cargo.lock` also records `jiff-static`, a proc macro behind a never-true
   target condition, and jiff's optional `log` and `serde_core` edges, none
-  of which a build compiles. CI builds Linux only, so the Windows and
-  Android paths are compiled by those platforms' own builds.
+  of which a build compiles. Required builds Linux. The optional Windows
+  session workflow also compiles the Windows path. The Android path
+  requires an Android build.
   A zone that cannot be read
   counts as UTC. The core does not depend on it: wall time enters only as a
   host correction before the guest runs.
