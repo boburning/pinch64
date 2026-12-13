@@ -606,6 +606,15 @@ QList<int> PlayerModel::gamePorts() const
     return {std::begin(m_view.gamePorts), std::end(m_view.gamePorts)};
 }
 
+QString PlayerModel::nextCardConflict() const
+{
+    const auto &[card, first, second] = m_view.nextCardConflict;
+    if (!card)
+        return {};
+    return tr("Card %1 is set for controllers %2 and %3. Change one Pak in Controllers before reopening.")
+        .arg(int(card)).arg(int(first)).arg(int(second));
+}
+
 QList<int> PlayerModel::gamePaks() const
 {
     return {std::begin(m_view.gamePaks), std::end(m_view.gamePaks)};
@@ -1019,6 +1028,7 @@ void PlayerModel::poll(bool serviceIo)
         || !std::equal(std::begin(m_view.gamePorts), std::end(m_view.gamePorts), std::begin(old.gamePorts))
         || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))
         || !std::equal(std::begin(m_view.requestedPaks), std::end(m_view.requestedPaks), std::begin(old.requestedPaks))
+        || !std::equal(std::begin(m_view.nextCardConflict), std::end(m_view.nextCardConflict), std::begin(old.nextCardConflict))
         || !std::equal(std::begin(m_view.cards), std::end(m_view.cards), std::begin(old.cards))
         || !std::equal(std::begin(m_view.freePages), std::end(m_view.freePages), std::begin(old.freePages))
         || std::memcmp(m_view.notes, old.notes, sizeof(m_view.notes)) != 0

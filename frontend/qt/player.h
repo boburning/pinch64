@@ -45,6 +45,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePorts READ gamePorts NOTIFY statusChanged)
     Q_PROPERTY(QList<int> autoPaks READ autoPaks NOTIFY statusChanged)
+    Q_PROPERTY(QString nextCardConflict READ nextCardConflict NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePaks READ gamePaks NOTIFY statusChanged)
     Q_PROPERTY(quint32 sessionPaks READ sessionPaks NOTIFY statusChanged)
     Q_PROPERTY(quint32 sessionPorts READ sessionPorts NOTIFY statusChanged)
@@ -128,6 +129,7 @@ public:
     bool cartridgeSave() const { return phase() != Home && m_view.saveDevice != PinchSaveDevice::Absent; }
     QString saveBoard() const;
     QList<int> gamePorts() const;
+    QString nextCardConflict() const;
     QList<int> gamePaks() const;
     QList<int> autoPaks() const;
     quint32 sessionPaks() const { return m_view.sessionPaks; }

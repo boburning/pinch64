@@ -119,6 +119,7 @@ struct PinchView {
     std::uint32_t sessionPorts;
     std::uint32_t sessionPaks;
     std::uint32_t requestedPaks[4];
+    std::uint8_t nextCardConflict[3]; // Card, first port, second port, or all zero.
     std::uint8_t cards[4];
     std::uint8_t freePages[4]; // Free block count or PinchCardSpace status.
     std::uint8_t freeNotes[4]; // Free note slots when freePages is a count.
