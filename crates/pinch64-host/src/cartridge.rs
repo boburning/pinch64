@@ -1286,7 +1286,6 @@ impl CartridgeSession {
                     RestoreError::RendererContinuation(RenderError::Renderer(error))
                 })?)
             };
-        let standalone = !renderer.device().is_frontend();
         let frame = self.renderer.as_mut().and_then(Renderer::take_frame);
         self.renderer_recovery = Some(RendererRecovery {
             continuation,
@@ -1294,9 +1293,10 @@ impl CartridgeSession {
             halt: self.halted.take(),
             cold: false,
         });
-        // Only a healthy standalone renderer can relinquish its device.
-        // Negotiated images and queue callbacks retain frontend ownership.
-        if continuation.is_some() && standalone {
+        // A healthy renderer keeps its device, and its compiled pipelines,
+        // for the rebuild. On a frontend's device the rebuild also keeps the
+        // images the frontend may still draw.
+        if continuation.is_some() {
             return Ok(self.renderer.take());
         }
         self.discard_renderer();

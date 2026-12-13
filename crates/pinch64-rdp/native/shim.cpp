@@ -47,6 +47,8 @@ struct p64_rdp
 {
 	// Declared before `device`, which refers to it; null on a frontend context.
 	std::unique_ptr<Vulkan::Context> owned_context;
+	// The frontend context this device runs on, or null on an owned context.
+	p64_rdp_frontend_context *frontend = nullptr;
 	std::shared_ptr<Vulkan::Device> device_owner = std::make_shared<Vulkan::Device>();
 	Vulkan::Device &device = *device_owner;
 	// The scanout image of the latest field, and the one last delivered to a
@@ -247,7 +249,9 @@ int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, 
 	return status;
 }
 
-bool retire_processor(p64_rdp *rdp)
+// Images a frontend may still draw belong to the device, not the processor:
+// a rebuild on a frontend device keeps them until the next delivery.
+bool retire_processor(p64_rdp *rdp, bool keep_delivered = false)
 {
 	// Retire all GPU and coherency work before the caller may reuse or free RDRAM.
 	bool ok = true;
@@ -266,8 +270,11 @@ bool retire_processor(p64_rdp *rdp)
 			             rdp->processor->copied_host_tiles());
 	}
 	rdp->latest_image.reset();
-	rdp->delivered_image.reset();
-	rdp->retiring_images.clear();
+	if (!keep_delivered)
+	{
+		rdp->delivered_image.reset();
+		rdp->retiring_images.clear();
+	}
 	// The processor's members join the command, coherency and compiler workers.
 	rdp->processor.reset();
 	// Drain Granite's deferred resource destruction, including the RDRAM import.
@@ -541,6 +548,7 @@ extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, vo
 		rdp->device.set_queue_lock([frontend] { frontend->lock(frontend->lock_handle); },
 		                           [frontend] { frontend->unlock(frontend->lock_handle); });
 		rdp->device.set_context(frontend->context);
+		rdp->frontend = frontend;
 		return finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
 		                     host_block_mode, host_tile_mode, out, info);
 	}
@@ -554,23 +562,36 @@ extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, vo
 	}
 }
 
-extern "C" int p64_rdp_rebuild_owned(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
-                                     size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
-                                     struct p64_rdp_device_info *info)
+extern "C" int p64_rdp_rebuild(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
+                               size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
+                               struct p64_rdp_device_info *info)
 {
-	if (!rdp || !info || !rdp->owned_context || !rdp->processor || rdp->host_access || rdp->delivered_image ||
-	    !rdp->retiring_images.empty() || rdp->device_owner.use_count() != 1 || rdp->rdram != rdram ||
-	    rdp->rdram_size != rdram_size || rdp->rdram_alignment != rdram_alignment ||
-	    rdp->hidden_rdram_size != hidden_rdram_size || host_block_mode > P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT ||
-	    host_tile_mode > P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT)
+	const bool owned = rdp && rdp->owned_context;
+	// On an owned device nothing else may hold the device or a delivered
+	// image. A frontend's retained images share the device, which stays.
+	if (!rdp || !info || !rdp->processor || rdp->host_access ||
+	    (owned && (rdp->delivered_image || !rdp->retiring_images.empty() || rdp->device_owner.use_count() != 1)) ||
+	    (!owned && !rdp->frontend) || rdp->rdram != rdram || rdp->rdram_size != rdram_size ||
+	    rdp->rdram_alignment != rdram_alignment || rdp->hidden_rdram_size != hidden_rdram_size ||
+	    host_block_mode > P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT || host_tile_mode > P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		if (!retire_processor(rdp))
+		if (!retire_processor(rdp, !owned))
 			return P64_RDP_INTERNAL_ERROR;
 		// Granite's wait reports errors only to its log. Check the Vulkan result
-		// before using this device again. The owning thread now has the queues.
-		if (rdp->device.get_device_table().vkDeviceWaitIdle(rdp->device.get_device()) != VK_SUCCESS)
+		// before using this device again. A frontend's queue needs its lock.
+		const auto &table = rdp->device.get_device_table();
+		VkResult idle;
+		if (owned)
+			idle = table.vkDeviceWaitIdle(rdp->device.get_device());
+		else
+		{
+			rdp->frontend->lock(rdp->frontend->lock_handle);
+			idle = table.vkDeviceWaitIdle(rdp->device.get_device());
+			rdp->frontend->unlock(rdp->frontend->lock_handle);
+		}
+		if (idle != VK_SUCCESS)
 			return P64_RDP_INTERNAL_ERROR;
 		std::memset(rdram, 0, rdram_size);
 		return initialize_processor(rdp, rdram, rdram_size, rdram_alignment, hidden_rdram_size,

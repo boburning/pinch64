@@ -236,13 +236,15 @@ impl Renderer {
         continuation: Continuation,
     ) -> Result<Self, RenderError> {
         let mut renderer = if let Some(previous) = retired {
-            debug_assert!(!device.is_frontend());
+            debug_assert!(previous.device.same_as(device));
             debug_assert_eq!(previous.rdram_bytes(), rdram_bytes);
-            let rdp = previous
-                .rdp
-                .rebuild_owned()
-                .map_err(RenderError::Renderer)?;
-            Self::fresh(rdp, device.clone(), rdram_bytes)
+            // A frontend may still draw the image delivered last, which the
+            // rebuilt device keeps.
+            let delivered = previous.delivered;
+            let rdp = previous.rdp.rebuild().map_err(RenderError::Renderer)?;
+            let mut renderer = Self::fresh(rdp, device.clone(), rdram_bytes);
+            renderer.delivered = delivered;
+            renderer
         } else {
             Self::on_device_with_rdram_bytes(device.clone(), rdram_bytes)
                 .map_err(RenderError::Renderer)?

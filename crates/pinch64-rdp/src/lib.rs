@@ -654,10 +654,14 @@ impl Rdp {
         })
     }
 
-    /// Replace the command processor on its own device, with the initial
-    /// memory and state of a fresh renderer. Never reset a frontend device.
-    pub fn rebuild_owned(mut self) -> Result<Self, RdpError> {
-        if self.frontend.is_some() || self.undelivered || Rc::strong_count(&self.rdram) != 1 {
+    /// Replace the command processor with the initial memory and state of a
+    /// fresh renderer, keeping the Vulkan device and its compiled pipelines.
+    /// On a frontend device, images already delivered (and retained) stay
+    /// valid; an undelivered scanout is discarded.
+    pub fn rebuild(mut self) -> Result<Self, RdpError> {
+        let owned = self.frontend.is_none();
+        // Retained frontend images share the allocation, which stays put.
+        if owned && (self.undelivered || Rc::strong_count(&self.rdram) != 1) {
             return Err(RdpError::InvalidArgument);
         }
         let mode = |name| HostUploadMode::from_override(std::env::var(name).as_deref());
@@ -667,7 +671,7 @@ impl Rdp {
         // stays live through retirement and reuse. Failure drops the renderer
         // without exposing a partially reconstructed command processor.
         check(unsafe {
-            ffi::p64_rdp_rebuild_owned(
+            ffi::p64_rdp_rebuild(
                 self.raw.as_ptr(),
                 self.rdram.ptr.as_ptr().cast(),
                 size,
@@ -679,6 +683,7 @@ impl Rdp {
             )
         })?;
         self.device = info.into();
+        self.undelivered = false;
         Ok(self)
     }
 
@@ -1366,12 +1371,29 @@ mod frontend_device_tests {
     }
 
     #[test]
-    fn rebuilding_an_owned_processor_starts_with_fresh_memory_and_vi() {
-        let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+    fn rebuilding_a_processor_starts_with_fresh_memory_and_vi() {
+        let frontend = TestFrontend::new().unwrap();
+        for device in [RdpDevice::Own, frontend.device()] {
+            rebuild_starts_fresh(&device);
+        }
+    }
+
+    fn rebuild_starts_fresh(device: &RdpDevice) {
+        let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, device).unwrap();
         let initial = rdp.continuation().unwrap().to_words();
         // A second replacement also exercises the reused device's pools.
         for tag in [0x51, 0xac] {
             draw_and_show(&mut rdp);
+            // A frontend may still draw the image delivered last, and a
+            // newer undelivered one is discarded.
+            let held = device.is_frontend().then(|| {
+                let image = rdp.scanout_image().unwrap().unwrap();
+                rdp.deliver_image().unwrap();
+                let mut held = rdp.retain_delivered_image().unwrap();
+                let texels = TestFrontend::read_retained_image(&mut held, &image);
+                rdp.scanout_image().unwrap().unwrap();
+                (held, image, texels)
+            });
             assert!(!rdp.scanout().unwrap().rgba.is_empty());
             assert_ne!(rdp.continuation().unwrap().to_words(), initial);
             {
@@ -1386,7 +1408,11 @@ mod frontend_device_tests {
             assert!(rdp.tmem().unwrap().iter().all(|&v| v == tag));
             rdp.write_hidden_rdram(0, &[0; 32]).unwrap();
 
-            rdp = rdp.rebuild_owned().unwrap();
+            rdp = rdp.rebuild().unwrap();
+            if let Some((mut held, image, texels)) = held {
+                assert!(TestFrontend::read_retained_image(&mut held, &image) == texels);
+                assert_eq!(rdp.deliver_image(), None, "the undelivered scanout is gone");
+            }
             assert_eq!(rdp.continuation().unwrap().to_words(), initial);
             assert!(rdp.tmem().unwrap().iter().all(|&v| v == 0));
             assert!(rdp.hidden_rdram().unwrap().iter().all(|&v| v == 3));
