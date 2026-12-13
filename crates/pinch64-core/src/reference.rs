@@ -2481,7 +2481,9 @@ impl Machine {
             if let Some((value, wait)) =
                 si.read_pif_word(physical, self.cpu.time, self.cpu_stall.is_some())
             {
-                self.charge_stall(wait);
+                // The mapped load already paid the uncached interlock.
+                // Bus ownership delays service independently.
+                self.charge_stall(wait + (cpu_stall::PIF_RAM_LOAD - cpu_stall::UNCACHED_ACCESS));
                 return Ok(value);
             }
         }
