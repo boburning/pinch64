@@ -306,6 +306,19 @@ impl Snapshot {
             })
     }
 
+    /// Compare the cartridge Joybus clock: both without one, or the same
+    /// clock state at the same tick, as for Transfer Pak timers. Two clocks
+    /// can differ by a fraction of a second even with identical files.
+    pub fn matches_cartridge_clock(&self, machine: &Machine) -> bool {
+        let saved = self
+            .state
+            .cartridge_si
+            .as_ref()
+            .and_then(|si| si.clock_at(self.state.cpu.time));
+        saved == machine.cartridge_clock()
+            && (saved.is_none() || self.state.cpu.time == machine.cpu.time)
+    }
+
     /// The checkpoint's controller 1 memory Pak bytes.
     pub fn cartridge_controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         self.state.cartridge_si.as_ref()?.controller_pak_contents()

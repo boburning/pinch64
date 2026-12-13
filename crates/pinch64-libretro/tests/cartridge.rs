@@ -3997,3 +3997,68 @@ fn without_a_file_the_clock_starts_at_local_time() {
     assert!((before..=after).contains(&written));
     assert!(advanced_within(start, 0..=after - before + 2, clock.time));
 }
+
+#[test]
+fn an_early_reset_mounts_the_loaded_clock_file() {
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    let saved = pinch64_core::CartridgeClock {
+        block1: [8, 7, 6, 5, 4, 3, 2, 1],
+        time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+        ..Default::default()
+    };
+    let before = unix_now();
+    let file = pinch64_host::cartridge_clock::file(&saved, before - 3_600);
+    core.clock_memory().copy_from_slice(&file);
+    // A reset before the first run cold-boots and still takes the file.
+    core.reset();
+    core.run(RUNS);
+    let after = unix_now();
+    let (clock, _) = published_clock(core.clock_memory());
+    assert_eq!(clock.block1, saved.block1);
+    assert!(advanced_within(
+        saved,
+        3_600..=3_600 + (after - before) + 2,
+        clock.time
+    ));
+}
+
+#[test]
+fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
+    let stopped = pinch64_core::CartridgeClock {
+        control: [0x00, 0x04, 0, 0, 0, 0, 0, 0],
+        block1: [1, 1, 1, 1, 1, 1, 1, 1],
+        time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+        ..Default::default()
+    };
+    let mut source = Core::load(&clock_cartridge()).unwrap();
+    let file = pinch64_host::cartridge_clock::file(&stopped, unix_now());
+    source.clock_memory().copy_from_slice(&file);
+    source.run(1);
+    let state = serialize();
+    drop(source);
+
+    // Another file: a different stopped time. A restore uses the state's.
+    let other = pinch64_core::CartridgeClock {
+        time: [0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x00, 0x01],
+        ..stopped
+    };
+    let other_file = pinch64_host::cartridge_clock::file(&other, unix_now());
+    let mut target = Core::load(&clock_cartridge()).unwrap();
+    target.clock_memory().copy_from_slice(&other_file);
+    assert!(unserialize(&state));
+    target.run(1);
+    assert_eq!(published_clock(target.clock_memory()).0, stopped);
+    drop(target);
+
+    let mut protected = Core::load_with(&clock_cartridge(), || {
+        *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+    })
+    .unwrap();
+    protected.clock_memory().copy_from_slice(&other_file);
+    assert!(!unserialize(&state), "a different clock is refused");
+    protected.run(1);
+    assert_eq!(published_clock(protected.clock_memory()).0, other);
+    // The same clock at the same tick is accepted.
+    let same = serialize();
+    assert!(unserialize(&same));
+}

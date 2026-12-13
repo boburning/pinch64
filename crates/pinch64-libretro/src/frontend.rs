@@ -715,6 +715,9 @@ impl Cartridge {
             if !state.matches_transfer_pak_saves(&self.session) {
                 return Err("save protection blocked a change to Game Boy progress".into());
             }
+            if !state.matches_cartridge_clock(&self.session) {
+                return Err("save protection blocked a change to the cartridge clock".into());
+            }
         }
         self.session
             .restore_owned(state)
