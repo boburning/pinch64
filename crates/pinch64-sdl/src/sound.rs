@@ -88,6 +88,27 @@ pub struct Sound {
     stats: SoundStats,
 }
 
+/// Producer-side estimate of whether another guest period would leave
+/// less than the SDL dry threshold. No callback or device timing implied.
+#[derive(Clone, Copy, Debug)]
+pub struct AudioPressure {
+    pub queued_frames: u32,
+    pub period_frames: u32,
+    pub imminent: bool,
+}
+
+impl AudioPressure {
+    fn new(queued_frames: u32, period: Duration) -> Self {
+        let frames = (period.as_nanos() * u128::from(host::OUTPUT_RATE)).div_ceil(1_000_000_000);
+        let period_frames = u32::try_from(frames).unwrap_or(u32::MAX);
+        Self {
+            queued_frames,
+            period_frames,
+            imminent: queued_frames < period_frames.saturating_add(Sound::DRY_QUEUE),
+        }
+    }
+}
+
 /// Delivery policy for one batch, derived from the host PCM queue depth.
 #[derive(Debug, PartialEq)]
 pub struct QueuePlan {
@@ -241,9 +262,20 @@ impl Sound {
 
     /// Deliver one guest PCM batch to SDL and to any diagnostic dump.
     pub fn play(&mut self, sdl: &Sdl, batch: &AudioBatch) -> Result<(), String> {
+        self.play_with_pressure(sdl, batch, None).map(|_| ())
+    }
+
+    /// Return the running queue's margin immediately before this delivery.
+    /// Reuse the steering sample, adding no SDL query or callback work.
+    pub fn play_with_pressure(
+        &mut self,
+        sdl: &Sdl,
+        batch: &AudioBatch,
+        period: Option<Duration>,
+    ) -> Result<Option<AudioPressure>, String> {
         if batch.samples.is_empty() {
             self.guest_silent();
-            return Ok(());
+            return Ok(None);
         }
         if let Some(dump) = &mut self.dump {
             let bytes: Vec<u8> = batch
@@ -271,7 +303,7 @@ impl Sound {
         if self.audio.is_none() {
             if Instant::now() < self.retry_at {
                 self.stream = Some(None);
-                return Ok(());
+                return Ok(None);
             }
             self.stats.playback_devices = 0;
             self.audio = sdl.audio().ok();
@@ -313,10 +345,17 @@ impl Sound {
             self.stream = Some(stream);
         }
         let Some(Some(stream)) = &self.stream else {
-            return Ok(());
+            return Ok(None);
         };
         let queued = queued_frames(stream);
         let plan = QueuePlan::new(queued, self.started, self.steering);
+        let pressure = if self.started {
+            queued
+                .zip(period)
+                .map(|(frames, period)| AudioPressure::new(frames, period))
+        } else {
+            None
+        };
         if plan.underrun {
             self.stats.underruns += 1;
         }
@@ -330,7 +369,7 @@ impl Sound {
             self.output.truncate(room);
         }
         if self.output.is_empty() {
-            return Ok(());
+            return Ok(pressure);
         }
         // Like a device that does not open, a failed write costs only sound; the
         // requested audio dump above stays a hard error.
@@ -347,7 +386,7 @@ impl Sound {
                 }
             }
         }
-        Ok(())
+        Ok(pressure)
     }
 
     /// Note a playback device appearing or disappearing. An output that could
@@ -631,6 +670,15 @@ mod tests {
 
     fn steering() -> host::QueueSteering {
         Sound::default().steering
+    }
+
+    #[test]
+    fn pressure_reserves_padding_and_rounds_partial_frames_up() {
+        let pal = Duration::from_millis(20);
+        assert!(!AudioPressure::new(976, pal).imminent);
+        assert!(AudioPressure::new(975, pal).imminent);
+        assert!(AudioPressure::new(976, pal + Duration::from_nanos(1)).imminent);
+        assert!(AudioPressure::new(0, pal).imminent);
     }
 
     #[test]

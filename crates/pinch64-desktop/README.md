@@ -562,6 +562,15 @@ A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
   VI was blank, or `halted`, with the `halt`;
 - `image`: the serial of the new image that the field presented, or `null`. A
   screenshot with an older serial is stale;
+- `audio_pressure`: SDL stream input frames `queued_frames` sampled for
+  queue steering before the first PCM batch and `period_frames` for this
+  field at 48 kHz, rounded
+  up. `imminent` means draining one such period would leave fewer than 16
+  frames, including an already dry queue. This estimates the margin for
+  another field before adding this batch. Later batches do not replace it.
+  The sample is `null` without pacing, on startup or resume, for requests
+  without a VI field or PCM, after silence, or without a measurable running stream.
+  A final request can have this entry even without a subsequent sleep.
 - `pacing`: the scheduling decision after the host present call and before
   sending the reply. `period_ns` follows the guest ticks for this request
   (one nominal 60 Hz interval if halted without advancing). `delay_ns` is the

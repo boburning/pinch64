@@ -1208,20 +1208,23 @@ fn audio_probe() -> Vec<u8> {
 }
 
 fn audio_probe_with(sample: impl Fn(u32) -> u32) -> Vec<u8> {
-    let mut code = vi_ntsc(FB);
+    audio_probe_program(vi_ntsc(FB), AUDIO_FRAMES, sample)
+}
+
+fn audio_probe_program(mut code: Vec<u32>, frames: u32, sample: impl Fn(u32) -> u32) -> Vec<u8> {
     code.push(0x3c08_a450); // lui t0, AI
     for (offset, value) in [
         (0x10, DACRATE),
         (0x14, 15), // AI_BITRATE
         (0x08, 1),  // AI_CONTROL: DMA enable
         (0x00, PCM),
-        (0x04, 4 * AUDIO_FRAMES), // AI_LEN starts the buffer
+        (0x04, 4 * frames), // AI_LEN starts the buffer
     ] {
         code.extend(store(offset, value));
     }
     code.extend([0x1000_ffff, 0]); // b .
     code.resize(((PCM - 0x400) / 4) as usize, 0);
-    code.extend((0..AUDIO_FRAMES).map(sample));
+    code.extend((0..frames).map(sample));
     rom(code)
 }
 
@@ -1645,6 +1648,7 @@ fn steps_and_observations_report_guest_and_host_audio() {
     let step = client.step(4);
     let mut frames = 0;
     for field in step["fields"].as_array().unwrap() {
+        assert_eq!(field.get("audio_pressure"), Some(&Value::Null), "unpaced");
         let audio = &field["audio"];
         assert_eq!(audio["incomplete"], false, "{field}");
         let segments = audio["segments"].as_array().unwrap();
@@ -1698,6 +1702,90 @@ fn steps_and_observations_report_guest_and_host_audio() {
     assert_eq!(host["playback_devices"], 1, "{audio}");
     assert_eq!(host["devices_removed"], 0, "{audio}");
     assert_eq!(host["outputs_lost"], 0, "{audio}");
+    desktop.quit(&mut client);
+}
+
+#[test]
+fn paced_steps_report_pressure_at_the_first_delivery() {
+    let dir = out_dir("desktop-control-audio-pressure");
+    let image = audio_probe_program(vi_ntsc(FB), 4096, |_| 0x1000_2000);
+    let desktop = Desktop::launch_paced(&dir, "paced", &image, &[]);
+    let (mut client, hello) = desktop.client();
+    let step = client.step(14);
+    let fields = step["fields"].as_array().unwrap();
+    assert_eq!(fields[0].get("audio_pressure"), Some(&Value::Null));
+    let mut audible = false;
+    let mut silent = false;
+    for pair in fields.windows(2) {
+        let previous = &pair[0];
+        let current = &pair[1];
+        assert_eq!(previous["outcome"], "field", "{previous}");
+        assert_eq!(current["pacing"]["resumed"], false, "{current}");
+        let pressure = current.get("audio_pressure").unwrap();
+        if previous["audio"]["frames"] == 0 || current["audio"]["frames"] == 0 {
+            silent = true;
+            assert_eq!(pressure, &Value::Null, "{current}");
+        } else {
+            audible = true;
+            let queued = pressure["queued_frames"].as_u64().unwrap();
+            let period_ns = current["pacing"]["period_ns"].as_u64().unwrap();
+            let period_frames = (period_ns * 48_000).div_ceil(1_000_000_000);
+            // The SDL disk driver drains independently of the test. Use the
+            // sampled depth to check the exact decision without timing it.
+            assert_eq!(
+                pressure,
+                &json!({
+                    "queued_frames": queued,
+                    "period_frames": period_frames,
+                    "imminent": queued < 16 + period_frames,
+                }),
+                "{current}"
+            );
+        }
+    }
+    assert!(audible && silent, "{step}");
+
+    client.ok(json!({
+        "op": "reset", "session": hello["session"], "timeline": 0, "request": 1,
+    }));
+    for attempt in 0..4 {
+        let step = client.step(1);
+        if step["fields"][0]["audio"]["frames"].as_u64().unwrap() > 0 {
+            break;
+        }
+        assert!(attempt < 3, "the restarted guest produced no audio");
+    }
+    // As in the pacing test, a synchronous observe exhausts the server's
+    // input batch before the next step. The previous field produced PCM.
+    let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["audio"]["host"]["output"], "open", "{observed}");
+    let step = client.step(1);
+    let resumed = &step["fields"][0];
+    assert_eq!(resumed["pacing"]["resumed"], true, "{resumed}");
+    assert_eq!(resumed.get("audio_pressure"), Some(&Value::Null));
+    desktop.quit(&mut client);
+
+    let blank_vi = audio_probe_program(
+        vec![
+            0x3c08_a440, // lui t0, VI
+            0xad00_0000, // sw zero, VI_CONTROL
+        ],
+        4096,
+        |_| 0x1000_2000,
+    );
+    let desktop = Desktop::launch_paced(&dir, "blank", &blank_vi, &[]);
+    let (mut client, _) = desktop.client();
+    let step = client.step(4);
+    let fields = step["fields"].as_array().unwrap();
+    assert!(
+        fields[..3]
+            .iter()
+            .any(|field| field["audio"]["frames"].as_u64().unwrap() > 0)
+    );
+    for field in fields {
+        assert_eq!(field["outcome"], "no_field", "{field}");
+        assert_eq!(field.get("audio_pressure"), Some(&Value::Null), "{field}");
+    }
     desktop.quit(&mut client);
 }
 

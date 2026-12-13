@@ -1141,12 +1141,18 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             files.sync_field(&session);
             // One batch per AI rate the guest used this request, in order.
             let batches = session.take_audio();
-            for batch in &batches {
+            let mut audio_pressure = None;
+            for (index, batch) in batches.iter().enumerate() {
                 if batch.incomplete && !reported.audio_gap {
                     reported.audio_gap = true;
                     diagnostic!("guest audio capture was incomplete: delivering what was captured");
                 }
-                sound.play(&sdl, batch)?;
+                if index == 0 && control.is_some() && started && !resumed && !options.no_pacing {
+                    audio_pressure =
+                        sound.play_with_pressure(&sdl, batch, Some(pace_for(elapsed)))?;
+                } else {
+                    sound.play(&sdl, batch)?;
+                }
             }
             if batches.is_empty() {
                 sound.guest_silent();
@@ -1227,6 +1233,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 control.field_run(
                     control::FieldRun {
                         polls,
+                        audio_pressure,
                         pacing: schedule.map(|(_, period, decision)| control::Pacing {
                             period_ns: period.as_nanos(),
                             delay_ns: decision.delay.as_nanos(),
