@@ -109,6 +109,10 @@ unsafe extern "C" {
         device_extensions: *const *const c_char,
         device_extension_count: u32,
         required_features: *const c_void,
+        wrapper: Option<
+            unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void) -> *mut c_void,
+        >,
+        opaque: *mut c_void,
         out: *mut *mut FrontendContext,
         device: *mut FrontendDevice,
     ) -> i32;

@@ -49,7 +49,8 @@ pub use pinch64_core::{
 pub use pinch64_core::{PakChange, PakChangeError};
 #[cfg(feature = "rdp")]
 pub use pinch64_rdp::{
-    FrontendContext, FrontendDevice, QueueLock, RdpDevice, RetainedImage, ScanoutImage,
+    FrontendContext, FrontendDevice, FrontendNegotiation, QueueLock, RdpDevice, RetainedImage,
+    ScanoutImage,
 };
 pub use ports::PortPresence;
 #[cfg(feature = "rdp")]

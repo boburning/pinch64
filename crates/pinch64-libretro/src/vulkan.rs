@@ -3,7 +3,8 @@
 //! Rendering on the frontend's Vulkan device (M3-06, #33).
 //!
 //! At load the core asks for `RETRO_HW_CONTEXT_VULKAN` and offers context
-//! negotiation (interface v1). The frontend then calls [`create_device`],
+//! negotiation (v2 when supported, otherwise v1). The frontend then calls
+//! [`create_device2`] or [`create_device`],
 //! which creates the device paraLLEl-RDP needs on the frontend's instance and
 //! hands it over, then [`context_reset`], where the renderer is built on that
 //! device, queue and queue lock. Each field start is scanned out to an image
@@ -30,7 +31,9 @@ use core::ffi::{c_char, c_uint, c_void};
 use std::rc::Rc;
 use std::sync::Mutex;
 
-use pinch64_host::{FrontendContext, QueueLock, RdpDevice, RetainedImage, ScanoutImage};
+use pinch64_host::{
+    FrontendContext, FrontendNegotiation, QueueLock, RdpDevice, RetainedImage, ScanoutImage,
+};
 
 use crate::sys;
 use crate::sys_vulkan as vk;
@@ -65,20 +68,24 @@ struct Negotiation(vk::retro_hw_render_context_negotiation_interface_vulkan);
 // SAFETY: only function pointers and integers.
 unsafe impl Sync for Negotiation {}
 
-static NEGOTIATION: Negotiation =
+static NEGOTIATION: Negotiation = negotiation(false);
+static NEGOTIATION_V2: Negotiation = negotiation(true);
+
+const fn negotiation(v2: bool) -> Negotiation {
     Negotiation(vk::retro_hw_render_context_negotiation_interface_vulkan {
         interface_type:
             sys::retro_hw_render_context_negotiation_interface_type_RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN,
-        interface_version: 1,
+        interface_version: if v2 { 2 } else { 1 },
         get_application_info: Some(application_info),
         create_device: Some(create_device),
         // RetroArch 1.18 calls this after unloading the core when it exits,
         // so the core releases the device at context_destroy instead, which
         // comes first.
         destroy_device: None,
-        create_instance: None,
-        create_device2: None,
-    });
+        create_instance: if v2 { Some(create_instance) } else { None },
+        create_device2: if v2 { Some(create_device2) } else { None },
+    })
+}
 
 /// The context negotiated with the frontend, and the `VkDevice` it handed
 /// over, until [`context_destroy`].
@@ -267,6 +274,11 @@ pub(crate) fn request(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> 
     if answered && support.interface_version == 0 {
         return false;
     }
+    let negotiation = if answered && support.interface_version >= 2 {
+        &NEGOTIATION_V2
+    } else {
+        &NEGOTIATION
+    };
     let mut callback = sys::retro_hw_render_callback {
         context_type: sys::retro_hw_context_type_RETRO_HW_CONTEXT_VULKAN,
         context_reset: Some(context_reset),
@@ -291,7 +303,7 @@ pub(crate) fn request(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> 
             // The context is set even if this is refused; see the module notes.
             environment(
                 sys::RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE,
-                (&raw const NEGOTIATION.0).cast_mut().cast(),
+                (&raw const negotiation.0).cast_mut().cast(),
             );
             true
         }
@@ -333,13 +345,114 @@ unsafe extern "C" fn create_device(
     // A second negotiation without context_destroy gives us no guarantee
     // that the old device is alive, even if the new negotiation fails.
     abandon_context();
+    // SAFETY: the v1 arguments are borrowed for this negotiation.
+    unsafe {
+        negotiate_device(
+            context,
+            instance,
+            gpu,
+            surface,
+            get_instance_proc_addr,
+            FrontendNegotiation::Requirements {
+                extensions: extensions.cast_const(),
+                extension_count,
+                features: features.cast(),
+            },
+        )
+    }
+}
+
+unsafe extern "C" fn create_instance(
+    lookup: vk::PFN_vkGetInstanceProcAddr,
+    app: *const vk::VkApplicationInfo,
+    wrapper: vk::retro_vulkan_create_instance_wrapper_t,
+    opaque: *mut c_void,
+) -> vk::VkInstance {
+    let (Some(_), Some(wrapper)) = (lookup, wrapper) else {
+        return std::ptr::null_mut();
+    };
+    // As in v1 we need only core Vulkan 1.1. The frontend adds its
+    // platform surface extensions and layers and owns the instance.
+    let info = vk::VkInstanceCreateInfo {
+        sType: 1, // VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+        pNext: std::ptr::null(),
+        flags: 0,
+        pApplicationInfo: if app.is_null() { &APPLICATION.0 } else { app },
+        enabledLayerCount: 0,
+        ppEnabledLayerNames: std::ptr::null(),
+        enabledExtensionCount: 0,
+        ppEnabledExtensionNames: std::ptr::null(),
+    };
+    // SAFETY: the frontend supplied the wrapper, opaque state and optional
+    // application info for this synchronous call.
+    unsafe { wrapper(opaque, &info) }
+}
+
+unsafe extern "C" fn create_device2(
+    context: *mut vk::retro_vulkan_context,
+    instance: vk::VkInstance,
+    gpu: vk::VkPhysicalDevice,
+    surface: vk::VkSurfaceKHR,
+    lookup: vk::PFN_vkGetInstanceProcAddr,
+    wrapper: vk::retro_vulkan_create_device_wrapper_t,
+    opaque: *mut c_void,
+) -> bool {
+    abandon_context();
+    let Some(wrapper) = wrapper else { return false };
+    // Adapt the opaque shim ABI without casting the callback's function type.
+    struct Factory {
+        wrapper: unsafe extern "C" fn(
+            vk::VkPhysicalDevice,
+            *mut c_void,
+            *const vk::VkDeviceCreateInfo,
+        ) -> vk::VkDevice,
+        opaque: *mut c_void,
+    }
+    unsafe extern "C" fn create(
+        gpu: *mut c_void,
+        data: *mut c_void,
+        info: *const c_void,
+    ) -> *mut c_void {
+        // SAFETY: the shim calls synchronously with this factory, the
+        // selected physical device and Granite's live VkDeviceCreateInfo.
+        unsafe {
+            let factory = &*data.cast::<Factory>();
+            (factory.wrapper)(gpu.cast(), factory.opaque, info.cast()).cast()
+        }
+    }
+    let mut factory = Factory { wrapper, opaque };
+    // SAFETY: the frontend supplies live v2 arguments and the factory
+    // remains on this stack until device creation returns.
+    unsafe {
+        negotiate_device(
+            context,
+            instance,
+            gpu,
+            surface,
+            lookup,
+            FrontendNegotiation::Wrapper {
+                create,
+                opaque: (&raw mut factory).cast(),
+            },
+        )
+    }
+}
+
+unsafe fn negotiate_device(
+    context: *mut vk::retro_vulkan_context,
+    instance: vk::VkInstance,
+    gpu: vk::VkPhysicalDevice,
+    surface: vk::VkSurfaceKHR,
+    get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
+    negotiation: FrontendNegotiation,
+) -> bool {
     let Some(get_instance_proc_addr) = get_instance_proc_addr else {
         return false;
     };
     if context.is_null() {
         return false;
     }
-    // SAFETY: the frontend passes the arguments of retro_vulkan_create_device_t,
+    // SAFETY: the frontend passes live v1 or v2 device creation arguments,
     // and destroys the device only after context_destroy drops the context.
     let created = unsafe {
         FrontendContext::create(
@@ -347,9 +460,7 @@ unsafe extern "C" fn create_device(
             gpu.cast(),
             surface as u64,
             get_instance_proc_addr as *const c_void,
-            extensions.cast_const(),
-            extension_count,
-            features.cast(),
+            negotiation,
         )
     };
     match created {
