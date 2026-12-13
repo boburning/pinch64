@@ -89,7 +89,7 @@ and temporary state stay unchanged. End the session and open the game
 again to use the new choices.
 
 A change on Home takes priority for this window, even if you explicitly
-choose Auto or No Pak. **Use built-in setup** does this for all four ports
+choose Auto or No accessory. **Use built-in setup** does this for all four ports
 and accessories. To undo all four ports’ window choices, return Home and
 choose **Game setup → Clear port overrides**. This discards unsaved
 connection and Pak choices. Memory and solo pause stay as set. Each
@@ -427,7 +427,7 @@ Home overrides still take priority. A plain Controller Pak selection uses
 the card with the same number as its port.
 
 If two active ports request one card or an explicitly chosen card is missing,
-the game won’t start. Restore the missing file or choose **No Pak** for the
+the game won’t start. Restore the missing file or choose **No accessory** for the
 affected port on Home. Open paused, correct the choices in **Controllers…**,
 then return Home and clear the overrides before reopening.
 

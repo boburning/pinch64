@@ -504,6 +504,14 @@ void Workflow::titleCardBinding()
         QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
         QVERIFY(!player.saveGamePort(0, Card2Preference, true).isEmpty());
         QCOMPARE(player.gamePaks().first(), UseProfile);
+        // A new blank card has no durable contents to reopen yet.
+        player.changePak(0, PlayerModel::ControllerPak, 2);
+        QTRY_COMPARE(player.cards().first(), 3);
+        QVERIFY(!player.saveGamePort(0, 8, true).isEmpty());
+        QCOMPARE(player.gamePaks().first(), UseProfile);
+        QVERIFY(!QFile::exists(paks.filePath(QStringLiteral("controller-3.mpk"))));
+        player.changePak(0, PlayerModel::NoPak, 0);
+        QTRY_COMPARE(player.cards().first(), 0);
         player.changePak(0, PlayerModel::ControllerPak, 1);
         QTRY_COMPARE(player.cards().first(), 2);
         QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
@@ -541,6 +549,15 @@ void Workflow::titleCardBinding()
         QVERIFY(!player.problem().isEmpty());
         auto report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
         QCOMPARE(report.value("failure_category").toString(), QStringLiteral("card_conflict"));
+        QVERIFY(player.clearControllerOverrides());
+
+        player.setPresence(1, PlayerModel::Empty);
+        player.setRequestedPak(1, PlayerModel::ControllerPak);
+        player.openPaused(fixture);
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+        QCOMPARE(player.cards(), (QList<int>{2, 0, 0, 0}));
+        player.endSession();
+        QTRY_COMPARE(player.phase(), PlayerModel::Home);
         QVERIFY(player.clearControllerOverrides());
 
         const auto movedCard = profile.filePath(QStringLiteral("moved.mpk"));

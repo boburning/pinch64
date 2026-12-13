@@ -388,9 +388,9 @@ QString PlayerModel::sessionProblem() const
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
     case MissingCard:
-        return tr("This game’s saved card is missing. Restore the original card or choose No Pak in Game setup, then change the game’s choice in Pause → Controllers.");
+        return tr("This game’s saved card is missing. Restore the original card or choose No accessory in Game setup, then change the game’s choice in Pause → Controllers.");
     case CardConflict:
-        return tr("Two controllers request the same card. Choose No Pak on one port in Game setup, then change the game’s choice in Pause → Controllers.");
+        return tr("Two controllers request the same card. Choose No accessory on one port in Game setup, then change the game’s choice in Pause → Controllers.");
     case ReadControllerPak:
         return tr("Pinch64 couldn’t read the Controller Pak. Check the profile folder or turn off the Pak in Game setup.");
     case ControllerPakInUse:
