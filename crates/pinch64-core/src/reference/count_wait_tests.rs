@@ -118,6 +118,29 @@ fn count_wait_delivers_compare_in_the_real_branch_phase() {
 }
 
 #[test]
+fn count_wait_respects_an_odd_count_origin_and_timer_deadline() {
+    // The write at 19 places the first increment at 23. Compare=117
+    // arrives at tick 55, in the delay slot of iteration seven.
+    let mut machine = setup(WORDS, 21, 100, 80);
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.write_cartridge_count(100, GuestTime::from_ticks(19));
+    cop0.status = 0x8001;
+    cop0.compare = 117;
+    check_run(
+        &mut machine,
+        request(80),
+        ExecutionExit::InterruptDelivered,
+        34,
+    );
+    assert!(machine.idle_ticks_skipped() > 0);
+    assert_eq!(machine.cpu.time.ticks(), 55);
+    let cop0 = machine.cop0.as_ref().unwrap();
+    assert_eq!(cop0.epc, BRANCH);
+    assert_eq!(cop0.cause >> 31, 1);
+    assert_eq!(cop0.cause & 0x8000, 0x8000);
+}
+
+#[test]
 fn count_wait_services_the_vi_deadline_before_the_slot() {
     let mut vi = Vi::cartridge(false);
     vi.write(0, 2); // Enable VI.

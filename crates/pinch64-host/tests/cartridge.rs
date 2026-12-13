@@ -3300,7 +3300,15 @@ fn skips_match_the_stepping_ir_engine_with(slot_word: u32, mapped: bool, rsp: bo
     let mut ir = Machine::new(VirtualAddress(0));
     reference.restore(&handoff);
     ir.restore(&handoff);
-    let pc = snapshot_pc(&snapshot);
+    // The field can end at either word of the idle loop.
+    let cpu = session.machine().observe_cpu();
+    let pc = if let Some(slot) = cpu.delay_slot {
+        assert_eq!(cpu.pc.0, slot.branch_pc.0 + 4);
+        assert_eq!(slot.resume_pc, slot.branch_pc);
+        slot.branch_pc
+    } else {
+        cpu.pc
+    };
     let request = |budget: u64, stop_at: Option<VirtualAddress>, event_in: Option<u64>| {
         move |now: u64| RunRequest {
             instruction_budget: budget,
@@ -3343,6 +3351,10 @@ fn skips_match_the_stepping_ir_engine_with(slot_word: u32, mapped: bool, rsp: bo
     // request is checked first and that guard stays defensive.)
     let branch = PhysicalAddress((pc.0 & 0x1fff_ffff) as u32);
     assert_eq!(snapshot_word(&snapshot, branch), Some(0x1000_ffff));
+    assert_eq!(
+        snapshot_word(&snapshot, PhysicalAddress(branch.0 + 4)),
+        Some(slot_word)
+    );
     let delay_slot = VirtualAddress(pc.0.wrapping_add(4));
     for lead in 3..=8 {
         reference.restore(&snapshot);
@@ -3355,12 +3367,6 @@ fn skips_match_the_stepping_ir_engine_with(slot_word: u32, mapped: bool, rsp: bo
         assert_eq!(skipped.exit, ExecutionExit::ReachedPc, "lead {lead}");
         assert_eq!(reference.state_digest(), ir.state_digest(), "lead {lead}");
     }
-}
-
-fn snapshot_pc(snapshot: &pinch64_core::Snapshot) -> VirtualAddress {
-    let mut machine = Machine::new(VirtualAddress(0));
-    machine.restore(snapshot);
-    machine.observe_cpu().pc
 }
 
 fn snapshot_word(snapshot: &pinch64_core::Snapshot, address: PhysicalAddress) -> Option<u32> {
