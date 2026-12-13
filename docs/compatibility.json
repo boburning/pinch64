@@ -973,7 +973,7 @@
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "The game confirmed the save at call 860 and the load over the level at call 661 of the next run. All 13,325 changed bytes were in the port 1 region. Reload preserved every byte.",
-          "limits": "Explicit accessory. No frontend disk persistence check in this harness.",
+          "limits": "Explicit accessory. Saving can replace another note whose name starts with FREEDOOM. No frontend disk persistence check in this harness.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7679100676"
           ]
@@ -991,7 +991,7 @@
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "The game confirmed both save and load over the level. The 32 KiB card remained byte-identical on reload.",
-          "limits": "Explicit card. A faster input sequence missed a menu choice. No listening test or physical controller.",
+          "limits": "Explicit shared card. Saving can replace another note whose name starts with FREEDOOM. A faster input sequence missed a menu choice. No listening test or physical controller.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/35#issuecomment-7679254369"
           ]
