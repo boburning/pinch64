@@ -74,8 +74,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/qt-archives
           key: qt-archives-${{ env.QT_BUILD }}-linux-x64
-      - name: Download the Qt archives
-        if: steps.qt-cache.outputs.cache-hit != 'true'
+      - name: Download the missing Qt archives
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/qt-archives"
@@ -84,6 +83,7 @@ jobs:
             qtdeclarative-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z \
             qtsvg-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z \
             icu-linux-Rhel8.6-x86_64.7z; do
+            [[ -f "$RUNNER_TEMP/qt-archives/$archive" ]] && continue
             curl --fail --silent --show-error --location --retry 2 --retry-all-errors \
               "${QT_REPOSITORY}/${QT_BUILD}${archive}" \
               --output "$RUNNER_TEMP/qt-archives/$archive"
