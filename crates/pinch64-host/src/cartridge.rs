@@ -12,6 +12,8 @@
 
 use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
+
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
     ExceptionRegisters, ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError,
@@ -214,8 +216,9 @@ pub struct CartridgeSnapshot {
 /// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
 /// Expansion Pak, bit 1 IS-Viewer), a renderer byte (0 none, 1 three
 /// little-endian continuation words follow), the length of the core's
-/// snapshot bytes as a little-endian u64, and those bytes.
-const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v1\0";
+/// snapshot bytes as a little-endian u64, SHA-256 of this header (including
+/// the tag), then the independently checksummed core bytes.
+const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v2\0";
 
 impl CartridgeSnapshot {
     /// Persistent bytes for this checkpoint. They name the cartridge image,
@@ -235,6 +238,7 @@ impl CartridgeSnapshot {
         }
         let machine = self.machine.to_bytes();
         bytes.extend_from_slice(&(machine.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&Sha256::digest(&bytes));
         bytes.extend_from_slice(&machine);
         bytes
     }
@@ -282,6 +286,13 @@ impl CartridgeSnapshot {
         let (length, rest) = rest
             .split_first_chunk::<8>()
             .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        let header = &bytes[..bytes.len() - rest.len()];
+        let (digest, rest) = rest
+            .split_first_chunk::<32>()
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        if Sha256::digest(header).as_slice() != digest {
+            return Err(RestoreError::State(SnapshotError::InvalidState));
+        }
         let (machine, padding) = usize::try_from(u64::from_le_bytes(*length))
             .ok()
             .and_then(|length| rest.split_at_checked(length))

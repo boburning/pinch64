@@ -681,6 +681,22 @@ fn restoring_a_snapshot_replays_the_same_fields() {
         assert_eq!(other.run_field(input), CartridgeField::Field);
         assert_eq!(other.machine().state_digest(), digest);
     }
+    // The unrendered header ends after tag, flags and length. A v1
+    // checkpoint has no header checksum and is explicitly incompatible.
+    assert_eq!(&bytes[..30], b"pinch64/cartridge-snapshot/v2\0");
+    let mut old = bytes.clone();
+    old[..30].copy_from_slice(b"pinch64/cartridge-snapshot/v1\0");
+    old.drain(40..72);
+    assert_eq!(
+        CartridgeSnapshot::from_bytes(&old, &other).err(),
+        Some(RestoreError::State(SnapshotError::Incompatible))
+    );
+    let mut damaged = bytes.clone();
+    damaged[40] ^= 1;
+    assert_eq!(
+        CartridgeSnapshot::from_bytes(&damaged, &other).err(),
+        Some(RestoreError::State(SnapshotError::InvalidState))
+    );
     let mut padded = bytes.clone();
     padded.resize(bytes.len() + 100, 0);
     assert!(CartridgeSnapshot::from_bytes(&padded, &other).is_ok());
@@ -1928,6 +1944,18 @@ mod rendered {
 
         // In place, and through persistent bytes in a fresh session.
         let bytes = snapshot.to_bytes();
+        // The three little-endian continuation words follow the 30-byte
+        // tag and two flag bytes. Even a low bit of the VI frame count
+        // changes the next dithered picture without changing machine state.
+        for offset in [36, 32, 40] {
+            let mut damaged = bytes.clone();
+            damaged[offset] ^= 1;
+            assert_eq!(
+                CartridgeSnapshot::from_bytes(&damaged, &session).err(),
+                Some(RestoreError::State(SnapshotError::InvalidState)),
+                "damaged renderer continuation at {offset}"
+            );
+        }
         let mut fresh = guest.boot();
         assert!(fresh.attach_renderer(Renderer::new().unwrap()));
         fresh
