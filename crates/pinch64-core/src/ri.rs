@@ -4,7 +4,7 @@ use crate::{GuestTime, Machine, PhysicalAddress};
 use sha2::{Digest, Sha256};
 use std::ops::Range;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum CurrentControl {
     Unloaded,
     Manual(u8),
@@ -188,7 +188,7 @@ enum ChipRegister {
     Unwritten,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Chip {
     device_id: u32,
     mode: u32,
@@ -254,7 +254,7 @@ impl Chip {
 }
 
 /// Digital RDRAM-interface controls in the cold cartridge profile.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RdramInterface {
     mode: u8,
     config: u8,
@@ -278,7 +278,7 @@ pub(crate) struct RdramInterface {
 }
 
 /// The time-independent part of [`RdramMap::Chips`].
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct ChipDecode {
     selected: [Option<u32>; MAX_CHIPS],
     bus_active: bool,

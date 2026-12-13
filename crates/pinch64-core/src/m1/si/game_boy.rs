@@ -32,6 +32,7 @@ const OPEN_BUS: u8 = 0xff;
 /// The memory bank controller that a cartridge header declares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum GameBoyMapper {
     /// No MBC: 32 KiB of ROM and up to 8 KiB of RAM.
     RomOnly,
@@ -106,7 +107,7 @@ impl std::error::Error for GameBoyCartridgeError {}
 
 /// Mapper registers, kept as written (masked to the bits the MBC stores,
 /// except MBC3's select) and translated where they are used.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Registers {
     ram_enabled: bool,
     /// The ROM bank register for 4000–7FFF.
@@ -141,8 +142,9 @@ struct RomHeader {
 
 /// A Game Boy or Game Boy Color cartridge: its read-only ROM, its external
 /// RAM and its mapper's register state.
-#[derive(Clone, Eq)]
+#[derive(Clone, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GameBoyCartridge {
+    #[serde(with = "crate::snapshot::bytes")]
     rom: Arc<[u8]>,
     rom_sha256: [u8; 32],
     mapper: GameBoyMapper,

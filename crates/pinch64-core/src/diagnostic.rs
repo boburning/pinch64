@@ -2,7 +2,7 @@
 
 use crate::cartridge::{EEPROM_16K_BYTES, ParallelSave, SRAM_BYTES, SaveConfiguration};
 use crate::flash::{FLASH_BYTES, Flash};
-use crate::m1::{Ai, CONTROLLER_PAK_BYTES, Si};
+use crate::m1::{Ai, CONTROLLER_PAK_BYTES, Si, SnapshotError};
 use crate::machine::{HiLo, PIF_ROM_BYTES};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -74,20 +74,27 @@ impl fmt::Display for TestWriteError {
 impl std::error::Error for TestWriteError {}
 
 /// In-memory subset snapshot, valid for this core build's test environment.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     cpu: CpuObservation,
     hi_lo: HiLo,
     cop1: crate::cop1::Cop1,
     cop2_latch: u64,
+    #[serde(with = "crate::snapshot::bytes")]
     ram: Box<[u8]>,
     devices: Option<crate::m1::Devices>,
     cop0: Option<crate::cop0::Cop0>,
     icache: Option<Box<crate::icache::InstructionCache>>,
     dcache: Option<Box<crate::dcache::DataCache>>,
+    // Content, not machine state: encoded by its identity (see the snapshot
+    // codec) and supplied again by the restoring machine.
+    #[serde(skip)]
     cartridge: Option<Arc<CartridgeImage>>,
     cartridge_save: Option<ParallelSave>,
+    #[serde(with = "crate::snapshot::option_bytes")]
     is_viewer_ram: Option<Box<[u8]>>,
+    // Firmware, supplied again by the restoring machine like the cartridge.
+    #[serde(skip)]
     pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
     rsp: Option<Rsp>,
     pi: Option<Pi>,
@@ -96,12 +103,60 @@ pub struct Snapshot {
     vi: Option<crate::vi::Vi>,
     mi: Option<MipsInterface>,
     dp: Option<crate::dp::Dpc>,
+    #[serde(with = "crate::snapshot::option_bytes")]
     hidden_rdram: Option<Box<[u8]>>,
     ri: Option<RdramInterface>,
     cpu_stall: Option<crate::cpu_stall::CpuStall>,
 }
 
 impl Snapshot {
+    /// Persistent bytes for this checkpoint (see `crate::snapshot` for the format).
+    ///
+    /// The cartridge image and PIF ROM are recorded by SHA-256 only: restoring
+    /// needs a machine that holds the same content.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let identity = crate::snapshot::Identity {
+            cartridge: self.cartridge.as_ref().map(|image| image.sha256()),
+            pif_rom: self
+                .pif_rom
+                .as_ref()
+                .map(|rom| Sha256::digest(&rom[..]).into()),
+        };
+        crate::snapshot::encode(&identity, self)
+    }
+
+    /// Decode bytes from [`Snapshot::to_bytes`] for `machine`, which must hold
+    /// the same cartridge image and PIF ROM and the same RDRAM size. Bytes from
+    /// another Pinch64 core build are [`SnapshotError::Incompatible`]. Restore
+    /// the result with [`Machine::restore`]; a failed decode changes nothing.
+    pub fn from_bytes(bytes: &[u8], machine: &Machine) -> Result<Self, SnapshotError> {
+        let (identity, mut snapshot) = crate::snapshot::decode::<Self>(bytes)?;
+        let current = crate::snapshot::Identity {
+            cartridge: machine.cartridge.as_ref().map(|image| image.sha256()),
+            pif_rom: machine
+                .pif_rom
+                .as_ref()
+                .map(|rom| Sha256::digest(&rom[..]).into()),
+        };
+        if identity != current || snapshot.ram.len() != machine.ram.len() {
+            return Err(SnapshotError::Incompatible);
+        }
+        let shaped = snapshot
+            .hidden_rdram
+            .as_ref()
+            .is_none_or(|hidden| hidden.len() == snapshot.ram.len() / 2)
+            && snapshot
+                .is_viewer_ram
+                .as_ref()
+                .is_none_or(|ram| ram.len() == crate::is_viewer::WINDOW_BYTES);
+        if !shaped {
+            return Err(SnapshotError::InvalidState);
+        }
+        snapshot.cartridge = machine.cartridge.clone();
+        snapshot.pif_rom = machine.pif_rom.clone();
+        Ok(snapshot)
+    }
+
     /// The checkpoint's ordinary cartridge save bytes at this boundary.
     pub fn cartridge_save_bytes(&self) -> Option<&[u8]> {
         cartridge_save_bytes(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())

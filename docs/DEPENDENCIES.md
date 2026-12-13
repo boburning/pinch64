@@ -155,7 +155,8 @@ the boundary expands enough that generated bindings would remove manual code.
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
-| `serde` | `pinch64-headless`, `pinch64-desktop` | Typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
+| `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop` | Snapshot state types (D31); typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
+| `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result`, `pinch64-cartridge-run` and `pinch64-cartridge-startup` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
@@ -165,7 +166,12 @@ the boundary expands enough that generated bindings would remove manual code.
 | `rpkg-config` 0.1.2 (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file | Default | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://github.com/maia-s/rpkg-config-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
-- **Core boundary.** `pinch64-core` depends on `sha2` and `rustc_apfloat`.
+- **Core boundary.** `pinch64-core` depends on `sha2`, `rustc_apfloat`,
+  `serde` and `postcard`, and on `sha2` at build time for the snapshot schema
+  fingerprint. The core owns snapshot contents and so their bytes (D31);
+  Postcard without default features builds only `cobs`, which brings `thiserror`;
+  `Cargo.lock` also records its optional `embedded-io` 0.4 and 0.6, which no
+  enabled feature builds.
   The latter brings `smallvec` with `const_generics` and `union`, and
   shares the existing `bitflags` version. The `sha2` transitives are
   `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
@@ -176,7 +182,7 @@ the boundary expands enough that generated bindings would remove manual code.
   including LoongArch64 and RISC-V, select neither. `sha2` also contains
   architecture-specific Rust intrinsics and inline assembly (for example
   `src/sha256/loongarch64_asm.rs`), compiled by `rustc` for the matching target.
-  Command, encoding and UI crates stay in the adapter.
+  Command, report-encoding and UI crates stay in the adapter.
 - **Core test dependency.** [Proptest](https://github.com/proptest-rs/proptest)
   1.12 (MIT OR Apache-2.0) gives the cartridge normalization cases bounded
   generation and shrinking. Only `pinch64-core` tests depend on it. Enable
@@ -882,7 +888,7 @@ current releases, maintenance, features, and compatibility at adoption.
 | --- | --- | --- |
 | Commands and structured evidence | Clap; Serde/serde_json (adopted in M0-04; see [adopted inputs](#adopted-inputs)) | Command package and typed result/manifests. Define stable consumed schemas; do not grow a custom parser or report encoder unnecessarily. |
 | Errors, identity, observation | thiserror; BLAKE3; tracing | Add where useful. Preserve explicit guest outcomes, canonical bytes for digests, and bounded host logging separate from deterministic guest records. |
-| Compact snapshots | Postcard evaluation if a binary codec is needed | Check maintenance/advisories and optional features. The audit found Bincode unmaintained and Postcard defaults selecting an older heapless; reassess the actual graph. A codec does not define schema compatibility, bounded decoding, complete state, or canonical floating-point bits. |
+| Compact snapshots | Postcard 1.2.0, adopted for persistent snapshots (D31; see the [Cargo graph](#cargo-graph)) | Bincode is unmaintained; Postcard's defaults selected an older heapless, so only `alloc` is enabled. The codec does not define compatibility: the core's source fingerprint refuses states from other builds, a trailer digest refuses damaged bytes, and decoding is bounded by the input. Floats are encoded as their bits. |
 | Standalone save replacement | Shared host writer (`write_state`) used by Qt and SDL. Evaluated and deferred atomic-write-file. | M4-03 qualifies ownership, durability and recovery across both callers and their filesystems. Qt holds a per-content lock and SDL requires exclusive explicit destinations. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests. A failed commit left a temporary file behind, and the candidate added native/transitive inputs. Reassess a maintained facility when reproduced failure, temporary-file lifetime, or platform semantics justify changing the shared writer. |
 | CPU floating-point reference | Berkeley SoftFloat/TestFloat; rustc_apfloat evaluation | Bounded M2 COP1 comparison/slow-path investigation. Check operation coverage, guest NaN/rounding/flag behavior, and instance state. These do not replace RSP vector semantics or require all runtime arithmetic in software. |
 | Focused testing and measurement | cargo test first; Proptest, cargo-fuzz, Criterion, or another tool at an actual need | Reuse generation/shrinking/benchmarks instead of custom frameworks. Preserve minimized regression inputs and independent expectations. Keep specialist toolchains separate when appropriate. |

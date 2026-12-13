@@ -51,7 +51,7 @@ const POWER_ON: u8 = 0x84;
 const POWER_OFF: u8 = 0xfe;
 const BANK_BYTES: u16 = 0x4000;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct TransferPak {
     cartridge: Option<GameBoyCartridge>,
     powered: bool,

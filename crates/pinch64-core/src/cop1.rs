@@ -7,7 +7,7 @@ use rustc_apfloat::{
 
 /// Raw floating-point register storage. FR changes which slices are named by
 /// transfer instructions without relocating bits.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Cop1 {
     registers: [u64; 32],
     fcsr: u32,

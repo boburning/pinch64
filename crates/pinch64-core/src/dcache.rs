@@ -12,7 +12,7 @@ fn backing_address(index: usize, tag: u32) -> PhysicalAddress {
     PhysicalAddress((tag << 12) | page_offset)
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DataLine {
     valid: bool,
     dirty: bool,
@@ -65,8 +65,9 @@ impl DataLine {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DataCache {
+    #[serde(with = "crate::snapshot::array")]
     lines: [DataLine; LINE_COUNT],
 }
 

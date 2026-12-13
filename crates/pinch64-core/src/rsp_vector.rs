@@ -61,7 +61,7 @@ impl ElementSelector {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct VectorUnit {
     registers: [[u8; 16]; 32],
     // High, middle, then low accumulator slices, each in vector lane order.

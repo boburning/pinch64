@@ -9,7 +9,7 @@ use super::{CPU_HZ, NTSC_VIDEO_HZ, PAL_VIDEO_HZ, cpu_ticks, cpu_ticks_at};
 const MAX_DMA_BYTES: usize = 0x3fff8;
 const CARRY_PAGE_BYTES: usize = 0x2000;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AudioBatch {
     /// Divide `clock_hz` by `clocks_per_sample` for the actual guest rate.
     pub clock_hz: u32,
@@ -21,7 +21,7 @@ pub struct AudioBatch {
     pub incomplete: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Transfer {
     next_address: usize,
     end: usize,
@@ -29,7 +29,7 @@ struct Transfer {
     samples_read: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct CartridgeFifo {
     clock_hz: u32,
     queued: Option<Range<usize>>,
@@ -47,7 +47,7 @@ struct CartridgeFifo {
 /// (counted as in [`Ai::next_sample_ticks`]) falls `ticks` after the active
 /// transfer's start tick, which promoted buffers inherit from the chain's
 /// first buffer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 struct KeptPhase {
     frame: u64,
     ticks: u64,
@@ -55,7 +55,7 @@ struct KeptPhase {
 
 /// The last computed sample deadline, keyed by every input it depends on.
 /// It is derived state, so it is neither encoded nor compared.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct SampleDeadline {
     frame: u128,
     clocks_per_sample: u16,
@@ -64,7 +64,7 @@ struct SampleDeadline {
     ticks: u128,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Ai {
     dram: u32,
     enabled: bool,

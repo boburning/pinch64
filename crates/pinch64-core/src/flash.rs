@@ -28,7 +28,7 @@ const MX_PROGRAM_TICKS: u64 = 328_125;
 const MX_ERASE_TICKS: u64 = 7_968_750;
 const MX_ID: [u8; 8] = [0x11, 0x11, 0x80, 1, 0, 0xc2, 0, 0x1e];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Model {
     Matsushita,
     Mx29l1100,
@@ -45,6 +45,7 @@ impl Model {
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Mode {
     Array = 0,
     SiliconId = 1,
@@ -52,7 +53,7 @@ enum Mode {
     Page = 3,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Erase {
     Chip,
     Sector(u8),
@@ -77,13 +78,13 @@ impl Erase {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Operation {
     Erase(Erase),
     Program(u16),
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Pending {
     due: GuestTime,
     operation: Operation,
@@ -91,7 +92,7 @@ struct Pending {
 
 /// PI page strobes select the 32 KiB region. A buffer boundary alone
 /// doesn't start a new burst, so the initial selection survives in the DMA.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum FlashRead {
     Linear,
     Wrapping { first_region: u8 },
@@ -100,7 +101,7 @@ pub(crate) enum FlashRead {
 
 /// FlashRAM keeps bytes in cartridge order for both chips. Only array
 /// reads interpret the strobed address in chip-specific units.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Flash {
     model: Model,
     // MX29L1100 command and read history, including the stale first
@@ -108,7 +109,9 @@ pub(crate) struct Flash {
     status_setup: bool,
     stale_status: bool,
     last_half: u16,
+    #[serde(with = "crate::snapshot::bytes")]
     contents: Box<[u8; FLASH_BYTES]>,
+    #[serde(with = "crate::snapshot::bytes")]
     page: [u8; PAGE_BYTES],
     mode: Mode,
     status: u8,

@@ -30,7 +30,7 @@ const CIC_CHALLENGE: u8 = 2;
 const TERMINATE_BOOT: u8 = 8;
 
 /// Joybus button bits and the two signed analog axes of a standard controller.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ControllerState {
     pub buttons: u16,
     pub x: i8,
@@ -44,7 +44,7 @@ impl ControllerState {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 enum Joybus {
     #[default]
     Diagnostic,
@@ -85,21 +85,21 @@ pub enum Accessory {
 }
 
 /// A standard controller in port 2, 3 or 4.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Controller {
     input: ControllerState,
     origin: [i8; 2],
     address_error: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Poll {
     time: GuestTime,
     reply: [u8; 4],
     received: usize,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct CartridgeJoybus {
     // Diagnostic history only. Like the sampled input it follows in-memory
     // snapshots, but it cannot affect continuation and is not fingerprinted.
@@ -250,16 +250,17 @@ impl Port<'_> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct WordWrite {
     due: GuestTime,
     // The locked ROM still occupies the serial bus without altering PIF RAM.
     ram: Option<(usize, [u8; 4])>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Transfer {
     due: GuestTime,
+    #[serde(with = "crate::snapshot::bytes")]
     bytes: [u8; PIF_BYTES],
     // A read commits to RDRAM and a write replaces PIF RAM.
     rdram_destination: Option<usize>,
@@ -267,9 +268,10 @@ struct Transfer {
     poll_beat: Option<u8>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Si {
     dram: u32,
+    #[serde(with = "crate::snapshot::option_bytes")]
     pif: Option<[u8; PIF_BYTES]>,
     pending: Option<Transfer>,
     interrupt: bool,

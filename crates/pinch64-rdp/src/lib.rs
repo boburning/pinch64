@@ -255,6 +255,29 @@ pub struct Continuation {
     vi_previous_frame_blank: u32,
 }
 
+impl Continuation {
+    /// The state as words, for persistent snapshots: primitive index, VI
+    /// frame count and whether the previous VI frame was blank.
+    pub fn to_words(self) -> [u32; 3] {
+        [
+            self.primitive_index,
+            self.vi_frame_count,
+            self.vi_previous_frame_blank,
+        ]
+    }
+
+    /// The state from [`Self::to_words`].
+    pub fn from_words(
+        [primitive_index, vi_frame_count, vi_previous_frame_blank]: [u32; 3],
+    ) -> Self {
+        Self {
+            primitive_index,
+            vi_frame_count,
+            vi_previous_frame_blank,
+        }
+    }
+}
+
 /// A Granite context describing a Vulkan device this crate created for a
 /// libretro frontend during context negotiation (v1 `create_device`). The
 /// frontend owns the device; dropping the context waits for it to idle.

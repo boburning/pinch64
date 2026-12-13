@@ -40,7 +40,7 @@ pub enum SaveSource {
     HeaderHint,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum ParallelSave {
     Sram(Box<[u8]>),
     Flash(Box<crate::flash::Flash>),

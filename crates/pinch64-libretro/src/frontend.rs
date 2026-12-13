@@ -465,7 +465,14 @@ pub(crate) struct Cartridge {
     resampler: host::Resampler,
     /// Under the Transfer Pak subsystem, controller 1's Game Boy cartridge.
     game_boy: Option<GameBoyMemory>,
+    /// `retro_serialize_size`, fixed from load to unload (see [`STATE_MARGIN`]).
+    state_size: usize,
 }
+
+/// Room above the state measured at load for what can grow later in the
+/// same session: Controller Paks chosen at run time (32 KiB each), an attached
+/// renderer's continuation, queued audio and other run-time lists.
+const STATE_MARGIN: usize = 1 << 20;
 
 // SAFETY: with `rdp`, the paraLLEl-RDP renderer is held first by Cartridge
 // and then by its session. Its Vulkan state is not Send.
@@ -526,11 +533,72 @@ impl Cartridge {
             motors: [Motor::Off; PORTS],
             resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
             game_boy,
+            state_size: 0,
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
         }
+        let measured = cartridge
+            .session
+            .snapshot()
+            .expect("a booted machine that has not run offers a state")
+            .to_bytes()
+            .len();
+        cartridge.state_size = measured + STATE_MARGIN;
         cartridge
+    }
+
+    /// Write the session's state, zero-padded, into a buffer of at least
+    /// [`Self::state_size`] bytes, or say why not.
+    fn save_state(&self, out: &mut [u8]) -> Result<(), &'static str> {
+        if out.len() < self.state_size {
+            return Err("the state buffer is smaller than the reported size");
+        }
+        let state = self
+            .session
+            .snapshot()
+            .ok_or("the renderer stopped or still has unfinished work")?
+            .to_bytes();
+        if state.len() > self.state_size {
+            return Err("the state outgrew the size reported at load");
+        }
+        let (used, padding) = out.split_at_mut(state.len());
+        used.copy_from_slice(&state);
+        padding.fill(0);
+        Ok(())
+    }
+
+    /// Restore [`Self::save_state`] bytes. Restoring before the first field
+    /// first does what that field would: adopt what the frontend loaded into
+    /// save memory, so the start does not replace the restored machine, and
+    /// attach the prepared renderer, which a rendered state needs.
+    fn load_state(&mut self, input: &[u8]) -> Result<(), String> {
+        if !self.started {
+            self.start(None);
+        }
+        #[cfg(feature = "rdp")]
+        if let Some(renderer) = self.initial_renderer.take() {
+            // Only an attached renderer refuses another, and then none is prepared.
+            let attached = self.session.attach_renderer(renderer);
+            debug_assert!(attached);
+        }
+        let state = host::CartridgeSnapshot::from_bytes(input, &self.session)
+            .map_err(|error| error.to_string())?;
+        self.session
+            .restore(&state)
+            .map_err(|error| error.to_string())?;
+        self.pending_paks = [None; PORTS];
+        self.cadence = Cadence::default();
+        self.resampler.reset();
+        // The restore rebuilt an attached renderer and its images.
+        #[cfg(feature = "rdp")]
+        if let Some(presentation) = self.presentation.as_mut() {
+            presentation.invalidate();
+        }
+        // The restored save is the committed one now; the next field would
+        // publish it anyway.
+        self.publish_save();
+        Ok(())
     }
 
     /// The field's guest PCM at the fixed [`CARTRIDGE_SAMPLE_RATE`]. Games
@@ -2002,11 +2070,10 @@ fn submit_audio(current: &Callbacks, batch: &AudioBatch) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_serialize_size() -> usize {
-    // Cartridge machines have no serialized state yet: 0 tells the frontend
-    // that this content offers none.
     match frontend().content.as_ref() {
         Some(Content::Program(session)) => retro::state_size(session),
-        Some(Content::Cartridge(_)) | None => 0,
+        Some(Content::Cartridge(cartridge)) => cartridge.state_size,
+        None => 0,
     }
 }
 
@@ -2017,10 +2084,18 @@ pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool
     }
     // SAFETY: the frontend passes a writable buffer of `size` bytes (module contract).
     let out = unsafe { core::slice::from_raw_parts_mut(data.cast::<u8>(), size) };
-    match frontend().content.as_ref() {
-        Some(Content::Program(session)) => retro::save_state(session, out),
-        Some(Content::Cartridge(_)) | None => false,
-    }
+    let state = frontend();
+    let refusal = match state.content.as_ref() {
+        Some(Content::Program(session)) => return retro::save_state(session, out),
+        Some(Content::Cartridge(cartridge)) => match cartridge.save_state(out) {
+            Ok(()) => return true,
+            Err(refusal) => refusal,
+        },
+        None => return false,
+    };
+    drop(state);
+    warn_text(&format!("Pinch64: the state was not saved: {refusal}\n"));
+    false
 }
 
 #[unsafe(no_mangle)]
@@ -2032,16 +2107,16 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     let input = unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size) };
     let result = {
         let mut state = frontend();
-        let session = match state.content.as_mut() {
-            Some(Content::Program(session)) => session,
-            Some(Content::Cartridge(_)) => {
-                drop(state);
-                warn_text("Pinch64: cartridges have no states yet\n");
-                return false;
-            }
+        let result = match state.content.as_mut() {
+            Some(Content::Program(session)) => session
+                .restore_state(input)
+                .map(|()| [None; PORTS])
+                .map_err(|error| error.to_string()),
+            Some(Content::Cartridge(cartridge)) => cartridge
+                .load_state(input)
+                .map(|()| cartridge.rumble_change(false)),
             None => return false,
         };
-        let result = session.restore_state(input);
         if result.is_ok() {
             state.invalidate_frames();
             state.reported_halt = false;
@@ -2049,7 +2124,12 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         result
     };
     match result {
-        Ok(()) => true,
+        Ok(changes) => {
+            // Copied out: no lock is held while the frontend runs it.
+            let rumble = callbacks().rumble;
+            set_rumbles(rumble, changes);
+            true
+        }
         Err(error) => {
             warn_text(&format!("Pinch64: the state was not loaded: {error}\n"));
             false

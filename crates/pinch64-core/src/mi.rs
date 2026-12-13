@@ -3,7 +3,7 @@
 use crate::{PhysicalAddress, machine::RDRAM_ROW_BYTES};
 
 /// Cartridge-profile MI mode, interrupt mask and register mirrors.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MipsInterface {
     mask: u8,
     repeat_count: u8,

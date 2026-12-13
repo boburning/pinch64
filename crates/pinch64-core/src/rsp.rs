@@ -76,7 +76,7 @@ pub struct RspRunReport {
     pub retired: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum ExecutionClock {
     Manual,
     CpuRetirement { tick_pending: bool },
@@ -88,7 +88,7 @@ struct UnsupportedInstruction {
     word: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Rsp {
     memory: SpLocalMemory,
     dma: SpDma,

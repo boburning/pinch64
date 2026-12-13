@@ -15,7 +15,7 @@ use std::sync::Arc;
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
     ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError, IsViewerAttachError,
-    IsViewerOutput, Machine, Snapshot,
+    IsViewerOutput, Machine, Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -205,7 +205,93 @@ pub struct CartridgeSnapshot {
     machine: Snapshot,
 }
 
+/// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
+/// Expansion Pak, bit 1 IS-Viewer), a renderer byte (0 none, 1 three
+/// little-endian continuation words follow), the length of the core's
+/// snapshot bytes as a little-endian u64, and those bytes.
+const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v1\0";
+
 impl CartridgeSnapshot {
+    /// Persistent bytes for this checkpoint. They name the cartridge image
+    /// and PIF ROM by digest and restore only in the same Pinch64 build.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = SNAPSHOT_TAG.to_vec();
+        bytes.push(u8::from(self.hardware.expansion_pak) | u8::from(self.hardware.is_viewer) << 1);
+        #[cfg(feature = "rdp")]
+        let renderer = self.renderer.map(pinch64_rdp::Continuation::to_words);
+        #[cfg(not(feature = "rdp"))]
+        let renderer: Option<[u32; 3]> = None;
+        bytes.push(u8::from(renderer.is_some()));
+        for word in renderer.into_iter().flatten() {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let machine = self.machine.to_bytes();
+        bytes.extend_from_slice(&(machine.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&machine);
+        bytes
+    }
+
+    /// Decode [`Self::to_bytes`], optionally followed by zero padding (as
+    /// libretro's fixed-size buffers need), for `session`, which must run the
+    /// same cartridge image and PIF ROM. Launch hardware, Paks and the
+    /// renderer are checked by [`CartridgeSession::restore`].
+    pub fn from_bytes(bytes: &[u8], session: &CartridgeSession) -> Result<Self, SnapshotError> {
+        let rest = bytes
+            .strip_prefix(SNAPSHOT_TAG)
+            .ok_or(SnapshotError::Incompatible)?;
+        let (&[hardware, rendered], rest) = rest
+            .split_first_chunk::<2>()
+            .ok_or(SnapshotError::InvalidState)?;
+        if hardware > 0b11 {
+            return Err(SnapshotError::InvalidState);
+        }
+        let hardware = LaunchHardware {
+            expansion_pak: hardware & 1 != 0,
+            is_viewer: hardware & 2 != 0,
+        };
+        let (renderer, rest) = match rendered {
+            0 => (None, rest),
+            1 => {
+                let mut words = [0; 3];
+                let mut rest = rest;
+                for word in &mut words {
+                    let (bytes, tail) = rest
+                        .split_first_chunk::<4>()
+                        .ok_or(SnapshotError::InvalidState)?;
+                    *word = u32::from_le_bytes(*bytes);
+                    rest = tail;
+                }
+                (Some(words), rest)
+            }
+            _ => return Err(SnapshotError::InvalidState),
+        };
+        let (length, rest) = rest
+            .split_first_chunk::<8>()
+            .ok_or(SnapshotError::InvalidState)?;
+        let (machine, padding) = usize::try_from(u64::from_le_bytes(*length))
+            .ok()
+            .and_then(|length| rest.split_at_checked(length))
+            .ok_or(SnapshotError::InvalidState)?;
+        if padding.iter().any(|&byte| byte != 0) {
+            return Err(SnapshotError::InvalidState);
+        }
+        let machine = Snapshot::from_bytes(machine, &session.machine)?;
+        #[cfg(feature = "rdp")]
+        let renderer = renderer.map(pinch64_rdp::Continuation::from_words);
+        #[cfg(not(feature = "rdp"))]
+        if renderer.is_some() {
+            // This build cannot continue a rendered session.
+            return Err(SnapshotError::Incompatible);
+        }
+        Ok(Self {
+            cartridge_sha256: session.cartridge_sha256(),
+            hardware,
+            #[cfg(feature = "rdp")]
+            renderer,
+            machine,
+        })
+    }
+
     /// Ordinary cartridge save bytes included in the checkpoint.
     pub fn save(&self) -> Option<&[u8]> {
         self.machine.cartridge_save_bytes()
