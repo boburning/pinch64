@@ -156,7 +156,8 @@ enum CartridgeAction {
         /// holds controller 1 at rest and ports 2–4 empty. A script that
         /// names another cartridge or start, or ends before the last
         /// request, is refused. A declared boot must match --expansion-pak
-        /// and cannot be combined with --is-viewer.
+        /// and cannot be combined with --is-viewer. A cartridge clock starts
+        /// at 2000-01-01 unless the boot names one.
         #[arg(long, value_name = "SCRIPT")]
         input: Option<PathBuf>,
         /// Output encoding.

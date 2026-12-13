@@ -58,6 +58,14 @@ struct Options {
     /// is not kept.
     #[arg(long, value_name = "FILE", requires = "cartridge")]
     save: Option<PathBuf>,
+    /// The cartridge's real-time clock file, for a cartridge with a Joybus
+    /// clock: 32 bytes in the layout ares uses. Read at boot if it exists
+    /// and counted on by the time since it was written; a new clock starts
+    /// at the local date and time. A block the guest writes is saved at the
+    /// end of its field, and the time at exit. Without it the clock starts
+    /// at local time each launch.
+    #[arg(long, value_name = "FILE", requires = "cartridge")]
+    clock: Option<PathBuf>,
     /// Insert a Controller Pak in controller 1, with this file as its memory:
     /// read at boot if it exists (exactly 32 KiB), and replaced whenever the
     /// guest's committed Pak contents change. A missing file starts as an
@@ -248,7 +256,7 @@ fn run(options: &Options) -> Result<(), String> {
     let mut session = Session::load(&program)
         .map_err(|e| format!("cannot load {}: {e}", options.program.display()))?;
     let program_id = host::sha256_hex(&program);
-    let start = match &options.restore {
+    let mut start = match &options.restore {
         Some(path) => {
             let bytes =
                 std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -273,7 +281,7 @@ fn run(options: &Options) -> Result<(), String> {
     let script = options
         .input
         .as_deref()
-        .map(|path| load_script(path, &program_id, &start))
+        .map(|path| load_script(path, &program_id, &mut start))
         .transpose()?;
     if script
         .as_ref()
@@ -507,17 +515,20 @@ fn run(options: &Options) -> Result<(), String> {
 }
 
 /// Read `--input` and refuse a script for another program or start, or one
-/// that ends before the run's first field.
+/// that ends before the run's first field. For a boot with a cartridge
+/// clock, `start` first takes the clock the script records, and the caller
+/// boots with it.
 fn load_script(
     path: &Path,
     program_id: &str,
-    start: &script::Start,
+    start: &mut script::Start,
 ) -> Result<script::Script, String> {
     let script = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))
         .and_then(|text| {
             script::Script::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
         })?;
+    start.adopt_recorded_clock(script.start());
     script
         .check(program_id, start)
         .map_err(|e| format!("{}: {e}", path.display()))?;

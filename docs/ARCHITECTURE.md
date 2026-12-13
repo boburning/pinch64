@@ -3316,7 +3316,12 @@ input to the initial state, never to device ordering, so a recording or
 replay must start from the mounted state or mount without a wall clock. The
 ares layout has no version field; the format is that fixed layout.
 `CartridgeSession::cartridge_clock_file` gives the file at the current guest
-time. Applications do not keep the file yet. Command timing is not
+time, and `WallClock::now` reads the host's local time through jiff. The
+desktop adapter keeps the file with `--clock`; libretro and Qt do not yet.
+A recording's boot start names the clock's blocks (`clock HEX`), and a
+replay in the desktop adapter or `pinch64 cartridge run` boots that state
+instead of one corrected for the time now. `cartridge run` itself starts a
+clock at the default, in guest time only. Command timing is not
 classified, so these frames keep the generic two-tick SI completion.
 
 An accepted write latches its block and data. It commits 562,500 nominal

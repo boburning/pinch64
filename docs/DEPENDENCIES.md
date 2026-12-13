@@ -161,6 +161,7 @@ the boundary expands enough that generated bindings would remove manual code.
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result`, `pinch64-cartridge-run` and `pinch64-cartridge-startup` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
+| `jiff` 1.1.1 | `pinch64-host` | Local date, time and UTC offset that seed and correct a cartridge clock (`cartridge_clock::WallClock::now`) | `std`, `tz-system`, `tzdb-zoneinfo`, `tzdb-concatenated`, `tzdb-bundle-platform` (no `perf-inline`, `tz-fat`, `serde` or logging) | Unlicense OR MIT | [BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
 | `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `sdl3-src` 3.4.22 (build) | `pinch64-sdl` | Pinned SDL source for Linux | Default | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
 | `cmake` 0.1.58 (build) | `pinch64-sdl` | Build the staged SDL source on Linux | Default | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
@@ -194,6 +195,24 @@ the boundary expands enough that generated bindings would remove manual code.
   `std` for the test runner and leave default process isolation, timeouts and
   bit sets disabled. Its test graph includes Rand, regex syntax, and number
   and array support. It is absent from normal and build dependency edges.
+- **Host local time.** Rust's standard library has no local time zone, and
+  the cartridge clock starts at the player's local time. jiff (by the author
+  of same-file and regex) reads the system zone: `TZ`, `/etc/localtime` and
+  the zoneinfo database on Unix, the concatenated database on Android, and on
+  Windows the system zone name mapped through its bundled IANA database
+  (`jiff-tzdb`, `jiff-tzdb-platform`, Unlicense OR MIT). It also brings
+  `jiff-core`, and on targets without pointer-width atomics
+  (`cfg(not(target_has_atomic = "ptr"))`, none of the adopted targets)
+  `portable-atomic` and `portable-atomic-util` (Apache-2.0 OR MIT), which
+  have build scripts. On Windows it uses the already locked `windows-link`;
+  on Android it loads libc dynamically to read `persist.sys.timezone`.
+  `Cargo.lock` also records `jiff-static`, a proc macro behind a never-true
+  target condition, and jiff's optional `log` and `serde_core` edges, none
+  of which a build compiles. CI builds Linux only, so the Windows and
+  Android paths are compiled by those platforms' own builds.
+  A zone that cannot be read
+  counts as UTC. The core does not depend on it: wall time enters only as a
+  host correction before the guest runs.
 - **Host file identity.** `pinch64-host` uses the previously locked
   [same-file](https://github.com/BurntSushi/same-file) 1.0.6 crate (MIT or Apache-2.0)
   to compare existing diagnostic files by identity, including hard links.

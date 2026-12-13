@@ -313,25 +313,40 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ),
         None => None,
     };
-    // A cartridge run cold-boots with no accessory in any controller.
-    let start = Start::Boot {
-        expansion_pak: options.hardware.expansion_pak,
-        save: save.as_deref().map(sha256_hex),
-        pak: None,
-        ports: Default::default(),
-    };
+    let save_id = save.as_deref().map(sha256_hex);
     let mut session = CartridgeSession::boot_with_hardware(bytes, save, options.hardware)
         .inspect_err(|_| failed(StartupStage::Boot))
         .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    // A cartridge run cold-boots with no accessory in any controller. A
+    // cartridge clock starts at the core's default time, in guest time only.
+    let mut start = Start::Boot {
+        expansion_pak: options.hardware.expansion_pak,
+        save: save_id,
+        clock: session
+            .cartridge_clock()
+            .map(|clock| Start::clock_blocks(&clock)),
+        pak: None,
+        ports: Default::default(),
+    };
     let script = match options.input {
         Some(path) => Some(
             load_script(
                 path,
                 &lower_hex(&session.cartridge_sha256()),
-                &start,
+                &mut start,
                 options.fields,
                 options.hardware,
             )
+            .map(|(script, clock)| {
+                // A recorded clock replaces the default before any field.
+                if let Some(clock) = clock {
+                    assert!(
+                        session.set_cartridge_clock(clock),
+                        "a booted session with a clock accepts a whole-second state"
+                    );
+                }
+                script
+            })
             .inspect_err(|_| failed(StartupStage::Input))?,
         ),
         None => None,
@@ -832,19 +847,22 @@ fn scanout(_: &CartridgeSession) -> Option<Scanout> {
 const INPUT_READ_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// Read `--input` and refuse a script for another cartridge or start, or one
-/// whose declared end comes before the last requested field.
+/// whose declared end comes before the last requested field. When it
+/// declares a boot clock for a run with a clock, `start` takes that clock and
+/// it is returned for the session to boot with.
 fn load_script(
     path: &Path,
     cartridge: &str,
-    start: &Start,
+    start: &mut Start,
     fields: u32,
     hardware: LaunchHardware,
-) -> Result<Script, String> {
+) -> Result<(Script, Option<pinch64_core::CartridgeClock>), String> {
     let bytes = crate::case::read_bounded(path, INPUT_READ_LIMIT, "input script")
         .map_err(|error| error.to_string())?;
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("{}: the input script is not UTF-8", path.display()))?;
     let script = Script::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let clock = start.adopt_recorded_clock(script.start());
     script
         .check(cartridge, start)
         .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -863,7 +881,7 @@ fn load_script(
             path.display()
         ));
     }
-    Ok(script)
+    Ok((script, clock))
 }
 
 /// Largest save board: 128 KiB of FlashRAM or linear SRAM.

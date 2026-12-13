@@ -63,6 +63,24 @@ pub struct WallClock {
 }
 
 impl WallClock {
+    /// The host's wall clock and local time zone now. A time zone that
+    /// cannot be found counts as UTC.
+    pub fn now() -> Self {
+        let now = std::time::SystemTime::now();
+        let unix_seconds = match now.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+            Err(before) => i64::try_from(before.duration().as_secs()).map_or(i64::MIN, |s| -s),
+        };
+        // A time outside jiff's range, years -9999 to 9999, counts as UTC.
+        let utc_offset_seconds = jiff::Timestamp::try_from(now).map_or(0, |instant| {
+            jiff::tz::TimeZone::system().to_offset(instant).seconds()
+        });
+        Self {
+            unix_seconds,
+            utc_offset_seconds,
+        }
+    }
+
     /// The written-time field for this instant. Times before 1970 write 0,
     /// so a later mount on a correct host clock counts from 1970.
     pub fn written_at(self) -> u64 {
