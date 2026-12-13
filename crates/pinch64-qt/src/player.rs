@@ -2135,17 +2135,21 @@ mod tests {
         .unwrap();
         let joysticks = io.sdl.joystick().unwrap();
         player.sdl = Some(io);
-        {
-            let io = player.sdl.as_mut().unwrap();
-            let events = io.sdl.event().unwrap();
-            events.push_event(Event::Quit { timestamp: 0 }).unwrap();
-            io.pump_events(None, true);
-            assert!(io.quit_requested);
-            events.push_event(Event::Quit { timestamp: 0 }).unwrap();
-        }
+        // A non-servicing view refresh must not consume an earlier quit.
+        let events = player.sdl.as_ref().unwrap().sdl.event().unwrap();
+        events.push_event(Event::Quit { timestamp: 0 }).unwrap();
+        player.sdl.as_mut().unwrap().pump_events(None, true);
         player.poll(false, |view| assert!(!view.quit_requested));
         player.poll(true, |view| assert!(view.quit_requested));
         player.poll(true, |view| assert!(!view.quit_requested));
+
+        // Multiple quit events within a single pump yield one close request.
+        for _ in 0..2 {
+            events.push_event(Event::Quit { timestamp: 0 }).unwrap();
+        }
+        player.poll(true, |view| assert!(view.quit_requested));
+        player.poll(true, |view| assert!(!view.quit_requested));
+        drop(events);
         // Inspect the exact requests at the worker boundary.
         let (send, requests) = mpsc::channel();
         let worker = player.requests.replace(send);
