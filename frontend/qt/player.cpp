@@ -35,7 +35,7 @@ enum Problem : std::uint32_t {
     NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
     ReadControllerPak, ControllerPakInUse, ReadArchive, UnsupportedArchive, ArchiveLimit,
     ArchiveNoGame, ArchiveChanged, OptionalExpansionRenderer, UnmatchedSave, SaveSize,
-    MissingCard, CardConflict
+    MissingCard, CardConflict, UnreadableCardBinding
 };
 
 PinchText borrowed(const QByteArray &text)
@@ -100,7 +100,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         "none", "read_game", "boot", "renderer", "game_stopped",
         "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use",
         "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed", "renderer",
-        "unmatched_save", "save_size", "missing_card", "card_conflict"
+        "unmatched_save", "save_size", "missing_card", "card_conflict", "unreadable_card_binding"
     };
 
     QFile executable(QCoreApplication::applicationFilePath());
@@ -397,6 +397,8 @@ QString PlayerModel::sessionProblem() const
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
     case MissingCard:
         return tr("This game’s saved card is missing. Restore the original card or choose No accessory in Game setup, then change the game’s choice in Pause → Controllers.");
+    case UnreadableCardBinding:
+        return tr("Pinch64 couldn’t read this game’s controller settings. To avoid using the wrong card, choose No accessory for each Controller Pak in Game setup or select Controller Pak again to use the card matching that port.");
     case CardConflict:
         return tr("Two controllers request the same card. Choose No accessory on one port in Game setup, then change the game’s choice in Pause → Controllers.");
     case ReadControllerPak:

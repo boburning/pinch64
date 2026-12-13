@@ -109,10 +109,15 @@ appends four Pak bytes (0 No Pak, 1 Controller Pak, 2 Rumble Pak,
 profile cards 1–4. Code 5 is reserved. The player writes the earliest
 version that can express the choices. Clearing the last Pak override
 writes version 1 again.
-A damaged, mismatched or unsupported file stays untouched. The game uses
-Home settings and **Controllers…** shows a warning. Close the player and
-move the affected file aside to start over. Concurrent edits require
-reopening the game.
+A damaged, mismatched or unsupported file stays untouched. The player
+uses Home settings and **Controllers…** shows a warning. If this would
+mount a profile card automatically, launch stops before opening progress.
+The unreadable file could have assigned a different card. In **Game setup**,
+choose **No accessory** for each affected port or select **Controller Pak**
+again to use that port’s same-numbered card. Choose **Open paused** to
+check the cards before playing. Close the player and move the affected
+settings file aside to start over. A missing settings file uses the
+profile as usual. Concurrent edits require reopening the game.
 
 Turn on **Pause if the gamepad on port 1 disconnects during solo play** to
 pause on a new loss of that pad. Port 1 must be present and ports 2–4

@@ -130,6 +130,7 @@ pub(crate) enum Problem {
     SaveSize,
     MissingCard,
     CardConflict,
+    UnreadableCardBinding,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1583,35 +1584,45 @@ impl Active {
             )
         });
         let mut assigned = [None; gamepad::PORTS];
+        // Retain the setup choice without locking a card for a port
+        // explicitly disabled for the whole session.
+        let paks = std::array::from_fn(|port| {
+            if presence[port] == Presence::Empty {
+                return PakChoice::NoPak;
+            }
+            let home = request.requested_paks[port];
+            let preference = if request.session_paks & (1 << port) != 0 {
+                home
+            } else {
+                let saved = game_ports.and_then(|settings| settings.paks[port]);
+                if let Some(card) = saved.and_then(GamePorts::card_index) {
+                    assigned[port] = Some(card);
+                    return PakChoice::Controller;
+                }
+                saved
+                    .and_then(|code| PakPreference::decode(u32::from(code)))
+                    .unwrap_or(home)
+            };
+            match preference {
+                PakPreference::Auto => automatic[port],
+                PakPreference::Manual(choice) => choice,
+            }
+        });
+        // A damaged title file can hide a binding to a different card.
+        // Never expose the profile card to guest writes by fallback alone.
+        if game_ports.is_none()
+            && paks.iter().enumerate().any(|(port, pak)| {
+                *pak == PakChoice::Controller && request.session_paks & (1 << port) == 0
+            })
+        {
+            return Err(Problem::UnreadableCardBinding);
+        }
         let (mut session, progress) = Progress::boot(
             image,
             &request.game,
             &request.profile,
             hardware,
-            // Retain the setup choice without locking a card for a port
-            // explicitly disabled for the whole session.
-            std::array::from_fn(|port| {
-                if presence[port] == Presence::Empty {
-                    return PakChoice::NoPak;
-                }
-                let home = request.requested_paks[port];
-                let preference = if request.session_paks & (1 << port) != 0 {
-                    home
-                } else {
-                    let saved = game_ports.and_then(|settings| settings.paks[port]);
-                    if let Some(card) = saved.and_then(GamePorts::card_index) {
-                        assigned[port] = Some(card);
-                        return PakChoice::Controller;
-                    }
-                    saved
-                        .and_then(|code| PakPreference::decode(u32::from(code)))
-                        .unwrap_or(home)
-                };
-                match preference {
-                    PakPreference::Auto => automatic[port],
-                    PakPreference::Manual(choice) => choice,
-                }
-            }),
+            paks,
             assigned,
         )?;
         let renderer = if session.hardware().expansion_pak {
