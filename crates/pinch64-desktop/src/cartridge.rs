@@ -174,6 +174,18 @@ impl<'a> SaveFile<'a> {
     fn target(&mut self, path: &'a Path) -> Result<SaveTarget, String> {
         loop {
             let target = self.diverted.clone().unwrap_or_else(|| path.to_path_buf());
+            // Reserve the directory write_state will actually replace in.
+            // A dangling link must stay pending: its referent could appear
+            // in another directory between comparison and publication.
+            #[cfg(windows)]
+            let target = match std::fs::symlink_metadata(&target) {
+                Ok(metadata) if metadata.is_symlink() => std::fs::canonicalize(&target)
+                    .map_err(|e| format!("cannot resolve {}: {e}", target.display()))?,
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("cannot inspect {}: {e}", target.display()));
+                }
+                _ => target,
+            };
             #[cfg(any(target_os = "linux", windows))]
             let lock = host::lock_save_target(&target).map_err(|error| {
                 format!(

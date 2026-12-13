@@ -141,7 +141,9 @@ impl Drop for SaveLock {
 }
 
 /// Serialize cooperating local Windows writers in this directory from
-/// comparison through replacement. Windows byte-range locks would also
+/// comparison through replacement. Pass the actual publication path,
+/// resolving any final symlink the writer intends to follow beforehand.
+/// Windows byte-range locks would also
 /// block reads through other handles and cannot cover a missing target.
 /// Create exclusively so we never open or delete a pre-existing entry.
 /// The OS releases the reservation on last close, even on process exit.

@@ -171,6 +171,8 @@ the destination for the same interval, including imports. Other saves in
 that directory can briefly contend. Windows removes the reservation when
 the handle closes. An existing entry blocks writes and is never taken over.
 If it persists after all sessions exit, move it aside before retrying.
+A symbolic link to a save uses the destination directory for this
+reservation. Restore a missing link target before retrying.
 
 A busy destination or a replacement such as a named pipe follows the same
 field retry and final error path as a failed write. A different file length
