@@ -8,8 +8,7 @@
 
 use pinch64_core::{
     Access, AudioBatch, CartridgeImageError, ControllerState, EepromMode, ExecutionExit, GuestTime,
-    Ipl3BootError, Machine, PhysicalAddress, RunRequest, SnapshotError, SoftwareException,
-    VirtualAddress,
+    Ipl3BootError, Machine, PhysicalAddress, RunRequest, SnapshotError, VirtualAddress,
 };
 use pinch64_host::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeLoadError,
@@ -907,7 +906,7 @@ fn exceptions_count_against_a_blank_request() {
 #[test]
 fn a_repeated_cop1_fault_advances_to_the_next_field_without_retiring() {
     const ADD: u32 = 0x4602_1000; // add.s f0, f2, f2
-    let mut session = Guest::default()
+    let session = Guest::default()
         .video()
         .handler(&[ADD])
         .tap(|code| {
@@ -921,6 +920,21 @@ fn a_repeated_cop1_fault_advances_to_the_next_field_without_retiring() {
         })
         .idle()
         .boot();
+    check_repeated_fields(session);
+}
+
+#[test]
+fn a_repeated_syscall_advances_fields_without_retiring() {
+    let session = Guest::default()
+        .video()
+        .handler(&[SYSCALL])
+        .tap(|code| code.push(SYSCALL))
+        .idle()
+        .boot();
+    check_repeated_fields(session);
+}
+
+fn check_repeated_fields(mut session: CartridgeSession) {
     let vector = VirtualAddress(0xffff_ffff_8000_0180);
     for _ in 0..2 {
         let before = session_ticks(&session);
@@ -934,19 +948,19 @@ fn a_repeated_cop1_fault_advances_to_the_next_field_without_retiring() {
 }
 
 #[test]
-fn an_exception_that_never_retires_halts_the_session() {
-    // The handler is itself a syscall, so each delivery re-enters it with
-    // nothing retired and the machine state unchanged.
+fn an_exception_that_never_advances_time_or_retires_halts_the_session() {
+    // A misaligned store in its own handler re-enters at unchanged guest time.
+    const STORE: u32 = 0xac00_0001; // sw zero, 1(zero)
     let mut session = Guest::default()
         .video()
-        .handler(&[SYSCALL])
-        .tap(|code| code.push(SYSCALL))
+        .handler(&[STORE])
+        .tap(|code| code.push(STORE))
         .idle()
         .boot();
-    let stalled =
-        CartridgeField::Halted(Halt::Stalled(ExecutionExit::SoftwareExceptionDelivered {
-            exception: SoftwareException::Syscall,
-        }));
+    let stalled = CartridgeField::Halted(Halt::Stalled(ExecutionExit::AddressErrorDelivered {
+        address: VirtualAddress(1),
+        access: Access::Store,
+    }));
     assert_eq!(session.run_field(ControllerState::default()), stalled);
     let at = session_ticks(&session);
     assert_eq!(session.run_field(ControllerState::default()), stalled);

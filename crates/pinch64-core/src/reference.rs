@@ -35,6 +35,8 @@ mod count_write_tests;
 #[cfg(test)]
 mod fp_tests;
 #[cfg(test)]
+mod integer_fault_tests;
+#[cfg(test)]
 mod interrupt_cache_tests;
 #[cfg(test)]
 mod likely_tests;
@@ -472,8 +474,14 @@ impl Machine {
                 if let Some(stall) = self.cpu_stall.as_mut() {
                     match exit {
                         ExecutionExit::Cop1UnusableDelivered
-                        | ExecutionExit::Cop2UnusableDelivered => {
-                            stall.pending = cpu_stall::COP_UNUSABLE;
+                        | ExecutionExit::Cop2UnusableDelivered
+                        | ExecutionExit::SoftwareExceptionDelivered {
+                            exception: SoftwareException::Syscall | SoftwareException::Breakpoint,
+                        } => stall.pending = cpu_stall::EARLY_EXCEPTION,
+                        ExecutionExit::ReservedInstructionDelivered { word }
+                            if matches!(word >> 26, 0x1c..=0x1f) =>
+                        {
+                            stall.pending = cpu_stall::EARLY_EXCEPTION;
                         }
                         ExecutionExit::ArithmeticOverflowDelivered
                         | ExecutionExit::SoftwareExceptionDelivered {

@@ -1933,6 +1933,12 @@ linked, merge and COP1 loads. This does not time invalid entries,
 protection faults, CACHE, stores, fetch or watchpoints. Warm probes
 do not establish a separate cold-fetch cost on faults.
 
+SYSCALL, BREAK and reserved primary opcodes 0x1c–0x1f wait four clocks.
+This extends the [0x1c measurement](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L1309-L1317)
+to its reserved block only. The [BREAK and SYSCALL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L882-L920)
+isolate entry from a full return. The latter still lacks one clock over
+the entire handler and return path, with no isolated cost for ERET.
+
 On cartridge an unusable COP1 or COP2 delivers CpU without retiring.
 The first handler instruction waits four clocks. In the pinned JustFire
 harness, the opening Count read and call with its slot consume three
@@ -3826,7 +3832,7 @@ all four ports. `set_extra_accessory` sets the slots for ports 2–4 between
 requests, and a reset keeps every port's accessory, a Rumble Pak's motor
 stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
 software and coprocessor exceptions) continue inside the request. The
-integer, load and coprocessor faults described above delay handler issue.
+timed exceptions described above delay handler issue.
 A delivery with no retirement
 since request start or the previous delivery spends one budget slot, so
 exception-only execution can exhaust the request. Renderer publications

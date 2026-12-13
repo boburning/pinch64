@@ -39,9 +39,9 @@ pub(crate) fn integer_alu_matches(word: u32, register: usize) -> bool {
     }
 }
 
-/// Clocks before handler issue for unusable COP1 or COP2. JustFire
+/// Clocks for measured decode and software exceptions. JustFire
 /// measures five, including one clock outside the faulting instruction.
-pub(crate) const COP_UNUSABLE: u32 = 5 - 1;
+pub(crate) const EARLY_EXCEPTION: u32 = 5 - 1;
 
 /// JustFire reports six for overflow, taken traps and tested load faults.
 /// The opening Count read and call less the harness adjustment contribute one.
