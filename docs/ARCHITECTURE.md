@@ -3553,8 +3553,12 @@ If the rebuild fails, the session reports it and rebuilds the previous renderer
 from the live machine. If both rebuilds fail, the session halts with the live
 machine, its media views and its latest available CPU frame. An explicit retry
 can rebuild that renderer without changing the guest timeline.
-Each restore creates a new paraLLEl-RDP instance with its Vulkan device and
-shaders. Rewind and rollback need a cheaper path. Without a renderer, a guest
+Each restore creates a fresh paraLLEl-RDP command processor. A healthy
+standalone renderer can keep its Vulkan device after draining all work,
+destroying the processor and clearing its RDRAM allocation. Pending output
+or a renderer halt excludes reuse. Recovery builds from scratch. Negotiated
+devices retain the frontend's existing image and queue lifetime rules.
+Without a renderer, a guest
 submission that reaches RDRAM halts with the core's unsupported-access exit.
 `cargo test -p pinch64-host
 --test cartridge`, plus `--features rdp` on a Vulkan device, runs authored

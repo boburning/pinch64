@@ -61,6 +61,13 @@ struct p64_rdp_device_info
 // to `rdram_alignment`, and `rdram` must be aligned to it.
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                    unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out, struct p64_rdp_device_info *info);
+// Retire a standalone processor, zero the same caller-owned RDRAM allocation,
+// and initialize a fresh processor on the existing Vulkan context and device.
+// The caller must own the handle exclusively and have no active host access
+// or delivered scanout images. After any error, only p64_rdp_destroy may follow.
+int p64_rdp_rebuild_owned(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
+                          size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
+                          struct p64_rdp_device_info *info);
 void p64_rdp_destroy(p64_rdp *rdp);
 
 // The handles a libretro frontend receives from Vulkan context negotiation

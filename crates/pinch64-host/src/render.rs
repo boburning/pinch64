@@ -160,8 +160,12 @@ impl Renderer {
         device: RdpDevice,
         bytes: usize,
     ) -> Result<Self, RdpError> {
-        Ok(Self {
-            rdp: Rdp::on_device(bytes, &device)?,
+        Ok(Self::fresh(Rdp::on_device(bytes, &device)?, device, bytes))
+    }
+
+    fn fresh(rdp: Rdp, device: RdpDevice, bytes: usize) -> Self {
+        Self {
+            rdp,
             rdram: vec![0; bytes],
             hidden: vec![0; bytes / 2],
             scratch: vec![0; bytes],
@@ -176,7 +180,7 @@ impl Renderer {
             delivered: false,
             publications_in_context: 0,
             defer: std::env::var_os("PINCH64_RDP_DEFER").is_none_or(|value| value != "0"),
-        })
+        }
     }
 
     /// Start a fresh submitted-draw count for this renderer. Rebuilding
@@ -221,8 +225,28 @@ impl Renderer {
         state: RdpStateRecord<'_>,
         continuation: Continuation,
     ) -> Result<Self, RenderError> {
-        let mut renderer = Self::on_device_with_rdram_bytes(device.clone(), rdram_bytes)
-            .map_err(RenderError::Renderer)?;
+        Self::rebuild_after(None, device, rdram_bytes, state, continuation)
+    }
+
+    pub(crate) fn rebuild_after(
+        retired: Option<Self>,
+        device: &RdpDevice,
+        rdram_bytes: usize,
+        state: RdpStateRecord<'_>,
+        continuation: Continuation,
+    ) -> Result<Self, RenderError> {
+        let mut renderer = if let Some(previous) = retired {
+            debug_assert!(!device.is_frontend());
+            debug_assert_eq!(previous.rdram_bytes(), rdram_bytes);
+            let rdp = previous
+                .rdp
+                .rebuild_owned()
+                .map_err(RenderError::Renderer)?;
+            Self::fresh(rdp, device.clone(), rdram_bytes)
+        } else {
+            Self::on_device_with_rdram_bytes(device.clone(), rdram_bytes)
+                .map_err(RenderError::Renderer)?
+        };
         let mut upload = Vec::new();
         if state.tmem.iter().any(|&byte| byte != 0) {
             let mut access = renderer.rdp.rdram().map_err(RenderError::Renderer)?;
