@@ -665,7 +665,8 @@ recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
 changed, busy}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover
 the board's committed bytes at boot and after the last request), `eeprom_activity`
 (`null` without EEPROM, otherwise `{writes_accepted, writes_busy, reads_busy}`),
-`save_written`, and with `--is-viewer`, `is_viewer`. Opt-in native runs include the
+`save_written`, `paks` when accessories are mounted and `is_viewer` with
+`--is-viewer`. Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
@@ -684,7 +685,7 @@ size, at most 128 KiB; an image without a board refuses it) and only reads it.
 `--save-out FILE` writes the committed bytes after the run, changed or not,
 through the same staged replacement as the desktop save writer. It fails the
 run for an image without a board. Before running, the diagnostic refuses an
-output that aliases the cartridge, starting save, input script or another
+output that aliases the cartridge, starting save, Controller Pak input, script or another
 output. Only committed bytes are
 digested and written: a FlashRAM erase or program, or an SRAM DMA or PIO
 write, still in flight after the last request is left out, as at power-off.
