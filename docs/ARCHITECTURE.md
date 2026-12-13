@@ -2917,7 +2917,7 @@ gamepad's `connect` and `disconnect`. `extra_controller_pak` and
 `extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
-`JCFR`, `JPRD` and `JCHL`. The axis check covers every
+`JCFR`, `JPRD`, `SR4B`, `JPBT` and `JCHL`. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
@@ -3094,7 +3094,10 @@ at 1,252 Count. This approximates the transition between measured openings.
 Acknowledging SI leaves the hold in force. A later accepted RAM store
 renews it. An overlapping DMA and the hold delay the load until the later
 deadline. These ordering choices are extrapolations. The hold itself
-neither asserts busy nor blocks a DMA or raises an interrupt.
+does not assert busy, block DMA or raise an interrupt. Snapshots preserve
+the hold until expiry. While pending, it adds `SR4B`, a zero byte and
+the big-endian u64 release tick to the cartridge fingerprint after any
+`JPRD` and before any `JPBT` or `JCHL`.
 
 [Accu64 direct stores](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L405-L429)
 preserved the first value against an adjacent store and accepted a later
