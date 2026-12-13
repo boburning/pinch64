@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Cold-boot accessory inputs. Each port gets an independent copy. There
+//! Cold-boot accessories and explicit final card exports. Each port gets an independent copy. There
 //! is no live swap or writeback during a headless replay.
 
 use pinch64_host::script::Pak;
@@ -8,7 +8,7 @@ use pinch64_host::{Accessory, CONTROLLER_PAK_BYTES, CartridgeSession, sha256_hex
 use std::path::{Path, PathBuf};
 
 #[derive(clap::Args)]
-pub struct PakInputs {
+pub struct PakOptions {
     /// Mount a copy of an existing 32 KiB Controller Pak on port 1. Guest
     /// writes affect the copy only.
     #[arg(long, value_name = "FILE")]
@@ -18,28 +18,46 @@ pub struct PakInputs {
     rumble_pak: bool,
     /// Mount an independent copy of an existing 32 KiB Controller Pak on
     /// port 2, 3 or 4. Repeatable.
-    #[arg(long, value_name = "PORT=FILE", value_parser = port_file)]
+    #[arg(long, value_name = "PORT=FILE", value_parser = extra_port_file)]
     port_controller_pak: Vec<(usize, PathBuf)>,
     /// Mount a Rumble Pak on port 2, 3 or 4. Repeatable.
     #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u8).range(2..=4))]
     port_rumble_pak: Vec<u8>,
+    /// Export the final raw Controller Pak on port 1–4 to a new file.
+    /// Repeat once per mounted card. Existing files are never replaced.
+    #[arg(long, value_name = "PORT=FILE", value_parser = port_file)]
+    pak_out: Vec<(usize, PathBuf)>,
 }
 
 fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
     let (port, file) = text
         .split_once('=')
         .filter(|(_, file)| !file.is_empty())
-        .ok_or("expected PORT=FILE for port 2, 3 or 4")?;
+        .ok_or("expected PORT=FILE with a nonempty file name")?;
     let index = match port {
+        "1" => 0,
         "2" => 1,
         "3" => 2,
         "4" => 3,
-        _ => return Err("expected a controller port from 2 to 4".into()),
+        _ => return Err("expected a controller port from 1 to 4".into()),
     };
     Ok((index, file.into()))
 }
 
-impl PakInputs {
+fn extra_port_file(text: &str) -> Result<(usize, PathBuf), String> {
+    match port_file(text)? {
+        (0, _) => Err("use --controller-pak FILE for port 1".into()),
+        other => Ok(other),
+    }
+}
+
+impl PakOptions {
+    pub fn outputs(&self) -> impl Iterator<Item = (&'static str, &Path)> {
+        self.pak_out
+            .iter()
+            .map(|(_, path)| ("--pak-out", path.as_path()))
+    }
+
     // Include every card we can load in the output alias check.
     fn cards(&self) -> impl Iterator<Item = (usize, &Path)> {
         self.controller_pak
@@ -87,7 +105,41 @@ impl PakInputs {
                 .map_err(|_| format!("{}: expected a 32 KiB Controller Pak", path.display()))?;
             paks[port] = Some(Accessory::ControllerPak(card));
         }
+        let mut requested = [false; 4];
+        for &(port, _) in &self.pak_out {
+            if std::mem::replace(&mut requested[port], true) {
+                return Err(format!("more than one --pak-out for port {}", port + 1));
+            }
+            if !matches!(paks[port], Some(Accessory::ControllerPak(_))) {
+                return Err(format!(
+                    "--pak-out requires a Controller Pak on port {}",
+                    port + 1
+                ));
+            }
+        }
         Ok(paks)
+    }
+
+    pub fn export(
+        &self,
+        session: &CartridgeSession,
+        problems: &mut Vec<String>,
+    ) -> [Option<bool>; 4] {
+        let mut written = [None; 4];
+        for (port, path) in &self.pak_out {
+            // Mounts cannot change during replay, even on a scripted disconnect.
+            let bytes = card(session, *port).expect("validated Controller Pak");
+            let result = pinch64_host::create_owned_state(path, bytes);
+            written[*port] = Some(result.is_ok());
+            if let Err(error) = result {
+                problems.push(format!(
+                    "--pak-out {}={}: {error}",
+                    port + 1,
+                    path.display()
+                ));
+            }
+        }
+        written
     }
 }
 
@@ -122,18 +174,25 @@ pub enum Report {
         initial_sha256: String,
         final_sha256: String,
         changed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        written: Option<bool>,
     },
     Rumble {
         motor_on: bool,
     },
 }
 
-pub fn reports(session: &CartridgeSession, mut initial: [Option<Pak>; 4]) -> [Option<Report>; 4] {
+pub fn reports(
+    session: &CartridgeSession,
+    mut initial: [Option<Pak>; 4],
+    written: [Option<bool>; 4],
+) -> [Option<Report>; 4] {
     std::array::from_fn(|port| {
         Some(match initial[port].take()? {
             Pak::Controller(initial_sha256) => {
                 let final_sha256 = sha256_hex(card(session, port).expect("mounted card"));
                 Report::Controller {
+                    written: written[port],
                     changed: initial_sha256 != final_sha256,
                     initial_sha256,
                     final_sha256,

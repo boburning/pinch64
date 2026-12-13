@@ -509,6 +509,30 @@ and `changed` for the entire card. A `rumble` entry reports the guest's
 final `motor_on` bit. The bit does not capture earlier pulses or establish
 physical vibration. Both entries identify their type in `kind`.
 
+To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
+once per card you want to keep. For example, write on port 1 and reopen
+that card on port 3 with a matching second script.
+
+```sh
+pinch64 cartridge run --fields 215 --input write.script --controller-pak start.pak \
+  --pak-out 1=updated.pak --format json IMAGE.z64
+pinch64 cartridge run --fields 145 --input read.script --port-controller-pak 3=updated.pak \
+  --format json IMAGE.z64
+```
+
+Each requested port (1–4) needs a mounted Controller Pak. Disconnecting
+a pad in a script leaves its card mounted. The export includes exactly
+the 32 KiB covered by `final_sha256`, even for an unchanged card or a run
+that halted. It does not wait for unfinished guest operations. Check both
+run completion and the card's `written` flag before using it. Other cards
+omit this flag.
+
+Choose new names in an isolated directory with hard link support. The
+player's staged file creation protects existing files from replacement.
+Exports are independent. If one fails, others may still succeed. After a
+directory sync error the new file may exist with unconfirmed durability.
+Keep the original and use a fresh destination to retry.
+
 ```sh
 cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
   --fields 3 --render --memory 0x100000:307200 --scanout field.ppm \
@@ -635,7 +659,8 @@ a halt without `--until-output`, a missing requested output marker,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
 a `--scanout` file that was not written, because no field was scanned out
-or the write failed (`scanout_written` is `false`), or a `--save-out` file that
+or the write failed (`scanout_written` is `false`), a requested `--pak-out`
+with `written` set to `false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
 (`save_written` is `false`); the reason is also written to stderr.
 
