@@ -828,7 +828,8 @@ impl Machine {
     }
 
     /// LW status / ANDI r,r,3 / BNE r,zero,-3 / NOP or cached LD.
-    /// Both status registers are side-effect free and stay constant until
+    /// Or LW VI_CURRENT / XORI r,r,line / BNE r,zero,-3 / NOP.
+    /// These registers are side-effect free and stay constant until
     /// the scheduled device deadline. Require the whole register file to
     /// be unchanged after each iteration, including the delay-slot load.
     fn fixed_status_poll(&self, cop0: &Cop0, request: &RunRequest) -> bool {
@@ -857,7 +858,6 @@ impl Machine {
         if load >> 26 != 0x23
             || r == 0
             || (load >> 21) & 31 == r
-            || word(4) != Some(0x3000_0003 | r << 21 | r << 16)
             || word(8) != Some(0x1400_fffd | r << 21)
         {
             return false;
@@ -867,7 +867,23 @@ impl Machine {
                 self.cpu.gpr[((op >> 21) & 31) as usize].wrapping_add_signed(i64::from(op as i16)),
             )
         };
-        let status = match address(load).kseg1_physical() {
+        let Some(test) = word(4) else { return false };
+        let operands = r << 21 | r << 16;
+        let physical = address(load).kseg1_physical();
+        if physical == Some(PhysicalAddress(0x0440_0010)) {
+            // VI_CURRENT is a half-line count with field parity in bit 0.
+            // The next VI line bounds the skip even with interrupts masked.
+            return test & 0xffff_0000 == 0x3800_0000 | operands
+                && word(12) == Some(0)
+                && self.vi.as_ref().is_some_and(|vi| {
+                    let result = vi.read(4) ^ (test & 0xffff);
+                    result != 0 && u64::from(result) == self.cpu.gpr[r as usize]
+                });
+        }
+        if test != 0x3000_0003 | operands {
+            return false;
+        }
+        let status = match physical {
             Some(p @ PhysicalAddress(0x0460_0010)) if self.cartridge.is_some() => {
                 self.pi.as_ref().and_then(|pi| pi.read_word(p))
             }

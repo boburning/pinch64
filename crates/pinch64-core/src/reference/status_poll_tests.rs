@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
 const LOOP: VirtualAddress = VirtualAddress(ENTRY.0 + 4);
-const ANDI: VirtualAddress = VirtualAddress(LOOP.0 + 4);
+const POLL_TEST: VirtualAddress = VirtualAddress(LOOP.0 + 4);
 const AFTER: VirtualAddress = VirtualAddress(LOOP.0 + 16);
 const PI_BASE: u64 = 0xffff_ffff_a460_0000;
+const VI_BASE: u64 = 0xffff_ffff_a440_0000;
 const DESTINATION: PhysicalAddress = PhysicalAddress(0x3000);
 const PAYLOAD: [u8; 8] = [0xf0, 0x19, 0xc8, 0x37, 0xa6, 0x55, 0x84, 0x73];
 const RETURN_ADDRESS: u64 = 0x1234_5678_9abc_def0;
@@ -68,6 +69,34 @@ fn pi_status(machine: &Machine) -> u32 {
         .unwrap()
 }
 
+fn vi_poll(target: u16, delay_slot: u32) -> Machine {
+    let target = u32::from(target);
+    let words = [
+        0x3402_0000 | target, // ori v0, zero, target, warm the I-cache line
+        0x8c62_0010,          // poll: lw v0, VI_CURRENT(v1)
+        0x3842_0000 | target, // xori v0, v0, target
+        0x1440_fffd,          // bne v0, zero, poll
+        delay_slot,
+    ];
+    let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    let mut machine =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), ENTRY, &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1;
+    machine.cpu.gpr[3] = VI_BASE;
+    machine.cartridge = Some(test_cartridge()); // Include VI in the state digest.
+    let mut vi = crate::vi::Vi::cartridge(false);
+    vi.write(0, 2); // Enable 16-bit output.
+    vi.write(6, 2); // Short interlaced field.
+    vi.write(7, 1023); // 1024 VI clocks on ordinary lines.
+    vi.write(8, 1028); // First active line's horizontal leap.
+    machine.vi = Some(vi);
+    assert_eq!(machine.run_integer_ir(request(1)).run.retired, 1);
+    assert_eq!(machine.cpu.pc, LOOP);
+    assert_eq!(machine.cpu.time.ticks(), 1);
+    machine.cpu_stall = Some(Default::default());
+    machine
+}
+
 fn request(instruction_budget: u64) -> RunRequest {
     RunRequest {
         stop_at: None,
@@ -115,7 +144,7 @@ fn pi_status_poll_preserves_stalls_and_resamples_after_dma_completion() {
             retired,
         );
         assert_eq!(candidate.cpu.time, at);
-        assert_eq!(candidate.cpu.pc, ANDI);
+        assert_eq!(candidate.cpu.pc, POLL_TEST);
         assert_eq!(candidate.cpu.delay_slot, None);
         assert_eq!(candidate.cpu_stall.unwrap().pending, stall);
         assert_eq!(candidate.cpu.gpr[2], v0);
@@ -168,7 +197,7 @@ fn pi_status_poll_delivers_dma_interrupt_after_the_current_stall() {
     assert_eq!(candidate.cpu.gpr[2], 1);
     assert_eq!(candidate.cpu.pc, VirtualAddress(0xffff_ffff_8000_0180));
     let cop0 = candidate.cop0.as_ref().unwrap();
-    assert_eq!(cop0.epc, ANDI);
+    assert_eq!(cop0.epc, POLL_TEST);
     assert_eq!(
         cop0.cause(candidate.rcp_interrupt_requested()) & 0x8000_047c,
         0x0400
@@ -260,5 +289,88 @@ fn pi_status_poll_requires_stable_registers_and_unobserved_instructions() {
     assert!(!accepts(&machine, None));
     machine.cpu.gpr[2] = 1;
     machine.cop0.as_mut().unwrap().watch_lo = 2;
+    assert!(!accepts(&machine, None));
+}
+
+#[test]
+fn vi_current_poll_resamples_after_line_and_field_transitions() {
+    let mut candidate = vi_poll(1, 0);
+    let mut control = Machine::new(ENTRY);
+    control.restore(&candidate.snapshot());
+
+    // The modeled blank interval is 2048 NTSC video clocks. The next line
+    // follows the 1028-clock leap and wraps to line zero of the odd field.
+    let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
+    let line = ticks(2048);
+    let field = ticks(2048 + 1028);
+    // LW retires every 42 ticks from tick 2 (four instructions and 38 stall
+    // ticks). The first line starts during the LW stall from tick 3908.
+    // The odd field starts on an LW tick, after the old line is sampled.
+    for (tick, retired, stall, loaded, current) in [
+        (line - 1, 373, 3, 0, 0),
+        (line, 0, 2, 0, 2),
+        (line + 1, 0, 1, 0, 2),
+        (line + 6, 4, 38, 2, 2),
+        (field, 188, 38, 2, 1),
+        (field + 42, 4, 38, 1, 1),
+    ] {
+        let at = GuestTime::from_ticks(tick);
+        check_run(
+            &mut candidate,
+            &mut control,
+            RunRequest {
+                event_at: Some(at),
+                ..request(500)
+            },
+            ExecutionExit::EventDue { at },
+            retired,
+        );
+        assert_eq!(candidate.cpu.time, at);
+        assert_eq!(candidate.cpu.pc, POLL_TEST);
+        assert_eq!(candidate.cpu.delay_slot, None);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, stall);
+        assert_eq!(candidate.cpu.gpr[2], loaded);
+        let vi = candidate.vi.as_ref().unwrap();
+        assert_eq!(vi.read(4), current);
+        assert_eq!(vi.field_started_at(field), tick >= field);
+    }
+    assert!(candidate.idle_ticks_skipped() > 0);
+    assert_eq!(control.idle_ticks_skipped(), 0);
+
+    check_run(
+        &mut candidate,
+        &mut control,
+        RunRequest {
+            stop_at: Some(AFTER),
+            ..request(100)
+        },
+        ExecutionExit::ReachedPc,
+        3,
+    );
+    assert_eq!(candidate.cpu.time.ticks(), field + 42 + 38 + 3);
+    assert_eq!(candidate.cpu.pc, AFTER);
+    assert_eq!(candidate.cpu.gpr[2], 0);
+}
+
+#[test]
+fn vi_current_poll_requires_a_taken_fixed_point_and_nop_slot() {
+    let mut machine = vi_poll(1, 0);
+    let accepts = |m: &Machine, stop_at| {
+        m.fixed_status_poll(
+            m.cop0.as_ref().unwrap(),
+            &RunRequest {
+                stop_at,
+                ..request(100)
+            },
+        )
+    };
+    assert!(accepts(&machine, None));
+    assert!(!accepts(&machine, Some(VirtualAddress(LOOP.0 + 12))));
+    assert!(!accepts(&vi_poll(0, 0), None)); // Target already reached.
+    assert!(!accepts(&vi_poll(1, 0x2484_0001), None)); // addiu a0, a0, 1
+    machine.cpu.gpr[2] |= 1 << 32;
+    assert!(!accepts(&machine, None));
+    machine.cpu.gpr[2] = 1;
+    machine.cpu.gpr[3] = 0xffff_ffff_8440_0000; // Cached alias of VI_BASE.
     assert!(!accepts(&machine, None));
 }
