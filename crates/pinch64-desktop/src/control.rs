@@ -322,6 +322,7 @@ pub struct Image {
 /// The adapter's state that requests observe.
 pub struct View<'a> {
     pub gamepads: Option<&'a mut Gamepads>,
+    pub keyboard_controller: bool,
     pub session: &'a CartridgeSession,
     pub pending_write: bool,
     #[cfg(feature = "native-cpu")]
@@ -743,8 +744,14 @@ impl Control {
             return Next::Idle;
         };
         if let Some(waiting) = client.waiting.take() {
+            let before = client.pads.len();
             let reply = client.resolve(waiting, view.gamepads.as_deref());
             client.send(reply);
+            if client.pads.len() < before {
+                // A refused attach dropped its SDL connection. Consume the
+                // removal before answering a pipelined port observation.
+                return Next::Pump;
+            }
         }
         if let Some(step) = &client.step {
             // A keyboard reset or load can intervene on any event pump,
@@ -883,6 +890,7 @@ impl Control {
                 reply["quit_completion"] = json!(true);
                 reply["engine"] = json!(view.engine());
                 reply["renderer"] = renderer_status(view.session);
+                reply["keyboard_controller"] = json!(view.keyboard_controller);
                 reply["ports"] = ports_json(view.gamepads.as_deref(), &client.pads);
                 reply["focus"] = json!(view.focus);
                 Ok(reply)
@@ -1354,6 +1362,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
         "halted": view.halted,
         "image": view.image.map(|image| image.serial),
         "image_field": view.image.map(|image| image.field),
+        "keyboard_controller": view.keyboard_controller,
         "ports": ports_json(gamepads, pads),
         "last_polls": view.last_polls,
         "pads": owned,
@@ -1517,16 +1526,21 @@ impl Client {
                         "SDL did not open it as a gamepad (check SDL_GAMECONTROLLER_IGNORE_DEVICES and SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT)"
                             .to_owned(),
                     ),
-                    (Some(actual), Some(wanted)) if actual != wanted => Some(format!(
-                        "it would be controller {}, not {}: controller {} already has {}",
-                        actual + 1,
-                        wanted + 1,
-                        wanted + 1,
-                        gamepads
-                            .and_then(|gamepads| gamepads.pad(wanted))
-                            .and_then(|pad| pad.name())
-                            .unwrap_or_else(|| "a gamepad".into())
-                    )),
+                    (Some(actual), Some(wanted)) if actual != wanted => {
+                        let why = match gamepads.and_then(|gamepads| gamepads.pad(wanted)) {
+                            Some(other) => format!(
+                                "controller {} already has {}",
+                                wanted + 1,
+                                other.name().unwrap_or_else(|| "a gamepad".into())
+                            ),
+                            None => "pads take the lowest free port".to_owned(),
+                        };
+                        Some(format!(
+                            "it would be controller {}, not {}: {why}",
+                            actual + 1,
+                            wanted + 1,
+                        ))
+                    }
                     _ => None,
                 };
                 match refused {
