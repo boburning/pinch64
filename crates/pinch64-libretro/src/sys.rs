@@ -47,6 +47,7 @@ pub const RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION: u32 = 59;
 pub const RETRO_ENVIRONMENT_SET_MESSAGE_EXT: u32 = 60;
 pub const RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK: u32 = 62;
 pub const RETRO_ENVIRONMENT_GET_THROTTLE_STATE: u32 = 65607;
+pub const RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT: u32 = 65608;
 pub const RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: u32 = 65609;
 pub const retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_VULKAN:
     retro_hw_render_interface_type = 0;
@@ -354,6 +355,18 @@ pub enum retro_pixel_format {
     RETRO_PIXEL_FORMAT_SCRGB_RGBA16F = 5,
     RETRO_PIXEL_FORMAT_UNKNOWN = 2147483647,
 }
+pub const retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL: retro_savestate_context = 0;
+pub const retro_savestate_context_RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE:
+    retro_savestate_context = 1;
+pub const retro_savestate_context_RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY:
+    retro_savestate_context = 2;
+pub const retro_savestate_context_RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY:
+    retro_savestate_context = 3;
+pub const retro_savestate_context_RETRO_SAVESTATE_CONTEXT_SAME_INSTANCE_MANAGED:
+    retro_savestate_context = 4;
+pub const retro_savestate_context_RETRO_SAVESTATE_CONTEXT_UNKNOWN: retro_savestate_context =
+    2147483647;
+pub type retro_savestate_context = core::ffi::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct retro_message {
