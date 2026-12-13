@@ -1158,13 +1158,21 @@ ApplicationWindow {
         }
     }
 
+    readonly property string cardSetup: {
+        const port = player.missingSaveCard
+        if (!port) return ""
+        if (player.presence[port - 1] === PlayerModel.Empty)
+            return qsTr("To save, connect controller %1 for the next launch in Controllers and give it a formatted Controller Pak.").arg(port)
+        return qsTr("To save, use Paks to insert a separate formatted card on controller %1. To make a new card, end the session and choose Game setup → Create card.").arg(port)
+    }
+
     readonly property string memoryWarning: player.expansionConflict
         ? qsTr("This game requires the Expansion Pak. End the session, choose Auto in Game setup and reopen the game.") : ""
 
     footer: Label {
         objectName: "playStatus"
         visible: !window.home && !window.paused
-                 && (!window.fullscreen || saveWarning.length > 0 || window.primaryMissing || window.player.expansionConflict)
+                 && (!window.fullscreen || saveWarning.length > 0 || window.primaryMissing || window.player.expansionConflict || window.player.missingSaveCard > 0)
         topPadding: 5
         bottomPadding: 5
         leftPadding: window.inset
@@ -1185,6 +1193,7 @@ ApplicationWindow {
             : window.memoryWarning ? window.memoryWarning
             : player.audioUnavailable ? qsTr("Audio output is unavailable.")
             : player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
+            : player.missingSaveCard ? qsTr("Saving needs a Controller Pak on controller %1. Pause for setup.").arg(player.missingSaveCard)
             : player.controllerPauseAvailable
                 ? qsTr("Esc or controller Back to pause · F11 for fullscreen")
                 : qsTr("Esc to pause · F11 for fullscreen")
@@ -1281,6 +1290,7 @@ ApplicationWindow {
                             ? qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1)
                             : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
                         + (window.memoryWarning ? "\n" + window.memoryWarning : "")
+                        + (window.cardSetup ? "\n" + window.cardSetup : "")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                     Accessible.role: Accessible.Paragraph

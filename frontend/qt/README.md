@@ -452,6 +452,15 @@ its motor and the gamepad supports vibration. Pause, focus loss and End
 session stop vibration. The virtual Controller Pak is shared across games within the
 profile and has one writer at a time.
 
+For [Free64Doom v0.23](../../docs/HARDWARE_RESEARCH.md#free64doom-v023),
+saving needs a formatted Controller Pak on controller 1. Auto leaves the
+slot empty because profile cards can hold another game's progress. During
+play, the status line points out a missing card. Pause also checks the
+inserted card's format and shows setup steps when needed. Use a separate
+card. Saving can replace the first note whose name begins with `FREEDOOM`,
+including longer names. A recognized format does not guarantee free space
+or a valid save.
+
 For a game that expects an initialized card, choose **Game setup → Create card**
 before opening it. The player shows the number of the new, formatted card.
 Choose Controller Pak on that port or insert the card from Pause. Creation

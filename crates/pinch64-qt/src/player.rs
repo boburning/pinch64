@@ -228,6 +228,7 @@ pub(crate) struct View {
     presence: [u32; gamepad::PORTS],
     game_ports: [u32; gamepad::PORTS],
     game_paks: [u32; gamepad::PORTS],
+    missing_save_card: u32,
     auto_paks: [u32; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
@@ -296,13 +297,13 @@ pub(crate) enum GameChoice {
 }
 
 impl PakChoice {
-    fn automatic(digest: [u8; 32]) -> [Self; gamepad::PORTS] {
-        pinch64_host::AutoPak::for_cartridge(digest).map(|recommendation| match recommendation {
+    fn automatic(recommendation: pinch64_host::AutoPak) -> Self {
+        match recommendation {
             // Profile cards are shared across titles. Only an explicit
             // selection authorizes mounting one for a recommended save.
             pinch64_host::AutoPak::Empty | pinch64_host::AutoPak::ControllerSave => Self::NoPak,
             pinch64_host::AutoPak::OptionalRumble => Self::Rumble,
-        })
+        }
     }
 
     fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
@@ -493,6 +494,25 @@ struct Output {
 }
 
 impl Output {
+    // One-based port for the first unmet save recommendation. Card format
+    // is only current while paused. Never infer it from a past inspection.
+    fn missing_save_card(&self, recommendations: [pinch64_host::AutoPak; gamepad::PORTS]) -> u32 {
+        if !matches!(self.phase, Phase::Playing | Phase::Paused) {
+            return 0;
+        }
+        recommendations
+            .iter()
+            .enumerate()
+            .find_map(|(port, recommendation)| {
+                let missing = self.installed_paks[port] != PakChoice::Controller
+                    || (self.phase == Phase::Paused
+                        && !matches!(self.space[port], Some(PakSpace::Formatted { .. })));
+                (*recommendation == pinch64_host::AutoPak::ControllerSave && missing)
+                    .then_some(port as u32 + 1)
+            })
+            .unwrap_or(0)
+    }
+
     fn retire_frame(&mut self, session: &CartridgeSession) {
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
@@ -1074,7 +1094,8 @@ impl Player {
             } else {
                 output.active_presence
             };
-            let automatic = PakChoice::automatic(output.save_digest);
+            let recommendations = pinch64_host::AutoPak::for_cartridge(output.save_digest);
+            let automatic = recommendations.map(PakChoice::automatic);
             let next_card_conflict = if output.phase == Phase::Paused && output.game_ports.is_some()
             {
                 let next = LaunchPorts::resolve(
@@ -1137,6 +1158,7 @@ impl Player {
                             .map(|mode| mode.map_or(3, |mode| mode as u32))
                     }),
                     next_card_conflict: next_card_conflict.unwrap_or_default(),
+                    missing_save_card: output.missing_save_card(recommendations),
                     auto_paks: automatic.map(|choice| choice as u32),
                     game_paks: output.game_ports.map_or([5; gamepad::PORTS], |ports| {
                         ports.paks.map(|pak| pak.map_or(3, u32::from))
@@ -1661,7 +1683,7 @@ impl Active {
             request.requested_paks,
             request.session_paks,
             game_ports,
-            PakChoice::automatic(image.sha256()),
+            pinch64_host::AutoPak::for_cartridge(image.sha256()).map(PakChoice::automatic),
         );
         // A damaged title file can hide a binding to a different card.
         // Never expose the profile card to guest writes by fallback alone.
@@ -2239,7 +2261,30 @@ mod tests {
             pinch64_host::AutoPak::for_cartridge(sha256)[0],
             pinch64_host::AutoPak::ControllerSave
         );
-        assert!(PakChoice::automatic(sha256) == [PakChoice::NoPak; gamepad::PORTS]);
+        let recommendations = pinch64_host::AutoPak::for_cartridge(sha256);
+        assert!(recommendations.map(PakChoice::automatic) == [PakChoice::NoPak; gamepad::PORTS]);
+        let mut output = Output::default();
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.phase = Phase::Playing;
+        assert_eq!(
+            output.missing_save_card([pinch64_host::AutoPak::Empty; gamepad::PORTS]),
+            0
+        );
+        assert_eq!(output.missing_save_card(recommendations), 1);
+        output.installed_paks[0] = PakChoice::Rumble;
+        assert_eq!(output.missing_save_card(recommendations), 1);
+        output.installed_paks[0] = PakChoice::Controller;
+        output.space[0] = Some(PakSpace::Blank);
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.phase = Phase::Paused;
+        assert_eq!(output.missing_save_card(recommendations), 1);
+        output.space[0] = Some(PakSpace::Formatted {
+            free_pages: 123,
+            free_notes: 16,
+        });
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.installed_paks[0] = PakChoice::NoPak;
+        assert_eq!(output.missing_save_card(recommendations), 1);
     }
 
     #[test]
