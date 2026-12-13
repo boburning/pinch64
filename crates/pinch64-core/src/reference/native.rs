@@ -342,7 +342,7 @@ impl Machine {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                engine.stats.byte_reads += 1;
+                engine.stats.byte_reads += indexed.byte_reads();
                 engine.stats.reads += 1;
                 progress
             }
@@ -603,6 +603,9 @@ fn decode_loop(
         None
     };
     let mut side_exits = Vec::new();
+    if !likely && indexed::starts_lookup(&operations) {
+        return indexed::Indexed::decode(operations, condition, take_when_true);
+    }
     if !likely && let Action::Load { width, .. } = &operations[0].0 {
         match width {
             DataWidth::Byte if operations.len() == 7 => {

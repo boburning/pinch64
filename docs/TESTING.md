@@ -1025,11 +1025,15 @@ a load that consumes an earlier store, and verify misses or watchpoints
 return to ordinary execution before the load. Headless reports generated
 accesses in `byte_reads` and `byte_writes`.
 
-For a cached unsigned byte indexing a signed word table, check both hits
+For a cached unsigned byte indexing a signed word table, check each hit
 against the live cache. A miss or an intervening write to the index or
-table base must leave the loop to ordinary execution. Each admitted entry
-retires seven instructions through the ordinary branch and records one
-`byte_reads` and one `word_reads` access. Check the pending delay slot on
+a still-needed table base must leave the loop to ordinary execution.
+The direct fixture retires seven instructions through the ordinary branch
+and records one byte read and one word read. When a masked coordinate
+selects another byte first, expect two byte reads and one word read.
+The one- and two-coordinate fixtures retire 13 and 17 instructions
+respectively. Check that the second masked value survives the word load
+and both coordinate updates retire. Check the pending delay slot on
 both branch outcomes. The store executes outside generated code, including
 its cache stalls or a fault attributed to the branch.
 
