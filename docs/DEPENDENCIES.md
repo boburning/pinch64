@@ -484,7 +484,8 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   staged with LF line endings for Windows Git checkouts. The pinned API has
   no way to carry the RDP primitive index, VI frame index and previous blank
   flag across a rebuild. The patch exposes those values through the command
-  processor after draining the ring and excluding its idle callback. It changes no shader or
+  processor after draining the ring and then taking the command-processing lock.
+  It changes no shader or
   command semantics. Reassess it on each renderer pin update and remove it
   when the selected upstream export can restore equivalent continuation.
 - **Queued render-pass boundary.** The build applies
@@ -497,6 +498,18 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   mappings still wait for every queued pass. Review the patch on a pin
   update and remove it when the selected upstream API offers the same
   boundary.
+- **Command ring idle wait.** The staged
+  [command ring patch](../crates/pinch64-rdp/native/command-ring-wait.patch)
+  waits for queued work, including the shutdown sentinel. The pinned
+  worker otherwise injects a `MetaIdle` after 500 microseconds, which can
+  end a pass mid-list. When color and depth alias, a later depth read can
+  then see different RDRAM depending on host scheduling
+  ([#835](https://github.com/boburning/pinch64/issues/835)). Open passes
+  may stay buffered longer. Explicit synchronization, pass limits and
+  submission of already completed passes remain in place. The
+  [delayed alias test](../crates/pinch64-rdp/tests/pass_budget.rs)
+  distinguishes waiting from an intentional pass boundary. Recheck on
+  each pin update and remove when host idle time cannot end a pass.
 - **Render-pass budget.** The build applies
   [`render-pass-count.patch`](../crates/pinch64-rdp/native/render-pass-count.patch)
   to the staged export after the readback patches. Each render pass
