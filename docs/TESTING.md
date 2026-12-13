@@ -392,9 +392,10 @@ that can leave the guest's filesystem half updated; a failed write removes
 the partial file.
 The board is covered by the `cartridge_sc64` core tests and the headless
 `cli` test. A libdragon program using `debug_init_sdfs("sd:/", -1)` can
-read and write files on a FAT image this way, with
-`debug_init_isviewer()` before it. `debug_init(DEBUG_FEATURE_ALL)` stops at
-its USB heartbeat, and ROM stores stop once libcart has turned ROM write on;
+read and write files on a FAT image this way, alone or after
+`debug_init_isviewer()`. `debug_init(DEBUG_FEATURE_ALL)` stops at its USB
+heartbeat, and ROM stores, such as a later IS-Viewer probe, stop once
+libcart has turned ROM write on;
 see [Architecture](ARCHITECTURE.md#direct-cartridge-execution-test):
 
 ```sh

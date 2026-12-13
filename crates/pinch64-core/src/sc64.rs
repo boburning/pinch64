@@ -165,7 +165,8 @@ impl std::error::Error for Sc64AttachError {}
 /// The inserted card and the firmware's view of it.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Card {
-    /// Supplied again by the restoring machine; snapshots name it by digest.
+    /// Encoded snapshots name it by digest and take it from the decoding
+    /// machine; in-memory snapshots carry it.
     #[serde(skip)]
     image: Option<SdCardImage>,
     sha256: [u8; 32],

@@ -369,8 +369,23 @@ fn guest_sector_writes_stay_in_the_machine_and_survive_a_snapshot() {
     let other = SdCardImage::new(Arc::from(vec![0xff; 4 * 512])).unwrap();
     let mismatched = self::machine(&program, Some(other));
     assert!(pinch64_core::Snapshot::from_bytes(&bytes, &mismatched).is_err());
-    let matching = self::machine(&program, Some(image));
-    assert!(pinch64_core::Snapshot::from_bytes(&bytes, &matching).is_ok());
+    assert!(pinch64_core::Snapshot::from_bytes(&bytes, &bare_machine(&program)).is_err());
+    // A decoded snapshot takes the card image from the decoding machine.
+    let encoded = {
+        let mut machine = self::machine(&program, Some(image.clone()));
+        assert_eq!(run(&mut machine, 3 + half), ExecutionExit::BudgetExhausted);
+        machine.snapshot().to_bytes()
+    };
+    let mut matching = self::machine(&program, Some(image));
+    let decoded = pinch64_core::Snapshot::from_bytes(&encoded, &matching).unwrap();
+    matching.restore(&decoded);
+    assert_eq!(matching.state_digest(), digest);
+    assert_eq!(
+        run(&mut matching, program.len() - half),
+        ExecutionExit::BudgetExhausted
+    );
+    assert_eq!(matching.state_digest(), finished);
+    assert_eq!(register(&matching, 12), u32::from_be_bytes(*b"NEW!"));
 }
 
 #[test]
