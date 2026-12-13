@@ -271,7 +271,7 @@ impl Machine {
         let mut stalls = 0;
         let progress = match &region.data {
             RegionData::Fill(fill) => {
-                // The SD precedes the branch, so every admitted iteration
+                // The store precedes the branch, so every admitted iteration
                 // pays the entire interlock before reaching its next edge.
                 let cost = if self.cpu_stall.is_some() {
                     u64::from(crate::cpu_stall::UNCACHED_ACCESS)
@@ -291,10 +291,10 @@ impl Machine {
                     &mut self.cpu.gpr,
                     &mut [0; dcache::LINE_BYTES],
                     0,
-                    NonZeroU32::new(count).expect("an aligned doubleword fits"),
+                    NonZeroU32::new(count).expect("an aligned store fits"),
                 );
                 fill.commit(self, start, progress.iterations);
-                engine.stats.doubleword_writes += u64::from(progress.iterations);
+                fill.count_writes(&mut engine.stats, progress.iterations);
                 stalls = cost * u64::from(progress.iterations);
                 progress
             }

@@ -824,11 +824,13 @@ execution at the branch on a taken head. Backedge fallthrough counts as a side e
 the annulled slot. Check each prefix against guest time,
 retired instructions, and executed reads. Mixed loops support
 aligned words in one cached line. For a linear fill, a loop can instead store
-one invariant doubleword to uncached KSEG1 RDRAM and advance the pointer
-by eight in the branch slot. Generated code computes the register effects and
+one invariant word or doubleword to uncached KSEG1 RDRAM and advance the
+pointer by the store width in the branch slot. A four-byte ADDI is safe
+only under the same destination guard, including on the final iteration.
+Generated code computes the register effects and
 iteration count. The native runner writes the completed prefix, including
 hidden bits, within one page. Headless counts these stores in `native_retired`
-and `doubleword_writes`. The `word_writes` count covers 32-bit stores only.
+and reports them by width in `word_writes` and `doubleword_writes`.
 Stall ticks advance guest time without adding retirements. Check a
 boundary inside a store stall against ordinary execution.
 A loop that calls one bounded read-only leaf
