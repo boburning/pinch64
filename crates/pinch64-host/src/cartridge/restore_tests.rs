@@ -168,7 +168,8 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
     let live_digest = session.machine().state_digest();
     {
         let mut other_hardware = snapshot.clone();
-        other_hardware.hardware.expansion_pak = !other_hardware.hardware.expansion_pak;
+        let hardware = &mut other_hardware.header.hardware;
+        hardware.expansion_pak = !hardware.expansion_pak;
         assert_eq!(
             session.restore_with(&other_hardware, |_, _, _| panic!(
                 "identity must match first"

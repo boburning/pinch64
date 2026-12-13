@@ -207,10 +207,15 @@ pub enum Halt {
 #[derive(Clone)]
 pub struct CartridgeSnapshot {
     cartridge_sha256: [u8; 32],
+    header: SnapshotHeader,
+    machine: Snapshot,
+}
+
+#[derive(Clone)]
+struct SnapshotHeader {
     hardware: LaunchHardware,
     #[cfg(feature = "rdp")]
-    renderer: Option<pinch64_rdp::Continuation>,
-    machine: Snapshot,
+    renderer: Option<Continuation>,
 }
 
 /// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
@@ -234,37 +239,35 @@ fn header_digest(header: &[u8], machine: &[u8]) -> Option<[u8; 32]> {
     )
 }
 
-impl CartridgeSnapshot {
-    /// Persistent bytes for this checkpoint. They name the cartridge image,
-    /// PIF ROM and Game Boy ROMs by digest and restore only in a core built
-    /// from the same sources. Change its tag when this envelope or
-    /// the meaning of the renderer continuation changes.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let (mut header, machine) = self.encoded_parts();
-        header.extend_from_slice(&machine);
-        header
-    }
-
-    /// Encode [`Self::to_bytes`] as two consecutive chunks for callers with
-    /// their own destination buffer. Concatenate in order without interpreting
-    /// the split, which is not part of the persistent format.
-    pub fn encoded_parts(&self) -> (Vec<u8>, Vec<u8>) {
+impl SnapshotHeader {
+    fn encode(&self, machine: &[u8]) -> Vec<u8> {
         let mut bytes = SNAPSHOT_TAG.to_vec();
         bytes.push(u8::from(self.hardware.expansion_pak) | u8::from(self.hardware.is_viewer) << 1);
         #[cfg(feature = "rdp")]
-        let renderer = self.renderer.map(pinch64_rdp::Continuation::to_words);
+        let renderer = self.renderer.map(Continuation::to_words);
         #[cfg(not(feature = "rdp"))]
         let renderer: Option<[u32; 3]> = None;
         bytes.push(u8::from(renderer.is_some()));
         for word in renderer.into_iter().flatten() {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
-        let machine = self.machine.to_bytes();
         bytes.extend_from_slice(&(machine.len() as u64).to_le_bytes());
-        let digest =
-            header_digest(&bytes, &machine).expect("core snapshots carry a CRC-32 trailer");
+        let digest = header_digest(&bytes, machine).expect("core snapshots carry a CRC-32 trailer");
         bytes.extend_from_slice(&digest);
-        (bytes, machine)
+        bytes
+    }
+}
+
+impl CartridgeSnapshot {
+    /// Persistent bytes for this checkpoint. They name the cartridge image,
+    /// PIF ROM and Game Boy ROMs by digest and restore only in a core built
+    /// from the same sources. Change its tag when this envelope or
+    /// the meaning of the renderer continuation changes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let machine = self.machine.to_bytes();
+        let mut header = self.header.encode(&machine);
+        header.extend_from_slice(&machine);
+        header
     }
 
     /// Decode [`Self::to_bytes`], optionally followed by zero padding (as
@@ -338,9 +341,11 @@ impl CartridgeSnapshot {
         }
         Ok(Self {
             cartridge_sha256: session.cartridge_sha256(),
-            hardware,
-            #[cfg(feature = "rdp")]
-            renderer,
+            header: SnapshotHeader {
+                hardware,
+                #[cfg(feature = "rdp")]
+                renderer,
+            },
             machine,
         })
     }
@@ -385,7 +390,7 @@ impl CartridgeSnapshot {
     fn rendered(&self) -> bool {
         #[cfg(feature = "rdp")]
         {
-            self.renderer.is_some()
+            self.header.renderer.is_some()
         }
         #[cfg(not(feature = "rdp"))]
         {
@@ -432,7 +437,7 @@ impl std::fmt::Debug for CartridgeSnapshot {
         formatter
             .debug_struct("CartridgeSnapshot")
             .field("cartridge_sha256", &self.cartridge_sha256)
-            .field("hardware", &self.hardware)
+            .field("hardware", &self.header.hardware)
             .field("rendered", &self.rendered())
             .finish_non_exhaustive()
     }
@@ -1113,6 +1118,25 @@ impl CartridgeSession {
     /// While the renderer is detached, the continuation kept for its rebuild
     /// stands in for it.
     pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
+        let header = self.snapshot_header()?;
+        Some(CartridgeSnapshot {
+            cartridge_sha256: self.cartridge_sha256(),
+            header,
+            machine: self.machine.snapshot(),
+        })
+    }
+
+    /// Encode the current checkpoint as two consecutive chunks for a caller
+    /// with its own destination buffer. Together they match
+    /// [`CartridgeSnapshot::to_bytes`] for the same checkpoint. Refuses at
+    /// the same boundaries as [`Self::snapshot`].
+    pub fn encoded_snapshot_parts(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+        let header = self.snapshot_header()?;
+        let machine = self.machine.snapshot_bytes();
+        Some((header.encode(&machine), machine))
+    }
+
+    fn snapshot_header(&self) -> Option<SnapshotHeader> {
         if self.machine.rdp_output_pending() || self.machine.rdp_output_deferred() {
             return None;
         }
@@ -1132,12 +1156,10 @@ impl CartridgeSession {
             ),
             (None, None) => None,
         };
-        Some(CartridgeSnapshot {
-            cartridge_sha256: self.cartridge_sha256(),
+        Some(SnapshotHeader {
             hardware: self.hardware,
             #[cfg(feature = "rdp")]
             renderer,
-            machine: self.machine.snapshot(),
         })
     }
 
@@ -1180,7 +1202,7 @@ impl CartridgeSession {
         if snapshot.cartridge_sha256 != self.cartridge_sha256() {
             return Err(RestoreError::OtherCartridge);
         }
-        if snapshot.hardware != self.hardware {
+        if snapshot.header.hardware != self.hardware {
             return Err(RestoreError::OtherHardware);
         }
         if !snapshot.machine.matches_cartridge_paks(&self.machine) {
@@ -1190,7 +1212,7 @@ impl CartridgeSession {
             return Err(RestoreError::OtherRenderer);
         }
         #[cfg(feature = "rdp")]
-        if let Some(continuation) = snapshot.renderer {
+        if let Some(continuation) = snapshot.header.renderer {
             let state = snapshot
                 .machine
                 .rdp_state()

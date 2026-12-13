@@ -553,8 +553,10 @@ impl Cartridge {
         // content offers none.
         cartridge.state_size = cartridge
             .session
-            .snapshot()
-            .map_or(0, |state| state.to_bytes().len() + STATE_MARGIN);
+            .encoded_snapshot_parts()
+            .map_or(0, |(header, machine)| {
+                header.len() + machine.len() + STATE_MARGIN
+            });
         cartridge
     }
 
@@ -577,9 +579,8 @@ impl Cartridge {
         }
         let (header, machine) = self
             .session
-            .snapshot()
-            .ok_or("the renderer stopped or still has unfinished work")?
-            .encoded_parts();
+            .encoded_snapshot_parts()
+            .ok_or("the renderer stopped or still has unfinished work")?;
         // The reported size stays binding even if the frontend supplies more.
         if header.len() + machine.len() > self.state_size {
             return Err("the state outgrew the size reported at load");

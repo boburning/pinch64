@@ -76,46 +76,24 @@ impl std::error::Error for TestWriteError {}
 /// In-memory subset snapshot, valid for this core build's test environment.
 #[derive(Clone)]
 pub struct Snapshot {
-    cpu: CpuObservation,
-    hi_lo: HiLo,
-    cop1: crate::cop1::Cop1,
-    cop2_latch: u64,
-    ram: Box<[u8]>,
-    devices: Option<crate::m1::Devices>,
-    cop0: Option<crate::cop0::Cop0>,
-    icache: Option<Box<crate::icache::InstructionCache>>,
-    dcache: Option<Box<crate::dcache::DataCache>>,
-    // Content, not machine state: persisted by its identity and supplied
-    // again by the restoring machine (see `Persisted`).
-    cartridge: Option<Arc<CartridgeImage>>,
-    cartridge_save: Option<ParallelSave>,
-    is_viewer_ram: Option<Box<[u8]>>,
-    pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
-    rsp: Option<Rsp>,
-    pi: Option<Pi>,
-    cartridge_si: Option<Si>,
-    cartridge_ai: Option<Ai>,
-    vi: Option<crate::vi::Vi>,
-    mi: Option<MipsInterface>,
-    dp: Option<crate::dp::Dpc>,
-    hidden_rdram: Option<Box<[u8]>>,
-    ri: Option<RdramInterface>,
-    cpu_stall: Option<crate::cpu_stall::CpuStall>,
+    state: SnapshotState<Box<[u8]>>,
 }
 
-/// The persisted form of [`Snapshot`]. Serde's remote derive keeps the
-/// encoding crate-private, so bytes reach a snapshot only through
-/// [`Snapshot::from_bytes`], and it names every field: a new snapshot field
-/// does not compile until it is persisted or skipped here.
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(remote = "Snapshot")]
-struct Persisted {
+// Owned checkpoints and immediate encoding share the same field list.
+// Only the two large RAM buffers differ. Keep the serde type private so
+// decoding must go through Snapshot::from_bytes and its validation.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(bound(
+    serialize = "Ram: crate::snapshot::bytes::Bytes",
+    deserialize = "Ram: TryFrom<Vec<u8>>"
+))]
+struct SnapshotState<Ram> {
     cpu: CpuObservation,
     hi_lo: HiLo,
     cop1: crate::cop1::Cop1,
     cop2_latch: u64,
     #[serde(with = "crate::snapshot::bytes")]
-    ram: Box<[u8]>,
+    ram: Ram,
     devices: Option<crate::m1::Devices>,
     cop0: Option<crate::cop0::Cop0>,
     icache: Option<Box<crate::icache::InstructionCache>>,
@@ -137,24 +115,24 @@ struct Persisted {
     mi: Option<MipsInterface>,
     dp: Option<crate::dp::Dpc>,
     #[serde(with = "crate::snapshot::option_bytes")]
-    hidden_rdram: Option<Box<[u8]>>,
+    hidden_rdram: Option<Ram>,
     ri: Option<RdramInterface>,
     cpu_stall: Option<crate::cpu_stall::CpuStall>,
 }
 
-struct Encoded<'a>(&'a Snapshot);
-
-impl serde::Serialize for Encoded<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        Persisted::serialize(self.0, serializer)
-    }
-}
-
-struct Decoded(Snapshot);
-
-impl<'de> serde::Deserialize<'de> for Decoded {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Persisted::deserialize(deserializer).map(Self)
+impl<Ram: crate::snapshot::bytes::Bytes> SnapshotState<Ram> {
+    fn encode(&self) -> Vec<u8> {
+        let identity = crate::snapshot::Identity {
+            cartridge: self.cartridge.as_ref().map(|image| image.sha256()),
+            pif_rom: self
+                .pif_rom
+                .as_ref()
+                .map(|rom| Sha256::digest(&rom[..]).into()),
+        };
+        // RDRAM and its hidden bits dominate; the rest is far below 1 MiB.
+        let len = self.ram.bytes().len();
+        let hint = len + len / 2 + (1 << 20);
+        crate::snapshot::encode(&identity, self, hint)
     }
 }
 
@@ -164,16 +142,7 @@ impl Snapshot {
     /// The cartridge image and PIF ROM are recorded by SHA-256 only: restoring
     /// needs a machine that holds the same content.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let identity = crate::snapshot::Identity {
-            cartridge: self.cartridge.as_ref().map(|image| image.sha256()),
-            pif_rom: self
-                .pif_rom
-                .as_ref()
-                .map(|rom| Sha256::digest(&rom[..]).into()),
-        };
-        // RDRAM and its hidden bits dominate; the rest is far below 1 MiB.
-        let hint = self.ram.len() + self.ram.len() / 2 + (1 << 20);
-        crate::snapshot::encode(&identity, &Encoded(self), hint)
+        self.state.encode()
     }
 
     /// Decode bytes from [`Snapshot::to_bytes`] for `machine`, which must hold
@@ -186,7 +155,7 @@ impl Snapshot {
     /// `machine`. Values inside them are trusted to come from this build's
     /// encoder: the CRC-32 trailer detects damage, not crafted bytes.
     pub fn from_bytes(bytes: &[u8], machine: &Machine) -> Result<Self, SnapshotError> {
-        let (identity, Decoded(mut snapshot)) = crate::snapshot::decode(bytes)?;
+        let (identity, mut snapshot) = crate::snapshot::decode::<SnapshotState<Box<[u8]>>>(bytes)?;
         let current = crate::snapshot::Identity {
             cartridge: machine.cartridge.as_ref().map(|image| image.sha256()),
             pif_rom: machine
@@ -214,9 +183,11 @@ impl Snapshot {
         }
         snapshot.cartridge = machine.cartridge.clone();
         snapshot.pif_rom = machine.pif_rom.clone();
-        Ok(snapshot)
+        Ok(Self { state: snapshot })
     }
+}
 
+impl SnapshotState<Box<[u8]>> {
     /// Whether decoded state has the parts, buffer sizes and save board of
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
@@ -266,10 +237,15 @@ impl Snapshot {
                 .as_ref()
                 .is_none_or(|ram| ram.len() == crate::is_viewer::WINDOW_BYTES)
     }
+}
 
+impl Snapshot {
     /// The checkpoint's ordinary cartridge save bytes at this boundary.
     pub fn cartridge_save_bytes(&self) -> Option<&[u8]> {
-        cartridge_save_bytes(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())
+        cartridge_save_bytes(
+            self.state.cartridge_si.as_ref(),
+            self.state.cartridge_save.as_ref(),
+        )
     }
 
     /// Compare committed cartridge bytes and programming or erase operations
@@ -277,12 +253,12 @@ impl Snapshot {
     /// Bus transfers and command setup are guest execution state. This does
     /// not establish image identity or compare controller accessories.
     pub fn matches_cartridge_save(&self, machine: &Machine) -> bool {
-        match (&self.cartridge_save, &machine.cartridge_save) {
+        match (&self.state.cartridge_save, &machine.cartridge_save) {
             (Some(ParallelSave::Sram(saved)), Some(ParallelSave::Sram(live))) => saved == live,
             (Some(ParallelSave::Flash(saved)), Some(ParallelSave::Flash(live))) => {
                 saved.same_progress(live)
             }
-            (None, None) => matches!((&self.cartridge_si, &machine.cartridge_si),
+            (None, None) => matches!((&self.state.cartridge_si, &machine.cartridge_si),
                 (Some(saved), Some(live)) if saved.same_eeprom_progress(live)),
             _ => false,
         }
@@ -291,17 +267,17 @@ impl Snapshot {
     /// Whether both cartridge machines have matching Pak hardware and
     /// Game Boy ROMs on every port. Storage bindings belong to the adapter.
     pub fn matches_cartridge_paks(&self, machine: &Machine) -> bool {
-        matches!((&self.cartridge_si, &machine.cartridge_si),
+        matches!((&self.state.cartridge_si, &machine.cartridge_si),
             (Some(saved), Some(live)) if saved.same_cartridge_paks(live))
     }
 
     /// Compare Transfer Pak battery RAM and timers on all ports, including
     /// disconnected controllers. Hardware and ROM identity are separate checks.
     pub fn matches_transfer_pak_saves(&self, machine: &Machine) -> bool {
-        let (Some(saved), Some(live)) = (&self.cartridge_si, &machine.cartridge_si) else {
+        let (Some(saved), Some(live)) = (&self.state.cartridge_si, &machine.cartridge_si) else {
             return false;
         };
-        let same_tick = self.cpu.time == machine.cpu.time;
+        let same_tick = self.state.cpu.time == machine.cpu.time;
         let first = (saved.transfer_pak(), live.transfer_pak());
         let others = (1..4).map(|port| {
             (
@@ -320,13 +296,14 @@ impl Snapshot {
 
     /// The checkpoint's controller 1 memory Pak bytes.
     pub fn cartridge_controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
-        self.cartridge_si.as_ref()?.controller_pak_contents()
+        self.state.cartridge_si.as_ref()?.controller_pak_contents()
     }
 
     /// The checkpoint's Controller Pak bytes in port 2, 3 or 4 (`port` 1–3),
     /// or `None` without one.
     pub fn extra_controller_pak(&self, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
-        self.cartridge_si
+        self.state
+            .cartridge_si
             .as_ref()?
             .extra_controller_pak_contents(port)
     }
@@ -334,7 +311,7 @@ impl Snapshot {
     /// RDP state to rebuild a renderer for this checkpoint, when the snapshot
     /// has a command interface and no submission awaiting host output.
     pub fn rdp_state(&self) -> Option<crate::RdpStateRecord<'_>> {
-        self.dp.as_ref()?.restoration_record()
+        self.state.dp.as_ref()?.restoration_record()
     }
 }
 
@@ -746,11 +723,23 @@ impl Machine {
 
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
+            state: self.capture_state(),
+        }
+    }
+
+    /// Encode the same bytes as `self.snapshot().to_bytes()` without
+    /// making an intermediate copy of RDRAM or its hidden bits.
+    pub fn snapshot_bytes(&self) -> Vec<u8> {
+        self.capture_state::<&[u8]>().encode()
+    }
+
+    fn capture_state<'a, Ram: From<&'a [u8]>>(&'a self) -> SnapshotState<Ram> {
+        SnapshotState {
             cpu: self.cpu,
             hi_lo: self.hi_lo,
             cop1: self.cop1,
             cop2_latch: self.cop2_latch,
-            ram: self.ram.clone(),
+            ram: Ram::from(self.ram.as_ref()),
             devices: self.devices.clone(),
             cop0: self.cop0,
             icache: self.icache.clone(),
@@ -769,13 +758,14 @@ impl Machine {
             hidden_rdram: self
                 .hidden_rdram
                 .as_ref()
-                .map(|hidden| hidden.values().into()),
+                .map(|hidden| Ram::from(hidden.values())),
             ri: self.ri,
             cpu_stall: self.cpu_stall,
         }
     }
 
     pub fn restore(&mut self, snapshot: &Snapshot) {
+        let snapshot = &snapshot.state;
         self.cpu = snapshot.cpu;
         self.hi_lo = snapshot.hi_lo;
         self.cop1 = snapshot.cop1;

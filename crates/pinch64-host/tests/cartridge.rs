@@ -659,6 +659,12 @@ fn restoring_a_snapshot_replays_the_same_fields() {
     };
     assert_eq!(session.run_field(input), CartridgeField::Field);
     let snapshot = session.snapshot().unwrap();
+    let bytes = snapshot.to_bytes();
+    {
+        let (first, second) = session.encoded_snapshot_parts().unwrap();
+        assert!(bytes.starts_with(&first));
+        assert!(bytes[first.len()..] == second);
+    }
     let digests: Vec<_> = (0..2)
         .map(|_| {
             assert_eq!(session.run_field(input), CartridgeField::Field);
@@ -672,12 +678,6 @@ fn restoring_a_snapshot_replays_the_same_fields() {
     }
 
     // Persistent bytes continue the same way in another session.
-    let bytes = snapshot.to_bytes();
-    {
-        let (first, second) = snapshot.encoded_parts();
-        assert!(bytes.starts_with(&first));
-        assert!(bytes[first.len()..] == second);
-    }
     let mut other = Guest::default().video().poll_controller().boot();
     let decoded = CartridgeSnapshot::from_bytes(&bytes, &other).unwrap();
     assert_eq!(decoded.to_bytes(), bytes);
@@ -1938,6 +1938,12 @@ mod rendered {
         }
         let previous = session.frame().unwrap().clone();
         let snapshot = session.snapshot().unwrap();
+        let bytes = snapshot.to_bytes();
+        {
+            let (header, machine) = session.encoded_snapshot_parts().unwrap();
+            assert!(bytes.starts_with(&header));
+            assert!(bytes[header.len()..] == machine);
+        }
         field(&mut session);
 
         let expected = session.frame().unwrap().clone();
@@ -1959,8 +1965,6 @@ mod rendered {
         }
         assert!(changed, "VI gamma dither varies across fields");
 
-        // In place, and through persistent bytes in a fresh session.
-        let bytes = snapshot.to_bytes();
         // A write interrupted between the new header and an old, intact
         // machine of the same length must not mix two different VI fields.
         let mut torn = session.snapshot().unwrap().to_bytes();
@@ -2050,6 +2054,7 @@ mod rendered {
         );
         assert!(!session.machine().rdp_output_pending());
         assert!(session.snapshot().is_none());
+        assert!(session.encoded_snapshot_parts().is_none());
 
         session.restore(&checkpoint).unwrap();
         assert_eq!(
@@ -2577,6 +2582,7 @@ mod rendered {
         );
         assert!(session.machine().rdp_output_pending());
         assert!(session.snapshot().is_none());
+        assert!(session.encoded_snapshot_parts().is_none());
     }
 
     #[test]

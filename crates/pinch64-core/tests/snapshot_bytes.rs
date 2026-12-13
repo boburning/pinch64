@@ -35,7 +35,11 @@ fn every_checkpoint_of_a_boot_continues_through_its_bytes() {
     let mut machine = Machine::start_cartridge_ipl3(aplib_cartridge()).unwrap();
     let mut checkpoints = 0;
     loop {
-        let bytes = machine.snapshot().to_bytes();
+        let bytes = machine.snapshot_bytes();
+        assert!(
+            bytes == machine.snapshot().to_bytes(),
+            "checkpoint {checkpoints}"
+        );
         let mut restored = Machine::start_cartridge_ipl3(aplib_cartridge()).unwrap();
         let decoded = Snapshot::from_bytes(&bytes, &restored).unwrap();
         assert_eq!(decoded.to_bytes(), bytes, "checkpoint {checkpoints}");

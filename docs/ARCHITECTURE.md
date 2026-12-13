@@ -2569,9 +2569,11 @@ encode every frame. The payload is serialized in place after the header.
 The payload is every snapshot field in Serde's derived layout, encoded by
 Postcard, except the shared ROM, the PIF ROM, Transfer Pak Game Boy ROMs (named
 by their digests), the AI's memoized sample deadline, the RI chip decode and
-the TLB's recent lookups. A crate-private
-remote derive keeps the snapshot's encoding out of the public API; small value
-types inside it, such as addresses, CPU observations and controller state,
+the TLB's recent lookups. A private state type keeps the snapshot's Serde
+implementation out of the public API. `Machine::snapshot_bytes` borrows RDRAM
+and its hidden bits during encoding. It uses the same field list and yields
+the same bytes as an owned checkpoint. Small value types inside the state,
+such as addresses, CPU observations and controller state,
 expose their Serde derives. The layout follows
 the Rust types, so bytes from any other core build are refused as
 incompatible rather than reinterpreted; they are pre-release states, not a
