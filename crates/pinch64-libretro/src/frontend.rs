@@ -468,7 +468,7 @@ pub(crate) struct Cartridge {
     /// here. Mounted cards stay authoritative in the machine.
     removed_after_restore: Option<[Option<Card>; PORTS]>,
     protect_saves: bool,
-    /// The first run, reset or successful restore has settled the initial media.
+    /// The first executing run or successful restore has settled the initial media.
     started: bool,
     /// Effective slots, independent of requested options during a swap.
     pak: [PakChoice; PORTS],
@@ -719,7 +719,9 @@ impl Cartridge {
             presentation.invalidate();
         }
         if !self.started {
-            self.start(Some(choices));
+            // Reset selects accessories now, but the frontend may still
+            // finish loading its files before the first executing run.
+            self.adopt_memory(Some(choices));
             return;
         }
         if let Some(removed) = &mut self.removed_after_restore {
@@ -757,11 +759,6 @@ impl Cartridge {
         self.initial_renderer
             .take()
             .is_none_or(|renderer| self.session.attach_renderer(renderer))
-    }
-
-    fn start(&mut self, reset: Option<[PakChoice; PORTS]>) {
-        self.adopt_memory(reset);
-        self.started = true;
     }
 
     /// Adopt frontend memory before the first field. A reset before that
@@ -1499,7 +1496,8 @@ pub unsafe extern "C" fn retro_run() {
             }
             Some(Content::Cartridge(cartridge)) => {
                 if !cartridge.started {
-                    cartridge.start(None);
+                    cartridge.adopt_memory(None);
+                    cartridge.started = true;
                 }
                 #[cfg(feature = "rdp")]
                 {
