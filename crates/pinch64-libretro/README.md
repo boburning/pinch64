@@ -30,6 +30,10 @@ even after you install the file. With RetroArch closed, create an empty file
 named `core_info.refresh` in **Core Info** (no `.txt` suffix). RetroArch
 1.20.0 rebuilds the cache and removes the marker on startup.
 
+A reproducible Linux zip with the core, its info file, license texts and a
+build manifest comes from [tools/package](../../tools/package/README.md); its
+`.so` installs the same way.
+
 Restart RetroArch and select **Load Core → Nintendo - Nintendo 64 (Pinch64)**.
 The info file identifies the system as `nintendo_64`. Without it, querying
 `GET_STATUS` during play crashed Linux RetroArch 1.20.0 in a clean profile.

@@ -1,0 +1,93 @@
+# Packages
+
+`libretro.py` builds the Linux x86-64 libretro cartridge core
+(`pinch64-libretro --features rdp`) from a committed revision and writes a zip
+archive. Two builds of the same revision with the same toolchain produce
+identical bytes, whatever directories the checkout and the Cargo target are
+in. The script publishes nothing. Part of [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
+
+```bash
+python3 -I tools/package/libretro.py --out /tmp/pinch64-package --verify
+```
+
+It needs Python 3.9 or later, the pinned toolchain from `rust-toolchain.toml`,
+the host C and C++ compiler (`build-essential`), `git`, GNU `tar` and
+binutils (`objdump`, `ld`). The
+paraLLEl-RDP submodule must be initialized in the main checkout. The build is
+offline once the Cargo registry holds the locked crates.
+
+## What it does
+
+1. Uses a temporary detached worktree of `--revision` (default `HEAD`) and
+   fills in the submodule at its pinned commit with `git archive`.
+   Uncommitted changes are not packaged, hooks do not run, and the
+   repository's configuration is not changed.
+2. Builds with `cargo build --locked --release --target x86_64-unknown-linux-gnu`.
+   Rust panic locations and the native sources' `__FILE__` strings would embed
+   the build's absolute paths, so `--remap-path-prefix` and
+   `-ffile-prefix-map` map the checkout to `/pinch64`, the target directory
+   to `/target` and Cargo home to `/cargo`. `SOURCE_DATE_EPOCH` is the commit
+   time and `LC_ALL` is `C`. The script drops environment variables that would
+   change the build: `RUSTC`, `RUSTFLAGS`, compiler wrappers,
+   `RUSTUP_TOOLCHAIN`, `RUSTC_BOOTSTRAP`, `CARGO_UNSTABLE_*`,
+   `CARGO_PROFILE_*`, `CARGO_BUILD_*`, `CARGO_TARGET_*`, `CARGO_INCREMENTAL`,
+   `CRATE_CC_NO_DEFAULTS` and every `CFLAGS`/`CXXFLAGS`/`CPPFLAGS`/`LDFLAGS`
+   variant. It does not neutralize Cargo configuration files outside the
+   checkout, such as `~/.cargo/config.toml`.
+3. Writes the archive `pinch64_libretro-<commit>-linux-x86_64.zip`. Its entries
+   are sorted, dated at the commit time and have fixed permissions. It
+   contains:
+   - `pinch64_libretro.so` and `pinch64_libretro.info`;
+   - `COPYING.md`, the copyright and later-version grant, and `COPYING`, the
+     GPL-3.0 text;
+   - `THIRD_PARTY.md` and `licenses/`: every crate linked into the core
+     (`cargo tree -e normal,no-proc-macro` for the core and its features), the
+     bundled native sources (paraLLEl-RDP, Granite, Vulkan-Headers, the shader
+     bank's SPIRV-Tools build, Volk) and the Rust standard library, each with
+     its license texts, and the source of each: the Pinch64 commit, the
+     paraLLEl-RDP export commit and crates.io. Proc-macro crates run in the
+     compiler and are not listed;
+   - `MANIFEST.json`: the commit, the paraLLEl-RDP export commit, the
+     `rustc`, `cargo`, C, C++, `ld`, Python and zlib versions, the build
+     command, every file's
+     SHA-256, any crate without a license text in its package, and the
+     runtime floor. The runtime floor is the shared libraries the core needs
+     and the newest `GLIBC`, `GLIBCXX`, `CXXABI` and `GCC` symbol versions it
+     uses.
+4. With `--verify`, repeats the build under other checkout and target
+   directory names and fails unless the second archive is byte-identical.
+   Cargo home is mapped but stays the same in both builds.
+
+It prints the archive's SHA-256 and the core's. The core's digest is the
+stable identity of a build. The archive's also depends on the zlib version
+and on the tool versions that `MANIFEST.json` records.
+Exit status is 0 on success, 1 when a step fails or the builds differ, and 2
+for a usage error.
+
+The parsing and archive steps have unit tests:
+`python3 -I -B -m unittest discover -s tools/package`.
+
+## Scope and limits
+
+- A package built on Ubuntu 24.04 needs glibc 2.38 and `GLIBCXX_3.4.30`
+  (GCC 13's libstdc++). An older distribution needs a package built on that
+  distribution or in a matching container. `MANIFEST.json` records the floor
+  of each build.
+- The C and C++ compiler comes from the host and is recorded, not pinned.
+  Byte-identical results across machines need the same compiler and the same
+  toolchain.
+- The core loads the system Vulkan loader at run time and links the system C
+  and C++ runtimes dynamically. They are not part of the package.
+- Before publishing a package: attach the corresponding source (a source
+  archive of the commit with the paraLLEl-RDP export and `cargo vendor`
+  output) instead of relying only on the links in `THIRD_PARTY.md`, decide
+  whether to keep separate debug symbols, and add an SBOM if a distribution
+  channel needs one.
+- On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, binutils 2.42,
+  Rust 1.100.1), two builds in different directories were byte-identical
+  (core SHA-256 `aaae61d5…87b76b` at `cf52cbc` and later script revisions).
+  RetroArch 1.18 loaded the packaged core and drew the same final frame as an
+  ordinary release build.
+  Windows, macOS, Android and the Qt player have no package yet. No package
+  has been installed and played through the release workflow that #41
+  requires.
