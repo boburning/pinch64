@@ -56,7 +56,7 @@ pub use pinch64_rdp::{
 pub use ports::PortPresence;
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use storage::lock_save_target;
 pub use storage::{
     SaveHistory, SaveLock, WriteStateError, check_output_paths, create_owned_state, output_aliases,

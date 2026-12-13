@@ -133,6 +133,8 @@ struct SaveTarget {
     matches_baseline: bool,
     #[cfg(target_os = "linux")]
     _lock: host::SaveLock,
+    #[cfg(windows)]
+    _lock: std::fs::File,
 }
 
 impl<'a> SaveFile<'a> {
@@ -172,7 +174,19 @@ impl<'a> SaveFile<'a> {
     fn target(&mut self, path: &'a Path) -> Result<SaveTarget, String> {
         loop {
             let target = self.diverted.clone().unwrap_or_else(|| path.to_path_buf());
-            #[cfg(target_os = "linux")]
+            // Reserve the directory write_state will actually replace in.
+            // A dangling link must stay pending: its referent could appear
+            // in another directory between comparison and publication.
+            #[cfg(windows)]
+            let target = match std::fs::symlink_metadata(&target) {
+                Ok(metadata) if metadata.is_symlink() => std::fs::canonicalize(&target)
+                    .map_err(|e| format!("cannot resolve {}: {e}", target.display()))?,
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("cannot inspect {}: {e}", target.display()));
+                }
+                _ => target,
+            };
+            #[cfg(any(target_os = "linux", windows))]
             let lock = host::lock_save_target(&target).map_err(|error| {
                 format!(
                     "cannot write the {} to {}: cannot lock destination: {error}",
@@ -196,7 +210,7 @@ impl<'a> SaveFile<'a> {
                 return Ok(SaveTarget {
                     path: target,
                     matches_baseline: current == SaveComparison::Same || self.on_disk.is_none(),
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", windows))]
                     _lock: lock,
                 });
             }
@@ -1685,6 +1699,50 @@ mod tests {
             SaveComparison::Changed
         );
         assert_eq!(file.stream_position().unwrap(), 0);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn overlapping_save_writers_preserve_the_first_publication() {
+        let dir = std::env::temp_dir().join(format!("pinch64-save-writers-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+
+        for (name, baseline) in [("missing.sav", None), ("existing.sav", Some(b"boot"))] {
+            let path = dir.join(name);
+            if let Some(bytes) = baseline {
+                std::fs::write(&path, bytes).unwrap();
+            }
+            let session = || {
+                SaveFile::new(
+                    "save",
+                    "save",
+                    "--save",
+                    Some(&path),
+                    baseline.map(|bytes| bytes.to_vec()),
+                    None,
+                )
+            };
+            let (mut first, mut second) = (session(), session());
+            let target = first.target(&path).unwrap();
+            assert_eq!(target.path, path);
+            assert!(target.matches_baseline);
+
+            let error = second.sync(Some(b"next"), false).unwrap_err();
+            assert!(error.contains("cannot lock destination"), "{name}: {error}");
+            assert!(second.diverted.is_none());
+
+            write_state(&target.path, b"kept").unwrap();
+            drop(target);
+            let conflict = path.with_added_extension("conflict");
+            assert!(!conflict.exists());
+
+            second.sync(Some(b"next"), false).unwrap();
+            assert_eq!(second.diverted.as_deref(), Some(conflict.as_path()));
+            assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+            assert_eq!(std::fs::read(&conflict).unwrap(), b"next");
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

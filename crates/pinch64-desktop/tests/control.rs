@@ -2110,7 +2110,8 @@ fn a_save_replaced_with_a_fifo_is_left_in_place_until_retry() {
     desktop.quit(&mut client);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(windows, ignore = "requires Windows symbolic link creation privileges")]
 #[test]
 fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
     let dir = out_dir("desktop-control-contested");
@@ -2119,7 +2120,10 @@ fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
     let save = other.join("game.sav");
     let link = dir.join("linked.sav");
     std::fs::write(&save, [0xff; 32 * 1024]).unwrap();
+    #[cfg(target_os = "linux")]
     std::os::unix::fs::symlink(&save, &link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&save, &link).unwrap();
     let desktop = Desktop::launch(
         &dir,
         "saving",
@@ -2128,10 +2132,17 @@ fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
     );
     let (mut client, _) = desktop.client();
 
-    // Another writer holds the destination inode across its final
+    // Losing the referent after boot must not replace the link itself.
+    std::fs::remove_file(&save).unwrap();
+    let step = client.step(1);
+    assert!(step["files"][0]["error"].is_string(), "{step}");
+    assert!(link.is_symlink());
+    assert!(!save.exists());
+    std::fs::write(&save, [0xff; 32 * 1024]).unwrap();
+
+    // Another writer holds the destination reservation across its final
     // comparison and replacement. The control session must remain responsive.
-    let writer = std::fs::File::open(&save).unwrap();
-    writer.try_lock().unwrap();
+    let writer = pinch64_host::lock_save_target(&save).unwrap();
     let step = client.step(1);
     assert!(step["files"][0]["error"].is_string(), "{step}");
     assert_eq!(step["files"][0]["conflict"], Value::Null);
@@ -2141,9 +2152,8 @@ fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
     drop(writer);
 
     // Diversion must acquire the new directory, too.
-    let second = std::fs::File::open(&dir).unwrap();
-    second.try_lock().unwrap();
     let conflict = link.with_added_extension("conflict");
+    let second = pinch64_host::lock_save_target(&conflict).unwrap();
     let step = client.step(1);
     assert!(step["files"][0]["error"].is_string(), "{step}");
     assert_eq!(step["files"][0]["conflict"], conflict.to_str().unwrap());

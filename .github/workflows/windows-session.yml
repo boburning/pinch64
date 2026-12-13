@@ -27,6 +27,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          submodules: true
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Record the Rust host and compiler
@@ -45,3 +46,18 @@ jobs:
         run: >-
           cargo test --locked -p pinch64-desktop --features native-cpu
           --test cartridge --test control
+      - name: Exercise overlapping SDL save writers
+        run: >-
+          cargo test --locked -p pinch64-desktop --features native-cpu
+          --bin pinch64-desktop overlapping_save_writers_preserve_the_first_publication
+      - name: Check Qt profile save conflicts without the Qt SDK
+        run: >-
+          cargo test --locked -p pinch64-qt --features player --lib
+          progress::tests::conflicts
+      - name: Exercise a save linked across directories
+        env:
+          SDL_RENDER_DRIVER: software
+        run: >-
+          cargo test --locked -p pinch64-desktop --features native-cpu
+          --test control a_contested_save_rechecks_the_winning_bytes_before_retrying
+          -- --ignored
