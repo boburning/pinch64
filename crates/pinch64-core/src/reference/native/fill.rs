@@ -9,18 +9,68 @@ enum Width {
     Doubleword = 8,
 }
 
-/// One invariant store before a pointer increment in the slot.
+/// Contiguous invariant stores followed by a pointer increment.
 /// Generated code computes the exact iteration count and all register effects.
 /// The caller commits just that prefix of the destination before returning.
 pub(super) struct Fill {
     base: usize,
     source: Operand,
     width: Width,
+    pub(super) stores: u32,
 }
 
 impl Fill {
     pub(super) fn extract(ops: &mut Vec<IntegerOp>) -> Option<Self> {
         let (slot, body) = ops.split_last()?;
+        if matches!(slot.0, Action::Write { output: 0, .. }) {
+            // Unrolled word fills advance before testing the backedge.
+            // Keep the increment and the inert slot in generated code.
+            let (increment, stores) = body.split_last()?;
+            let Action::Write {
+                output: base,
+                expression:
+                    Expression::Binary(
+                        Binary::WordAdd,
+                        Operand::Register(input),
+                        Operand::Constant(step),
+                    ),
+            } = increment.0
+            else {
+                return None;
+            };
+            let count = stores.len() as u32;
+            if base != input || step != u64::from(count) * 4 {
+                return None;
+            }
+            let Action::Store { source, .. } = stores.first()?.0 else {
+                return None;
+            };
+            // Commit reads the source after the final pointer update.
+            if source == Operand::Register(base) {
+                return None;
+            }
+            for (i, op) in stores.iter().enumerate() {
+                let Action::Store {
+                    base: Operand::Register(pointer),
+                    source: value,
+                    displacement,
+                    width: DataWidth::Word,
+                } = op.0
+                else {
+                    return None;
+                };
+                if pointer != base || value != source || displacement != i as i16 * 4 {
+                    return None;
+                }
+            }
+            ops.drain(..stores.len());
+            return Some(Self {
+                base,
+                source,
+                width: Width::Word,
+                stores: count,
+            });
+        }
         let (base, step) = match slot.0 {
             Action::Write {
                 output,
@@ -82,6 +132,7 @@ impl Fill {
             base,
             source,
             width,
+            stores: 1,
         })
     }
 
@@ -90,7 +141,7 @@ impl Fill {
             Width::Word => &mut stats.writes,
             Width::Doubleword => &mut stats.doubleword_writes,
         };
-        *counter += u64::from(iterations);
+        *counter += u64::from(iterations) * u64::from(self.stores);
     }
 
     pub(super) fn destination(&self, machine: &Machine, limit: u32) -> Option<(usize, u32)> {
@@ -105,15 +156,19 @@ impl Fill {
         }
         // Stay in a single 4 KiB page. KSEG1 bypasses both caches and
         // translation, and ADDIU preserves its sign extension throughout.
-        let count = limit.min((4096 - (physical.0 & 4095)) / self.width as u32);
-        let range = machine.rdram_range(physical, count as usize * self.width as usize)?;
+        let stride = self.width as u32 * self.stores;
+        let count = limit.min((4096 - (physical.0 & 4095)) / stride);
+        if count == 0 {
+            return None;
+        }
+        let range = machine.rdram_range(physical, (count * stride) as usize)?;
         Some((range.start, count))
     }
 
     pub(super) fn commit(&self, machine: &mut Machine, start: usize, iterations: u32) {
         // Native execution publishes pending RDP output before entry.
         // No other CPU access or device can observe an intermediate store.
-        let range = start..start + iterations as usize * self.width as usize;
+        let range = start..start + (iterations * self.stores) as usize * self.width as usize;
         let value = self.source.evaluate(&machine.cpu.gpr);
         let bytes = &mut machine.ram[range.clone()];
         match self.width {

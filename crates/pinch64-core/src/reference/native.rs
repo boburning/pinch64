@@ -271,10 +271,10 @@ impl Machine {
         let mut stalls = 0;
         let progress = match &region.data {
             RegionData::Fill(fill) => {
-                // The store precedes the branch, so every admitted iteration
+                // All stores precede the branch, so every admitted iteration
                 // pays the entire interlock before reaching its next edge.
                 let cost = if self.cpu_stall.is_some() {
-                    u64::from(crate::cpu_stall::UNCACHED_ACCESS)
+                    u64::from(crate::cpu_stall::UNCACHED_ACCESS) * u64::from(fill.stores)
                 } else {
                     0
                 };

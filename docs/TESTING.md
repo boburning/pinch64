@@ -848,8 +848,11 @@ aligned words in one cached line. For a linear fill, a loop can instead store
 one invariant word or doubleword to uncached KSEG1 RDRAM and advance the
 pointer by the store width in the branch slot. A four-byte ADDI is safe
 only under the same destination guard, including on the final iteration.
-Generated code computes the register effects and
-iteration count. The native runner writes the completed prefix, including
+An unrolled word fill can also store the same value at consecutive
+four-byte offsets starting at zero, then advance the pointer by the full
+span before the branch with an inert slot. Charge each store separately.
+Leave any iteration that straddles a page or deadline to ordinary execution.
+Generated code computes the register effects and iteration count. The native runner writes the completed prefix, including
 hidden bits, within one page. Headless counts these stores in `native_retired`
 and reports them by width in `word_writes` and `doubleword_writes`.
 Stall ticks advance guest time without adding retirements. Check a
