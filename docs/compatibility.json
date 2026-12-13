@@ -321,6 +321,44 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7670075379"
           ],
           "compared_with": "strikers-restart"
+        },
+        {
+          "id": "strikers-highpri-timeout",
+          "origin": "project",
+          "build": "a93d4dac9dc56645ba6154409e463109c442e8ec",
+          "host": "Linux x86-64, release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, Auto expansion, fresh EEPROM, four connected joypads with Rumble Paks. Only port 1 sends input through team selection.",
+          "scenario": "Choose Quick Match and accept both teams. In retro_run calls, wait 860, Start 8, wait 90, A 8, wait 80, A 6, wait 170, A 10, wait 173.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "The stadium menu did not appear. Audio stopped at 1,059,035 stereo frames. At call 1405 the guest reported a 200 ms rspq_highpri_sync timeout in rsp_mixer. A traced replay showed the RSP consuming the queued clear before the CPU raised the request, then re-entering an empty high-priority queue and sleeping with SP_STATUS 0x3403.",
+          "limits": "The order matches a race fixed upstream in libdragon. The exact SDK build and console behavior for this release are unverified. Other input timings can progress.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7673754626",
+            "https://github.com/DragonMinded/libdragon/pull/952"
+          ]
+        },
+        {
+          "id": "strikers-team-assignment",
+          "origin": "project",
+          "build": "a93d4dac9dc56645ba6154409e463109c442e8ec",
+          "host": "Linux x86-64, release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, Auto expansion, fresh EEPROM, four connected joypads with Rumble Paks. Only port 1 sends input through team selection.",
+          "scenario": "Repeat Quick Match. Wait 877 calls, Start 9, wait 85, A 10, wait 88, A 10, wait 155, A 10, wait 181. Accept Random with A for 10 calls and wait 168. Save state before joining players.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Changing input timing reached Choose Stadium at call 1425 and Team Assign at 1603. Players 2–4 joined together with Start. Only their ports requested strong vibration at 1606 and a stop at 1613. After restore, pressing Start only on controller 3 joined only player 3 and repeated the pulse on that port alone.",
+          "limits": "Menu inputs and libretro callbacks only. No physical feedback, frontend device mapping or sustained gameplay qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7673791438"
+          ],
+          "compared_with": "strikers-highpri-timeout"
         }
       ]
     },
