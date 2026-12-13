@@ -86,19 +86,19 @@ const PROTECT_SAVES: &CStr = c"pinch64_protect_saves";
 const OPTIONS: [(&CStr, &CStr); PORTS + 2] = [
     (
         c"pinch64_pak1",
-        c"Controller 1 Pak (remove via none); memory|rumble|none",
+        c"Controller 1 Pak (auto on reset, remove via none); memory|rumble|none|auto",
     ),
     (
         c"pinch64_pak2",
-        c"Controller 2 Pak (remove via none); none|memory|rumble",
+        c"Controller 2 Pak (auto on reset, remove via none); none|memory|rumble|auto",
     ),
     (
         c"pinch64_pak3",
-        c"Controller 3 Pak (remove via none); none|memory|rumble",
+        c"Controller 3 Pak (auto on reset, remove via none); none|memory|rumble|auto",
     ),
     (
         c"pinch64_pak4",
-        c"Controller 4 Pak (remove via none); none|memory|rumble",
+        c"Controller 4 Pak (auto on reset, remove via none); none|memory|rumble|auto",
     ),
     (
         EXPANSION_PAK,
@@ -269,34 +269,69 @@ enum PakChoice {
     Transfer,
 }
 
-impl PakChoice {
-    /// The frontend's current choice for each controller.
-    fn all(environment: sys::retro_environment_t) -> [Self; PORTS] {
-        std::array::from_fn(|port| Self::current(environment, port))
+/// Only a boot or reset resolves Auto. Live swaps require an explicit
+/// accessory or explicit removal, even on an unrecognized image.
+#[derive(Clone, Copy)]
+enum PakRequest {
+    Auto,
+    Manual(PakChoice),
+}
+
+impl PakRequest {
+    fn resolve(requests: [Self; PORTS], digest: [u8; 32]) -> [PakChoice; PORTS] {
+        let automatic = host::AutoPak::for_cartridge(digest);
+        std::array::from_fn(|port| match requests[port] {
+            Self::Manual(choice) => choice,
+            Self::Auto => match automatic[port] {
+                host::AutoPak::Empty => PakChoice::Empty,
+                host::AutoPak::OptionalRumble => PakChoice::Rumble,
+            },
+        })
+    }
+
+    fn report(requests: [Self; PORTS], choices: [PakChoice; PORTS]) {
+        for (port, request) in requests.into_iter().enumerate() {
+            if !matches!(request, Self::Auto) {
+                continue;
+            }
+            let reason = match choices[port] {
+                PakChoice::Rumble => "optional Rumble Pak verified for this revision",
+                PakChoice::Empty => "no verified Pak recommendation, leaving slot empty",
+                PakChoice::Transfer | PakChoice::Memory => continue,
+            };
+            let message = std::ffi::CString::new(format!(
+                "Pinch64: controller {} Pak auto, {reason}\n",
+                port + 1
+            ))
+            .expect("static reason has no NUL");
+            let log = callbacks().log;
+            log_line(log, sys::retro_log_level::RETRO_LOG_INFO, &message);
+        }
     }
 
     /// The frontend's current choice for controller `port + 1`; the default
     /// when it offers no value.
     fn current(environment: sys::retro_environment_t, port: usize) -> Self {
-        Self::requested(environment, port).unwrap_or(if port == 0 {
-            Self::Memory
+        Self::requested(environment, port).unwrap_or(Self::Manual(if port == 0 {
+            PakChoice::Memory
         } else {
-            Self::Empty
-        })
+            PakChoice::Empty
+        }))
     }
 
     // Missing or malformed replies cannot authorize live removal.
     fn requested(environment: sys::retro_environment_t, port: usize) -> Option<Self> {
         option(environment, OPTIONS[port].0, |value| match value {
-            b"memory" => Some(Self::Memory),
-            b"rumble" => Some(Self::Rumble),
-            b"none" => Some(Self::Empty),
+            b"auto" => Some(Self::Auto),
+            b"memory" => Some(Self::Manual(PakChoice::Memory)),
+            b"rumble" => Some(Self::Manual(PakChoice::Rumble)),
+            b"none" => Some(Self::Manual(PakChoice::Empty)),
             _ => None,
         })
         .flatten()
     }
 
-    fn updates(environment: sys::retro_environment_t) -> Option<[Option<Self>; PORTS]> {
+    fn updates(environment: sys::retro_environment_t) -> Option<[Option<PakChoice>; PORTS]> {
         let query = environment?;
         let mut changed = false;
         // SAFETY: writable bool per libretro.h. No locks held across callbacks.
@@ -306,8 +341,12 @@ impl PakChoice {
                 (&raw mut changed).cast(),
             )
         };
-        (supported && changed)
-            .then(|| std::array::from_fn(|port| Self::requested(environment, port)))
+        (supported && changed).then(|| {
+            std::array::from_fn(|port| match Self::requested(environment, port) {
+                Some(Self::Manual(choice)) => Some(choice),
+                Some(Self::Auto) | None => None,
+            })
+        })
     }
 }
 
@@ -1410,7 +1449,8 @@ pub unsafe extern "C" fn retro_set_controller_port_device(port: c_uint, device: 
 pub unsafe extern "C" fn retro_reset() {
     // Option reads and motor stops can replace the environment. Copy
     // it out of its lock afresh for each query and the later warning.
-    let choice = std::array::from_fn(|port| PakChoice::current(environment(), port));
+    let requests = std::array::from_fn(|port| PakRequest::current(environment(), port));
+    let mut resolved = None;
     let (rumble, interrupted) = {
         let mut state = frontend();
         // A halt already warned about losing the pending operation.
@@ -1427,7 +1467,9 @@ pub unsafe extern "C" fn retro_reset() {
                 // Autosave may read frontend memory here. Any restored
                 // progress still awaiting publication must wait for retro_run.
                 // A new Pak choice applies here, as with the console off.
-                cartridge.reset(choice);
+                let choices = PakRequest::resolve(requests, cartridge.session.cartridge_sha256());
+                cartridge.reset(choices);
+                resolved = Some(cartridge.pak);
                 cartridge.rumble_change(false)
             }
             None => return,
@@ -1438,6 +1480,9 @@ pub unsafe extern "C" fn retro_reset() {
     };
     let set_rumble = callbacks().rumble;
     set_rumbles(set_rumble, rumble);
+    if let Some(choices) = resolved {
+        PakRequest::report(requests, choices);
+    }
     if interrupted && let Some(environment) = environment() {
         notify_warning(
             environment,
@@ -1475,7 +1520,7 @@ pub unsafe extern "C" fn retro_run() {
         current = *callbacks();
     }
     let outputs = requested_outputs(current.environment);
-    let updated_paks = PakChoice::updates(current.environment);
+    let updated_paks = PakRequest::updates(current.environment);
     #[cfg(feature = "rdp")]
     let mut renderer_refused = false;
     let mut pak_notice = None;
@@ -2464,22 +2509,10 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         )
     };
     callbacks().rumble = rumble.set_rumble_state.filter(|_| offered);
-    let mut choice = PakChoice::all(Some(environment));
-    if game_boy.is_some() {
-        choice[0] = PakChoice::Transfer;
-    }
+    let mut resolved_paks = None;
     let missing_expansion;
     let content = if cartridge {
-        // Match the initial save RAM so a new card needs no second boot.
-        let accessory = match choice[0] {
-            PakChoice::Memory => Some(Accessory::ControllerPak(fresh_card(0))),
-            PakChoice::Rumble => Some(Accessory::RumblePak),
-            PakChoice::Empty => None,
-            // A new cartridge until the frontend loads its save.
-            PakChoice::Transfer => game_boy
-                .as_ref()
-                .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
-        };
+        let requests = std::array::from_fn(|port| PakRequest::current(Some(environment), port));
         let requested = option(Some(environment), EXPANSION_PAK, |value| match value {
             b"enabled" => Some(true),
             b"disabled" => Some(false),
@@ -2494,6 +2527,21 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 ));
                 return false;
             }
+        };
+        let mut choice = PakRequest::resolve(requests, image.sha256());
+        if game_boy.is_some() {
+            choice[0] = PakChoice::Transfer;
+        }
+        resolved_paks = Some((requests, choice));
+        // Match the initial save RAM so a new card needs no second boot.
+        let accessory = match choice[0] {
+            PakChoice::Memory => Some(Accessory::ControllerPak(fresh_card(0))),
+            PakChoice::Rumble => Some(Accessory::RumblePak),
+            PakChoice::Empty => None,
+            // A new cartridge until the frontend loads its save.
+            PakChoice::Transfer => game_boy
+                .as_ref()
+                .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
         };
         let (hardware, conflict) = launch_hardware(&image, requested);
         missing_expansion = conflict;
@@ -2554,6 +2602,9 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             announce_max(max);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
             drop(state);
+            if let Some((requests, choices)) = resolved_paks {
+                PakRequest::report(requests, choices);
+            }
             if let Some(report) = save_board_report {
                 log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &report);
             }
@@ -2740,6 +2791,24 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn auto_resolves_each_port_without_replacing_manual_choices() {
+        use PakChoice::{Empty, Memory, Rumble};
+        use PakRequest::{Auto, Manual};
+        let digest = "b1b8475b0b3d7ee0f9f554f1818305d347ebb0e5453918c0801d7788bf7b1185";
+        let sha256 =
+            std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
+        let requests = [Manual(Memory), Auto, Manual(Empty), Auto];
+        assert_eq!(
+            PakRequest::resolve(requests, sha256),
+            [Memory, Rumble, Empty, Rumble]
+        );
+        assert_eq!(
+            PakRequest::resolve(requests, [0; 32]),
+            [Memory, Empty, Empty, Empty]
+        );
+    }
 
     /// The M1 diagnostic: it programs the AI, so a run announces the guest
     /// audio rate through `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`.

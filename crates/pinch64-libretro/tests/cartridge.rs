@@ -2329,19 +2329,23 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
         [
             (
                 "pinch64_pak1".to_owned(),
-                "Controller 1 Pak (remove via none); memory|rumble|none".to_owned()
+                "Controller 1 Pak (auto on reset, remove via none); memory|rumble|none|auto"
+                    .to_owned()
             ),
             (
                 "pinch64_pak2".to_owned(),
-                "Controller 2 Pak (remove via none); none|memory|rumble".to_owned()
+                "Controller 2 Pak (auto on reset, remove via none); none|memory|rumble|auto"
+                    .to_owned()
             ),
             (
                 "pinch64_pak3".to_owned(),
-                "Controller 3 Pak (remove via none); none|memory|rumble".to_owned()
+                "Controller 3 Pak (auto on reset, remove via none); none|memory|rumble|auto"
+                    .to_owned()
             ),
             (
                 "pinch64_pak4".to_owned(),
-                "Controller 4 Pak (remove via none); none|memory|rumble".to_owned()
+                "Controller 4 Pak (auto on reset, remove via none); none|memory|rumble|auto"
+                    .to_owned()
             ),
             (
                 "pinch64_expansion_pak".to_owned(),
@@ -2416,6 +2420,9 @@ fn live_pak_changes_require_explicit_removal_and_retry_a_refused_motor_stop() {
         accepts_legacy: true,
         ..MessageFrontend::default()
     });
+    change_option(0, c"auto");
+    core.0.run(1);
+    assert_eq!(rumble_calls(), [ON]);
     change_option(0, c"unknown");
     core.0.run(1);
     assert!(
@@ -2633,6 +2640,21 @@ fn disconnecting_port_1_keeps_its_frontend_pak_bytes() {
     core.reset();
     core.run(RUNS);
     assert_eq!(block_starts(&mut core), [6, 6, 7, 8]);
+}
+
+#[test]
+fn auto_on_an_unknown_revision_leaves_the_card_unmounted_and_intact() {
+    let mut core = load_with_pak(Some(c"auto"), &pak_counter());
+    core.0.save_ram()[PAK_COUNTER] = 41;
+    core.0.run(RUNS);
+    assert_eq!(core.0.save_ram()[PAK_COUNTER], 41);
+
+    for (option, expected) in [(c"memory", 42), (c"auto", 42), (c"memory", 43)] {
+        PAK_OPTION.lock().unwrap()[0] = Some(option);
+        core.0.reset();
+        core.0.run(RUNS);
+        assert_eq!(core.0.save_ram()[PAK_COUNTER], expected);
+    }
 }
 
 #[test]
