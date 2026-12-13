@@ -142,6 +142,7 @@ private slots:
     void declaredExpansionPak();
     void titlePorts();
     void titleCardBinding();
+    void unreadableTitleCardBinding();
     void unsupportedSetupPaks();
     void refuseUnmatchedSave_data();
     void refuseUnmatchedSave();
@@ -597,6 +598,90 @@ void Workflow::titleCardBinding()
     QCOMPARE(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files), QStringList{cardName});
     QVERIFY(card.open(QIODevice::ReadOnly));
     QCOMPARE(card.readAll(), original);
+}
+
+void Workflow::unreadableTitleCardBinding()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+    const auto readBytes = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto fixturePath = QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE"));
+    const auto fixture = QUrl::fromLocalFile(fixturePath);
+    const auto rom = readBytes(fixturePath);
+    QVERIFY(!rom.isEmpty());
+    const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256);
+    const auto titlePath = profile.filePath(QStringLiteral("ports-%1.bin").arg(QString::fromLatin1(digest.toHex())));
+    const auto setupPath = profile.filePath(QStringLiteral("setup.bin"));
+    const QDir paks(profile.filePath(QStringLiteral("paks")));
+
+    {
+        PlayerModel setup(profile.path(), {});
+        QVERIFY(setup.ready());
+        setup.setPresence(0, PlayerModel::Connected);
+        setup.setRequestedPak(0, PlayerModel::ControllerPak);
+        setup.saveSetup();
+    }
+    const auto savedSetup = readBytes(setupPath);
+    QVERIFY(!savedSetup.isEmpty());
+    QFile title(titlePath);
+    const QByteArray future = QByteArray("P64PRT\x7f") + digest + QByteArray(8, '\x03');
+    QVERIFY(title.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(title.write(future), future.size());
+    title.close();
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QCOMPARE(player.presence().first(), PlayerModel::Connected);
+    QCOMPARE(player.requestedPaks().first(), PlayerModel::ControllerPak);
+    QCOMPARE(player.sessionPaks(), 0u);
+    player.openPaused(fixture);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!player.problem().isEmpty());
+    const auto report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
+    QCOMPARE(report.value("failure_category").toString(), QStringLiteral("unreadable_card_binding"));
+    QVERIFY(!paks.exists());
+    QCOMPARE(readBytes(titlePath), future);
+    QCOMPARE(readBytes(setupPath), savedSetup);
+
+    player.setRequestedPak(0, PlayerModel::NoPak);
+    player.openPaused(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+    QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
+    QCOMPARE(player.cards().first(), 0);
+    player.endSession();
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!paks.exists());
+    QVERIFY(player.clearControllerOverrides());
+    QCOMPARE(player.requestedPaks().first(), PlayerModel::ControllerPak);
+
+    // Selecting the same Pak as the profile still explicitly chooses card 1.
+    player.setRequestedPak(0, PlayerModel::ControllerPak);
+    QCOMPARE(player.sessionPaks(), 1u);
+    player.openPaused(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+    QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
+    QCOMPARE(player.cards().first(), 1);
+    player.endSession();
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(readBytes(titlePath), future);
+    QCOMPARE(readBytes(setupPath), savedSetup);
+
+    QVERIFY(title.remove());
+    QVERIFY(player.clearControllerOverrides());
+    player.openPaused(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+    QCOMPARE(player.gamePaks().first(), UseProfile);
+    QCOMPARE(player.cards().first(), 1);
+    player.endSession();
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!QFile::exists(titlePath));
+    QVERIFY(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files).isEmpty());
 }
 
 void Workflow::unsupportedSetupPaks()
