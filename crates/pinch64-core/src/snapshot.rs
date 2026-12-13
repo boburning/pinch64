@@ -129,6 +129,12 @@ pub(crate) mod bytes {
         }
     }
 
+    impl Bytes for &[u8] {
+        fn bytes(&self) -> &[u8] {
+            self
+        }
+    }
+
     impl Bytes for Box<[u8]> {
         fn bytes(&self) -> &[u8] {
             self
