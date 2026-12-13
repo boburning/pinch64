@@ -8,6 +8,9 @@
 //! adapter uses, so a digest here describes the canonical machine, not a
 //! separate headless model.
 
+mod paks;
+pub use paks::PakInputs;
+
 use crate::Format;
 use crate::result::{Outcome, hex32, hex64, lower_hex, stop_reason};
 use pinch64_core::{ControllerState, IsViewerOutput, PhysicalAddress};
@@ -75,6 +78,7 @@ pub struct RunOptions<'a> {
     pub save: Option<&'a Path>,
     /// Where to write the save board's committed bytes after the run.
     pub save_out: Option<&'a Path>,
+    pub paks: &'a PakInputs,
     pub hardware: LaunchHardware,
     /// With an IS-Viewer: stop after the request in which this text appears.
     pub until_output: Option<&'a str>,
@@ -254,6 +258,7 @@ enum StartupStage {
     OutputPaths,
     ReadImage,
     ReadSave,
+    ReadPak,
     Boot,
     Input,
     Renderer,
@@ -287,6 +292,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     ]
     .into_iter()
     .flatten()
+    .chain(options.paks.files())
     .collect();
     let outputs: Vec<_> = [
         options.save_out.map(|p| ("--save-out", p)),
@@ -314,19 +320,33 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None => None,
     };
     let save_id = save.as_deref().map(sha256_hex);
-    let mut session = CartridgeSession::boot_with_hardware(bytes, save, options.hardware)
-        .inspect_err(|_| failed(StartupStage::Boot))
-        .map_err(|error| format!("{}: {error}", options.image.display()))?;
-    // A cartridge run cold-boots with no accessory in any controller. A
-    // cartridge clock starts at the core's default time, in guest time only.
+    let mut accessories = options
+        .paks
+        .read()
+        .inspect_err(|_| failed(StartupStage::ReadPak))?;
+    let mut session =
+        CartridgeSession::boot_with_accessory(bytes, save, options.hardware, accessories[0].take())
+            .inspect_err(|_| failed(StartupStage::Boot))
+            .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    for (port, accessory) in accessories.into_iter().enumerate().skip(1) {
+        if accessory.is_some() {
+            assert!(
+                session.set_extra_accessory(port, accessory),
+                "fresh boot has a finished tick"
+            );
+        }
+    }
+    let initial_paks = paks::identities(&session);
+    let [pak, second, third, fourth] = initial_paks.clone();
+    // A cartridge clock starts at the core's default time, in guest time only.
     let mut start = Start::Boot {
         expansion_pak: options.hardware.expansion_pak,
         save: save_id,
         clock: session
             .cartridge_clock()
             .map(|clock| Start::clock_blocks(&clock)),
-        pak: None,
-        ports: Default::default(),
+        pak,
+        ports: [second, third, fourth],
     };
     let script = match options.input {
         Some(path) => Some(
@@ -575,6 +595,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let (kind, detail) = describe_halt(halt);
         (kind, detail, hex64(cpu.pc.0), cpu.time.ticks())
     });
+    let paks = paks::reports(&session, initial_paks);
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -660,6 +681,21 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(cpu) = &native {
                 println!("Engine native: {:?}", cpu.stats());
             }
+            for (port, pak) in (1..).zip(&paks) {
+                match pak {
+                    Some(paks::Report::Controller {
+                        initial_sha256,
+                        final_sha256,
+                        ..
+                    }) => println!(
+                        "Port {port} Controller Pak initial {initial_sha256} final {final_sha256}"
+                    ),
+                    Some(paks::Report::Rumble { motor_on }) => {
+                        println!("Port {port} Rumble Pak motor on: {motor_on}")
+                    }
+                    None => {}
+                }
+            }
             match &save {
                 Some(save) => {
                     println!(
@@ -742,6 +778,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "state_digest": state_digest,
                 "expansion_pak": options.hardware.expansion_pak,
             });
+            if paks.iter().any(Option::is_some) {
+                json["paks"] = serde_json::json!(paks);
+            }
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 json["execution"] = crate::result::native_execution(cpu.stats());

@@ -151,12 +151,14 @@ enum CartridgeAction {
         /// board.
         #[arg(long, value_name = "FILE")]
         save_out: Option<PathBuf>,
+        #[command(flatten)]
+        paks: Box<run::PakInputs>,
         /// Replay this per-field controller script, in the desktop's
         /// `--input` format, for controllers 1–4. Without it every request
         /// holds controller 1 at rest and ports 2–4 empty. A script that
         /// names another cartridge or start, or ends before the last
-        /// request, is refused. A declared boot must match --expansion-pak
-        /// and cannot be combined with --is-viewer. A cartridge clock starts
+        /// request, is refused. A declared boot must match the Expansion Pak, save,
+        /// and controller accessories. It excludes --is-viewer. A cartridge clock starts
         /// at 2000-01-01 unless the boot names one.
         #[arg(long, value_name = "SCRIPT")]
         input: Option<PathBuf>,
@@ -285,6 +287,7 @@ fn main() -> ExitCode {
                     scanout,
                     save,
                     save_out,
+                    paks,
                     expansion_pak,
                     is_viewer,
                     until_output,
@@ -304,6 +307,7 @@ fn main() -> ExitCode {
                     scanout: scanout.as_ref(),
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),
+                    paks: &paks,
                     hardware: pinch64_host::LaunchHardware {
                         expansion_pak,
                         is_viewer,

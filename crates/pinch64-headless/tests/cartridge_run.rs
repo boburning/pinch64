@@ -213,6 +213,7 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     assert_eq!(json["requested_fields"], 3);
     assert_eq!(json["renderer"], Value::Null);
     assert_eq!(json["halt"], Value::Null);
+    assert!(json.get("paks").is_none());
     assert_eq!(
         json["cartridge_sha256"],
         sha256_hex(&green_image()).as_str()
@@ -1672,6 +1673,260 @@ fn an_input_script_for_another_run_is_refused() {
         assert!(stderr.contains(message), "{script}: {stderr}");
         assert!(output.stdout.is_empty(), "{script}");
     }
+}
+
+const PAK_BYTES: usize = 32_768;
+
+/// Joybus frame for one Pak command. Leading zero bytes skip idle ports.
+fn pak_frame(port: usize, command: &[u8], reply_len: usize) -> [u8; 64] {
+    let mut frame = [0; 64];
+    let start = port - 1;
+    frame[start..start + 2].copy_from_slice(&[command.len() as u8, reply_len as u8]);
+    let payload = start + 2;
+    frame[payload..payload + command.len()].copy_from_slice(command);
+    frame[payload + command.len() + reply_len] = 0xfe;
+    frame[63] = 1;
+    frame
+}
+
+fn assert_pak_startup_error(rom: &Path, args: &[&str], stage: &str) -> Output {
+    let (output, report) = run_json(rom, args);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert_eq!(
+        report,
+        serde_json::json!({
+            "format": "pinch64-cartridge-startup",
+            "version": 1,
+            "outcome": "error",
+            "stage": stage,
+            "requests_attempted": 0,
+        }),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+#[test]
+fn a_mixed_pak_replay_uses_the_recorded_ports_and_bytes() {
+    let scratch = Scratch::new("pak-replay");
+    let mut primary = vec![0x49; PAK_BYTES];
+    let marker = b"private-primary-card-contents";
+    primary[..marker.len()].copy_from_slice(marker);
+    let third = vec![0x83; PAK_BYTES];
+    let primary_file = scratch.file("private-primary.pak", &primary);
+    let third_file = scratch.file("private-third.pak", &third);
+    let third_arg = format!("3={}", third_file.display());
+
+    // Command 0x02 reads 32 bytes and its CRC at block 0 (address CRC 0).
+    // Command 0x03 writes 32 bytes; the Rumble Pak's motor is at 0xc000
+    // (address CRC 0x1b, as used by libultra osMotorStart).
+    let read = [0x02, 0, 0];
+    let mut write = [0x5a; 35];
+    write[..3].copy_from_slice(&[0x03, 0, 0]);
+    let mut motor = [1; 35];
+    motor[..3].copy_from_slice(&[0x03, 0xc0, 0x1b]);
+    let frames = [
+        pak_frame(1, &read, 33),
+        pak_frame(3, &read, 33),
+        pak_frame(3, &write, 1),
+        pak_frame(2, &motor, 1),
+    ];
+    const STATUS_FRAME: u32 = 0xc00;
+    const PAK_REPLIES: u32 = STATUS_FRAME + 64;
+    // Query status on all four ports before the Pak commands so each
+    // accessory can finish reporting its insertion.
+    let mut code = vec![0x3c08_a000]; // t0 = uncached RDRAM
+    for (offset, word) in [
+        (0, 0x0103_0000),
+        (4, 0x0000_0103),
+        (8, 0x0000_0000),
+        (12, 0x0103_0000),
+        (16, 0x0000_0103),
+        (20, 0x0000_0000),
+        (24, 0xfe00_0000),
+        (60, 1),
+    ] {
+        code.extend(store(STATUS_FRAME + offset, word));
+    }
+    code.extend(joybus_exchange(STATUS_FRAME, PAK_REPLIES));
+    for offset in [0, 64, 128, 192] {
+        code.extend(joybus_exchange(RDP_LIST + offset, PAK_REPLIES + offset));
+    }
+    code.extend(video());
+    code.extend(IDLE);
+    let words: Vec<u32> = frames
+        .as_flattened()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect();
+    let rom_bytes = image(&code, &words);
+    let rom = scratch.file("paks.z64", &rom_bytes);
+    let primary_sha = sha256_hex(&primary);
+    let third_sha = sha256_hex(&third);
+    let script = format!(
+        "program {}\nstart boot pak {primary_sha} port 2 rumble port 3 pak {third_sha} port 4 rumble\n\
+         0 0x0000 0 0\n0 port 2 0x0000 0 0\n0 port 3 0x0000 0 0\n0 port 4 0x0000 0 0\nend 1\n",
+        sha256_hex(&rom_bytes)
+    );
+    let input = scratch.file("paks.script", script.as_bytes());
+    let primary_reply = format!("{:#x}:32", PAK_REPLIES + 5);
+    let third_reply = format!("{:#x}:32", PAK_REPLIES + 64 + 7);
+    let base = [
+        "--fields",
+        "1",
+        "--input",
+        input.to_str().unwrap(),
+        "--controller-pak",
+        primary_file.to_str().unwrap(),
+        "--port-rumble-pak",
+        "4",
+        "--port-rumble-pak",
+        "2",
+    ];
+    let (output, report) = run_json(
+        &rom,
+        &[
+            base.as_slice(),
+            &[
+                "--port-controller-pak",
+                &third_arg,
+                "--memory",
+                &primary_reply,
+                "--memory",
+                &third_reply,
+            ],
+        ]
+        .concat(),
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["fields"][0]["outcome"], "field");
+    assert_eq!(
+        report["memory"][0]["sha256"],
+        sha256_hex(&primary[..32]).as_str()
+    );
+    assert_eq!(
+        report["memory"][1]["sha256"],
+        sha256_hex(&third[..32]).as_str()
+    );
+    let mut final_third = third.clone();
+    final_third[..32].fill(0x5a);
+    assert_eq!(
+        report["paks"],
+        serde_json::json!([
+            {"kind": "controller", "initial_sha256": primary_sha, "final_sha256": primary_sha, "changed": false},
+            {"kind": "rumble", "motor_on": true},
+            {"kind": "controller", "initial_sha256": third_sha, "final_sha256": sha256_hex(&final_third), "changed": true},
+            {"kind": "rumble", "motor_on": false},
+        ])
+    );
+    let json = String::from_utf8(output.stdout).unwrap();
+    for private in [
+        scratch.0.to_str().unwrap(),
+        "private-primary.pak",
+        "private-third.pak",
+        std::str::from_utf8(marker).unwrap(),
+    ] {
+        assert!(!json.contains(private), "{json}");
+    }
+
+    // Omitting the third Pak or giving it other bytes fails script validation.
+    let wrong = scratch.file("wrong.pak", &primary);
+    let wrong_arg = format!("3={}", wrong.display());
+    for extra in [vec![], vec!["--port-controller-pak", &wrong_arg]] {
+        let args = [base.as_slice(), &extra].concat();
+        let error = assert_pak_startup_error(&rom, &args, "input");
+        let stderr = String::from_utf8_lossy(&error.stderr);
+        assert!(stderr.contains("declares `start boot pak"), "{stderr}");
+    }
+    assert_eq!(std::fs::read(primary_file).unwrap(), primary);
+    assert_eq!(std::fs::read(third_file).unwrap(), third);
+    assert_eq!(std::fs::read(wrong).unwrap(), primary);
+}
+
+#[test]
+fn a_primary_rumble_recording_reports_only_its_own_pak() {
+    let scratch = Scratch::new("primary-rumble-replay");
+    let rom = scratch.file(
+        "rumble.z64",
+        &image(&[video(), IDLE.to_vec()].concat(), &[]),
+    );
+    let input = scratch.file("rumble.script", b"start boot rumble\nend 1\n");
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--rumble-pak",
+            "--input",
+            input.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(
+        report["paks"],
+        serde_json::json!([{"kind": "rumble", "motor_on": false}, null, null, null])
+    );
+}
+
+#[test]
+fn pak_inputs_require_existing_raw_files_and_one_pak_per_port() {
+    let scratch = Scratch::new("refused-paks");
+    let rom = scratch.file("poll.z64", &controller_image());
+    let missing = scratch.0.join("missing.pak");
+    let short = scratch.file("short.pak", &vec![0x75; PAK_BYTES - 1]);
+    let long = scratch.file("long.pak", &vec![0x47; PAK_BYTES + 1]);
+    for path in [&missing, &short, &long] {
+        let output = assert_pak_startup_error(
+            &rom,
+            &["--fields", "1", "--controller-pak", path.to_str().unwrap()],
+            "read_pak",
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(path.to_str().unwrap()), "{stderr}");
+    }
+    assert!(!missing.exists());
+    assert_eq!(std::fs::read(short).unwrap(), vec![0x75; PAK_BYTES - 1]);
+    assert_eq!(std::fs::read(long).unwrap(), vec![0x47; PAK_BYTES + 1]);
+
+    let card = scratch.file("valid.pak", &vec![0; PAK_BYTES]);
+    let port = format!("3={}", card.display());
+    assert_pak_startup_error(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--port-controller-pak",
+            &port,
+            "--port-rumble-pak",
+            "3",
+        ],
+        "read_pak",
+    );
+}
+
+#[test]
+fn cartridge_outputs_cannot_alias_read_only_pak_files() {
+    let scratch = Scratch::new("pak-output-alias");
+    let rom = scratch.file("counter.z64", &sram_counter_image());
+    let contents = vec![0x68; PAK_BYTES];
+    let card = scratch.file("private.pak", &contents);
+    let export = scratch.0.join("export.sav");
+    std::fs::hard_link(&card, &export).unwrap();
+    let port = format!("4={}", card.display());
+    let base = ["--fields", "1", "--port-controller-pak", &port];
+    for extra in [
+        vec!["--save-out", export.to_str().unwrap()],
+        vec!["--render", "--scanout", card.to_str().unwrap()],
+    ] {
+        let args = [base.as_slice(), &extra].concat();
+        assert_pak_startup_error(&rom, &args, "output_paths");
+    }
+    assert_eq!(std::fs::read(card).unwrap(), contents);
+    assert_eq!(std::fs::read(export).unwrap(), contents);
 }
 
 #[test]
