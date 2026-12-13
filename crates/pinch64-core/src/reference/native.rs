@@ -10,9 +10,9 @@ use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, d
 
 const MAX_INSTRUCTIONS: usize = 24;
 const REGION_SLOTS: usize = 32;
-mod bytes;
 mod fill;
 mod leaf;
+mod stream;
 
 /// Process-local generated code for the opt-in CPU diagnostic. No entry points
 /// are serialized, and every call revalidates the live guest view.
@@ -37,6 +37,7 @@ pub struct NativeCpuStats {
     pub reference_retired: u64,
     pub byte_reads: u64,
     pub byte_writes: u64,
+    pub halfword_reads: u64,
     pub halfword_writes: u64,
     pub reads: u64,
     pub writes: u64,
@@ -86,7 +87,7 @@ enum RegionData {
     None,
     Line(CacheLine),
     CacheMiss { base: usize },
-    ByteStream(bytes::ByteStream),
+    Stream(stream::Stream),
     Fill(fill::Fill),
     ReadOnly(Box<[ReadWord]>),
 }
@@ -315,15 +316,12 @@ impl Machine {
                 }
                 progress
             }
-            RegionData::ByteStream(stream) => {
+            RegionData::Stream(stream) => {
                 let Some(progress) = stream.run(self, &region.code, limit) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                if stream.source.is_some() {
-                    engine.stats.byte_reads += u64::from(progress.iterations);
-                }
-                engine.stats.byte_writes += u64::from(progress.iterations);
+                stream.record(&mut engine.stats, u64::from(progress.iterations));
                 progress
             }
             RegionData::Line(data) => {
@@ -541,16 +539,16 @@ fn decode_loop(
         None
     };
     let mut side_exits = Vec::new();
-    if !likely
-        && matches!(
-            operations[0].0,
-            Action::Load {
-                width: DataWidth::Byte,
-                ..
+    if !likely && let Action::Load { width, .. } = &operations[0].0 {
+        match width {
+            DataWidth::Byte => {
+                return stream::Stream::decode(operations, condition, take_when_true);
             }
-        )
-    {
-        return bytes::ByteStream::decode(operations, condition, take_when_true);
+            DataWidth::Halfword => {
+                return stream::Stream::halfword_copy(operations, condition, take_when_true);
+            }
+            _ => {}
+        }
     }
     // A taken likely head can commit a pure register slot on exit.
     // Other slots replay from the branch. On fallthrough the slot is
@@ -682,12 +680,7 @@ fn decode_loop(
                 displacement: 0,
                 ..
             } if !likely && side_exits.is_empty() && fill.is_none() => {
-                return bytes::ByteStream::store(
-                    operations,
-                    destination,
-                    condition,
-                    take_when_true,
-                );
+                return stream::Stream::store(operations, destination, condition, take_when_true);
             }
             _ => return None,
         };

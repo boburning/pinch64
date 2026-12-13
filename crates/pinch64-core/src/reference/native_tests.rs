@@ -7,6 +7,8 @@ use crate::{
     RunReport, RunRequest, SoftwareException, TlbFault, VirtualAddress,
 };
 
+#[path = "native_tests/halfword_copy.rs"]
+mod halfword_copy;
 #[path = "receive_service_tests.rs"]
 mod receive_service_tests;
 
