@@ -894,6 +894,14 @@ writes a dirty line to the RAM address reconstructed from its own tag and
 page offset. Hit Write Back writes a dirty line and keeps it valid and
 clean. Hit Invalidate clears validity. Hit Write Back Invalidate writes a
 dirty line and clears validity. All three leave a missed line alone.
+Aligned Hit Write Back D through a direct KSEG1 alias of installed RDRAM
+uses the same virtual index and physical tag. This follows
+[pinned ares dispatch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L120-L127)
+and its [dirty-hit operation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L232-L242).
+The [NEC manual, p. 402](https://static.wikitide.net/n64wiki/5/55/VR4300-Users-Manual.pdf#page=402)
+leaves CACHE in uncached areas undefined. This compatibility choice covers
+only operation 0x19 on that alias and makes no console accuracy claim.
+
 Index Write Back Invalidate instead selects the line by virtual index.
 It writes back a dirty valid line to its stored physical address and
 invalidates either a dirty or clean valid line. The invalidation
