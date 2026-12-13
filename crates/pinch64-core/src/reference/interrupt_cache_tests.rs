@@ -18,10 +18,10 @@ fn vi_acknowledgement_changes_the_line_without_moving_the_next_deadline() {
     assert!(mi.write_word(MI_MASK, 0x0080)); // Enable VI interrupts.
     machine.mi = Some(mi);
 
-    assert!(!machine.reference_rcp_interrupt_requested());
+    assert!(!machine.cached_rcp_interrupt_requested());
     machine.cpu.time = first_line;
     machine.advance_devices(first_line);
-    assert!(machine.reference_rcp_interrupt_requested());
+    assert!(machine.cached_rcp_interrupt_requested());
     let next_line = machine.device_deadline;
 
     // Acknowledge in this request, without reaching the next line or restarting.
@@ -32,12 +32,12 @@ fn vi_acknowledgement_changes_the_line_without_moving_the_next_deadline() {
             0,
         )
         .unwrap();
-    assert!(!machine.reference_rcp_interrupt_requested());
+    assert!(!machine.cached_rcp_interrupt_requested());
     let next_tick = first_line.checked_next().unwrap();
     machine.cpu.time = next_tick;
     machine.advance_devices(next_tick);
     assert_eq!(machine.device_deadline, next_line);
-    assert!(!machine.reference_rcp_interrupt_requested());
+    assert!(!machine.cached_rcp_interrupt_requested());
 }
 
 #[test]
@@ -52,8 +52,8 @@ fn rsp_break_asserts_the_interrupt_between_scheduled_device_events() {
     assert!(rsp.write_reg(Rsp::SP_STATUS, 0x0101)); // Start with interrupt on BREAK.
     machine.rsp = Some(rsp);
 
-    assert!(!machine.reference_rcp_interrupt_requested());
+    assert!(!machine.cached_rcp_interrupt_requested());
     let (rsp, mut dpc) = machine.rsp_with_dpc().unwrap();
     rsp.cpu_clock_tick(&mut dpc).unwrap();
-    assert!(machine.reference_rcp_interrupt_requested());
+    assert!(machine.cached_rcp_interrupt_requested());
 }
