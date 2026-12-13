@@ -3079,9 +3079,34 @@ after recent writes and the dependence on the opening sequence.
 SI registers and supplied PIF ROM reads keep their prior costs.
 
 A direct read returns PIF RAM bytes without running Joybus, sampling input
-or raising a new SI interrupt. If a direct write is pending, RD4B sees the
-completed word as the existing two-tick WR4B reaches its retirement boundary.
-That WR4B still commits and raises SI through the normal device tick.
+or raising a new SI interrupt. In the timed profile a posted PIF RAM
+store (WR4B) occupies SI for a nominal 1,100 Count (2,200 CPU ticks)
+from issue. A direct RAM load waits out the remaining interval before
+its own service, including when it reads a different word. It takes
+the eventual value at issue while the store still commits and raises SI
+on the ordinary device tick. Direct-load diagnostics and locked ROM
+stores retain the two-tick WR4B interval.
+
+[Accu64 direct stores](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L405-L429)
+preserved the first value against an adjacent store and accepted a later
+store after idle and ACK. The nominal duration places simultaneous idle
+and IRQ inside the +1,060 to +1,171 Count
+[status-only observations](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L569-L586).
+Other openings show separate IRQ and idle or longer intervals.
+Applying one deadline to all RAM words, narrow stores and boot commands
+is provisional. Immediate neighbor address redirection and extra data
+read delay beyond idle remain unmodeled
+([control-word observations](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L596-L635)).
+
+WR4B has no RDRAM cursor. In the timed profile SI_DRAM_ADDR can
+change during WR4B. An overlapping RD64B or WR64B sets DMA_ERROR
+without starting another transfer or reserving RAM, following
+[Mupen64Plus WR4B](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/pif.c#L315-L332)
+and the DMA admission rule above. This overlap remains provisional.
+[ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/si/io.cpp#L58-L115)
+accepts the DMA. Revisit on a console measurement of register writes
+during WR4B.
+
 See the
 [Serial Interface ordering](https://n64brew.dev/wiki/Serial_Interface?oldid=5663#Mapped_PIF-ROM_and_PIF-RAM)
 and [pinned PIF RAM probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/pif_memory/mod.rs).

@@ -2633,7 +2633,7 @@ impl Machine {
                     &mut self.eeprom_activity,
                 )
             } else {
-                si.write_pif_word(physical, value, self.cpu.time)
+                si.write_pif_word(physical, value, self.cpu.time, self.cpu_stall.is_some())
             };
             if written {
                 return Ok(());

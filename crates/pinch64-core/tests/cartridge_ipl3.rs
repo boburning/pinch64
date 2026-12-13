@@ -2680,6 +2680,54 @@ fn production_ipl3_keeps_the_first_eeprom_read_on_busy_retarget_and_retrigger() 
 }
 
 #[test]
+fn production_ipl3_keeps_a_posted_pif_store_busy_and_orders_the_load() {
+    // Accu64 direct store controls: an adjacent store loses, immediate
+    // STATUS observes both busy bits and an ordered LW sees the first tag.
+    let words = [
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_bfc0,
+        0x3529_07c0, // PIF RAM
+        0x340a_1357,
+        0x340b_2468,
+        0xad00_0018, // ACK
+        0xad2a_0000, // post first tag
+        0xad2b_0000, // adjacent write must not replace it
+        0x8d10_0018, // s0 = SI_STATUS
+        0x8d31_0000, // s1 = PIF word
+        0x8d12_0018, // s2 = SI_STATUS after LW
+        0xad00_0018, // ACK
+        0xad2b_0000, // word now available
+        0x8d33_0000, // s3 = PIF word
+        0x8d14_0018, // s4 = SI_STATUS
+        0x0000_000d,
+    ];
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let run_to = |machine: &mut Machine, index: u64| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(0xffff_ffff_8000_2400 + 4 * index)),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+    run_to(&mut machine, 10);
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&machine.snapshot());
+    for current in [&mut machine, &mut restored] {
+        run_to(current, 16);
+        let cpu = current.observe_cpu();
+        assert_eq!(cpu.register(17), Some(0x1357));
+        assert_eq!(cpu.register(16), Some(3));
+        assert_eq!(cpu.register(18), Some(0x1000));
+        assert_eq!(cpu.register(19), Some(0x2468));
+        assert_eq!(cpu.register(20), Some(0x1000));
+    }
+    assert_eq!(machine.state_digest(), restored.state_digest());
+}
+
+#[test]
 fn production_ipl3_charges_settled_pif_word_read_time() {
     // The settled LW controls in Accu64's PIF read history bracket about
     // 1,000 Count. Use 2,000 CPU ticks for the nominal warmed LW.

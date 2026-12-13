@@ -579,7 +579,10 @@ impl Si {
     // Accu64 #501–503 and #506 cover read contention. Extend the
     // active transfer's ownership to both strobes before reserving RAM.
     fn blocked_by_dma(&self, register: u32, value: u32, timed: bool) -> bool {
-        timed && self.pending.is_some() && (register == 0 || Self::starts_pif_dma(register, value))
+        timed
+            && ((self.pending.is_some() && register == 0)
+                || ((self.pending.is_some() || self.word_write_pending())
+                    && Self::starts_pif_dma(register, value)))
     }
 
     /// RDRAM a write of `value` to `register` would transfer: an RDRAM-to-PIF
@@ -740,10 +743,13 @@ impl Si {
             return None;
         };
         let offset = Self::pif_word_address(physical)?.checked_sub(PIF_RAM_ADDRESS)? as usize;
+        let mut word_wait = 0;
         if let Some(write) = &cartridge.word_write {
-            // RD4B waits behind WR4B. The queued write is due by this load's
-            // nominal retirement, where the usual SI advance commits it and IRQ.
-            if write.due > time.checked_next()? {
+            // Forward the eventual result without committing early. In the
+            // diagnostic profile WR4B finishes on this instruction's tick.
+            if timed {
+                word_wait = u32::try_from(write.due.ticks().checked_sub(time.ticks())?).ok()?;
+            } else if write.due > time.checked_next()? {
                 return None;
             }
             if let Some((written_offset, mut bytes)) = write.ram
@@ -752,7 +758,7 @@ impl Si {
                 if offset == PIF_BYTES - 4 {
                     bytes[3] = cartridge.completed_command(bytes[3]);
                 }
-                return Some((u32::from_be_bytes(bytes), 0));
+                return Some((u32::from_be_bytes(bytes), word_wait));
             }
         }
         if let Some(upload) = self.pending.as_ref().filter(|dma| dma.timed_upload) {
@@ -786,7 +792,7 @@ impl Si {
             let wait = u32::try_from(end.checked_sub(time.ticks())?).ok()?;
             (&transfer.bytes, wait)
         } else {
-            (self.pif.as_ref()?, 0)
+            (self.pif.as_ref()?, word_wait)
         };
         let word = frame[offset..offset + 4]
             .try_into()
@@ -799,6 +805,7 @@ impl Si {
         physical: PhysicalAddress,
         value: u32,
         time: GuestTime,
+        timed: bool,
     ) -> bool {
         let (Some(address), Joybus::Cartridge(cartridge)) =
             (Self::pif_word_address(physical), &mut self.joybus)
@@ -811,7 +818,14 @@ impl Si {
         if self.pending.is_some() {
             return false;
         }
-        let Some(due) = time.checked_next().and_then(GuestTime::checked_next) else {
+        // Nominal 1,100 Count for a posted PIF RAM store. Locked ROM
+        // and direct-load diagnostics keep the short interval.
+        let ticks = if timed && address >= PIF_RAM_ADDRESS {
+            2_200
+        } else {
+            2
+        };
+        let Some(due) = time.ticks().checked_add(ticks).map(GuestTime::from_ticks) else {
             return false;
         };
         let bytes = value.to_be_bytes();
@@ -875,7 +889,7 @@ impl Si {
             cartridge.dma_error = true;
             return true;
         }
-        if register != 0x18 && self.word_write_pending() {
+        if !timed && register != 0x18 && self.word_write_pending() {
             return false;
         }
         match register {
@@ -1365,6 +1379,47 @@ mod tests {
     use crate::m1::codec::Reader;
 
     #[test]
+    fn timed_word_store_owns_si_but_leaves_the_dram_address_available() {
+        use super::PIF_RAM_ADDRESS;
+        use crate::PhysicalAddress;
+        let at = GuestTime::from_ticks;
+        let mut ram = [0x55; 128];
+        let layout = RdramMap::Linear(ram.len());
+        let mut si = Si::cartridge(None);
+        let first = PhysicalAddress(PIF_RAM_ADDRESS);
+        let second = PhysicalAddress(PIF_RAM_ADDRESS + 4);
+        assert!(si.write_pif_word(first, 0x1234, at(0), true));
+        si.advance(at(2200), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(2201), &ram, layout, true));
+        assert!(si.write_pif_word(second, 0x5678, at(2300), true));
+        assert!(si.write(0, 64, at(2400), &ram, layout, true));
+        assert_eq!(si.read(0), Some(64));
+        assert_eq!(si.read(0x18), Some(3));
+        assert_eq!(
+            si.read_pif_word(first, at(2500), true),
+            Some((0x1234, 2000))
+        );
+        assert_eq!(
+            si.read_pif_word(second, at(2500), true),
+            Some((0x5678, 2000))
+        );
+        for register in [4, 0x10] {
+            let mut overlap = si.clone();
+            assert_eq!(overlap.requested_span(register, 0x7c0, true), None);
+            assert!(overlap.write(register, 0x7c0, at(2600), &ram, layout, true));
+            assert_eq!(overlap.next_due(), Some(4500));
+            overlap.advance(at(4499), &mut ram, None, layout);
+            assert_eq!(overlap.read(0x18), Some(0x0b));
+            assert_eq!(&overlap.pif.unwrap()[4..8], &[0; 4]);
+            overlap.advance(at(4500), &mut ram, None, layout);
+            assert_eq!(overlap.read(0x18), Some(0x1008));
+            assert_eq!(&overlap.pif.unwrap()[4..8], &[0, 0, 0x56, 0x78]);
+            assert_eq!(overlap.next_due(), None);
+            assert_eq!(ram, [0x55; 128]);
+        }
+    }
+
+    #[test]
     fn timed_upload_publishes_the_latched_frame_and_interrupt_on_busy_clear() {
         let mut si = Si::cartridge(None);
         let mut ram = [0; 128];
@@ -1493,7 +1548,7 @@ mod tests {
         busy(&mut si);
         si.advance(at(6), &mut ram, None, layout);
         assert_eq!(&ram[67..70], &[5, 0, 3]);
-        assert!(si.write_pif_word(PhysicalAddress(PIF_RAM_ADDRESS), 0, at(7)));
+        assert!(si.write_pif_word(PhysicalAddress(PIF_RAM_ADDRESS), 0, at(7), false));
         busy(&mut si);
         si.advance(at(9), &mut ram, None, layout);
         assert_eq!(si.change_pak(0, PakChange::Remove), Ok(None));
@@ -1595,7 +1650,8 @@ mod tests {
         assert!(edited.write_pif_word(
             crate::PhysicalAddress(super::PIF_RAM_ADDRESS),
             0x0104_0100,
-            at(6100)
+            at(6100),
+            false
         ));
         edited.advance(at(6102), &mut ram, None, layout);
         assert!(edited.write(0x18, 0, at(6103), &ram, layout, true));
