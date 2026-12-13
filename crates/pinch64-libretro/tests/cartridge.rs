@@ -679,6 +679,7 @@ static OPTION_UPDATE: Mutex<Option<bool>> = Mutex::new(None);
 /// The values this frontend gives the core's Pak options, by port, if any.
 static PAK_OPTION: Mutex<[Option<&'static std::ffi::CStr>; 4]> = Mutex::new([None; 4]);
 /// The value this frontend gives the core's Expansion Pak option, if any.
+static PROTECT_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -851,7 +852,9 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             let variable = unsafe { &mut *data.cast::<Variable>() };
             // SAFETY: as above.
             let key = unsafe { std::ffi::CStr::from_ptr(variable.key) };
-            let value = if key == c"pinch64_expansion_pak" {
+            let value = if key == c"pinch64_protect_saves" {
+                *PROTECT_OPTION.lock().unwrap()
+            } else if key == c"pinch64_expansion_pak" {
                 *EXPANSION_OPTION.lock().unwrap()
             } else {
                 let port = [
@@ -1068,6 +1071,7 @@ impl Core {
         // Start with idle pads and no option or output override.
         *HELD.lock().unwrap() = [0; 4];
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
+        *PROTECT_OPTION.lock().unwrap() = None;
         *EXPANSION_OPTION.lock().unwrap() = None;
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
@@ -2092,6 +2096,44 @@ const ON: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, u16::MAX);
 const OFF: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, 0);
 
 #[test]
+fn protected_state_loads_check_the_board_and_each_mounted_pak() {
+    let rom = counter();
+    let load = || {
+        PakCore(
+            Core::load_with(&rom, || {
+                *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+                *PAK_OPTION.lock().unwrap() = [Some(c"memory"); 4];
+            })
+            .unwrap(),
+        )
+    };
+    let mut source = load();
+    source.0.set_first_word(41);
+    let state = serialize();
+    drop(source);
+
+    let mut target = load();
+    target.0.set_first_word(70);
+    assert!(!unserialize(&state));
+    target.0.run(RUNS);
+    assert_eq!(target.0.first_word(), 71);
+    assert!(!unserialize(&state));
+    assert!(unserialize(&serialize()), "matching progress can resume");
+    drop(target);
+
+    for port in 0..4 {
+        let mut target = load();
+        target.0.set_first_word(41);
+        let offset = PAK_COUNTER + port * PAK.len();
+        target.0.save_ram()[offset] ^= 1;
+        let before = target.0.save_ram()[offset];
+        assert!(!unserialize(&state), "port {}", port + 1);
+        target.0.run(RUNS);
+        assert_eq!(target.0.save_ram()[offset], before);
+    }
+}
+
+#[test]
 fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
     let _core = Core::load(&pak_counter()).unwrap();
     let declared = DECLARED.lock().unwrap().clone();
@@ -2117,6 +2159,10 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             (
                 "pinch64_expansion_pak".to_owned(),
                 "Expansion Pak (reload game); auto|disabled|enabled".to_owned()
+            ),
+            (
+                "pinch64_protect_saves".to_owned(),
+                "Protect saves from state loads (reload game); disabled|enabled".to_owned()
             ),
         ]
     );
@@ -3195,6 +3241,14 @@ fn clock_registers(registers: [u8; 5]) -> Vec<u8> {
 impl Core {
     /// Load the Transfer Pak subsystem with these N64 and Game Boy images.
     fn load_transfer_pak(n64: &[u8], game_boy: &[u8]) -> Option<Self> {
+        Self::load_transfer_pak_with_protection(n64, game_boy, None)
+    }
+
+    fn load_transfer_pak_with_protection(
+        n64: &[u8],
+        game_boy: &[u8],
+        protect: Option<&'static std::ffi::CStr>,
+    ) -> Option<Self> {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -3203,6 +3257,7 @@ impl Core {
         *EXPANSION_OPTION.lock().unwrap() = None;
         *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
+        *PROTECT_OPTION.lock().unwrap() = protect;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
         *MESSAGES.lock().unwrap() = None;
@@ -3327,6 +3382,55 @@ fn reset_before_run_mounts_both_frontend_saves_and_keeps_the_transfer_pak() {
     assert_eq!(save.as_ptr(), address);
     assert_eq!(save[0], 18);
     assert_eq!(&save[1..GB_RAM_BYTES + 40], &original[1..GB_RAM_BYTES + 40]);
+}
+
+#[test]
+fn progress_protection_refuses_a_transfer_pak_state_before_first_run() {
+    let n64 = game_boy_counter();
+    let game_boy = game_boy_rom();
+    let clock = GB_RAM_BYTES..GB_RAM_BYTES + 40;
+    let older_clock = clock_registers([1, 2, 3, 5, 0x41]);
+    let newer_clock = clock_registers([11, 22, 3, 14, 0x40]);
+
+    let mut source = Core::load_transfer_pak(&n64, &game_boy).unwrap();
+    source.set_first_word(73);
+    let save = source.game_boy_save();
+    save[0] = 5;
+    save[clock.clone()].copy_from_slice(&older_clock);
+    let state = serialize();
+    drop(source);
+
+    let mut protected =
+        Core::load_transfer_pak_with_protection(&n64, &game_boy, Some(c"enabled")).unwrap();
+    // Keep the N64 save identical to the state's so the Game Boy progress
+    // is the only difference. The frontend writes both files before running.
+    protected.set_first_word(73);
+    let n64_save = protected.save_ram().to_vec();
+    let save = protected.game_boy_save();
+    save[0] = 17;
+    save[clock.clone()].copy_from_slice(&newer_clock);
+    let game_boy_save = save.to_vec();
+    assert!(!unserialize(&state));
+    assert_eq!(protected.save_ram(), n64_save);
+    assert_eq!(protected.game_boy_save(), game_boy_save);
+    // A refused restore still lets the first run adopt the frontend's file.
+    protected.game_boy_save()[0] = 18;
+    protected.run(RUNS);
+    assert_eq!(protected.save_ram(), n64_save);
+    let save = protected.game_boy_save();
+    assert_eq!(save[0], 19);
+    assert_eq!(save[clock.clone()], newer_clock);
+    drop(protected);
+
+    let mut default = Core::load_transfer_pak(&n64, &game_boy).unwrap();
+    default.save_ram().copy_from_slice(&n64_save);
+    default.game_boy_save().copy_from_slice(&game_boy_save);
+    assert!(unserialize(&state));
+    default.run(RUNS);
+    assert_eq!(default.save_ram(), n64_save);
+    let save = default.game_boy_save();
+    assert_eq!(save[0], 6);
+    assert_eq!(save[clock], older_clock);
 }
 
 #[test]
