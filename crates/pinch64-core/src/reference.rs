@@ -180,10 +180,10 @@ impl Machine {
                 .cop0
                 .as_ref()
                 .is_none_or(Cop0::rcp_interrupt_observable)
-                && if INTEGER_IR || NATIVE {
+                && if INTEGER_IR {
                     self.rcp_interrupt_requested()
                 } else {
-                    self.reference_rcp_interrupt_requested()
+                    self.cached_rcp_interrupt_requested()
                 };
             if let Some(cop0) = self.cop0.as_mut()
                 && cop0.interrupt_ready(rcp_interrupt)
@@ -1227,7 +1227,7 @@ impl Machine {
             .is_some_and(|mi| mi.interrupt_requested(self.mi_interrupt_sources()))
     }
 
-    fn reference_rcp_interrupt_requested(&mut self) -> bool {
+    fn cached_rcp_interrupt_requested(&mut self) -> bool {
         let Some(mi) = self.mi.as_ref() else {
             return false;
         };

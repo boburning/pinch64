@@ -1780,6 +1780,64 @@ fn native_loop_delivers_timer_interrupt_at_the_first_eligible_instruction_bounda
 }
 
 #[test]
+fn native_loop_delivers_vi_interrupt_at_the_scheduled_line_boundary() {
+    const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
+    // The first line is due after 2,048 video clocks in the cartridge timing
+    // model. At 48,681,818 Hz, that is tick 3,944 of the 93,750,000 Hz CPU.
+    const FIRST_LINE: u64 = 3_944;
+    let program: Vec<_> = [
+        0x2442_0001, // addiu v0, v0, 1
+        0x1440_fffe, // bne v0, zero, ENTRY
+        0x2463_0002, // addiu v1, v1, 2 (delay slot)
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut machine =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), ENTRY, &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+    assert_eq!(machine.run(budget(3)).retired, 3); // Warm the instruction line.
+
+    // The line arrives on the eighteenth delay slot, before the next loop head.
+    machine.cpu.time = GuestTime::from_ticks(FIRST_LINE - 54);
+    let mut vi = crate::vi::Vi::cartridge(false);
+    vi.write(0, 2); // Enable VI.
+    vi.write(3, 2); // Interrupt on line 1.
+    vi.write(6, 525); // Progressive NTSC field.
+    vi.write(8, 3093); // Line 1 lasts 3,093 video clocks.
+    machine.vi = Some(vi);
+    let mi = machine.mi.get_or_insert_with(Default::default);
+    assert!(mi.write_word(PhysicalAddress(0x0430_000c), 0x0080)); // Unmask VI.
+    machine.cop0.as_mut().unwrap().status = 0x0401; // IE and IM2.
+
+    let mut ir = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::InterruptDelivered,
+        retired: 54,
+    };
+    assert_eq!(machine.run_native(budget(200), &mut native), expected);
+    assert_eq!(ir.run_integer_ir(budget(200)).run, expected);
+    assert!(native.stats().retired > 0, "{:?}", native.stats());
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time.ticks(), FIRST_LINE);
+    assert_eq!(cpu.pc, VirtualAddress(0xffff_ffff_8000_0180));
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.register(2), Some(19));
+    assert_eq!(cpu.register(3), Some(38));
+    let vi = machine.vi.as_ref().unwrap();
+    assert_eq!(vi.read(4), 2);
+    assert!(vi.interrupt_pending());
+    let cop0 = machine.cop0.as_ref().unwrap();
+    assert_eq!(cop0.epc, ENTRY);
+    assert_eq!(
+        cop0.cause(machine.rcp_interrupt_requested()) & 0x8000_047c,
+        0x0400
+    );
+    assert_eq!(machine.state_digest(), ir.state_digest());
+}
+
+#[test]
 fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
     let mut machine = boot_loop();
     machine.cop0.as_mut().unwrap().status &= !1; // IE
