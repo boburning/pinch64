@@ -2458,3 +2458,94 @@ fn production_ipl3_keeps_the_first_si_read_on_busy_retarget_and_retrigger() {
     }
     assert_eq!(machine.state_digest(), replay.state_digest());
 }
+
+#[test]
+fn direct_pif_load_waits_for_the_controller_reply_without_publishing_dma_early() {
+    use pinch64_core::ControllerState;
+
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_bfc0,
+        0x3529_07c0, // uncached PIF RAM
+        0x340a_2500,
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+        0x8d0b_0018, // wait for the upload
+        0x316b_0001,
+        0x1560_fffd,
+        0,
+        0xad00_0018, // ACK
+        0x340a_2600,
+        0xad0a_0000,
+        0xad09_0004, // RD64B
+        0x9530_0004, // lhu s0,4(t1): buttons, without checking SI_STATUS
+    ];
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    let loaded = pc(words.len());
+    words.extend([
+        0x8d11_0018, // SI_STATUS
+        0x8132_0006, // lb s2,6(t1): signed X
+        0x8133_0007, // lb s3,7(t1): signed Y
+        0xad00_0018, // ACK
+        0x8d14_0018,
+    ]);
+    let end = pc(words.len());
+    words.resize(0x100 / 4, 0);
+    words.extend([0xff01_0401, 0xdead_beef, 0xfe00_0000]);
+    words.resize(0x13c / 4, 0);
+    words.push(1);
+    words.resize(0x240 / 4, 0xa5a5_a5a5);
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0x8511,
+        x: -7,
+        y: 34,
+    }));
+    let run_to = |machine: &mut Machine, pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+    run_to(&mut machine, loaded);
+    let sample = machine.last_controller_sample().unwrap();
+    assert_eq!(machine.observe_cpu().register(16), Some(0x8511));
+    let reply = PhysicalAddress(0x2604);
+    assert_eq!(machine.observe_bytes(reply, 4), Some(&[0xa5; 4][..]));
+
+    // An event inside the controller service must still be observable.
+    let at = GuestTime::from_ticks(sample.ticks() + 1_000);
+    let wait = machine.run(RunRequest {
+        stop_at: None,
+        event_at: Some(at),
+        instruction_budget: 1,
+    });
+    assert_eq!(wait.exit, ExecutionExit::EventDue { at });
+    assert_eq!(wait.retired, 0);
+    assert_eq!(machine.observe_cpu().pc, loaded);
+    assert_eq!(machine.observe_bytes(reply, 4), Some(&[0xa5; 4][..]));
+
+    // The load has retired with a stall debt. The DMA and its interrupt
+    // still advance at normal device deadlines, including after restore.
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for current in [&mut machine, &mut replay] {
+        assert!(current.set_controller(ControllerState::default()));
+        run_to(current, end);
+        let cpu = current.observe_cpu();
+        assert_eq!(cpu.register(17), Some(0x1000));
+        assert_eq!(cpu.register(18), Some((-7i64) as u64));
+        assert_eq!(cpu.register(19), Some(34));
+        assert_eq!(cpu.register(20), Some(0));
+        assert_eq!(current.last_controller_sample(), Some(sample));
+        assert_eq!(
+            current.observe_bytes(reply, 4),
+            Some(&[0x85, 0x11, 0xf9, 34][..])
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}

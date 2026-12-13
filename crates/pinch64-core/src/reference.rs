@@ -2303,11 +2303,14 @@ impl Machine {
         }
         if access == Access::Load
             && let Some(si) = self.cartridge_si.as_ref()
-            && let Some(value) = Si::register(physical)
-                .and_then(|register| si.read(register))
-                .or_else(|| si.read_pif_word(physical, self.cpu.time))
         {
-            return Ok(value);
+            if let Some(value) = Si::register(physical).and_then(|register| si.read(register)) {
+                return Ok(value);
+            }
+            if let Some((value, wait)) = si.read_pif_word(physical, self.cpu.time) {
+                self.charge_stall(wait);
+                return Ok(value);
+            }
         }
         if access == Access::Load
             && let Some(value) = self
