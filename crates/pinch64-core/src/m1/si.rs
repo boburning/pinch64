@@ -850,6 +850,25 @@ impl Si {
         layout: RdramMap,
         timed: bool,
     ) -> bool {
+        self.write_observed(
+            (register, value),
+            time,
+            ram,
+            layout,
+            timed,
+            &mut Default::default(),
+        )
+    }
+
+    pub(crate) fn write_observed(
+        &mut self,
+        (register, value): (u32, u32),
+        time: GuestTime,
+        ram: &[u8],
+        layout: RdramMap,
+        timed: bool,
+        activity: &mut crate::EepromActivity,
+    ) -> bool {
         if self.blocked_by_dma(register, value, timed)
             && let Joybus::Cartridge(cartridge) = &mut self.joybus
         {
@@ -906,7 +925,7 @@ impl Si {
                         poll_beat: None,
                     })
                 } else {
-                    let Some(reply) = self.exchange(start, time, timed) else {
+                    let Some(reply) = self.exchange(start, time, timed, activity) else {
                         return false;
                     };
                     if let Joybus::Cartridge(cartridge) = &mut self.joybus {
@@ -1058,7 +1077,13 @@ impl Si {
         self.sampled_at
     }
 
-    fn exchange(&mut self, destination: usize, time: GuestTime, timed: bool) -> Option<Transfer> {
+    fn exchange(
+        &mut self,
+        destination: usize,
+        time: GuestTime,
+        timed: bool,
+        activity: &mut crate::EepromActivity,
+    ) -> Option<Transfer> {
         let deadline = |ticks| time.ticks().checked_add(ticks).map(GuestTime::from_ticks);
         let mut transfer = Transfer {
             due: deadline(2)?,
@@ -1202,7 +1227,7 @@ impl Si {
                 }
                 joybus::EEPROM_CHANNEL => {
                     if let Some(eeprom) = &mut cartridge.eeprom {
-                        if !eeprom.exchange(packet, time) {
+                        if !eeprom.exchange(packet, time, activity) {
                             return None;
                         }
                     } else {

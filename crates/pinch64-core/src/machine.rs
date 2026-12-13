@@ -163,6 +163,8 @@ pub struct Machine {
     /// idle window left another iteration to qualify. Cleared at each request
     /// start. The idle path always rechecks the cached instruction words.
     pub(crate) idle_hint: bool,
+    /// Host observation only, excluded from guest state and snapshots.
+    pub(crate) eeprom_activity: crate::EepromActivity,
     /// Host attribution for [`Self::idle_ticks_skipped`].
     pub(crate) idle_ticks_skipped: u64,
     /// Host-side attribution, not guest state: owed stall ticks the
@@ -232,6 +234,7 @@ impl Machine {
             device_deadline: 0,
             scheduled_device_interrupts: None,
             idle_hint: false,
+            eeprom_activity: Default::default(),
             idle_ticks_skipped: 0,
             stall_ticks_skipped: 0,
             rdp_deferral: false,

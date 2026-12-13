@@ -40,7 +40,12 @@ impl Eeprom {
         &self.bytes
     }
 
-    pub(super) fn exchange(&mut self, packet: &mut [u8], time: GuestTime) -> bool {
+    pub(super) fn exchange(
+        &mut self,
+        packet: &mut [u8],
+        time: GuestTime,
+        activity: &mut crate::EepromActivity,
+    ) -> bool {
         let busy = if self.pending.is_some() { 0x80 } else { 0 };
         match packet[2] {
             0x00 | 0xff => {
@@ -56,6 +61,7 @@ impl Eeprom {
                 let reply = if busy == 0 {
                     &self.bytes[Self::range(block)]
                 } else {
+                    activity.reads_busy = activity.reads_busy.saturating_add(1);
                     &[0xff; BLOCK_BYTES]
                 };
                 joybus::receive(packet, reply);
@@ -70,6 +76,9 @@ impl Eeprom {
                         block: self.block(packet[3]),
                         bytes: packet[4..12].try_into().expect("EEPROM write block"),
                     });
+                    activity.writes_accepted = activity.writes_accepted.saturating_add(1);
+                } else {
+                    activity.writes_busy = activity.writes_busy.saturating_add(1);
                 }
                 joybus::receive(packet, &[busy]);
             }

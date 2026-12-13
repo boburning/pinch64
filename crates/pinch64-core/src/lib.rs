@@ -45,7 +45,7 @@ pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeHeader, CartridgeImage,
     CartridgeImageError, SaveBoard, SaveDevice, SaveSource,
 };
-pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
+pub use diagnostic::{EepromActivity, Snapshot, TestLoadError, TestWrite, TestWriteError};
 #[cfg(feature = "rdp-output-window")]
 pub use dp::RdpDrawRegisters;
 pub use dp::{
