@@ -103,12 +103,16 @@ struct VulkanContext {
     presentation_queue_family_index: u32,
 }
 
+type VulkanFunction = unsafe extern "C" fn();
+type GetInstanceProcAddr =
+    unsafe extern "C" fn(*mut c_void, *const c_char) -> Option<VulkanFunction>;
+
 type CreateDevice = unsafe extern "C" fn(
     *mut VulkanContext,
     *mut c_void,
     *mut c_void,
-    u64,
     *mut c_void,
+    Option<GetInstanceProcAddr>,
     *mut *const c_char,
     c_uint,
     *mut *const c_char,
@@ -669,8 +673,10 @@ impl Instance {
                 &mut context,
                 self.instance,
                 std::ptr::null_mut(),
-                0,
-                self.lookup,
+                std::ptr::null_mut(),
+                Some(std::mem::transmute::<*mut c_void, GetInstanceProcAddr>(
+                    self.lookup,
+                )),
                 std::ptr::null_mut(),
                 0,
                 std::ptr::null_mut(),
@@ -700,10 +706,6 @@ impl Instance {
     }
 
     fn wait_idle(&self) {
-        type VulkanFunction = unsafe extern "system" fn();
-        type GetInstanceProcAddr =
-            unsafe extern "system" fn(*mut c_void, *const c_char) -> Option<VulkanFunction>;
-
         let device = self.device.as_ref().unwrap().device;
         // SAFETY: `lookup` is vkGetInstanceProcAddr for this live instance.
         let lookup: GetInstanceProcAddr = unsafe { std::mem::transmute(self.lookup) };
@@ -1089,25 +1091,22 @@ mod v2 {
     use std::ffi::CStr;
     use std::ptr::{null, null_mut};
 
-    type VulkanFunction = unsafe extern "system" fn();
-    type GetInstanceProcAddr =
-        unsafe extern "system" fn(*mut c_void, *const c_char) -> Option<VulkanFunction>;
     type InstanceWrapper = unsafe extern "C" fn(*mut c_void, *const InstanceInfo) -> *mut c_void;
     type DeviceWrapper =
         unsafe extern "C" fn(*mut c_void, *mut c_void, *const DeviceInfo) -> *mut c_void;
     type CreateInstance = unsafe extern "C" fn(
-        GetInstanceProcAddr,
+        Option<GetInstanceProcAddr>,
         *const ApplicationInfo,
-        InstanceWrapper,
+        Option<InstanceWrapper>,
         *mut c_void,
     ) -> *mut c_void;
     type CreateDevice2 = unsafe extern "C" fn(
         *mut VulkanContext,
         *mut c_void,
         *mut c_void,
-        u64,
-        GetInstanceProcAddr,
-        DeviceWrapper,
+        *mut c_void,
+        Option<GetInstanceProcAddr>,
+        Option<DeviceWrapper>,
         *mut c_void,
     ) -> bool;
 
@@ -1354,7 +1353,12 @@ mod v2 {
         // SAFETY: these are the frontend's Vulkan loader, application info and
         // synchronous wrapper with its state alive for both negotiation calls.
         vulkan.instance = unsafe {
-            (negotiation.create_instance.unwrap())(vulkan.lookup, &app, wrap_instance, opaque)
+            (negotiation.create_instance.unwrap())(
+                Some(vulkan.lookup),
+                &app,
+                Some(wrap_instance),
+                opaque,
+            )
         };
         let [call] = vulkan.instance_calls.as_slice() else {
             panic!(
@@ -1396,9 +1400,9 @@ mod v2 {
                 &mut context,
                 vulkan.instance,
                 gpu,
-                0,
-                vulkan.lookup,
-                refuse,
+                null_mut(),
+                Some(vulkan.lookup),
+                Some(refuse),
                 (&raw mut refused).cast(),
             )
         });
@@ -1410,9 +1414,9 @@ mod v2 {
                 &mut context,
                 vulkan.instance,
                 gpu,
-                0,
-                vulkan.lookup,
-                wrap_device,
+                null_mut(),
+                Some(vulkan.lookup),
+                Some(wrap_device),
                 opaque,
             )
         };
