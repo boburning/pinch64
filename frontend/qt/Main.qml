@@ -75,7 +75,6 @@ ApplicationWindow {
         palette.mid: Theme.controlLine
         palette.highlight: Theme.selection
         palette.highlightedText: Theme.text
-        popup.palette: field.palette
         textRole: "label"
         valueRole: "choice"
         background: Rectangle {
