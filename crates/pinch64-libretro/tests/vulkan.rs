@@ -933,6 +933,7 @@ fn a_hardware_context_without_a_device_sends_only_dupes() {
 
 #[test]
 fn video_handoff_inside_set_image_retires_the_refresh_callback() {
+    static BEFORE_WITHDRAWAL: Mutex<Option<usize>> = Mutex::new(None);
     unsafe extern "C" fn withdraw(
         handle: *mut c_void,
         image: *const VulkanImage,
@@ -940,6 +941,10 @@ fn video_handoff_inside_set_image_retires_the_refresh_callback() {
         semaphores: *const u64,
         family: u32,
     ) {
+        BEFORE_WITHDRAWAL
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| frontend().frames.len());
         // SAFETY: forward the live image, then withdraw video before returning.
         unsafe {
             set_image(handle, image, count, semaphores, family);
@@ -953,9 +958,9 @@ fn video_handoff_inside_set_image_retires_the_refresh_callback() {
     context_reset();
     let frames = core.run(4);
     instance.destroy_context();
-    assert!(!frontend().images.is_empty());
-    // Only dupes before the first image can have reached the old driver.
-    assert!(frames.iter().all(|f| *f == Frame::Dupe), "{frames:?}");
+    let before = BEFORE_WITHDRAWAL.lock().unwrap().take().expect("set_image");
+    // Dupes may precede the first image. No callback at all is valid after withdrawal.
+    assert_eq!(frames, vec![Frame::Dupe; before]);
 }
 
 #[test]
