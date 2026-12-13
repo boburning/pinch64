@@ -266,6 +266,7 @@ pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErro
 #[derive(Default)]
 pub struct SaveHistory {
     last: Option<PathBuf>,
+    older: Option<PathBuf>,
 }
 
 impl SaveHistory {
@@ -301,7 +302,7 @@ impl SaveHistory {
             fs::rename(stage, path)
         })?;
         if let Some(copy) = retained {
-            prune_previous(&copy, bytes.len(), self.last.take());
+            self.older = prune_previous(&copy, bytes.len(), self.last.take(), self.older.take());
             self.last = Some(copy);
         }
         Ok(())
@@ -365,27 +366,50 @@ fn retain_previous(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 
 // Only after confirmation. Leave interrupted stages, links, unrelated files
 // and edited copies alone. Failed cleanup costs space, not a failed save.
-fn prune_previous(retained: &Path, size: usize, last: Option<PathBuf>) {
-    // A stable prefix of unrelated files can otherwise hide every new
-    // generation. Spend the first of the 16 checks on the known candidate.
+fn prune_previous(
+    retained: &Path,
+    size: usize,
+    last: Option<PathBuf>,
+    older: Option<PathBuf>,
+) -> Option<PathBuf> {
+    // Spend up to two of the 16 checks on known generations. A stable
+    // prefix of unrelated entries must not hide every new recovery file.
     let directory = parent(retained);
-    let known = last.filter(|path| parent(path) == directory);
-    let budget = 16 - usize::from(known.is_some());
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    let scanned = entries.take(budget).flatten().map(|entry| entry.path());
-    for path in known.into_iter().chain(scanned) {
-        if path != retained
-            && path.extension().is_some_and(|ext| ext == "raw")
-            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size as u64)
+    let mut paths: Vec<_> = [last.clone(), older]
+        .into_iter()
+        .flatten()
+        .filter(|path| parent(path) == directory)
+        .collect();
+    if let Ok(entries) = fs::read_dir(directory) {
+        let budget = 16 - paths.len();
+        paths.extend(entries.take(budget).flatten().map(|entry| entry.path()));
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    paths.retain(|path| path != retained && path.extension().is_some_and(|ext| ext == "raw"));
+
+    // Keep one more distinct copy in addition to the outgoing save.
+    // Prefer known publication order. On reopen, modification time is
+    // only a hint; a tied or missing timestamp falls back to filename.
+    paths.sort_by_cached_key(|path| {
+        let modified = fs::symlink_metadata(path).and_then(|m| m.modified()).ok();
+        (Some(path) == last.as_ref(), modified)
+    });
+    let mut keep = None;
+    for path in paths.into_iter().rev() {
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size as u64)
             && let Ok(bytes) = read_generation(&path, size)
             && bytes.len() == size
             && path == retained.with_file_name(previous_save_name(&bytes))
         {
-            let _ = fs::remove_file(path);
+            if keep.is_none() {
+                keep = Some(path);
+            } else {
+                let _ = fs::remove_file(path);
+            }
         }
     }
+    keep
 }
 
 /// Publish a complete new profile file without replacing even a racing
