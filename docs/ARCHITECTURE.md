@@ -1498,14 +1498,22 @@ For Qt and libretro Auto, the shared host reads the normalized homebrew declarat
 ([`ED` at 0x3C–0x3D](https://n64brew.dev/wiki/ROM_Header?oldid=5943#Homebrew_ROM_Header_special_flags),
 [libdragon producer](https://github.com/DragonMinded/libdragon/pull/1005)).
 Bits 3:2 at 0x3F encode unspecified, unused, recommended or required in
-ascending order. The last two select 8 MiB. The others and images without
-the marker retain 4 MiB. This declaration describes the supplied bytes and
-confers no known-revision identity or save assignment. A manual choice wins.
-Libretro logs the selection, declaration and effective memory when possible
-and warns on a disabled required Pak. Reset keeps the resolved hardware.
-Qt resolves the selected raw or ZIP image before opening progress and
-reports a conflict during play and pause. Diagnostic CLI launches retain
-their existing explicit policies.
+ascending order. Only a declared unused Pak keeps 4 MiB. Every other
+declaration and every image without the marker gets 8 MiB, because the Pak is
+backward compatible and many images, ROM hacks included, need it without
+declaring it. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/desktop-ui/settings/settings.hpp#L117)
+and [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/main/main.c#L427)
+also install it by default. Mupen64Plus's
+[ROM database](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L6711-L6746)
+disables it for one title family, Iggy's Reckin' Balls. Pinch64 has no
+per-title 4 MiB exception yet, so Standard memory is the manual choice
+there. The `ED` declaration describes the supplied bytes and confers no
+known-revision identity or save assignment. A manual choice wins. Libretro
+logs the selection, its source (declaration or exact revision) and effective
+memory when possible and warns on a disabled required Pak, declared or
+recorded. Reset keeps the resolved hardware. Qt resolves the selected raw or
+ZIP image before opening progress and reports a conflict during play and
+pause. Diagnostic CLI launches retain their existing explicit policies.
 
 The cartridge profile exposes the digital RDRAM interface controls at
 physical `0x04700000` through `0x047FFFFF` in 32-byte mirrors. Aligned
@@ -3712,9 +3720,11 @@ For each unresolved Auto choice, use this order within the feasible candidates.
    choice occupies the slot. Host vibration is a separate output route. A pad
    without haptics can still drive the same emulated Rumble Pak and guest state.
 4. Use a stable generic baseline for unknown, conflicting or missing evidence.
-   Preserve safe, explicitly assigned media and controls. Default to the base
-   machine, ordinary controller and empty unassigned slots where no verified
-   need applies. Allow manual selection and documented software-declared
+   Preserve safe, explicitly assigned media and controls. Default to the
+   backward-compatible Expansion Pak machine, as the owner decided on
+   December 13, 2026 (the base machine where software declares the Pak
+   unused), the ordinary controller and empty unassigned slots where no
+   verified need applies. Allow manual selection and documented software-declared
    homebrew configuration within its validated scope. Rejecting a malformed
    image or unsupported boot path remains a loader or machine decision.
 
@@ -3755,11 +3765,11 @@ community corrections as ordinary source changes with a scoped evidence record
 and regression, without requiring a separate service. See the
 [source audit](HARDWARE_RESEARCH.md#data-sources-and-adoption).
 
-For Qt and libretro, Auto uses 8 MiB when the normalized `ED` header
-recommends or requires it. If memory use is unspecified, an exact match in
+For Qt and libretro, Auto uses 8 MiB unless the normalized `ED` header
+declares the Pak unused. If memory use is unspecified, an exact match in
 [Expansion Pak requirements](HARDWARE_RESEARCH.md#expansion-pak-requirements)
-also selects 8 MiB. Otherwise Auto keeps 4 MiB. A manual 4 MiB selection
-still boots and reports a conflict for either kind of requirement. This
+records a requirement. A manual 4 MiB selection still boots and reports a
+conflict for a declared or recorded requirement. This
 table supplies no cartridge board, port or save identity.
 
 M2-02's existing ares-derived header board lookup and `ED` declaration are
