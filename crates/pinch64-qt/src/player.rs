@@ -14,7 +14,7 @@ pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
     CartridgeField, CartridgeSession, CartridgeSnapshot, ExpansionPakUse, LaunchHardware,
-    PaceDecision, Pacer, PakNote, PakSpace, Renderer, pace_for, pak_directory,
+    PaceDecision, Pacer, PakNote, PakSpace, RdpError, Renderer, pace_for, pak_directory,
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
@@ -1690,7 +1690,12 @@ impl Active {
         };
         let renderer = renderer.map_err(|error| {
             report_error!("start renderer: {error}");
-            failure
+            // Loader and device discovery precede RDRAM setup. A smaller
+            // guest memory setting cannot make Vulkan available.
+            match error {
+                RdpError::LoaderUnavailable | RdpError::NoDevice => Problem::Renderer,
+                _ => failure,
+            }
         })?;
         if !session.attach_renderer(renderer) {
             return Err(failure);
