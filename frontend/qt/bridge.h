@@ -41,6 +41,8 @@ struct PinchPullHealth {
     std::uint64_t lowAfterPull;
     std::uint64_t shortPulls;
     std::uint64_t missingFrames;
+    std::uint64_t failedWrites;
+    std::uint64_t failedWriteFrames;
 };
 struct PinchAudioHealth {
     std::uint64_t batches;

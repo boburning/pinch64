@@ -2664,6 +2664,7 @@ mod tests {
         io.audio.as_mut().unwrap().check_write_failure(&io.sdl);
         io.pump(None, false, None, true);
         assert!(buffer.available());
+        io.audio.as_ref().unwrap().check_recovered_write();
         drop(io);
         assert!(!buffer.available());
     }

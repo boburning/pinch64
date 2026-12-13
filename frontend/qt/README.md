@@ -557,7 +557,7 @@ or device reset starts a new interval. Session totals survive these breaks
 and clear on End session. These observations cover the player queue before
 SDL conversion. They cannot establish audible gaps or device latency.
 
-The separate `audio_callback` totals cover positive SDL pull requests
+The `audio_callback` demand counters cover positive SDL pull requests
 during active playback. After a pull, the queue has low reserve if it
 cannot satisfy another request of the same size. The worker reads this
 advisory flag without locking at the start of a step. A refill updates it
@@ -574,5 +574,11 @@ using the last request size. It does not change pacing or guest work.
 Measurement starts with the first queued batch, including startup silence.
 Pause, a gap in guest batches, a state load or a device reset disarms the
 signal until new output. The counters survive those breaks and reset for
-a new game. These are queue observations before SDL stream submission.
-Device write failures and actual endpoint timing are separate.
+a new game.
+
+In the same object, `failed_writes` counts SDL stream submissions that
+returned an error. `failed_write_frames` totals the 48 kHz stereo frames
+offered in those calls, including any startup silence. These session totals
+include pulls draining the queue after guest audio stops. They survive device
+recovery. A frame offered to SDL is separate from a queue deficit or a drop
+at the queue limit. None of these counters measures audible endpoint loss.

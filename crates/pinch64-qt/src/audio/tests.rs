@@ -180,11 +180,16 @@ impl DeviceOutput {
         }
         .into();
         // The paused stream is live. Change only its input format so
-        // SDL rejects one four-byte stereo frame as a partial frame.
+        // SDL rejects eight bytes of stereo PCM as a partial six-byte frame.
         assert!(unsafe {
             sdl3::sys::audio::SDL_SetAudioStreamFormat(stream.raw(), &source, std::ptr::null())
         });
-        self.buffer.queue.lock().unwrap().frames.push_back([1, -1]);
+        self.buffer
+            .queue
+            .lock()
+            .unwrap()
+            .frames
+            .extend([[1, -1]; 2]);
         stream.resume().unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while self.buffer.available() {
@@ -196,8 +201,33 @@ impl DeviceOutput {
         assert!(self.stream.is_none());
         let queue = self.buffer.queue.lock().unwrap();
         assert!(queue.reset && queue.frames.is_empty());
+        // The drain occurred outside an active producer interval. It was
+        // still a failed submission, independent of any queue shortage.
+        assert_eq!(queue.pulls.failed_writes, 1);
+        assert_eq!(queue.pulls.failed_write_frames, 2);
+        assert_eq!(queue.pulls.missing_frames, 0);
         drop(queue);
         self.retry_at = Instant::now();
+    }
+
+    pub(crate) fn check_recovered_write(&self) {
+        // The reopened stereo stream should take a complete frame. The
+        // callback holds the queue lock until the submission returns.
+        self.buffer.queue.lock().unwrap().frames.push_back([3, -3]);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !self.buffer.queue.lock().unwrap().frames.is_empty() {
+            assert!(Instant::now() < deadline, "no pull after reopening");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(self.buffer.available());
+        let mut mixer = Mixer::default();
+        mixer.clear(&self.buffer);
+        assert_eq!(mixer.health.pulls.failed_writes, 1);
+        assert_eq!(mixer.health.pulls.failed_write_frames, 2);
+        self.buffer.begin_session();
+        let pulls = self.buffer.queue.lock().unwrap().pulls;
+        assert_eq!(pulls.failed_writes, 0);
+        assert_eq!(pulls.failed_write_frames, 0);
     }
 }
 
