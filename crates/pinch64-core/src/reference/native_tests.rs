@@ -1793,6 +1793,10 @@ const LEAF_TRAP: VirtualAddress = VirtualAddress(LEAF_PC.0 + 20);
 const LEAF_FINISH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
 
 fn boot_read_only_leaf() -> Machine {
+    boot_dividing_leaf(0x1140_0005) // beq t2, zero, return
+}
+
+fn boot_dividing_leaf(after_load: u32) -> Machine {
     boot_payload(&[
         0x3c08_8000, // lui t0, 0x8000
         0x3508_2000, // ori t0, t0, 0x2000
@@ -1811,7 +1815,7 @@ fn boot_read_only_leaf() -> Machine {
         0,
         0,
         0x8d0a_0000, // leaf: lw t2, 0(t0)
-        0x1140_0005, // beq t2, zero, return
+        after_load,
         0x258c_0007, // addiu t4, t4, 7 (early branch slot)
         0x8d0b_0020, // lw t3, 32(t0)
         0x014b_001a, // div zero, t2, t3
@@ -1928,7 +1932,13 @@ fn native_leaf_allows_only_complete_divisions_before_an_event() {
 
 #[test]
 fn native_leaf_trap_guard_resumes_before_teq_with_division_committed() {
-    let mut machine = boot_read_only_leaf();
+    check_leaf_trap(boot_read_only_leaf(), 7);
+    // Replace the early branch with DIV t2, t2. Its interlock has already
+    // elapsed on a side exit that still owes the final DIV's 36 ticks.
+    check_leaf_trap(boot_dividing_leaf(0x014a_001a), 43);
+}
+
+fn check_leaf_trap(mut machine: Machine, elapsed: u64) {
     assert_eq!(machine.run(budget(13)).retired, 13); // warm one complete iteration
     assert_eq!(machine.observe_cpu().pc, LOOP_PC);
     let edge = DelaySlot {
@@ -1981,7 +1991,10 @@ fn native_leaf_trap_guard_resumes_before_teq_with_division_committed() {
     assert_eq!(cpu.register(12), Some(35)); // 23 from the first loop, then 5 + 7
     assert_eq!(machine.hi_lo.hi, (-22i64) as u64);
     assert_eq!(machine.hi_lo.lo, 1);
-    assert_eq!(machine.cpu.time.ticks(), reference.cpu.time.ticks() + 7);
+    assert_eq!(
+        machine.cpu.time.ticks(),
+        reference.cpu.time.ticks() + elapsed
+    );
     assert_eq!(machine.cpu_stall.unwrap().pending, 36);
     let mut restored = copy(&machine);
     drop(native);
