@@ -225,3 +225,28 @@ fn native_halfword_copy_guards_a_misaligned_store_in_the_fallthrough_slot() {
     check_dirty_cache_bytes(&mut machine, DESTINATION, &[0x80, 0xf1, 0x55, 0x55]);
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
+
+#[test]
+fn native_halfword_copy_stops_at_the_first_line_end() {
+    // After one stepped iteration the source has two halfwords left.
+    // Give the destination one or three, with seven iterations left.
+    for (destination, iterations) in [(OVERLAP, 1), (DESTINATION - 2, 2)] {
+        let mut machine = boot_halfword_copy(destination, 2);
+        assert_eq!(machine.run(budget(7)).retired, 7);
+        let mut reference = copy(&machine);
+        let mut native = NativeCpu::default();
+        let edge = DelaySlot {
+            branch_pc: BRANCH,
+            resume_pc: LOOP_PC,
+        };
+        let retired = 7 * iterations;
+        assert_eq!(
+            machine.try_native_loop(&budget(100), 0, edge, &mut native),
+            Some(retired)
+        );
+        assert_eq!(native.stats().halfword_reads, iterations);
+        assert_eq!(native.stats().halfword_writes, iterations);
+        assert_eq!(reference.run(budget(retired)).retired, retired);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
