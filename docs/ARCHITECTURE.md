@@ -2655,15 +2655,16 @@ expose their Serde derives. The layout follows
 the Rust types, so bytes from any other core build are refused as
 incompatible rather than reinterpreted; they are pre-release states, not a
 compatibility promise. Decoding requires a machine with the same image, PIF
-ROM, mounted Game Boy ROMs and RDRAM size and the same machine parts, buffer
+ROM, mounted Game Boy ROMs, RDRAM size, EEPROM mode and the same machine parts, buffer
 sizes and save board. It refuses truncated, extended or corrupt bytes, and
 builds the snapshot before anything is restored. Values inside the parts are
 trusted to come from this build's encoder: the trailer detects damage, not
 crafted bytes. The RI chip decode is derived again after decoding and the TLB's
 recent lookups start empty, so a state cannot carry a cache that disagrees with
 its source; an RI chain of another size than the restoring machine's is
-refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own v3 tag,
-launch hardware, optional renderer continuation and core byte length. A
+refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own v4 tag,
+launch hardware (bit 0 Expansion Pak, bit 1 IS-Viewer, bit 2 buffered EEPROM),
+optional renderer continuation and core byte length. A
 separate SHA-256 covers that header through the length followed by the core
 snapshot's 4-byte CRC-32 trailer. This binds the renderer continuation to the
 same machine checkpoint without hashing RAM twice. A change to the core
@@ -3266,7 +3267,7 @@ channel. Under the CPU stall convention the load retires with the latched
 word and owes the remaining time through the last beat in addition to its
 normal access cost. For atomic replies the transfer deadline itself ends
 the wait. An EEPROM WRITE returns its latched acceptance byte without
-waiting for the separate programming deadline or issuing a second command.
+waiting for any later programming deadline or issuing a second command.
 Both the RDRAM publication schedule and the SI interrupt retain their
 original deadlines. Untimed diagnostics still reject overlapping loads.
 This is a provisional ordering model. The RCP arbitration and exact wait
@@ -3411,10 +3412,27 @@ instead of one corrected for the time now. `cartridge run` itself starts a
 clock at the default, in guest time only. Command timing is not
 classified, so these frames keep the generic two-tick SI completion.
 
-An accepted write latches its block and data. It commits 562,500 nominal
+An accepted write latches its block and data. By default it commits 562,500 nominal
 CPU ticks after the initiating read DMA, using the documented 6 ms upper
 bound at 93.75 MHz. EEPROM programming and SI DMA completion are separate
-events. `cartridge_eeprom_bytes` exposes committed contents for the caller
+events in this mode.
+
+At cold boot a caller may explicitly select
+[buffered writes for homebrew](https://github.com/boburning/pinch64/issues/27#issuecomment-7679948035).
+This requires an ED declaration of 4 or 16 Kibits of EEPROM. Neither capacity
+selects the mode automatically. The same pending operation commits all eight
+bytes at the SI read reply deadline. The next transaction sees a ready chip.
+Reset keeps the selection and only the committed bytes. Snapshots include the
+mode and any pending write. A session refuses a snapshot from the other mode.
+Raw saves have the same layout in both modes and cannot recover missed writes.
+
+The [SummerCart64 SI implementation](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_si.sv#L321-L350)
+stores the payload and [replies ready](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_si.sv#L433-L451).
+[Accu64's SC64 and X7 observations](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L148-L191)
+bound readiness at the first poll. The atomic commit at reply is a model for
+complete transactions. The exact hardware commit time remains unmeasured.
+
+`cartridge_eeprom_bytes` exposes committed contents for the caller
 to keep and supply at the next launch. `cartridge_eeprom` returns the
 fixed 512-byte view when a 4-Kibit device is active. The cartridge
 fingerprint appends an SI presence byte after RI. With SI present, the
@@ -3426,7 +3444,8 @@ Each entry is a start/end byte pair, `ff ff` for a skipped channel, or
 precedes its deadline (BE u64), byte offset and four data bytes when pending.
 A pending write to locked ROM uses offset `ff` and four zero bytes because
 it has no RAM destination. An EEPROM presence byte follows.
-An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),
+An attached EEPROM appends a byte for capacity and mode (0 for 4 Kibits or
+1 for 16 Kibits, with bit 1 set for buffered writes),
 the complete EEPROM bytes, a pending-write flag, and, when pending, the
 deadline (BE u64), block index (one byte) and eight bytes of latched data.
 A clock then appends `JRTC` and a zero byte, its three blocks (24 bytes),

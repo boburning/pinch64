@@ -1435,7 +1435,8 @@ fn eeprom_contention_is_reported_after_programming_finishes() {
     const DATA: [u8; 8] = [0x81, 0x29, 0xa3, 0x46, 0xac, 0xe0, 0x7b, 0x12];
 
     // Four empty channels precede each EEPROM command. Each frame ends with
-    // the PIF configure bit at byte 63. Only the first write can program.
+    // the PIF configure bit at byte 63. On the timed board only the first
+    // write can program before the next request.
     let mut frames = [0; 3 * 64];
     for (frame, block) in frames.as_chunks_mut::<64>().0[..2].iter_mut().zip([0, 1]) {
         frame[4..8].copy_from_slice(&[10, 1, 5, block]);
@@ -1483,6 +1484,68 @@ fn eeprom_contention_is_reported_after_programming_finishes() {
             "EEPROM contention recorded (writes accepted 1, writes busy 1, reads busy 1)"
         )
     );
+
+    // Explicit buffering accepts the second block and answers the read
+    // before the normal programming interval would have elapsed.
+    assert!(json.get("buffered_eeprom").is_none());
+    let out = scratch.0.join("buffered.sav");
+    let reply = format!("{}:8", REPLY + 8);
+    let (output, buffered) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--buffered-eeprom",
+            "--memory",
+            &reply,
+            "--save-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{buffered}");
+    assert_eq!(buffered["buffered_eeprom"], true);
+    assert_eq!(buffered["cartridge_sha256"], json["cartridge_sha256"]);
+    assert_eq!(
+        buffered["eeprom_activity"],
+        serde_json::json!({"writes_accepted": 2, "writes_busy": 0, "reads_busy": 0})
+    );
+    assert_eq!(buffered["memory"][0]["sha256"], sha256_hex(&DATA).as_str());
+    expected[8..16].copy_from_slice(&DATA);
+    assert_eq!(std::fs::read(&out).unwrap(), expected);
+    let seed = sha256_hex(&expected);
+    let input = scratch.file(
+        "buffered.input",
+        format!("start boot buffered-eeprom save {seed}\n0 0x0 0 0\nend 2\n").as_bytes(),
+    );
+    let mut args = vec![
+        "--fields",
+        "2",
+        "--save",
+        out.to_str().unwrap(),
+        "--input",
+        input.to_str().unwrap(),
+    ];
+    let refused = scratch.0.join("refused.sav");
+    assert_startup_error(
+        &rom,
+        &[&args[..], &["--save-out", refused.to_str().unwrap()]].concat(),
+        "input",
+    );
+    assert!(!refused.exists());
+    args.push("--buffered-eeprom");
+    let (output, cold) = run_json(&rom, &args);
+    assert!(output.status.success(), "{cold}");
+    assert_eq!(cold["save"]["initial_sha256"], seed.as_str());
+    assert_eq!(cold["save"]["changed"], false);
+    assert_eq!(std::fs::read(&out).unwrap(), expected);
+}
+
+#[test]
+fn buffering_cannot_add_a_save_board() {
+    let scratch = Scratch::new("no-eeprom");
+    let rom = scratch.file("plain.z64", &green_image());
+    let error = assert_startup_error(&rom, &["--fields", "1", "--buffered-eeprom"], "boot");
+    assert!(String::from_utf8_lossy(&error.stderr).contains("homebrew image declaring"));
 }
 
 /// Where the four-port poll frame sits and where its reply lands.
@@ -1767,7 +1830,7 @@ fn pak_frame(port: usize, command: &[u8], reply_len: usize) -> [u8; 64] {
     frame
 }
 
-fn assert_pak_startup_error(rom: &Path, args: &[&str], stage: &str) -> Output {
+fn assert_startup_error(rom: &Path, args: &[&str], stage: &str) -> Output {
     let (output, report) = run_json(rom, args);
     assert_eq!(output.status.code(), Some(1), "{report}");
     assert_eq!(
@@ -1917,7 +1980,7 @@ fn a_mixed_pak_replay_uses_the_recorded_ports_and_bytes() {
     let wrong_arg = format!("3={}", wrong.display());
     for extra in [vec![], vec!["--port-controller-pak", &wrong_arg]] {
         let args = [base.as_slice(), &extra].concat();
-        let error = assert_pak_startup_error(&rom, &args, "input");
+        let error = assert_startup_error(&rom, &args, "input");
         let stderr = String::from_utf8_lossy(&error.stderr);
         assert!(stderr.contains("declares `start boot pak"), "{stderr}");
     }
@@ -1959,7 +2022,7 @@ fn pak_inputs_require_existing_raw_files_and_one_pak_per_port() {
     let short = scratch.file("short.pak", &vec![0x75; PAK_BYTES - 1]);
     let long = scratch.file("long.pak", &vec![0x47; PAK_BYTES + 1]);
     for path in [&missing, &short, &long] {
-        let output = assert_pak_startup_error(
+        let output = assert_startup_error(
             &rom,
             &["--fields", "1", "--controller-pak", path.to_str().unwrap()],
             "read_pak",
@@ -1973,7 +2036,7 @@ fn pak_inputs_require_existing_raw_files_and_one_pak_per_port() {
 
     let card = scratch.file("valid.pak", &vec![0; PAK_BYTES]);
     let port = format!("3={}", card.display());
-    assert_pak_startup_error(
+    assert_startup_error(
         &rom,
         &[
             "--fields",
@@ -2021,7 +2084,7 @@ fn cartridge_outputs_cannot_alias_read_only_pak_files() {
         ],
     ] {
         let args = [base.as_slice(), &extra].concat();
-        assert_pak_startup_error(&rom, &args, "output_paths");
+        assert_startup_error(&rom, &args, "output_paths");
         assert!(!other.exists());
     }
     assert_eq!(std::fs::read(card).unwrap(), contents);
@@ -2169,7 +2232,7 @@ fn pak_export_requests_need_one_controller_pak_per_requested_port() {
         vec!["--port-rumble-pak", "4", "--pak-out", &extra_out],
     ] {
         let args = [base.as_slice(), &extra].concat();
-        assert_pak_startup_error(&rom, &args, "read_pak");
+        assert_startup_error(&rom, &args, "read_pak");
         assert!(!first.exists());
         assert!(!second.exists());
     }

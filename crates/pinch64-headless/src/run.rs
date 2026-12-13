@@ -382,6 +382,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     // A cartridge clock starts at the core's default time, in guest time only.
     let mut start = Start::Boot {
         expansion_pak: options.hardware.expansion_pak,
+        eeprom_mode: options.hardware.eeprom_mode,
         save: save_id,
         clock: session
             .cartridge_clock()
@@ -772,6 +773,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 }
                 None => println!("Save none"),
             }
+            if options.hardware.eeprom_mode == pinch64_core::EepromMode::Buffered {
+                println!("Homebrew EEPROM writes buffered until each SI reply");
+            }
             if let Some(activity) = eeprom_activity
                 && (activity.writes_busy != 0 || activity.reads_busy != 0)
             {
@@ -846,6 +850,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 json["execution"] = crate::result::native_execution(cpu.stats());
+            }
+            if options.hardware.eeprom_mode == pinch64_core::EepromMode::Buffered {
+                json["buffered_eeprom"] = true.into();
             }
             if options.hardware.is_viewer {
                 json["is_viewer"] = serde_json::json!({

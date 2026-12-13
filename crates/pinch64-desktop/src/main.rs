@@ -46,6 +46,9 @@ struct Options {
     /// Install an Expansion Pak (8 MiB RDRAM). Cartridge diagnostics default to 4 MiB.
     #[arg(long, requires = "cartridge")]
     expansion_pak: bool,
+    /// Commit EEPROM writes with each SI reply (declared homebrew EEPROM only).
+    #[arg(long, requires = "cartridge")]
+    buffered_eeprom: bool,
     /// Choose a game by its number in the ZIP listing, starting at 1.
     #[arg(long, value_name = "NUMBER", requires = "cartridge", value_parser = clap::value_parser!(u64).range(1..))]
     archive_entry: Option<u64>,

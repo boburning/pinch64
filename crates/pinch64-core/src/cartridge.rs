@@ -32,6 +32,17 @@ pub enum SaveDevice {
     FlashRam,
 }
 
+/// Programming behavior of an EEPROM selected at cold boot. This never
+/// supplies a save device or changes its capacity.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum EepromMode {
+    /// The chip remains busy while it programs the accepted block.
+    #[default]
+    Timed,
+    /// Homebrew board that commits a whole block with the SI read reply.
+    Buffered,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveSource {
     /// An ED declaration in the normalized cartridge header.
@@ -188,6 +199,15 @@ impl CartridgeImage {
     /// Capacity of the supported save board selected for this image.
     pub fn save_capacity(&self) -> Option<usize> {
         self.save_board().map(|board| board.bytes)
+    }
+
+    /// Only a homebrew EEPROM declaration permits an explicit buffered
+    /// launch. Neither the declaration nor a header hint opts into it.
+    pub fn supports_buffered_eeprom(&self) -> bool {
+        matches!(
+            self.resolve_save(),
+            Some((SaveConfiguration::Eeprom(_), SaveSource::Homebrew))
+        )
     }
 
     /// Whether the cartridge has a Joybus real-time clock: an ED homebrew
