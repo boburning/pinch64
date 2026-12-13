@@ -123,10 +123,13 @@ impl ExpansionPakUse {
         }
     }
 
-    /// Resolve a manual selection or Auto (None) before boot. Preserve an
-    /// explicit base console even when the software declares a requirement.
+    /// Resolve a manual selection or Auto (None) before boot. Auto installs
+    /// the backward-compatible Pak unless the software declares it unused, as
+    /// ares and Mupen64Plus do by default: many images, ROM hacks included,
+    /// need 8 MiB without declaring it. Preserve an explicit base console even
+    /// when the software declares a requirement.
     pub fn resolve(self, requested: Option<bool>) -> bool {
-        requested.unwrap_or(matches!(self, Self::Recommended | Self::Required))
+        requested.unwrap_or(self != Self::Unused)
     }
 }
 
@@ -1062,6 +1065,21 @@ impl CartridgeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_installs_the_expansion_pak_unless_declared_unused() {
+        use ExpansionPakUse::{Recommended, Required, Unspecified, Unused};
+        for (usage, auto) in [
+            (Unspecified, true),
+            (Unused, false),
+            (Recommended, true),
+            (Required, true),
+        ] {
+            assert_eq!(usage.resolve(None), auto, "{usage:?}");
+            assert!(usage.resolve(Some(true)), "{usage:?}");
+            assert!(!usage.resolve(Some(false)), "{usage:?}");
+        }
+    }
 
     #[test]
     fn same_image_restore_drops_old_rom_and_reset_reuses_restored_rom() {

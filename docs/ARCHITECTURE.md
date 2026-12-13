@@ -1498,8 +1498,12 @@ For Qt and libretro Auto, the shared host reads the normalized homebrew declarat
 ([`ED` at 0x3C–0x3D](https://n64brew.dev/wiki/ROM_Header?oldid=5943#Homebrew_ROM_Header_special_flags),
 [libdragon producer](https://github.com/DragonMinded/libdragon/pull/1005)).
 Bits 3:2 at 0x3F encode unspecified, unused, recommended or required in
-ascending order. The last two select 8 MiB. The others and images without
-the marker retain 4 MiB. This declaration describes the supplied bytes and
+ascending order. Only a declared unused Pak keeps 4 MiB. Every other
+declaration and every image without the marker gets 8 MiB, because the Pak is
+backward compatible and many images, ROM hacks included, need it without
+declaring it. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/desktop-ui/settings/settings.hpp#L117)
+and [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/main/main.c#L427)
+also install it by default. This declaration describes the supplied bytes and
 confers no known-revision identity or save assignment. A manual choice wins.
 Libretro logs the selection, declaration and effective memory when possible
 and warns on a disabled required Pak. Reset keeps the resolved hardware.

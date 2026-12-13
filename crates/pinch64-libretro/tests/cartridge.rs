@@ -1206,7 +1206,10 @@ fn expansion_pak_is_selected_at_load_and_kept_at_reset() {
         assert_eq!(&save[SRAM.start + 16..], &file[SRAM.start + 16..]);
     };
 
-    let mut core = Core::load(&rom).unwrap();
+    let mut core = Core::load_with(&rom, || {
+        *EXPANSION_OPTION.lock().unwrap() = Some(c"disabled")
+    })
+    .unwrap();
     core.save_ram().copy_from_slice(&file);
     // Changing the option after load cannot affect the first run, which
     // boots with the frontend's save, or a subsequent reset.
@@ -1231,16 +1234,30 @@ fn expansion_pak_is_selected_at_load_and_kept_at_reset() {
     assert_eq!(core.address(), address);
     drop(core);
 
-    for value in [c"disabled", c"unknown"] {
-        let mut core =
-            Core::load_with(&rom, || *EXPANSION_OPTION.lock().unwrap() = Some(value)).unwrap();
+    // Missing and unknown values select Auto, which installs the Pak for an
+    // unspecified declaration.
+    for (value, expanded) in [
+        (Some(c"disabled"), false),
+        (Some(c"unknown"), true),
+        (None, true),
+    ] {
+        let mut core = Core::load_with(&rom, || *EXPANSION_OPTION.lock().unwrap() = value).unwrap();
         core.save_ram().copy_from_slice(&file);
-        check_boot(&mut core, 18, 0x0040_0000, 0);
+        if expanded {
+            check_boot(&mut core, 18, 0x0080_0000, 0x2468_ace0);
+        } else {
+            check_boot(&mut core, 18, 0x0040_0000, 0);
+        }
     }
 
-    // Only ED declarations participate. Preserve both save and low flag bits.
+    // Only a declared unused Pak keeps the base console under Auto. Preserve
+    // both save and low flag bits.
     for (flags, order, value, expanded) in [
+        (0x30, 1, Some(c"auto"), true),
+        (0x30, 2, Some(c"disabled"), false),
         (0x34, 1, Some(c"auto"), false),
+        (0x34, 4, None, false),
+        (0x37, 1, Some(c"unknown"), false),
         (0x34, 1, Some(c"enabled"), true),
         (0x38, 2, Some(c"auto"), true),
         (0x38, 1, Some(c"disabled"), false),
@@ -1277,11 +1294,13 @@ fn expansion_pak_is_selected_at_load_and_kept_at_reset() {
             assert!(notices.is_empty());
         }
     }
+    // Retail headers carry no declaration, so even an "unused" nibble pattern
+    // there leaves Auto installing the Pak.
     let mut retail = rom;
-    retail[0x3b..0x40].copy_from_slice(b"NZLE\x3c");
+    retail[0x3b..0x40].copy_from_slice(b"NZLE\x34");
     let mut core = Core::load(&retail).unwrap();
     core.save_ram().copy_from_slice(&file);
-    check_boot(&mut core, 18, 0x0040_0000, 0);
+    check_boot(&mut core, 18, 0x0080_0000, 0x2468_ace0);
 }
 
 #[test]
