@@ -69,28 +69,6 @@ fn tile_color(tile: u32) -> u16 {
     ) | 1
 }
 
-/// Set Combine Mode with RGB and alpha D inputs `first` in the first cycle and
-/// `second` in the second, A, B and C zero.
-fn combine_d2(first: u32, second: u32) -> [u32; 2] {
-    let [high, _] = combine_d(0);
-    let low = 15 << 28
-        | 15 << 24
-        | 7 << 21
-        | 7 << 18
-        | first << 15
-        | 7 << 12
-        | first << 9
-        | second << 6
-        | 7 << 3
-        | second;
-    [high, low]
-}
-
-/// Blender selectors for both cycles: P 31:30, A 27:26, M 23:22, B 19:18.
-fn blender(p: u32, a: u32, m: u32, b: u32) -> u32 {
-    p << 30 | p << 28 | a << 26 | a << 24 | m << 22 | m << 20 | b << 18 | b << 16
-}
-
 struct Case {
     name: &'static str,
     /// Change of S and T, in texels, per pixel in X.

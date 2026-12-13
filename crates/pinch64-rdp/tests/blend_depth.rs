@@ -52,11 +52,6 @@ const ZB: u32 = 0x0012_0000;
 const WIDTH: u32 = 32;
 const HEIGHT: u32 = 32;
 
-/// Blender selectors for both cycles: P 31:30, A 27:26, M 23:22, B 19:18.
-fn blender(p: u32, a: u32, m: u32, b: u32) -> u32 {
-    p << 30 | p << 28 | a << 26 | a << 24 | m << 22 | m << 20 | b << 18 | b << 16
-}
-
 const FORCE_BLEND: u32 = 1 << 14;
 const IMAGE_READ: u32 = 1 << 6;
 

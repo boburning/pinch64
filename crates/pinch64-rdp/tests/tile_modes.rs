@@ -57,8 +57,8 @@ mod common;
 use common::*;
 
 const FB: u32 = 0x0010_0000;
-const FB_WIDTH: u32 = 48;
-const FB_ROWS: u32 = 40;
+const FB_WIDTH: u32 = 56;
+const FB_ROWS: u32 = 44;
 const TEX: u32 = 0x0012_0000;
 const TEX_SIDE: u32 = 8;
 /// Texels the stepped axis covers per rectangle.
@@ -115,10 +115,10 @@ struct Case {
 /// `start` across `SPAN` texels, and checks every pixel and a ring of probes
 /// around each rectangle.
 fn check(axis: Axis, start: i32, cases: &[Case]) {
-    // Nine bands or columns fill the image. The tile index is 3 bits, so the
-    // ninth case reuses tile 0 (and tile 7 is reused after the load); each
-    // rectangle follows its own Set Tile and Set Tile Size.
-    assert!(cases.len() <= 9);
+    // Ten bands or columns fill the image. The tile index is 3 bits, so the
+    // ninth and tenth cases reuse tiles 0 and 1 (and tile 7 is reused after
+    // the load); each rectangle follows its own Set Tile and Set Tile Size.
+    assert!(cases.len() <= 10);
     let (width, height) = match axis {
         Axis::S => (SPAN, ACROSS),
         Axis::T => (ACROSS, SPAN),
@@ -407,6 +407,16 @@ fn negative_and_offset_s_clamp_wrap_and_mirror() {
                 mode: s_mode(true, false, 0, 1),
                 bounds: (2, 7),
                 expected: |s| ((s >> 1) - 2).clamp(0, 5) as u32,
+            },
+            Case {
+                // The lower-right test compares the shifted coordinate before
+                // it is made relative, with the absolute lower-right 3: from
+                // 3 on it clamps to 3 - 2 = 1, where comparing the relative
+                // coordinate with 3 would still give 1 and then 2.
+                name: "upper-left S 2, lower-right 3, shift right 1, then clamp",
+                mode: s_mode(true, false, 0, 1),
+                bounds: (2, 3),
+                expected: |s| ((s >> 1).clamp(2, 3) - 2) as u32,
             },
         ],
     );

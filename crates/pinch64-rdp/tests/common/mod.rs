@@ -137,6 +137,30 @@ pub fn combine_d(d: u32) -> [u32; 2] {
     [high, low]
 }
 
+/// Set Combine Mode with RGB and alpha D inputs `first` in the first cycle and
+/// `second` in the second (cycle 0 D at 17:15 and 11:9, cycle 1 D at 8:6 and
+/// 2:0), A, B and C zero (A and B 15, C 31, alpha 7).
+pub fn combine_d2(first: u32, second: u32) -> [u32; 2] {
+    let [high, _] = combine_d(0);
+    let low = 15 << 28
+        | 15 << 24
+        | 7 << 21
+        | 7 << 18
+        | first << 15
+        | 7 << 12
+        | first << 9
+        | second << 6
+        | 7 << 3
+        | second;
+    [high, low]
+}
+
+/// Set Other Modes blender selectors for both cycles: P 31:30, A 27:26, M
+/// 23:22, B 19:18 (cycle 0), and the same 2 bits lower for cycle 1.
+pub fn blender(p: u32, a: u32, m: u32, b: u32) -> u32 {
+    p << 30 | p << 28 | a << 26 | a << 24 | m << 22 | m << 20 | b << 18 | b << 16
+}
+
 /// Set Combine Mode: RGB and alpha are D = PRIMITIVE in both cycles.
 pub fn combine_primitive() -> [u32; 2] {
     combine_d(3)

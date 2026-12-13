@@ -18,17 +18,20 @@
 //!   `include/rdpq_macros.h` lines 582–584: Set Other Modes bits 45:44 are
 //!   point sampling (0), bilinear (2) and "mid-texel average" (3).
 //! - The filter itself is not in those sources, so it comes from
-//!   angrylion-rdp-plus `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc`,
-//!   `src/core/n64video/rdp/`: `tex.c` `texture_pipeline_cycle` (lines
-//!   160–485, the filter at 236–300) interpolates between three of the four texels, not all four.
+//!   angrylion-rdp-plus `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc` (MIT),
+//!   another emulator, so this is comparison evidence rather than hardware
+//!   evidence: `src/core/n64video/rdp/` `tex.c` `texture_pipeline_cycle`
+//!   (lines 160–485, the filter at 238–313) interpolates between three of
+//!   the four texels, not all four.
 //!   With S and T fractions `sf` and `tf` in 32nds, when `sf + tf < 32` it
 //!   takes `t0 + ((sf * (t1 - t0) + tf * (t2 - t0) + 16) >> 5)` and
 //!   otherwise `t3 + (((32 - sf) * (t2 - t3) + (32 - tf) * (t1 - t3) + 16)
 //!   >> 5)`, where t0 is the texel at (s, t), t1 at (s + 1, t), t2 at (s,
 //!   t + 1) and t3 at (s + 1, t + 1) (`tmem.c` `fetch_texel_quadro`, its
-//!   RGBA16 case at lines 533–574). On the diagonal, `sf + tf == 32`, both
-//!   formulas give the same value. In median mode, when both fractions are exactly one half it
-//!   averages the four texels instead, and otherwise filters as bilinear.
+//!   RGBA16 case at lines 533–573). On the diagonal, `sf + tf == 32`, both
+//!   formulas give the same value. In median mode, when both fractions are
+//!   exactly one half it averages the four texels instead, and otherwise
+//!   filters as bilinear.
 //!   The texels' 5-bit channels widen to 8 bits as `c << 3 | c >> 2`
 //!   (`tmem.c` line 2063, `replicated_rgba`).
 //!
@@ -89,8 +92,9 @@ fn filtered(filter: Filter, s: u32, t: u32, sf: i32, tf: i32, c: usize) -> i32 {
     }
 }
 
-/// Four-texel bilinear for the same inputs, which the cases must not match,
-/// so they show the three-texel filter.
+/// Four-texel bilinear for the same inputs. Each bilinear case with both
+/// fractions nonzero must differ from it somewhere, so it shows the
+/// three-texel filter.
 fn four_texel(s: u32, t: u32, sf: i32, tf: i32, c: usize) -> i32 {
     let at = |ds: u32, dt: u32| widen(channels((s + ds) % SIDE, (t + dt) % SIDE)[c]);
     let (t0, t1, t2, t3) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
@@ -168,7 +172,7 @@ fn bilinear_and_median_filter_between_three_or_four_texels() {
 
     let line = SIDE * 2 / 8;
     let mut set = set_tile(FORMAT_RGBA, SIZE_16, line, 0, 0);
-    // Wrap S and T at mask 2 (bits 17:14 and 7:4).
+    // Wrap S and T at mask 2 (mask S 7:4, mask T 17:14).
     set[1] |= 2 << 14 | 2 << 4;
     let mut commands: Vec<Vec<u32>> = [
         set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
