@@ -5,7 +5,7 @@
 Runs `BUILD cartridge run --format json --fields FIELDS [EXTRA...] ROM`
 for every build, rotating the order each round. Reports each build's best
 wall time, observed VI fields per second and guest clock rate. Every run
-must emit the same cartridge report as the first build's first run.
+must agree on the common cartridge observations. Older v2 builds lack save.busy.
 
 Usage: bench.py [--fields N] [--runs N] [--timeout SECONDS] [--format text|json]
                 [--arg=EXTRA]... ROM BUILD...
@@ -104,6 +104,7 @@ def main():
     count = len(executables)
     samples = [[] for _ in executables]
     reference = None
+    busy_by_build = {}
     for round_index in range(args.runs):
         for offset in range(count):
             index = (round_index + offset) % count
@@ -124,6 +125,17 @@ def main():
                 sys.exit(f"{args.builds[index]} failed with status {result.returncode}: {detail}")
             try:
                 report = read_report(result.stdout)
+                # Earlier v2 builds lack this observation. Require stable
+                # presence per executable and agreement wherever available.
+                save = report.get("save")
+                if isinstance(save, dict):
+                    if "busy" in save and type(save["busy"]) is not bool:
+                        raise ValueError("expected a boolean save.busy")
+                    busy = save.pop("busy", None)
+                    if busy_by_build.setdefault(digests[index], busy) != busy:
+                        raise ValueError("save.busy changed between runs")
+                    if len(set(busy_by_build.values()) - {None}) > 1:
+                        raise ValueError("save.busy differs between builds")
                 # Preserve JSON types, even where Python equality equates
                 # values such as false and 0. Ignore key order and whitespace.
                 comparable = json.dumps(report, sort_keys=True, allow_nan=False)
@@ -141,6 +153,9 @@ def main():
         if executable_sha256(path) != digest:
             sys.exit(f"{path}: executable changed during the comparison")
 
+    mixed_busy = len(set(busy_by_build.values())) > 1
+    if mixed_busy:
+        print("Some builds omit save.busy. Compared it only where available.", file=sys.stderr)
     results = []
     for build, digest, wall_seconds in zip(args.builds, digests, samples):
         seconds = min(wall_seconds)
@@ -152,7 +167,8 @@ def main():
                   f"({fields}/{requests} requests produced a field); "
                   f"{ticks_per_second / 1e6:.1f}M guest ticks/s "
                   f"({clock_ratio:.2f}x guest clock); "
-                  f"best {seconds:.3f} s of {args.runs}; output same"
+                  f"best {seconds:.3f} s of {args.runs}; "
+                  + ("common observations match" if mixed_busy else "output same")
                   + ("; halted on the marker request" if halted else ""))
             print(f"  executable SHA-256 {digest}")
         else:

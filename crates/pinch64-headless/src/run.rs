@@ -534,6 +534,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             bytes: bytes.len(),
             initial_sha256,
             final_sha256: sha256_hex(bytes),
+            busy: session.machine().cartridge_save_busy(),
         }
     });
     let mut save_written = false;
@@ -644,10 +645,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 println!("Engine native: {:?}", cpu.stats());
             }
             match &save {
-                Some(save) => println!(
-                    "Save {} {} bytes initial {} final {}",
-                    save.kind, save.bytes, save.initial_sha256, save.final_sha256
-                ),
+                Some(save) => {
+                    println!(
+                        "Save {} {} bytes initial {} final {}",
+                        save.kind, save.bytes, save.initial_sha256, save.final_sha256
+                    );
+                    if save.busy {
+                        println!(
+                            "Save operation unfinished. Only committed bytes are reported or exported."
+                        );
+                    }
+                }
                 None => println!("Save none"),
             }
             if options.hardware.expansion_pak {
@@ -699,6 +707,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "initial_sha256": save.initial_sha256,
                     "final_sha256": save.final_sha256,
                     "changed": save.initial_sha256 != save.final_sha256,
+                    "busy": save.busy,
                 })),
                 "save_written": save_written,
                 "state_digest": state_digest,
@@ -852,6 +861,7 @@ struct SaveReport {
     bytes: usize,
     initial_sha256: String,
     final_sha256: String,
+    busy: bool,
 }
 
 /// The kind of the session's save board and its committed bytes, or `None`
