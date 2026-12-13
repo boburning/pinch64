@@ -101,9 +101,10 @@ For reference/native comparisons, use the
 [native CPU diagnostic](../../docs/TESTING.md#opt-in-cranelift-cpu-diagnostic).
 Native reports include engine counters and compilation timings, which this
 benchmark's equivalence check compares literally. The comparison excludes the executable version and host
-OS/architecture fields. Older version 2 builds can omit `save.busy`. The
+OS/architecture fields. Older version 2 builds can omit `save.busy` or `eeprom_activity`. The
 benchmark warns on mixed availability, requires consistent presence for
-each build and compares the boolean across all builds that supply it.
+each build and compares each observation across all builds that supply it.
+An explicit `null` EEPROM observation means no EEPROM and counts as present.
 The rest of the save report and state digest still have to match.
 The runner reserves `--format` for the report. A
 successful `--until-output` run can stop early, including on a request that
