@@ -2622,9 +2622,20 @@ The CPU stall model then appends `CPST`, a zero and the owed stall ticks
 ### Cartridge SI, EEPROM and Controller Pak
 
 Uncached SI word accesses share the diagnostic transfer engine. WR64B
-copies the frame to PIF RAM and configures Joybus when control bit 0
-is set. RD64B runs any prepared commands at issue and
-publishes the response in RDRAM after the existing two nominal ticks.
+latches the RDRAM frame at issue. When busy clears it publishes the frame
+to PIF RAM and configures Joybus if control bit 0 is set. With the IPL3
+CPU stall model, an upload takes 6,098 CPU ticks. The
+[n64-systembench measurement](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L196-L204)
+polls the SI busy bits. Its [PIF RAM baseline](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L597)
+is 4,065 RCP cycles, converted at 3/2 and rounded up. This is a nominal
+busy interval. [Raw MI.SI observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1416-L1442)
+with a different setup and observer were shorter. The model does not
+resolve individual beats or a separate interrupt phase.
+
+Diagnostic uploads retain two ticks. RD64B still runs prepared commands
+at issue and publishes the response in RDRAM after two nominal ticks.
+Joybus transaction duration and its dependence on the gap between
+upload and read remain unmodeled.
 Each DMA asserts MI's SI source on completion. Writing SI_STATUS
 acknowledges it. A prepared frame can be read again. The supported
 frame has up to five commands with `00` channel skips, `ff` NOPs and

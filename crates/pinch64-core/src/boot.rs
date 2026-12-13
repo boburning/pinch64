@@ -378,7 +378,7 @@ mod tests {
     use super::*;
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
 
-    const BOOT_JOYBUS_EXCHANGE: [u32; 14] = [
+    const BOOT_JOYBUS_EXCHANGE: [u32; 17] = [
         0x3c08_a480, // lui t0, $a480, SI
         0x3c09_bfc0, // lui t1, $bfc0, PIF
         0x340a_0200, // ori t2, zero, $200
@@ -386,6 +386,9 @@ mod tests {
         0x3c0b_1fc0, // lui t3, $1fc0
         0x356b_07c0, // ori t3, t3, $07c0
         0xad0b_0010, // sw t3, WR64B
+        0x8d0c_0018, // poll: lw t4, SI_STATUS
+        0x318c_0001, // andi t4, t4, DMA_BUSY
+        0x1580_fffd, // bnez t4, poll
         0,
         0x8d22_07fc, // lw v0, PIF control word
         0xad00_0018, // acknowledge the WR64B
@@ -473,6 +476,9 @@ mod tests {
             0x3c0b_1fc0,
             0x356b_07c0, // t3 = PIF RAM
             0xad0b_0010, // WR64B
+            0x8d0c_0018, // poll: lw t4, SI_STATUS
+            0x318c_0001, // andi t4, t4, DMA_BUSY
+            0x1580_fffd, // bnez t4, poll
             0,
             0xad00_0018, // acknowledge SI
             0xadc0_ffcc, // clear the second chip's marker in RDRAM after WR64B
@@ -509,18 +515,7 @@ mod tests {
         let snapshot = machine.snapshot();
         let mut digest = None;
         for _ in 0..2 {
-            assert_eq!(
-                machine
-                    .run(RunRequest {
-                        stop_at: Some(VirtualAddress(
-                            IPL3_ENTRY.0 + (setup.len() + readback.len()) as u64 * 4
-                        )),
-                        instruction_budget: 1024,
-                        event_at: None,
-                    })
-                    .exit,
-                ExecutionExit::ReachedPc
-            );
+            finish_polling_probe(&mut machine, setup.len() + readback.len());
             let cpu = machine.observe_cpu();
             for (register, value) in [
                 (16, 0x3344),
@@ -1528,6 +1523,15 @@ mod tests {
         })
     }
 
+    fn finish_polling_probe(machine: &mut Machine, words: usize) {
+        let report = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(IPL3_ENTRY.0 + words as u64 * 4)),
+            instruction_budget: 8_192,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    }
+
     fn save_fixture(code: u8) -> Vec<u8> {
         let mut rom = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
         rom[0x3c..0x3e].copy_from_slice(b"ED");
@@ -1809,7 +1813,7 @@ mod tests {
         frame[16] = 0xfe;
         frame[63] = 9;
         write_joybus_frame(&mut machine, frame);
-        assert_eq!(run_probe(&mut machine, 14).retired, 14);
+        finish_polling_probe(&mut machine, BOOT_JOYBUS_EXCHANGE.len());
         assert_eq!(
             machine.observe_bytes(PhysicalAddress(0x288), 8),
             Some(data.as_slice())
@@ -1907,7 +1911,9 @@ mod tests {
             x: -28,
             y: 98
         }));
-        assert_eq!(run_probe(&mut machine, 9).retired, 9);
+        assert_eq!(run_probe(&mut machine, 8).retired, 8);
+        assert_eq!(machine.observe_cpu().register(12), Some(1)); // first poll sees DMA_BUSY
+        assert_eq!(run_probe(&mut machine, 8).retired, 8);
         assert_eq!(machine.observe_cpu().register(2), Some(0));
         assert_eq!(machine.last_controller_sample(), None);
         assert_eq!(run_probe(&mut machine, 5).retired, 5);
@@ -1917,7 +1923,9 @@ mod tests {
         );
         assert_eq!(
             machine.last_controller_sample(),
-            Some(crate::GuestTime::from_ticks(12))
+            // Seven instructions through WR64B, two four-instruction polls,
+            // then four instructions before the read samples the controller.
+            Some(crate::GuestTime::from_ticks(19))
         );
     }
 
@@ -2172,7 +2180,7 @@ mod tests {
 
     // Terminate boot, write a challenge frame with WR64B and read it back
     // with RD64B into RDRAM 0x280.
-    const CHALLENGE_EXCHANGE: [u32; 24] = [
+    const CHALLENGE_EXCHANGE: [u32; 27] = [
         0x3c08_a480, // lui t0, $a480, SI
         0x3c09_bfc0, // lui t1, $bfc0, PIF
         0x340a_0008, // ori t2, zero, 8
@@ -2184,6 +2192,9 @@ mod tests {
         0x3c0b_1fc0, // lui t3, $1fc0
         0x356b_07c0, // ori t3, t3, $07c0
         0xad0b_0010, // sw t3, WR64B
+        0x8d0c_0018, // poll: lw t4, SI_STATUS
+        0x318c_0001, // andi t4, t4, DMA_BUSY
+        0x1580_fffd, // bnez t4, poll
         0,
         0x8d23_07fc, // lw v1, PIF control word after the write
         0xad00_0018, // acknowledge SI
@@ -2231,8 +2242,7 @@ mod tests {
     #[test]
     fn x105_answers_the_pif_challenge_on_the_64_byte_read() {
         let mut machine = x105_probe(CartridgeCic::Nus6105, &CHALLENGE_EXCHANGE, X105_CHALLENGE);
-        let report = run_probe(&mut machine, CHALLENGE_EXCHANGE.len() as u64);
-        assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{report:?}");
+        finish_polling_probe(&mut machine, CHALLENGE_EXCHANGE.len());
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.register(2), Some(0), "boot terminated");
         // The last PIF word holds challenge bytes $3c..$3e and the command.
@@ -2319,8 +2329,7 @@ mod tests {
         frame[0x30..0x3f].copy_from_slice(&X105_CHALLENGE);
         frame[63] = 0x0a;
         write_joybus_frame(&mut machine, frame);
-        let report = run_probe(&mut machine, program.len() as u64);
-        assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{report:?}");
+        finish_polling_probe(&mut machine, program.len());
         assert_eq!(
             machine.observe_cpu().register(3),
             Some(0xffff_ffff_f123_4500)
@@ -2337,8 +2346,7 @@ mod tests {
         let mut program = CHALLENGE_EXCHANGE;
         program[3] = 0;
         let mut machine = x105_probe(CartridgeCic::Nus6105, &program, X105_CHALLENGE);
-        let report = run_probe(&mut machine, program.len() as u64);
-        assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{report:?}");
+        finish_polling_probe(&mut machine, program.len());
         assert_eq!(
             machine.observe_cpu().register(4),
             Some(0xffff_ffff_f123_4502)

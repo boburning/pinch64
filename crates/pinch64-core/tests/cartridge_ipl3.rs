@@ -624,7 +624,12 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
         0x340b_0000 | POLL,
         0xadcb_0000, // SI_DRAM_ADDR selects ELF Joybus frame
         0xadcf_0010, // SI WR64B configures the poll
-        0,           // the write DMA completes before read issue
+        0,
+        0x8dd1_0018, // s1 = SI_STATUS after the old two-tick deadline
+        0x8dcb_0018, // poll SI_STATUS before read issue
+        0x316b_0003,
+        0x1560_fffd,
+        0,
     ];
     let poll_issue = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
     payload.push(0xadcf_0004); // SI RD64B samples held controller state
@@ -703,6 +708,7 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
         ExecutionExit::ReachedPc,
         "{before_poll:?}"
     );
+    assert_eq!(machine.observe_cpu().register(17).unwrap() & 1, 1);
     assert!(machine.set_controller(ControllerState {
         buttons: 0x8511,
         x: 127,
@@ -2052,7 +2058,10 @@ fn production_ipl3_reads_a_cold_controller_pak_and_cartridge_save_together() {
         0x3c0a_1fc0,
         0x354a_07c0, // t2 = physical PIF RAM
         0xad0a_0010, // SI_PIF_ADDR_WR64B
-        0,           // complete the two nominal SI ticks
+        0x8d09_0018, // poll SI_STATUS before changing the DRAM address
+        0x3129_0003,
+        0x1520_fffd,
+        0,
         0xad00_0018, // acknowledge the write interrupt
         0x3409_0000 | REPLY,
         0xad09_0000, // SI_DRAM_ADDR selects the response buffer
@@ -2062,7 +2071,7 @@ fn production_ipl3_reads_a_cold_controller_pak_and_cartridge_save_together() {
         0x03e0_0008, // jr ra
         0,
     ]);
-    let reply_pending = VirtualAddress(0xffff_ffff_8000_0000 + u64::from(EXCHANGE + 40));
+    let reply_pending = VirtualAddress(0xffff_ffff_8000_0000 + u64::from(EXCHANGE + 52));
     let mut identify = [0; 64];
     identify[..3].copy_from_slice(&[1, 3, 0]); // port 1 Info
     identify[9..12].copy_from_slice(&[1, 3, 0]); // cartridge EEPROM Info
@@ -2119,7 +2128,7 @@ fn production_ipl3_reads_a_cold_controller_pak_and_cartridge_save_together() {
         Some(&[0, 0x80, 0][..]) // 4 Kibit EEPROM
     );
     assert_eq!(
-        run(&mut machine, reply_pending, 32).exit,
+        run(&mut machine, reply_pending, 6_144).exit,
         ExecutionExit::ReachedPc
     );
     let mut replay = Machine::new(VirtualAddress(0));
