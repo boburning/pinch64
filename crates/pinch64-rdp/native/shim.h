@@ -13,6 +13,7 @@ extern "C" {
 #endif
 
 typedef struct p64_rdp p64_rdp;
+typedef struct p64_rdp_retained_image p64_rdp_retained_image;
 typedef struct p64_rdp_frontend_context p64_rdp_frontend_context;
 typedef void (*p64_rdp_queue_lock_fn)(void *handle);
 
@@ -93,7 +94,7 @@ void p64_rdp_test_instance_destroy_device(p64_rdp_test_instance *owner, void *de
 void p64_rdp_test_instance_destroy(p64_rdp_test_instance *owner);
 // Test support: copies the delivered image's texels (4 bytes each, rows
 // packed) to `out`.
-int p64_rdp_test_read_delivered_image(p64_rdp *rdp, uint8_t *out, size_t capacity);
+int p64_rdp_test_read_retained_image(p64_rdp_retained_image *held, uint8_t *out, size_t capacity);
 
 // Sets the frontend's queue lock for destroying the context, as a renderer
 // created on it does.
@@ -180,9 +181,14 @@ int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out);
 // draw it again; a replaced image lives until work submitted after the next
 // visible field completes. That covers a frontend that submits each use of an
 // image on the shared queue before the core's next field, as RetroArch does,
-// but not one that defers submissions past that (libretro's wait_sync_index
-// rule; #33). Fails without a latest image.
+// but deferred submissions also require the reference below. Fails without
+// a latest image.
 int p64_rdp_deliver_image(p64_rdp *rdp, struct p64_rdp_image *out);
+// Keep a delivered frontend image and its allocating device across renderer
+// replacement. Returns NULL on failure. The caller keeps the frontend context
+// and queue lock live until it releases this reference exactly once.
+p64_rdp_retained_image *p64_rdp_retain_delivered_image(const p64_rdp *rdp);
+void p64_rdp_release_image(p64_rdp_retained_image *held);
 
 #ifdef __cplusplus
 }

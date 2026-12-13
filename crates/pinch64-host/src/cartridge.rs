@@ -1160,6 +1160,12 @@ impl CartridgeSession {
         Some(image)
     }
 
+    /// Keep the active renderer's last delivery alive across subsequent
+    /// deliveries and renderer replacement, for a deferred frontend.
+    pub fn retain_delivered_image(&self) -> Option<pinch64_rdp::RetainedImage> {
+        self.renderer.as_ref()?.rdp().retain_delivered_image()
+    }
+
     /// Retry restoration of the renderer for the current game after a failed
     /// snapshot load. Returns whether the renderer was recovered. This does
     /// not load a snapshot, change guest time, or clear a previous guest halt.

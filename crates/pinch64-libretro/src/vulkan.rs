@@ -30,7 +30,7 @@ use core::ffi::{c_char, c_uint, c_void};
 use std::rc::Rc;
 use std::sync::Mutex;
 
-use pinch64_host::{FrontendContext, QueueLock, RdpDevice, ScanoutImage};
+use pinch64_host::{FrontendContext, QueueLock, RdpDevice, RetainedImage, ScanoutImage};
 
 use crate::sys;
 use crate::sys_vulkan as vk;
@@ -102,20 +102,64 @@ pub(crate) struct Presentation {
     image: Box<vk::retro_vulkan_image>,
     /// Size of `image` while it may be shown again on this timeline.
     shown: Option<(u16, u16)>,
+    // A NULL dupe can still sample the last delivery after a guest reset.
+    last: Option<Rc<RetainedImage>>,
+    mask: u32,
+    slots: Box<[Option<Rc<RetainedImage>>; 32]>,
 }
 
 // SAFETY: the interface stays valid until context_destroy and is only used
 // from the libretro thread (module contract).
 unsafe impl Send for Presentation {}
 
+/// Copy out the callback interface so the wait holds neither the adapter
+/// mutex nor the queue lock.
+pub(crate) struct SyncIndex(*const vk::retro_hw_render_interface_vulkan);
+
+pub(crate) struct Completed {
+    interface: *const vk::retro_hw_render_interface_vulkan,
+    mask: u32,
+    index: usize,
+}
+
+impl SyncIndex {
+    pub(crate) fn wait(self) -> Option<Completed> {
+        // SAFETY: retrieved from the live presentation immediately before
+        // these synchronous callbacks on the frontend thread.
+        let interface = unsafe { &*self.0 };
+        unsafe {
+            let mask = interface.get_sync_index_mask?(interface.handle);
+            let index = interface.get_sync_index?(interface.handle);
+            if mask & 1u32.checked_shl(index)? == 0 {
+                return None;
+            }
+            interface.wait_sync_index?(interface.handle);
+            Some(Completed {
+                interface: self.0,
+                mask,
+                index: index as usize,
+            })
+        }
+    }
+}
+
 impl Presentation {
+    pub(crate) fn sync_index(&self) -> SyncIndex {
+        SyncIndex(self.interface)
+    }
+
+    pub(crate) fn current(&self, completed: &Completed) -> bool {
+        self.interface == completed.interface
+    }
+
     /// Forget the shown image: its renderer is being replaced.
     pub(crate) fn invalidate(&mut self) {
         self.shown = None;
     }
 
     /// Describe a delivered image for the next [`Self::show`].
-    pub(crate) fn adopt(&mut self, image: ScanoutImage, size: (u16, u16)) {
+    pub(crate) fn adopt(&mut self, image: ScanoutImage, held: RetainedImage, size: (u16, u16)) {
+        self.last = Some(Rc::new(held));
         let info = &mut self.image.create_info;
         info.sType = IMAGE_VIEW_CREATE_INFO;
         info.pNext = std::ptr::null();
@@ -142,7 +186,14 @@ impl Presentation {
     }
 
     /// What [`show`] passes to the frontend.
-    pub(crate) fn frame(&self) -> Option<Shown> {
+    pub(crate) fn frame(&mut self, completed: Completed) -> Option<Shown> {
+        // libretro_vulkan.h guarantees device idle on mask change. Bits
+        // need not be contiguous. A repeated image can occupy several slots.
+        if self.mask != completed.mask {
+            self.slots.fill(None);
+            self.mask = completed.mask;
+        }
+        self.slots[completed.index] = self.last.clone();
         let (width, height) = self.shown?;
         Some(Shown {
             interface: self.interface,
@@ -167,7 +218,7 @@ pub(crate) fn show(video: sys::retro_video_refresh_t, shown: &Shown) {
     // no frontend callback, and so no context_destroy, runs between
     // `hardware_frame` copying this out and this call. The image description lives in the
     // presentation, which keeps it unmoved until the next set_image or
-    // context_destroy; the image itself lives until another is delivered.
+    // context_destroy. The sync slot holds the image through frontend use.
     unsafe {
         if let Some(set_image) = (*shown.interface).set_image {
             set_image(
@@ -329,51 +380,39 @@ unsafe extern "C" fn context_reset() {
             (&raw mut interface).cast(),
         )
     });
-    // SAFETY: a non-null interface is valid until context_destroy.
-    let usable = got
-        && !interface.is_null()
-        && unsafe {
-            let interface = &*interface;
-            interface.interface_type
-                == sys::retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_VULKAN
-                && interface.interface_version >= vk::RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION
-                && interface.set_image.is_some()
-                && interface.lock_queue.is_some()
-                && interface.unlock_queue.is_some()
-        };
     let negotiated = negotiated().0.clone();
-    if usable && let Some((context, _)) = &negotiated {
-        // SAFETY: checked above; the functions lock the frontend's queue until
-        // context_destroy, which drops the context.
-        context.set_queue_lock(unsafe {
-            let interface = &*interface;
+    let device = negotiated.and_then(|(context, device)| {
+        if !got || interface.is_null() {
+            return None;
+        }
+        // SAFETY: GET_HW_RENDER_INTERFACE returned a live interface.
+        let interface = unsafe { &*interface };
+        if interface.interface_type
+            != sys::retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_VULKAN
+            || interface.interface_version < vk::RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION
+        {
+            return None;
+        }
+        // Even a context we cannot present on needs the queue lock at teardown.
+        // SAFETY: the callbacks and handle stay valid until context_destroy,
+        // which drops all retained images, renderers and the context.
+        let lock = unsafe {
             QueueLock::new(
-                interface.lock_queue.expect("checked"),
-                interface.unlock_queue.expect("checked"),
+                interface.lock_queue?,
+                interface.unlock_queue?,
                 interface.handle,
             )
-        });
-    }
-    let device = match (usable, negotiated) {
-        // SAFETY: as above. An interface for another device cannot show the
-        // negotiated device's images.
-        (true, Some((context, device)))
-            if unsafe { (*interface).device }.cast::<c_void>() == device =>
-        {
-            // SAFETY: checked above; the interface functions lock the queue
-            // until context_destroy, which detaches every renderer using it.
-            let lock = unsafe {
-                let interface = &*interface;
-                QueueLock::new(
-                    interface.lock_queue.expect("checked"),
-                    interface.unlock_queue.expect("checked"),
-                    interface.handle,
-                )
-            };
-            Some(RdpDevice::Frontend { context, lock })
+        };
+        context.set_queue_lock(lock);
+        if interface.device.cast::<c_void>() != device {
+            return None;
         }
-        _ => None,
-    };
+        interface.set_image?;
+        interface.get_sync_index?;
+        interface.get_sync_index_mask?;
+        interface.wait_sync_index?;
+        Some(RdpDevice::Frontend { context, lock })
+    });
     let report = crate::frontend::gain_renderer(device.map(|device| {
         (
             device,
@@ -381,6 +420,9 @@ unsafe extern "C" fn context_reset() {
                 interface,
                 image: Box::new(blank_image()),
                 shown: None,
+                last: None,
+                mask: 0,
+                slots: Box::new(std::array::from_fn(|_| None)),
             },
         )
     }));
