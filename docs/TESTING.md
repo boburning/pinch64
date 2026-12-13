@@ -851,10 +851,14 @@ only under the same destination guard, including on the final iteration.
 An unrolled word fill can also store the same value at consecutive
 four-byte offsets starting at zero, then advance the pointer by the full
 span before the branch with an inert slot. Charge each store separately.
+A halfword fill can advance the pointer by two with ADDIU before a
+likely backedge and store an invariant halfword at the new address in the
+slot. A fallthrough retires the increment and branch but annuls the store.
+A budget ending on a taken slot must retain its pending memory stall.
 Leave any iteration that straddles a page or deadline to ordinary execution.
 Generated code computes the register effects and iteration count. The native runner writes the completed prefix, including
 hidden bits, within one page. Headless counts these stores in `native_retired`
-and reports them by width in `word_writes` and `doubleword_writes`.
+and reports them by width in `halfword_writes`, `word_writes` and `doubleword_writes`.
 Stall ticks advance guest time without adding retirements. Check a
 boundary inside a store stall against ordinary execution.
 

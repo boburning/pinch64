@@ -258,10 +258,154 @@ fn native_word_fill_matches_uncached_stalls_and_page_crossing() {
     }
 }
 
+const HALFWORD_FILL_DATA: PhysicalAddress = PhysicalAddress(0x2ffc);
+
+fn boot_halfword_fill() -> Machine {
+    let mut machine = boot_payload(&[
+        0x3c02_a000, // lui v0, 0xa000
+        0x3442_2ffc, // ori v0, v0, 0x2ffc
+        0x2443_000a, // addiu v1, v0, 10 (exclusive end)
+        0x3c05_89ab, // lui a1, 0x89ab
+        0x34a5_4567, // ori a1, a1, 0x4567
+        0,
+        0,
+        0,
+        0x2442_0002, // loop: addiu v0, v0, 2
+        0x5443_fffe, // bnel v0, v1, loop
+        0xa445_0000, // sh a1, 0(v0) (taken only)
+        0,
+    ]);
+    machine.ram[0x2ffc..0x3008].copy_from_slice(&[
+        0x12, 0x34, 0x23, 0x44, 0x34, 0x54, 0x45, 0x64, 0x56, 0x74, 0x67, 0x84,
+    ]);
+    machine.hidden_rdram.as_mut().unwrap().values_unrecorded()[0x17fe..0x1804].fill(2);
+    machine
+}
+
+fn check_halfword_fill(machine: &Machine, bytes: [u8; 12], expected_hidden: [u8; 6]) {
+    assert_eq!(
+        machine.observe_bytes(HALFWORD_FILL_DATA, bytes.len()),
+        Some(bytes.as_slice())
+    );
+    let mut hidden = [0; 6];
+    assert!(machine.read_hidden_rdram_for_rdp(HALFWORD_FILL_DATA.0, &mut hidden));
+    assert_eq!(hidden, expected_hidden);
+}
+
+#[test]
+fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
+    const WRITTEN_PAGES: std::ops::Range<u32> = 0x2000..0x4000;
+    let mut machine = boot_halfword_fill();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let start = machine.observe_cpu().time.ticks();
+    for state in [&mut machine, &mut reference] {
+        assert_eq!(state.take_rdram_writes_for_rdp(), None);
+    }
+
+    // The stepped SH writes 0x2ffe. The two native SHs write the next page.
+    let prefix = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 9,
+    };
+    assert_eq!(machine.run_native(budget(9), &mut native), prefix);
+    assert_eq!(reference.run(budget(9)), prefix);
+    let stats = native.stats();
+    assert_eq!(stats.halfword_writes, 2, "{stats:?}");
+    assert_eq!(stats.retired, 6);
+    assert_eq!(stats.writes, 0);
+    assert_eq!(stats.doubleword_writes, 0);
+    for state in [&mut machine, &mut reference] {
+        assert_eq!(state.take_rdram_writes_for_rdp(), Some(vec![WRITTEN_PAGES]));
+    }
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, LOOP_PC);
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3002));
+    assert_eq!(cpu.time.ticks(), start + 48 + 9 + 2 * 38); // cold I-cache line and two paid stalls
+    assert_eq!(machine.cpu_stall.unwrap().pending, 38);
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0x45, 0x67, 0x45, 0x67, 0x45, 0x67, 0x56, 0x74, 0x67, 0x84,
+        ],
+        [2, 3, 3, 3, 2, 2],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let finish = RunRequest {
+        stop_at: Some(VirtualAddress(LOOP_PC.0 + 12)),
+        ..budget(100)
+    };
+    let complete = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 5, // one taken iteration, then only ADDIU and BNEL
+    };
+    assert_eq!(machine.run_native(finish, &mut native), complete);
+    assert_eq!(reference.run(finish), complete);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3006));
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.time.ticks(), start + 48 + 14 + 4 * 38);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(native.stats().halfword_writes, 2);
+    assert_eq!(native.stats().retired, 8);
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0x45, 0x67, 0x45, 0x67, 0x45, 0x67, 0x45, 0x67, 0x67, 0x84,
+        ],
+        [2, 3, 3, 3, 3, 2],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_halfword_fill_falls_back_before_a_watched_delay_slot_store() {
+    let mut machine = boot_halfword_fill();
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status &= !7;
+    cop0.watch_lo = 0x3001; // store watch at physical 0x3000
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::WatchpointDelivered {
+            address: VirtualAddress(0xffff_ffff_a000_3000),
+            access: Access::Store,
+        },
+        retired: 5, // first SH retires, second SH faults in the slot
+    };
+    assert_eq!(machine.run_native(budget(100), &mut native), expected);
+    assert_eq!(reference.run(budget(100)), expected);
+    let stats = native.stats();
+    assert_eq!(stats.halfword_writes, 0);
+    assert!(stats.data_guard > 0, "{stats:?}");
+    let exception = machine.exception_registers().unwrap();
+    assert_eq!(exception.epc, VirtualAddress(LOOP_PC.0 + 4));
+    assert_eq!(exception.cause & 0x8000_007c, 0x8000_005c); // BD with Watch
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0x45, 0x67, 0x34, 0x54, 0x45, 0x64, 0x56, 0x74, 0x67, 0x84,
+        ],
+        [2, 3, 2, 2, 2, 2],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
 #[test]
 fn native_linear_store_rejects_changes_to_the_fill_value_or_pointer() {
     let machine = boot_linear_store();
     let cop0 = machine.cop0.as_ref().unwrap();
+    for slot in [
+        0xa442_0000, // SH stores the changing pointer
+        0xa465_0000, // SH uses the unchanged end pointer
+        0xa445_0002, // SH skips the first destination
+    ] {
+        let words = [0x2442_0002, 0x5443_fffe, slot];
+        let end = VirtualAddress(LOOP_PC.0 + 12);
+        assert!(super::decode_loop(&words, LOOP_PC, end, cop0).is_none());
+    }
     for (store, slot) in [
         (0xac88_0000, 0x2484_0008), // SW with a gap
         (0xfc88_0000, 0x2084_0004), // overlapping SD
