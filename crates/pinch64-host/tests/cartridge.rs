@@ -3397,6 +3397,14 @@ fn the_sd_card_keeps_guest_writes_across_a_reset() {
         assert_eq!(target.machine().state_digest(), before);
     }
 
+    let boardless = guest.boot().snapshot().unwrap();
+    let mut with_card = guest.boot();
+    with_card.attach_sd_card(Some(card())).unwrap();
+    assert_eq!(
+        with_card.restore(&boardless),
+        Err(RestoreError::OtherHardware)
+    );
+
     // Attaching is a launch choice, and a session takes one board, also
     // after a reset carried it.
     assert!(session.attach_sd_card(None).is_err());

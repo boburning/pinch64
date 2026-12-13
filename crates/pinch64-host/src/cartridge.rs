@@ -474,7 +474,8 @@ impl CartridgeSnapshot {
 pub enum RestoreError {
     /// The snapshot belongs to another cartridge image.
     OtherCartridge,
-    /// The snapshot was taken with other launch hardware.
+    /// The snapshot was taken with other launch hardware, including another
+    /// SummerCart64 board or SD card image.
     OtherHardware,
     /// A Pak type or inserted Game Boy ROM differs on at least one port.
     OtherAccessories,
