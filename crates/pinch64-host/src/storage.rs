@@ -605,6 +605,8 @@ mod tests {
                 .current_dir(&dir)
                 .args(["--exact", "storage::tests::exit_during_first_publication"])
                 .env(CHILD, process::id().to_string())
+                // Resolve a relative Unix TMPDIR before changing the child cwd.
+                .env("TMPDIR", std::path::absolute(std::env::temp_dir()).unwrap())
                 .output()
                 .unwrap();
             assert_eq!(child.status.code(), Some(EXIT), "{child:?}");
