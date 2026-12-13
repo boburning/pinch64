@@ -11,7 +11,7 @@ pub use codec::SnapshotError;
 pub use si::ControllerState;
 pub(crate) use si::Si;
 pub use si::{
-    Accessory, CONTROLLER_PAK_BYTES, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
+    Accessory, CONTROLLER_PAK_BYTES, CartridgeClock, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
     GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
 pub use vi::{VideoError, VideoFrame};

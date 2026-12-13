@@ -190,6 +190,13 @@ impl CartridgeImage {
         self.save_board().map(|board| board.bytes)
     }
 
+    /// Whether the cartridge has a Joybus real-time clock: an ED homebrew
+    /// header with bit 0 of byte `0x3F` set, as libdragon's
+    /// `ed64romconfig --rtc` writes it.
+    pub fn has_joybus_clock(&self) -> bool {
+        self.bytes[0x3c..0x3e] == *b"ED" && self.bytes[0x3f] & 1 != 0
+    }
+
     pub(crate) fn configured_save(&self) -> Option<SaveConfiguration> {
         self.resolve_save().map(|(config, _)| config)
     }

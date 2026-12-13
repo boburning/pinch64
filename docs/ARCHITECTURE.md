@@ -3250,10 +3250,46 @@ and [the pinned libdragon request](https://github.com/DragonMinded/libdragon/blo
 
 Real-time clock commands `06` status (one byte sent, three received), `07`
 block read (two sent, nine received) and `08` block write (ten sent, one
-received) reach channel 4 too, because games probe for a clock. No modeled
-board has one, so the PIF sets receive bit 7 and leaves the receive bytes
+received) reach channel 4 too, because games probe for a clock. Without a
+clock the PIF sets receive bit 7 and leaves the receive bytes
 in place, as the [pinned ares cartridge Joybus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/joybus.cpp#L54-L83)
 does without a clock. The frame is accepted, and EEPROM state does not change.
+
+An ED homebrew header with bit 0 of byte `0x3F` set declares a cartridge
+clock, as libdragon's
+[`ed64romconfig --rtc`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/ed64romconfig.c#L303-L308)
+writes it. The clock shares channel 4 with any declared EEPROM and answers
+only the three commands above, with those lengths. With no EEPROM, other
+channel 4 commands get no response, as for an absent device. Replies
+follow the [pinned ares clock](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/rtc.cpp)
+and the [libdragon RTC driver](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/rtc.c):
+
+- Status replies `00 10` and a status byte, `80` while stopped and `00` while running.
+- A read replies with the eight-byte block, then the status byte.
+- A write replies with the status byte after the write.
+- Block 0 starts with the big-endian control word, followed by six
+  calibration bytes kept as written. Control bit 2 stops the clock. Bits 8
+  and 9 make writes to blocks 1 and 2 have no effect. libdragon writes
+  `0004` before it sets the time and `0300` after it.
+- Block 1 is kept as written.
+- Block 2 holds BCD seconds, minutes, hours with bit 7 set, day of month,
+  day of week (0 is Sunday) and month (1–12). Then come the years since 1900
+  as two BCD bytes, low digits first. Both references count from 1900.
+- A read or write of block 3 stops precisely before any effect. ares maps
+  that block onto its own host timestamp.
+
+The clock counts guest time while running, one second per 93,750,000
+ticks, so replays read the same times. Writing block 2 restarts the
+current second, and counting sets hour bit 7. A block 2 that is not a
+valid Gregorian date and time holds until a valid one is written. ares
+instead applies the leap rule to the years since 1900, which makes 2000 a
+common year. After 11899 the years wrap to 1900. These choices have no
+hardware source. A new machine starts at the running, unlocked
+2000-01-01 00:00:00 Saturday. `Machine::set_cartridge_clock` and
+`Machine::cartridge_clock` let the host seed, observe and correct the
+battery-backed state. Wall-clock seeding and keeping the clock across
+launches are host policy, not yet adopted. Command timing is not
+classified, so these frames keep the generic two-tick SI completion.
 
 An accepted write latches its block and data. It commits 562,500 nominal
 CPU ticks after the initiating read DMA, using the documented 6 ms upper
@@ -3273,6 +3309,9 @@ it has no RAM destination. An EEPROM presence byte follows.
 An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),
 the complete EEPROM bytes, a pending-write flag, and, when pending, the
 deadline (BE u64), block index (one byte) and eight bytes of latched data.
+A clock presence byte follows. A clock appends its three blocks (24 bytes),
+the guest ticks toward its next second and the guest time its state was
+last brought to (BE u64 each).
 A byte records a controller address checksum error, followed by the
 Controller Pak presence byte. When present, an insertion-latch byte precedes
 all 32 KiB of raw SRAM in address order.
