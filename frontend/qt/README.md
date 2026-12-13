@@ -182,6 +182,29 @@ and a clean close. This uses software Qt Quick on Windows Server 2025.
 Gameplay with Vulkan, native file pickers, physical devices and release
 packaging require separate verification.
 
+### Diagnosing stalled frames on Windows
+
+If focus moves but newly opened controls keep their old size or position,
+run the native workflow normally first. Check that the window was exposed
+and active before comparing layout. Keep the failing geometry check.
+A resize or a forced screenshot can finish the pending layout and hide the
+problem. For a [Qt 6.12.1 comparison](https://github.com/boburning/pinch64/issues/370#issuecomment-7680227644),
+keep the same display and D3D11 backend and run the following from the
+repository root with the Qt SDK's `bin` on `PATH`.
+
+```powershell
+cmake -E env QT_D3D_NO_VBLANK_THREAD=1 QT_LOGGING_RULES=qt.qpa.screen.updates.debug=true ctest --test-dir target/qt -C Release --verbose
+```
+
+This disables Qt's [DXGI vertical blank thread](https://github.com/qt/qtbase/blob/v6.12.1/src/gui/rhi/qdxgivsyncservice.cpp)
+for that command. CTest can omit Qt's debug messages even with verbose
+output. To confirm the setting, run the workflow executable directly with
+the same environment and fixture paths shown by CTest, adding
+`-o workflow.xml,xml` in a scratch directory. Look for
+`QDxgiVSyncService disabled by environment` in the XML. Record both outcomes
+with the Qt version, display state and driver. A pass under this setting
+leaves normal frame delivery and pacing unverified.
+
 ## Edit and check QML
 
 Use the tools from the same SDK as the configured player. Qt's CMake module
