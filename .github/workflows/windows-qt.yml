@@ -1,0 +1,103 @@
+name: Windows Qt player
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/windows-qt.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-qt-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  stage:
+    name: Build and open the installed Windows x64 player
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      QT_QUICK_BACKEND: software
+      QT_QPA_PLATFORM: windows
+    steps:
+      - name: Check out the tested source and renderer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Verify and extract the Qt 6.12.1 MSVC SDK
+        run: |
+          $repo = 'https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64'
+          $hashes = @{
+            qtbase = '7e96dac9569f350c4e328be9f4a53ed18175ebfeec3e997cdd16832582ceb71e'
+            qtdeclarative = '00e0c3b59893fdb19379a50d695a795ba0264c5038c99b6f291f5b42752ebbe1'
+            qtsvg = 'a45551f4e5876ad1b2cd8d969967f78f5040f3c31cf9991892a3da130b8ee739'
+            qttools = '38870d9905d612d6801d2b2e0d2a1e48dc84a641f0674ee7106df3a80f820215'
+            qttranslations = '716a4c98a0a9db9f1ef043be44eac7a711e165f19e7b882625ba311617298a3e'
+          }
+          foreach ($module in $hashes.Keys) {
+            $archive = "$env:RUNNER_TEMP\$module.7z"
+            $name = "6.12.1-0-202611180427$module-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
+            curl.exe --fail --location --silent --show-error --retry 2 --retry-all-errors "$repo/$name" -o $archive
+            if ($LASTEXITCODE -ne 0) { throw "Download failed for $module" }
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $hashes[$module]) { throw "Unexpected $module digest" }
+            7z x -y "-o$env:RUNNER_TEMP\sdk" $archive
+            if ($LASTEXITCODE -ne 0) { throw "Extraction failed for $module" }
+          }
+      - name: Build and install the player
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 -vcvars_ver=14.44 || exit /b 1
+          set "QT_SDK=%RUNNER_TEMP%\sdk"
+          set "PATH=%QT_SDK%\bin;%PATH%"
+          rustc -vV || exit /b 1
+          cmake -S frontend/qt -B target/qt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT_SDK%" -DPINCH64_QT_TESTS=ON || exit /b 1
+          cmake --build target/qt --parallel 3 || exit /b 1
+          cmake --install target/qt --prefix "%RUNNER_TEMP%\Pinch64 stage"
+      - name: Exercise keyboard, setup and card recovery without a guest GPU
+        run: |
+          $env:PATH = "$env:RUNNER_TEMP\sdk\bin;$env:PATH"
+          $cases = 'keyboardProfile', 'unsupportedSetupPaks', 'createControllerCards', 'refuseCartridgeSaveAsCard'
+          $arguments = @('-o', 'qt-results.xml,xml') + $cases
+          $test = Start-Process .\target\qt\pinch64-workflow.exe -ArgumentList $arguments -Wait -PassThru
+          Get-Content qt-results.xml
+          if ($test.ExitCode -ne 0) { throw "Qt tests exited with $($test.ExitCode)" }
+          [xml]$results = Get-Content qt-results.xml -Raw
+          foreach ($case in $cases) {
+            if (!$results.SelectSingleNode("/TestCase/TestFunction[@name='$case']/Incident[@type='pass']")) {
+              throw "No passing result for $case"
+            }
+          }
+      - name: Open and close Home outside the SDK and build tree
+        run: |
+          Rename-Item -LiteralPath "$env:RUNNER_TEMP\sdk" -NewName sdk-away
+          Rename-Item -LiteralPath target\qt -NewName qt-away
+          Set-Location $env:RUNNER_TEMP
+          $stage = "$env:RUNNER_TEMP\Pinch64 stage"
+          $player = Start-Process "$stage\bin\pinch64.exe" -ArgumentList '--profile isolated' -PassThru
+          try {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            while ($player.MainWindowTitle -cne 'Pinch64') {
+              if ($player.HasExited) { throw "Early exit $($player.ExitCode)" }
+              if ($timer.Elapsed.TotalSeconds -gt 30) { throw 'No player Home window' }
+              Start-Sleep -Milliseconds 200
+              $player.Refresh()
+            }
+            foreach ($name in 'Qt6Core.dll', 'Qt6Quick.dll', 'qwindows.dll') {
+              $path = ($player.Modules | Where-Object ModuleName -eq $name).FileName
+              if (!$path -or !$path.StartsWith("$stage\", [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Expected installed $name, got '$path'"
+              }
+              Write-Host $path
+            }
+            if (!$player.CloseMainWindow() -or !$player.WaitForExit(15000)) { throw 'Home did not close' }
+            if ($player.ExitCode -ne 0) { throw "Exit $($player.ExitCode)" }
+          } finally {
+            if (!$player.HasExited) { $player.Kill() }
+          }

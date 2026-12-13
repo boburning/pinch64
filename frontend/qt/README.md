@@ -172,6 +172,16 @@ and leaves destruction/recreation evidence to the native scene graph.
 The workflow uses Qt Quick's in-process picker for synthetic accept and
 cancel actions. Exercise the packaged platform picker through native UI.
 
+The [Windows Qt check](../../.github/workflows/windows-qt.yml) runs on
+changes to that workflow or via `gh workflow run windows-qt.yml --ref main`.
+It builds with MSVC and runs the keyboard, unsupported setup, card creation
+and cartridge-as-card refusal tests. It then moves the SDK and build tree
+aside and starts the installed player with an isolated profile. It checks
+the Home window, the loaded Qt Core, Quick and Windows platform DLL paths
+and a clean close. This uses software Qt Quick on Windows Server 2025.
+Gameplay with Vulkan, native file pickers, physical devices and release
+packaging require separate verification.
+
 ## Edit and check QML
 
 Use the tools from the same SDK as the configured player. Qt's CMake module
