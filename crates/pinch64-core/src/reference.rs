@@ -1786,15 +1786,7 @@ impl Machine {
             HiLoOperation::WriteHi => self.hi_lo.hi = left,
             HiLoOperation::WriteLo => self.hi_lo.lo = left,
             HiLoOperation::MultiplyWord { signed } => {
-                let product = if signed {
-                    // The VR4300 uses full RS and a signed 35-bit RT.
-                    let multiplier = ((right << 29) as i64) >> 29;
-                    (left as i64).wrapping_mul(multiplier) as u64
-                } else {
-                    u64::from(left as u32) * u64::from(right as u32)
-                };
-                self.hi_lo.hi = sign_extend_word((product >> 32) as u32);
-                self.hi_lo.lo = sign_extend_word(product as u32);
+                [self.hi_lo.hi, self.hi_lo.lo] = word_product(left, right, signed);
                 self.charge_stall(cpu_stall::MULTIPLY_WORD);
             }
             HiLoOperation::MultiplyDoubleword { signed } => {
@@ -3432,6 +3424,20 @@ fn divide(dividend: u64, divisor: u64, signed: bool) -> (u64, u64) {
         }
         (_, false) => (dividend / divisor, dividend % divisor),
     }
+}
+
+fn word_product(left: u64, right: u64, signed: bool) -> [u64; 2] {
+    let product = if signed {
+        // The VR4300 uses full RS and a signed 35-bit RT.
+        let multiplier = ((right << 29) as i64) >> 29;
+        (left as i64).wrapping_mul(multiplier) as u64
+    } else {
+        u64::from(left as u32) * u64::from(right as u32)
+    };
+    [
+        sign_extend_word((product >> 32) as u32),
+        sign_extend_word(product as u32),
+    ]
 }
 
 fn sign_extend_word(word: u32) -> u64 {

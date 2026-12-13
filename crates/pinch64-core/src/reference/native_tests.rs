@@ -9,6 +9,8 @@ use crate::{
 
 #[path = "native_tests/chain.rs"]
 mod chain;
+#[path = "native_tests/conditional.rs"]
+mod conditional;
 #[path = "native_tests/halfword_copy.rs"]
 mod halfword_copy;
 #[path = "native_tests/indexed.rs"]
