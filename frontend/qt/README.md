@@ -678,7 +678,10 @@ including startup silence. `dropped_frames` counts output discarded at the
 queue limit. Both use 48 kHz stereo frames.
 
 A `dry_restarts` event means the producer saw fewer than 16 frames before a
-continuing batch. The first batch after a pause, guest audio gap, state load
+continuing batch. If the callback received everything it requested, the
+next batch follows without added silence, even when the queue reached
+zero. After a short pull the next delivery restores the 50 ms reserve
+with silence. The first batch after a pause, guest audio gap, state load
 or device reset starts a new interval. Session totals survive these breaks
 and clear on End session. These observations cover the player queue before
 SDL conversion. They cannot establish audible gaps or device latency.
