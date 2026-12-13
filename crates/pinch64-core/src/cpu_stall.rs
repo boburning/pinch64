@@ -1,9 +1,16 @@
-//! Nominal VR4300 memory stall time for cold cartridge execution.
+//! Nominal VR4300 pipeline stalls for cold cartridge execution.
 //!
-//! Each cost is the ticks an access owes after the instruction's own tick.
-//! The base costs are the pinned CEN64 VR4300 model's interlock constants
+//! Each cost is the ticks owed after the instruction's own tick.
+//! Base memory costs are the pinned CEN64 VR4300 model's interlock constants
 //! (`cycles_to_stall`); see the architecture guide's CPU clock section for
 //! their provenance and status.
+
+// NEC table 3-12 includes the producer's own tick. The whole pipeline
+// waits, including instructions independent of HI and LO.
+pub(crate) const MULTIPLY_WORD: u32 = 5 - 1;
+pub(crate) const MULTIPLY_DOUBLEWORD: u32 = 8 - 1;
+pub(crate) const DIVIDE_WORD: u32 = 37 - 1;
+pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 
 /// Base interlock for any uncached access (CEN64 `MEMORY_WORD_DELAY`).
 /// An idle ROM data read can take longer under the live PI domain timing.

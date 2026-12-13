@@ -63,7 +63,7 @@ mod frontend_tests;
 mod restore_tests;
 
 /// Nominal guest ticks per second: one tick per cycle of the nominal
-/// 93.75 MHz CPU clock. A retirement takes one tick and a memory stall adds
+/// 93.75 MHz CPU clock. A retirement takes one tick and a CPU stall adds
 /// more. Adapters pace host output by it.
 pub const GUEST_TICKS_PER_SECOND: u64 = pinch64_core::GUEST_TICKS_PER_SECOND;
 

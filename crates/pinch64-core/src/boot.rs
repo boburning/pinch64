@@ -1143,7 +1143,7 @@ mod tests {
     }
 
     /// A cold cartridge machine running `program` from physical 0 through
-    /// `pc`, with the memory stall model the handoff enables.
+    /// `pc`, with the CPU stall model the handoff enables.
     fn stall_probe(pc: u64, program: &[u32]) -> Machine {
         let mut machine = handoff_with_probe(&[]);
         assert_eq!(
@@ -1164,6 +1164,61 @@ mod tests {
     const UNCACHED_CODE: u64 = 0xffff_ffff_a000_0000;
     const CACHED_CODE: u64 = 0xffff_ffff_8000_0000;
     const UNCACHED_ROM: u64 = 0xffff_ffff_b000_0000;
+
+    #[test]
+    fn count_sees_the_full_integer_multiply_and_divide_interlock() {
+        // NEC table 3-12 gives the producer's total PClocks. Keep both
+        // Count reads on the same phase and the entire probe on one line.
+        // Independent instructions between the producer and MFLO still
+        // take their own clocks, as in nemu64-test's interlock probe.
+        for (producer, nops, counts, result) in [
+            (0x014b_0018, 1, 4, 84), // MULT
+            (0x014b_0019, 1, 4, 84), // MULTU
+            (0x014b_001c, 2, 6, 84), // DMULT
+            (0x014b_001d, 2, 6, 84), // DMULTU
+            (0x014b_001a, 1, 20, 5), // DIV
+            (0x014b_001b, 1, 20, 5), // DIVU
+            (0x014b_001e, 1, 36, 5), // DDIV
+            (0x014b_001f, 1, 36, 5), // DDIVU
+        ] {
+            let mut code = vec![
+                0,           // pay the I-cache fill before sampling
+                0x4008_4800, // mfc0 t0, Count
+                producer,    // t2, t3
+            ];
+            code.extend(std::iter::repeat_n(0, nops));
+            code.extend([0x0000_6012, 0x4009_4800]); // mflo t4 / mfc0 t1, Count
+            let mut machine = stall_probe(CACHED_CODE, &code);
+            machine.cpu.gpr[10] = 21;
+            machine.cpu.gpr[11] = 4;
+            assert_eq!(
+                run_probe(&mut machine, code.len() as u64).retired,
+                code.len() as u64
+            );
+            let gpr = &machine.cpu.gpr;
+            assert_eq!(
+                (gpr[9] as u32).wrapping_sub(gpr[8] as u32),
+                counts,
+                "{producer:08x}"
+            );
+            assert_eq!(gpr[12], result);
+        }
+    }
+
+    #[test]
+    fn refused_division_neither_retires_nor_stalls() {
+        let word = 0x014b_001a; // div zero, t2, t3
+        let mut machine = stall_probe(CACHED_CODE, &[0, word]);
+        machine.cpu.gpr[10] = 21;
+        machine.cpu.gpr[11] = 0x1_0000_0000; // unsupported non-word divisor
+        let before = machine.cpu.time.ticks();
+        let report = run_probe(&mut machine, 2);
+        assert_eq!(report.exit, ExecutionExit::UnsupportedInstruction { word });
+        assert_eq!(report.retired, 1);
+        assert_eq!(pending_stall(&machine), 0);
+        assert_eq!(machine.cpu.time.ticks(), before + 1 + 48);
+        assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 4));
+    }
 
     #[test]
     fn an_uncached_fetch_stalls_after_its_instruction_retires() {

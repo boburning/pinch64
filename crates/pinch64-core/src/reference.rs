@@ -1781,6 +1781,7 @@ impl Machine {
                 };
                 self.hi_lo.hi = sign_extend_word((product >> 32) as u32);
                 self.hi_lo.lo = sign_extend_word(product as u32);
+                self.charge_stall(cpu_stall::MULTIPLY_WORD);
             }
             HiLoOperation::MultiplyDoubleword { signed } => {
                 let product = if signed {
@@ -1790,6 +1791,7 @@ impl Machine {
                 };
                 self.hi_lo.hi = (product >> 64) as u64;
                 self.hi_lo.lo = product as u64;
+                self.charge_stall(cpu_stall::MULTIPLY_DOUBLEWORD);
             }
             HiLoOperation::Divide { word, signed } => {
                 let (dividend, divisor) = match (word, signed) {
@@ -1804,9 +1806,11 @@ impl Machine {
                 if word {
                     self.hi_lo.lo = sign_extend_word(quotient as u32);
                     self.hi_lo.hi = sign_extend_word(remainder as u32);
+                    self.charge_stall(cpu_stall::DIVIDE_WORD);
                 } else {
                     self.hi_lo.lo = quotient;
                     self.hi_lo.hi = remainder;
+                    self.charge_stall(cpu_stall::DIVIDE_DOUBLEWORD);
                 }
             }
         }

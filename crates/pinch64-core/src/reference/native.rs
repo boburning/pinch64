@@ -87,11 +87,17 @@ struct Region {
 enum RegionData {
     None,
     Line(CacheLine),
-    CacheMiss { base: usize },
+    CacheMiss {
+        base: usize,
+    },
     Stream(stream::Stream),
     Indexed(indexed::Indexed),
     Fill(fill::Fill),
-    ReadOnly(Box<[ReadWord]>),
+    ReadOnly {
+        inputs: Box<[ReadWord]>,
+        /// One-based retirements of signed word divides on the full path.
+        divides: Box<[u8]>,
+    },
 }
 
 struct CacheLine {
@@ -283,6 +289,14 @@ impl Machine {
         let longest = elapsed + u64::from(region.code.rejoins());
         let limit = NonZeroU32::new((available / longest).min(u64::from(u32::MAX)) as u32)
             .expect("at least one iteration fits");
+        // Owed ticks count against the deadline, never the retirement budget.
+        let with_stalls = |cost: u64| {
+            if cost == 0 {
+                Some(limit)
+            } else {
+                NonZeroU32::new((ticks / (longest + cost)).min(u64::from(limit.get())) as u32)
+            }
+        };
         let mut stalls = 0;
         let progress = match &region.data {
             RegionData::Fill(fill) => {
@@ -292,12 +306,11 @@ impl Machine {
                 } else {
                     0
                 };
-                let bound = (ticks / (elapsed + cost)).min(u64::from(limit.get())) as u32;
-                if bound == 0 {
+                let Some(bound) = with_stalls(cost) else {
                     engine.stats.observation_boundary += 1;
                     return None;
-                }
-                let Some((start, count)) = fill.destination(self, bound) else {
+                };
+                let Some((start, count)) = fill.destination(self, bound.get()) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
@@ -395,12 +408,36 @@ impl Machine {
                     .code
                     .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
             }
-            RegionData::ReadOnly(inputs) => {
+            RegionData::ReadOnly { inputs, divides } => {
+                let cost = if self.cpu_stall.is_some() {
+                    u64::from(crate::cpu_stall::DIVIDE_WORD) * divides.len() as u64
+                } else {
+                    0
+                };
+                let Some(limit) = with_stalls(cost) else {
+                    engine.stats.observation_boundary += 1;
+                    return None;
+                };
                 let Some(progress) = self.run_read_only_leaf(inputs, &region.code, limit) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
                 engine.stats.reads += u64::from(progress.iterations) * inputs.len() as u64;
+                stalls = cost * u64::from(progress.iterations);
+                if let LoopExit::SideExit(index) = progress.exit
+                    && let Some(stall) = self.cpu_stall.as_mut()
+                {
+                    // Only divides before the last retirement have elapsed.
+                    // An exit to a trapping TEQ can end on DIV itself.
+                    let retired = region.side_exits[usize::from(index)].retired;
+                    for &divide in divides {
+                        if divide < retired {
+                            stalls += u64::from(crate::cpu_stall::DIVIDE_WORD);
+                        } else if divide == retired {
+                            stall.pending = crate::cpu_stall::DIVIDE_WORD;
+                        }
+                    }
+                }
                 progress
             }
         };

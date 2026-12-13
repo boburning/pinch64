@@ -59,8 +59,14 @@ fn boot_payload(payload: &[u32]) -> Machine {
 
 fn boot_payload_at(payload: &[u32], pc: VirtualAddress) -> Machine {
     let mut rom = include_bytes!("../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
-    rom[0x10..0x14].copy_from_slice(&(4 * payload.len() as u32).to_be_bytes());
+    // IPL3's copy length affects the first blank VI deadline seen by each
+    // loop. Give the short fixtures the same 256-byte transfer so the
+    // deadline leaves room for the intended generated iterations.
+    let bytes = size_of_val(payload).max(256);
+    rom[0x10..0x14].copy_from_slice(&(bytes as u32).to_be_bytes());
+    let end = rom.len() + bytes;
     rom.extend(payload.iter().copied().flat_map(u32::to_be_bytes));
+    rom.resize(end, 0);
     let mut machine = Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap())
         .expect("authentic libdragon compatibility IPL3");
     assert_eq!(
@@ -1883,6 +1889,44 @@ fn native_leaf_loop_revalidates_the_callee_instruction_view() {
 }
 
 #[test]
+fn native_leaf_allows_only_complete_divisions_before_an_event() {
+    let mut machine = boot_read_only_leaf();
+    assert_eq!(machine.run(budget(13)).retired, 13); // warm the caller and leaf
+    let start = machine.cpu.time.ticks();
+    let mut reference = copy(&machine);
+    let mut ir = copy(&machine);
+    let mut native = NativeCpu::default();
+    // Two laps at 13 retirements including one 37-clock DIV each, then
+    // seven retirements through DIV and 13 more clocks of its interlock.
+    let at = GuestTime::from_ticks(start + 118);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(200)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 33,
+    };
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    assert_eq!(native.stats().retired, 13);
+    assert_eq!(machine.cpu.pc, LEAF_TRAP);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 23);
+    assert_eq!(machine.hi_lo.hi, (-2i64) as u64);
+    assert_eq!(machine.hi_lo.lo, (-4i64) as u64);
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(ir.run_integer_ir(request).run, expected);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(machine.state_digest(), ir.state_digest());
+
+    let mut restored = copy(&machine);
+    assert_eq!(restored.run(budget(1)).retired, 1);
+    assert_eq!(restored.cpu.time.ticks(), start + 142);
+    assert_eq!(restored.cpu_stall.unwrap().pending, 0);
+    assert_eq!(reference.run(budget(1)).retired, 1);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_leaf_trap_guard_resumes_before_teq_with_division_committed() {
     let mut machine = boot_read_only_leaf();
     assert_eq!(machine.run(budget(13)).retired, 13); // warm one complete iteration
@@ -1937,6 +1981,8 @@ fn native_leaf_trap_guard_resumes_before_teq_with_division_committed() {
     assert_eq!(cpu.register(12), Some(35)); // 23 from the first loop, then 5 + 7
     assert_eq!(machine.hi_lo.hi, (-22i64) as u64);
     assert_eq!(machine.hi_lo.lo, 1);
+    assert_eq!(machine.cpu.time.ticks(), reference.cpu.time.ticks() + 7);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 36);
     let mut restored = copy(&machine);
     drop(native);
     let fault = ExecutionExit::SoftwareExceptionDelivered {
@@ -2004,6 +2050,8 @@ fn native_leaf_cache_miss_and_taken_early_branch_leave_exact_guest_state() {
     assert_eq!(cpu.pc, target);
     assert_eq!(cpu.delay_slot, None);
     assert_eq!(cpu.register(12), Some(35)); // call slot and early branch slot
+    assert_eq!(cpu.time.ticks(), reference.cpu.time.ticks() + 5);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
     assert_eq!(native.stats().iterations, 0);
     assert_eq!(native.stats().side_exits, 1);
     assert_eq!(native.stats().reads, 1); // the taken path skipped the second LW
