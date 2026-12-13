@@ -825,6 +825,8 @@ ApplicationWindow {
             const focused = window.activeFocusItem
             if (window.home && focused === openButton && recoveryNotice.visible)
                 window.revealScrollItem(homeView, recoveryNotice)
+            if (window.home && focused === openButton && openError.visible)
+                window.revealScrollItem(homeView, openError)
             // Creating a card can add a row of feedback after the Flow
             // has been laid out. Reveal it with the action after resizing.
             if (window.home && focused === createCardButton && setupMessage.visible)
@@ -919,6 +921,38 @@ ApplicationWindow {
                                 text: qsTr("Cancel")
                                 onClicked: player.cancelOpen()
                             }
+                        }
+                        Label {
+                            id: openError
+                            objectName: "openError"
+                            property bool announcementPending: false
+                            Layout.fillWidth: true
+                            visible: !window.busy && player.problem.length > 0
+                            text: player.problem
+                            textFormat: Text.PlainText
+                            color: Theme.error
+                            wrapMode: Text.Wrap
+                            onVisibleChanged: if (visible) scheduleAnnouncement()
+                            function scheduleAnnouncement() {
+                                announcementPending = true
+                                window.requestFocusRestore()
+                            }
+                            function announceProblem() {
+                                if (!announcementPending || window.busy)
+                                    return
+                                announcementPending = false
+                                // Let the focus announcement precede the recovery message.
+                                if (visible)
+                                    Accessible.announce(player.problem, Accessible.Polite)
+                            }
+                        }
+                        PlayerButton {
+                            id: homeDiagnosticButton
+                            objectName: "homeDiagnosticButton"
+                            text: qsTr("Diagnostics…")
+                            visible: openError.visible
+                            enabled: window.canOpen
+                            onClicked: reportDialog.preview(homeDiagnosticButton)
                         }
                         Label {
                             visible: !openError.visible
@@ -1097,38 +1131,6 @@ ApplicationWindow {
                             text: window.player.setupWarning
                             color: Theme.error
                             wrapMode: Text.WordWrap
-                        }
-                        Label {
-                            id: openError
-                            objectName: "openError"
-                            property bool announcementPending: false
-                            Layout.fillWidth: true
-                            visible: !window.busy && player.problem.length > 0
-                            text: player.problem
-                            textFormat: Text.PlainText
-                            color: Theme.error
-                            wrapMode: Text.Wrap
-                            onVisibleChanged: if (visible) scheduleAnnouncement()
-                            function scheduleAnnouncement() {
-                                announcementPending = true
-                                window.requestFocusRestore()
-                            }
-                            function announceProblem() {
-                                if (!announcementPending || window.busy)
-                                    return
-                                announcementPending = false
-                                // Let the focus announcement precede the recovery message.
-                                if (visible)
-                                    Accessible.announce(player.problem, Accessible.Polite)
-                            }
-                        }
-                        PlayerButton {
-                            id: homeDiagnosticButton
-                            objectName: "homeDiagnosticButton"
-                            text: qsTr("Diagnostics…")
-                            visible: openError.visible
-                            enabled: window.canOpen
-                            onClicked: reportDialog.preview(homeDiagnosticButton)
                         }
                     }
                     Image {

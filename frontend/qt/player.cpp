@@ -100,8 +100,10 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         "none", "read_game", "boot", "renderer", "game_stopped",
         "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use",
         "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed", "renderer",
-        "unmatched_save", "save_size", "missing_card", "card_conflict", "unreadable_card_binding"
+        "unmatched_save", "save_size", "missing_card", "card_conflict", "unreadable_card_binding",
+        "buffered_eeprom_unavailable"
     };
+    static_assert(problems.size() == BufferedEepromUnavailable + 1);
 
     QFile executable(QCoreApplication::applicationFilePath());
     QCryptographicHash hash(QCryptographicHash::Sha256);
