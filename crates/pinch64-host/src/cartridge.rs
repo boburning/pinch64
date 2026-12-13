@@ -240,6 +240,15 @@ impl CartridgeSnapshot {
     /// from the same sources. Change its tag when this envelope or
     /// the meaning of the renderer continuation changes.
     pub fn to_bytes(&self) -> Vec<u8> {
+        let (mut header, machine) = self.encoded_parts();
+        header.extend_from_slice(&machine);
+        header
+    }
+
+    /// Encode [`Self::to_bytes`] as two consecutive chunks for callers with
+    /// their own destination buffer. Concatenate in order without interpreting
+    /// the split, which is not part of the persistent format.
+    pub fn encoded_parts(&self) -> (Vec<u8>, Vec<u8>) {
         let mut bytes = SNAPSHOT_TAG.to_vec();
         bytes.push(u8::from(self.hardware.expansion_pak) | u8::from(self.hardware.is_viewer) << 1);
         #[cfg(feature = "rdp")]
@@ -255,8 +264,7 @@ impl CartridgeSnapshot {
         let digest =
             header_digest(&bytes, &machine).expect("core snapshots carry a CRC-32 trailer");
         bytes.extend_from_slice(&digest);
-        bytes.extend_from_slice(&machine);
-        bytes
+        (bytes, machine)
     }
 
     /// Decode [`Self::to_bytes`], optionally followed by zero padding (as

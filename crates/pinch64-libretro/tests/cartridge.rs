@@ -1919,6 +1919,33 @@ fn unserialize(state: &[u8]) -> bool {
     unsafe { retro_unserialize(state.as_ptr().cast(), state.len()) }
 }
 
+fn check_state_output_buffers(state: &[u8]) {
+    const CANARY: u8 = 0xa5;
+    let size = state.len();
+    let oversized = size + 17;
+    let mut scratch = vec![CANARY; oversized + 3];
+    // Leave a canary on each side and pass an address unaligned for u64.
+    let start = 1 + usize::from(scratch[1..].as_ptr().cast::<u64>().is_aligned());
+
+    let short = &mut scratch[start..][..size - 1];
+    // SAFETY: the slice is writable for the supplied length.
+    assert!(!unsafe { retro_serialize(short.as_mut_ptr().cast(), short.len()) });
+    assert!(scratch.iter().all(|&byte| byte == CANARY));
+
+    let out = &mut scratch[start..][..oversized];
+    // SAFETY: the slice is writable for the supplied length.
+    assert!(unsafe { retro_serialize(out.as_mut_ptr().cast(), out.len()) });
+    // Restoring the fixed-size state below also checks its internal padding.
+    assert!(&out[..size] == state, "oversized buffer changes the state");
+    assert!(out[size..].iter().all(|&byte| byte == 0));
+    assert!(scratch[..start].iter().all(|&byte| byte == CANARY));
+    assert!(
+        scratch[start + oversized..]
+            .iter()
+            .all(|&byte| byte == CANARY)
+    );
+}
+
 /// Each passed frame as `FRAMES` records it.
 type Frame = (c_uint, c_uint, bool, u32);
 
@@ -2060,12 +2087,9 @@ fn a_cartridge_state_replays_the_same_fields_and_save() {
     // Erased SRAM reads all ones, so the first boot counts to zero.
     assert_eq!(core.first_word(), 0);
     let state = serialize();
-    // libretro.h: the size stays fixed while the content is loaded, and the
-    // buffer is zero-padded past the state.
+    // libretro.h: the size stays fixed while the content is loaded.
     assert_eq!(unsafe { retro_serialize_size() }, size);
-    assert_eq!(*state.last().unwrap(), 0);
-    // SAFETY: as above; the buffer is one byte short.
-    assert!(!unsafe { retro_serialize(vec![0u8; size - 1].as_mut_ptr().cast(), size - 1) });
+    check_state_output_buffers(&state);
 
     assert!(unserialize(&state));
     let expected = record(&core, RUNS);
@@ -2118,6 +2142,9 @@ fn a_direct_load_program_still_offers_states_and_no_save_memory() {
     assert!(core.save_ram().is_empty());
     // SAFETY: content is loaded.
     assert!(unsafe { retro_serialize_size() } > 0);
+    let state = serialize();
+    check_state_output_buffers(&state);
+    assert!(unserialize(&state));
     // Keeps the rlib, and so the core's entry points, linked.
     let _ = retro::RetroPad::default();
 }

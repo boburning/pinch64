@@ -673,6 +673,11 @@ fn restoring_a_snapshot_replays_the_same_fields() {
 
     // Persistent bytes continue the same way in another session.
     let bytes = snapshot.to_bytes();
+    {
+        let (first, second) = snapshot.encoded_parts();
+        assert!(bytes.starts_with(&first));
+        assert!(bytes[first.len()..] == second);
+    }
     let mut other = Guest::default().video().poll_controller().boot();
     let decoded = CartridgeSnapshot::from_bytes(&bytes, &other).unwrap();
     assert_eq!(decoded.to_bytes(), bytes);
