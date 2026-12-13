@@ -116,7 +116,7 @@ struct CartridgeJoybus {
     paks: [Option<ControllerPak>; joybus::PORTS - 1],
     // The last configure no longer parsed when it committed.
     configure_refused: bool,
-    // A busy read rejects retargets and retriggers. ACK leaves this set.
+    // Busy DMA rejects retargets and read starts. ACK leaves this set.
     dma_error: bool,
     // Timed WR64B can finish before the PIF finishes preparing a poll.
     poll_ready: Option<u64>,
@@ -541,20 +541,21 @@ impl Si {
         Some((start as u32, PIF_BYTES as u64, Access::Write))
     }
 
-    // Accu64 #501–503 and #506. A blocked RD64B never requests a new
+    // Accu64 #501–503 and #506 cover read contention. Apply the same
+    // arbitration on a timed upload. A blocked RD64B never requests a new
     // RDRAM span, even when the active read has moved its visible cursor.
-    fn blocked_by_read(&self, register: u32, value: u32) -> bool {
+    fn blocked_by_dma(&self, register: u32, value: u32) -> bool {
         (register == 0 || (register == 4 && value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc))
             && self
                 .pending
                 .as_ref()
-                .is_some_and(|transfer| transfer.poll_beat.is_some())
+                .is_some_and(|transfer| transfer.timed_upload || transfer.poll_beat.is_some())
     }
 
     /// RDRAM a write of `value` to `register` would transfer: an RDRAM-to-PIF
     /// write reads it at once, a PIF-to-RDRAM read writes it later.
     pub(crate) fn requested_span(&self, register: u32, value: u32) -> Option<DmaSpan> {
-        if self.blocked_by_read(register, value) {
+        if self.blocked_by_dma(register, value) {
             return None;
         }
         let access = match register {
@@ -723,6 +724,18 @@ impl Si {
                 return Some((u32::from_be_bytes(bytes), 0));
             }
         }
+        if let Some(upload) = self.pending.as_ref().filter(|dma| dma.timed_upload) {
+            // RD4B follows the upload, even if this word was never written
+            // before. Wait for the latched bytes without parsing twice.
+            let mut bytes: [u8; 4] = upload.bytes[offset..offset + 4]
+                .try_into()
+                .expect("aligned PIF RAM word");
+            if offset == PIF_BYTES - 4 {
+                bytes[3] = cartridge.completed_command(bytes[3]);
+            }
+            let wait = u32::try_from(upload.due.ticks().checked_sub(time.ticks())?).ok()?;
+            return Some((u32::from_be_bytes(bytes), wait));
+        }
         if cartridge.written_words & (1 << (offset / 4)) == 0 {
             return None;
         }
@@ -799,7 +812,7 @@ impl Si {
         layout: RdramMap,
         timed: bool,
     ) -> bool {
-        if self.blocked_by_read(register, value)
+        if self.blocked_by_dma(register, value)
             && let Joybus::Cartridge(cartridge) = &mut self.joybus
         {
             cartridge.dma_error = true;
@@ -1308,7 +1321,16 @@ mod tests {
         assert_eq!(si.read(0x18), Some(1));
         assert_eq!(si.pif.unwrap()[0], 0);
         assert_eq!(si.read(0), Some(0));
-        assert!(!si.write(4, 0x7c0, at(12197), &ram, layout, true));
+        // A read strobe on the final busy tick retires with DMA_ERROR.
+        // Leave the original as a clean no-overlap control.
+        let mut overlap = si.clone();
+        assert!(overlap.write(4, 0x7c0, at(12197), &ram, layout, true));
+        assert_eq!(overlap.read(0x18), Some(9));
+        overlap.advance(at(12198), &mut ram, None, layout);
+        assert_eq!(overlap.read(0x18), Some(0x1008));
+        assert_eq!(overlap.pif.unwrap()[0], 0x42);
+        assert_eq!(overlap.read(0), Some(56));
+        assert_eq!(overlap.next_due(), None);
         let mut restored = si.clone();
         for pending in [&mut si, &mut restored] {
             pending.advance(at(12198), &mut ram, None, layout);
@@ -1321,6 +1343,41 @@ mod tests {
             assert_eq!(pending.read(0x18), Some(0));
             assert!(pending.write(4, 0x7c0, at(12200), &ram, layout, true));
         }
+    }
+
+    #[test]
+    fn timed_upload_rejects_retarget_and_read_without_sampling_the_controller() {
+        use crate::PhysicalAddress;
+        let mut si = Si::cartridge(None);
+        let mut ram = [0xa5; 128];
+        let layout = RdramMap::Linear(ram.len());
+        let at = GuestTime::from_ticks;
+        ram[..64].fill(0);
+        ram[..9].copy_from_slice(&[0xff, 1, 4, 1, 0x12, 0x34, 0x56, 0x78, 0xfe]);
+        ram[63] = 1;
+        assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, true));
+        assert!(si.write(0, 64, at(50), &ram, layout, true));
+        assert_eq!(si.read(0), Some(0));
+        assert_eq!(si.read(0x18), Some(9));
+        assert_eq!(si.requested_span(4, 0x7c0), None);
+        assert!(si.write(4, 0x7c0, at(100), &ram, layout, true));
+        let word = PhysicalAddress(super::PIF_RAM_ADDRESS + 4);
+        assert_eq!(si.read_pif_word(word, at(150)), Some((0x1234_5678, 5948)));
+        let control = PhysicalAddress(super::PIF_RAM_ADDRESS + 60);
+        assert_eq!(si.read_pif_word(control, at(6097)), Some((0, 1)));
+        assert_eq!(si.pif, None);
+        assert_eq!(si.read(0x18), Some(9));
+        assert_eq!(si.next_due(), Some(6098));
+        assert_eq!(si.last_poll(0), None);
+        si.advance(at(6098), &mut ram, None, layout);
+        assert_eq!(si.read(0), Some(56));
+        assert_eq!(si.read(0x18), Some(0x1008));
+        assert_eq!(si.read_pif_word(word, at(6098)), Some((0x1234_5678, 0)));
+        assert!(si.write(0x18, 0, at(6099), &ram, layout, true));
+        si.advance(at(200_000), &mut ram, None, layout);
+        assert_eq!(si.read(0x18), Some(8));
+        assert_eq!(si.last_poll(0), None);
+        assert_eq!(ram[64..], [0xa5; 64]);
     }
 
     #[test]
