@@ -1657,6 +1657,17 @@ during a pending branch. This choice does not establish a hardware value
 or pipeline phase. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp#L167-L185)
 randomizes the running value. Active SP_PC writes remain unsupported.
 
+A halted SP_PC write replaces the next instruction address. A pending
+taken branch still redirects after that instruction. An untaken branch's
+old fallthrough is discarded. In the [v78 console log](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/task_timing_v78_ntsc_001.txt#L27),
+all 64 stops at the branch took the clean restart path, while all 32 stops
+at its slot reached the alternate marker after IMEM replacement and a
+restart at zero. The [probe](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/rdp_timing/task_timing_v78/main.c#L719-L745)
+does not independently show the first replacement instruction's effect
+or the exact landing address. Keeping the redirect follows the
+[experimenter's interpretation](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/REPORT_en.md#L4260-L4268).
+The untaken case is a model control.
+
 SP_STATUS covers set/clear HALT, clear BROKE, and the eight signal flags.
 The RSP reads the same status through MFC0 and can
 issue the same covered commands through MTC0. SP_STATUS writes ignore

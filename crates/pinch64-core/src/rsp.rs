@@ -249,8 +249,11 @@ impl Rsp {
             Self::SP_SEMAPHORE => self.semaphore = false,
             Self::SP_PC if self.halted => {
                 self.pc = value as u16 & Self::PC_MASK;
-                self.resume_pc = None;
-                self.taken_slot = false;
+                // A taken branch still redirects after one instruction at
+                // the new PC. Discard only a sequential fallthrough.
+                if !self.taken_slot {
+                    self.resume_pc = None;
+                }
                 self.pipeline.restart();
             }
             _ => {
