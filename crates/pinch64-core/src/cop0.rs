@@ -271,7 +271,7 @@ impl Cop0 {
             (self.status & !Self::TLB_SHUTDOWN) | Self::SOFT_RESET | Self::BOOTSTRAP_STATUS;
     }
 
-    fn cause(&self, rcp_interrupt: bool) -> u32 {
+    pub(crate) fn cause(&self, rcp_interrupt: bool) -> u32 {
         self.cause | (u32::from(rcp_interrupt) * Self::RCP_PENDING)
     }
 

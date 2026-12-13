@@ -306,9 +306,15 @@ fn cpu_exceptions_report_delivery_in_each_field_request() {
         code.extend(store(0x180 + 4 * index as u32, word));
     }
     code.extend([
+        0x3c08_a404, // SP registers
+        0x240a_0010, // SET_INTR
+        0xad0a_0010, // assert SP interrupt
+        0x3c09_a430, // MI registers
+        0x240a_0002, // unmask SP in MI while CPU interrupts stay disabled
+        0xad2a_000c,
         0x3409_0001, // ori t1, zero, 1 (round toward zero)
         0x44c9_f800, // ctc1 t1, FCSR
-        0x0000_000c, // syscall at payload word 51
+        0x0000_000c, // syscall at payload word 57
     ]);
 
     let scratch = Scratch::new("cpu-exceptions");
@@ -330,10 +336,10 @@ fn cpu_exceptions_report_delivery_in_each_field_request() {
     let exception_ticks = first["guest_ticks"].as_u64().unwrap();
     assert!((1..fields[0]["ticks"].as_u64().unwrap()).contains(&exception_ticks));
     // The IPL3 enters at 0x8000_0400. SYSCALL is outside a delay slot, so EPC
-    // is the address of the word itself (0x8000_0400 + 51 * 4).
-    assert_eq!(first["epc"], "ffffffff800004cc");
+    // is the address of the word itself (0x8000_0400 + 57 * 4).
+    assert_eq!(first["epc"], "ffffffff800004e4");
     let cause = u32::try_from(first["cause"].as_u64().unwrap()).unwrap();
-    assert_eq!(cause & 0x8000_007c, 8 << 2); // BD clear, ExcCode 8 (Syscall)
+    assert_eq!(cause & 0x8000_047c, 0x420); // BD clear, IP2 set, ExcCode 8
     assert_eq!(first["fcsr"], 1);
 
     let second_request = fields[1]

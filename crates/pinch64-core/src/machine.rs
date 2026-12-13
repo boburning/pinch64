@@ -253,7 +253,7 @@ impl Machine {
         Some(ExceptionRegisters {
             time: self.cpu.time,
             epc: cp0.epc,
-            cause: cp0.cause,
+            cause: cp0.cause(self.rcp_interrupt_requested()),
             fcsr: self.cop1.fcsr(),
         })
     }
