@@ -275,13 +275,10 @@ fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Read the frontend-owned value before another callback can invalidate it.
-fn option<T>(
-    environment: sys::retro_environment_t,
-    key: &CStr,
-    parse: impl FnOnce(&[u8]) -> T,
-) -> Option<T> {
-    let environment = environment?;
+/// A query can replace the environment. Look it up for each option and
+/// read the frontend-owned value before another callback can invalidate it.
+fn option<T>(key: &CStr, parse: impl FnOnce(&[u8]) -> T) -> Option<T> {
+    let environment = environment()?;
     let mut variable = sys::retro_variable {
         key: key.as_ptr(),
         value: core::ptr::null(),
@@ -360,8 +357,8 @@ impl PakRequest {
     /// Option-aware frontends supply the advertised Auto default or a
     /// saved choice. Keep the historical layout on hosts that cannot
     /// supply a valid value, so their controller 1 card stays accessible.
-    fn current(environment: sys::retro_environment_t, port: usize) -> Self {
-        Self::requested(environment, port).unwrap_or(Self::Manual(if port == 0 {
+    fn current(port: usize) -> Self {
+        Self::requested(port).unwrap_or(Self::Manual(if port == 0 {
             PakChoice::Memory
         } else {
             PakChoice::Empty
@@ -369,8 +366,8 @@ impl PakRequest {
     }
 
     // Missing or malformed replies cannot authorize live removal.
-    fn requested(environment: sys::retro_environment_t, port: usize) -> Option<Self> {
-        option(environment, OPTIONS[port].0, |value| match value {
+    fn requested(port: usize) -> Option<Self> {
+        option(OPTIONS[port].0, |value| match value {
             b"auto" => Some(Self::Auto),
             b"memory" => Some(Self::Manual(PakChoice::Memory)),
             b"rumble" => Some(Self::Manual(PakChoice::Rumble)),
@@ -380,8 +377,8 @@ impl PakRequest {
         .flatten()
     }
 
-    fn updates(environment: sys::retro_environment_t) -> Option<[Option<PakChoice>; PORTS]> {
-        let query = environment?;
+    fn updates() -> Option<[Option<PakChoice>; PORTS]> {
+        let query = environment()?;
         let mut changed = false;
         // SAFETY: writable bool per libretro.h. No locks held across callbacks.
         let supported = unsafe {
@@ -391,7 +388,7 @@ impl PakRequest {
             )
         };
         (supported && changed).then(|| {
-            std::array::from_fn(|port| match Self::requested(environment, port) {
+            std::array::from_fn(|port| match Self::requested(port) {
                 Some(Self::Manual(choice)) => Some(choice),
                 Some(Self::Auto) | None => None,
             })
@@ -1622,7 +1619,7 @@ pub unsafe extern "C" fn retro_set_controller_port_device(port: c_uint, device: 
 pub unsafe extern "C" fn retro_reset() {
     // Option reads and motor stops can replace the environment. Copy
     // it out of its lock afresh for each query and the later warning.
-    let requests = std::array::from_fn(|port| PakRequest::current(environment(), port));
+    let requests = std::array::from_fn(PakRequest::current);
     let mut resolved = None;
     let (rumble, interrupted) = {
         let mut state = frontend();
@@ -1694,7 +1691,7 @@ pub unsafe extern "C" fn retro_run() {
         current = *callbacks();
     }
     let outputs = requested_outputs(current.environment);
-    let updated_paks = PakRequest::updates(current.environment);
+    let updated_paks = PakRequest::updates();
     #[cfg(feature = "rdp")]
     let mut renderer_refused = false;
     let mut pak_notice = None;
@@ -2659,28 +2656,32 @@ fn save_board_line(image: &CartridgeImage, mode: EepromMode) -> std::ffi::CStrin
 /// `game_boy` in controller 1's Transfer Pak for the subsystem, which needs
 /// a cartridge.
 fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
-    let Some(environment) = callbacks().environment else {
+    let Some(set_format) = environment() else {
         return false;
     };
     let mut format = sys::retro_pixel_format::RETRO_PIXEL_FORMAT_XRGB8888;
     // SAFETY: frontend callback with a valid `retro_pixel_format`.
     if !unsafe {
-        environment(
+        set_format(
             sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT,
             (&raw mut format).cast(),
         )
     } {
         return false;
     }
-    describe_inputs(environment);
+    if let Some(current) = environment() {
+        describe_inputs(current);
+    }
     let mut log = sys::retro_log_callback { log: None };
-    // SAFETY: frontend callback with a writable `retro_log_callback`.
-    let has_log = unsafe {
-        environment(
-            sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
-            (&raw mut log).cast(),
-        )
-    };
+    let has_log = environment().is_some_and(|current| {
+        // SAFETY: frontend callback with a writable `retro_log_callback`.
+        unsafe {
+            current(
+                sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
+                (&raw mut log).cast(),
+            )
+        }
+    });
     let logger = log.log.filter(|_| has_log);
     callbacks().log = logger;
     // The frontend still owns both buffers. Check their layouts before
@@ -2710,19 +2711,21 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     let mut rumble = sys::retro_rumble_interface {
         set_rumble_state: None,
     };
-    // SAFETY: frontend callback with a writable `retro_rumble_interface`.
-    let offered = unsafe {
-        environment(
-            sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
-            (&raw mut rumble).cast(),
-        )
-    };
+    let offered = environment().is_some_and(|current| {
+        // SAFETY: frontend callback with a writable `retro_rumble_interface`.
+        unsafe {
+            current(
+                sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
+                (&raw mut rumble).cast(),
+            )
+        }
+    });
     callbacks().rumble = rumble.set_rumble_state.filter(|_| offered);
     let mut resolved_paks = None;
     let missing_expansion;
     let content = if cartridge {
-        let requests = std::array::from_fn(|port| PakRequest::current(Some(environment), port));
-        let requested = option(Some(environment), EXPANSION_PAK, |value| match value {
+        let requests = std::array::from_fn(PakRequest::current);
+        let requested = option(EXPANSION_PAK, |value| match value {
             b"enabled" => Some(true),
             b"disabled" => Some(false),
             _ => None,
@@ -2752,20 +2755,19 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 .as_ref()
                 .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
         };
-        let buffer_homebrew_eeprom =
-            option(Some(environment), HOMEBREW_EEPROM, |v| v == b"buffered").unwrap_or(false);
+        let buffer_homebrew_eeprom = option(HOMEBREW_EEPROM, |v| v == b"buffered").unwrap_or(false);
         let (hardware, conflict) = launch_hardware(&image, requested, buffer_homebrew_eeprom);
         missing_expansion = conflict;
         CartridgeSession::boot_image(image, None, hardware, accessory)
             .map(|session| {
-                let protect_saves =
-                    option(Some(environment), PROTECT_SAVES, |v| v == b"enabled").unwrap_or(false);
+                let protect_saves = option(PROTECT_SAVES, |v| v == b"enabled").unwrap_or(false);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
                 cartridge.select_auto_cards(requests, choice);
                 // With the frontend's Vulkan context, the renderer arrives
                 // at its context reset.
-                if !request_hardware_context(&mut cartridge, environment)
+                if !environment()
+                    .is_some_and(|current| request_hardware_context(&mut cartridge, current))
                     && let Some(report) = prepare_renderer(&mut cartridge)
                 {
                     warn_text(&report);
@@ -2823,11 +2825,11 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             }
             // Both the launch logs and the warning can replace or clear
             // the environment. Never call a retired frontend callback.
-            if let Some(current) = self::environment() {
+            if let Some(current) = environment() {
                 warn_launch(current, extended_sram, missing_expansion);
             }
             if logger.is_some()
-                && let Some(current) = self::environment()
+                && let Some(current) = environment()
             {
                 pacing::start(current);
             }

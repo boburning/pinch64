@@ -1635,6 +1635,63 @@ fn homebrew_eeprom_buffering_is_a_load_choice_and_preserves_inactive_save_bytes(
 }
 
 #[test]
+fn load_uses_the_replacement_environment_for_eeprom_and_save_protection() {
+    // Only the second callback supplies buffering. Only the final one
+    // supplies protection. Neither option can come from a retired callback.
+    unsafe extern "C" fn first(command: c_uint, data: *mut c_void) -> bool {
+        if command == ENVIRONMENT_GET_VARIABLE {
+            // SAFETY: the core passes a variable with a NUL-terminated key.
+            let key = unsafe { std::ffi::CStr::from_ptr((*data.cast::<Variable>()).key) };
+            if key == c"pinch64_expansion_pak" {
+                // SAFETY: the frontend may replace its callback reentrantly.
+                unsafe { retro_set_environment(Some(second)) };
+            } else if key == c"pinch64_homebrew_eeprom" || key == c"pinch64_protect_saves" {
+                return false;
+            }
+        }
+        // SAFETY: forward the core's original command and data unchanged.
+        unsafe { environment(command, data) }
+    }
+
+    unsafe extern "C" fn second(command: c_uint, data: *mut c_void) -> bool {
+        if command == ENVIRONMENT_GET_VARIABLE {
+            // SAFETY: the core passes a writable variable with a NUL-terminated key.
+            let variable = unsafe { &mut *data.cast::<Variable>() };
+            // SAFETY: as above.
+            let key = unsafe { std::ffi::CStr::from_ptr(variable.key) };
+            if key == c"pinch64_homebrew_eeprom" {
+                // SAFETY: the frontend may replace its callback reentrantly.
+                unsafe { retro_set_environment(Some(environment)) };
+                variable.value = c"buffered".as_ptr();
+                return true;
+            }
+            if key == c"pinch64_protect_saves" {
+                return false;
+            }
+        }
+        // SAFETY: forward the core's original command and data unchanged.
+        unsafe { environment(command, data) }
+    }
+
+    let rom = eeprom_programmer(&[10, 1, 5, 1, 1, 2, 3, 4, 5, 6, 7, 8]);
+    let mut core = Core::load(&rom).unwrap();
+    // SAFETY: still holding the initialized core's turn between loads.
+    unsafe {
+        retro_unload_game();
+        retro_set_environment(Some(first));
+    }
+    *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+    assert!(core.load_content(None, &rom));
+    core.save_ram()[..16].fill(0x5a);
+    let before = serialize();
+    core.run(RUNS);
+    assert_eq!(core.save_ram()[..8], EEPROM_BLOCK);
+    assert_eq!(core.save_ram()[8..16], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert!(!unserialize(&before), "keep the new progress");
+    assert!(unserialize(&serialize()), "matching progress can resume");
+}
+
+#[test]
 fn a_different_eeprom_mode_refuses_state_before_the_frontend_finishes_loading() {
     let rom = eeprom_programmer(&[10, 1, 5, 1, 1, 2, 3, 4, 5, 6, 7, 8]);
     let load = |value| Core::load_with(&rom, || *EEPROM_OPTION.lock().unwrap() = value).unwrap();
