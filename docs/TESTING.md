@@ -476,9 +476,12 @@ parsed by the shared `pinch64_host::script`. Field `N` of the script is request
 `N`, counted from 0. A run refuses a script whose `program` line names another
 cartridge or whose `start` line is not `start boot` with this run's `--save`
 contents and no accessory. It also refuses one that ends before the last
-request. A `start` line does not record launch hardware, and desktop
-recordings boot without an Expansion Pak or IS-Viewer, so a script with a
-`start` line is refused together with `--expansion-pak` or `--is-viewer`.
+request. A legacy `start boot` selects 4 MiB. For an 8 MiB recording,
+use `--expansion-pak` on both the SDL recording and the headless replay.
+Its start line begins with `start boot expansion-pak`, before any save
+identity. A mismatch in either direction refuses replay. A declared start
+still excludes `--is-viewer`. Scripts without a start line use the requested
+launch hardware.
 
 ```sh
 cargo run --locked -p pinch64-headless --features rdp -- cartridge run \

@@ -47,6 +47,10 @@ pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
 pub use pinch64_core::{PakChange, PakChangeError};
+#[cfg(feature = "rdp")]
+pub use pinch64_rdp::{
+    FrontendContext, FrontendDevice, QueueLock, RdpDevice, RetainedImage, ScanoutImage,
+};
 pub use ports::PortPresence;
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};

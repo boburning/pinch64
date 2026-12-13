@@ -10,7 +10,7 @@ const GREEN: u32 = 0x07c1_07c1;
 
 /// First field: write the target save and render red. After that field
 /// begins, the guest writes its live save, renders green and queues PCM.
-fn image() -> Vec<u8> {
+pub(super) fn image() -> Vec<u8> {
     const SEGMENT: u32 = 0x400;
     const SAVE_TARGET: u32 = 0x800;
     const SAVE_LIVE: u32 = 0x808;
@@ -123,7 +123,7 @@ fn image() -> Vec<u8> {
     rom
 }
 
-fn field(session: &mut CartridgeSession, color: [u8; 3]) {
+pub(super) fn field(session: &mut CartridgeSession, color: [u8; 3]) {
     assert_eq!(
         session.run_field_with_controllers(
             ControllerState::default(),
@@ -190,7 +190,8 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
         session.restore_with(&snapshot, |bytes, state, continuation| {
             let color = state.commands.iter().find(|[kind, _]| kind >> 24 == 0x37);
             colors.push(color.unwrap()[1]);
-            let candidate = Renderer::rebuild(bytes, state, continuation)?;
+            let candidate =
+                Renderer::rebuild(&pinch64_rdp::RdpDevice::Own, bytes, state, continuation)?;
             if colors.len() == 1 {
                 // Fail after a real rebuild, so the rejected GPU work has
                 // to be retired before the old renderer can be recreated.

@@ -2,7 +2,8 @@
 
 //! paraLLEl-RDP integration boundary.
 //!
-//! [`Rdp`] owns a Vulkan device, the pinned paraLLEl-RDP `CommandProcessor` and the
+//! [`Rdp`] owns a Vulkan device, or uses one a libretro frontend negotiated
+//! ([`FrontendContext`]), with the pinned paraLLEl-RDP `CommandProcessor` and the
 //! RDRAM allocation that the renderer imports or mirrors. Host access to RDRAM
 //! first retires all submitted work, so a borrow can never overlap a GPU or
 //! coherency-thread write. The `pinch64-host` renderer connects canonical-machine
@@ -10,12 +11,15 @@
 
 use std::{
     alloc::{Layout, alloc_zeroed, dealloc},
-    ffi::CStr,
+    ffi::{CStr, c_char, c_void},
     fmt,
     ptr::NonNull,
+    rc::Rc,
 };
 
 mod ffi;
+
+pub use ffi::FrontendDevice;
 
 /// Base RDRAM capacity (4 MiB). Upstream's copy fallback needs a power of two.
 pub const RDRAM_BASE_BYTES: usize = 4 << 20;
@@ -235,8 +239,8 @@ impl Rdram {
 
 impl Drop for Rdram {
     fn drop(&mut self) {
-        // SAFETY: allocated in `new` with this layout; `Rdp::drop` destroys the
-        // renderer first, which retires every access to this memory.
+        // SAFETY: allocated in `new` with this layout. The renderer and
+        // every retained image drop their device references first.
         unsafe { dealloc(self.ptr.as_ptr(), self.layout) }
     }
 }
@@ -251,12 +255,195 @@ pub struct Continuation {
     vi_previous_frame_blank: u32,
 }
 
+/// A Granite context describing a Vulkan device this crate created for a
+/// libretro frontend during context negotiation (v1 `create_device`). The
+/// frontend owns the device; dropping the context waits for it to idle.
+pub struct FrontendContext {
+    raw: NonNull<ffi::FrontendContext>,
+}
+
+impl FrontendContext {
+    /// Create a device suitable for paraLLEl-RDP on the frontend's instance,
+    /// returning the handles the frontend adopts.
+    ///
+    /// # Safety
+    ///
+    /// The arguments must be valid as libretro's `retro_vulkan_create_device_t`
+    /// receives them: a live `instance` created through `get_instance_proc_addr`
+    /// (a `PFN_vkGetInstanceProcAddr`), a physical device of it or null, a
+    /// surface of it or 0, `extension_count` extension names and optional
+    /// `VkPhysicalDeviceFeatures`. The returned context must be dropped before
+    /// the frontend destroys the device or instance.
+    pub unsafe fn create(
+        instance: *mut c_void,
+        gpu: *mut c_void,
+        surface: u64,
+        get_instance_proc_addr: *const c_void,
+        extensions: *const *const c_char,
+        extension_count: u32,
+        features: *const c_void,
+    ) -> Result<(Self, FrontendDevice), RdpError> {
+        let mut raw = std::ptr::null_mut();
+        let mut device = FrontendDevice {
+            gpu: std::ptr::null_mut(),
+            device: std::ptr::null_mut(),
+            queue: std::ptr::null_mut(),
+            queue_family_index: 0,
+        };
+        // SAFETY: the caller guarantees the frontend's arguments; out-pointers are valid.
+        check(unsafe {
+            ffi::p64_rdp_frontend_context_create(
+                instance,
+                gpu,
+                surface,
+                get_instance_proc_addr,
+                extensions,
+                extension_count,
+                features,
+                &mut raw,
+                &mut device,
+            )
+        })?;
+        let raw = NonNull::new(raw).ok_or(RdpError::Internal)?;
+        Ok((Self { raw }, device))
+    }
+
+    /// Install the queue lock before creating a renderer. All devices on
+    /// this context, including those retained by images, use the current
+    /// lock for submissions and destruction.
+    pub fn set_queue_lock(&self, lock: QueueLock) {
+        // SAFETY: `raw` is live; `QueueLock::new`'s caller guaranteed the
+        // functions while installed.
+        unsafe {
+            ffi::p64_rdp_frontend_context_set_queue_lock(
+                self.raw.as_ptr(),
+                lock.lock,
+                lock.unlock,
+                lock.handle,
+            )
+        }
+    }
+}
+
+impl Drop for FrontendContext {
+    fn drop(&mut self) {
+        // SAFETY: created once by `create`; every `Rdp` on it holds an `Rc` to
+        // this value, so none remains.
+        unsafe { ffi::p64_rdp_frontend_context_destroy(self.raw.as_ptr()) }
+    }
+}
+
+/// The frontend's queue lock, held around every submission to the shared queue.
+#[derive(Clone, Copy)]
+pub struct QueueLock {
+    lock: ffi::QueueLockFn,
+    unlock: ffi::QueueLockFn,
+    handle: *mut c_void,
+}
+
+impl QueueLock {
+    /// # Safety
+    ///
+    /// `lock` and `unlock` called with `handle` must lock and unlock the
+    /// frontend's queue for every renderer and retained image on the
+    /// context. They must remain valid until replaced between calls or
+    /// until the context has been destroyed, even without a renderer.
+    pub unsafe fn new(
+        lock: unsafe extern "C" fn(*mut c_void),
+        unlock: unsafe extern "C" fn(*mut c_void),
+        handle: *mut c_void,
+    ) -> Self {
+        Self {
+            lock,
+            unlock,
+            handle,
+        }
+    }
+}
+
+/// Where a renderer runs: a Vulkan device of its own, or a frontend's.
+#[derive(Clone, Default)]
+pub enum RdpDevice {
+    #[default]
+    Own,
+    Frontend {
+        context: Rc<FrontendContext>,
+    },
+}
+
+impl RdpDevice {
+    /// Whether the renderer presents images on a frontend's device
+    /// ([`Rdp::scanout_image`]) rather than reading scanouts back.
+    pub fn is_frontend(&self) -> bool {
+        matches!(self, Self::Frontend { .. })
+    }
+
+    /// Whether both are the renderer's own device, or the same frontend context.
+    pub fn same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Own, Self::Own) => true,
+            (Self::Frontend { context: a, .. }, Self::Frontend { context: b, .. }) => {
+                Rc::ptr_eq(a, b)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A scanout image the renderer owns, in `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`
+/// on the renderer's queue. `image` and `view` are Vulkan handles; `format`
+/// and `layout` are Vulkan enum values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScanoutImage {
+    pub image: u64,
+    pub view: u64,
+    pub format: u32,
+    pub layout: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl From<ffi::Image> for ScanoutImage {
+    fn from(image: ffi::Image) -> Self {
+        Self {
+            image: image.image,
+            view: image.view,
+            format: image.format,
+            layout: image.layout,
+            width: image.width,
+            height: image.height,
+        }
+    }
+}
+
+/// Keeps a delivered scanout alive through deferred frontend use, even
+/// across renderer replacement. Drop before destroying the frontend device.
+pub struct RetainedImage {
+    raw: NonNull<ffi::RetainedImage>,
+    // Granite can defer releasing imported host memory until the final
+    // device drain, including if renderer teardown encounters an exception.
+    // This keeps the allocation alive without exposing or copying its bytes.
+    _rdram: Rc<Rdram>,
+    _frontend: Rc<FrontendContext>,
+}
+
+impl Drop for RetainedImage {
+    fn drop(&mut self) {
+        // SAFETY: unique native reference, released before its context.
+        unsafe { ffi::p64_rdp_release_image(self.raw.as_ptr()) }
+    }
+}
+
 /// A paraLLEl-RDP renderer over its own RDRAM.
 pub struct Rdp {
     raw: NonNull<ffi::Rdp>,
     // Declared after `raw`; `Drop` destroys the renderer explicitly before this frees.
-    rdram: Rdram,
+    rdram: Rc<Rdram>,
     device: DeviceInfo,
+    // Keeps a frontend context alive until `Drop` has destroyed the renderer.
+    frontend: Option<Rc<FrontendContext>>,
+    // A scanout image awaits `deliver_image`.
+    undelivered: bool,
 }
 
 // Matches p64_rdp_host_upload_mode in the native shim.
@@ -284,16 +471,31 @@ impl Rdp {
     /// Creates a renderer with zeroed RDRAM of `rdram_bytes`
     /// ([`RDRAM_BASE_BYTES`] or [`RDRAM_EXPANDED_BYTES`]).
     pub fn new(rdram_bytes: usize) -> Result<Self, RdpError> {
-        Self::with_rdram_alignment(rdram_bytes, RDRAM_ALIGNMENT)
+        Self::on_device(rdram_bytes, &RdpDevice::Own)
     }
 
+    /// As [`Self::new`], on `device`.
+    pub fn on_device(rdram_bytes: usize, device: &RdpDevice) -> Result<Self, RdpError> {
+        Self::on_device_with_alignment(rdram_bytes, RDRAM_ALIGNMENT, device)
+    }
+
+    #[cfg(test)]
     fn with_rdram_alignment(rdram_bytes: usize, alignment: usize) -> Result<Self, RdpError> {
+        Self::on_device_with_alignment(rdram_bytes, alignment, &RdpDevice::Own)
+    }
+
+    fn on_device_with_alignment(
+        rdram_bytes: usize,
+        alignment: usize,
+        device: &RdpDevice,
+    ) -> Result<Self, RdpError> {
         let mode = |name| HostUploadMode::from_override(std::env::var(name).as_deref());
-        Self::with_host_upload_modes(
+        Self::create(
             rdram_bytes,
             alignment,
             mode("PINCH64_RDP_HOST_BLOCK"),
             mode("PINCH64_RDP_HOST_TILE"),
+            device,
         )
     }
 
@@ -327,25 +529,59 @@ impl Rdp {
         host_block_mode: HostUploadMode,
         host_tile_mode: HostUploadMode,
     ) -> Result<Self, RdpError> {
+        Self::create(
+            rdram_bytes,
+            alignment,
+            host_block_mode,
+            host_tile_mode,
+            &RdpDevice::Own,
+        )
+    }
+
+    fn create(
+        rdram_bytes: usize,
+        alignment: usize,
+        host_block_mode: HostUploadMode,
+        host_tile_mode: HostUploadMode,
+        device: &RdpDevice,
+    ) -> Result<Self, RdpError> {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
             return Err(RdpError::InvalidArgument);
         }
-        let rdram = Rdram::new(rdram_bytes, alignment)?;
+        let rdram = Rc::new(Rdram::new(rdram_bytes, alignment)?);
         let mut info = ffi::DeviceInfo::zeroed();
         let mut raw = std::ptr::null_mut();
-        // SAFETY: `rdram` is a live, aligned allocation of `rdram_bytes` that this
-        // value keeps unmoved until after `p64_rdp_destroy`; out-pointers are valid.
-        let status = unsafe {
-            ffi::p64_rdp_create(
-                rdram.ptr.as_ptr().cast(),
-                rdram_bytes,
-                rdram.layout.align(),
-                rdram_bytes / HIDDEN_DIVISOR,
-                host_block_mode as u32,
-                host_tile_mode as u32,
-                &mut raw,
-                &mut info,
-            )
+        let status = match device {
+            // SAFETY: `rdram` is a live, aligned allocation of `rdram_bytes` that this
+            // value keeps unmoved until after `p64_rdp_destroy`; out-pointers are valid.
+            RdpDevice::Own => unsafe {
+                ffi::p64_rdp_create(
+                    rdram.ptr.as_ptr().cast(),
+                    rdram_bytes,
+                    rdram.layout.align(),
+                    rdram_bytes / HIDDEN_DIVISOR,
+                    host_block_mode as u32,
+                    host_tile_mode as u32,
+                    &mut raw,
+                    &mut info,
+                )
+            },
+            // SAFETY: as above; the context is live and outlives the renderer
+            // through the `Rc` kept below, and `QueueLock::new`'s caller
+            // guaranteed the currently installed lock functions.
+            RdpDevice::Frontend { context } => unsafe {
+                ffi::p64_rdp_create_on_frontend(
+                    context.raw.as_ptr(),
+                    rdram.ptr.as_ptr().cast(),
+                    rdram_bytes,
+                    rdram.layout.align(),
+                    rdram_bytes / HIDDEN_DIVISOR,
+                    host_block_mode as u32,
+                    host_tile_mode as u32,
+                    &mut raw,
+                    &mut info,
+                )
+            },
         };
         check(status)?;
         let raw = NonNull::new(raw).ok_or(RdpError::Internal)?;
@@ -353,6 +589,11 @@ impl Rdp {
             raw,
             rdram,
             device: info.into(),
+            frontend: match device {
+                RdpDevice::Own => None,
+                RdpDevice::Frontend { context, .. } => Some(Rc::clone(context)),
+            },
+            undelivered: false,
         })
     }
 
@@ -569,6 +810,47 @@ impl Rdp {
     }
 }
 
+impl Rdp {
+    /// Scans out as [`Self::scanout`] does, into an image this renderer owns
+    /// instead of host memory, and submits the work to the queue. `None` when
+    /// VI shows nothing. The image replaces an undelivered previous one.
+    pub fn scanout_image(&mut self) -> Result<Option<ScanoutImage>, RdpError> {
+        let mut image = ffi::Image::default();
+        self.undelivered = false;
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        check(unsafe { ffi::p64_rdp_scanout_image(self.raw.as_ptr(), &mut image) })?;
+        self.undelivered = image.width != 0 && image.height != 0;
+        Ok(self.undelivered.then(|| image.into()))
+    }
+
+    /// Hand the latest scanout image to a frontend. It stays valid, so the
+    /// frontend can draw it again, until another is delivered or this renderer
+    /// is dropped. `None` without an undelivered image.
+    pub fn deliver_image(&mut self) -> Option<ScanoutImage> {
+        if !std::mem::take(&mut self.undelivered) {
+            return None;
+        }
+        let mut image = ffi::Image::default();
+        // SAFETY: `raw` is live.
+        check(unsafe { ffi::p64_rdp_deliver_image(self.raw.as_ptr(), &mut image) }).ok()?;
+        Some(image.into())
+    }
+
+    /// Retain the last delivered image on a frontend device until the
+    /// frontend has completed its use. Returns None if retention failed.
+    pub fn retain_delivered_image(&self) -> Option<RetainedImage> {
+        let context = self.frontend.as_ref()?;
+        // SAFETY: the renderer is live and the returned reference keeps
+        // both the allocating device and its context alive.
+        let raw = unsafe { ffi::p64_rdp_retain_delivered_image(self.raw.as_ptr()) };
+        Some(RetainedImage {
+            raw: NonNull::new(raw)?,
+            _rdram: Rc::clone(&self.rdram),
+            _frontend: Rc::clone(context),
+        })
+    }
+}
+
 impl Drop for Rdp {
     fn drop(&mut self) {
         // SAFETY: `raw` came from `p64_rdp_create` and is destroyed once. Destruction
@@ -730,6 +1012,125 @@ impl From<ffi::DeviceInfo> for DeviceInfo {
     }
 }
 
+/// Test support for the frontend device path, for this and other crates' tests.
+#[doc(hidden)]
+pub mod test_support {
+    use super::*;
+
+    /// A stand-in libretro frontend: a Vulkan 1.1 instance, a device negotiated
+    /// on it through [`FrontendContext::create`] as a frontend's
+    /// `create_device` call would, and a queue lock. Every renderer on
+    /// [`Self::device`] must be dropped before this value.
+    pub struct TestFrontend {
+        owner: NonNull<ffi::TestInstance>,
+        context: Option<Rc<FrontendContext>>,
+        device: FrontendDevice,
+    }
+
+    // The test frontend submits nothing itself.
+    unsafe extern "C" fn no_lock(_: *mut c_void) {}
+
+    impl TestFrontend {
+        pub fn new() -> Result<Self, RdpError> {
+            let mut owner = std::ptr::null_mut();
+            let mut instance = std::ptr::null_mut();
+            let mut lookup = std::ptr::null_mut();
+            // SAFETY: valid out-pointers.
+            check(unsafe {
+                ffi::p64_rdp_test_instance_create(&mut owner, &mut instance, &mut lookup)
+            })?;
+            let owner = NonNull::new(owner).ok_or(RdpError::Internal)?;
+            // SAFETY: a live instance created through `lookup`; no GPU,
+            // surface, extensions or features are requested.
+            let created = unsafe {
+                FrontendContext::create(
+                    instance,
+                    std::ptr::null_mut(),
+                    0,
+                    lookup,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            match created {
+                Ok((context, device)) => Ok(Self {
+                    owner,
+                    context: Some(Rc::new(context)),
+                    device,
+                }),
+                Err(error) => {
+                    // SAFETY: created above and not used again.
+                    unsafe { ffi::p64_rdp_test_instance_destroy(owner.as_ptr()) };
+                    Err(error)
+                }
+            }
+        }
+
+        /// The negotiated device, as a renderer's [`RdpDevice`].
+        pub fn device(&self) -> RdpDevice {
+            let context = Rc::clone(self.context.as_ref().expect("live until drop"));
+            // SAFETY: the no-op functions accept any handle, forever.
+            context
+                .set_queue_lock(unsafe { QueueLock::new(no_lock, no_lock, std::ptr::null_mut()) });
+            RdpDevice::Frontend { context }
+        }
+
+        /// Read a retained image after delivery, as a delayed frontend would.
+        #[cfg(test)]
+        pub(super) fn read_retained_image(
+            held: &mut RetainedImage,
+            image: &ScanoutImage,
+        ) -> Vec<[u8; 4]> {
+            let mut texels = vec![[0; 4]; (image.width * image.height) as usize];
+            // SAFETY: `raw` is live, and `texels` holds every texel.
+            check(unsafe {
+                ffi::p64_rdp_test_read_retained_image(
+                    held.raw.as_ptr(),
+                    texels.as_mut_ptr().cast(),
+                    texels.len() * 4,
+                )
+            })
+            .expect("a delivered image");
+            texels
+        }
+
+        /// The handles the frontend adopted.
+        pub fn handles(&self) -> FrontendDevice {
+            self.device
+        }
+    }
+
+    impl Drop for TestFrontend {
+        fn drop(&mut self) {
+            let context = self.context.take().expect("dropped once");
+            match Rc::try_unwrap(context) {
+                Ok(context) => {
+                    drop(context);
+                    // SAFETY: the device was created on this instance, and no
+                    // context or renderer on it remains.
+                    unsafe {
+                        ffi::p64_rdp_test_instance_destroy_device(
+                            self.owner.as_ptr(),
+                            self.device.device,
+                        );
+                        ffi::p64_rdp_test_instance_destroy(self.owner.as_ptr());
+                    }
+                }
+                // A renderer outlives the frontend: leak the device rather
+                // than destroy it under that renderer.
+                Err(context) => {
+                    std::mem::forget(context);
+                    assert!(
+                        std::thread::panicking(),
+                        "a renderer outlived its test frontend"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod host_upload_tests {
     use super::*;
@@ -817,5 +1218,107 @@ mod import_alignment_tests {
         let ram = rdp.rdram().unwrap();
         assert_eq!(ram.read_u16(FB + (64 + 1) * 2), Some(0x07c1));
         assert_eq!(ram.read_u16(FB - 2), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod frontend_device_tests {
+    use super::test_support::TestFrontend;
+    use super::*;
+
+    const FB: u32 = 0x10_0000;
+
+    /// Fills a 320×240 RGBA16 framebuffer with one color and shows it with a
+    /// 16-bit, non-antialiased VI (field formats as in `tests/vi_scanout.rs`).
+    fn draw_and_show(rdp: &mut Rdp) {
+        for command in [
+            [0x3f10_013f, FB],          // SetColorImage, 320 wide
+            [0x2d00_0000, 0x0050_03c0], // SetScissor 320×240
+            [0x2f30_0000, 0],           // SetOtherModes: FILL
+            [0x3700_0000, 0x07c1_07c1], // SetFillColor
+            [0x364f_c3bc, 0],           // FillRectangle 0..319, 0..239
+            [0x2900_0000, 0],           // SyncFull
+        ] {
+            rdp.command(&command).unwrap();
+        }
+        for (register, value) in [
+            (ViRegister::Control, 2 | 3 << 8),
+            (ViRegister::Origin, FB),
+            (ViRegister::Width, 320),
+            (ViRegister::Burst, 0x03e5_2239),
+            (ViRegister::VTotal, 525),
+            (ViRegister::HTotal, 3093),
+            (ViRegister::HVideo, 108 << 16 | 748),
+            (ViRegister::VVideo, 37 << 16 | 511),
+            (ViRegister::VBurst, 0x000e << 16 | 0x0204),
+            (ViRegister::XScale, 0x200),
+            (ViRegister::YScale, 0x400),
+        ] {
+            rdp.set_vi_register(register, value).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_negotiated_device_renders_what_an_owned_device_renders() {
+        let frontend = TestFrontend::new().unwrap();
+        let handles = frontend.handles();
+        assert!(!handles.device.is_null() && !handles.queue.is_null());
+        let mut outputs = Vec::new();
+        for device in [RdpDevice::Own, frontend.device()] {
+            let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &device).unwrap();
+            draw_and_show(&mut rdp);
+            let scanout = rdp.scanout().unwrap();
+            let mut ram = vec![0; 320 * 240 * 2];
+            rdp.rdram().unwrap().read(FB as usize, &mut ram).unwrap();
+            outputs.push((ram, scanout.width, scanout.height, scanout.rgba));
+        }
+        assert!(outputs[0].0.chunks(2).all(|pixel| pixel == [0x07, 0xc1]));
+        assert!(outputs[0] == outputs[1], "devices disagree");
+    }
+
+    #[test]
+    fn a_delivered_scanout_image_is_handed_over_once() {
+        let frontend = TestFrontend::new().unwrap();
+        let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &frontend.device()).unwrap();
+        // VI_CTRL type 0 shows nothing.
+        assert_eq!(rdp.scanout_image().unwrap(), None);
+        assert_eq!(rdp.deliver_image(), None);
+
+        draw_and_show(&mut rdp);
+        let image = rdp.scanout_image().unwrap().expect("a visible field");
+        // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.
+        assert_eq!(image.layout, 5);
+        assert!(image.image != 0 && image.view != 0 && image.width > 0 && image.height > 0);
+        assert_eq!(rdp.deliver_image(), Some(image));
+        assert_eq!(rdp.deliver_image(), None, "delivered once");
+        // The image holds what a host scanout of the same VI state reads.
+        // VK_FORMAT_R8G8B8A8_UNORM.
+        assert_eq!(image.format, 37);
+        let mut held = rdp.retain_delivered_image().unwrap();
+        let texels = TestFrontend::read_retained_image(&mut held, &image);
+        let scanout = rdp.scanout().unwrap();
+        assert_eq!((scanout.width, scanout.height), (image.width, image.height));
+        assert!(
+            texels.iter().any(|texel| texel[..3] != [0; 3]),
+            "a visible fill"
+        );
+        assert!(texels == scanout.rgba, "image and host scanout differ");
+
+        // A newer field replaces an undelivered image before delivery.
+        rdp.scanout_image().unwrap().unwrap();
+        let newest = rdp.scanout_image().unwrap().unwrap();
+        assert_eq!(rdp.deliver_image(), Some(newest));
+        // Rotate past the shared-queue retirement window, then replace
+        // the renderer before the frontend submits its use of the old image.
+        for _ in 0..8 {
+            rdp.scanout_image().unwrap().unwrap();
+            rdp.deliver_image().unwrap();
+        }
+        let backing = Rc::downgrade(&rdp.rdram);
+        drop(rdp);
+        assert!(backing.upgrade().is_some());
+        assert!(TestFrontend::read_retained_image(&mut held, &image) == texels);
+        drop(held);
+        assert!(backing.upgrade().is_none());
     }
 }

@@ -207,18 +207,26 @@ pub(super) fn eeprom_reply_ticks(frame: &[u8; PIF_BYTES], layout: &PacketLayout)
     Some(2 * count)
 }
 
-/// Standard READ on consecutive ports, or a terminated no-wire packet.
+pub(super) struct PollRequest {
+    ports: usize,
+    command: Option<u8>,
+}
+
+/// Consecutive, identical standard polls or a terminated no-wire packet.
 /// Use the live layout for RD64B as direct PIF writes can edit a packet.
-pub(super) fn poll_ports(frame: &[u8; PIF_BYTES], layout: &PacketLayout) -> Option<usize> {
+pub(super) fn poll(frame: &[u8; PIF_BYTES], layout: &PacketLayout) -> Option<PollRequest> {
+    let mut command = None;
     let mut ports = 0;
     for channel in &layout[..PORTS] {
         let Channel::Packet(window) = channel else {
             break;
         };
-        let [1, rx, 1, _, _, _, _] = &frame[window.clone()] else {
-            return None;
+        let opcode = match frame[window.clone()] {
+            [1, rx, 1, _, _, _, _] if rx & LENGTH == 4 => 1,
+            [1, rx, op @ (0 | RESET_INFO), _, _, _] if rx & LENGTH == 3 => op,
+            _ => return None,
         };
-        if rx & LENGTH != 4 {
+        if command.replace(opcode).is_some_and(|prior| prior != opcode) {
             return None;
         }
         ports += 1;
@@ -239,23 +247,29 @@ pub(super) fn poll_ports(frame: &[u8; PIF_BYTES], layout: &PacketLayout) -> Opti
             return None;
         }
     }
-    Some(ports)
+    if matches!(command, Some(0 | RESET_INFO)) && !matches!(ports, 1 | 4) {
+        return None;
+    }
+    Some(PollRequest { ports, command })
 }
 
 /// Nominal service after preparation. See the Accu64 timing cohorts
 /// and extrapolations in ARCHITECTURE.md. Count advances every two ticks.
-pub(super) fn poll_ticks(ports: usize, connected: [bool; PORTS]) -> Option<u64> {
-    let responders = connected[..ports]
+pub(super) fn poll_ticks(poll: PollRequest, connected: [bool; PORTS]) -> Option<u64> {
+    let responders = connected[..poll.ports]
         .iter()
         .filter(|&&present| present)
         .count();
-    let count = match (ports, responders) {
-        (0, 0) => 7_300,
-        (1, 0) => 17_100,
-        (1, 1) => 19_500,
-        (2, 2) => 31_700,
-        (3, 3) => 43_800,
-        (4, n) => [46_800, 49_000, 51_400, 53_600, 56_000][n],
+    let count = match (poll.command, poll.ports, responders) {
+        (None, 0, 0) => 7_300,
+        (Some(1), 1, n) => [17_100, 19_500][n],
+        (Some(1), 2, 2) => 31_700,
+        (Some(1), 3, 3) => 43_800,
+        (Some(1), 4, n) => [46_800, 49_000, 51_400, 53_600, 56_000][n],
+        (Some(0), 1, n) => [18_100, 19_000][n],
+        (Some(0), 4, n) => [50_400, 51_100, 51_800, 52_700, 53_400][n],
+        (Some(RESET_INFO), 1, n) => [17_900, 18_700][n],
+        (Some(RESET_INFO), 4, n) => [50_400, 50_900, 51_500, 51_900, 52_500][n],
         _ => return None,
     };
     Some(count * 2)

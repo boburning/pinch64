@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// C ABI shim over the pinned paraLLEl-RDP CommandProcessor. It owns the Vulkan
-// context/device and the processor; the caller owns the RDRAM allocation.
+// C ABI shim over the pinned paraLLEl-RDP CommandProcessor. It owns the Granite
+// device and the processor, and either its own Vulkan context or a reference to
+// a frontend context; the caller owns the RDRAM allocation.
 // No C++ exception crosses this boundary.
 
 #include "shim.h"
@@ -18,11 +19,44 @@
 #include <mutex>
 #include <new>
 #include <string_view>
+#include <vector>
+
+// A Granite context around a device a libretro frontend owns. The context
+// created the device during negotiation and released it, so destroying the
+// context waits for the device but leaves it alive.
+struct p64_rdp_frontend_context
+{
+	Vulkan::Context context;
+	// The frontend's queue lock, replaced at a serialized context reset.
+	// Destroying the context waits for the device idle, which needs every
+	// queue externally synchronized.
+	p64_rdp_queue_lock_fn lock = nullptr;
+	p64_rdp_queue_lock_fn unlock = nullptr;
+	void *lock_handle = nullptr;
+};
+
+// The image must release its Granite resources before the allocating device.
+// Rust keeps the backing allocation and context live until the device drops.
+struct p64_rdp_retained_image
+{
+	std::shared_ptr<Vulkan::Device> owner;
+	Vulkan::ImageHandle image;
+};
 
 struct p64_rdp
 {
-	Vulkan::Context context;
-	Vulkan::Device device;
+	// Declared before `device`, which refers to it; null on a frontend context.
+	std::unique_ptr<Vulkan::Context> owned_context;
+	std::shared_ptr<Vulkan::Device> device_owner = std::make_shared<Vulkan::Device>();
+	Vulkan::Device &device = *device_owner;
+	// The scanout image of the latest field, and the one last delivered to a
+	// frontend, which it may draw again until another is delivered.
+	Vulkan::ImageHandle latest_image;
+	Vulkan::ImageHandle delivered_image;
+	// Images delivered before, which work the frontend submitted earlier
+	// may still sample. They are released after the next field's
+	// submission, whose completion Granite waits for before destroying them.
+	std::vector<Vulkan::ImageHandle> retiring_images;
 	std::unique_ptr<RDP::CommandProcessor> processor;
 	size_t hidden_rdram_size = 0;
 	bool host_access = false;
@@ -135,11 +169,67 @@ bool power_of_two(size_t value)
 }
 }
 
+namespace
+{
+bool valid_rdram(void *rdram, size_t rdram_size, size_t rdram_alignment)
+{
+	return rdram && power_of_two(rdram_size) && power_of_two(rdram_alignment) &&
+	       (reinterpret_cast<uintptr_t>(rdram) & (rdram_alignment - 1)) == 0;
+}
+
+// Builds the processor on `rdp->device`, whose context is already set.
+int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
+                  size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out,
+                  p64_rdp_device_info *info)
+{
+	describe(rdp->device, *info);
+
+	// Upstream rounds imported bytes up to the device's alignment. Use
+	// its ordinary mirror path when the caller cannot cover that range.
+	RDP::CommandProcessorFlags flags = RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT |
+	                                   RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT;
+	// A frontend can revoke its device between calls and unload the core.
+	// No command, fence or compiler worker may outlive such a call.
+	if (!rdp->owned_context)
+		flags |= RDP::COMMAND_PROCESSOR_FLAG_FRONTEND_BIT;
+	if (info->import_alignment > rdram_alignment || info->import_alignment > rdram_size)
+		flags |= RDP::COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT;
+
+	const bool default_uploads = default_host_uploads(*info);
+	const auto enabled = [default_uploads](unsigned mode) {
+		return mode == P64_RDP_HOST_UPLOAD_HOST || mode == P64_RDP_HOST_UPLOAD_COUNTED ||
+		       (mode == P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT && default_uploads);
+	};
+	rdp->count_host_blocks = host_block_mode == P64_RDP_HOST_UPLOAD_COUNTED;
+	rdp->count_host_tiles = host_tile_mode == P64_RDP_HOST_UPLOAD_COUNTED;
+	rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
+	                                               hidden_rdram_size, flags,
+	                                               enabled(host_block_mode), rdp->count_host_blocks,
+	                                               enabled(host_tile_mode), rdp->count_host_tiles));
+	if (!rdp->processor->device_is_supported() || (!rdp->owned_context && rdp->processor->has_workers()))
+		return P64_RDP_DEVICE_UNSUPPORTED;
+	// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and
+	// import success. Only an imported buffer maps to the caller's own pages.
+	rdp->processor->idle();
+	info->rdram_imported = rdp->processor->uses_imported_rdram() ? 1u : 0u;
+	if (info->rdram_imported)
+	{
+		if (rdp->processor->begin_read_rdram(true) != rdram)
+			return P64_RDP_INTERNAL_ERROR;
+		if (!rdp->processor->end_write_rdram())
+			return P64_RDP_INTERNAL_ERROR;
+	}
+	rdp->processor->set_host_block_imported(info->rdram_imported != 0);
+	rdp->hidden_rdram_size = hidden_rdram_size;
+	*out = rdp.release();
+	return P64_RDP_OK;
+}
+}
+
 extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                               unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out, p64_rdp_device_info *info)
 {
-	if (!rdram || !out || !info || !power_of_two(rdram_size) || !power_of_two(rdram_alignment) ||
-	    (reinterpret_cast<uintptr_t>(rdram) & (rdram_alignment - 1)) != 0)
+	if (!out || !info || !valid_rdram(rdram, rdram_size, rdram_alignment))
 		return P64_RDP_INVALID_ARGUMENT;
 	*out = nullptr;
 	try
@@ -149,46 +239,239 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 			return P64_RDP_LOADER_UNAVAILABLE;
 
 		std::unique_ptr<p64_rdp> rdp(new p64_rdp);
-		if (!rdp->context.init_instance_and_device(nullptr, 0, nullptr, 0))
+		rdp->owned_context.reset(new Vulkan::Context);
+		if (!rdp->owned_context->init_instance_and_device(nullptr, 0, nullptr, 0))
 			return P64_RDP_NO_DEVICE;
-		rdp->device.set_context(rdp->context);
-		describe(rdp->device, *info);
+		rdp->device.set_context(*rdp->owned_context);
+		return finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
+		                     host_block_mode, host_tile_mode, out, info);
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
 
-		// Upstream rounds imported bytes up to the device's alignment. Use
-		// its ordinary mirror path when the caller cannot cover that range.
-		RDP::CommandProcessorFlags flags = RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT |
-		                                   RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT;
-		if (info->import_alignment > rdram_alignment || info->import_alignment > rdram_size)
-			flags |= RDP::COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT;
-
-		const bool default_uploads = default_host_uploads(*info);
-		const auto enabled = [default_uploads](unsigned mode) {
-			return mode == P64_RDP_HOST_UPLOAD_HOST || mode == P64_RDP_HOST_UPLOAD_COUNTED ||
-			       (mode == P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT && default_uploads);
-		};
-		rdp->count_host_blocks = host_block_mode == P64_RDP_HOST_UPLOAD_COUNTED;
-		rdp->count_host_tiles = host_tile_mode == P64_RDP_HOST_UPLOAD_COUNTED;
-		rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
-		                                               hidden_rdram_size, flags,
-		                                               enabled(host_block_mode), rdp->count_host_blocks,
-		                                               enabled(host_tile_mode), rdp->count_host_tiles));
-		if (!rdp->processor->device_is_supported())
-			return P64_RDP_DEVICE_UNSUPPORTED;
-		// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and
-		// import success. Only an imported buffer maps to the caller's own pages.
-		rdp->processor->idle();
-		info->rdram_imported = rdp->processor->uses_imported_rdram() ? 1u : 0u;
-		if (info->rdram_imported)
-		{
-			if (rdp->processor->begin_read_rdram(true) != rdram)
-				return P64_RDP_INTERNAL_ERROR;
-			if (!rdp->processor->end_write_rdram())
-				return P64_RDP_INTERNAL_ERROR;
-		}
-		rdp->processor->set_host_block_imported(info->rdram_imported != 0);
-		rdp->hidden_rdram_size = hidden_rdram_size;
-		*out = rdp.release();
+extern "C" int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64_t surface,
+                                               void *get_instance_proc_addr,
+                                               const char *const *device_extensions,
+                                               unsigned device_extension_count, const void *required_features,
+                                               p64_rdp_frontend_context **out,
+                                               struct p64_rdp_frontend_device *device)
+{
+	if (!instance || !get_instance_proc_addr || !out || !device ||
+	    (device_extension_count && !device_extensions))
+		return P64_RDP_INVALID_ARGUMENT;
+	*out = nullptr;
+	try
+	{
+		std::lock_guard<std::mutex> hold(creation_lock);
+		if (!Vulkan::Context::init_loader(reinterpret_cast<PFN_vkGetInstanceProcAddr>(get_instance_proc_addr)))
+			return P64_RDP_LOADER_UNAVAILABLE;
+		std::unique_ptr<p64_rdp_frontend_context> frontend(new p64_rdp_frontend_context);
+		// Granite reads the features unconditionally; none means none required.
+		const VkPhysicalDeviceFeatures no_features = {};
+		auto *features = required_features ? static_cast<const VkPhysicalDeviceFeatures *>(required_features)
+		                                   : &no_features;
+		// Granite's v1 entry point takes a mutable array it does not modify.
+		if (!frontend->context.init_device_from_instance(
+		        static_cast<VkInstance>(instance), static_cast<VkPhysicalDevice>(gpu),
+		        reinterpret_cast<VkSurfaceKHR>(surface), const_cast<const char **>(device_extensions),
+		        device_extension_count, features))
+			return P64_RDP_NO_DEVICE;
+		const auto &queues = frontend->context.get_queue_info();
+		device->gpu = frontend->context.get_gpu();
+		device->device = frontend->context.get_device();
+		// Granite's graphics queue also supports compute, and Granite asks
+		// for presentation support on it when a surface is given.
+		device->queue = queues.queues[Vulkan::QUEUE_INDEX_GRAPHICS];
+		device->queue_family_index = queues.family_indices[Vulkan::QUEUE_INDEX_GRAPHICS];
+		// The frontend owns the device from here on.
+		frontend->context.release_device();
+		*out = frontend.release();
 		return P64_RDP_OK;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" void p64_rdp_frontend_context_destroy(p64_rdp_frontend_context *frontend)
+{
+	try
+	{
+		if (frontend && frontend->lock)
+		{
+			auto unlock = frontend->unlock;
+			void *handle = frontend->lock_handle;
+			frontend->lock(handle);
+			delete frontend;
+			unlock(handle);
+			return;
+		}
+		delete frontend;
+	}
+	catch (...)
+	{
+	}
+}
+
+// A Vulkan instance standing in for a libretro frontend's in tests.
+struct p64_rdp_test_instance
+{
+	Vulkan::Context context;
+};
+
+extern "C" int p64_rdp_test_instance_create(p64_rdp_test_instance **out, void **instance,
+                                            void **get_instance_proc_addr)
+{
+	if (!out || !instance || !get_instance_proc_addr)
+		return P64_RDP_INVALID_ARGUMENT;
+	*out = nullptr;
+	try
+	{
+		std::lock_guard<std::mutex> hold(creation_lock);
+		if (!Vulkan::Context::init_loader(nullptr))
+			return P64_RDP_LOADER_UNAVAILABLE;
+		std::unique_ptr<p64_rdp_test_instance> owner(new p64_rdp_test_instance);
+		if (!owner->context.init_instance(nullptr, 0))
+			return P64_RDP_NO_DEVICE;
+		*instance = owner->context.get_instance();
+		*get_instance_proc_addr = reinterpret_cast<void *>(Vulkan::Context::get_instance_proc_addr());
+		*out = owner.release();
+		return P64_RDP_OK;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" void p64_rdp_test_instance_destroy_device(p64_rdp_test_instance *owner, void *device)
+{
+	if (!owner || !device)
+		return;
+	auto destroy = reinterpret_cast<PFN_vkDestroyDevice>(
+	    Vulkan::Context::get_instance_proc_addr()(owner->context.get_instance(), "vkDestroyDevice"));
+	if (destroy)
+		destroy(static_cast<VkDevice>(device), nullptr);
+}
+
+extern "C" p64_rdp_retained_image *p64_rdp_retain_delivered_image(const p64_rdp *rdp)
+{
+	if (!rdp || rdp->owned_context || !rdp->delivered_image)
+		return nullptr;
+	try
+	{
+		return new p64_rdp_retained_image{rdp->device_owner, rdp->delivered_image};
+	}
+	catch (...)
+	{
+		return nullptr;
+	}
+}
+
+extern "C" void p64_rdp_release_image(p64_rdp_retained_image *held)
+{
+	delete held;
+}
+
+extern "C" int p64_rdp_test_read_retained_image(p64_rdp_retained_image *held, uint8_t *out, size_t capacity)
+{
+	if (!held || !out)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		auto &image = *held->image;
+		const VkDeviceSize bytes = VkDeviceSize(image.get_width()) * image.get_height() * 4;
+		if (bytes > capacity)
+			return P64_RDP_INVALID_ARGUMENT;
+		Vulkan::BufferCreateInfo info = {};
+		info.size = bytes;
+		info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		info.domain = Vulkan::BufferDomain::CachedHost;
+		auto buffer = held->owner->create_buffer(info);
+		auto cmd = held->owner->request_command_buffer();
+		cmd->image_barrier(image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT,
+		                   VK_ACCESS_2_TRANSFER_READ_BIT);
+		cmd->copy_image_to_buffer(*buffer, image, 0, {}, { image.get_width(), image.get_height(), 1 }, 0, 0,
+		                          { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 });
+		cmd->image_barrier(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		                   VK_PIPELINE_STAGE_2_COPY_BIT, 0, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+		                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+		cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+		             VK_ACCESS_HOST_READ_BIT);
+		Vulkan::Fence fence;
+		held->owner->submit(cmd, &fence);
+		fence->wait();
+		const void *pixels = held->owner->map_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+		if (!pixels)
+			return P64_RDP_INTERNAL_ERROR;
+		std::memcpy(out, pixels, size_t(bytes));
+		held->owner->unmap_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" void p64_rdp_test_instance_destroy(p64_rdp_test_instance *owner)
+{
+	try
+	{
+		delete owner;
+	}
+	catch (...)
+	{
+	}
+}
+
+extern "C" void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context *frontend,
+                                                       p64_rdp_queue_lock_fn lock, p64_rdp_queue_lock_fn unlock,
+                                                       void *lock_handle)
+{
+	if (!frontend || !lock || !unlock)
+		return;
+	frontend->lock = lock;
+	frontend->unlock = unlock;
+	frontend->lock_handle = lock_handle;
+}
+
+extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, void *rdram,
+                                          size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
+                                          unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out,
+                                          struct p64_rdp_device_info *info)
+{
+	if (!frontend || !frontend->lock || !frontend->unlock || !out || !info || !valid_rdram(rdram, rdram_size, rdram_alignment))
+		return P64_RDP_INVALID_ARGUMENT;
+	*out = nullptr;
+	try
+	{
+		std::lock_guard<std::mutex> hold(creation_lock);
+		std::unique_ptr<p64_rdp> rdp(new p64_rdp);
+		// set_context initializes frame contexts with vkDeviceWaitIdle.
+		// Even this first wait must exclude deferred frontend submissions.
+		rdp->device.set_queue_lock([frontend] { frontend->lock(frontend->lock_handle); },
+		                           [frontend] { frontend->unlock(frontend->lock_handle); });
+		rdp->device.set_context(frontend->context);
+		return finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
+		                     host_block_mode, host_tile_mode, out, info);
 	}
 	catch (const std::bad_alloc &)
 	{
@@ -220,6 +503,9 @@ extern "C" void p64_rdp_destroy(p64_rdp *rdp)
 				             unsigned(rdp->processor->host_tile_probe_capable()),
 				             rdp->processor->copied_host_tiles());
 		}
+		rdp->latest_image.reset();
+		rdp->delivered_image.reset();
+		rdp->retiring_images.clear();
 		rdp->processor.reset();
 		rdp->device.wait_idle();
 	}
@@ -532,6 +818,90 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 	catch (...)
 	{
 		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+namespace
+{
+void describe_image(const Vulkan::Image &image, p64_rdp_image &out)
+{
+	out.image = reinterpret_cast<uint64_t>(image.get_image());
+	out.view = reinterpret_cast<uint64_t>(image.get_view().get_view());
+	out.format = uint32_t(image.get_format());
+	out.layout = uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	out.width = image.get_width();
+	out.height = image.get_height();
+}
+}
+
+extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
+{
+	if (!rdp || !out || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	*out = {};
+	try
+	{
+		if (rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
+		// Scanout and frame rotation can submit work, including on an error path.
+		rdp->processor_work_pending = true;
+		rdp->processor->invalidate_host_block_retirement();
+		// The same options as p64_rdp_scanout, left in the layout a fragment
+		// shader samples.
+		rdp->latest_image = rdp->processor->scanout(RDP::ScanoutOptions{});
+		// Resolving VI sources can overlap a failed mirror copy.
+		if (rdp->processor->mirror_read_failed())
+			return P64_RDP_INTERNAL_ERROR;
+		// Submit now: the frontend's own work that samples the image follows
+		// on the same queue.
+		rdp->device.flush_frame();
+		if (rdp->latest_image)
+		{
+			describe_image(*rdp->latest_image, *out);
+			// This submission covers prior shared-queue redraws. A deferred
+			// frontend also holds an independent reference per sync index.
+			rdp->retiring_images.clear();
+		}
+		// Recycle the command pools and staging resources used by this field.
+		// Granite defers destroying a released image until the frame context
+		// that released it is recycled behind a fence on this queue.
+		if (!rdp->rotate_frame_context())
+			return P64_RDP_INTERNAL_ERROR;
+		return P64_RDP_OK;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_deliver_image(p64_rdp *rdp, struct p64_rdp_image *out)
+{
+	if (!rdp || !out)
+		return P64_RDP_INVALID_ARGUMENT;
+	*out = {};
+	if (!rdp->latest_image || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		if (rdp->delivered_image)
+			rdp->retiring_images.push_back(std::move(rdp->delivered_image));
+		rdp->delivered_image = std::move(rdp->latest_image);
+		describe_image(*rdp->delivered_image, *out);
+		return P64_RDP_OK;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
 		return P64_RDP_INTERNAL_ERROR;
 	}
 }

@@ -17,12 +17,14 @@
 //! Two optional lines, before the first change, say what the sequence applies
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
 //! `start fresh`, `start state SHA256 FIELD` or
-//! `start boot [save SHA256] [PAK] [port P PAK]...` the starting point (a fresh
-//! direct load at field 0, a state file restored before field `FIELD`, or a
-//! cartridge cold-booted at field 0 with these save contents, if named, and in
-//! controller 1 the accessory `PAK` or none; the `port` parts do the same for
-//! controllers 2–4, in increasing port order, and a port not named has no
-//! accessory). `PAK` is `pak SHA256` for a Controller Pak with these contents,
+//! `start boot [expansion-pak] [save SHA256] [PAK] [port P PAK]...` the starting
+//! point (a fresh direct load at field 0, a state file restored before field
+//! `FIELD`, or a cartridge cold-booted at field 0). A boot with `expansion-pak`
+//! uses 8 MiB of RDRAM. Omitting the marker means 4 MiB of RDRAM.
+//! It starts with these save contents if named and with `PAK` in controller 1
+//! if named. The `port` parts name accessories for controllers 2–4 in
+//! increasing port order. Each unnamed controller has no accessory.
+//! `PAK` is `pak SHA256` for a Controller Pak with these contents,
 //! `rumble` for a Rumble Pak, or `transfer SHA256 [gbsave SHA256]` for a
 //! Transfer Pak holding the Game Boy ROM of the first SHA-256 and, if named,
 //! the Game Boy save file of the second. Direct-load and cartridge
@@ -42,10 +44,11 @@ pub enum Start {
     Fresh,
     /// The state file with this SHA-256, restored before this field.
     State { sha256: String, field: u64 },
-    /// A cartridge cold-booted at field 0, with the save file of this SHA-256
-    /// or without one, this accessory in controller 1 or none, and these in
-    /// controllers 2–4.
+    /// A cartridge cold-booted at field 0, with the selected RDRAM size, the
+    /// save file of this SHA-256 or without one, this accessory in controller 1
+    /// or none, and these in controllers 2–4.
     Boot {
+        expansion_pak: bool,
         save: Option<String>,
         pak: Option<Pak>,
         ports: [Option<Pak>; 3],
@@ -79,8 +82,16 @@ impl std::fmt::Display for Start {
         match self {
             Self::Fresh => write!(f, "start fresh"),
             Self::State { sha256, field } => write!(f, "start state {sha256} {field}"),
-            Self::Boot { save, pak, ports } => {
+            Self::Boot {
+                expansion_pak,
+                save,
+                pak,
+                ports,
+            } => {
                 write!(f, "start boot")?;
+                if *expansion_pak {
+                    write!(f, " expansion-pak")?;
+                }
                 if let Some(sha256) = save {
                     write!(f, " save {sha256}")?;
                 }
@@ -190,6 +201,10 @@ impl Script {
                         });
                     }
                     ["start", "boot", ref rest @ ..] if start.is_none() => {
+                        let (expansion_pak, rest) = match rest {
+                            ["expansion-pak", rest @ ..] => (true, rest),
+                            _ => (false, rest),
+                        };
                         let (save, rest) = match rest {
                             ["save", id, rest @ ..] => (Some(sha256(id).ok_or_else(bad)?), rest),
                             _ => (None, rest),
@@ -241,7 +256,12 @@ impl Script {
                         if !rest.is_empty() {
                             return Err(bad());
                         }
-                        start = Some(Start::Boot { save, pak, ports });
+                        start = Some(Start::Boot {
+                            expansion_pak,
+                            save,
+                            pak,
+                            ports,
+                        });
                     }
                     _ => return Err(bad()),
                 }
@@ -528,6 +548,7 @@ mod tests {
         ];
         let program = "ab".repeat(32);
         let start = Start::Boot {
+            expansion_pak: false,
             save: None,
             pak: None,
             ports: Default::default(),
@@ -599,11 +620,13 @@ mod tests {
         assert!(script.check(&program, &later).is_err());
         let saved = Script::parse(&format!("start boot save {state}\n0 0x0 0 0\n")).unwrap();
         let save = Start::Boot {
+            expansion_pak: false,
             save: Some(state.clone()),
             pak: None,
             ports: Default::default(),
         };
         let blank = Start::Boot {
+            expansion_pak: false,
             save: None,
             pak: None,
             ports: Default::default(),
@@ -614,16 +637,19 @@ mod tests {
             Start::Fresh,
             blank.clone(),
             Start::Boot {
+                expansion_pak: false,
                 save: Some("00".repeat(32)),
                 pak: None,
                 ports: Default::default(),
             },
             Start::Boot {
+                expansion_pak: false,
                 save: Some(state.clone()),
                 pak: Some(Pak::Controller(state.clone())),
                 ports: Default::default(),
             },
             Start::Boot {
+                expansion_pak: false,
                 save: Some(state.clone()),
                 pak: Some(Pak::Rumble),
                 ports: Default::default(),
@@ -656,6 +682,7 @@ mod tests {
             (Some(&state), Some(&saved_transfer)),
         ] {
             let start = Start::Boot {
+                expansion_pak: false,
                 save: save.cloned(),
                 pak: pak.cloned(),
                 ports: Default::default(),
@@ -665,6 +692,7 @@ mod tests {
         }
         assert_eq!(
             Start::Boot {
+                expansion_pak: false,
                 save: Some(state.clone()),
                 pak: Some(Pak::Rumble),
                 ports: Default::default(),
@@ -676,6 +704,7 @@ mod tests {
         let rumble = Script::parse("start boot rumble\n0 0x0 0 0\n").unwrap();
         assert!(rumble.check(&program, &blank).is_err());
         let with_pak = Start::Boot {
+            expansion_pak: false,
             save: None,
             pak: Some(controller.clone()),
             ports: Default::default(),
@@ -722,9 +751,80 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_recording_preserves_its_expansion_pak_setting() {
+        let (program, save, controller, rom, gbsave) = (
+            "ab".repeat(32),
+            "cd".repeat(32),
+            "ef".repeat(32),
+            "12".repeat(32),
+            "34".repeat(32),
+        );
+        let boot = |expansion_pak| Start::Boot {
+            expansion_pak,
+            save: Some(save.clone()),
+            pak: Some(Pak::Controller(controller.clone())),
+            ports: [
+                Some(Pak::Transfer {
+                    rom: rom.clone(),
+                    save: Some(gbsave.clone()),
+                }),
+                None,
+                Some(Pak::Rumble),
+            ],
+        };
+        for (expansion_pak, marker) in [(false, ""), (true, " expansion-pak")] {
+            let start = boot(expansion_pak);
+            let other = boot(!expansion_pak);
+            let text = Recorder::new(&program, &start).finish(0);
+            assert_eq!(
+                text,
+                format!(
+                    "program {program}\nstart boot{marker} save {save} pak {controller} \
+                     port 2 transfer {rom} gbsave {gbsave} port 4 rumble\nend 0\n"
+                )
+            );
+            let script = Script::parse(&text).unwrap();
+            assert_eq!(script.start(), Some(&start));
+            assert_eq!(script.check(&program, &start), Ok(()));
+            assert_eq!(
+                script.check(&program, &other),
+                Err(format!(
+                    "the input script declares `{start}`, but this run is `{other}`"
+                ))
+            );
+        }
+        assert_eq!(
+            Script::parse("start boot expansion-pak").unwrap().start(),
+            Some(&Start::Boot {
+                expansion_pak: true,
+                save: None,
+                pak: None,
+                ports: Default::default(),
+            })
+        );
+    }
+
+    #[test]
+    fn an_expansion_pak_marker_can_only_appear_once_immediately_after_boot() {
+        let hash = "ab".repeat(32);
+        for text in [
+            "start boot expansion-pak expansion-pak",
+            &format!("start boot save {hash} expansion-pak"),
+            "start boot rumble expansion-pak",
+            "start boot port 2 expansion-pak",
+            "start boot port 2 rumble expansion-pak",
+            "start fresh expansion-pak",
+            &format!("start state {hash} 0 expansion-pak"),
+        ] {
+            assert!(Script::parse(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
     fn a_boot_start_names_transfer_paks_by_rom_and_game_boy_save() {
         let (a, b) = ("ab".repeat(32), "cd".repeat(32));
         let start = Start::Boot {
+            expansion_pak: false,
             save: None,
             pak: Some(Pak::Transfer {
                 rom: a.clone(),
@@ -764,6 +864,7 @@ mod tests {
                 unreachable!()
             };
             let other = Start::Boot {
+                expansion_pak: false,
                 save,
                 pak: Some(pak),
                 ports,
@@ -787,6 +888,7 @@ mod tests {
     fn a_boot_start_names_the_paks_of_controllers_2_to_4() {
         let (a, b) = ("ab".repeat(32), "cd".repeat(32));
         let start = Start::Boot {
+            expansion_pak: false,
             save: None,
             pak: Some(Pak::Rumble),
             ports: [Some(Pak::Controller(a.clone())), None, Some(Pak::Rumble)],
@@ -804,6 +906,7 @@ mod tests {
             [None, Some(Pak::Controller(a.clone())), Some(Pak::Rumble)],
         ] {
             let other = Start::Boot {
+                expansion_pak: false,
                 save: None,
                 pak: Some(Pak::Rumble),
                 ports,
@@ -812,6 +915,7 @@ mod tests {
         }
         // Controller 1's part is optional before the ports.
         let only = Start::Boot {
+            expansion_pak: false,
             save: Some(b.clone()),
             pak: None,
             ports: [None, Some(Pak::Rumble), None],

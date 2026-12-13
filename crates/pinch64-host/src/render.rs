@@ -27,8 +27,8 @@ use pinch64_core::{
     RdpDrawRegisters, RdpHiddenWrite, RdpStateRecord, RdpWrite,
 };
 use pinch64_rdp::{
-    CommandError, Continuation, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpError, Scanout,
-    ViRegister,
+    CommandError, Continuation, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpDevice, RdpError,
+    Scanout, ScanoutImage, ViRegister,
 };
 
 // Long fields can require thousands of separate GPU readbacks (#773).
@@ -72,6 +72,8 @@ pub enum RenderError {
     /// paraLLEl-RDP rejected a command.
     Command(CommandError),
     Renderer(RdpError),
+    /// The renderer was detached without a continuation to rebuild it.
+    Detached,
 }
 
 impl std::fmt::Display for RenderError {
@@ -82,6 +84,9 @@ impl std::fmt::Display for RenderError {
             Self::Completion(error) => write!(formatter, "RDP completion refused: {error:?}"),
             Self::Command(error) => write!(formatter, "RDP command rejected: {error:?}"),
             Self::Renderer(error) => write!(formatter, "paraLLEl-RDP: {error}"),
+            Self::Detached => {
+                formatter.write_str("the renderer was detached and cannot be rebuilt")
+            }
         }
     }
 }
@@ -111,6 +116,14 @@ pub struct Renderer {
     targets: WriteTargets,
     draws: Option<Box<crate::RdpDraws>>,
     frame: Option<Scanout>,
+    /// Where this renderer runs, so a replacement can run there too. On a
+    /// frontend's device each field start is scanned out to an image there
+    /// ([`Self::deliver_image`]) instead of `frame`.
+    device: RdpDevice,
+    /// The latest undelivered scanout image on a frontend's device.
+    image: Option<ScanoutImage>,
+    /// An image was delivered, which the frontend may still draw.
+    delivered: bool,
     /// Host resource lifetime only. Independent of optional draw diagnostics.
     publications_in_context: usize,
     /// Renderer passes that may have started since the last recycle: each
@@ -133,9 +146,29 @@ impl Renderer {
         Self::with_rdram_bytes(RDRAM_EXPANDED_BYTES)
     }
 
+    /// Create a renderer on `device`, for 8 MiB RDRAM with the Expansion
+    /// Pak and 4 MiB otherwise. On a frontend's device, field starts produce
+    /// [`CartridgeSession::deliver_image`](crate::CartridgeSession::deliver_image)
+    /// images rather than frames.
+    pub fn on_device(device: RdpDevice, expansion_pak: bool) -> Result<Self, RdpError> {
+        let bytes = if expansion_pak {
+            RDRAM_EXPANDED_BYTES
+        } else {
+            RDRAM_BASE_BYTES
+        };
+        Self::on_device_with_rdram_bytes(device, bytes)
+    }
+
     pub(crate) fn with_rdram_bytes(bytes: usize) -> Result<Self, RdpError> {
+        Self::on_device_with_rdram_bytes(RdpDevice::Own, bytes)
+    }
+
+    pub(crate) fn on_device_with_rdram_bytes(
+        device: RdpDevice,
+        bytes: usize,
+    ) -> Result<Self, RdpError> {
         Ok(Self {
-            rdp: Rdp::new(bytes)?,
+            rdp: Rdp::on_device(bytes, &device)?,
             rdram: vec![0; bytes],
             hidden: vec![0; bytes / 2],
             scratch: vec![0; bytes],
@@ -145,6 +178,9 @@ impl Renderer {
             targets: WriteTargets::default(),
             draws: None,
             frame: None,
+            device,
+            image: None,
+            delivered: false,
             publications_in_context: 0,
             passes_in_context: 0,
             defer: std::env::var_os("PINCH64_RDP_DEFER").is_none_or(|value| value != "0"),
@@ -188,11 +224,13 @@ impl Renderer {
     ///
     /// Debug builds compare the rebuilt TMEM with the record.
     pub(crate) fn rebuild(
+        device: &RdpDevice,
         rdram_bytes: usize,
         state: RdpStateRecord<'_>,
         continuation: Continuation,
     ) -> Result<Self, RenderError> {
-        let mut renderer = Self::with_rdram_bytes(rdram_bytes).map_err(RenderError::Renderer)?;
+        let mut renderer = Self::on_device_with_rdram_bytes(device.clone(), rdram_bytes)
+            .map_err(RenderError::Renderer)?;
         let mut upload = Vec::new();
         if state.tmem.iter().any(|&byte| byte != 0) {
             let mut access = renderer.rdp.rdram().map_err(RenderError::Renderer)?;
@@ -231,6 +269,29 @@ impl Renderer {
 
     pub fn rdp(&self) -> &Rdp {
         &self.rdp
+    }
+
+    /// The device this renderer was created on.
+    pub fn device(&self) -> &RdpDevice {
+        &self.device
+    }
+
+    pub(crate) fn undelivered_image(&self) -> Option<ScanoutImage> {
+        self.image
+    }
+
+    /// Hand the latest field start's image to the frontend; see
+    /// [`Rdp::deliver_image`].
+    pub(crate) fn deliver_image(&mut self) -> Option<ScanoutImage> {
+        self.image.take()?;
+        let image = self.rdp.deliver_image()?;
+        self.delivered = true;
+        Some(image)
+    }
+
+    /// Whether the frontend has received an image from this renderer.
+    pub(crate) fn delivered(&self) -> bool {
+        self.delivered
     }
 
     /// Whether this renderer lets the machine defer RDP output.
@@ -637,7 +698,11 @@ impl Renderer {
                 .set_vi_register(register, value)
                 .map_err(RenderError::Renderer)?;
         }
-        self.frame = Some(self.rdp.scanout().map_err(RenderError::Renderer)?);
+        if self.device.is_frontend() {
+            self.image = self.rdp.scanout_image().map_err(RenderError::Renderer)?;
+        } else {
+            self.frame = Some(self.rdp.scanout().map_err(RenderError::Renderer)?);
+        }
         self.publications_in_context = 0;
         self.passes_in_context = 0;
         Ok(())

@@ -17,8 +17,9 @@ own live work and acceptance.
 The [cartridge host session](ARCHITECTURE.md#cartridge-host-session) describes
 the path from guest DPC commands and submitting-store memory versions through
 readback, TMEM, VI and renderer reconstruction. Qt consumes a completed CPU
-frame, with native presentation independently selected. Libretro currently
-uses a core-owned Vulkan device with software video delivery. Android's
+frame, with native presentation independently selected. Libretro renders on
+the frontend's negotiated Vulkan device and passes scanout images; without
+negotiation it falls back to a core-owned device with software video delivery. Android's
 direct-load diagnostic uses CPU frames. See the [Qt guide](../frontend/qt/README.md),
 [libretro guide](../crates/pinch64-libretro/README.md) and
 [Android guide](../android/README.md) for the actual adapter paths.
@@ -156,8 +157,8 @@ settings. Avoid repeated device retries within gameplay deadlines.
   ownership, queue locks, image layout, signaling and sync-index reuse,
   context reset/destroy and geometry changes. Exercise frontend video
   suppression, frame retention/duping and the software callback path
-  with their actual buffer lifetime. The interim renderer's software video
-  path still requires a Vulkan device. Announce missing negotiation or
+  with their actual buffer lifetime. The software video fallback still
+  requires a Vulkan device. Announce missing negotiation or
   serialization accurately. Do not make a second frontend persistence
   owner. [Pinned libretro Vulkan header](https://github.com/libretro/RetroArch/blob/b22371b109c2782de608b04b9fead00892b08973/libretro-common/include/libretro_vulkan.h) · [Libretro video API](https://docs.libretro.com/development/cores/developing-cores/#video)
 

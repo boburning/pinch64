@@ -318,8 +318,9 @@ the boundary expands enough that generated bindings would remove manual code.
   git source exists. Three files are derived.
   `crates/pinch64-core/src/ipl2_checksum.rs` is described under
   [IPL2 bootcode checksum](#ipl2-bootcode-checksum).
-  `crates/pinch64-libretro/src/sys.rs` holds bindgen declarations generated from the
-  MIT `libretro.h`, with its pinned commit, hash and command in the
+  `crates/pinch64-libretro/src/sys.rs` and `sys_vulkan.rs` hold bindgen declarations
+  generated from the MIT `libretro.h` and `libretro_vulkan.h`, with their pinned commit,
+  hashes and commands in the
   [libretro crate README](../crates/pinch64-libretro/README.md#pinned-libretro-interface).
   `crates/pinch64-core/src/save_boards.rs` holds the retail save-board facts
   from [ares `mia/medium/nintendo-64.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749) at commit
@@ -499,6 +500,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   and unchanged TMEM after empty LoadTile, LoadBlock and LoadTLUT commands.
   Reassess the patch on a pin update.
   [Nintendo 64 Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
+- **Frontend worker lifetime.** The staged
+  [frontend workers patch](../crates/pinch64-rdp/native/frontend-workers.patch)
+  processes commands, fence completions and pipeline specialization inline
+  only on a frontend-owned Vulkan device. The frontend can replace queue
+  callbacks between calls or revoke the device without warning. No native
+  renderer worker may keep using those callbacks or outlive an unloaded
+  core. The shim checks the command ring, timeline worker and compiler
+  worker at creation. Recheck all worker sources on pin updates. Private
+  devices retain upstream threading.
 - **Optional host import.** The staged
   [host-import patch](../crates/pinch64-rdp/native/host-import.patch) lets
   the shim disable import for a single processor when the device's import
@@ -543,8 +553,9 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   llvmpipe with Mesa 25.0.7-2+deb13u1, LLVM 19.1.7 and 256-bit vectors.
   The [first-output comparison](https://github.com/boburning/pinch64/issues/10#issuecomment-7647371607)
   found a large cold start cost when Mesa compiled the generic pipeline as
-  well. A new raster state can still block on compilation. Other configurations
-  retain upstream scheduling. `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
+  well. A new raster state can still block on compilation. Other private
+  device configurations retain upstream scheduling. On private devices
+  `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
   asynchronous specialization and `1` requests synchronous compilation.
   Recheck first-use stalls and mixed draws on renderer or driver updates.
   Remove the patch when upstream handles the cold fallback cost.
@@ -625,8 +636,20 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   its steady execution and teardown dispatch. The dispatch fixture resolves
   distinct instance functions through actual lavapipe, checks scanout from
   separate rendering threads, and exercises early retirement. Reassess the
-  native input and migration patch together on an export update. Frontend-owned
-  Vulkan loader, context, and queue negotiation are tracked under #33.
+  native input and migration patch together on an export update. The libretro core
+  negotiates a frontend's device by creating it with Granite's
+  `init_device_from_instance` on the frontend's instance and loader, then
+  releasing it to the frontend; renderers on it share the frontend's queue
+  through `Device::set_queue_lock`. The pinned Granite cannot adopt a device
+  the frontend created itself.
+- **Legacy host query reset.** Granite treats an instance it did not create
+  as Vulkan 1.1. On that path it enables `hostQueryReset` but not
+  `VK_EXT_host_query_reset`, so `vkResetQueryPool` is not loaded and the
+  first query pool crashes. The build applies
+  [`legacy-host-query-reset.patch`](../crates/pinch64-rdp/native/legacy-host-query-reset.patch)
+  to enable the extension there. Instances Granite creates use up to
+  Vulkan 1.3 and the core 1.2 feature, and are unaffected. Remove the patch when the selected Granite enables
+  the extension itself.
 - **Shader bank.** The export's bank (SHA-256
   `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`) came from
   an unrecorded `slangmosh`: the export history alternates between two header

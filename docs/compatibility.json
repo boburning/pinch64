@@ -488,6 +488,89 @@
           ]
         }
       ]
+    },
+    {
+      "title": "Pandemonium",
+      "revision": "v0.71",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/Boxingbruin/Pandemonium/releases/tag/v0.71",
+      "sha256": "bc42c98d0e1ed424858b0bf37a45e63963cbb952d12d7e3ac05249dced9b38c3",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "pandemonium-volume-4m",
+          "origin": "project",
+          "build": "dee1c614d8fe712561f28c0a90d63b607a62737e",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "Headless cartridge run, rdp and native-cpu enabled, one llvmpipe worker",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 scripted controller, no Pak. Load the initial 4 MiB Settings save.",
+          "scenario": "Open Settings and Audio, lower Master Volume from 10 to 9 and check the EEPROM.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Volume showed 9 at request 930. Only the volume byte and checksums changed. All three slot hashes and the aggregate CRC passed.",
+          "limits": "Explicit memory selection. No automatic configuration or listening test.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663817749"
+          ]
+        },
+        {
+          "id": "pandemonium-volume-8m",
+          "origin": "project",
+          "build": "dee1c614d8fe712561f28c0a90d63b607a62737e",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "Headless cartridge run, rdp and native-cpu enabled, one llvmpipe worker",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Port 1 scripted controller, no Pak. Cold start with the 4 MiB run’s saved volume.",
+          "scenario": "Open Settings and Audio, then check Master Volume without editing it.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Volume showed 9 at request 850 after a cold restart with the Expansion Pak.",
+          "limits": "Explicit memory selection. No automatic configuration or listening test.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663817749"
+          ]
+        },
+        {
+          "id": "pandemonium-guardian-4m",
+          "origin": "project",
+          "build": "763f7bf30767294a9c0f8747dac7c76b3f53ff1e",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "SDL cartridge control, offscreen scale 1, no pacing, dummy audio, rdp and native-cpu enabled, one llvmpipe worker",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot with erased EEPROM, SDL virtual gamepad on port 1, no Pak.",
+          "scenario": "Select Play, skip the Guardian cinematic, pause and resume twice during the encounter.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Two A presses revealed Skip and entered the arena. The Guardian of the Shackled Sun encounter advanced after both resumes. All 2,613 requests completed with 960,437 guest stereo frames and no incomplete guest audio. The player quit cleanly and the EEPROM checksums passed.",
+          "limits": "Dummy output underruns. No listening, speed, physical controller, Auto, boss defeat or completion claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7664260931"
+          ]
+        },
+        {
+          "id": "pandemonium-guardian-8m",
+          "origin": "project",
+          "build": "78b0ab4845fc3905cc67f369404461316d9093e3",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "SDL cartridge control, offscreen scale 1, no pacing, dummy audio, rdp and native-cpu enabled, one llvmpipe worker",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Explicit Expansion Pak, erased EEPROM, SDL virtual gamepad on port 1, no Pak.",
+          "scenario": "Select Play, skip the Guardian cinematic, pause and resume twice during the encounter.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The same inputs reached the arena and both pause menus. The encounter resumed twice. All 2,613 requests completed with 960,438 guest stereo frames and no incomplete guest audio. Clean quit produced the same 512 EEPROM bytes as the 4 MiB run.",
+          "limits": "Dummy output underruns. No listening, speed, physical controller, Auto, boss defeat or completion claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7664410891"
+          ],
+          "compared_with": "pandemonium-guardian-4m"
+        }
+      ]
     }
   ]
 }

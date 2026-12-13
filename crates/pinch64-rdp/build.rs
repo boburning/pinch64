@@ -54,6 +54,7 @@ fn main() {
         "native/indirect-update.patch",
         "native/snapshot-readback.patch",
         "native/queued-render-pass.patch",
+        "native/frontend-workers.patch",
     ];
     let granite_patches = [
         "native/host-texture-allocation.patch",
@@ -61,6 +62,7 @@ fn main() {
         "native/instance-table.patch",
         "native/checked-readback.patch",
         "native/imported-address.patch",
+        "native/legacy-host-query-reset.patch",
     ];
 
     let staging = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this"));
@@ -73,6 +75,8 @@ fn main() {
     // Pinch64's attributes. Match the patches against staged LF sources.
     for file in [
         "rdp_common.hpp",
+        "command_ring.hpp",
+        "worker_thread.hpp",
         "rdp_device.hpp",
         "rdp_device.cpp",
         "rdp_renderer.hpp",
