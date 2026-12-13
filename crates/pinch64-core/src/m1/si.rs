@@ -116,7 +116,7 @@ struct CartridgeJoybus {
     paks: [Option<ControllerPak>; joybus::PORTS - 1],
     // The last configure no longer parsed when it committed.
     configure_refused: bool,
-    // Busy DMA rejects retargets and read starts. ACK leaves this set.
+    // Busy DMA rejects retargets and either DMA start. ACK leaves this set.
     dma_error: bool,
     // Timed WR64B can finish before the PIF finishes preparing a reply.
     joybus_ready: Option<u64>,
