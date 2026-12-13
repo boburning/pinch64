@@ -67,7 +67,7 @@ PlayerModel::PlayerModel(QString profile, QString brand)
             warnings.append(tr("Using default buttons. Check gamepads.bin in the profile folder."));
         m_padWarning = warnings.join(QLatin1Char(' '));
         if (!pinch_setup_load(m_player.get(), borrowed(m_profile.toUtf8())))
-            m_setupWarning = tr("Using built-in game setup. Check setup.bin in the profile folder and restart before saving defaults.");
+            m_setupWarning = tr("Couldn’t read game setup. Check setup.bin in the profile folder and restart before saving defaults.");
         poll(false);
     }
     m_poll.setTimerType(Qt::PreciseTimer);

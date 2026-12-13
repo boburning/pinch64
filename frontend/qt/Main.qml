@@ -123,6 +123,7 @@ ApplicationWindow {
                 Accessible.name: qsTr("Controller %1 accessory").arg(selector.port + 1)
                 enabled: presenceChoice.currentValue !== PlayerModel.Empty
                 model: [
+                    {label: qsTr("Auto"), choice: PlayerModel.AutoPak},
                     {label: qsTr("No accessory"), choice: PlayerModel.NoPak},
                     {label: qsTr("Controller Pak"), choice: PlayerModel.ControllerPak},
                     {label: qsTr("Rumble Pak"), choice: PlayerModel.RumblePak}
@@ -971,7 +972,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 visible: window.player.requestedPaks.some(pak => pak !== PlayerModel.NoPak)
-                                text: qsTr("Each port starts with its matching card when a Controller Pak is selected. To move cards before play, choose Open paused, then Paks. Vibration needs a compatible gamepad.")
+                                text: qsTr("Auto uses a verified Rumble Pak or leaves the slot empty. Controller Pak uses the matching card. To move cards, choose Open paused, then Paks. Vibration needs a compatible gamepad.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }

@@ -255,10 +255,34 @@ pub(crate) enum PakChoice {
     Rumble,
 }
 
+/// Home and title preferences are resolved before opening any card file.
+/// Live swaps and restored topology only use concrete PakChoice values.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PakPreference {
+    Auto,
+    Manual(PakChoice),
+}
+
+impl PakPreference {
+    pub(crate) fn decode(code: u32) -> Option<Self> {
+        if code == u32::from(Setup::AUTO_PAK) {
+            Some(Self::Auto)
+        } else {
+            crate::pak_choice(code).map(Self::Manual)
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Auto => Setup::AUTO_PAK,
+            Self::Manual(pak) => pak as u8,
+        }
+    }
+}
+
 pub(crate) enum GameChoice {
     Connection(Option<Presence>),
-    Pak(Option<PakChoice>),
-    AutoPak,
+    Pak(Option<PakPreference>),
 }
 
 impl PakChoice {
@@ -318,7 +342,7 @@ pub(crate) struct OpenGame {
     presence: [Presence; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
-    requested_paks: [PakChoice; gamepad::PORTS],
+    requested_paks: [PakPreference; gamepad::PORTS],
 }
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
@@ -472,7 +496,7 @@ pub(crate) struct Player {
     session_ports: u32,
     session_paks: u32,
     presence: [Presence; gamepad::PORTS],
-    requested_paks: [PakChoice; gamepad::PORTS],
+    requested_paks: [PakPreference; gamepad::PORTS],
     input_active: bool,
     window_focused: bool,
     sampled_menu: Option<ControllerMenu>,
@@ -501,7 +525,7 @@ impl Player {
             session_ports: 0,
             session_paks: 0,
             presence: [Presence::Auto; gamepad::PORTS],
-            requested_paks: [PakChoice::NoPak; gamepad::PORTS],
+            requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
             input_active: false,
             window_focused: false,
             sampled_menu: None,
@@ -522,11 +546,14 @@ impl Player {
 
     pub(crate) fn clear_controller_overrides(&mut self) -> bool {
         // Use the same baseline as startup (or the last successful save).
-        // An unreadable setup stays protected and uses built-in defaults.
+        // An unreadable setup stays protected and keeps all slots empty.
         self.use_profile(Setup {
             expansion: self.expansion,
             pause_on_disconnect: self.pause_on_disconnect,
-            ..self.saved_setup.unwrap_or_default()
+            ..self.saved_setup.unwrap_or(Setup {
+                paks: [0; gamepad::PORTS],
+                ..Setup::default()
+            })
         })
     }
 
@@ -555,11 +582,9 @@ impl Player {
             2 => Presence::Empty,
             _ => Presence::Auto,
         });
-        self.requested_paks = setup.paks.map(|v| match v {
-            1 => PakChoice::Controller,
-            2 => PakChoice::Rumble,
-            _ => PakChoice::NoPak,
-        });
+        self.requested_paks = setup
+            .paks
+            .map(|code| PakPreference::decode(u32::from(code)).expect("validated profile Pak"));
         true
     }
 
@@ -580,7 +605,7 @@ impl Player {
             pause_on_disconnect: self.pause_on_disconnect,
             expansion: self.expansion,
             presence: self.presence.map(|v| v as u8),
-            paks: self.requested_paks.map(|v| v as u8),
+            paks: self.requested_paks.map(PakPreference::code),
         };
         let result = match setup.save(path, &previous) {
             Ok(()) => KeyChange::Saved,
@@ -697,8 +722,7 @@ impl Player {
         let mut next = current;
         match choice {
             GameChoice::Connection(mode) => next.presence[port] = mode,
-            GameChoice::AutoPak => next.paks[port] = Some(GamePorts::AUTO_PAK),
-            GameChoice::Pak(pak) => next.paks[port] = pak.map(|choice| choice as u8),
+            GameChoice::Pak(pak) => next.paks[port] = pak.map(PakPreference::code),
         }
         let result = match next.save(profile, digest, current) {
             Ok(()) => KeyChange::Saved,
@@ -711,7 +735,7 @@ impl Player {
         result
     }
 
-    pub(crate) fn set_pak(&mut self, port: usize, requested: PakChoice) {
+    pub(crate) fn set_pak(&mut self, port: usize, requested: PakPreference) {
         let output = self.exchange.output.lock().unwrap();
         if output.phase == Phase::Home
             && output.pending == Pending::None
@@ -1018,7 +1042,7 @@ impl Player {
                     }),
                     session_ports: self.session_ports,
                     session_paks: self.session_paks,
-                    requested_paks: self.requested_paks.map(|pak| pak as u32),
+                    requested_paks: self.requested_paks.map(|pak| u32::from(pak.code())),
                     cards: output.cards,
                     free_pages: output.space.map(|space| match space {
                         None => 255,
@@ -1543,15 +1567,20 @@ impl Active {
             // explicitly disabled for the whole session.
             std::array::from_fn(|port| {
                 if presence[port] == Presence::Empty {
-                    PakChoice::NoPak
-                } else if request.session_paks & (1 << port) != 0 {
-                    request.requested_paks[port]
+                    return PakChoice::NoPak;
+                }
+                let home = request.requested_paks[port];
+                let preference = if request.session_paks & (1 << port) != 0 {
+                    home
                 } else {
-                    match game_ports.and_then(|settings| settings.paks[port]) {
-                        Some(GamePorts::AUTO_PAK) => automatic[port],
-                        Some(code) => crate::pak_choice(u32::from(code)).expect("validated Pak"),
-                        None => request.requested_paks[port],
-                    }
+                    game_ports
+                        .and_then(|settings| settings.paks[port])
+                        .and_then(|code| PakPreference::decode(u32::from(code)))
+                        .unwrap_or(home)
+                };
+                match preference {
+                    PakPreference::Auto => automatic[port],
+                    PakPreference::Manual(choice) => choice,
                 }
             }),
         )?;
@@ -2089,7 +2118,7 @@ mod tests {
         player.set_expansion_pak(Some(true));
         player.set_pause_on_disconnect(true);
         player.set_presence(2, Presence::Connected);
-        player.set_pak(0, PakChoice::Rumble);
+        player.set_pak(0, PakPreference::Manual(PakChoice::Rumble));
         player.exchange.output.lock().unwrap().pending = Pending::Opening;
         assert!(!player.clear_controller_overrides());
         assert_eq!((player.session_ports, player.session_paks), (4, 1));
@@ -2097,7 +2126,7 @@ mod tests {
         assert!(player.clear_controller_overrides());
         assert_eq!((player.session_ports, player.session_paks), (0, 0));
         assert_eq!(player.presence, [Presence::Auto; 4]);
-        assert!(player.requested_paks == [PakChoice::NoPak; 4]);
+        assert!(player.requested_paks == [PakPreference::Manual(PakChoice::NoPak); 4]);
         assert!(player.saved_setup.is_none());
         assert!(player.pause_on_disconnect && player.expansion == Some(true));
     }
