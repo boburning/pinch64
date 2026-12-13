@@ -11,6 +11,7 @@ use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, d
 const MAX_INSTRUCTIONS: usize = 24;
 const REGION_SLOTS: usize = 32;
 mod fill;
+mod indexed;
 mod leaf;
 mod stream;
 
@@ -88,6 +89,7 @@ enum RegionData {
     Line(CacheLine),
     CacheMiss { base: usize },
     Stream(stream::Stream),
+    Indexed(indexed::Indexed),
     Fill(fill::Fill),
     ReadOnly(Box<[ReadWord]>),
 }
@@ -322,6 +324,15 @@ impl Machine {
                 }
                 progress
             }
+            RegionData::Indexed(indexed) => {
+                let Some(progress) = indexed.run(self, &region.code) else {
+                    engine.stats.data_guard += 1;
+                    return None;
+                };
+                engine.stats.byte_reads += 1;
+                engine.stats.reads += 1;
+                progress
+            }
             RegionData::Stream(stream) => {
                 let Some(progress) = stream.run(self, &region.code, limit) else {
                     engine.stats.data_guard += 1;
@@ -406,6 +417,16 @@ impl Machine {
                 prefix.target
             }
         };
+        if matches!(region.data, RegionData::Indexed(_)) {
+            // The generated branch selects the successor, but its store
+            // still has to execute on either outcome, including fallthrough.
+            count -= 1;
+            self.cpu.delay_slot = Some(DelaySlot {
+                branch_pc: edge.branch_pc,
+                resume_pc: self.cpu.pc,
+            });
+            self.cpu.pc = VirtualAddress(end.0 - 4);
+        }
         // Random advances only on retirement. Guest time also includes
         // stalls. The next due tick still uses step().
         self.cop0
@@ -547,6 +568,9 @@ fn decode_loop(
     let mut side_exits = Vec::new();
     if !likely && let Action::Load { width, .. } = &operations[0].0 {
         match width {
+            DataWidth::Byte if operations.len() == 7 => {
+                return indexed::Indexed::decode(operations, condition, take_when_true);
+            }
             DataWidth::Byte => {
                 return stream::Stream::decode(operations, condition, take_when_true);
             }

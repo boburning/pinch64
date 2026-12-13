@@ -9,6 +9,8 @@ use crate::{
 
 #[path = "native_tests/halfword_copy.rs"]
 mod halfword_copy;
+#[path = "native_tests/indexed.rs"]
+mod indexed;
 #[path = "receive_service_tests.rs"]
 mod receive_service_tests;
 
