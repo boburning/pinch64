@@ -1,0 +1,16 @@
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -2441,10 +2441,12 @@
+ void Renderer::maintain_queues_idle()
+ {
+ 	std::lock_guard<std::mutex> holder{idle_lock};
++	// Submit recorded passes only. Ending the open pass here would put a pass
++	// boundary wherever the host paused, and a boundary can change output
++	// (aliased color and depth, or color other than RGBA16/32).
+ 	if (pending_primitives >= ImplementationConstants::MinimumPrimitivesForIdleFlush ||
+ 	    pending_render_passes >= ImplementationConstants::MinimumRenderPassesForIdleFlush)
+ 	{
+-		flush_queues();
+ 		submit_to_queue();
+ 	}
+ }

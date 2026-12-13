@@ -95,6 +95,7 @@ fn main() {
             "native/host-tile-overlap.patch",
             "native/rdram-readback.patch",
             "native/render-pass-count.patch",
+            "native/idle-open-pass.patch",
         ],
     );
 

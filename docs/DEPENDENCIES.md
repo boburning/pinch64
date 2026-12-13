@@ -512,6 +512,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   never changes output. `begin_frame_context` restarts the count. The
   patch changes no shader or command semantics. Remove it when the selected
   upstream export bounds per-context allocation itself.
+- **Idle keeps the open pass.** The build applies
+  [`idle-open-pass.patch`](../crates/pinch64-rdp/native/idle-open-pass.patch)
+  after the render-pass budget. Upstream's command ring sends `MetaIdle`
+  when no command arrives for 500 µs, and `maintain_queues_idle` then ended
+  the open pass. That put a pass boundary wherever the host paused, and a
+  boundary can change output: aliased color and depth, or color other than
+  RGBA16/32 (#835, `tests/idle_flush.rs`). The idle path now only submits
+  passes already recorded. Every host read, scanout and explicit boundary
+  still ends the open pass first. Remove it when upstream stops ending
+  passes on idle.
 - **Texture-load tile state.** The build applies
   [`texture-load-tile-state.patch`](../crates/pinch64-rdp/native/texture-load-tile-state.patch)
   to the staged `rdp_renderer.cpp`. It records the tile bounds before texture
