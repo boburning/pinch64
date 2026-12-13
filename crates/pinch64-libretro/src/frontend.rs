@@ -478,8 +478,11 @@ pub(crate) struct Cartridge {
 // from another thread stays memory-safe. Libretro calls entry points from one
 // thread (module contract), so no such log is expected.
 // Dropping the renderer idles and joins its
-// own threads from any thread. The rest of a `Cartridge` is `Send`
-// (`FrontendMemory` states why).
+// own threads from any thread. On the frontend's device, the renderer, the
+// session and `vulkan.rs`'s negotiated context share an `Rc<FrontendContext>`
+// whose count is changed only on the libretro thread (the module contract),
+// and the queue lock's handle is the frontend's, valid on any thread. The rest
+// of a `Cartridge` is `Send` (`FrontendMemory` states why).
 unsafe impl Send for Cartridge {}
 
 // Each player gets a distinct serial. Fixed defaults keep fresh boots
@@ -1594,40 +1597,60 @@ fn cartridge_frame(
 #[cfg(feature = "rdp")]
 impl Cartridge {
     /// At the frontend's context reset: build the renderer on `device`, or
-    /// rebuild one detached at a context loss. Without a negotiated device,
-    /// prepare the fallback renderer, whose frames go through the software
-    /// callback. Returns a line for the log, or a warning.
+    /// rebuild one detached at a context loss. Without a negotiated device the
+    /// renderer runs on the core's own device, and with a hardware context its
+    /// video cannot be shown. Returns a line for the log, or a warning.
     pub(crate) fn gain_renderer(
         &mut self,
         device: Option<(host::RdpDevice, crate::vulkan::Presentation)>,
     ) -> Result<String, String> {
-        let Some((device, presentation)) = device else {
-            self.presentation = None;
-            if self.initial_renderer.is_some() || self.session.renderer_attached() {
-                return Ok("Pinch64: keeping the private Vulkan device\n".to_owned());
-            }
-            return match prepare_renderer(self) {
-                Some(report) => Err(report),
-                None => Err("Pinch64: the frontend did not negotiate a Vulkan device; the game runs on a private device, but its video cannot be shown\n".to_owned()),
-            };
+        let (device, presentation) = match device {
+            Some((device, presentation)) => (device, Some(presentation)),
+            None => (host::RdpDevice::Own, None),
         };
-        self.presentation = Some(presentation);
-        if let Some(info) = self.session.renderer_device() {
-            return Ok(format!("Pinch64: rendering on {info}\n"));
+        // A renderer on another device, such as a context the frontend reset
+        // without destroying it, must not outlive that device.
+        if self
+            .initial_renderer
+            .as_ref()
+            .is_some_and(|renderer| !renderer.device().same_as(&device))
+        {
+            self.initial_renderer = None;
+        }
+        if self.session.renderer_attached()
+            && self
+                .session
+                .rendering_device()
+                .is_some_and(|current| !current.same_as(&device))
+        {
+            self.session.detach_renderer();
+        }
+        let frontend = presentation.is_some();
+        self.presentation = presentation;
+        let place = if frontend {
+            "the frontend's Vulkan device"
+        } else {
+            "a private Vulkan device, whose video the frontend cannot show"
+        };
+        if let Some(info) = self
+            .session
+            .renderer_device()
+            .or(self.initial_renderer.as_ref().map(|r| r.rdp().device()))
+        {
+            return Ok(format!("Pinch64: rendering on {place} ({info})\n"));
         }
         if self.session.renderer_attached() {
             // A context loss detached the renderer the first run attached.
             return match self.session.reattach_renderer(device) {
                 Ok(true) => Ok(format!(
-                    "Pinch64: rebuilt the renderer on the new Vulkan context ({})\n",
+                    "Pinch64: rebuilt the renderer on {place} ({})\n",
                     self.session.renderer_device().expect("reattached")
                 )),
-                Ok(false) => Err(
-                    "Pinch64: the renderer could not be rebuilt on the new Vulkan context; reset to restart\n"
-                        .to_owned(),
-                ),
+                Ok(false) => Err(format!(
+                    "Pinch64: the renderer could not be rebuilt on {place}; reset to restart\n"
+                )),
                 Err(error) => Err(format!(
-                    "Pinch64: the renderer could not be rebuilt on the new Vulkan context ({error}); reset to restart\n"
+                    "Pinch64: the renderer could not be rebuilt on {place} ({error}); reset to restart\n"
                 )),
             };
         }
@@ -1635,7 +1658,7 @@ impl Cartridge {
         match host::Renderer::on_device(device, expansion_pak) {
             Ok(renderer) => {
                 let line = format!(
-                    "Pinch64: rendering on the frontend's Vulkan device ({})\n",
+                    "Pinch64: rendering on {place} ({})\n",
                     renderer.rdp().device()
                 );
                 self.initial_renderer = Some(renderer);
@@ -1644,7 +1667,7 @@ impl Cartridge {
             Err(error) => {
                 self.presentation = None;
                 Err(format!(
-                    "Pinch64: no RDP renderer on the frontend's Vulkan device ({error}); a guest that draws will stop\n"
+                    "Pinch64: no RDP renderer on {place} ({error}); a guest that draws will stop\n"
                 ))
             }
         }

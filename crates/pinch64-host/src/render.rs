@@ -263,7 +263,8 @@ impl Renderer {
         &self.rdp
     }
 
-    pub(crate) fn device(&self) -> &RdpDevice {
+    /// The device this renderer was created on.
+    pub fn device(&self) -> &RdpDevice {
         &self.device
     }
 

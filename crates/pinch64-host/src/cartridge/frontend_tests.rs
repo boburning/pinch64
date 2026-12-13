@@ -61,8 +61,26 @@ fn a_frontend_device_session_survives_context_loss_like_an_owned_one() {
     assert!(session.renderer.is_none() && session.retired_renderer.is_none());
     assert!(session.render_device.is_none());
     assert_eq!(session.undelivered_image(), None);
+    // A failed rebuild halts rather than running without a renderer, and a
+    // later context retries it.
+    let failure = RenderError::Renderer(pinch64_rdp::RdpError::Internal);
+    assert_eq!(
+        session.reattach_renderer_with(frontend.device(), |_, rebuild| {
+            assert!(rebuild.is_some(), "a rebuild, not a fresh renderer");
+            Err(failure.clone())
+        }),
+        Err(failure.clone())
+    );
+    assert_eq!(session.halted(), Some(&Halt::Render(failure.clone())));
+    let halted_digest = session.machine().state_digest();
+    assert!(matches!(
+        session.run_field_with_controllers(ControllerState::default(), [None; 3]),
+        CartridgeField::Halted(_)
+    ));
+    assert_eq!(session.machine().state_digest(), halted_digest);
     assert_eq!(session.reattach_renderer(frontend.device()), Ok(true));
     assert!(!session.renderer_recovery_pending());
+    assert_eq!(session.halted(), None);
     run(&mut session);
     assert_eq!(session.machine().state_digest(), expected[1]);
     assert!(session.deliver_image().is_some());
@@ -71,7 +89,16 @@ fn a_frontend_device_session_survives_context_loss_like_an_owned_one() {
     assert!(session.detach_renderer());
     session.reset();
     assert!(session.renderer_recovery_pending());
+    assert_eq!(
+        session.reattach_renderer_with(frontend.device(), |_, rebuild| {
+            assert!(rebuild.is_none(), "a fresh renderer after a reset");
+            Err(failure.clone())
+        }),
+        Err(failure.clone())
+    );
+    assert!(session.renderer_recovery_pending());
     assert_eq!(session.reattach_renderer(frontend.device()), Ok(true));
+    assert_eq!(session.halted(), None);
     run(&mut session);
     assert_eq!(session.machine().state_digest(), expected[2]);
     assert!(session.deliver_image().is_some());

@@ -15,13 +15,16 @@
 //! that cannot negotiate the device, or refuses the hardware context, keeps
 //! the fallback renderer on a private device and the software video callback
 //! (see `frontend.rs`). A frontend that accepts both but then never calls
-//! [`create_device`] gets the fallback renderer without video: a frame with
-//! `RETRO_HW_FRAME_BUFFER_VALID` needs an image on its own device, and
+//! [`create_device`] gets the renderer on the core's own device, without
+//! video, from [`context_reset`] on: a frame with
+//! `RETRO_HW_FRAME_BUFFER_VALID` needs an image on the frontend's device, and
 //! libretro does not allow software frames with a hardware context.
 //!
-//! The libretro contract calls these entry points on the thread that calls
-//! `retro_run`, never during it. The frontend lock is released before any
-//! frontend callback, as elsewhere in the adapter.
+//! The frontend calls these entry points on the thread that calls
+//! `retro_run`, possibly from inside it: RetroArch reinitializes its video
+//! driver during `SET_SYSTEM_AV_INFO`, which a run can send. The frontend
+//! lock is released before any frontend callback, as elsewhere in the
+//! adapter, so a rebuilt renderer passes its first image at the next field.
 
 use core::ffi::{c_char, c_uint, c_void};
 use std::rc::Rc;
@@ -77,8 +80,9 @@ static NEGOTIATION: Negotiation =
         create_device2: None,
     });
 
-/// The device negotiated with the frontend, until [`context_destroy`].
-struct Negotiated(Option<Rc<FrontendContext>>);
+/// The context negotiated with the frontend, and the `VkDevice` it handed
+/// over, until [`context_destroy`].
+struct Negotiated(Option<(Rc<FrontendContext>, *mut c_void)>);
 // SAFETY: reached only from the libretro thread (module contract), under the lock.
 unsafe impl Send for Negotiated {}
 
@@ -300,7 +304,7 @@ unsafe extern "C" fn create_device(
             }
             // A context the frontend never reset or destroyed may describe a
             // device it has since destroyed: leak it rather than wait on it.
-            if let Some(stale) = negotiated().0.replace(Rc::new(frontend)) {
+            if let Some(stale) = negotiated().0.replace((Rc::new(frontend), device.device)) {
                 std::mem::forget(stale);
             }
             true
@@ -338,7 +342,11 @@ unsafe extern "C" fn context_reset() {
         };
     let negotiated = negotiated().0.clone();
     let device = match (usable, negotiated) {
-        (true, Some(context)) => {
+        // SAFETY: as above. An interface for another device cannot show the
+        // negotiated device's images.
+        (true, Some((context, device)))
+            if unsafe { (*interface).device }.cast::<c_void>() == device =>
+        {
             // SAFETY: checked above; the interface functions lock the queue
             // until context_destroy, which detaches every renderer using it.
             let lock = unsafe {

@@ -118,6 +118,11 @@ unsafe extern "C" {
         device: *mut c_void,
     );
     pub(crate) fn p64_rdp_test_instance_destroy(owner: *mut TestInstance);
+    pub(crate) fn p64_rdp_test_read_delivered_image(
+        rdp: *mut Rdp,
+        out: *mut u8,
+        capacity: usize,
+    ) -> i32;
     pub(crate) fn p64_rdp_create_on_frontend(
         frontend: *mut FrontendContext,
         lock: QueueLockFn,

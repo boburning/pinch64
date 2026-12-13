@@ -19,6 +19,7 @@
 #include <mutex>
 #include <new>
 #include <string_view>
+#include <vector>
 
 // A Granite context around a device a libretro frontend owns. The context
 // created the device during negotiation and released it, so destroying the
@@ -26,6 +27,12 @@
 struct p64_rdp_frontend_context
 {
 	Vulkan::Context context;
+	// The frontend's queue lock, from the latest renderer on the context.
+	// Destroying the context waits for the device idle, which needs every
+	// queue externally synchronized.
+	p64_rdp_queue_lock_fn lock = nullptr;
+	p64_rdp_queue_lock_fn unlock = nullptr;
+	void *lock_handle = nullptr;
 };
 
 struct p64_rdp
@@ -37,6 +44,10 @@ struct p64_rdp
 	// frontend, which it may draw again until another is delivered.
 	Vulkan::ImageHandle latest_image;
 	Vulkan::ImageHandle delivered_image;
+	// Images delivered before, which work the frontend submitted earlier
+	// may still sample. They are released after the next field's
+	// submission, whose completion Granite waits for before destroying them.
+	std::vector<Vulkan::ImageHandle> retiring_images;
 	std::unique_ptr<RDP::CommandProcessor> processor;
 	size_t hidden_rdram_size = 0;
 	bool host_access = false;
@@ -285,6 +296,15 @@ extern "C" void p64_rdp_frontend_context_destroy(p64_rdp_frontend_context *front
 {
 	try
 	{
+		if (frontend && frontend->lock)
+		{
+			auto unlock = frontend->unlock;
+			void *handle = frontend->lock_handle;
+			frontend->lock(handle);
+			delete frontend;
+			unlock(handle);
+			return;
+		}
 		delete frontend;
 	}
 	catch (...)
@@ -337,6 +357,48 @@ extern "C" void p64_rdp_test_instance_destroy_device(p64_rdp_test_instance *owne
 		destroy(static_cast<VkDevice>(device), nullptr);
 }
 
+extern "C" int p64_rdp_test_read_delivered_image(p64_rdp *rdp, uint8_t *out, size_t capacity)
+{
+	if (!rdp || !out || !rdp->delivered_image || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		auto &image = *rdp->delivered_image;
+		const VkDeviceSize bytes = VkDeviceSize(image.get_width()) * image.get_height() * 4;
+		if (bytes > capacity)
+			return P64_RDP_INVALID_ARGUMENT;
+		Vulkan::BufferCreateInfo info = {};
+		info.size = bytes;
+		info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		info.domain = Vulkan::BufferDomain::CachedHost;
+		auto buffer = rdp->device.create_buffer(info);
+		auto cmd = rdp->device.request_command_buffer();
+		cmd->image_barrier(image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT,
+		                   VK_ACCESS_2_TRANSFER_READ_BIT);
+		cmd->copy_image_to_buffer(*buffer, image, 0, {}, { image.get_width(), image.get_height(), 1 }, 0, 0,
+		                          { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 });
+		cmd->image_barrier(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		                   VK_PIPELINE_STAGE_2_COPY_BIT, 0, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+		                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+		cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+		             VK_ACCESS_HOST_READ_BIT);
+		Vulkan::Fence fence;
+		rdp->device.submit(cmd, &fence);
+		fence->wait();
+		const void *pixels = rdp->device.map_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+		if (!pixels)
+			return P64_RDP_INTERNAL_ERROR;
+		std::memcpy(out, pixels, size_t(bytes));
+		rdp->device.unmap_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
 extern "C" void p64_rdp_test_instance_destroy(p64_rdp_test_instance *owner)
 {
 	try
@@ -362,6 +424,9 @@ extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, p6
 		std::lock_guard<std::mutex> hold(creation_lock);
 		std::unique_ptr<p64_rdp> rdp(new p64_rdp);
 		rdp->device.set_context(frontend->context);
+		frontend->lock = lock;
+		frontend->unlock = unlock;
+		frontend->lock_handle = lock_handle;
 		// The frontend submits to the same queue from its own code.
 		rdp->device.set_queue_lock([lock, lock_handle] { lock(lock_handle); },
 		                           [unlock, lock_handle] { unlock(lock_handle); });
@@ -400,6 +465,7 @@ extern "C" void p64_rdp_destroy(p64_rdp *rdp)
 		}
 		rdp->latest_image.reset();
 		rdp->delivered_image.reset();
+		rdp->retiring_images.clear();
 		rdp->processor.reset();
 		rdp->device.wait_idle();
 	}
@@ -751,7 +817,12 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 		// on the same queue.
 		rdp->device.flush_frame();
 		if (rdp->latest_image)
+		{
 			describe_image(*rdp->latest_image, *out);
+			// This field's submission follows every frontend use of them on
+			// the shared queue.
+			rdp->retiring_images.clear();
+		}
 		// Recycle the command pools and staging resources used by this field.
 		// Granite defers destroying a released image until the frame context
 		// that released it is recycled behind a fence on this queue.
@@ -775,9 +846,22 @@ extern "C" int p64_rdp_deliver_image(p64_rdp *rdp, struct p64_rdp_image *out)
 	if (!rdp || !out)
 		return P64_RDP_INVALID_ARGUMENT;
 	*out = {};
-	if (!rdp->latest_image)
+	if (!rdp->latest_image || rdp->host_access)
 		return P64_RDP_INVALID_ARGUMENT;
-	rdp->delivered_image = std::move(rdp->latest_image);
-	describe_image(*rdp->delivered_image, *out);
-	return P64_RDP_OK;
+	try
+	{
+		if (rdp->delivered_image)
+			rdp->retiring_images.push_back(std::move(rdp->delivered_image));
+		rdp->delivered_image = std::move(rdp->latest_image);
+		describe_image(*rdp->delivered_image, *out);
+		return P64_RDP_OK;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
 }

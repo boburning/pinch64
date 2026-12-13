@@ -81,7 +81,8 @@ int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64_t surface,
                                     const char *const *device_extensions, unsigned device_extension_count,
                                     const void *required_features, p64_rdp_frontend_context **out,
                                     struct p64_rdp_frontend_device *device);
-// Waits for the device to idle, leaving it to the frontend.
+// Waits for the device to idle, holding the queue lock of the latest renderer
+// created on it, if any, and leaves the device to the frontend.
 void p64_rdp_frontend_context_destroy(p64_rdp_frontend_context *frontend);
 
 // Test support: a Vulkan instance for p64_rdp_frontend_context_create, as a
@@ -90,6 +91,9 @@ typedef struct p64_rdp_test_instance p64_rdp_test_instance;
 int p64_rdp_test_instance_create(p64_rdp_test_instance **out, void **instance, void **get_instance_proc_addr);
 void p64_rdp_test_instance_destroy_device(p64_rdp_test_instance *owner, void *device);
 void p64_rdp_test_instance_destroy(p64_rdp_test_instance *owner);
+// Test support: copies the delivered image's texels (4 bytes each, rows
+// packed) to `out`.
+int p64_rdp_test_read_delivered_image(p64_rdp *rdp, uint8_t *out, size_t capacity);
 
 // As p64_rdp_create, on a frontend context. Every queue submission holds the
 // frontend's queue lock through `lock` and `unlock`, called with `lock_handle`.
@@ -169,7 +173,8 @@ struct p64_rdp_image
 int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out);
 // Marks the latest scanout image as delivered and describes it. It stays valid
 // until another is delivered or the renderer is destroyed, so a frontend can
-// draw it again. Fails without a latest image.
+// draw it again; a replaced image lives until work submitted after the next
+// visible field completes. Fails without a latest image.
 int p64_rdp_deliver_image(p64_rdp *rdp, struct p64_rdp_image *out);
 
 #ifdef __cplusplus

@@ -294,15 +294,28 @@ unsafe extern "C" fn set_image(
     ));
 }
 
+/// The queue lock: exclusive, as a frontend's is, and not recursive.
+static QUEUE: (Mutex<Option<std::thread::ThreadId>>, std::sync::Condvar) =
+    (Mutex::new(None), std::sync::Condvar::new());
+
 unsafe extern "C" fn lock_queue(_: *mut c_void) {
+    let me = std::thread::current().id();
+    let mut holder = QUEUE.0.lock().unwrap();
+    assert_ne!(*holder, Some(me), "the queue lock is not recursive");
+    while holder.is_some() {
+        holder = QUEUE.1.wait(holder).unwrap();
+    }
+    *holder = Some(me);
+    drop(holder);
     let mut frontend = frontend();
     frontend.locked += 1;
     frontend.locks += 1;
-    assert_eq!(frontend.locked, 1, "the queue lock is not recursive");
 }
 
 unsafe extern "C" fn unlock_queue(_: *mut c_void) {
     frontend().locked -= 1;
+    *QUEUE.0.lock().unwrap() = None;
+    QUEUE.1.notify_one();
 }
 
 unsafe extern "C" fn audio(_: *const i16, frames: usize) -> usize {
@@ -465,6 +478,12 @@ impl Instance {
 
     /// Negotiate a device as a frontend does before `context_reset`.
     fn negotiate(&mut self) {
+        self.negotiate_for(None);
+    }
+
+    /// As [`Self::negotiate`], with `device` in the interface instead of the
+    /// negotiated one when given.
+    fn negotiate_for(&mut self, device: Option<*mut c_void>) {
         let negotiation = frontend().negotiation;
         assert!(!negotiation.is_null(), "the core offers negotiation");
         // SAFETY: the core's negotiation interface is static.
@@ -509,7 +528,7 @@ impl Instance {
             handle: std::ptr::null_mut(),
             instance: self.instance,
             gpu: context.gpu,
-            device: context.device,
+            device: device.unwrap_or(context.device),
             get_device_proc_addr: std::ptr::null(),
             get_instance_proc_addr: self.lookup,
             queue: context.queue,
@@ -628,6 +647,23 @@ fn negotiated_device_images_reach_the_frontend_across_context_loss() {
     unsafe { retro_reset() };
     instance.destroy_context();
     assert_eq!(core.run(2), [Frame::Dupe; 2], "no new video while detached");
+    instance.negotiate();
+    context_reset();
+    shown(&core.run(4));
+
+    // A context whose interface names another device is not used: the
+    // renderer runs on the core's own device, without video.
+    instance.destroy_context();
+    instance.negotiate_for(Some(std::ptr::dangling_mut()));
+    context_reset();
+    assert_eq!(core.run(2), [Frame::Dupe; 2]);
+    assert!(frontend().images.is_empty());
+    // A frontend that then fails to negotiate keeps that renderer; the next
+    // usable context gets images again.
+    instance.destroy_context();
+    frontend().interface = None;
+    context_reset();
+    assert_eq!(core.run(2), [Frame::Dupe; 2]);
     instance.negotiate();
     context_reset();
     shown(&core.run(4));

@@ -360,6 +360,17 @@ impl RdpDevice {
     pub fn is_frontend(&self) -> bool {
         matches!(self, Self::Frontend { .. })
     }
+
+    /// Whether both are the renderer's own device, or the same frontend context.
+    pub fn same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Own, Self::Own) => true,
+            (Self::Frontend { context: a, .. }, Self::Frontend { context: b, .. }) => {
+                Rc::ptr_eq(a, b)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A scanout image the renderer owns, in `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`
@@ -1019,6 +1030,22 @@ pub mod test_support {
             }
         }
 
+        /// The texels of `rdp`'s delivered image, as a frontend would sample
+        /// them, four bytes each.
+        pub fn read_delivered_image(rdp: &mut Rdp, image: &ScanoutImage) -> Vec<[u8; 4]> {
+            let mut texels = vec![[0; 4]; (image.width * image.height) as usize];
+            // SAFETY: `raw` is live, and `texels` holds every texel.
+            check(unsafe {
+                ffi::p64_rdp_test_read_delivered_image(
+                    rdp.raw.as_ptr(),
+                    texels.as_mut_ptr().cast(),
+                    texels.len() * 4,
+                )
+            })
+            .expect("a delivered image");
+            texels
+        }
+
         /// The handles the frontend adopted.
         pub fn handles(&self) -> FrontendDevice {
             self.device
@@ -1215,6 +1242,17 @@ mod frontend_device_tests {
         assert!(image.image != 0 && image.view != 0 && image.width > 0 && image.height > 0);
         assert_eq!(rdp.deliver_image(), Some(image));
         assert_eq!(rdp.deliver_image(), None, "delivered once");
+        // The image holds what a host scanout of the same VI state reads.
+        // VK_FORMAT_R8G8B8A8_UNORM.
+        assert_eq!(image.format, 37);
+        let texels = TestFrontend::read_delivered_image(&mut rdp, &image);
+        let scanout = rdp.scanout().unwrap();
+        assert_eq!((scanout.width, scanout.height), (image.width, image.height));
+        assert!(
+            texels.iter().any(|texel| texel[..3] != [0; 3]),
+            "a visible fill"
+        );
+        assert!(texels == scanout.rgba, "image and host scanout differ");
 
         // A newer field replaces an undelivered image before delivery.
         rdp.scanout_image().unwrap().unwrap();

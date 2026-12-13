@@ -1091,23 +1091,55 @@ impl CartridgeSession {
     /// continuation. Later replacements also run on `device`. The rebuilt
     /// renderer produces its next frame or image at the next field start.
     pub fn reattach_renderer(&mut self, device: RdpDevice) -> Result<bool, RenderError> {
-        self.render_device = Some(device.clone());
-        if self
+        let target = device.clone();
+        self.reattach_renderer_with(device, |bytes, rebuild| match rebuild {
+            None => Renderer::on_device_with_rdram_bytes(target.clone(), bytes)
+                .map_err(RenderError::Renderer),
+            Some((state, continuation)) => Renderer::rebuild(&target, bytes, state, continuation),
+        })
+    }
+
+    /// As [`Self::reattach_renderer`], creating the renderer with `create`:
+    /// fresh after a reset while detached, otherwise rebuilt from the
+    /// machine's RDP state and continuation. A failure halts the session,
+    /// which a later reattachment or reset retries.
+    fn reattach_renderer_with(
+        &mut self,
+        device: RdpDevice,
+        mut create: impl FnMut(
+            usize,
+            Option<(RdpStateRecord<'_>, Continuation)>,
+        ) -> Result<Renderer, RenderError>,
+    ) -> Result<bool, RenderError> {
+        self.render_device = Some(device);
+        let result = if self
             .renderer_recovery
             .as_ref()
             .is_some_and(|recovery| recovery.cold)
         {
             // A reset while detached: the cold-booted machine has not run.
-            let renderer =
-                Renderer::on_device_with_rdram_bytes(device, self.renderer_rdram_bytes())
-                    .map_err(RenderError::Renderer)?;
-            self.renderer_recovery = None;
-            self.renderer = Some(renderer);
-            return Ok(true);
+            create(self.renderer_rdram_bytes(), None).map(|renderer| {
+                let recovery = self.renderer_recovery.take().expect("cold recovery");
+                self.renderer = Some(renderer);
+                self.halted = recovery.halt;
+                true
+            })
+        } else {
+            self.recover_renderer_with(|bytes, state, continuation| {
+                create(bytes, Some((state, continuation)))
+            })
+        };
+        if let Err(error) = &result {
+            // The machine still selects host RDP output, so it must not run
+            // without a renderer.
+            self.halted = Some(Halt::Render(error.clone()));
         }
-        self.recover_renderer_with(|bytes, state, continuation| {
-            Renderer::rebuild(&device, bytes, state, continuation)
-        })
+        result
+    }
+
+    /// The device renderers are created on, if any; none while detached.
+    pub fn rendering_device(&self) -> Option<&RdpDevice> {
+        self.render_device.as_ref()
     }
 
     /// The latest field start's image on a frontend's device, if not yet
