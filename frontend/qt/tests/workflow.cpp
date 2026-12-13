@@ -292,6 +292,19 @@ void Workflow::declaredExpansionPak()
     QVERIFY(!reopened.expansionConflict());
     reopened.endSession();
     QTRY_COMPARE(reopened.phase(), PlayerModel::Home);
+
+    // Only a declared unused Pak keeps the base console under Auto.
+    rom[0x3f] = '\x34';
+    QFile unused(profile.filePath(QStringLiteral("expansion-unused.z64")));
+    QVERIFY(unused.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(unused.write(rom), rom.size());
+    unused.close();
+    reopened.openGame(QUrl::fromLocalFile(unused.fileName()));
+    QTRY_COMPARE_WITH_TIMEOUT(reopened.phase(), PlayerModel::Playing, 15000);
+    QVERIFY(!reopened.expansionActive());
+    QVERIFY(!reopened.expansionConflict());
+    reopened.endSession();
+    QTRY_COMPARE(reopened.phase(), PlayerModel::Home);
 }
 
 void Workflow::titlePorts()
@@ -660,14 +673,16 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(zip.open(QIODevice::ReadOnly));
     QCOMPARE(zip.readAll(), originalZip);
     zip.close();
-    QVERIFY(!player.expansionActive());
+    // Auto installs the Expansion Pak for an unspecified ED declaration, so
+    // the authored guest first draws blue from above 4 MiB.
+    QVERIFY(player.expansionActive());
     QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
     QVERIFY(player.cartridgeSave());
     auto *view = item(window, "gameView");
     QVERIFY(view);
     QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_VERIFY(view->hasActiveFocus());
-    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
 #ifndef Q_OS_WIN
     QTRY_VERIFY(nonzeroAudioBytes(pcm) > 0);
     // Deliberately block Qt beyond the host's maximum queued PCM, then check
@@ -971,7 +986,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     verifyGuestVulkan(object);
     const auto session = object.value("session").toObject();
     QVERIFY(session.value("requested_memory_mib").isNull());
-    QCOMPARE(session.value("active_memory_mib").toInt(), 4);
+    QCOMPARE(session.value("active_memory_mib").toInt(), 8);
     QVERIFY(session.value("save_blocked").toBool());
     const auto audio = session.value("audio_producer").toObject();
     QVERIFY(audio.value("batches").toInteger() > 0);

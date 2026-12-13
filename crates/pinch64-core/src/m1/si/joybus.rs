@@ -206,3 +206,40 @@ pub(super) fn eeprom_reply_ticks(frame: &[u8; PIF_BYTES], layout: &PacketLayout)
     };
     Some(2 * count)
 }
+
+/// Standard READ on a consecutive prefix of ports, no other transaction.
+/// Use the live layout for RD64B as direct PIF writes can edit a packet.
+pub(super) fn poll_ports(frame: &[u8; PIF_BYTES], layout: &PacketLayout) -> Option<usize> {
+    let mut ports = 0;
+    for channel in &layout[..PORTS] {
+        let Channel::Packet(window) = channel else {
+            break;
+        };
+        let [1, rx, 1, _, _, _, _] = &frame[window.clone()] else {
+            return None;
+        };
+        if rx & LENGTH != 4 {
+            return None;
+        }
+        ports += 1;
+    }
+    (ports > 0 && layout[ports..].iter().all(|c| matches!(c, Channel::Skip))).then_some(ports)
+}
+
+/// Nominal service after preparation. See the Accu64 timing cohorts
+/// and extrapolations in ARCHITECTURE.md. Count advances every two ticks.
+pub(super) fn poll_ticks(ports: usize, connected: [bool; PORTS]) -> Option<u64> {
+    let responders = connected[..ports]
+        .iter()
+        .filter(|&&present| present)
+        .count();
+    let count = match (ports, responders) {
+        (1, 0) => 17_100,
+        (1, 1) => 19_500,
+        (2, 2) => 31_700,
+        (3, 3) => 43_800,
+        (4, n) => [46_800, 49_000, 51_400, 53_600, 56_000][n],
+        _ => return None,
+    };
+    Some(count * 2)
+}

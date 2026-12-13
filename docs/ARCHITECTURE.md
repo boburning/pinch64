@@ -1498,14 +1498,22 @@ For Qt and libretro Auto, the shared host reads the normalized homebrew declarat
 ([`ED` at 0x3C–0x3D](https://n64brew.dev/wiki/ROM_Header?oldid=5943#Homebrew_ROM_Header_special_flags),
 [libdragon producer](https://github.com/DragonMinded/libdragon/pull/1005)).
 Bits 3:2 at 0x3F encode unspecified, unused, recommended or required in
-ascending order. The last two select 8 MiB. The others and images without
-the marker retain 4 MiB. This declaration describes the supplied bytes and
-confers no known-revision identity or save assignment. A manual choice wins.
-Libretro logs the selection, declaration and effective memory when possible
-and warns on a disabled required Pak. Reset keeps the resolved hardware.
-Qt resolves the selected raw or ZIP image before opening progress and
-reports a conflict during play and pause. Diagnostic CLI launches retain
-their existing explicit policies.
+ascending order. Only a declared unused Pak keeps 4 MiB. Every other
+declaration and every image without the marker gets 8 MiB, because the Pak is
+backward compatible and many images, ROM hacks included, need it without
+declaring it. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/desktop-ui/settings/settings.hpp#L117)
+and [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/main/main.c#L427)
+also install it by default. Mupen64Plus's
+[ROM database](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L6711-L6746)
+disables it for one title family, Iggy's Reckin' Balls. Pinch64 has no
+per-title 4 MiB exception yet, so Standard memory is the manual choice
+there. The `ED` declaration describes the supplied bytes and confers no
+known-revision identity or save assignment. A manual choice wins. Libretro
+logs the selection, its source (declaration or exact revision) and effective
+memory when possible and warns on a disabled required Pak, declared or
+recorded. Reset keeps the resolved hardware. Qt resolves the selected raw or
+ZIP image before opening progress and reports a conflict during play and
+pause. Diagnostic CLI launches retain their existing explicit policies.
 
 The cartridge profile exposes the digital RDRAM interface controls at
 physical `0x04700000` through `0x047FFFFF` in 32-byte mirrors. Aligned
@@ -2660,7 +2668,59 @@ intervals across padding, repeated reads, busy replies and both EEPROM
 sizes. It omits preparation time that extends the observed intervals
 for short upload-to-read gaps. These approximations do not qualify
 retail chip timing. Programming and busy sampling still start at
-RD64B issue. All other RD64B transfers retain two ticks.
+RD64B issue.
+
+On the same timed path, a standard controller poll (one TX byte,
+opcode 01, four RX bytes) has separate preparation and service times.
+The packet list must address consecutive ports from P1 with no other
+active channel. For two and three ports every addressed pad must respond.
+A configuring WR64B reserves preparation through 48,400 CPU ticks after
+upload completion. RD64B latches the inputs and responding ports at issue.
+Service starts at the later of issue and the end of preparation. The
+following nominal intervals end at the last reply beat and MI.SI.
+
+| Ports addressed | Responders in those ports | Service in CPU ticks |
+| --- | --- | --- |
+| 1 | 0 / 1 | 34,200 / 39,000 |
+| 2 | 2 | 63,400 |
+| 3 | 3 | 87,600 |
+| 4 | 0 / 1 / 2 / 3 / 4 | 93,600 / 98,000 / 102,800 / 107,200 / 112,000 |
+
+The settled four-pad interval uses [Accu64 #1033](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L620-L641),
+55,958–56,086 Count on NTSC. The difference between 56,000 and a
+fresh four-pad 80,200 Count gives the preparation estimate. Other
+service times subtract that same estimate from nominal fresh timings.
+The tests check [presence cohorts](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L122-L160)
+at a two-tick gap after upload and [one to four responding pads](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L682-L732)
+at an 800-tick gap representing the second fixture's sentinel stores.
+These gaps are model inputs. The console observations bound raw interrupt
+timing, leaving the exact preparation curve, packed versus padded lists,
+other settled intervals and repeated reads approximate.
+
+For these timed polls, RD64B publishes eight ascending eight-byte beats
+to RDRAM. The first lands 2,688 CPU ticks (1,344 Count) before MI.SI,
+inside all four first-data to IRQ brackets above. The
+[uncached observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L783-L800)
+show new first data alongside old last data, intermediate busy cursors
+and a retained offset of +56 after ACK. The model advances the cursor
+to the next beat after each publication, capped at +56. It interpolates
+384 ticks between beats, commits the PIF reply, clears busy and asserts
+MI.SI on the last beat. Exact spacing, cursor phase, simultaneous final
+events and extending this pattern to all timed poll shapes are assumptions.
+Other transfers retain their existing atomic publication.
+
+A snapshot retains the latched reply, original destination, next beat
+and its deadline. For a pending timed read the usual transfer deadline
+is the next publication. The cartridge fingerprint also includes `JPBT`,
+a zero byte and the zero-based next beat as one byte before any `JCHL`.
+A resume never republishes an earlier beat over an intervening CPU store.
+
+Snapshots preserve a pending preparation deadline. The fingerprint
+appends `JPRD`, a zero byte and the big-endian u64 deadline before any
+`JCHL`. Its expiry raises no interrupt. A new upload replaces preparation,
+a committed direct PIF RAM write clears it, and an accepted read consumes
+it. Repeated reads use only service time. Other RD64B transfers, including
+mixed command lists and untimed diagnostics, retain two ticks.
 
 Each DMA asserts MI's SI source on completion. Writing SI_STATUS
 acknowledges it. A prepared frame can be read again. The supported
@@ -2711,7 +2771,7 @@ gamepad's `connect` and `disconnect`. `extra_controller_pak` and
 `extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
-`JCFR` and `JCHL`. The axis check covers every
+`JCFR`, `JPRD` and `JCHL`. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
@@ -3677,9 +3737,11 @@ For each unresolved Auto choice, use this order within the feasible candidates.
    choice occupies the slot. Host vibration is a separate output route. A pad
    without haptics can still drive the same emulated Rumble Pak and guest state.
 4. Use a stable generic baseline for unknown, conflicting or missing evidence.
-   Preserve safe, explicitly assigned media and controls. Default to the base
-   machine, ordinary controller and empty unassigned slots where no verified
-   need applies. Allow manual selection and documented software-declared
+   Preserve safe, explicitly assigned media and controls. Default to the
+   backward-compatible Expansion Pak machine, as the owner decided on
+   December 13, 2026 (the base machine where software declares the Pak
+   unused), the ordinary controller and empty unassigned slots where no
+   verified need applies. Allow manual selection and documented software-declared
    homebrew configuration within its validated scope. Rejecting a malformed
    image or unsupported boot path remains a loader or machine decision.
 
@@ -3720,11 +3782,11 @@ community corrections as ordinary source changes with a scoped evidence record
 and regression, without requiring a separate service. See the
 [source audit](HARDWARE_RESEARCH.md#data-sources-and-adoption).
 
-For Qt and libretro, Auto uses 8 MiB when the normalized `ED` header
-recommends or requires it. If memory use is unspecified, an exact match in
+For Qt and libretro, Auto uses 8 MiB unless the normalized `ED` header
+declares the Pak unused. If memory use is unspecified, an exact match in
 [Expansion Pak requirements](HARDWARE_RESEARCH.md#expansion-pak-requirements)
-also selects 8 MiB. Otherwise Auto keeps 4 MiB. A manual 4 MiB selection
-still boots and reports a conflict for either kind of requirement. This
+records a requirement. A manual 4 MiB selection still boots and reports a
+conflict for a declared or recorded requirement. This
 table supplies no cartridge board, port or save identity.
 
 M2-02's existing ares-derived header board lookup and `ED` declaration are

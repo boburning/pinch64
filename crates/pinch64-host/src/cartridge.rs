@@ -155,10 +155,13 @@ impl ExpansionPakUse {
         }
     }
 
-    /// Resolve a manual selection or Auto (None) before boot. Preserve an
-    /// explicit base console even when the software declares a requirement.
+    /// Resolve a manual selection or Auto (None) before boot. Auto installs
+    /// the backward-compatible Pak unless the software declares it unused,
+    /// matching the ares and Mupen64Plus defaults. Many images, ROM hacks
+    /// included, need 8 MiB without declaring it. Preserve an explicit base
+    /// console even when the software declares a requirement.
     pub fn resolve(self, requested: Option<bool>) -> bool {
-        requested.unwrap_or(self == Self::Recommended || self.required())
+        requested.unwrap_or(self != Self::Unused)
     }
 }
 
@@ -1258,6 +1261,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn auto_installs_the_expansion_pak_unless_declared_unused() {
+        use ExpansionPakUse::{Recommended, Required, Unspecified, Unused, VerifiedRequired};
+        for (usage, auto) in [
+            (Unspecified, true),
+            (Unused, false),
+            (Recommended, true),
+            (Required, true),
+            (VerifiedRequired, true),
+        ] {
+            assert_eq!(usage.resolve(None), auto, "{usage:?}");
+            assert!(usage.resolve(Some(true)), "{usage:?}");
+            assert!(!usage.resolve(Some(false)), "{usage:?}");
+        }
+    }
+
+    #[test]
     fn memory_requirements_follow_exact_normalized_images_only() {
         let mut raw =
             include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
@@ -1285,9 +1304,11 @@ mod tests {
         *raw.last_mut().unwrap() ^= 1;
         let modified = CartridgeImage::from_bytes(raw.clone()).unwrap();
         let usage = ExpansionPakUse::lookup(&modified, &required);
+        assert_eq!(usage, ExpansionPakUse::Unspecified);
         assert!(!usage.required());
-        assert!(!usage.resolve(None));
-        assert!(usage.resolve(Some(true)));
+        // Auto installs the Pak without a requirement too.
+        assert!(usage.resolve(None));
+        assert!(!usage.resolve(Some(false)));
 
         // Even a conflicting fact cannot override an explicit header.
         raw[0x3f] = 0x14;

@@ -7,12 +7,14 @@ audit did not run retail images or measure original hardware.
 
 ## Expansion Pak requirements
 
-The shared host resolver embeds [memory requirements v1](../crates/pinch64-host/src/cartridge.rs).
-Each entry means that normal boot requires 8 MiB. Keys are strictly ordered
-unique SHA-256 values of complete normalized images. There are no aliases,
-revision groups or save assignments. Add a key only with a reproducible
-boot comparison, an unspecified memory declaration and a cleared source
-record here. Keep disputed facts out of the table.
+The shared host resolver embeds [memory requirements
+v1](../crates/pinch64-host/src/cartridge.rs). Each entry means that normal
+boot requires 8 MiB. Auto already installs the Pak for unspecified images, so
+an entry makes a manual 4 MiB choice report the requirement. Keys are strictly
+ordered unique SHA-256 values of complete normalized images. There are no
+aliases, revision groups or save assignments. Add a key only with a
+reproducible boot comparison, an unspecified memory declaration and a cleared
+source record here. Keep disputed facts out of the table.
 
 ### VoidStrider64 v0.6a
 

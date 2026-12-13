@@ -806,9 +806,11 @@ restore with ordinary execution.
 
 The native diagnostic discovers short loops that already took a backward edge.
 Register-only loops can leave through a forward, non-link, non-likely branch
-with its delay slot committed and its exact prefix retired. Loops with likely
-branches at both the head and backedge can also take this exit and read cached
-words in one line. Generated execution skips the head slot on fallthrough.
+with its delay slot committed and its exact prefix retired. A loop with a
+likely backedge can also take this exit and read cached words in one line.
+When the head is an ordinary instruction, count it on every path and check
+its writes against the load base. When the head is itself a likely branch,
+generated execution skips the head slot on fallthrough.
 A taken head with a supported register write commits the branch and its
 slot. When its target is the instruction immediately after the slot and
 the slot leaves the cached load base alone, both paths continue in generated

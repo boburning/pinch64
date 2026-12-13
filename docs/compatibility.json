@@ -424,6 +424,70 @@
           ]
         }
       ]
+    },
+    {
+      "title": "VoidStrider64",
+      "revision": "v0.6a",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/Cyd0n1a/VoidStrider64/releases/tag/v0.6a",
+      "sha256": "1be35dc8d27ebd803cfecb78e05f17c4d8ecb27542931070acb6917f035ead9b",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "voidstrider-qt-auto-options",
+          "origin": "project",
+          "build": "6ce4a479df9bf9b6c7b2c180e240ba4d5810c652",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "Staged Qt 6.12.1, XCB on Xvfb, software scene graph, rdp, dummy audio, normal pacing",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Clean profile, Auto hardware, keyboard controller on port 1, no Paks. Restart in a new process with a copy of the profile after clean exit.",
+          "scenario": "Boot to the title, enable Reduce Flash in Options, check About, and reopen Options after a cold restart.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "About reported v0.6a, NTSC 320 × 240, 8192K (Expansion Pak), Rumble No Pak, EEPROM OK and Cold Boot. Reduce Flash changed from OFF to ON and was still ON in the new process. Both processes exited normally and the 512-byte EEPROM matched across exits.",
+          "limits": "Keyboard input and one option on the tested Linux path. Gameplay, audible quality, speed, Windows and physical hardware unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663408000"
+          ]
+        },
+        {
+          "id": "voidstrider-retroarch-auto-title",
+          "origin": "project",
+          "build": "6ce4a479df9bf9b6c7b2c180e240ba4d5810c652",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "RetroArch 1.20.0 b2ceb50, GL on Xvfb, libretro rdp, audio disabled, GLX swap interval request failed",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto hardware, clean save, four default neutral RetroPads, no Paks, 1,450-frame limit.",
+          "scenario": "Boot with Auto hardware to the title and compare the final scanout and initialized EEPROM with a headless run using explicit expansion and four neutral pads.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "The boot log confirmed 8 MiB RDRAM and a 512-byte EEPROM. The 640 × 240 title scanout matched headless request 1,450 pixel for pixel. The first 512 bytes of the frontend save matched the headless EEPROM.",
+          "limits": "Neutral input through the title screen. Menu interaction, cold reload, save interchange, audible quality, speed, Windows and physical hardware unverified on this path.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663408000"
+          ]
+        },
+        {
+          "id": "voidstrider-qt-arena",
+          "origin": "project",
+          "build": "6b4831f7a5f4a5aec999750561f7c391c2a815bd",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "Staged Qt 6.12.1, XCB on Xvfb, software scene graph, rdp, dummy audio, normal pacing",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Clean profile, Auto hardware, keyboard controller on port 1, no Paks. Controller timing candidate from PR #804.",
+          "scenario": "Start an arena, move and fire right and up, then return to the up-facing ship using a temporary state after turning left.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The ship moved and fired in both directions. Pause and resume worked. After loading the temporary state and resuming, the ship faced up again and moved right on input. The player closed normally with unchanged EEPROM bytes across load and exit.",
+          "limits": "Short interactive route and in-session visual restore only. No exact frame replay, audible quality, speed, physical devices, full run or Windows qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663674122"
+          ]
+        }
+      ]
     }
   ]
 }
