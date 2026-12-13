@@ -263,6 +263,7 @@ struct Transfer {
     bytes: [u8; PIF_BYTES],
     // A read commits to RDRAM and a write replaces PIF RAM.
     rdram_destination: Option<usize>,
+    timed_upload: bool,
     // For timed polls due is the next publication, including beat zero.
     poll_beat: Option<u8>,
 }
@@ -837,6 +838,7 @@ impl Si {
                         due,
                         bytes,
                         rdram_destination: None,
+                        timed_upload: timed,
                         poll_beat: None,
                     })
                 } else {
@@ -955,6 +957,11 @@ impl Si {
                 };
                 self.dram = (start + PIF_BYTES - retained) as u32;
             } else {
+                if transfer.timed_upload {
+                    // WR64B holds SI_DRAM_ADDR against writes while busy.
+                    // Accu64 #545/#546 see the final eight-byte burst at IRQ.
+                    self.dram += (PIF_BYTES - RDRAM_BEAT_BYTES) as u32;
+                }
                 if let Joybus::Cartridge(cartridge) = &mut self.joybus {
                     cartridge.written_words = u16::MAX;
                     cartridge.apply_control(&mut transfer.bytes);
@@ -991,6 +998,7 @@ impl Si {
             due: deadline(2)?,
             bytes: self.pif?,
             rdram_destination: Some(destination),
+            timed_upload: false,
             poll_beat: None,
         };
         let frame = &mut transfer.bytes;
@@ -1161,7 +1169,9 @@ impl Si {
         match &self.pending {
             None => output.push(0),
             Some(transfer) => {
-                output.push(if transfer.rdram_destination.is_some() {
+                output.push(if transfer.timed_upload {
+                    3 // Cartridge fingerprint only. M1 never issues timed uploads.
+                } else if transfer.rdram_destination.is_some() {
                     2
                 } else {
                     1
@@ -1240,6 +1250,7 @@ impl Si {
                     due,
                     bytes,
                     rdram_destination,
+                    timed_upload: false,
                     poll_beat: None,
                 })
             }
@@ -1265,7 +1276,7 @@ mod tests {
     #[test]
     fn timed_upload_publishes_the_latched_frame_and_interrupt_on_busy_clear() {
         let mut si = Si::cartridge(None);
-        let mut ram = [0; 64];
+        let mut ram = [0; 128];
         let layout = RdramMap::Linear(ram.len());
         let at = GuestTime::from_ticks;
         // Prime an acknowledged frame so the read can fail only on busy.
@@ -1274,6 +1285,7 @@ mod tests {
         assert!(si.write(0x18, 0, at(6099), &ram, layout, true));
         assert!(si.clone().write(4, 0x7c0, at(6100), &ram, layout, true));
 
+        assert!(si.write(0, 0, at(6100), &ram, layout, true));
         ram[0] = 0x42;
         assert!(si.write(0x10, 0x7c0, at(6100), &ram, layout, true));
         ram[0] = 0x99;
@@ -1282,12 +1294,14 @@ mod tests {
         si.advance(at(12197), &mut ram, None, layout);
         assert_eq!(si.read(0x18), Some(1));
         assert_eq!(si.pif.unwrap()[0], 0);
+        assert_eq!(si.read(0), Some(0));
         assert!(!si.write(4, 0x7c0, at(12197), &ram, layout, true));
         let mut restored = si.clone();
         for pending in [&mut si, &mut restored] {
             pending.advance(at(12198), &mut ram, None, layout);
             assert_eq!(pending.read(0x18), Some(0x1000));
             assert_eq!(pending.pif.unwrap()[0], 0x42);
+            assert_eq!(pending.read(0), Some(56));
             assert_eq!(pending.next_due(), None);
             assert!(pending.write(0x18, 0, at(12199), &ram, layout, true));
             pending.advance(at(12200), &mut ram, None, layout);
