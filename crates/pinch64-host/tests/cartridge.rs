@@ -1763,8 +1763,7 @@ mod rendered {
     }
 
     /// Boot a guest that submits `list` once, then idles.
-    fn submit_once(list: Vec<u32>) -> CartridgeSession {
-        let mut guest = Guest::default().video();
+    fn submit_once(mut guest: Guest, list: Vec<u32>) -> CartridgeSession {
         guest.code.push(0x3c08_a410); // lui t0, DPC
         guest.code.extend(store(0x00, RDP_LIST));
         guest
@@ -1853,11 +1852,66 @@ mod rendered {
     }
 
     #[test]
+    fn a_fill_rectangle_publishes_its_first_and_last_rows() {
+        let list = vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA16, width 640
+            FB,
+            0x2d03_0020, // SET_SCISSOR (12, 8) to (31, 20)
+            0x0007_c050,
+            0x2f30_0000, // SET_OTHER_MODES, FILL cycle
+            0,
+            0x3700_0000, // SET_FILL_COLOR
+            0xf801_f800,
+            0x3605_c03c, // FILL_RECTANGLE (8, 10.75) to (23, 15)
+            0x0002_002b,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let offset = |x: u32, y: u32| 2 * (y * 640 + x);
+        // FILL rounds the top down and includes the lower edge (N64brew
+        // "Reality Display Processor/Commands" rev. 5947). Scissor clips x < 12.
+        let probes = [
+            (12, 9, false),
+            (10, 10, false),
+            (12, 10, true),
+            (12, 12, true),
+            (12, 15, true),
+            (24, 15, false),
+            (12, 16, false),
+        ];
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a010); // t0 = uncached FB
+        for (x, y, _) in probes {
+            guest.code.extend(store(offset(x, y), 0x1234_1235));
+        }
+        let session = submit_once(guest, list);
+        let machine = session.machine();
+        for (x, y, filled) in probes {
+            // Both the CPU word store and the FILL store copy each color LSB
+            // to both hidden bits. The fill reverses the sentinel's pattern.
+            let (color, coverage) = if filled {
+                ([0xf8, 0x01, 0xf8, 0x00], [3, 0])
+            } else {
+                ([0x12, 0x34, 0x12, 0x35], [0, 3])
+            };
+            let address = FB + offset(x, y);
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(address), 4),
+                Some(color.as_slice()),
+                "color at ({x}, {y})"
+            );
+            let mut hidden = [9; 2];
+            assert!(machine.read_hidden_rdram_for_rdp(address, &mut hidden));
+            assert_eq!(hidden, coverage, "hidden bits at ({x}, {y})");
+        }
+    }
+
+    #[test]
     fn a_16_bit_image_at_an_odd_address_starts_at_its_pixel() {
         // paraLLEl-RDP indexes a 16-bit color image by halfword
         // (`push.addr_index = fb.addr >> 1` in rdp_renderer.cpp), so the
         // image at FB + 1 is drawn from FB.
-        let session = submit_once(vec![
+        let list = vec![
             0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640, at FB + 1
             FB + 1,
             0x2d00_0000, // SET_SCISSOR (0, 0) to (8.0, 1.0)
@@ -1870,7 +1924,8 @@ mod rendered {
             0,
             0x2900_0000, // SYNC_FULL
             0,
-        ]);
+        ];
+        let session = submit_once(Guest::default().video(), list);
         assert_eq!(
             session.machine().observe_bytes(PhysicalAddress(FB), 6),
             Some([0xf8, 0x01, 0xf8, 0x01, 0xf8, 0x01].as_slice())

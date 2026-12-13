@@ -3525,8 +3525,11 @@ the previous update (`Machine::take_rdram_writes_for_rdp`, described with
 hidden RDRAM above), so comparing costs about as much as the pages the guest
 wrote.
 After drawing, the host reads potentially written spans of the bound color and
-depth images, including the corresponding hidden RDRAM. Rectangles use a
-conservative span down through the scissor's lower row. Triangle spans use
+depth images, including the corresponding hidden RDRAM. Rectangle readback
+includes both edge rows after clipping to the scissor, including the lower
+row that COPY and FILL can reach. Inverted row ranges retain the full
+scissor bound from row zero, as do rectangle pass overlap checks because
+tile initialization can read beyond the written rows. Triangle spans use
 the first and last rows intersecting the signed primitive bounds clipped to
 the scissor. Addresses wrap at the active RDRAM size. The
 [write tracker](../crates/pinch64-host/src/render.rs) owns the exact bounds;
