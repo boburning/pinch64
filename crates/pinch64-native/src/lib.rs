@@ -91,6 +91,9 @@ pub enum ExitSlot {
     Always,
     ContinueOnly,
     ExitOnly,
+    /// Execute a taken register slot and continue on both paths.
+    /// Only supported at the head, at most once per iteration.
+    Rejoin,
 }
 
 #[derive(Clone, Copy)]
@@ -106,6 +109,14 @@ pub enum LoopExit {
     Fallthrough,
     BackEdge,
     SideExit(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoopProgress {
+    pub iterations: u32,
+    pub exit: LoopExit,
+    /// Taken rejoining head slots, including a partial final iteration.
+    pub extra_slots: u32,
 }
 
 struct Allocation(Option<JITModule>);
@@ -128,6 +139,7 @@ pub struct CompiledLoop {
     data_span: usize,
     code_bytes: usize,
     uses_hi_lo: bool,
+    rejoins: bool,
 }
 
 impl CompiledLoop {
@@ -182,6 +194,11 @@ impl CompiledLoop {
         for exit in spec.side_exits {
             if exit.operation >= spec.body.len() {
                 return Err("invalid loop exit operation".into());
+            }
+            if exit.slot == ExitSlot::Rejoin
+                && (exit.operation != 0 || !matches!(spec.body[0], Operation::Write { .. }))
+            {
+                return Err("only a leading register slot can rejoin".into());
             }
             validate_expression(exit.condition)?;
         }
@@ -253,6 +270,12 @@ impl CompiledLoop {
         let count = builder.declare_var(types::I32);
         let zero = builder.ins().iconst(types::I32, 0);
         builder.def_var(count, zero);
+        let rejoins = spec
+            .side_exits
+            .first()
+            .is_some_and(|exit| exit.slot == ExitSlot::Rejoin);
+        let extra = builder.declare_var(types::I32);
+        builder.def_var(extra, zero);
         builder.ins().jump(body_block, &[]);
 
         builder.switch_to_block(body_block);
@@ -269,6 +292,19 @@ impl CompiledLoop {
                     exit.condition,
                     exit.take_when_true,
                 );
+                if exit.slot == ExitSlot::Rejoin {
+                    let slot = builder.create_block();
+                    let resume = builder.create_block();
+                    builder.ins().brif(taken, slot, &[], resume, &[]);
+                    builder.switch_to_block(slot);
+                    emit_operation(&mut builder, &variables, data, operation);
+                    let executed = builder.use_var(extra);
+                    let incremented = builder.ins().iadd_imm_u(executed, 1);
+                    builder.def_var(extra, incremented);
+                    builder.ins().jump(resume, &[]);
+                    builder.switch_to_block(resume);
+                    continue;
+                }
                 if exit.slot == ExitSlot::Always {
                     emit_operation(&mut builder, &variables, data, operation);
                 }
@@ -335,6 +371,16 @@ impl CompiledLoop {
         let disposition = builder.ins().uextend(types::I64, disposition);
         let completed = builder.ins().ishl_imm_u(completed, 8);
         let result = builder.ins().bor(completed, disposition);
+        // One return word: 8 disposition bits, 32 complete iterations,
+        // and 24 extra slots. The call limit bounds the latter too.
+        let result = if rejoins {
+            let executed = builder.use_var(extra);
+            let executed = builder.ins().uextend(types::I64, executed);
+            let executed = builder.ins().ishl_imm_u(executed, 40);
+            builder.ins().bor(result, executed)
+        } else {
+            result
+        };
         builder.ins().return_(&[result]);
         builder.seal_all_blocks();
         builder.finalize(target);
@@ -359,7 +405,12 @@ impl CompiledLoop {
             data_span,
             code_bytes,
             uses_hi_lo,
+            rejoins,
         })
+    }
+
+    pub fn rejoins(&self) -> bool {
+        self.rejoins
     }
 
     pub fn code_bytes(&self) -> usize {
@@ -372,7 +423,7 @@ impl CompiledLoop {
         data: &mut [u8; LINE_BYTES],
         offset: u8,
         limit: NonZeroU32,
-    ) -> (u32, LoopExit) {
+    ) -> LoopProgress {
         self.call(registers, data, offset, limit)
     }
 
@@ -382,7 +433,7 @@ impl CompiledLoop {
         hi_lo: &mut [u64; 2],
         data: &mut [u8; LINE_BYTES],
         limit: NonZeroU32,
-    ) -> (u32, LoopExit) {
+    ) -> LoopProgress {
         let mut state = [0; STATE_WORDS];
         state[..REGISTER_COUNT].copy_from_slice(registers);
         state[REGISTER_COUNT..].copy_from_slice(hi_lo);
@@ -398,7 +449,7 @@ impl CompiledLoop {
         data: &mut [u8; LINE_BYTES],
         offset: u8,
         limit: NonZeroU32,
-    ) -> (u32, LoopExit) {
+    ) -> LoopProgress {
         assert!(
             registers.len()
                 >= if self.uses_hi_lo {
@@ -416,7 +467,11 @@ impl CompiledLoop {
                 registers.as_mut_ptr(),
                 data.as_mut_ptr(),
                 usize::from(offset),
-                limit.get(),
+                if self.rejoins {
+                    limit.get().min(0x00ff_ffff)
+                } else {
+                    limit.get()
+                },
             )
         };
         let exit = match result as u8 {
@@ -424,7 +479,11 @@ impl CompiledLoop {
             1 => LoopExit::BackEdge,
             side => LoopExit::SideExit(side - 2),
         };
-        ((result >> 8) as u32, exit)
+        LoopProgress {
+            iterations: (result >> 8) as u32,
+            exit,
+            extra_slots: (result >> 40) as u32,
+        }
     }
 }
 
@@ -646,7 +705,11 @@ mod tests {
                     &mut [0; LINE_BYTES],
                     NonZeroU32::MIN,
                 ),
-                (1, LoopExit::Fallthrough)
+                LoopProgress {
+                    iterations: 1,
+                    exit: LoopExit::Fallthrough,
+                    extra_slots: 0
+                }
             );
             assert_eq!(hi_lo, [hi as u64, lo as u64]);
             assert_eq!(registers[3], hi as u64);
@@ -719,7 +782,11 @@ mod tests {
             registers[2] = right;
             assert_eq!(
                 block.run(&mut registers, &mut [0; LINE_BYTES], 0, NonZeroU32::MIN),
-                (1, LoopExit::Fallthrough)
+                LoopProgress {
+                    iterations: 1,
+                    exit: LoopExit::Fallthrough,
+                    extra_slots: 0
+                }
             );
             assert_eq!(registers[0], 0);
             assert_eq!(registers[3], expected);

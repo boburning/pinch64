@@ -716,16 +716,6 @@ impl Si {
         match register {
             0 if self.pending.is_none() => self.dram = value & 0x00ff_ffff,
             0x04 | 0x10 if value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc => {
-                // n64-systembench's PIF RAM upload takes 4065 RCP cycles
-                // to busy-clear. Round up to the next CPU clock.
-                let ticks = if timed && register == 0x10 {
-                    (4065_u64 * 3).div_ceil(2)
-                } else {
-                    2
-                };
-                let Some(due) = time.ticks().checked_add(ticks).map(GuestTime::from_ticks) else {
-                    return false;
-                };
                 let start = self.dram as usize;
                 if self.pending.is_some()
                     || !start.is_multiple_of(RDRAM_BEAT_BYTES)
@@ -734,6 +724,13 @@ impl Si {
                     return false;
                 }
                 self.pending = if register == 0x10 {
+                    // n64-systembench's PIF RAM upload takes 4065 RCP cycles
+                    // to busy-clear. Round up to the next CPU clock.
+                    let ticks = if timed { (4065_u64 * 3).div_ceil(2) } else { 2 };
+                    let Some(due) = time.ticks().checked_add(ticks).map(GuestTime::from_ticks)
+                    else {
+                        return false;
+                    };
                     let mut bytes = [0; PIF_BYTES];
                     let (beats, _) = bytes.as_chunks_mut::<RDRAM_BEAT_BYTES>();
                     for (index, beat) in beats.iter_mut().enumerate() {
@@ -768,9 +765,9 @@ impl Si {
                     let Some(mut bytes) = self.pif else {
                         return false;
                     };
-                    if !self.exchange(&mut bytes, time) {
+                    let Some(due) = self.exchange(&mut bytes, time, timed) else {
                         return false;
-                    }
+                    };
                     Some(Transfer {
                         due,
                         bytes,
@@ -892,11 +889,18 @@ impl Si {
         self.sampled_at
     }
 
-    fn exchange(&mut self, frame: &mut [u8; PIF_BYTES], time: GuestTime) -> bool {
+    fn exchange(
+        &mut self,
+        frame: &mut [u8; PIF_BYTES],
+        time: GuestTime,
+        timed: bool,
+    ) -> Option<GuestTime> {
+        let deadline = |ticks| time.ticks().checked_add(ticks).map(GuestTime::from_ticks);
+        let mut due = deadline(2)?;
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             frame[3..7].copy_from_slice(&self.controller.reply());
             self.sampled_at = Some(time);
-            return true;
+            return Some(due);
         };
 
         // SM5 PIF firmware: a 64-byte read with the challenge bit runs the
@@ -906,7 +910,7 @@ impl Si {
             // Earlier PIF RAM words hold OSInfo and checksum bytes that
             // the cold profile does not model, as for a Joybus read.
             if !cartridge.x105_challenge || cartridge.written_words != u16::MAX {
-                return false;
+                return None;
             }
             if !cartridge.awaiting_boot_termination {
                 frame[PIF_BYTES - 1] &= !CIC_CHALLENGE;
@@ -915,27 +919,31 @@ impl Si {
                     .expect("15 challenge bytes");
                 cic::x105_respond(challenge);
             }
-            return true;
+            return Some(due);
         }
 
         if cartridge.configure_refused {
-            return false;
+            return None;
         }
         let Some(layout) = &cartridge.layout else {
-            return cartridge.written_words == u16::MAX;
+            return (cartridge.written_words == u16::MAX).then_some(due);
         };
 
         // A write without the configure bit may have edited the bytes since
         // they were parsed. The PIF reads the lengths again at the offsets
         // it prepared.
-        let Some(layout) = joybus::prepared_packets(
+        let layout = joybus::prepared_packets(
             frame,
             layout,
             cartridge.connected(),
             cartridge.eeprom.is_some(),
-        ) else {
-            return false;
-        };
+        )?;
+        if timed
+            && cartridge.eeprom.is_some()
+            && let Some(ticks) = joybus::eeprom_reply_ticks(frame, &layout)
+        {
+            due = deadline(ticks)?;
+        }
         // An out-of-range axis is unqualified. Check only requested bytes,
         // in every polled port, and stop before this frame executes any channel.
         let mut replies = [[0; 4]; joybus::PORTS];
@@ -959,9 +967,7 @@ impl Si {
                     .zip(origin)
                     .take(reply_len.saturating_sub(2))
                 {
-                    let Some(displacement) = (*sample as i8).checked_sub(origin) else {
-                        return false;
-                    };
+                    let displacement = (*sample as i8).checked_sub(origin)?;
                     *sample = displacement as u8;
                 }
             }
@@ -1018,7 +1024,7 @@ impl Si {
                 joybus::EEPROM_CHANNEL => {
                     if let Some(eeprom) = &mut cartridge.eeprom {
                         if !eeprom.exchange(packet, time) {
-                            return false;
+                            return None;
                         }
                     } else {
                         packet[1] |= 0x80;
@@ -1027,7 +1033,7 @@ impl Si {
                 _ => packet[1] |= 0x80,
             }
         }
-        true
+        Some(due)
     }
 }
 
@@ -1305,5 +1311,188 @@ mod tests {
         let mut with = Vec::new();
         x105.encode_cartridge(&mut with);
         assert_eq!(with, [without.as_slice(), b"JCHL\0"].concat());
+    }
+
+    fn issue_eeprom_reply(
+        si: &mut Si,
+        frame: &[u8],
+        upload_at: u64,
+        read_at: u64,
+        timed: bool,
+    ) -> [u8; 128] {
+        let mut ram = [0; 128];
+        let layout = RdramMap::Linear(ram.len());
+        let at = GuestTime::from_ticks;
+        ram[..frame.len()].copy_from_slice(frame);
+        ram[63] = 1;
+        ram[64..].fill(0xa5);
+        assert!(si.write(0, 0, at(upload_at), &ram, layout, timed));
+        assert!(si.write(0x10, 0x7c0, at(upload_at), &ram, layout, timed));
+        let upload_due = upload_at + if timed { 6_098 } else { 2 };
+        si.advance(at(upload_due), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(upload_due + 1), &ram, layout, timed));
+        assert!(si.write(0, 64, at(read_at), &ram, layout, timed));
+        assert!(si.write(4, 0x7c0, at(read_at), &ram, layout, timed));
+        assert_eq!(si.read(0x18), Some(1));
+        assert!(!si.interrupt_pending());
+        assert_eq!(&ram[64..], &[0xa5; 64]);
+        ram
+    }
+
+    fn complete_eeprom_reply(si: &mut Si, ram: &mut [u8; 128], due: u64, reply: &[u8]) {
+        let layout = RdramMap::Linear(ram.len());
+        let at = GuestTime::from_ticks;
+        assert_eq!(si.next_due(), Some(due));
+        si.advance(at(due - 1), ram, None, layout);
+        assert_eq!(si.read(0x18), Some(1));
+        assert!(!si.interrupt_pending());
+        assert_eq!(&ram[64..], &[0xa5; 64]);
+        si.advance(at(due), ram, None, layout);
+        assert_eq!(si.read(0x18), Some(0x1000));
+        assert!(si.interrupt_pending());
+        let mut expected = [0; 64];
+        expected[..reply.len()].copy_from_slice(reply);
+        assert_eq!(&ram[64..], &expected);
+    }
+
+    #[test]
+    fn isolated_eeprom_status_and_read_wait_from_rd64b_issue() {
+        for (capacity, id) in [(512, 0x80), (2048, 0xc0)] {
+            let mut initial = vec![0xff; capacity];
+            initial[capacity - 8..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+            let mut si = Si::cartridge(Some(initial.into_boxed_slice()));
+            let mut ram = issue_eeprom_reply(
+                &mut si,
+                &[0, 0, 0, 0, 1, 3, 0, 0xaa, 0xaa, 0xaa, 0xfe],
+                0,
+                6_100,
+                true,
+            );
+            complete_eeprom_reply(
+                &mut si,
+                &mut ram,
+                6_100 + 35_500,
+                &[0, 0, 0, 0, 1, 3, 0, 0, id, 0, 0xfe],
+            );
+            assert_eq!(si.next_due(), None);
+
+            // A longer gap after WR64B still leaves the full reply interval.
+            let request = [
+                0, 0, 0, 0, 2, 8, 4, 0xff, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xfe,
+            ];
+            let mut ram = issue_eeprom_reply(&mut si, &request, 50_000, 79_000, true);
+            complete_eeprom_reply(
+                &mut si,
+                &mut ram,
+                79_000 + 54_500,
+                &[0, 0, 0, 0, 2, 8, 4, 0xff, 1, 2, 3, 4, 5, 6, 7, 8, 0xfe],
+            );
+            assert_eq!(si.next_due(), None);
+        }
+    }
+
+    #[test]
+    fn isolated_eeprom_write_reply_and_programming_keep_separate_deadlines_on_clone() {
+        let at = GuestTime::from_ticks;
+        let write_at = 10_000;
+        let program_due = write_at + 562_500;
+        let request = [
+            0, 0, 0, 0, 10, 1, 5, 0xff, 1, 2, 3, 4, 5, 6, 7, 8, 0xaa, 0xfe,
+        ];
+        let mut accepted = request;
+        accepted[16] = 0;
+        let mut rejected = request;
+        rejected[8] = 0x99;
+        let mut busy_reply = rejected;
+        busy_reply[16] = 0x80;
+
+        for capacity in [512, 2048] {
+            let block = capacity - 8..capacity;
+            let mut si = Si::cartridge(Some(vec![0xff; capacity].into_boxed_slice()));
+            let ram = issue_eeprom_reply(&mut si, &request, 0, write_at, true);
+            assert!(si.eeprom_programming());
+            assert_eq!(&si.eeprom_contents().unwrap()[block.clone()], &[0xff; 8]);
+            let mut restored = si.clone();
+            for pending in [&mut si, &mut restored] {
+                let mut ram = ram;
+                complete_eeprom_reply(pending, &mut ram, write_at + 57_100, &accepted);
+                assert!(pending.eeprom_programming());
+                assert_eq!(pending.next_due(), Some(program_due));
+
+                // This second write sees busy at issue. Its reply is still in
+                // flight when the first write programs the EEPROM.
+                let mut ram = issue_eeprom_reply(
+                    pending,
+                    &rejected,
+                    program_due - 7_000,
+                    program_due - 1,
+                    true,
+                );
+                let layout = RdramMap::Linear(ram.len());
+                pending.advance(at(program_due - 1), &mut ram, None, layout);
+                assert_eq!(
+                    &pending.eeprom_contents().unwrap()[block.clone()],
+                    &[0xff; 8]
+                );
+                pending.advance(at(program_due), &mut ram, None, layout);
+                assert_eq!(pending.read(0x18), Some(1));
+                assert!(!pending.interrupt_pending());
+                assert_eq!(&ram[64..], &[0xa5; 64]);
+                assert!(!pending.eeprom_programming());
+                assert_eq!(
+                    &pending.eeprom_contents().unwrap()[block.clone()],
+                    &[1, 2, 3, 4, 5, 6, 7, 8]
+                );
+
+                complete_eeprom_reply(pending, &mut ram, program_due - 1 + 57_100, &busy_reply);
+                assert_eq!(pending.next_due(), None);
+                assert!(!pending.eeprom_programming());
+                assert_eq!(
+                    &pending.eeprom_contents().unwrap()[block.clone()],
+                    &[1, 2, 3, 4, 5, 6, 7, 8]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unqualified_eeprom_replies_keep_the_two_tick_interval() {
+        let status = [0, 0, 0, 0, 1, 3, 0, 0xaa, 0xaa, 0xaa, 0xfe];
+        let status_reply = [0, 0, 0, 0, 1, 3, 0, 0, 0x80, 0, 0xfe];
+        let cases: [(bool, bool, &[u8], &[u8]); 5] = [
+            (false, true, &status, &status_reply),
+            (
+                true,
+                false,
+                &status,
+                &[0, 0, 0, 0, 1, 0x83, 0, 0xaa, 0xaa, 0xaa, 0xfe],
+            ),
+            (
+                true,
+                true,
+                &[
+                    1, 3, 0, 0xaa, 0xaa, 0xaa, 0, 0, 0, 1, 3, 0, 0xaa, 0xaa, 0xaa, 0xfe,
+                ],
+                &[1, 3, 0, 5, 0, 2, 0, 0, 0, 1, 3, 0, 0, 0x80, 0, 0xfe],
+            ),
+            (
+                true,
+                true,
+                &[0, 0, 0, 0, 1, 3, 0xff, 0xaa, 0xaa, 0xaa, 0xfe],
+                &[0, 0, 0, 0, 1, 3, 0xff, 0, 0x80, 0, 0xfe],
+            ),
+            (
+                true,
+                true,
+                &[0, 0, 0, 0, 1, 4, 0, 0xaa, 0xaa, 0xaa, 0xaa, 0xfe],
+                &[0, 0, 0, 0, 1, 0x44, 0, 0, 0x80, 0, 0xaa, 0xfe],
+            ),
+        ];
+        for (timed, attached, frame, reply) in cases {
+            let mut si = Si::cartridge(attached.then(|| vec![0xff; 512].into_boxed_slice()));
+            let mut ram = issue_eeprom_reply(&mut si, frame, 0, 6_100, timed);
+            complete_eeprom_reply(&mut si, &mut ram, 6_102, reply);
+            assert_eq!(si.next_due(), None);
+        }
     }
 }

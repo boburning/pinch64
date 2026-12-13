@@ -810,8 +810,12 @@ with its delay slot committed and its exact prefix retired. Loops with likely
 branches at both the head and backedge can also take this exit and read cached
 words in one line. Generated execution skips the head slot on fallthrough.
 A taken head with a supported register write commits the branch and its
-slot, then exits at the branch target. Other taken heads return to ordinary
-execution at the branch. Backedge fallthrough counts as a side exit before
+slot. When its target is the instruction immediately after the slot and
+the slot leaves the cached load base alone, both paths continue in generated
+code. Reserve the longer path for every iteration. Count the slot only
+when taken, including on an iteration ending in a later side exit. Other
+register slots exit at the target. Unsupported slots return to ordinary
+execution at the branch on a taken head. Backedge fallthrough counts as a side exit before
 the annulled slot. Check each prefix against guest time,
 retired instructions, and executed reads. Mixed loops support
 aligned words in one cached line. For a linear fill, a loop can instead store

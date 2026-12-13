@@ -929,7 +929,7 @@ ApplicationWindow {
                             }
                             Basic.Label {
                                 Layout.fillWidth: true
-                                text: qsTr("Auto uses 8 MB when homebrew recommends or requires it. Other games use 4 MB.")
+                                text: qsTr("Auto uses 8 MB for games verified to need it or homebrew that requests it. Other games use 4 MB.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }

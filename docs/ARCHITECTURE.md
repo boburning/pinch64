@@ -894,6 +894,14 @@ writes a dirty line to the RAM address reconstructed from its own tag and
 page offset. Hit Write Back writes a dirty line and keeps it valid and
 clean. Hit Invalidate clears validity. Hit Write Back Invalidate writes a
 dirty line and clears validity. All three leave a missed line alone.
+Aligned Hit Write Back D through a direct KSEG1 alias of installed RDRAM
+uses the same virtual index and physical tag. This follows
+[pinned ares dispatch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L120-L127)
+and its [dirty-hit operation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L232-L242).
+The [NEC manual, p. 402](https://static.wikitide.net/n64wiki/5/55/VR4300-Users-Manual.pdf#page=402)
+leaves CACHE in uncached areas undefined. This compatibility choice covers
+only operation 0x19 on that alias and makes no console accuracy claim.
+
 Index Write Back Invalidate instead selects the line by virtual index.
 It writes back a dirty valid line to its stored physical address and
 invalidates either a dirty or clean valid line. The invalidation
@@ -2632,10 +2640,28 @@ busy interval. [Raw MI.SI observations](https://github.com/rcombs/Accu64/blob/1f
 with a different setup and observer were shorter. The model does not
 resolve individual beats or a separate interrupt phase.
 
-Diagnostic uploads retain two ticks. RD64B still runs prepared commands
-at issue and publishes the response in RDRAM after two nominal ticks.
-Joybus transaction duration and its dependence on the gap between
-upload and read remain unmodeled.
+Diagnostic uploads retain two ticks. RD64B runs prepared commands and
+latches the response at issue. On a normal timed cartridge boot, when
+all four controller channels are skipped and an EEPROM is present,
+these live channel 4 packets delay RDRAM publication and SI completion.
+
+| Opcode | TX/RX bytes | Observed CP0 Count | Nominal guest ticks |
+| --- | --- | --- | --- |
+| STATUS (00) | 1/3 | 17,710–17,821 | 35,500 |
+| READ (04) | 2/8 | 27,218–27,324 | 54,500 |
+| WRITE (05) | 10/1 | 28,527–28,606 | 57,100 |
+
+These are rounded samples inside the long-gap RD issue to raw IRQ
+ranges from a console with SummerCart64 emulating 4 Kbit EEPROM.
+See [padded status and stock read](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1349-L1361)
+and [write](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L148-L173).
+One Count increment spans two guest ticks. The model uses the same
+intervals across padding, repeated reads, busy replies and both EEPROM
+sizes. It omits preparation time that extends the observed intervals
+for short upload-to-read gaps. These approximations do not qualify
+retail chip timing. Programming and busy sampling still start at
+RD64B issue. All other RD64B transfers retain two ticks.
+
 Each DMA asserts MI's SI source on completion. Writing SI_STATUS
 acknowledges it. A prepared frame can be read again. The supported
 frame has up to five commands with `00` channel skips, `ff` NOPs and
@@ -3693,6 +3719,13 @@ filename inference is required for play. Distribute only cleared data. Review
 community corrections as ordinary source changes with a scoped evidence record
 and regression, without requiring a separate service. See the
 [source audit](HARDWARE_RESEARCH.md#data-sources-and-adoption).
+
+For Qt and libretro, Auto uses 8 MiB when the normalized `ED` header
+recommends or requires it. If memory use is unspecified, an exact match in
+[Expansion Pak requirements](HARDWARE_RESEARCH.md#expansion-pak-requirements)
+also selects 8 MiB. Otherwise Auto keeps 4 MiB. A manual 4 MiB selection
+still boots and reports a conflict for either kind of requirement. This
+table supplies no cartridge board, port or save identity.
 
 M2-02's existing ares-derived header board lookup and `ED` declaration are
 separate evidence mechanisms inside the current boot path. Inventory their

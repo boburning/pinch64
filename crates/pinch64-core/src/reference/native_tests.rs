@@ -378,6 +378,7 @@ fn native_register_loop_commits_the_taken_forward_branch_slot_and_exact_prefix()
 const ANNULLED_FINISH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 36);
 const ANNULLED_FORWARD_EXIT: VirtualAddress = VirtualAddress(LOOP_PC.0 + 44);
 const ANNULLED_REGISTER_SLOT: u32 = 0x24e7_0010; // addiu a3, a3, 16
+const ANNULLED_TRACKING_SLOT: u32 = 0x24e7_0001; // addiu a3, a3, 1
 
 fn boot_annulled_loop(leading_displacement: u32, slot: u32) -> Machine {
     let head = 0x50e8_0000 | leading_displacement;
@@ -414,10 +415,11 @@ fn boot_annulled_loop(leading_displacement: u32, slot: u32) -> Machine {
 #[test]
 fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
     let register_slot = boot_annulled_loop(1, ANNULLED_REGISTER_SLOT);
+    let tracking_slot = boot_annulled_loop(1, ANNULLED_TRACKING_SLOT);
     let memory_slot = boot_annulled_loop(1, 0x8d27_0000); // lw a3, 0(t1)
-    // At shifts 2 and 3 the mask is nonzero on the eight-instruction backedge.
-    // The BEQL guard can commit its two-instruction register prefix. The BEQ
-    // guard commits three instructions, while the terminal BNEL exits in seven.
+    // At shifts 2 and 3 the backedge takes eight instructions. A forward BEQ
+    // prefix takes three and a terminal BNEL prefix takes seven. Each taken
+    // BEQL with a rejoining register slot adds one instruction to its route.
     for (
         label,
         machine,
@@ -444,7 +446,7 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
             [3, 8],
             ANNULLED_FINISH,
             24,
-            [9, 1, 2, 0],
+            [16, 2, 1, 0],
             19,
             0,
         ),
@@ -454,7 +456,7 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
             [4, 8],
             ANNULLED_FINISH,
             24,
-            [10, 1, 1, 0],
+            [16, 2, 1, 0],
             20,
             0,
         ),
@@ -477,6 +479,26 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
             19,
             [11, 1, 1, 0],
             7,
+            8,
+        ),
+        (
+            "consecutive taken slots",
+            &tracking_slot,
+            [3, 8],
+            ANNULLED_FINISH,
+            25,
+            [17, 2, 1, 0],
+            5,
+            0,
+        ),
+        (
+            "forward after taken slots",
+            &tracking_slot,
+            [3, 4],
+            ANNULLED_FORWARD_EXIT,
+            21,
+            [13, 1, 1, 0],
+            5,
             8,
         ),
     ] {
@@ -526,6 +548,83 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
         );
         assert_eq!(generated.state_digest(), ir.state_digest(), "{label}");
     }
+}
+
+#[test]
+fn native_rejoining_likely_slot_respects_the_observation_boundary() {
+    let mut machine = boot_annulled_loop(1, ANNULLED_TRACKING_SLOT);
+    machine.cpu.gpr[7] = 3;
+    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 24);
+    for (request, exit) in [
+        (budget(24), ExecutionExit::BudgetExhausted),
+        (
+            RunRequest {
+                event_at: Some(at),
+                ..budget(200)
+            },
+            ExecutionExit::EventDue { at },
+        ),
+    ] {
+        let mut generated = copy(&machine);
+        let mut reference = copy(&machine);
+        let mut ir = copy(&machine);
+        let mut native = NativeCpu::default();
+        let expected = RunReport { exit, retired: 24 };
+        assert_eq!(generated.run_native(request, &mut native), expected);
+        assert_eq!(reference.run(request), expected);
+        assert_eq!(ir.run_integer_ir(request).run, expected);
+        // Shift 2 retires eight instructions and shift 3 retires nine. Only
+        // seven more fit before the terminal BNEL at shift 4 would retire.
+        let stats = native.stats();
+        assert_eq!(stats.entries, 1);
+        assert_eq!(stats.iterations, 1);
+        assert_eq!(stats.side_exits, 0);
+        assert_eq!(stats.retired, 9);
+        assert_eq!(stats.reads, 1);
+        let cpu = generated.observe_cpu();
+        assert_eq!(cpu.pc, VirtualAddress(LOOP_PC.0 + 28));
+        assert_eq!(cpu.time, at);
+        assert_eq!(cpu.register(7), Some(5));
+        assert_eq!(cpu.register(12), Some(0));
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(generated.state_digest(), reference.state_digest());
+        assert_eq!(generated.state_digest(), ir.state_digest());
+    }
+}
+
+#[test]
+fn native_likely_slot_that_changes_the_cached_load_base_exits() {
+    let mut generated = boot_annulled_loop(1, 0x2529_0001); // addiu t1, t1, 1
+    generated.cpu.gpr[7] = 3;
+    let now = generated.observe_cpu().time.ticks();
+    let mut reference = copy(&generated);
+    let mut ir = copy(&generated);
+    let mut native = NativeCpu::default();
+    let request = budget(200);
+    let expected = RunReport {
+        exit: ExecutionExit::AddressErrorDelivered {
+            address: VirtualAddress(0xffff_ffff_8000_2001),
+            access: Access::Load,
+        },
+        retired: 12, // eight at shift 2, then four before the misaligned load
+    };
+    assert_eq!(generated.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(ir.run_integer_ir(request).run, expected);
+    let stats = native.stats();
+    assert_eq!(stats.entries, 1);
+    assert_eq!(stats.side_exits, 1);
+    assert_eq!(stats.retired, 2);
+    assert_eq!(stats.reads, 0);
+    let cpu = generated.observe_cpu();
+    assert_eq!(cpu.time.ticks(), now + 12);
+    assert_eq!(cpu.register(9), Some(0xffff_ffff_8000_2001));
+    assert_eq!(
+        generated.cop0.as_ref().unwrap().epc,
+        VirtualAddress(LOOP_PC.0 + 16)
+    );
+    assert_eq!(generated.state_digest(), reference.state_digest());
+    assert_eq!(generated.state_digest(), ir.state_digest());
 }
 
 #[test]
@@ -1223,6 +1322,69 @@ fn boot_mapped_loop() -> Machine {
     machine.cpu.pc = MAPPED_LOOP;
     machine.cpu.gpr[8] = MAPPED_DATA.0;
     machine
+}
+
+#[test]
+fn native_mapped_caller_checks_both_pages_at_the_delay_slot() {
+    const START: VirtualAddress = VirtualAddress(0x0040_0ff8);
+    const SLOT: VirtualAddress = VirtualAddress(0x0040_1000);
+    const ODD_PFN: u32 = 3;
+    let mut machine = boot_loop();
+    map_cached_page(&mut machine, 0, 0x0040_0000, 0, MAPPED_ASID, false);
+    let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+    assert!(tlb.write_word(3, u64::from((ODD_PFN << 6) | 0x1a)));
+    assert!(tlb.execute(TlbOperation::WriteIndexed));
+
+    let cache = machine.icache.as_mut().unwrap();
+    let mut even_line = [0; 32];
+    even_line[24..28].copy_from_slice(&0x256b_0003u32.to_be_bytes()); // addiu t3, t3, 3
+    even_line[28..32].copy_from_slice(&0x1520_fffeu32.to_be_bytes()); // bne t1, zero, START
+    cache.fill(START, PhysicalAddress(0x0ff8), even_line);
+    let mut odd_line = [0; 32];
+    odd_line[..4].copy_from_slice(&0x2529_ffffu32.to_be_bytes()); // addiu t1, t1, -1
+    cache.fill(SLOT, PhysicalAddress(ODD_PFN << 12), odd_line);
+    machine.cpu.pc = START;
+    machine.cpu.gpr[9] = 4;
+    machine.cpu.gpr[11] = 0;
+
+    let warm = machine.snapshot();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let finish = VirtualAddress(SLOT.0 + 4);
+    let request = RunRequest {
+        stop_at: Some(finish),
+        ..budget(40)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 15, // five iterations, including the final untaken branch and slot
+    };
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    check_prefix(&machine, finish, u64::MAX, 15);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let before = native.stats();
+    assert!(before.retired > 0, "{before:?}");
+
+    machine.restore(&warm);
+    machine
+        .icache
+        .as_mut()
+        .unwrap()
+        .write_indexed_tag(SLOT, 1, true); // valid contiguous-page tag, stale for this mapping
+    let before_miss = machine.state_digest();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(SLOT.0 - 4),
+        resume_pc: START,
+    };
+    assert_eq!(
+        machine.try_native_loop(&request, 0, edge, &mut native),
+        None
+    );
+    let after = native.stats();
+    assert_eq!(after.instruction_view, before.instruction_view + 1);
+    assert_eq!(after.entries, before.entries);
+    assert_eq!(machine.state_digest(), before_miss);
 }
 
 #[test]

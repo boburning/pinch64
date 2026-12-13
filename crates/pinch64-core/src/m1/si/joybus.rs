@@ -183,3 +183,26 @@ pub(super) fn prepared_packets(
     }
     Some(channels)
 }
+
+/// Nominal long-gap RD64B service, from the SC64 Count intervals in
+/// ARCHITECTURE.md. Only classify live, validated packets after TX flags.
+pub(super) fn eeprom_reply_ticks(frame: &[u8; PIF_BYTES], layout: &PacketLayout) -> Option<u64> {
+    let [
+        Channel::Skip,
+        Channel::Skip,
+        Channel::Skip,
+        Channel::Skip,
+        Channel::Packet(window),
+    ] = layout
+    else {
+        return None;
+    };
+    let packet = &frame[window.clone()];
+    let count = match (packet[0], packet[1] & LENGTH, *packet.get(2)?) {
+        (1, 3, 0) => 17_750,
+        (2, 8, 4) => 27_250,
+        (10, 1, 5) => 28_550,
+        _ => return None,
+    };
+    Some(2 * count)
+}

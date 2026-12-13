@@ -2043,7 +2043,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
 /// Resolve before boot and defer any conflict notice until the frontend
 /// can query the loaded content from the message callback.
 fn launch_hardware(image: &CartridgeImage, requested: Option<bool>) -> (LaunchHardware, bool) {
-    let usage = host::ExpansionPakUse::declared_by(image);
+    let usage = host::ExpansionPakUse::for_image(image);
     let expansion_pak = usage.resolve(requested);
     let selection = match requested {
         None => "auto",
@@ -2051,13 +2051,18 @@ fn launch_hardware(image: &CartridgeImage, requested: Option<bool>) -> (LaunchHa
         Some(false) => "disabled",
     };
     let mib = if expansion_pak { 8 } else { 4 };
+    let source = if usage == host::ExpansionPakUse::VerifiedRequired {
+        "exact revision"
+    } else {
+        "declaration"
+    };
     if let Ok(line) = std::ffi::CString::new(format!(
-        "Pinch64: Expansion Pak {selection}, declaration {usage:?}, booting with {mib} MiB RDRAM\n"
+        "Pinch64: Expansion Pak {selection}, {source} {usage:?}, booting with {mib} MiB RDRAM\n"
     )) {
         let logger = callbacks().log;
         log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &line);
     }
-    let conflict = usage == host::ExpansionPakUse::Required && !expansion_pak;
+    let conflict = usage.required() && !expansion_pak;
     (
         LaunchHardware {
             expansion_pak,
