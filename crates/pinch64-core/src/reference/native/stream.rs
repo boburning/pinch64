@@ -90,7 +90,15 @@ impl Stream {
         condition: Expression,
         take_when_true: bool,
     ) -> Option<DecodedLoop> {
-        let [load, advance, store, update, slot]: [IntegerOp; 5] = operations.try_into().ok()?;
+        let [load, advance, first, second, slot]: [IntegerOp; 5] = operations.try_into().ok()?;
+        // A scalar operation can transform the loaded value before the
+        // store or update a register afterwards. Never commute the two.
+        let update_first = matches!(first.0, Action::Write { .. });
+        let (store, update) = if update_first {
+            (second, first)
+        } else {
+            (first, second)
+        };
         let Action::Load {
             output,
             base: Operand::Register(source),
@@ -111,7 +119,7 @@ impl Stream {
             return None;
         };
         let Action::Write {
-            output: counter,
+            output: updated,
             expression,
         } = update.0
         else {
@@ -121,10 +129,23 @@ impl Stream {
             || source == destination
             || [source, destination]
                 .iter()
-                .any(|&pointer| pointer == output || pointer == counter)
+                .any(|&pointer| pointer == output || pointer == updated)
         {
             return None;
         }
+        let write = Operation::Write {
+            output: updated,
+            expression: lower_expression(expression),
+        };
+        let store = Operation::StoreByte {
+            source: lower_operand(Operand::Register(value)),
+            index: destination,
+        };
+        let (first, second) = if update_first {
+            (write, store)
+        } else {
+            (store, write)
+        };
         Some(DecodedLoop {
             annul_head_slot: false,
             operations: vec![
@@ -133,14 +154,8 @@ impl Stream {
                     index: source,
                 },
                 increment(advance, source, Width::Byte)?,
-                Operation::StoreByte {
-                    source: lower_operand(Operand::Register(value)),
-                    index: destination,
-                },
-                Operation::Write {
-                    output: counter,
-                    expression: lower_expression(expression),
-                },
+                first,
+                second,
                 increment(slot, destination, Width::Byte)?,
             ],
             condition,

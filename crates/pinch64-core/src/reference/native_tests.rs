@@ -572,21 +572,37 @@ fn cached_address(physical: u32) -> VirtualAddress {
 }
 
 fn boot_byte_copy(destination: u32) -> Machine {
+    boot_byte_stream(
+        destination,
+        0x240e_000a, // addiu t6, zero, 10
+        [
+            0xa0c8_0000, // sb t0, 0(a2)
+            0x25ce_ffff, // addiu t6, t6, -1
+            0x1dc0_fffb, // bgtz t6, loop
+        ],
+    )
+}
+
+fn boot_byte_stream(
+    destination: u32,
+    init_limit: u32,
+    [first, second, branch]: [u32; 3],
+) -> Machine {
     let mut machine = boot_payload_at(
         &[
             0x3c02_8000,                                    // lui v0, 0x8000
             0x3442_0000 | BYTE_COPY_SOURCE,                 // ori v0, v0, source
             0x2446_0000 | (destination - BYTE_COPY_SOURCE), // addiu a2, v0, distance
-            0x240e_000a,                                    // addiu t6, zero, 10
+            init_limit,
             0x9040_0000, // lbu zero, 0(v0) (warm the first source line)
             0x9040_0006, // lbu zero, 6(v0) (warm the second source line)
             0x90c0_0000, // lbu zero, 0(a2) (warm the destination line)
             0,
             0x9048_0000, // loop: lbu t0, 0(v0)
             0x2442_0001, // addiu v0, v0, 1
-            0xa0c8_0000, // sb t0, 0(a2)
-            0x25ce_ffff, // addiu t6, t6, -1
-            0x1dc0_fffb, // bgtz t6, loop
+            first,
+            second,
+            branch,
             0x24c6_0001, // addiu a2, a2, 1 (also on fallthrough)
             0,
         ],
@@ -903,6 +919,155 @@ fn native_byte_copy_falls_back_before_a_watched_store() {
         &[0x80, 0xf1, 0x32, 0x43, 0x55],
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+const BYTE_TRANSFORM_XOR: u32 = 0x3908_ff5a; // xori t0, t0, 0xff5a
+
+fn boot_byte_transform(destination: u32, update: u32) -> Machine {
+    let mut machine = boot_byte_stream(
+        destination,
+        0x244e_000a, // addiu t6, v0, 10 (exclusive source end)
+        [
+            update,
+            0xa0c8_0000, // sb t0, 0(a2)
+            0x144e_fffb, // bne v0, t6, loop
+        ],
+    );
+    // The first iteration warms the loop's instruction line.
+    assert_eq!(machine.run(budget(6)).retired, 6);
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    machine
+}
+
+#[test]
+fn native_byte_transform_stores_xor_result_and_preserves_full_registers() {
+    let mut machine = boot_byte_transform(BYTE_COPY_DESTINATION, BYTE_TRANSFORM_XOR);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let mut cpu = machine.observe_cpu();
+    let finish = RunRequest {
+        stop_at: Some(BYTE_COPY_END),
+        ..budget(100)
+    };
+    let complete = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 54,
+    };
+    assert_eq!(machine.run_native(finish, &mut native), complete);
+    assert_eq!(reference.run(finish), complete);
+    let stats = native.stats();
+    assert!(stats.byte_reads > 0, "{stats:?}");
+    assert_eq!(stats.byte_writes, stats.byte_reads, "{stats:?}");
+    assert_eq!(stats.retired, 6 * stats.byte_writes, "{stats:?}");
+
+    cpu.pc = BYTE_COPY_END;
+    cpu.time = GuestTime::from_ticks(cpu.time.ticks() + 54);
+    cpu.delay_slot = None;
+    cpu.gpr[2] = cached_address(BYTE_COPY_SOURCE + 10).0;
+    cpu.gpr[6] = cached_address(BYTE_COPY_DESTINATION + 10).0;
+    cpu.gpr[8] = 0xfff1; // 0xab XOR 0xff5a retains the high byte in t0.
+    cpu.gpr[14] = cached_address(BYTE_COPY_SOURCE + 10).0;
+    assert_eq!(machine.observe_cpu(), cpu);
+    check_dirty_cache_bytes(
+        &mut machine,
+        BYTE_COPY_DESTINATION,
+        &[0xda, 0xab, 0x68, 0x19, 0x0e, 0x3f, 0x2c, 0xdd, 0xc2, 0xf1],
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(BYTE_COPY_DESTINATION), 10),
+        Some(&[0x55; 10][..])
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_byte_transform_observes_forward_overlap_and_resumes_fallthrough_slot() {
+    const DESTINATION: u32 = BYTE_COPY_SOURCE + 1;
+    let mut machine = boot_byte_transform(DESTINATION, BYTE_TRANSFORM_XOR);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let mut cpu = machine.observe_cpu();
+    // Eight complete iterations and the final untaken branch fit before the event.
+    let at = GuestTime::from_ticks(cpu.time.ticks() + 53);
+    let event = RunRequest {
+        event_at: Some(at),
+        ..budget(100)
+    };
+    let stopped = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 53,
+    };
+    assert_eq!(machine.run_native(event, &mut native), stopped);
+    assert_eq!(reference.run(event), stopped);
+    let stats = native.stats();
+    assert!(stats.byte_reads > stats.entries, "{stats:?}");
+    assert_eq!(stats.byte_writes, stats.byte_reads, "{stats:?}");
+
+    cpu.pc = SLOT_PC;
+    cpu.time = at;
+    cpu.delay_slot = Some(DelaySlot {
+        branch_pc: BRANCH_PC,
+        resume_pc: BYTE_COPY_END,
+    });
+    cpu.gpr[2] = cached_address(BYTE_COPY_SOURCE + 10).0;
+    cpu.gpr[6] = cached_address(DESTINATION + 9).0;
+    cpu.gpr[8] = 0xff80;
+    cpu.gpr[14] = cached_address(BYTE_COPY_SOURCE + 10).0;
+    assert_eq!(machine.observe_cpu(), cpu);
+    // The next load consumes the preceding store even within a single
+    // generated entry. XOR twice restores the original low byte.
+    check_dirty_cache_bytes(
+        &mut machine,
+        DESTINATION,
+        &[0xda, 0x80, 0xda, 0x80, 0xda, 0x80, 0xda, 0x80, 0xda, 0x80],
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(BYTE_COPY_SOURCE), 12),
+        Some(&BYTE_COPY_INPUT[..])
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let finish = RunRequest {
+        stop_at: Some(BYTE_COPY_END),
+        ..budget(100)
+    };
+    let complete = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 1,
+    };
+    assert_eq!(machine.run_native(finish, &mut native), complete);
+    assert_eq!(reference.run(finish), complete);
+    cpu.pc = BYTE_COPY_END;
+    cpu.time = GuestTime::from_ticks(at.ticks() + 1);
+    cpu.delay_slot = None;
+    cpu.gpr[6] = cached_address(DESTINATION + 10).0;
+    assert_eq!(machine.observe_cpu(), cpu);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_byte_transform_declines_writes_to_either_pointer() {
+    let edge = DelaySlot {
+        branch_pc: BRANCH_PC,
+        resume_pc: LOOP_PC,
+    };
+    for update in [
+        0x2442_0001, // addiu v0, v0, 1 (source)
+        0x24c6_0001, // addiu a2, a2, 1 (destination)
+    ] {
+        let mut machine = boot_byte_transform(BYTE_COPY_DESTINATION, update);
+        let before = machine.state_digest();
+        let mut native = NativeCpu::default();
+        assert_eq!(
+            machine.try_native_loop(&budget(6), 0, edge, &mut native),
+            None,
+            "update {update:#010x}"
+        );
+        let stats = native.stats();
+        assert_eq!(stats.unsupported_region, 1, "{stats:?}");
+        assert_eq!(stats.entries, 0, "{stats:?}");
+        assert_eq!(machine.state_digest(), before);
+    }
 }
 
 const BYTE_FILL_START: u32 = 0x245c;
