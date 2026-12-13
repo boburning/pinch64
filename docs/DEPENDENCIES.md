@@ -506,6 +506,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   and unchanged TMEM after empty LoadTile, LoadBlock and LoadTLUT commands.
   Reassess the patch on a pin update.
   [Nintendo 64 Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
+- **Frontend worker lifetime.** The staged
+  [frontend workers patch](../crates/pinch64-rdp/native/frontend-workers.patch)
+  processes commands, fence completions and pipeline specialization inline
+  only on a frontend-owned Vulkan device. The frontend can replace queue
+  callbacks between calls or revoke the device without warning. No native
+  renderer worker may keep using those callbacks or outlive an unloaded
+  core. The shim checks the command ring, timeline worker and compiler
+  worker at creation. Recheck all worker sources on pin updates. Private
+  devices retain upstream threading.
 - **Optional host import.** The staged
   [host-import patch](../crates/pinch64-rdp/native/host-import.patch) lets
   the shim disable import for a single processor when the device's import
@@ -550,8 +559,9 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   llvmpipe with Mesa 25.0.7-2+deb13u1, LLVM 19.1.7 and 256-bit vectors.
   The [first-output comparison](https://github.com/boburning/pinch64/issues/10#issuecomment-7647371607)
   found a large cold start cost when Mesa compiled the generic pipeline as
-  well. A new raster state can still block on compilation. Other configurations
-  retain upstream scheduling. `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
+  well. A new raster state can still block on compilation. Other private
+  device configurations retain upstream scheduling. On private devices
+  `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
   asynchronous specialization and `1` requests synchronous compilation.
   Recheck first-use stalls and mixed draws on renderer or driver updates.
   Remove the patch when upstream handles the cold fallback cost.

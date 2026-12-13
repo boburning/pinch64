@@ -15,6 +15,7 @@ extern "C" {
 typedef struct p64_rdp p64_rdp;
 typedef struct p64_rdp_retained_image p64_rdp_retained_image;
 typedef struct p64_rdp_frontend_context p64_rdp_frontend_context;
+typedef void *(*p64_rdp_create_device_fn)(void *gpu, void *opaque, const void *info);
 typedef void (*p64_rdp_queue_lock_fn)(void *handle);
 
 enum p64_rdp_status
@@ -63,7 +64,7 @@ int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_
 void p64_rdp_destroy(p64_rdp *rdp);
 
 // The handles a libretro frontend receives from Vulkan context negotiation
-// (v1 `create_device`). The queue supports graphics, compute and, when a
+// (v1 or v2). The queue supports graphics, compute and, when a
 // surface was given, presentation to it.
 struct p64_rdp_frontend_device
 {
@@ -75,12 +76,15 @@ struct p64_rdp_frontend_device
 
 // Creates a device on the frontend's `instance` for paraLLEl-RDP and hands it
 // to the frontend, keeping a Granite context that describes it. Arguments are
-// those of libretro's `retro_vulkan_create_device_t`; `gpu` and `surface` may
+// v1 extension and feature requirements or a synchronous v2 wrapper and its
+// opaque state. The wrapper receives a borrowed VkDeviceCreateInfo and
+// returns a VkDevice or null. The `gpu` and `surface` arguments may
 // be null. The context must outlive every renderer created on it and be
 // destroyed before the frontend destroys the device.
 int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64_t surface, void *get_instance_proc_addr,
                                     const char *const *device_extensions, unsigned device_extension_count,
-                                    const void *required_features, p64_rdp_frontend_context **out,
+                                    const void *required_features, p64_rdp_create_device_fn wrapper, void *opaque,
+                                    p64_rdp_frontend_context **out,
                                     struct p64_rdp_frontend_device *device);
 // Waits for the device to idle, holding the queue lock of the latest renderer
 // created on it, if any, and leaves the device to the frontend.
@@ -96,14 +100,12 @@ void p64_rdp_test_instance_destroy(p64_rdp_test_instance *owner);
 // packed) to `out`.
 int p64_rdp_test_read_retained_image(p64_rdp_retained_image *held, uint8_t *out, size_t capacity);
 
-// Sets the frontend's queue lock for destroying the context, as a renderer
-// created on it does.
+// Install or replace the shared queue lock between renderer calls.
 void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
                                              p64_rdp_queue_lock_fn unlock, void *lock_handle);
 // As p64_rdp_create, on a frontend context. Every queue submission holds the
-// frontend's queue lock through `lock` and `unlock`, called with `lock_handle`.
-int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
-                               p64_rdp_queue_lock_fn unlock, void *lock_handle, void *rdram, size_t rdram_size,
+// current queue lock installed on the context.
+int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, void *rdram, size_t rdram_size,
                                size_t rdram_alignment, size_t hidden_rdram_size, unsigned host_block_mode,
                                unsigned host_tile_mode, p64_rdp **out, struct p64_rdp_device_info *info);
 

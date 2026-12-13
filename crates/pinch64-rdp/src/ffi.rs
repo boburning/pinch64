@@ -109,6 +109,10 @@ unsafe extern "C" {
         device_extensions: *const *const c_char,
         device_extension_count: u32,
         required_features: *const c_void,
+        wrapper: Option<
+            unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void) -> *mut c_void,
+        >,
+        opaque: *mut c_void,
         out: *mut *mut FrontendContext,
         device: *mut FrontendDevice,
     ) -> i32;
@@ -139,9 +143,6 @@ unsafe extern "C" {
     ) -> i32;
     pub(crate) fn p64_rdp_create_on_frontend(
         frontend: *mut FrontendContext,
-        lock: QueueLockFn,
-        unlock: QueueLockFn,
-        lock_handle: *mut c_void,
         rdram: *mut c_void,
         rdram_size: usize,
         rdram_alignment: usize,

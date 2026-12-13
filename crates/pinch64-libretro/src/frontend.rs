@@ -1715,7 +1715,12 @@ impl Cartridge {
             self.session.detach_renderer();
         }
         let frontend = presentation.is_some();
-        self.presentation = presentation;
+        match (&mut self.presentation, presentation) {
+            // An unpaired reset on the same device changes callbacks, but
+            // is no proof of completion for any outstanding image.
+            (Some(current), Some(next)) => current.replace_interface(next),
+            (slot, next) => *slot = next,
+        }
         let place = if frontend {
             "the frontend's Vulkan device"
         } else {
@@ -1760,6 +1765,20 @@ impl Cartridge {
                 ))
             }
         }
+    }
+
+    /// Unpaired device creation invalidates the old queue and callbacks.
+    /// Do not release even a retained image, which can own the last device.
+    pub(crate) fn abandon_context(&mut self) {
+        std::mem::forget(self.presentation.take());
+        if self
+            .initial_renderer
+            .as_ref()
+            .is_some_and(|r| r.device().is_frontend())
+        {
+            std::mem::forget(self.initial_renderer.take());
+        }
+        self.session.abandon_frontend_renderer();
     }
 
     /// Before the frontend's Vulkan context goes away: stop using it. The

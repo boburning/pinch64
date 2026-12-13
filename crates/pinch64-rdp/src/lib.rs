@@ -280,10 +280,24 @@ impl Continuation {
 }
 
 /// A Granite context describing a Vulkan device this crate created for a
-/// libretro frontend during context negotiation (v1 `create_device`). The
+/// libretro frontend during context negotiation (v1 or v2). The
 /// frontend owns the device; dropping the context waits for it to idle.
 pub struct FrontendContext {
     raw: NonNull<ffi::FrontendContext>,
+}
+
+/// The frontend either states its own device requirements (v1) or adds
+/// them to the renderer's VkDeviceCreateInfo during creation (v2).
+pub enum FrontendNegotiation {
+    Requirements {
+        extensions: *const *const c_char,
+        extension_count: u32,
+        features: *const c_void,
+    },
+    Wrapper {
+        create: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void) -> *mut c_void,
+        opaque: *mut c_void,
+    },
 }
 
 impl FrontendContext {
@@ -296,17 +310,34 @@ impl FrontendContext {
     /// receives them: a live `instance` created through `get_instance_proc_addr`
     /// (a `PFN_vkGetInstanceProcAddr`), a physical device of it or null, a
     /// surface of it or 0, `extension_count` extension names and optional
-    /// `VkPhysicalDeviceFeatures`. The returned context must be dropped before
+    /// `VkPhysicalDeviceFeatures`. Alternatively the wrapper must accept
+    /// a physical device, its opaque pointer and a borrowed VkDeviceCreateInfo
+    /// for this call, returning a compatible device or null without retaining
+    /// the create info. The returned context must be dropped before
     /// the frontend destroys the device or instance.
     pub unsafe fn create(
         instance: *mut c_void,
         gpu: *mut c_void,
         surface: u64,
         get_instance_proc_addr: *const c_void,
-        extensions: *const *const c_char,
-        extension_count: u32,
-        features: *const c_void,
+        negotiation: FrontendNegotiation,
     ) -> Result<(Self, FrontendDevice), RdpError> {
+        let (extensions, extension_count, features, wrapper, opaque) = match negotiation {
+            FrontendNegotiation::Requirements {
+                extensions,
+                extension_count,
+                features,
+            } => (
+                extensions,
+                extension_count,
+                features,
+                None,
+                std::ptr::null_mut(),
+            ),
+            FrontendNegotiation::Wrapper { create, opaque } => {
+                (std::ptr::null(), 0, std::ptr::null(), Some(create), opaque)
+            }
+        };
         let mut raw = std::ptr::null_mut();
         let mut device = FrontendDevice {
             gpu: std::ptr::null_mut(),
@@ -324,6 +355,8 @@ impl FrontendContext {
                 extensions,
                 extension_count,
                 features,
+                wrapper,
+                opaque,
                 &mut raw,
                 &mut device,
             )
@@ -332,11 +365,12 @@ impl FrontendContext {
         Ok((Self { raw }, device))
     }
 
-    /// Hold `lock` while dropping this context, which waits for the device
-    /// idle. A renderer created on the context sets its own lock too.
+    /// Install the queue lock before creating a renderer. All devices on
+    /// this context, including those retained by images, use the current
+    /// lock for submissions and destruction.
     pub fn set_queue_lock(&self, lock: QueueLock) {
         // SAFETY: `raw` is live; `QueueLock::new`'s caller guaranteed the
-        // functions for the context's lifetime.
+        // functions while installed.
         unsafe {
             ffi::p64_rdp_frontend_context_set_queue_lock(
                 self.raw.as_ptr(),
@@ -368,10 +402,9 @@ impl QueueLock {
     /// # Safety
     ///
     /// `lock` and `unlock` called with `handle` must lock and unlock the
-    /// frontend's queue during construction, use and destruction of every
-    /// renderer created with this lock and every image retained from it.
-    /// They must also remain valid through destruction of any frontend
-    /// context on which the lock remains installed, even without a renderer.
+    /// frontend's queue for every renderer and retained image on the
+    /// context. They must remain valid until replaced between calls or
+    /// until the context has been destroyed, even without a renderer.
     pub unsafe fn new(
         lock: unsafe extern "C" fn(*mut c_void),
         unlock: unsafe extern "C" fn(*mut c_void),
@@ -392,7 +425,6 @@ pub enum RdpDevice {
     Own,
     Frontend {
         context: Rc<FrontendContext>,
-        lock: QueueLock,
     },
 }
 
@@ -593,13 +625,10 @@ impl Rdp {
             },
             // SAFETY: as above; the context is live and outlives the renderer
             // through the `Rc` kept below, and `QueueLock::new`'s caller
-            // guaranteed the lock functions for that long.
-            RdpDevice::Frontend { context, lock } => unsafe {
+            // guaranteed the currently installed lock functions.
+            RdpDevice::Frontend { context } => unsafe {
                 ffi::p64_rdp_create_on_frontend(
                     context.raw.as_ptr(),
-                    lock.lock,
-                    lock.unlock,
-                    lock.handle,
                     rdram.ptr.as_ptr().cast(),
                     rdram_bytes,
                     rdram.layout.align(),
@@ -1076,9 +1105,11 @@ pub mod test_support {
                     std::ptr::null_mut(),
                     0,
                     lookup,
-                    std::ptr::null(),
-                    0,
-                    std::ptr::null(),
+                    super::FrontendNegotiation::Requirements {
+                        extensions: std::ptr::null(),
+                        extension_count: 0,
+                        features: std::ptr::null(),
+                    },
                 )
             };
             match created {
@@ -1097,11 +1128,11 @@ pub mod test_support {
 
         /// The negotiated device, as a renderer's [`RdpDevice`].
         pub fn device(&self) -> RdpDevice {
-            RdpDevice::Frontend {
-                context: Rc::clone(self.context.as_ref().expect("live until drop")),
-                // SAFETY: the no-op functions accept any handle, forever.
-                lock: unsafe { QueueLock::new(no_lock, no_lock, std::ptr::null_mut()) },
-            }
+            let context = Rc::clone(self.context.as_ref().expect("live until drop"));
+            // SAFETY: the no-op functions accept any handle, forever.
+            context
+                .set_queue_lock(unsafe { QueueLock::new(no_lock, no_lock, std::ptr::null_mut()) });
+            RdpDevice::Frontend { context }
         }
 
         /// Read a retained image after delivery, as a delayed frontend would.

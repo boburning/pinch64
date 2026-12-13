@@ -110,6 +110,9 @@ enum CartridgeAction {
         /// Count submitted draw commands by color image per request.
         #[arg(long, requires = "render")]
         rdp_draws: bool,
+        /// Report the last connected Joybus poll per port in each request.
+        #[arg(long)]
+        controller_polls: bool,
         /// After the last request, report the SHA-256 of this guest physical
         /// range, written PHYSICAL:LENGTH (hexadecimal with 0x, or decimal).
         /// RDRAM is read as devices see it: dirty CPU data-cache lines are
@@ -271,6 +274,7 @@ fn main() -> ExitCode {
                     engine,
                     render,
                     rdp_draws,
+                    controller_polls,
                     memory,
                     vi_memory,
                     scanout,
@@ -288,6 +292,7 @@ fn main() -> ExitCode {
                     native_cpu: matches!(engine, FieldEngine::Native),
                     render,
                     rdp_draws,
+                    controller_polls,
                     memory: &memory,
                     vi_memory,
                     scanout: scanout.as_ref(),

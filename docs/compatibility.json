@@ -571,6 +571,53 @@
           "compared_with": "pandemonium-guardian-4m"
         }
       ]
+    },
+    {
+      "title": "Legend of Blob 64",
+      "revision": "v0.0.1a",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/Cyd0n1a/LegendOfBlob64/releases/tag/v0.0.1a",
+      "sha256": "e5b75eaefae05c4f9c9e5159615cc590916a46265358caf40209e131570e4500",
+      "save_board": "EEPROM 16 Kibit",
+      "observations": [
+        {
+          "id": "blob-expansion-4m",
+          "origin": "project",
+          "build": "311f37a753ea74d28e7dc0e46d6646e470590294",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot, port 1 connected, no Paks, erased EEPROM.",
+          "scenario": "Reach the arena with neutral input.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "At request 40 the guest showed its Expansion Pak assertion in the Libdragon Inspector.",
+          "limits": "The publisher requires 8 MiB. This was an explicit 4 MiB control.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7665365798"
+          ]
+        },
+        {
+          "id": "blob-frost-8m",
+          "origin": "project",
+          "build": "311f37a753ea74d28e7dc0e46d6646e470590294",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, port 1 connected, no Paks, erased EEPROM.",
+          "scenario": "Roll toward the Frost enemy, absorb with Z, use the power with B and discard it with C-up.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The player turned blue, the full charge bar shortened, then the player returned to purple with an empty bar. All 110 fields completed with 79,362 guest stereo frames and no incomplete audio.",
+          "limits": "The four expected enemy spheres were missing from the neutral scene. Scripted input and explicit Expansion Pak. No playability, listening or speed claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7665365798",
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7665356075"
+          ]
+        }
+      ]
     }
   ]
 }

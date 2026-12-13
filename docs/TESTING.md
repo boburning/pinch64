@@ -500,6 +500,16 @@ whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
 
+Use `--controller-polls` with `--input` or the default controller to see
+which requests sampled a connected pad. Each request, including `no_field`
+and `halted`, then has `polls` in port order 1–4. Each entry is `null` if
+there was no connected poll in that request. Otherwise it gives the latest
+poll's `guest_ticks` (RD64B issue time) and `bytes` (decimal reply bytes
+received by the PIF, excluding any timeout suffix). Earlier polls within
+the same request are omitted. A reply alone does not establish that the
+game read it from memory or acted on it. The flag leaves guest execution
+unchanged and the fields are absent by default.
+
 To investigate a dark or frozen scanout, add `--vi-memory LENGTH` (a positive
 byte count in decimal or `0x` hex). For example, `--vi-memory 307200` follows
 a 640 × 240 RGBA5551 buffer when the guest switches between its two addresses.
@@ -824,11 +834,13 @@ execution at the branch on a taken head. Backedge fallthrough counts as a side e
 the annulled slot. Check each prefix against guest time,
 retired instructions, and executed reads. Mixed loops support
 aligned words in one cached line. For a linear fill, a loop can instead store
-one invariant doubleword to uncached KSEG1 RDRAM and advance the pointer
-by eight in the branch slot. Generated code computes the register effects and
+one invariant word or doubleword to uncached KSEG1 RDRAM and advance the
+pointer by the store width in the branch slot. A four-byte ADDI is safe
+only under the same destination guard, including on the final iteration.
+Generated code computes the register effects and
 iteration count. The native runner writes the completed prefix, including
 hidden bits, within one page. Headless counts these stores in `native_retired`
-and `doubleword_writes`. The `word_writes` count covers 32-bit stores only.
+and reports them by width in `word_writes` and `doubleword_writes`.
 Stall ticks advance guest time without adding retirements. Check a
 boundary inside a store stall against ordinary execution.
 A loop that calls one bounded read-only leaf
@@ -1272,7 +1284,10 @@ current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference
 when comparing reference and IR. It covers cached self-branches and the
 cached kernel Count wait `MFC0 Count; SUBU; SLTU; BNE; NOP` when whole
 taken iterations preserve the register state before the next deadline.
-The native engine can also use this shortcut during reference fallback.
+It can also advance a prefix of cached KSEG0 NOPs at a loop head. Check
+the exact PC at stops inside the prefix and keep the next device access
+and branch in ordinary execution. The native engine can use these
+shortcuts during reference fallback. Count these retirements as reference work.
 A focused direct-stepping case or diagnostic control can isolate the mechanism
 when needed; it does not introduce a normal player-facing backend or fidelity mode.
 

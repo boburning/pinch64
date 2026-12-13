@@ -141,9 +141,75 @@ fn check_linear_stores(machine: &Machine, count: u32) {
 }
 
 #[test]
+fn native_word_fill_matches_uncached_stalls_and_page_crossing() {
+    for slot in [0x2084_0004, 0x2484_0004] {
+        // ADDI and ADDIU
+        let mut machine = boot_payload(&[
+            0x3c04_a000, // lui a0, 0xa000
+            0x3484_2ff0, // ori a0, a0, 0x2ff0
+            0x2485_002c, // addiu a1, a0, 44 (inclusive)
+            0x3c08_89ab, // lui t0, 0x89ab
+            0x3508_4566, // ori t0, t0, 0x4566
+            0,
+            0,
+            0,
+            0xac88_0000, // sw t0, 0(a0)
+            0x1485_fffe, // bne a0, a1, loop
+            slot,
+            0,
+        ]);
+        assert_eq!(machine.run(budget(3)).retired, 3);
+        let mut reference = copy(&machine);
+        let mut native = NativeCpu::default();
+        // Cross into the next page, then interrupt the sixth store's stall.
+        let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 4 * 41 + 1 + 7);
+        let request = RunRequest {
+            event_at: Some(at),
+            ..budget(100)
+        };
+        assert_eq!(
+            machine.run_native(request, &mut native),
+            reference.run(request)
+        );
+        assert_eq!(machine.cpu_stall.unwrap().pending, 31);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        let finish = RunRequest {
+            stop_at: Some(VirtualAddress(LOOP_PC.0 + 12)),
+            ..budget(100)
+        };
+        assert_eq!(
+            machine.run_native(finish, &mut native),
+            reference.run(finish)
+        );
+        assert_eq!(machine.observe_cpu().register(4), Some(STREAM_BASE + 48));
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        assert_eq!(
+            machine.observe_bytes(STREAM_DATA, 48).unwrap(),
+            [0x89, 0xab, 0x45, 0x66].repeat(12)
+        );
+        let mut hidden = [0; 24];
+        assert!(machine.read_hidden_rdram_for_rdp(STREAM_DATA.0, &mut hidden));
+        assert_eq!(hidden.as_slice(), [3, 0].repeat(12));
+        let stats = native.stats();
+        assert!(stats.writes > 0, "{stats:?}");
+        assert_eq!(stats.doubleword_writes, 0);
+        assert_eq!(stats.retired, 3 * stats.writes);
+    }
+}
+
+#[test]
 fn native_linear_store_rejects_changes_to_the_fill_value_or_pointer() {
     let machine = boot_linear_store();
     let cop0 = machine.cop0.as_ref().unwrap();
+    for (store, slot) in [
+        (0xac88_0000, 0x2484_0008), // SW with a gap
+        (0xfc88_0000, 0x2084_0004), // overlapping SD
+        (0xac84_0000, 0x2084_0004), // pointer is the stored value
+        (0xac88_0000, 0x20a4_0004), // ADDI uses a different input
+    ] {
+        let end = VirtualAddress(LOOP_PC.0 + 12);
+        assert!(super::decode_loop(&[store, 0x1485_fffe, slot], LOOP_PC, end, cop0).is_none());
+    }
     for change in [
         0x24a5_0001, // addiu a1, a1, 1 (changing value)
         0x2463_0008, // addiu v1, v1, 8 (second increment)

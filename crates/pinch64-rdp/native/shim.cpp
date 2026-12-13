@@ -27,7 +27,7 @@
 struct p64_rdp_frontend_context
 {
 	Vulkan::Context context;
-	// The frontend's queue lock, from the latest renderer on the context.
+	// The frontend's queue lock, replaced at a serialized context reset.
 	// Destroying the context waits for the device idle, which needs every
 	// queue externally synchronized.
 	p64_rdp_queue_lock_fn lock = nullptr;
@@ -188,6 +188,10 @@ int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, 
 	// its ordinary mirror path when the caller cannot cover that range.
 	RDP::CommandProcessorFlags flags = RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT |
 	                                   RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT;
+	// A frontend can revoke its device between calls and unload the core.
+	// No command, fence or compiler worker may outlive such a call.
+	if (!rdp->owned_context)
+		flags |= RDP::COMMAND_PROCESSOR_FLAG_FRONTEND_BIT;
 	if (info->import_alignment > rdram_alignment || info->import_alignment > rdram_size)
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT;
 
@@ -202,7 +206,7 @@ int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, 
 	                                               hidden_rdram_size, flags,
 	                                               enabled(host_block_mode), rdp->count_host_blocks,
 	                                               enabled(host_tile_mode), rdp->count_host_tiles));
-	if (!rdp->processor->device_is_supported())
+	if (!rdp->processor->device_is_supported() || (!rdp->owned_context && rdp->processor->has_workers()))
 		return P64_RDP_DEVICE_UNSUPPORTED;
 	// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and
 	// import success. Only an imported buffer maps to the caller's own pages.
@@ -252,10 +256,25 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 	}
 }
 
+// The v2 wrapper augments Granite's queue, extension and feature requests.
+// The frontend owns the resulting device. Neither callback nor opaque state
+// may be used after negotiation returns.
+struct FrontendDeviceFactory final : Vulkan::DeviceFactory
+{
+	p64_rdp_create_device_fn wrapper;
+	void *opaque;
+
+	VkDevice create_device(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info) override
+	{
+		return static_cast<VkDevice>(wrapper(gpu, opaque, info));
+	}
+};
+
 extern "C" int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64_t surface,
                                                void *get_instance_proc_addr,
                                                const char *const *device_extensions,
                                                unsigned device_extension_count, const void *required_features,
+                                               p64_rdp_create_device_fn wrapper, void *opaque,
                                                p64_rdp_frontend_context **out,
                                                struct p64_rdp_frontend_device *device)
 {
@@ -268,7 +287,12 @@ extern "C" int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64
 		std::lock_guard<std::mutex> hold(creation_lock);
 		if (!Vulkan::Context::init_loader(reinterpret_cast<PFN_vkGetInstanceProcAddr>(get_instance_proc_addr)))
 			return P64_RDP_LOADER_UNAVAILABLE;
+		FrontendDeviceFactory factory;
+		factory.wrapper = wrapper;
+		factory.opaque = opaque;
 		std::unique_ptr<p64_rdp_frontend_context> frontend(new p64_rdp_frontend_context);
+		if (wrapper)
+			frontend->context.set_device_factory(&factory);
 		// Granite reads the features unconditionally; none means none required.
 		const VkPhysicalDeviceFeatures no_features = {};
 		auto *features = required_features ? static_cast<const VkPhysicalDeviceFeatures *>(required_features)
@@ -279,6 +303,7 @@ extern "C" int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64
 		        reinterpret_cast<VkSurfaceKHR>(surface), const_cast<const char **>(device_extensions),
 		        device_extension_count, features))
 			return P64_RDP_NO_DEVICE;
+		frontend->context.set_device_factory(nullptr);
 		const auto &queues = frontend->context.get_queue_info();
 		device->gpu = frontend->context.get_gpu();
 		device->device = frontend->context.get_device();
@@ -449,26 +474,22 @@ extern "C" void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context
 	frontend->lock_handle = lock_handle;
 }
 
-extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
-                                          p64_rdp_queue_lock_fn unlock, void *lock_handle, void *rdram,
+extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, void *rdram,
                                           size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                                           unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out,
                                           struct p64_rdp_device_info *info)
 {
-	if (!frontend || !lock || !unlock || !out || !info || !valid_rdram(rdram, rdram_size, rdram_alignment))
+	if (!frontend || !frontend->lock || !frontend->unlock || !out || !info || !valid_rdram(rdram, rdram_size, rdram_alignment))
 		return P64_RDP_INVALID_ARGUMENT;
 	*out = nullptr;
 	try
 	{
 		std::lock_guard<std::mutex> hold(creation_lock);
 		std::unique_ptr<p64_rdp> rdp(new p64_rdp);
-		frontend->lock = lock;
-		frontend->unlock = unlock;
-		frontend->lock_handle = lock_handle;
 		// set_context initializes frame contexts with vkDeviceWaitIdle.
 		// Even this first wait must exclude deferred frontend submissions.
-		rdp->device.set_queue_lock([lock, lock_handle] { lock(lock_handle); },
-		                           [unlock, lock_handle] { unlock(lock_handle); });
+		rdp->device.set_queue_lock([frontend] { frontend->lock(frontend->lock_handle); },
+		                           [frontend] { frontend->unlock(frontend->lock_handle); });
 		rdp->device.set_context(frontend->context);
 		return finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
 		                     host_block_mode, host_tile_mode, out, info);
