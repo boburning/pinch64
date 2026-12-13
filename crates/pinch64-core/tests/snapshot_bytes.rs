@@ -45,13 +45,24 @@ fn every_checkpoint_of_a_boot_continues_through_its_bytes() {
         assert_eq!(decoded.to_bytes(), bytes, "checkpoint {checkpoints}");
         restored.restore(&decoded);
         assert_eq!(restored.state_digest(), machine.state_digest());
+        // A disposable checkpoint must give the same result in a fresh
+        // machine, including all hidden RDRAM and unfinished operations.
+        let mut consumed = Machine::new(VirtualAddress(0));
+        consumed.restore_owned(decoded);
+        assert!(
+            consumed.snapshot_bytes() == bytes,
+            "checkpoint {checkpoints}"
+        );
         // Continue on the decoded machine only: any state the bytes lose
         // shows up as a divergence from the uninterrupted reference.
         machine = restored;
         checkpoints += 1;
         let exit = step(&mut machine);
         assert_eq!(step(&mut reference), exit);
-        assert_eq!(machine.state_digest(), reference.state_digest());
+        assert_eq!(step(&mut consumed), exit);
+        let expected = reference.state_digest();
+        assert_eq!(machine.state_digest(), expected);
+        assert_eq!(consumed.state_digest(), expected);
         if exit == ExecutionExit::ReachedPc {
             break;
         }

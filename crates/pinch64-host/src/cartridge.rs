@@ -1172,6 +1172,22 @@ impl CartridgeSession {
     /// the current machine, media and last frame are retained. If the
     /// current renderer also cannot be rebuilt, guest execution halts.
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
+        self.prepare_restore(snapshot)?;
+        self.machine.restore(&snapshot.machine);
+        Ok(())
+    }
+
+    /// Apply the same checks and recovery as [`Self::restore`], consuming a
+    /// one-use checkpoint so its RAM can become the machine's RAM directly.
+    pub fn restore_owned(&mut self, snapshot: CartridgeSnapshot) -> Result<(), RestoreError> {
+        self.prepare_restore(&snapshot)?;
+        self.machine.restore_owned(snapshot.machine);
+        Ok(())
+    }
+
+    // Finish all fallible work, including replacing the renderer. On success
+    // the caller must immediately install the corresponding machine state.
+    fn prepare_restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
         #[cfg(feature = "rdp")]
         let device = self.render_device.clone();
         // Detached, there is nothing to rebuild on: refuse before retiring
@@ -1180,7 +1196,7 @@ impl CartridgeSession {
         if snapshot.rendered() && device.is_none() {
             return Err(RestoreError::NoRenderDevice);
         }
-        self.restore_with(
+        self.prepare_restore_with(
             snapshot,
             #[cfg(feature = "rdp")]
             |bytes, state, continuation| {
@@ -1190,7 +1206,7 @@ impl CartridgeSession {
         )
     }
 
-    fn restore_with(
+    fn prepare_restore_with(
         &mut self,
         snapshot: &CartridgeSnapshot,
         #[cfg(feature = "rdp")] mut rebuild: impl FnMut(
@@ -1237,7 +1253,6 @@ impl CartridgeSession {
                 }
             }
         }
-        self.machine.restore(&snapshot.machine);
         self.halted = None;
         Ok(())
     }
