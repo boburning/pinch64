@@ -573,7 +573,17 @@ mod tests {
 
         const CHILD: &str = "PINCH64_TEST_EXIT_AT_LINK";
         const EXIT: i32 = 73;
-        if let Some(point) = std::env::var_os(CHILD) {
+        let scratch = |pid, point| std::env::temp_dir().join(format!("pinch64-exit-{pid}-{point}"));
+        let parent_pid = std::env::var(CHILD)
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok());
+        if let Some(pid) = parent_pid {
+            // A stray environment variable must never allow writing into
+            // the caller's working directory or recursively spawning children.
+            let point = ["before", "after"]
+                .into_iter()
+                .find(|point| same_file::is_same_file(".", scratch(pid, *point)).unwrap_or(false))
+                .expect("child must run inside the parent's scratch directory");
             let path = Path::new("save");
             let _owner = lock_save_target(path).unwrap();
             publish_state_file(path, b"import", None, |stage| {
@@ -588,14 +598,13 @@ mod tests {
             .unwrap();
             unreachable!();
         }
-
         for point in ["before", "after"] {
-            let dir = std::env::temp_dir().join(format!("pinch64-exit-{}-{point}", process::id()));
+            let dir = scratch(process::id(), point);
             fs::create_dir(&dir).unwrap();
             let child = Command::new(std::env::current_exe().unwrap())
                 .current_dir(&dir)
                 .args(["--exact", "storage::tests::exit_during_first_publication"])
-                .env(CHILD, point)
+                .env(CHILD, process::id().to_string())
                 .output()
                 .unwrap();
             assert_eq!(child.status.code(), Some(EXIT), "{child:?}");
