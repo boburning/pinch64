@@ -70,7 +70,6 @@ PlayerModel::PlayerModel(QString profile, QString brand)
             m_setupWarning = tr("Using built-in game setup. Check setup.bin in the profile folder and restart before saving defaults.");
         poll(false);
     }
-    m_poll.setInterval(8);
     m_poll.setTimerType(Qt::PreciseTimer);
     connect(&m_poll, &QTimer::timeout, this, [this] { poll(true); });
 }
@@ -863,7 +862,7 @@ void PlayerModel::request(bool accepted)
 {
     if (accepted) {
         ++m_requestGeneration;
-        m_poll.start();
+        m_poll.start(8);
         poll(true);
     }
 }
@@ -897,8 +896,12 @@ void PlayerModel::poll(bool serviceIo)
                               qsizetype(view->width) * 4, QImage::Format_RGBA8888).copy();
         self->m_frameChanged = true;
     });
+    const bool quit = m_view.quitRequested;
     if (phase() == Home && pending() == None) {
-        m_poll.stop();
+        // SDL retains its signal handlers and controller assignments after
+        // Return. Pump at low frequency until the next game request.
+        if (m_poll.isActive() && m_poll.interval() != 250)
+            m_poll.setInterval(250);
         if (!m_frame.isNull()) {
             m_frame = {};
             m_frameChanged = true;
@@ -956,6 +959,10 @@ void PlayerModel::poll(bool serviceIo)
         emit statusChanged();
     if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)
         emit progressChanged();
+    if (quit) {
+        emit quitRequested();
+        return;
+    }
     const auto commandPhase = phase();
     const auto commandPending = pending();
     const auto commandGeneration = m_requestGeneration;

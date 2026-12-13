@@ -2052,13 +2052,16 @@ void Workflow::endDuringCartridgeSave()
 void Workflow::closeWithExternallyEditedProgress_data()
 {
     QTest::addColumn<bool>("editCard");
-    QTest::newRow("cartridge-save") << false;
-    QTest::newRow("mounted-card") << true;
+    QTest::addColumn<bool>("sdlQuit");
+    QTest::newRow("cartridge-save") << false << false;
+    QTest::newRow("mounted-card") << true << false;
+    QTest::newRow("quit-with-external-save") << false << true;
 }
 
 void Workflow::closeWithExternallyEditedProgress()
 {
     QFETCH(bool, editCard);
+    QFETCH(bool, sdlQuit);
     if (QQuickStyle::name() != QStringLiteral("Basic"))
         QQuickStyle::setStyle(QStringLiteral("Basic"));
     QTemporaryDir profile;
@@ -2122,7 +2125,10 @@ void Workflow::closeWithExternallyEditedProgress()
     auto external = editCard ? expectedCard : expectedSave;
     external[0x1000] = 0x61;
     QVERIFY(writeBytes(editedPath, external));
-    QVERIFY(!window->close());
+    if (sdlQuit)
+        player.quitRequested();
+    else
+        QVERIFY(!window->close());
     QTRY_VERIFY(player.returnFailed() || player.phase() == PlayerModel::Home);
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.pending(), PlayerModel::None);

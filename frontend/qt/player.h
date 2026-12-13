@@ -179,6 +179,7 @@ public:
 
 signals:
     void keyLabelsChanged();
+    void quitRequested();
     void openRequested();
     void phaseChanged();
     void pendingChanged();
