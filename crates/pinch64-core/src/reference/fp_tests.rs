@@ -17,11 +17,18 @@ const MUL_D: u32 = 0x4624_1082;
 const DIV_S: u32 = 0x4604_1083;
 const DIV_D: u32 = 0x4624_1083;
 const SQRT_D: u32 = 0x4620_1084;
+const READ_F2: u32 = 0x4422_1000; // dmfc1 v0, f2
 
-fn code(instruction: u32) -> [u8; LINE_BYTES] {
+fn code(words: &[u32]) -> [u8; LINE_BYTES] {
     let mut code = [0; LINE_BYTES];
-    code[..4].copy_from_slice(&instruction.to_be_bytes());
-    code[4..8].copy_from_slice(&0x4422_1000u32.to_be_bytes()); // dmfc1 v0, f2
+    for (bytes, word) in code[..size_of_val(words)]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(words)
+    {
+        *bytes = word.to_be_bytes();
+    }
     code
 }
 
@@ -32,14 +39,14 @@ fn seed_operands(machine: &mut Machine, operands: [u64; 2]) {
     machine.cop1.write_doubleword(4, true, operands[1]);
 }
 
-fn warm_cartridge(instruction: u32, operands: [u64; 2]) -> Machine {
+fn warm_cartridge(words: &[u32], operands: [u64; 2]) -> Machine {
     let rom = include_bytes!("../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
     let mut machine = Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap())
         .expect("authenticated cartridge handoff");
     machine.cpu.pc = ENTRY;
     seed_operands(&mut machine, operands);
 
-    let program = code(instruction);
+    let program = code(words);
     let load = LOAD_AT.0 as usize;
     machine.ram[load..load + program.len()].copy_from_slice(&program);
     machine
@@ -121,7 +128,7 @@ fn cartridge_cop1_compute_clocks_use_the_original_operands() {
         ),
     ];
     for (name, instruction, operands, result, clocks) in cases {
-        let mut machine = warm_cartridge(instruction, operands);
+        let mut machine = warm_cartridge(&[instruction, READ_F2], operands);
         run_through_readback(&mut machine);
         assert_eq!(machine.cpu.time.ticks(), START + clocks + 1, "{name}");
         let value = machine.cpu.register(2).unwrap();
@@ -154,7 +161,7 @@ fn finish_divide(machine: &mut Machine) {
 
 #[test]
 fn cartridge_cop1_divide_stall_replays_from_a_saved_event_boundary() {
-    let mut machine = warm_cartridge(DIV_D, [12.0f64.to_bits(), 3.0f64.to_bits()]);
+    let mut machine = warm_cartridge(&[DIV_D, READ_F2], [12.0f64.to_bits(), 3.0f64.to_bits()]);
     run_to(&mut machine, 1, 1);
     run_to(&mut machine, 17, 0);
     assert_eq!(machine.cpu.pc, READBACK);
@@ -170,7 +177,7 @@ fn cartridge_cop1_divide_stall_replays_from_a_saved_event_boundary() {
 #[test]
 fn cartridge_enabled_cop1_exception_keeps_the_existing_precise_exit() {
     let source = single_bits(1.0);
-    let mut machine = warm_cartridge(DIV_S, [source, single_bits(-0.0)]);
+    let mut machine = warm_cartridge(&[DIV_S, READ_F2], [source, single_bits(-0.0)]);
     assert!(!machine.cop1.write_fcsr(1 << 10)); // Enable Divide by Zero.
 
     assert_eq!(
@@ -198,7 +205,7 @@ fn cartridge_cop1_faults_delay_handler_issue_without_retiring() {
         (0x4620_108c, 4294967296.0f64.to_bits(), 7),
         (DIV_D, 1.0f64.to_bits(), 63), // inexact 1/3
     ] {
-        let mut machine = warm_cartridge(word, [source, 3.0f64.to_bits()]);
+        let mut machine = warm_cartridge(&[word, READ_F2], [source, 3.0f64.to_bits()]);
         assert!(!machine.cop1.write_fcsr(1 << 7)); // Enable Inexact.
         let cop0 = machine.cop0.as_mut().unwrap();
         cop0.count_offset = 0;
@@ -237,10 +244,109 @@ fn cartridge_cop1_faults_delay_handler_issue_without_retiring() {
 
 #[test]
 fn direct_cop1_divide_keeps_the_one_tick_retirement_coordinate() {
-    let mut machine = Machine::load_kernel_test_program(LOAD_AT, ENTRY, &code(DIV_D)).unwrap();
+    let mut machine =
+        Machine::load_kernel_test_program(LOAD_AT, ENTRY, &code(&[DIV_D, READ_F2])).unwrap();
     seed_operands(&mut machine, [12.0f64.to_bits(), 3.0f64.to_bits()]);
 
     run_through_readback(&mut machine);
     assert_eq!(machine.cpu.time.ticks(), START + 2);
     assert_eq!(machine.cpu.register(2), Some(4.0f64.to_bits()));
+}
+
+const ADD_D_F0: u32 = 0x4624_1000; // add.d f0, f2, f4
+const ADD_D_READ_FS: u32 = 0x4624_0180; // add.d f6, f0, f4
+const ADD_D_READ_FT: u32 = 0x4620_1180; // add.d f6, f2, f0
+const READ_F6: u32 = 0x4422_3000; // dmfc1 v0, f6
+const DEPENDENT_PAIR: [u32; 3] = [ADD_D_F0, ADD_D_READ_FS, READ_F6];
+const PAIR_OPERANDS: [u64; 2] = [5.0f64.to_bits(), 3.0f64.to_bits()];
+
+#[test]
+fn cartridge_cop1_dependency_matches_the_immediate_encoded_sources() {
+    // NEC Table 7-14 and nemu64-test's adjacent COP1 pairs. These totals
+    // include the one-clock integer readback at the end of each sequence.
+    let cases: &[(&str, &[u32], f64, u64)] = &[
+        ("fs match", &DEPENDENT_PAIR, 11.0, 8),
+        ("ft match", &[ADD_D_F0, ADD_D_READ_FT, READ_F6], 13.0, 8),
+        // ABS reads its value from f2 even though the encoded ft is f0.
+        ("unary ft=0", &[ADD_D_F0, 0x4620_1185, READ_F6], 5.0, 6),
+        ("unary ft=2", &[ADD_D_F0, 0x4622_1185, READ_F6], 5.0, 5),
+        // sub.d f0, f2, f4; dmfc1 v0, f0
+        (
+            "destination alone",
+            &[ADD_D_F0, 0x4624_1001, 0x4422_0000],
+            2.0,
+            7,
+        ),
+        (
+            "intervening nop",
+            &[ADD_D_F0, 0, ADD_D_READ_FS, READ_F6],
+            11.0,
+            8,
+        ),
+    ];
+    for &(name, words, result, clocks) in cases {
+        let mut machine = warm_cartridge(words, PAIR_OPERANDS);
+        let retired = words.len() as u64;
+        assert_eq!(
+            machine.run(request(retired)),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired
+            },
+            "{name}"
+        );
+        assert_eq!(machine.cpu.time.ticks(), START + clocks, "{name}");
+        assert_eq!(machine.cpu.register(2), Some(result.to_bits()), "{name}");
+    }
+}
+
+#[test]
+fn cartridge_cop1_dependency_replays_with_the_producer_still_stalling() {
+    let mut machine = warm_cartridge(&DEPENDENT_PAIR, PAIR_OPERANDS);
+    run_to(&mut machine, 1, 1);
+    assert_eq!(machine.cpu.pc, READBACK);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 2);
+    let checkpoint = Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+
+    let finish = |machine: &mut Machine, run: fn(&mut Machine, RunRequest) -> RunReport| {
+        let expected = RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 1,
+        };
+        assert_eq!(run(machine, request(1)), expected);
+        assert_eq!(machine.cpu.time.ticks(), START + 4);
+        assert_eq!(machine.cpu_stall.unwrap().pending, 3);
+        assert_eq!(run(machine, request(1)), expected);
+        assert_eq!(machine.cpu.time.ticks(), START + 8);
+        assert_eq!(machine.cpu.register(2), Some(11.0f64.to_bits()));
+        machine.state_digest()
+    };
+    let uninterrupted = finish(&mut machine, Machine::run);
+    for run in [
+        Machine::run as fn(&mut Machine, RunRequest) -> RunReport,
+        |machine, request| {
+            let report = machine.run_integer_ir(request);
+            assert_eq!(report.ir_retired, 1);
+            report.run
+        },
+    ] {
+        machine.restore(&checkpoint);
+        assert_eq!(finish(&mut machine, run), uninterrupted);
+    }
+}
+
+#[test]
+fn direct_cop1_dependency_keeps_the_one_tick_retirement_coordinate() {
+    let mut machine =
+        Machine::load_kernel_test_program(LOAD_AT, ENTRY, &code(&DEPENDENT_PAIR)).unwrap();
+    seed_operands(&mut machine, PAIR_OPERANDS);
+    assert_eq!(
+        machine.run(request(3)),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 3
+        }
+    );
+    assert_eq!(machine.cpu.time.ticks(), START + 3);
+    assert_eq!(machine.cpu.register(2), Some(11.0f64.to_bits()));
 }
