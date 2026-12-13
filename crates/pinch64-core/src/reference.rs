@@ -2177,6 +2177,29 @@ impl Machine {
         &mut self,
         address: VirtualAddress,
     ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
+        // Aligned kernel KSEG0 bypasses the TLB and never reverses
+        // byte lanes. A resident line needs no bus access or stall.
+        if address.0.is_multiple_of(4)
+            && self.cached_kseg0(address)
+            && self
+                .cop0
+                .as_ref()
+                .is_some_and(|cp0| cp0.operating_mode() == OperatingMode::Kernel)
+            && let Some(physical) = address.direct_physical(true)
+            && let Some(word) = self
+                .icache
+                .as_ref()
+                .and_then(|cache| cache.read(address, physical))
+        {
+            return Ok((word, None));
+        }
+        self.fetch_translated_instruction(address)
+    }
+
+    fn fetch_translated_instruction(
+        &mut self,
+        address: VirtualAddress,
+    ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
         let access = Access::Fetch;
         let mapped = self.access_address(address, 4, access)?;
         let TranslatedAddress { physical, cached } =
