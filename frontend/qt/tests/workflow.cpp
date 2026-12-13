@@ -3056,8 +3056,24 @@ void Workflow::endWithExternallyEditedClock()
     QVERIFY(!player.saveBlocked() && !player.saveConflict() && !player.returnFailed());
     QVERIFY(player.diagnosticReport(window).contains(QStringLiteral("cartridge_clock")));
     QCOMPARE(readBytes(clockPath), clockFile);
+    // A change from outside then turns the retry into a conflict, still
+    // apart from save conflicts and the play footer.
+    QByteArray outside = clockFile;
+    outside[8] = 0x22;
+    QVERIFY(writeBytes(clockPath, outside));
+    QTRY_VERIFY(player.problem().startsWith(QStringLiteral("The cartridge clock file changed outside Pinch64")));
+    const auto conflictLines = player.problem().split(QLatin1Char('\n'));
+    QCOMPARE(conflictLines.size(), 3);
+    QCOMPARE(conflictLines.at(1), QDir::toNativeSeparators(clockPath));
+    QVERIFY(conflictLines.at(2).startsWith(QStringLiteral("You can keep playing or end the session.")));
+    QVERIFY(!player.saveBlocked() && !player.saveConflict() && !player.returnFailed());
+    auto *status = visualItem(window->contentItem(), QStringLiteral("playStatus"));
+    QVERIFY(status);
+    QCOMPARE(status->property("saveWarning").toString(), QString());
+    QCOMPARE(readBytes(clockPath), outside);
     // Once the write can succeed, the problem clears on a following field.
     QVERIFY(QFile::remove(history));
+    QVERIFY(QFile::rename(clockPath, clockPath + QStringLiteral(".kept")));
     QTRY_VERIFY(player.problem().isEmpty());
     QCOMPARE(readBytes(clockPath).left(8), QByteArray(8, '\0'));
     QTest::keyClick(window, Qt::Key_Escape);

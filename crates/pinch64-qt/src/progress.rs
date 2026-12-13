@@ -726,8 +726,9 @@ impl Progress {
         {
             let mut current = SyncFailure::default();
             if let Err(error) = file.sync(Some(bytes)) {
-                if self.clock_failure.status == WriteStatus::default()
-                    && self.clock_failure.conflicts == 0
+                if closing
+                    || (self.clock_failure.status == WriteStatus::default()
+                        && self.clock_failure.conflicts == 0)
                 {
                     report_error!(
                         "write cartridge clock {}: {error:?}; it is kept and tried again",

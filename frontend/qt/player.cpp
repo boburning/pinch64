@@ -310,7 +310,7 @@ QString PlayerModel::problem() const
         lines << tr("%1 — Save failed. Check the profile folder and drive.").arg(media(writes.other));
     if (!session.isEmpty())
         lines << session;
-    if (clockOnly())
+    if (clockOnly() && session.isEmpty())
         lines << clockNote();
     else if (!saveConflict()) {
         lines << (returnFailed()
@@ -372,7 +372,7 @@ QString PlayerModel::clockConflict() const
     const auto message = tr("The cartridge clock file changed outside Pinch64, so Pinch64 kept it. To save "
                             "the clock here, move this file to a safe place.");
     const auto path = QDir::toNativeSeparators(clockPath());
-    return clockOnly() ? QStringLiteral("%1 %2\n%3").arg(message, clockNote(), path)
+    return clockOnly() ? QStringLiteral("%1\n%2\n%3").arg(message, path, clockNote())
                        : QStringLiteral("%1\n%2").arg(message, path);
 }
 
