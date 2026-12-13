@@ -775,8 +775,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [Vulkan permits a different mapped address](https://docs.vulkan.org/spec/latest/appendices/extensions.html#VK_EXT_external_memory_host).
   The [import patch](../crates/pinch64-rdp/native/imported-address.patch)
   releases that mapping before binding and selects the existing mirror path.
-  Remove it when upstream guarantees access through the caller's address or
-  provides an equivalent fallback. See the
+  Granite's host import also allocates outside its heap accounting but
+  subtracts the allocation on release. The patch charges the import once
+  under the memory lock and uses the matching release on every failure
+  path. Otherwise each processor replacement subtracts another RDRAM
+  allocation from the retained device's tracked usage. Remove these changes
+  when upstream guarantees the caller's mapping or an equivalent fallback
+  and balances import accounting through retirement. See the
   [capability and selection strategy](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
   for the runtime profile and remaining qualification under #8.
 - **Creation flags.** The shim sets `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT`
