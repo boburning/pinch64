@@ -7,8 +7,14 @@ diagnostic ([M1-03](https://github.com/boburning/pinch64/issues/23)). It builds
 
 ## Install the cartridge core in RetroArch
 
-Build from the workspace root with
-`cargo build --release --locked -p pinch64-libretro --features rdp`.
+Follow the [renderer setup](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures)
+for a C++17 compiler and Vulkan runtime. From the workspace root run
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+cargo build --release --locked -p pinch64-libretro --features rdp
+```
+
 With RetroArch closed, copy the following files into the directories shown
 under **Settings → Directory**. Use the installed names exactly so RetroArch
 can match the core to its information file.
@@ -18,6 +24,11 @@ can match the core to its information file.
 | Linux `target/release/libpinch64_libretro.so` | Cores → `pinch64_libretro.so` |
 | Windows `target/release/pinch64_libretro.dll` | Cores → `pinch64_libretro.dll` |
 | [pinch64_libretro.info](pinch64_libretro.info) on either platform | Core Info → `pinch64_libretro.info` |
+
+If RetroArch has already scanned the core, it may reuse cached information
+even after you install the file. With RetroArch closed, create an empty file
+named `core_info.refresh` in **Core Info** (no `.txt` suffix). RetroArch
+1.20.0 rebuilds the cache and removes the marker on startup.
 
 Restart RetroArch and select **Load Core → Nintendo - Nintendo 64 (Pinch64)**.
 The info file identifies the system as `nintendo_64`. Without it, querying
@@ -101,7 +112,7 @@ by a new frame of the same size with different pixels.
 In RetroArch 1.18.0, state saves and loads need `core_info_savestate_bypass` (or a
 core info file declaring save states). The supplied cartridge info file
 does not advertise the diagnostic-only state support. RetroArch
-state files wrap this core's buffer in a `RASTATE` `MEM ` block.
+wraps this core's buffer in a `RASTATE` `MEM ` block.
 
 `tests/cartridge.rs` drives cartridge content through the C entry points with
 authored images booted by libdragon's compatibility IPL3:
