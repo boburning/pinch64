@@ -36,8 +36,10 @@ jobs:
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
           if not defined VSROOT exit /b 1
-          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 -vcvars_ver=14.44 || exit /b 1
           set "PATH=%ProgramFiles%\LLVM\bin;%PATH%"
+          clang-cl --version || exit /b 1
+          lld-link --version || exit /b 1
           python -I tools/package/libretro.py --out "%RUNNER_TEMP%\package" --verify
       - name: Load the extracted DLL outside the build environment
         run: |

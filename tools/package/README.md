@@ -19,7 +19,10 @@ offline once the Cargo registry holds the locked crates.
 
 Use an x64 Visual Studio developer prompt with the Windows SDK, Git,
 Windows tar, Python 3.9+, the pinned Rust MSVC toolchain and LLVM
-(`clang-cl`, `lld-link`, `llvm-readobj` on PATH). Initialize the same
+(`clang-cl` and `lld-link` on PATH). Use a matching compiler and C++
+library. The hosted job selects MSVC 14.44 with
+`VsDevCmd.bat -arch=x64 -host_arch=x64 -vcvars_ver=14.44` for LLVM 20.
+It uses `dumpbin /DEPENDENTS` to read imports. Initialize the same
 submodule. Use short temporary and Cargo home paths without spaces.
 From the checkout run
 
@@ -47,7 +50,7 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    repository's configuration is not changed.
 2. Builds with `cargo build --locked --release --target x86_64-unknown-linux-gnu`
    on Linux or target `x86_64-pc-windows-msvc` on Windows. The Windows build
-   uses clang-cl with prefix maps and lld-link with `/Brepro`.
+   uses clang-cl with C++ exceptions and prefix maps and lld-link with `/Brepro`.
    Rust panic locations and the native sources' `__FILE__` strings would embed
    the build's absolute paths, so `--remap-path-prefix` and
    `-ffile-prefix-map` map the checkout to `/pinch64`, the target directory

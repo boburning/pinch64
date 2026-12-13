@@ -184,7 +184,7 @@ def build_env(source, target, epoch, environ=os.environ):
         SOURCE_DATE_EPOCH=str(epoch),
         RUSTFLAGS=" ".join(rust_maps),
         CFLAGS=" ".join(c_maps),
-        CXXFLAGS=" ".join(c_maps),
+        CXXFLAGS=" ".join([*c_maps, "/EHsc"] if WINDOWS else c_maps),
     )
     return env
 
@@ -269,8 +269,8 @@ def parse_floor(dynamic, symbols):
 def runtime_floor(library):
     """Direct runtime imports, plus ELF symbol version requirements on Linux."""
     if WINDOWS:
-        imports = run(["llvm-readobj", "--coff-imports", str(library)])
-        names = re.findall(r"^\s*Name: (\S+\.dll)\s*$", imports, re.I | re.M)
+        imports = run(["dumpbin", "/DEPENDENTS", str(library)])
+        names = re.findall(r"^\s+(\S+\.dll)\s*$", imports, re.I | re.M)
         if not names:
             raise Failure("could not identify the DLL imports")
         return {"needed": sorted(set(names))}
@@ -345,12 +345,22 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         f"| Rust standard library | {rustc} | "
         f"MIT OR Apache-2.0, see COPYRIGHT-library.html | {rust_texts} |"
     )
+    if WINDOWS:
+        notices += [
+            "",
+            "The core uses the Microsoft C and C++ runtimes and loads the system",
+            "Vulkan loader at run time. These DLLs are not bundled. See the",
+            "runtime_floor.needed list in MANIFEST.json for direct DLL imports.",
+        ]
+    else:
+        notices += [
+            "",
+            "The core loads the system Vulkan loader at run time and links the",
+            "system C and C++ runtimes (glibc, libstdc++, libgcc_s) dynamically.",
+            "They are not part of this package; libstdc++ and libgcc_s are covered",
+            "by the GCC Runtime Library Exception.",
+        ]
     notices += [
-        "",
-        "The core loads the system Vulkan loader at run time and links the",
-        "system C and C++ runtimes (glibc, libstdc++, libgcc_s) dynamically.",
-        "They are not part of this package; libstdc++ and libgcc_s are covered",
-        "by the GCC Runtime Library Exception.",
         "",
         "## Source",
         "",
@@ -389,6 +399,9 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
     }
     if WINDOWS:
         manifest["rustflags"] += ", lld-link /Brepro"
+        manifest["c_flags"] += ", /EHsc for C++"
+        manifest["msvc_tools"] = env.get("VCTOOLSVERSION", "unavailable")
+        manifest["windows_sdk"] = env.get("WINDOWSSDKVERSION", "unavailable")
     (stage_dir / "MANIFEST.json").write_bytes((json.dumps(manifest, indent=2) + "\n").encode())
     return manifest
 

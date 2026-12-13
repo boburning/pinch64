@@ -129,12 +129,15 @@ class BuildEnv(unittest.TestCase):
         self.assertEqual(env["CC"], "clang-cl")
         self.assertEqual(env["CXX"], "clang-cl")
         self.assertIn("/clang:-ffile-prefix-map=source=/pinch64", env["CXXFLAGS"])
+        self.assertIn("/EHsc", env["CXXFLAGS"])
+        self.assertNotIn("/EHsc", env["CFLAGS"])
         self.assertIn("-Clinker=lld-link", env["RUSTFLAGS"])
         self.assertIn("-Clink-arg=/Brepro", env["RUSTFLAGS"])
 
     @patch.object(libretro, "WINDOWS", True)
     def test_windows_import_list_requires_recognized_output(self):
-        with patch.object(libretro, "run", return_value="  Name: VCRUNTIME140.dll\n  Name: KERNEL32.DLL\n"):
+        output = "Dump of file core.dll\n    VCRUNTIME140.dll\n    KERNEL32.DLL\n"
+        with patch.object(libretro, "run", return_value=output):
             self.assertEqual(
                 libretro.runtime_floor(Path("core.dll")),
                 {"needed": ["KERNEL32.DLL", "VCRUNTIME140.dll"]},
