@@ -1918,8 +1918,19 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(damaged.open(QIODevice::WriteOnly | QIODevice::Truncate));
     QCOMPARE(damaged.write("future"), 6);
     damaged.close();
+    // Port 2 would inherit a writable card, while port 4 is disabled.
+    player.openGame(fixture);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!player.problem().isEmpty());
+    auto *secondPak = item(window, "controllerPakChoice2");
+    QVERIFY(secondPak && secondPak->isEnabled());
+    secondPak->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Up);
+    QTRY_COMPARE(player.requestedPaks().at(1), PlayerModel::NoPak);
     player.openGame(fixture);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.installedPaks().at(1), PlayerModel::NoPak);
     QCOMPARE(player.installedPaks().last(), PlayerModel::NoPak);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
