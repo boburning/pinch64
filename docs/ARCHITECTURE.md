@@ -2836,8 +2836,8 @@ a committed direct PIF RAM write clears it, and an accepted read consumes
 it. Repeated reads use only service time. Other RD64B transfers, including
 mixed command lists and untimed diagnostics, retain two ticks.
 
-On the timed cartridge path, writing SI_DRAM_ADDR or repeating a
-supported RD64B start during any pending RD64B sets SI_STATUS.DMA_ERROR
+On the timed cartridge path, writing SI_DRAM_ADDR or issuing a supported
+RD64B or WR64B during a pending RD64B sets SI_STATUS.DMA_ERROR
 (bit 3). The active read continues to its original destination.
 The rejected request reserves no memory and produces no interrupt.
 For eight-beat reads an unaddressed
@@ -2850,16 +2850,17 @@ See [Accu64 #500–507](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa
 The error survives ACK and snapshots until reset. Its presence appends
 `SDME` and a zero byte before any `JCFR` in the cartridge fingerprint.
 During a timed WR64B we apply the same rejection to SI_DRAM_ADDR
-writes and supported RD64B starts. The upload keeps its latched source,
+writes and both supported starts. The upload keeps its latched source,
 original deadline and final +56 cursor. A rejected read does not sample
-controllers. [N64brew SI_STATUS](https://n64brew.dev/wiki/Serial_Interface?oldid=5663#0x0480_0018_-_SI_STATUS)
+controllers and a rejected upload does not latch a new frame.
+[N64brew SI_STATUS](https://n64brew.dev/wiki/Serial_Interface?oldid=5663#0x0480_0018_-_SI_STATUS)
 documents DMA_ERROR on overlap. Rejecting the second request agrees with
 [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/si/si_controller.c#L36-L51),
 which [accepts address writes](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/si/si_controller.c#L139-L141).
-Holding the address and setting the error on retarget alone are provisional
-extensions of the measured busy-read rule. The observations above do not
-establish upload arbitration on a console. Overlapping WR64B starts and
-writes during direct PIF transactions are separate cases.
+Holding the address and setting the error on retarget alone, and
+rejecting WR64B during either transfer, are provisional extensions of
+the measured busy-read rule. The observations above do not establish
+upload arbitration on a console. Direct PIF writes remain a separate case.
 
 Each DMA asserts MI's SI source on completion. Writing SI_STATUS
 acknowledges it. A prepared frame can be read again. The supported
