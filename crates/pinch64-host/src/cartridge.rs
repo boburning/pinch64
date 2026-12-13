@@ -1402,6 +1402,9 @@ impl CartridgeSession {
             Option<(RdpStateRecord<'_>, Continuation)>,
         ) -> Result<Renderer, RenderError>,
     ) -> Result<bool, RenderError> {
+        if self.renderer.is_some() {
+            return Ok(false);
+        }
         self.render_device = Some(device);
         let result = if self
             .renderer_recovery

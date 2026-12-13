@@ -112,3 +112,12 @@ fn a_frontend_device_session_survives_context_loss_like_an_owned_one() {
     assert_ne!(session.deliver_image(), None);
     assert!(session.retired_renderer.is_none());
 }
+
+#[test]
+fn reattaching_a_live_session_cannot_retarget_the_next_restore() {
+    let frontend = TestFrontend::new().unwrap();
+    let mut session = boot();
+    assert!(session.attach_renderer(Renderer::new().unwrap()));
+    assert_eq!(session.reattach_renderer(frontend.device()), Ok(false));
+    assert!(!session.render_device.as_ref().unwrap().is_frontend());
+}
