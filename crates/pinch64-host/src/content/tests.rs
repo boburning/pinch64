@@ -120,8 +120,8 @@ fn canonical_identity_hardware_and_save_match_raw_across_byte_orders() {
 fn long_paths_keep_the_filename_and_sanitize_both_ends() {
     let prefix = format!("set\n/{}", "遊".repeat(240));
     for name in ["one", "two"] {
-        let label = member_label(&format!("{prefix}/{name}\u{202e}.z64"));
-        assert!(label.starts_with("set�/") && label.ends_with(&format!("/{name}�.z64")));
+        let label = member_label(&format!("{prefix}/{name}\u{2028}\u{2029}\u{202e}.z64"));
+        assert!(label.starts_with("set�/") && label.ends_with(&format!("/{name}���.z64")));
         assert_eq!(label.chars().count(), 241);
         assert_eq!(label.matches('…').count(), 1);
     }
