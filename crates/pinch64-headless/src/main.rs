@@ -110,6 +110,10 @@ enum CartridgeAction {
         /// Count submitted draw commands by color image per request.
         #[arg(long, requires = "render")]
         rdp_draws: bool,
+        /// Include a desktop-compatible trace line per request. Hashes the
+        /// canonical guest state each time, which can slow down long replays.
+        #[arg(long)]
+        replay_trace: bool,
         /// Report the last connected Joybus poll per port in each request.
         #[arg(long)]
         controller_polls: bool,
@@ -280,6 +284,7 @@ fn main() -> ExitCode {
                     engine,
                     render,
                     rdp_draws,
+                    replay_trace,
                     controller_polls,
                     cpu_exceptions,
                     memory,
@@ -300,6 +305,7 @@ fn main() -> ExitCode {
                     native_cpu: matches!(engine, FieldEngine::Native),
                     render,
                     rdp_draws,
+                    replay_trace,
                     controller_polls,
                     cpu_exceptions,
                     memory: &memory,
