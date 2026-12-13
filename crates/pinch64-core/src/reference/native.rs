@@ -10,6 +10,7 @@ use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, d
 
 const MAX_INSTRUCTIONS: usize = 24;
 const REGION_SLOTS: usize = 32;
+mod bytes;
 mod fill;
 mod leaf;
 
@@ -34,6 +35,8 @@ pub struct NativeCpuStats {
     pub side_exits: u64,
     pub retired: u64,
     pub reference_retired: u64,
+    pub byte_reads: u64,
+    pub byte_writes: u64,
     pub reads: u64,
     pub writes: u64,
     pub doubleword_writes: u64,
@@ -81,6 +84,7 @@ struct Region {
 enum RegionData {
     None,
     Line(CacheLine),
+    ByteCopy(bytes::ByteCopy),
     Fill(fill::Fill),
     ReadOnly(Box<[ReadWord]>),
 }
@@ -298,6 +302,15 @@ impl Machine {
                 stalls = cost * u64::from(progress.iterations);
                 progress
             }
+            RegionData::ByteCopy(copy) => {
+                let Some(progress) = copy.run(self, &region.code, limit) else {
+                    engine.stats.data_guard += 1;
+                    return None;
+                };
+                engine.stats.byte_reads += u64::from(progress.iterations);
+                engine.stats.byte_writes += u64::from(progress.iterations);
+                progress
+            }
             RegionData::Line(data) => {
                 let address = VirtualAddress(
                     self.cpu.gpr[data.base].wrapping_add_signed(i64::from(data.displacement)),
@@ -450,6 +463,17 @@ fn decode_loop(
         .map(|word| IntegerOp::lower(*word, Some(cop0)))
         .collect::<Option<Vec<_>>>()?;
     let mut side_exits = Vec::new();
+    if !likely
+        && matches!(
+            operations[0].0,
+            Action::Load {
+                width: DataWidth::Byte,
+                ..
+            }
+        )
+    {
+        return bytes::ByteCopy::decode(operations, condition, take_when_true);
+    }
     // A taken likely head can commit a pure register slot on exit.
     // Other slots replay from the branch. On fallthrough the slot is
     // annulled, so neither path changes the loop's data guards.

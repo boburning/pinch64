@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Compiles a validated, bounded integer loop on a borrowed register file and
-//! optional data-cache line. There are no callbacks, guest pointers or persistent
-//! entry points.
+//! optional data-cache line, with a separate read-only line for byte loads when
+//! needed. There are no callbacks, guest pointers or persistent entry points.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -66,6 +66,16 @@ pub enum Operation {
     StoreWord {
         source: Operand,
         offset: u8,
+    },
+    /// Load an unsigned byte at the low four bits of the current index register.
+    LoadByte {
+        output: usize,
+        index: usize,
+    },
+    /// Store the low byte at the low four bits of the current index register.
+    StoreByte {
+        source: Operand,
+        index: usize,
     },
     DivideSignedWord {
         dividend: Operand,
@@ -131,7 +141,7 @@ impl Drop for Allocation {
     }
 }
 
-type Entry = unsafe extern "C" fn(*mut u64, *mut u8, usize, u32) -> u64;
+type Entry = unsafe extern "C" fn(*mut u64, *mut u8, *const u8, u32) -> u64;
 
 pub struct CompiledLoop {
     _allocation: Allocation,
@@ -161,6 +171,18 @@ impl CompiledLoop {
                 Operation::StoreWord { source, offset } => {
                     data_span = data_span.max(validate_offset(offset)?);
                     validate_operand(source)?;
+                    has_store = true;
+                    continue;
+                }
+                Operation::LoadByte { output, index } => {
+                    validate_operand(Operand::Register(index))?;
+                    data_span = LINE_BYTES;
+                    output
+                }
+                Operation::StoreByte { source, index } => {
+                    validate_operand(source)?;
+                    validate_operand(Operand::Register(index))?;
+                    data_span = LINE_BYTES;
                     has_store = true;
                     continue;
                 }
@@ -247,11 +269,10 @@ impl CompiledLoop {
         let disposition = builder.append_block_param(exit_block, types::I32);
         builder.append_block_params_for_function_params(entry_block);
         builder.switch_to_block(entry_block);
-        let [registers, data, offset, limit]: [Value; 4] = builder
+        let [registers, data, source_line, limit]: [Value; 4] = builder
             .block_params(entry_block)
             .try_into()
             .expect("signature");
-        let data = builder.ins().iadd(data, offset);
         let variables: [Variable; STATE_WORDS] = std::array::from_fn(|index| {
             let variable = builder.declare_var(types::I64);
             let value = if index == 0 || (index >= REGISTER_COUNT && !uses_hi_lo) {
@@ -297,7 +318,7 @@ impl CompiledLoop {
                     let resume = builder.create_block();
                     builder.ins().brif(taken, slot, &[], resume, &[]);
                     builder.switch_to_block(slot);
-                    emit_operation(&mut builder, &variables, data, operation);
+                    emit_operation(&mut builder, &variables, data, source_line, operation);
                     let executed = builder.use_var(extra);
                     let incremented = builder.ins().iadd_imm_u(executed, 1);
                     builder.def_var(extra, incremented);
@@ -306,7 +327,7 @@ impl CompiledLoop {
                     continue;
                 }
                 if exit.slot == ExitSlot::Always {
-                    emit_operation(&mut builder, &variables, data, operation);
+                    emit_operation(&mut builder, &variables, data, source_line, operation);
                 }
                 let resume = builder.create_block();
                 let iterations = builder.use_var(count);
@@ -316,17 +337,17 @@ impl CompiledLoop {
                     let slot = builder.create_block();
                     builder.ins().brif(taken, slot, &[], resume, &[]);
                     builder.switch_to_block(slot);
-                    emit_operation(&mut builder, &variables, data, operation);
+                    emit_operation(&mut builder, &variables, data, source_line, operation);
                     builder.ins().jump(exit_block, &result);
                 } else {
                     builder.ins().brif(taken, exit_block, &result, resume, &[]);
                 }
                 builder.switch_to_block(resume);
                 if exit.slot == ExitSlot::ContinueOnly {
-                    emit_operation(&mut builder, &variables, data, operation);
+                    emit_operation(&mut builder, &variables, data, source_line, operation);
                 }
             } else {
-                emit_operation(&mut builder, &variables, data, operation);
+                emit_operation(&mut builder, &variables, data, source_line, operation);
             }
         }
         // Capture the branch decision before the slot can change its inputs.
@@ -336,7 +357,7 @@ impl CompiledLoop {
             spec.condition,
             spec.take_when_true,
         );
-        emit_operation(&mut builder, &variables, data, spec.delay_slot);
+        emit_operation(&mut builder, &variables, data, source_line, spec.delay_slot);
         let iterations = builder.use_var(count);
         let iterations = builder.ins().iadd_imm_u(iterations, 1);
         builder.def_var(count, iterations);
@@ -424,7 +445,19 @@ impl CompiledLoop {
         offset: u8,
         limit: NonZeroU32,
     ) -> LoopProgress {
-        self.call(registers, data, offset, limit)
+        self.call(registers, data, offset, limit, None)
+    }
+
+    /// Run at offset zero with byte loads reading from `source`. Word accesses
+    /// and byte stores use `data`.
+    pub fn run_with_source_line(
+        &self,
+        registers: &mut [u64; REGISTER_COUNT],
+        data: &mut [u8; LINE_BYTES],
+        source: &[u8; LINE_BYTES],
+        limit: NonZeroU32,
+    ) -> LoopProgress {
+        self.call(registers, data, 0, limit, Some(source))
     }
 
     pub fn run_with_hi_lo(
@@ -437,7 +470,7 @@ impl CompiledLoop {
         let mut state = [0; STATE_WORDS];
         state[..REGISTER_COUNT].copy_from_slice(registers);
         state[REGISTER_COUNT..].copy_from_slice(hi_lo);
-        let result = self.call(&mut state, data, 0, limit);
+        let result = self.call(&mut state, data, 0, limit, None);
         registers.copy_from_slice(&state[..REGISTER_COUNT]);
         hi_lo.copy_from_slice(&state[REGISTER_COUNT..]);
         result
@@ -449,6 +482,7 @@ impl CompiledLoop {
         data: &mut [u8; LINE_BYTES],
         offset: u8,
         limit: NonZeroU32,
+        source: Option<&[u8; LINE_BYTES]>,
     ) -> LoopProgress {
         assert!(
             registers.len()
@@ -459,14 +493,21 @@ impl CompiledLoop {
                 }
         );
         assert!(usize::from(offset) + self.data_span <= data.len());
-        // SAFETY: The two disjoint mutable arrays remain live during this
-        // borrow. Code can address only validated constant offsets within the
-        // arrays, runs a finite loop, and cannot retain the pointers or call out.
+        // Apply the validated word offset here so the entry keeps four
+        // arguments even when byte loads need a separate source line.
+        let data = data[usize::from(offset)..].as_mut_ptr();
+        let source = source.map_or(data.cast_const(), |line| line.as_ptr());
+        // SAFETY: The register file and writable data line are disjoint and
+        // live throughout the call. The source is either a borrowed read-only
+        // line or derived from the same mutable data pointer. Generated byte
+        // accesses mask the index and require offset zero via data_span. Word
+        // and register accesses use validated offsets within their arrays.
+        // The code runs a finite loop and cannot retain pointers or call out.
         let result = unsafe {
             (self.entry)(
                 registers.as_mut_ptr(),
-                data.as_mut_ptr(),
-                usize::from(offset),
+                data,
+                source,
                 if self.rejoins {
                     limit.get().min(0x00ff_ffff)
                 } else {
@@ -599,6 +640,7 @@ fn emit_operation(
     builder: &mut FunctionBuilder<'_>,
     registers: &[Variable; STATE_WORDS],
     data: Value,
+    source_line: Value,
     operation: Operation,
 ) {
     let memory = MemFlagsData::new();
@@ -618,6 +660,18 @@ fn emit_operation(
             let word = builder.ins().ireduce(types::I32, value);
             let word = big_endian(builder, word);
             builder.ins().store(memory, word, data, i32::from(offset));
+            return;
+        }
+        Operation::LoadByte { output, index } => {
+            let address = emit_byte_address(builder, registers, source_line, index);
+            let byte = builder.ins().load(types::I8, memory, address, 0);
+            (output, builder.ins().uextend(types::I64, byte))
+        }
+        Operation::StoreByte { source, index } => {
+            let address = emit_byte_address(builder, registers, data, index);
+            let value = emit_operand(builder, registers, source);
+            let byte = builder.ins().ireduce(types::I8, value);
+            builder.ins().store(memory, byte, address, 0);
             return;
         }
         Operation::DivideSignedWord { dividend, divisor } => {
@@ -653,6 +707,23 @@ fn emit_operation(
     }
 }
 
+fn emit_byte_address(
+    builder: &mut FunctionBuilder<'_>,
+    registers: &[Variable; STATE_WORDS],
+    line: Value,
+    index: usize,
+) -> Value {
+    let index = builder.use_var(registers[index]);
+    let index = builder.ins().band_imm_u(index, (LINE_BYTES - 1) as i64);
+    let pointer_type = builder.func.dfg.value_type(line);
+    let index = if pointer_type == types::I64 {
+        index
+    } else {
+        builder.ins().ireduce(pointer_type, index)
+    };
+    builder.ins().iadd(line, index)
+}
+
 // Use native-endian memory operations and swap explicitly. Cranelift 0.138.1
 // cannot lower big-endian flags on I32 loads/stores for all x64 hosts.
 fn big_endian(builder: &mut FunctionBuilder<'_>, word: Value) -> Value {
@@ -666,6 +737,164 @@ fn big_endian(builder: &mut FunctionBuilder<'_>, word: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiled_byte_accesses_mask_each_index_and_preserve_overlap() {
+        let block = CompiledLoop::compile(Loop {
+            body: &[
+                Operation::LoadByte {
+                    output: 2,
+                    index: 1,
+                },
+                Operation::Write {
+                    output: 3,
+                    expression: Expression::Binary(
+                        Binary::DoublewordAdd,
+                        Operand::Register(2),
+                        Operand::Immediate(0x100),
+                    ),
+                },
+                Operation::Write {
+                    output: 1,
+                    expression: Expression::Binary(
+                        Binary::DoublewordAdd,
+                        Operand::Register(1),
+                        Operand::Immediate(1),
+                    ),
+                },
+            ],
+            condition: Expression::Value(Operand::Immediate(1)),
+            take_when_true: true,
+            delay_slot: Operation::StoreByte {
+                source: Operand::Register(3),
+                index: 1,
+            },
+            side_exits: &[],
+        })
+        .expect("native loop must compile on the test host");
+        let limit = NonZeroU32::new(2).unwrap();
+        let progress = LoopProgress {
+            iterations: 2,
+            exit: LoopExit::BackEdge,
+            extra_slots: 0,
+        };
+        let source = std::array::from_fn(|index| 0x80 | index as u8);
+        let mut registers = [0; REGISTER_COUNT];
+        registers[1] = 0xffff_ffff_ffff_ffef;
+        let mut data = source;
+        assert_eq!(block.run(&mut registers, &mut data, 0, limit), progress);
+        let mut expected = source;
+        expected[..2].copy_from_slice(&[0x8f, 0x8f]);
+        assert_eq!(data, expected);
+        assert_eq!(registers[1..4], [0xffff_ffff_ffff_fff1, 0x8f, 0x18f]);
+
+        registers[1] = 0xffff_ffff_ffff_ffef;
+        let mut data = [0; LINE_BYTES];
+        assert_eq!(
+            block.run_with_source_line(&mut registers, &mut data, &source, limit),
+            progress
+        );
+        let mut expected = [0; LINE_BYTES];
+        expected[..2].copy_from_slice(&[0x8f, 0x80]);
+        assert_eq!(data, expected);
+        assert_eq!(registers[1..4], [0xffff_ffff_ffff_fff1, 0x80, 0x180]);
+        assert_eq!(source, std::array::from_fn(|index| 0x80 | index as u8));
+    }
+
+    #[test]
+    fn invalid_byte_operations_and_store_side_exits_are_rejected() {
+        let condition = Expression::Value(Operand::Immediate(0));
+        let nop = Operation::Write {
+            output: 0,
+            expression: condition,
+        };
+        for (operation, expected) in [
+            (
+                Operation::LoadByte {
+                    output: REGISTER_COUNT,
+                    index: 0,
+                },
+                "invalid output register",
+            ),
+            (
+                Operation::LoadByte {
+                    output: 0,
+                    index: REGISTER_COUNT,
+                },
+                "invalid input register",
+            ),
+            (
+                Operation::StoreByte {
+                    source: Operand::Register(REGISTER_COUNT),
+                    index: 0,
+                },
+                "invalid input register",
+            ),
+            (
+                Operation::StoreByte {
+                    source: Operand::Immediate(0),
+                    index: REGISTER_COUNT,
+                },
+                "invalid input register",
+            ),
+        ] {
+            assert_eq!(
+                CompiledLoop::compile(Loop {
+                    body: &[operation],
+                    condition,
+                    take_when_true: true,
+                    delay_slot: nop,
+                    side_exits: &[],
+                })
+                .err()
+                .as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            CompiledLoop::compile(Loop {
+                body: &[nop],
+                condition,
+                take_when_true: true,
+                delay_slot: Operation::StoreByte {
+                    source: Operand::Immediate(0),
+                    index: 0,
+                },
+                side_exits: &[SideExit {
+                    operation: 0,
+                    condition,
+                    take_when_true: true,
+                    slot: ExitSlot::Always,
+                }],
+            })
+            .err()
+            .as_deref(),
+            Some("invalid loop exits")
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "usize::from(offset) + self.data_span <= data.len()")]
+    fn byte_accesses_require_offset_zero() {
+        let condition = Expression::Value(Operand::Immediate(0));
+        let block = CompiledLoop::compile(Loop {
+            body: &[],
+            condition,
+            take_when_true: true,
+            delay_slot: Operation::StoreByte {
+                source: Operand::Immediate(0),
+                index: 0,
+            },
+            side_exits: &[],
+        })
+        .expect("native loop must compile on the test host");
+        block.run(
+            &mut [0; REGISTER_COUNT],
+            &mut [0; LINE_BYTES],
+            1,
+            NonZeroU32::MIN,
+        );
+    }
 
     #[test]
     fn compiled_signed_word_division_preserves_hilo_edges() {

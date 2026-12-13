@@ -857,6 +857,15 @@ hidden bits, within one page. Headless counts these stores in `native_retired`
 and reports them by width in `word_writes` and `doubleword_writes`.
 Stall ticks advance guest time without adding retirements. Check a
 boundary inside a store stall against ordinary execution.
+
+For a forward byte copy with an unsigned byte load, advancing source,
+byte store, register update and ordinary backedge advancing the destination
+in its slot, check both live cache hits. Stop each run at the first line
+boundary on either pointer. Check overlapping copies in issue order, including
+a load that consumes an earlier store, and verify misses or watchpoints
+return to ordinary execution before the load. Headless reports generated
+accesses in `byte_reads` and `byte_writes`.
+
 A loop that calls one bounded read-only leaf
 can consume up to four live cached words at invariant addresses, with call and
 return slots accounted for. The signed word divide and HI read preserve HI and
