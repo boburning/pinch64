@@ -1014,10 +1014,10 @@ impl CartridgeSession {
             assert!(self.machine.set_cartridge_controller(port, input));
         }
         let mut remaining = CARTRIDGE_FIELD_BUDGET;
-        // Consecutive deliveries that retired nothing, and the state the
-        // latest of them left once there were two.
+        // Compare repeated exception deliveries only when neither
+        // retirement nor guest time has advanced.
         let mut retired_since_delivery = false;
-        let mut unretired = 0u32;
+        let mut unretired_at = None;
         let mut stalled_at = None;
         let mut carried = 0;
         #[cfg(feature = "rdp")]
@@ -1033,7 +1033,7 @@ impl CartridgeSession {
             remaining = remaining.saturating_sub(retired);
             if retired > 0 {
                 retired_since_delivery = true;
-                unretired = 0;
+                unretired_at = None;
                 stalled_at = None;
             }
             match report.exit {
@@ -1070,8 +1070,8 @@ impl CartridgeSession {
                     // handler's first instruction, is ordinary. Only from the
                     // second in a row is the state compared: an unchanged
                     // state at unchanged time repeats forever.
-                    unretired += 1;
-                    if unretired >= 2 {
+                    let now = self.machine.observe_cpu().time;
+                    if unretired_at.replace(now) == Some(now) {
                         let digest = self.machine.state_digest();
                         if stalled_at == Some(digest) {
                             #[cfg(feature = "rdp")]
@@ -1081,6 +1081,8 @@ impl CartridgeSession {
                             return self.halt(Halt::Stalled(report.exit));
                         }
                         stalled_at = Some(digest);
+                    } else {
+                        stalled_at = None;
                     }
                 }
                 ExecutionExit::BudgetExhausted => {
@@ -1116,7 +1118,7 @@ impl CartridgeSession {
                         remaining = remaining.saturating_sub(progress.retired);
                         if progress.retired > 0 {
                             retired_since_delivery = true;
-                            unretired = 0;
+                            unretired_at = None;
                             stalled_at = None;
                         }
                     } else {

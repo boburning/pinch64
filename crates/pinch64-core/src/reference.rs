@@ -3,7 +3,8 @@
 use crate::cartridge::ParallelSave;
 use crate::cop0::{Cop0, Cop0Move, OperatingMode};
 use crate::cop1::{
-    Cop1, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind, Cop1Unary,
+    Computation, Cop1, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind,
+    Cop1Unary,
 };
 use crate::cpu_stall;
 use crate::dcache::{self, DataLine};
@@ -31,6 +32,8 @@ mod active_idle_tests;
 mod count_wait_tests;
 #[cfg(test)]
 mod count_write_tests;
+#[cfg(test)]
+mod fp_tests;
 #[cfg(test)]
 mod interrupt_cache_tests;
 #[cfg(test)]
@@ -1507,18 +1510,22 @@ impl Machine {
     }
 
     fn execute_cop1_binary(&mut self, operation: Cop1Binary, full: bool) -> InstructionFlow {
-        if operation.execute(&mut self.cop1, full) {
-            Self::floating_point_exception()
-        } else {
-            InstructionFlow::Sequential
-        }
+        let result = operation.execute(&mut self.cop1, full);
+        self.finish_computation(result)
     }
 
     fn execute_cop1_unary(&mut self, operation: Cop1Unary, full: bool) -> InstructionFlow {
-        if operation.execute(&mut self.cop1, full) {
-            Self::floating_point_exception()
-        } else {
-            InstructionFlow::Sequential
+        let result = operation.execute(&mut self.cop1, full);
+        self.finish_computation(result)
+    }
+
+    fn finish_computation(&mut self, result: Computation) -> InstructionFlow {
+        match result {
+            Computation::Exception { clocks } => self.computation_exception(clocks),
+            Computation::Complete { clocks } => {
+                self.charge_stall(clocks - 1);
+                InstructionFlow::Sequential
+            }
         }
     }
 
@@ -1603,7 +1610,7 @@ impl Machine {
                     return Err(unsupported);
                 }
                 if self.cop1.compare(fs, ft, full, single, predicate) {
-                    return Ok(Self::floating_point_exception());
+                    return Ok(self.computation_exception(1));
                 }
                 Ok(InstructionFlow::Sequential)
             }
@@ -1964,6 +1971,15 @@ impl Machine {
         if index != 0 {
             self.cpu.gpr[index] = value;
         }
+    }
+
+    fn computation_exception(&mut self, clocks: u32) -> InstructionFlow {
+        if let Some(stall) = self.cpu_stall.as_mut() {
+            // The fault does not retire. The first handler instruction
+            // waits for execution and the remaining exception entry clocks.
+            stall.pending = clocks + 4;
+        }
+        Self::floating_point_exception()
     }
 
     fn floating_point_exception() -> InstructionFlow {

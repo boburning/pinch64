@@ -1839,6 +1839,61 @@ MTLO add no stall of their own. The nominal model sums the instruction's
 fetch cost and execution stall. It does not resolve overlapping pipeline
 stages or model hazards between HI/LO reads and later writes.
 
+For COP1 arithmetic that retires on cartridge, the source operands
+select the execution time. These totals include the retirement clock.
+See [NEC §7.5 and Table 7-14](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf)
+and the pinned [single](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L2395-L3280)
+and [double](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L5423-L6296)
+instruction timing cases.
+
+| Operation | Single PClocks | Double PClocks |
+| --- | ---: | ---: |
+| ADD, SUB | 3 | 3 |
+| MUL | 5 | 8 |
+| DIV, SQRT | 29 | 58 |
+
+A zero, infinity or NaN input shortens these operations to two clocks
+when they retire. MUL also takes two for either normal operand with a
+zero fraction, regardless of sign. SQRT of a negative finite input with
+Invalid masked takes two. Cancellation to zero and overflow from ordinary
+inputs do not select a shorter path. The original register values determine
+the cost even if the destination aliases a source.
+
+Conversions to word or long take five clocks, including ROUND, TRUNC,
+CEIL and FLOOR and conversion of floating zero. The reverse conversions
+take five clocks for nonzero integers and two for integer zero at the
+selected width. CVT.S.D takes two and CVT.D.S takes one. See the same
+[pinned conversion cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L3280-L8616).
+
+The result and FCSR commit at retirement. Remaining ticks stall issue
+under the same model as integer multiplication. Direct diagnostics retain
+their retirement clock. The extra clock for an immediately dependent
+consumer remains unmodeled.
+
+For a COP1 computation or comparison that raises FPE on cartridge,
+commit the exception registers, FCSR cause and vector PC at the existing
+exception boundary. The destination stays unchanged and the instruction
+does not retire. Before the handler can issue, the CPU owes the operation
+clocks plus four ticks. Devices and Count advance during this wait, and
+the remaining ticks survive a snapshot. CTC1 and unknown functions outside
+the computation decoder retain their existing untimed exception entry.
+
+The [JustFire loop](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L294-L325)
+samples Count before JALR and its NOP, then [samples again at the vector](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/exception_handler.rs#L90-L112).
+The [two-phase measurement](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L554-L567)
+subtracts two clocks and expects execution plus five. The first MFC0
+already consumes one of those clocks in the model. These warmed probes
+measure time to the handler sample. They do not locate intermediate
+register changes within the hardware pipeline.
+
+A source exception on a multicycle operation takes two execution clocks.
+A result exception costs the selected execution time, including a short
+power-of-two multiply. For conversion to word, the invalid range starts
+above the signed bounds but magnitudes below 2³² still take five clocks.
+At 2³² and above, or for subnormal inputs, the conversion takes two.
+See the [conversion boundary cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L7502-L7796)
+and NEC §§4.7 and 7.5.
+
 Cold cartridge execution also charges the VR4300 memory stalls of
 [#497](https://github.com/boburning/pinch64/issues/497). An instruction that
 retires owes stall ticks for its accesses:
@@ -1908,8 +1963,8 @@ before. The stall ticks follow before the next instruction issues: Count,
 devices, DMA and the CPU-clocked RSP advance through them, Random does not,
 and no interrupt is taken until they end. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
-stops before effects charges nothing. An instruction-cache line filled for an
-instruction that then takes an exception stays filled, uncharged. Other CACHE
+stops before effects incurs no memory stall. An instruction-cache line
+filled for an instruction that then takes an exception stays filled, uncharged. Other CACHE
 operations add no stall of their own. Each
 access charges once per instruction, whatever its width; a failed SC that
 makes no access charges nothing. Run budgets and reports count
@@ -3695,13 +3750,14 @@ on each of ports 2–4. `run_field_with_ports` accepts explicit occupancy for
 all four ports. `set_extra_accessory` sets the slots for ports 2–4 between
 requests, and a reset keeps every port's accessory, a Rumble Pak's motor
 stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
-software and coprocessor exceptions) continue inside the request. The core
-charges no time for exception entry. A delivery with no retirement
+software and coprocessor exceptions) continue inside the request. Only
+COP1 computation and comparison faults delay handler issue as described
+above. A delivery with no retirement
 since request start or the previous delivery spends one budget slot, so
 exception-only execution can exhaust the request. Renderer publications
-spend no guest budget. Consecutive deliveries that retire nothing and
-leave the full state digest unchanged halt with `Halt::Stalled` instead of
-looping. Any other stop halts the session with the machine's exit
+spend no guest budget. Consecutive deliveries that retire nothing,
+advance no guest time and leave the full state digest unchanged halt
+with `Halt::Stalled` instead of looping. Any other stop halts the session with the machine's exit
 until reset or restore. `take_audio` drains guest PCM, and `save` exposes the
 committed EEPROM, SRAM or FlashRAM bytes for the adapter's single persistence
 owner, and `controller_pak` the committed Pak contents. `reset` cold-boots the
