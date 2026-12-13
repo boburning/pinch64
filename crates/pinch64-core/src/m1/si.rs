@@ -158,7 +158,16 @@ impl CartridgeJoybus {
             let Some(packets) = self.packet_layout(frame) else {
                 return false;
             };
-            if timed && joybus::poll_ports(frame, &packets).is_some() {
+            // Apply TX skip and line reset just as the read will.
+            if timed
+                && let Some(active) = joybus::prepared_packets(
+                    frame,
+                    &packets,
+                    self.connected(),
+                    self.eeprom.is_some(),
+                )
+                && joybus::poll_ports(frame, &active).is_some()
+            {
                 // Fresh minus settled four-port RD64B, in CPU ticks.
                 let Some(end) = due.ticks().checked_add(48_400) else {
                     return false;

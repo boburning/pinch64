@@ -1209,15 +1209,13 @@ fn an_eeprom_board_the_guest_leaves_alone_is_reported_unchanged() {
 const POLL_FRAME: u32 = RDP_LIST;
 const REPLY: u32 = 0xb40;
 
-/// Exchange the four-port poll frame through the PIF forever, leaving each
-/// reply at `REPLY`, as `pinch64-host/tests/cartridge.rs` does.
+/// Exchange the four-port poll frame once, leaving the reply at `REPLY`.
 fn poll_four_ports() -> Vec<u32> {
     let mut code = vec![
         0x3c08_a480, // t0 = SI
         0x3c0a_1fc0,
         0x354a_07c0, // t2 = PIF RAM
     ];
-    let top = code.len();
     let wait = [
         0x8d09_0018, // poll SI busy bits
         0x3129_0003,
@@ -1229,8 +1227,6 @@ fn poll_four_ports() -> Vec<u32> {
     code.extend(wait);
     code.extend([0x3409_0000 | REPLY, 0xad09_0000, 0xad0a_0004]); // RD64B
     code.extend(wait);
-    let back = top as i32 - code.len() as i32 - 1;
-    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
     code
 }
 
@@ -1254,7 +1250,14 @@ fn poll_frame() -> Vec<u32> {
 }
 
 fn controller_image() -> Vec<u8> {
-    image(&[video(), poll_four_ports()].concat(), &poll_frame())
+    // Prime REPLY before the short first VI field, then poll continuously.
+    let mut code = poll_four_ports();
+    code.extend(video());
+    let top = code.len();
+    code.extend(poll_four_ports());
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    image(&code, &poll_frame())
 }
 
 #[test]

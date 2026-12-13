@@ -162,6 +162,18 @@ fn repeat_poll_samples_again_without_restarting_preparation() {
 }
 
 #[test]
+fn skipped_second_handshake_keeps_first_port_preparation() {
+    let mut si = neutral_pads(3);
+    let request = [
+        1, 4, 1, 0xaa, 0xaa, 0xaa, 0xaa, 0x81, 4, 1, 1, 2, 3, 4, 0xfe,
+    ];
+    let mut ram = issue_reply(&mut si, &request, 0, 6100, true);
+    let mut reply = request;
+    reply[3..7].fill(0);
+    complete_reply(&mut si, &mut ram, 93_498, &reply);
+}
+
+#[test]
 fn polls_outside_the_timed_shapes_keep_the_two_tick_interval() {
     let read_at = TIMED_UPLOAD_DONE + 2;
     let cases: &[(&[u8], &[u8])] = &[
