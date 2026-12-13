@@ -1768,7 +1768,8 @@ devices, DMA and the CPU-clocked RSP advance through them, Random does not,
 and no interrupt is taken until they end. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
 stops before effects charges nothing. An instruction-cache line filled for an
-instruction that then takes an exception stays filled, uncharged. CACHE operations are not charged. Each
+instruction that then takes an exception stays filled, uncharged. Other CACHE
+operations add no stall of their own. Each
 access charges once per instruction, whatever its width; a failed SC that
 makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
