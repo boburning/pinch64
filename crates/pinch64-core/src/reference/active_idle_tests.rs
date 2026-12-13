@@ -568,7 +568,7 @@ fn stalled_cpu_carries_local_rsp_stops_and_faults_like_stepped_ticks() {
             let mut machine = setup(0, &microcode);
             machine.cpu.time = GuestTime::from_ticks(start);
             start_rsp(&mut machine, 0);
-            machine.cpu_stall = Some(crate::cpu_stall::CpuStall { pending: 40 });
+            machine.cpu_stall = Some(crate::cpu_stall::CpuStall { pending: 40, ..Default::default() });
             let label = format!("stop {stop:#x}, start {start}");
 
             let snapshot = machine.snapshot();

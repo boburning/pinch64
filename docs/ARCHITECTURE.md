@@ -1894,8 +1894,16 @@ selected width. CVT.S.D takes two and CVT.D.S takes one. See the same
 
 The result and FCSR commit at retirement. Remaining ticks stall issue
 under the same model as integer multiplication. Direct diagnostics retain
-their retirement clock. The extra clock for an immediately dependent
-consumer remains unmodeled.
+their retirement clock. On cartridge, record the encoded destination of
+a retiring COP1 computation until another instruction retires or an
+exception or interrupt redirects execution. A retiring computation or
+comparison whose encoded `fs` or `ft` matches that register owes one extra
+clock, including unary consumers with an unused `ft`. Stalls, request
+boundaries and snapshots preserve adjacency. The extra clock delays the
+next issue under this model. See NEC §7.5.6, Figure 7-9 and the
+[pinned adjacent pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L11360-L12592).
+This does not model physical pipeline visibility, extra FR=0 alias
+dependencies, load hazards, condition forwarding or faulting consumers.
 
 For a COP1 computation or comparison that raises FPE on cartridge,
 commit the exception registers, FCSR cause and vector PC at the existing
@@ -2805,7 +2813,7 @@ cursor, progress and queued state, the DPC registers, partial command,
 host command capture, RDP output mode and submission stage, RDP state record
 and TMEM, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
-or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v54`
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v55`
 plus a zero byte. After the Count offset, insert the divider origin
 (BE u64, initially zero). The offset now names Count at that origin.
 A cold cartridge Count write sets it to the written value and the origin
@@ -2920,8 +2928,8 @@ byte. With a card it appends a one, its initialized, locked and byte-swap
 flags (one byte each), the image's SHA-256, the number of written sectors
 (BE u64) and each written sector's number (BE u32) and 512 bytes in
 ascending order.
-The CPU stall model then appends `CPST`, a zero and the owed stall ticks
-(BE u32), including zero.
+The CPU stall model then appends `CPST`, a zero, the owed stall ticks
+(BE u32), and the prior COP1 result register (one byte, 0–31 or 255 for none).
 
 ### Cartridge SI, EEPROM and Controller Pak
 

@@ -209,6 +209,11 @@ impl SnapshotState<Box<[u8]>> {
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
+        if let Some(stall) = self.cpu_stall
+            && stall.cop1_result.is_some_and(|fd| fd >= 32)
+        {
+            return false;
+        }
         // A Count write retires one tick before the new divider origin.
         // Only the cold cartridge clock can be in that hold.
         if let Some(cop0) = &self.cop0
@@ -920,7 +925,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v54\0"
+            b"pinch64/cartridge-test-state/v55\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -1047,6 +1052,7 @@ impl Machine {
         if let Some(stall) = &self.cpu_stall {
             hash.update(b"CPST\0");
             hash.update(stall.pending.to_be_bytes());
+            hash.update([stall.cop1_result.unwrap_or(0xff)]);
         }
         if let Some(rom) = &self.pif_rom {
             hash.update(rom.as_slice());
