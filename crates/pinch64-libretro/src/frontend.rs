@@ -455,7 +455,7 @@ pub(crate) struct Cartridge {
     /// file it loaded into it after `retro_load_game`, and it holds the
     /// committed save after every run and reset.
     save_memory: SaveMemory,
-    /// The first run has applied what the frontend loaded into save memory.
+    /// The first run, reset or successful restore has settled the initial media.
     started: bool,
     /// Effective slots, independent of requested options during a swap.
     pak: [PakChoice; PORTS],
@@ -579,14 +579,11 @@ impl Cartridge {
         Ok(())
     }
 
-    /// Restore [`Self::save_state`] bytes. Restoring before the first field
-    /// first does what that field would, whether or not the bytes are then
-    /// accepted: adopt what the frontend loaded into save memory, so the
-    /// start does not replace the restored machine, and attach the prepared
-    /// renderer, which a rendered state needs.
+    /// Prepare the current media and renderer for a pre-run restore.
+    /// On refusal the frontend may still finish loading its save files.
     fn load_state(&mut self, input: &[u8]) -> Result<(), String> {
         if !self.started {
-            self.start(None);
+            self.adopt_memory(None);
         }
         #[cfg(feature = "rdp")]
         if !self.attach_initial_renderer() {
@@ -597,6 +594,8 @@ impl Cartridge {
         self.session
             .restore(&state)
             .map_err(|error| error.to_string())?;
+        // Only a completed restore supersedes later pre-run memory writes.
+        self.started = true;
         self.pending_paks = [None; PORTS];
         self.cadence = Cadence::default();
         self.resampler.reset();

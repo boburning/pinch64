@@ -1939,6 +1939,30 @@ fn states_before_first_run_capture_frontend_sram_without_consuming_it() {
     assert_eq!(fresh.first_word(), 24);
 }
 
+#[test]
+fn only_a_successful_pre_run_restore_supersedes_frontend_memory() {
+    let rom = counter();
+    for accepted in [false, true] {
+        let mut core = Core::load(&rom).unwrap();
+        core.set_first_word(41);
+        core.save_ram()[PAK_COUNTER] = 55;
+        let mut state = serialize();
+        if !accepted {
+            state[0] ^= 1;
+        }
+        assert_eq!(unserialize(&state), accepted);
+
+        // The frontend finishes loading its files before the first field.
+        core.set_first_word(70);
+        core.save_ram()[PAK_COUNTER] = 88;
+        core.run(RUNS);
+        assert_eq!(
+            (core.first_word(), core.save_ram()[PAK_COUNTER]),
+            if accepted { (42, 55) } else { (71, 88) }
+        );
+    }
+}
+
 /// A cartridge state (#13) restores the machine, its save and, with `rdp`,
 /// the renderer: every restore of the same state plays and shows the same
 /// fields, also in a newly loaded core before its first run.
