@@ -88,6 +88,27 @@ pub struct Sound {
     stats: SoundStats,
 }
 
+/// Producer-side estimate of whether another guest period would leave
+/// less than the SDL dry threshold. No callback or device timing implied.
+#[derive(Clone, Copy, Debug)]
+pub struct AudioPressure {
+    pub queued_frames: u32,
+    pub period_frames: u32,
+    pub imminent: bool,
+}
+
+impl AudioPressure {
+    fn new(queued_frames: u32, period: Duration) -> Self {
+        let frames = (period.as_nanos() * u128::from(host::OUTPUT_RATE)).div_ceil(1_000_000_000);
+        let period_frames = u32::try_from(frames).unwrap_or(u32::MAX);
+        Self {
+            queued_frames,
+            period_frames,
+            imminent: queued_frames < period_frames.saturating_add(Sound::DRY_QUEUE),
+        }
+    }
+}
+
 /// Delivery policy for one batch, derived from the host PCM queue depth.
 #[derive(Debug, PartialEq)]
 pub struct QueuePlan {
@@ -460,6 +481,16 @@ impl Sound {
         self.started = false;
     }
 
+    /// Sample on the producer thread before starting another paced field.
+    /// Startup, intentional silence and lost streams have no running queue.
+    pub fn pressure(&self, period: Duration) -> Option<AudioPressure> {
+        if !self.started {
+            return None;
+        }
+        let stream = self.stream.as_ref()?.as_ref()?;
+        Some(AudioPressure::new(queued_frames(stream)?, period))
+    }
+
     /// Observe host delivery and query the current SDL queue depth.
     pub fn host_audio(&self) -> HostAudio {
         let (output, queued_frames) = match &self.stream {
@@ -631,6 +662,16 @@ mod tests {
 
     fn steering() -> host::QueueSteering {
         Sound::default().steering
+    }
+
+    #[test]
+    fn pressure_reserves_padding_and_rounds_partial_frames_up() {
+        let pal = Duration::from_millis(20);
+        assert!(!AudioPressure::new(976, pal).imminent);
+        assert!(AudioPressure::new(975, pal).imminent);
+        assert!(AudioPressure::new(976, pal + Duration::from_nanos(1)).imminent);
+        assert!(AudioPressure::new(0, pal).imminent);
+        assert!(Sound::default().pressure(pal).is_none());
     }
 
     #[test]

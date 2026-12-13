@@ -907,6 +907,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(60.0);
     let mut paused = control.is_some();
+    let mut previous_period = None;
     let mut slot = None;
     let mut reported = Reported::default();
     let mut run = 0u64;
@@ -1093,6 +1094,11 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             if replayable {
                 recorder.record(run, ports);
             }
+            let audio_pressure = if control.is_some() && !resumed {
+                previous_period.and_then(|period| sound.pressure(period))
+            } else {
+                None
+            };
             let before = session.machine().observe_cpu().time.ticks();
             #[cfg(feature = "native-cpu")]
             let outcome = if let Some(engine) = native.as_mut() {
@@ -1219,6 +1225,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 let now = Instant::now();
                 (now, period, pacer.advance_at(period, now))
             });
+            previous_period = schedule.filter(|_| started).map(|(_, period, _)| period);
             if let (Some(control), Some(readings)) = (control.as_mut(), readings) {
                 let polls =
                     output
@@ -1227,6 +1234,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 control.field_run(
                     control::FieldRun {
                         polls,
+                        audio_pressure,
                         pacing: schedule.map(|(_, period, decision)| control::Pacing {
                             period_ns: period.as_nanos(),
                             delay_ns: decision.delay.as_nanos(),

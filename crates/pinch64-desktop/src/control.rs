@@ -495,6 +495,7 @@ pub struct FieldRun<'a> {
     pub polls: &'a Polls,
     /// Guest period and pre-sleep pacing decision, if another request can run.
     pub pacing: Option<Pacing>,
+    pub audio_pressure: Option<pinch64_sdl::AudioPressure>,
     /// The adapter will finish the session after this request.
     pub last: bool,
     pub timeline: u64,
@@ -1169,6 +1170,11 @@ impl Control {
             "ports": ports,
             "polls": run.polls.ports,
             "pacing": run.pacing,
+            "audio_pressure": run.audio_pressure.map(|sample| json!({
+                "queued_frames": sample.queued_frames,
+                "period_frames": sample.period_frames,
+                "imminent": sample.imminent,
+            })),
             "rumble": rumble,
             "focus": focus,
             "cartridge_save_busy": run.cartridge_save_busy,
