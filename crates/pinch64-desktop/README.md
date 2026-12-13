@@ -399,7 +399,7 @@ raw bytes in the machine:
   mounted 32 KiB card, even when its pad is disconnected, or is null
   without a Controller Pak.
 
-Omitting the flag or setting it to false skips these hashes. Clock and
+Omission or false skips the hashes and the reply field. Clock and
 Transfer Pak data are outside their scope. A digest does not confirm a
 file write. Immediately after restore, the machine can hold older bytes
 than the file on disk. Check `files` for write errors and conflicts.
@@ -410,8 +410,9 @@ third trace column before window scaling, for example `640x480:` followed
 by the lowercase SHA-256 of the row-major XRGB8888 pixels in little-endian
 order. JSON null corresponds to `-` or no completed request on this
 timeline. A window can still show an older `image` when this value is null.
-Omission or false skips the hash and reply field. Request both digests
-in one observation to compare a restored boundary after the trace ends.
+Omission or false skips the hash and reply field. Request the state and
+scanout digests together to compare a restored boundary after the trace
+ends. You can include save digests in the same observation.
 
 Use matching builds, content, initial media, renderer and device. Compare
 corresponding guest boundaries across a restore using the receipt and guest
