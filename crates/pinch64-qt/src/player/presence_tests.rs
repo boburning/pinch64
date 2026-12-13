@@ -11,8 +11,11 @@ const FRAME: u32 = 0x800;
 const REPLY: u32 = 0x840;
 
 fn polling_guest() -> CartridgeSession {
-    let mut code = guest::vi_ntsc(0x2000);
     let poll = guest::pif_exchange(FRAME, REPLY);
+    // The first field can end between SI sampling the pads and the last
+    // reply beat reaching RDRAM. Complete one exchange before enabling VI.
+    let mut code = poll.clone();
+    code.extend(guest::vi_ntsc(0x2000));
     let repeat = -(poll.len() as i32) - 1;
     code.extend(poll);
     code.extend([0x1000_0000 | (repeat as u32 & 0xffff), 0]); // branch back to poll
