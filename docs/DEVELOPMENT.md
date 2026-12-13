@@ -685,8 +685,8 @@ for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
 repository and workflow hygiene, the conformance result parser, formatting, lint,
 build, tests, and dependency policy. Dedicated runs cover opt-in native CPU
 execution and Vulkan across the renderer and the host, desktop, headless, and
-libretro cartridge paths. Its renderer lint includes the opt-in Qt Rust
-adapter. The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
+libretro cartridge paths. It also lints and tests the opt-in Qt Rust
+adapter without the Qt SDK. The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
 uses CMake and the Qt SDK. CI also reports the effective SDL configuration.
 The headless renderer lint checks the host-only
 feature combination because Cargo unifies features. Vulkan fixtures run with
