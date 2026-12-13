@@ -1753,7 +1753,7 @@ ticks and Random by four retirements. A load spanning a device event
 still samples on issue and owes its remaining stall after the event.
 
 For an uncached PIF RAM load, use 1,999 stall ticks instead of the base
-38, plus any wait for the current SI DMA. See
+38, plus any wait for the current SI DMA or a recent direct store. See
 [cartridge SI](#cartridge-si-eeprom-and-controller-pak) for the timing evidence.
 
 For an uncached CPU data read served by the ROM image on an idle PI,
@@ -2920,7 +2920,7 @@ gamepad's `connect` and `disconnect`. `extra_controller_pak` and
 `extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
-`JCFR`, `JPRD` and `JCHL`. The axis check covers every
+`JCFR`, `JPRD`, `SR4B`, `JPBT` and `JCHL`. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
@@ -3078,17 +3078,29 @@ of 979–1,051 Count across two NTSC SummerCart64 boots. A
 saw 979–1,042 Count for settled reads. The same service time applies
 after waiting for an active DMA and to narrow loads through the word
 path. These are extrapolations. The model omits the longer intervals
-after recent writes and the dependence on the opening sequence.
+after recent WR64B uploads and the dependence on the opening sequence.
 SI registers and supplied PIF ROM reads keep their prior costs.
 
 A direct read returns PIF RAM bytes without running Joybus, sampling input
 or raising a new SI interrupt. In the timed profile a posted PIF RAM
 store (WR4B) occupies SI for a nominal 1,100 Count (2,200 CPU ticks)
-from issue. A direct RAM load waits out the remaining interval before
-its own service, including when it reads a different word. It takes
+from issue. A direct RAM load starts its own service no earlier than
+2,048 Count after the accepted store, even for a different word. It takes
 the eventual value at issue while the store still commits and raises SI
 on the ordinary device tick. Direct-load diagnostics and locked ROM
 stores retain the two-tick WR4B interval.
+
+The [Accu64 return measurements](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L493-L521)
+show a 1,222–1,340 Count LW at the +1,792 opening with SI already idle,
+and 980–1,001 at +2,048. The nominal hold puts a load issued at +1,796
+at 1,252 Count. This approximates the transition between measured openings.
+Acknowledging SI leaves the hold in force. A later accepted RAM store
+renews it. An overlapping DMA and the hold delay the load until the later
+deadline. These ordering choices are extrapolations. The hold itself
+does not assert busy, block DMA or raise an interrupt. Snapshots preserve
+the hold until expiry. While pending, it adds `SR4B`, a zero byte and
+the big-endian u64 release tick to the cartridge fingerprint after any
+`JPRD` and before any `JPBT` or `JCHL`.
 
 [Accu64 direct stores](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L405-L429)
 preserved the first value against an adjacent store and accepted a later
@@ -3097,8 +3109,7 @@ and IRQ inside the +1,060 to +1,171 Count
 [status-only observations](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L569-L586).
 Other openings show separate IRQ and idle or longer intervals.
 Applying one deadline to all RAM words, narrow stores and boot commands
-is provisional. Immediate neighbor address redirection and extra data
-read delay beyond idle remain unmodeled
+is provisional. Immediate neighbor address redirection remains unmodeled
 ([control-word observations](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L596-L635)).
 
 WR4B has no RDRAM cursor. In the timed profile SI_DRAM_ADDR can

@@ -123,6 +123,8 @@ struct CartridgeJoybus {
     written_words: u16,
     layout: Option<joybus::PacketLayout>,
     word_write: Option<WordWrite>,
+    // A direct RAM read can still be held after WR4B idle and IRQ.
+    direct_read_ready: Option<u64>,
     awaiting_boot_termination: bool,
     // A CIC-NUS-6105/7105 answers the PIF challenge command.
     x105_challenge: bool,
@@ -679,6 +681,10 @@ impl Si {
             output.extend(b"JPRD\0");
             output.extend(ready.to_be_bytes());
         }
+        if let Some(ready) = cartridge.direct_read_ready {
+            output.extend(b"SR4B\0");
+            output.extend(ready.to_be_bytes());
+        }
         if let Some(beat) = self
             .pending
             .as_ref()
@@ -743,12 +749,15 @@ impl Si {
             return None;
         };
         let offset = Self::pif_word_address(physical)?.checked_sub(PIF_RAM_ADDRESS)? as usize;
-        let mut word_wait = 0;
+        // A transfer and the post-write hold run concurrently.
+        let ready = cartridge.direct_read_ready.filter(|_| timed).unwrap_or(0);
+        let wait_until = |end: u64| u32::try_from(end.max(ready).checked_sub(time.ticks())?).ok();
+        let mut word_wait = wait_until(time.ticks())?;
         if let Some(write) = &cartridge.word_write {
             // Forward the eventual result without committing early. In the
             // diagnostic profile WR4B finishes on this instruction's tick.
             if timed {
-                word_wait = u32::try_from(write.due.ticks().checked_sub(time.ticks())?).ok()?;
+                word_wait = wait_until(write.due.ticks())?;
             } else if write.due > time.checked_next()? {
                 return None;
             }
@@ -770,8 +779,7 @@ impl Si {
             if offset == PIF_BYTES - 4 {
                 bytes[3] = cartridge.completed_command(bytes[3]);
             }
-            let wait = u32::try_from(upload.due.ticks().checked_sub(time.ticks())?).ok()?;
-            return Some((u32::from_be_bytes(bytes), wait));
+            return Some((u32::from_be_bytes(bytes), wait_until(upload.due.ticks())?));
         }
         if cartridge.written_words & (1 << (offset / 4)) == 0 {
             return None;
@@ -789,8 +797,7 @@ impl Si {
                 .poll_beat
                 .map_or(0, |next| LAST_BEAT - usize::from(next));
             let end = transfer.due.ticks() + remaining as u64 * POLL_BEAT_TICKS;
-            let wait = u32::try_from(end.checked_sub(time.ticks())?).ok()?;
-            (&transfer.bytes, wait)
+            (&transfer.bytes, wait_until(end)?)
         } else {
             (self.pif.as_ref()?, word_wait)
         };
@@ -847,6 +854,14 @@ impl Si {
                     return false;
                 }
             }
+        }
+        if timed && offset.is_some() {
+            // In Accu64 the extra LW wait persists at +1792 Count and
+            // is gone by +2048. Only an accepted RAM store renews it.
+            let Some(ready) = time.ticks().checked_add(4096) else {
+                return false;
+            };
+            cartridge.direct_read_ready = Some(ready);
         }
         cartridge.word_write = Some(WordWrite {
             due,
@@ -959,8 +974,11 @@ impl Si {
     pub(crate) fn due(&self, time: GuestTime) -> bool {
         if let Joybus::Cartridge(cartridge) = &self.joybus
             && (cartridge
-                .joybus_ready
+                .direct_read_ready
                 .is_some_and(|end| end <= time.ticks())
+                || cartridge
+                    .joybus_ready
+                    .is_some_and(|end| end <= time.ticks())
                 || cartridge
                     .eeprom
                     .as_ref()
@@ -984,6 +1002,7 @@ impl Si {
         if let Joybus::Cartridge(cartridge) = &self.joybus {
             for due in [
                 cartridge.joybus_ready,
+                cartridge.direct_read_ready,
                 cartridge.eeprom.as_ref().and_then(Eeprom::next_due),
                 cartridge.word_write.as_ref().map(|write| write.due.ticks()),
             ]
@@ -1009,6 +1028,9 @@ impl Si {
             return;
         }
         if let Joybus::Cartridge(cartridge) = &mut self.joybus {
+            cartridge
+                .direct_read_ready
+                .take_if(|end| *end <= time.ticks());
             cartridge.joybus_ready.take_if(|end| *end <= time.ticks());
             if let Some(eeprom) = &mut cartridge.eeprom {
                 eeprom.advance(time);
@@ -1397,11 +1419,11 @@ mod tests {
         assert_eq!(si.read(0x18), Some(3));
         assert_eq!(
             si.read_pif_word(first, at(2500), true),
-            Some((0x1234, 2000))
+            Some((0x1234, 3896))
         );
         assert_eq!(
             si.read_pif_word(second, at(2500), true),
-            Some((0x5678, 2000))
+            Some((0x5678, 3896))
         );
         for register in [4, 0x10] {
             let mut overlap = si.clone();
@@ -1414,9 +1436,39 @@ mod tests {
             overlap.advance(at(4500), &mut ram, None, layout);
             assert_eq!(overlap.read(0x18), Some(0x1008));
             assert_eq!(&overlap.pif.unwrap()[4..8], &[0, 0, 0x56, 0x78]);
-            assert_eq!(overlap.next_due(), None);
+            // The data port remains occupied after SI becomes idle.
+            assert_eq!(overlap.next_due(), Some(6396));
             assert_eq!(ram, [0x55; 128]);
         }
+    }
+
+    #[test]
+    fn direct_read_delay_outlasts_the_posted_write_and_ack() {
+        let at = GuestTime::from_ticks;
+        let mut ram = [0; 128];
+        let layout = RdramMap::Linear(ram.len());
+        let mut si = Si::cartridge(None);
+        let word = crate::PhysicalAddress(super::PIF_RAM_ADDRESS);
+        assert!(si.write_pif_word(word, 0x1357, at(0), true));
+        assert!(si.write_pif_word(word, 0x2468, at(100), true)); // ignored
+        si.advance(at(2200), &mut ram, None, layout);
+        assert_eq!(si.read(0x18), Some(0x1000));
+        assert!(si.write(0x18, 0, at(2210), &ram, layout, true));
+        // Accu64's +1792 Count opening issues at +1795..1797. The
+        // observed active LW cost 1222..1340 Count, settled about 1000.
+        let mut held = Vec::new();
+        si.encode_cartridge(&mut held);
+        assert_eq!(si.read_pif_word(word, at(3592), true), Some((0x1357, 504)));
+        assert!(!si.due(at(4095)));
+        assert_eq!(si.read_pif_word(word, at(4095), true), Some((0x1357, 1)));
+        assert!(si.due(at(4096)));
+        si.advance(at(4096), &mut ram, None, layout);
+        assert_eq!(si.read_pif_word(word, at(4096), true), Some((0x1357, 0)));
+        assert_eq!(si.read(0x18), Some(0));
+        assert_eq!(si.next_due(), None);
+        let mut settled = Vec::new();
+        si.encode_cartridge(&mut settled);
+        assert_ne!(held, settled);
     }
 
     #[test]
