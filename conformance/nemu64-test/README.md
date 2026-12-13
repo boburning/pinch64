@@ -128,7 +128,12 @@ is blocked, or when the ROM gains its own skip list. `walk.py` is
 original Pinch64 code (GPL-3.0-or-later). `baseline.json` holds test names and
 failure messages that the ROM printed, and is compared against Pinch64's
 behavior. Its expectations come from nemu64-test, not from Pinch64.
-nemu64-test is a fork of n64-systemtest, which was written against real
-hardware. The pinned fork has a single commit, so whether its added tests were
-checked on hardware is not established. A `fail` there is a lead to check
-against other evidence, not proof of a Pinch64 defect.
+
+[n64-systemtest](https://github.com/lemmy-64/n64-systemtest/blob/196f5421173220eb2f63a7a99c64795dc0ea0698/README.md)
+directs users to nemu64-test. The two histories share
+[65abf15](https://github.com/thelemmy/nemu64-test/commit/65abf1591637174554495517242ca7ff29181955).
+The [pinned revision](https://github.com/thelemmy/nemu64-test/commit/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c)
+includes later work such as the [COP0 move timings](https://github.com/thelemmy/nemu64-test/blob/69a7a1415ccdb607f1b58b1cd73f1b44bf608c57/src/tests/timing/mod.rs#L403-L423).
+The original suite was developed against hardware. Console verification of
+individual additions remains unconfirmed. Investigate failures against
+independent evidence before changing guest behavior.

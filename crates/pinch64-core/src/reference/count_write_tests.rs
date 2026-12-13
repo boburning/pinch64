@@ -49,17 +49,17 @@ fn warm_cartridge(count_write: u32, start: u64) -> Machine {
     machine
 }
 
-fn run_warm(machine: &mut Machine, ticks: u64) {
+fn run_warm(machine: &mut Machine, retired: u64, ticks: u64) {
     let before = machine.cpu.time.ticks();
     assert_eq!(
         machine.run(RunRequest {
             stop_at: None,
-            instruction_budget: ticks,
+            instruction_budget: retired,
             event_at: None,
         }),
         RunReport {
             exit: ExecutionExit::BudgetExhausted,
-            retired: ticks,
+            retired,
         }
     );
     assert_eq!(machine.cpu.time.ticks(), before + ticks);
@@ -82,7 +82,7 @@ fn check_reads_and_timer(machine: &mut Machine, write_at: u64) {
         (1, true),
     ];
     for (index, (value, pending)) in reads.into_iter().enumerate() {
-        run_warm(machine, 1);
+        run_warm(machine, 1, 1);
         let read = index + 1;
         assert_eq!(
             machine.cpu.register(index as u8 + 4),
@@ -96,9 +96,9 @@ fn check_reads_and_timer(machine: &mut Machine, write_at: u64) {
         );
     }
 
-    run_warm(machine, 1); // Change Count, leaving IP7 pending.
+    run_warm(machine, 1, 1); // Change Count, leaving IP7 pending.
     assert!(timer_pending(machine));
-    run_warm(machine, 1); // A write to Compare clears IP7.
+    run_warm(machine, 1, 1); // Compare clears IP7 before its stall.
     assert!(!timer_pending(machine));
 }
 
@@ -108,8 +108,8 @@ fn cartridge_count_writes_hold_reads_and_rebase_the_timer_at_both_phases() {
         // mtc0 / dmtc0 v0, Count
         for start in [20, 21] {
             let mut machine = warm_cartridge(count_write, start);
-            run_warm(&mut machine, 2); // Compare, then Count.
-            let write_at = start + 2;
+            run_warm(&mut machine, 2, 3); // Compare, stall, then Count.
+            let write_at = start + 3;
             assert_eq!(machine.cpu.time.ticks(), write_at);
 
             let checkpoint = Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
@@ -126,7 +126,7 @@ fn cartridge_count_writes_hold_reads_and_rebase_the_timer_at_both_phases() {
 #[test]
 fn snapshot_cannot_extend_the_count_hold() {
     let mut machine = warm_cartridge(0x4082_4800, 20);
-    run_warm(&mut machine, 2);
+    run_warm(&mut machine, 2, 3);
     let digest = machine.state_digest();
     machine.cop0.as_mut().unwrap().count_origin += 1;
     assert_ne!(machine.state_digest(), digest);

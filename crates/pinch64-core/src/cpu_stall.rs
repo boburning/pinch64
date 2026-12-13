@@ -12,6 +12,10 @@ pub(crate) const MULTIPLY_DOUBLEWORD: u32 = 8 - 1;
 pub(crate) const DIVIDE_WORD: u32 = 37 - 1;
 pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 
+/// MTC0 and DMTC0 take two clocks in nemu64-test's single-instruction
+/// probes, even for read-only Random. Count has its own divider timing.
+pub(crate) const COP0_WRITE: u32 = 2 - 1;
+
 /// Base interlock for any uncached access (CEN64 `MEMORY_WORD_DELAY`).
 /// An idle ROM data read can take longer under the live PI domain timing.
 pub(crate) const UNCACHED_ACCESS: u32 = 38;

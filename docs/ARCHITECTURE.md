@@ -1065,7 +1065,16 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 DMTC0 keeps the same 30 EntryLo0/1 bits as MTC0, and DMFC0 returns them
 zero-extended, following the [pinned 64-bit EntryLo masking cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/mod.rs).
-Doubleword moves of Index, Random, PageMask and Wired stop as unsupported.
+DMFC0 reads the six-bit Random and Wired values zero-extended. DMTC0 to
+Random drives the write latch and leaves the countdown alone. The
+[individual timing cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L767-L849)
+exercise these transfers without checking the data. NEC chapter 16 leaves
+doubleword moves on 32-bit registers undefined. The model uses the word
+fields above, consistent with [ares register reads](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-scc.cpp#L1-L33),
+[write latch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-scc.cpp#L134-L144)
+and [doubleword dispatch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-scc.cpp#L271-L286).
+Random still follows the retirement sequence above. Doubleword moves
+of Index and PageMask and DMTC0 to Wired stop as unsupported.
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
 M0 field order with tag `pinch64/kernel-test-state/v19` plus a zero byte and
@@ -1819,6 +1828,18 @@ BGTZL or BLEZL. The shared branch path applies that cost to other likely
 forms too. The probe measures elapsed clocks only. The exact interrupt
 edge and speculative fetch behavior remain unqualified. Direct diagnostics
 keep their retirement clock.
+
+On a cold cartridge, an accepted MTC0 or DMTC0 to a register other
+than Count takes two PClocks. The register and latch effects occur at
+retirement. One stall tick follows, even for a write to read-only Random.
+The [pinned instruction timings](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L735-L867)
+give two clocks for writes to Random, EntryLo0/1, register 7 and EntryHi,
+and one for standalone reads. The short [Compare signalling cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs#L76-L188)
+also agree with this write cost. Applying it to the remaining destinations
+is an inference. Count retains the divider restart and four-read sequence
+above. Adding a stall to that model advances the third read too soon.
+The timing probes do not establish the exact register visibility edge
+or pipeline overlap.
 
 For cold cartridge execution, integer multiplication and division stall
 the whole pipeline. [NEC Table 3-12](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=76)

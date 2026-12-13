@@ -1166,6 +1166,85 @@ mod tests {
     const UNCACHED_ROM: u64 = 0xffff_ffff_b000_0000;
 
     #[test]
+    fn count_sees_two_clocks_per_cop0_write_and_one_per_read() {
+        // nemu64-test 9a8b9f7d, SingleInstructionCPUTiming. Two writes
+        // between the samples keep both reads on the same Count phase.
+        for write in [
+            0x4080_3800, // mtc0 zero, $7
+            0x40a0_0800, // dmtc0 zero, Random (read-only)
+            0x4080_5000, // mtc0 zero, EntryHi
+            0x40a0_1000, // dmtc0 zero, EntryLo0
+        ] {
+            let program = [
+                0,           // pay the cold line fill
+                0x4008_4800, // mfc0 t0, Count
+                write,
+                write,
+                0x402a_3000, // dmfc0 t2, Wired
+                0x4029_4800, // dmfc0 t1, Count
+            ];
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            let count = program.len() as u64;
+            assert_eq!(run_probe(&mut machine, count).retired, count);
+            let gpr = &machine.cpu.gpr;
+            assert_eq!(
+                (gpr[9] as u32).wrapping_sub(gpr[8] as u32),
+                3,
+                "{write:08x}"
+            );
+            assert_eq!(pending_stall(&machine), 0);
+
+            let mut mixed = stall_probe(CACHED_CODE, &program);
+            let report = mixed.run_integer_ir(RunRequest {
+                stop_at: None,
+                instruction_budget: count,
+                event_at: None,
+            });
+            assert_eq!(report.ir_retired, count);
+            assert_eq!(mixed.state_digest(), machine.state_digest());
+        }
+    }
+
+    #[test]
+    fn cop0_write_finishes_its_clock_before_timer_delivery_across_restore() {
+        let program = [
+            0,           // pay the cold line fill
+            0,           // align the write to an even tick
+            0x4088_3800, // mtc0 t0, $7
+            0x2409_0001, // addiu t1, zero, 1
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.cpu.gpr[8] = 0x1234;
+        assert_eq!(run_probe(&mut machine, 2).retired, 2);
+        let issue = machine.cpu.time.ticks();
+        assert_eq!(issue % 2, 0);
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.compare = cop0.count_offset.wrapping_add((issue / 2) as u32 + 1);
+        cop0.status |= 0x8001; // IM7 | IE
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        let cop0 = machine.cop0.as_ref().unwrap();
+        assert_eq!(cop0.write_latch, 0x1234);
+        let random = cop0.tlb.read_word(1);
+        assert_eq!(machine.cpu.time.ticks(), issue + 1);
+        let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        for restore in [false, true] {
+            if restore {
+                machine.restore(&saved);
+            }
+            assert_eq!(
+                run_probe(&mut machine, 1),
+                RunReport {
+                    exit: ExecutionExit::InterruptDelivered,
+                    retired: 0,
+                }
+            );
+            assert_eq!(machine.cpu.time.ticks(), issue + 2);
+            assert_eq!(machine.cop0.as_ref().unwrap().tlb.read_word(1), random);
+            assert_eq!(machine.cpu.gpr[9], 0);
+        }
+    }
+
+    #[test]
     fn count_sees_the_full_integer_multiply_and_divide_interlock() {
         // NEC table 3-12 gives the producer's total PClocks. Keep both
         // Count reads on the same phase and the entire probe on one line.
