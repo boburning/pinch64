@@ -105,8 +105,9 @@ cartridge bytes share the same choices. The profile file
 the 32 digest bytes and four connection bytes (0 Auto, 1 Connected,
 2 Empty, 3 Use profile). Version 1 inherits all accessories. Version 2
 appends four Pak bytes (0 No Pak, 1 Controller Pak, 2 Rumble Pak,
-3 Use profile). Version 3 adds 4 for Auto. The player writes version 3 only
-while at least one Pak is set to Auto. Clearing the last Pak override
+3 Use profile). Version 3 adds 4 for Auto. Version 4 adds 6–9 for
+profile cards 1–4. Code 5 is reserved. The player writes the earliest
+version that can express the choices. Clearing the last Pak override
 writes version 1 again.
 A damaged, mismatched or unsupported file stays untouched. The game uses
 Home settings and **Controllers…** shows a warning. Close the player and
@@ -414,10 +415,22 @@ To change a Pak during play, open **Paks…** in Pause. Remove the current
 Pak, resume so the game can see the empty slot, then pause again to insert
 the next one. Choose any free card by number. For example, removing card 1
 from controller 1 lets you insert it on controller 4. Saves and copies still
-use `controller-1.mpk`. On launch each Controller Pak uses the card with
-the same number as its port. If the game is communicating with the controller, resume
-briefly before trying again. Changes last only for this session. Game setup
-still controls the next launch. Resolve save errors before changing Paks.
+use `controller-1.mpk`. If the game is communicating with the controller,
+resume briefly before trying again. Resolve save errors before changing Paks.
+
+Swaps last for this session. To keep a different numbered card on this
+port for this game, choose **Use card N next launch** after inserting it.
+The card needs a saved 32 KiB file in the profile. This remembers the
+slot, so replacing the file changes what the game sees. To clear the choice,
+click **Card N** for this port in **Controllers… → Next launch of this game**.
+Home overrides still take priority. A plain Controller Pak selection uses
+the card with the same number as its port.
+
+If two active ports request one card or an explicitly chosen card is missing,
+the game won’t start. Restore the missing file or choose **No Pak** for the
+affected port on Home. Open paused, correct the choices in **Controllers…**,
+then return Home and clear the overrides before reopening.
+
 The Paks panel shows free blocks and note slots on an installed card
 when its standard one-bank directory and allocation tables agree. A game
 needs both a slot and enough blocks to create a note. Check the displayed

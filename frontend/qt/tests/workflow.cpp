@@ -141,6 +141,7 @@ private slots:
     void playPauseAndReturn();
     void declaredExpansionPak();
     void titlePorts();
+    void titleCardBinding();
     void unsupportedSetupPaks();
     void refuseUnmatchedSave_data();
     void refuseUnmatchedSave();
@@ -471,6 +472,111 @@ void Workflow::titlePorts()
     QCOMPARE(inherited.installedPaks()[1], PlayerModel::NoPak);
     inherited.endSession();
     QTRY_COMPARE(inherited.phase(), PlayerModel::Home);
+    QVERIFY(card.open(QIODevice::ReadOnly));
+    QCOMPARE(card.readAll(), original);
+}
+
+void Workflow::titleCardBinding()
+{
+    constexpr int Card2Preference = 7;
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+    const QDir paks(profile.filePath(QStringLiteral("paks")));
+    QVERIFY(QDir().mkpath(paks.path()));
+    const auto cardName = QStringLiteral("controller-2.mpk");
+    const auto cardPath = paks.filePath(cardName);
+    QFile card(cardPath);
+    const QByteArray original(32 * 1024, char(0x5a));
+    QVERIFY(card.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(card.write(original), original.size());
+    card.close();
+
+    {
+        PlayerModel player(profile.path(), {});
+        QVERIFY(player.ready());
+        player.setRequestedPak(0, PlayerModel::NoPak);
+        player.saveSetup();
+        player.openPaused(fixture);
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+        QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
+        QVERIFY(!player.saveGamePort(0, Card2Preference, true).isEmpty());
+        QCOMPARE(player.gamePaks().first(), UseProfile);
+        player.changePak(0, PlayerModel::ControllerPak, 1);
+        QTRY_COMPARE(player.cards().first(), 2);
+        QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
+        QVERIFY(!player.saveGamePort(0, 5, true).isEmpty());
+        QVERIFY(player.saveGamePort(0, Card2Preference, true).isEmpty());
+        QCOMPARE(player.gamePaks().first(), Card2Preference);
+        QCOMPARE(player.cards().first(), 2);
+        QCOMPARE(player.guestTicks(), qulonglong(0));
+        player.endSession();
+        QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    }
+
+    {
+        PlayerModel player(profile.path(), {});
+        QVERIFY(player.ready());
+        QCOMPARE(player.requestedPaks().first(), PlayerModel::NoPak);
+        QCOMPARE(player.sessionPaks(), 0u);
+
+        player.setRequestedPak(0, PlayerModel::NoPak);
+        player.openPaused(fixture);
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+        QCOMPARE(player.gamePaks().first(), Card2Preference);
+        QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
+        QCOMPARE(player.cards().first(), 0);
+        player.endSession();
+        QTRY_COMPARE(player.phase(), PlayerModel::Home);
+        QVERIFY(player.clearControllerOverrides());
+
+        // Home Controller Pak on port 2 would claim card 2 as well.
+        player.setPresence(1, PlayerModel::Connected);
+        player.setRequestedPak(1, PlayerModel::ControllerPak);
+        player.openPaused(fixture);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        QCOMPARE(player.phase(), PlayerModel::Home);
+        QVERIFY(!player.problem().isEmpty());
+        auto report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
+        QCOMPARE(report.value("failure_category").toString(), QStringLiteral("card_conflict"));
+        QVERIFY(player.clearControllerOverrides());
+
+        const auto movedCard = profile.filePath(QStringLiteral("moved.mpk"));
+        QVERIFY(QFile::rename(cardPath, movedCard));
+        player.openPaused(fixture);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        QCOMPARE(player.phase(), PlayerModel::Home);
+        QVERIFY(!player.problem().isEmpty());
+        report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
+        QCOMPARE(report.value("failure_category").toString(), QStringLiteral("missing_card"));
+        QVERIFY(!QFile::exists(cardPath));
+        QVERIFY(QFile::rename(movedCard, cardPath));
+
+        player.openPaused(fixture);
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+        QCOMPARE(player.gamePaks().first(), Card2Preference);
+        QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
+        QCOMPARE(player.cards().first(), 2);
+        QCOMPARE(player.guestTicks(), qulonglong(0));
+        QVERIFY(player.saveGamePort(0, UseProfile, true).isEmpty());
+        QCOMPARE(player.gamePaks().first(), UseProfile);
+        QCOMPARE(player.cards().first(), 2);
+        player.endSession();
+        QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    }
+
+    PlayerModel inherited(profile.path(), {});
+    QVERIFY(inherited.ready());
+    inherited.openPaused(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(inherited.phase(), PlayerModel::Paused, 15000);
+    QCOMPARE(inherited.gamePaks().first(), UseProfile);
+    QCOMPARE(inherited.installedPaks().first(), PlayerModel::NoPak);
+    QCOMPARE(inherited.cards().first(), 0);
+    inherited.endSession();
+    QTRY_COMPARE(inherited.phase(), PlayerModel::Home);
+    QCOMPARE(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files), QStringList{cardName});
     QVERIFY(card.open(QIODevice::ReadOnly));
     QCOMPARE(card.readAll(), original);
 }
@@ -1867,6 +1973,12 @@ void Workflow::openPausedAndCopySaves()
     QTRY_COMPARE(player.cards(), (QList<int>{2, 0, 0, 0}));
     QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
     QCOMPARE(player.guestTicks(), qulonglong(0));
+    auto *remember = visualItem(window->contentItem(), QStringLiteral("rememberCardPort1"));
+    QVERIFY(remember && remember->isVisible() && remember->isEnabled());
+    press(remember);
+    QTRY_COMPARE(player.gamePaks().first(), 7);
+    QTRY_VERIFY(!remember->isEnabled());
+    QCOMPARE(player.guestTicks(), qulonglong(0));
     press(closePaks);
     QTRY_VERIFY(visibleFocus(paksButton));
 
@@ -1907,6 +2019,8 @@ void Workflow::openPausedAndCopySaves()
     press(item(window, "returnButton"));
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
 
+    QVERIFY(player.clearControllerOverrides());
+
     // Dismissing a paused picker must allow the next ordinary open to play.
     press(openPaused);
     QTRY_VERIFY(pickerReady(window, picker));
@@ -1925,6 +2039,12 @@ void Workflow::openPausedAndCopySaves()
     pickerClosed(picker);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     QTRY_VERIFY_WITH_TIMEOUT(player.fields() > 0, 15000);
+    // The raw image shares the ZIP member's choice from the first guest write.
+    QCOMPARE(player.cards(), (QList<int>{2, 0, 0, 0}));
+    advancedCard[0x7fe0] = 0x2c;
+    QTRY_COMPARE_WITH_TIMEOUT(readBytes(card2Path), advancedCard, 15000);
+    QCOMPARE(readBytes(card1Path), card1);
+    QCOMPARE(readBytes(source.fileName()), card2);
 }
 
 void Workflow::restartGame()
