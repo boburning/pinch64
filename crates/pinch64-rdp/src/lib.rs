@@ -344,8 +344,10 @@ impl QueueLock {
     /// # Safety
     ///
     /// `lock` and `unlock` called with `handle` must lock and unlock the
-    /// frontend's queue for as long as any renderer created with this lock or
-    /// any image retained from it lives.
+    /// frontend's queue during construction, use and destruction of every
+    /// renderer created with this lock and every image retained from it.
+    /// They must also remain valid through destruction of any frontend
+    /// context on which the lock remains installed, even without a renderer.
     pub unsafe fn new(
         lock: unsafe extern "C" fn(*mut c_void),
         unlock: unsafe extern "C" fn(*mut c_void),
