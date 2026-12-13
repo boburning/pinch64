@@ -877,6 +877,14 @@ a load that consumes an earlier store, and verify misses or watchpoints
 return to ordinary execution before the load. Headless reports generated
 accesses in `byte_reads` and `byte_writes`.
 
+For a signed halfword copy, check aligned cached KSEG0 lines on both
+pointers. After LH and two scalar updates, both pointers advance by two.
+The ordinary branch slot stores at the previous destination on both
+outcomes. Check sign extension, big-endian bytes, forward overlap and a
+stop before the slot against stepped execution. Bound each entry by
+both line ends. Count generated accesses in `halfword_reads` and
+`halfword_writes`.
+
 For a single cached byte store with register-only work and an ordinary
 backedge, require exactly one pointer increment after the store. Recheck
 the destination hit at each line boundary. Exercise a changing low byte,
