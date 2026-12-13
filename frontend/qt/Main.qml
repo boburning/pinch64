@@ -362,17 +362,22 @@ ApplicationWindow {
         id: gamePicker
         objectName: "gamePicker"
         property bool startPaused: false
-        function choose(paused) {
+        property bool buffered: false
+        function choose(paused, useBuffer = false) {
+            buffered = useBuffer
             startPaused = paused
             open()
         }
-        title: startPaused ? qsTr("Open a game paused") : qsTr("Open an N64 game")
+        title: buffered ? qsTr("Open homebrew with buffered EEPROM")
+            : startPaused ? qsTr("Open a game paused") : qsTr("Open an N64 game")
         nameFilters: [qsTr("N64 games (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)"), qsTr("All files (*)")]
         onAccepted: {
-            if (startPaused)
-                player.openPaused(selectedFile)
+            if (buffered)
+                window.player.openBuffered(selectedFile)
+            else if (startPaused)
+                window.player.openPaused(selectedFile)
             else
-                player.openGame(selectedFile)
+                window.player.openGame(selectedFile)
             window.requestFocusRestore()
         }
         onVisibleChanged: if (!visible) window.requestFocusRestore()
@@ -825,7 +830,7 @@ ApplicationWindow {
             if (window.home && focused === createCardButton && setupMessage.visible)
                 window.revealScrollItem(homeView, setupMessage)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
-                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, openPausedButton, homeDiagnosticButton].includes(focused))
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, openPausedButton, openBufferedButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -1069,6 +1074,21 @@ ApplicationWindow {
                                     Accessible.announce(setupMessage.text, Accessible.Polite)
                                     Qt.callLater(window.revealScrollItem, homeView, setupMessage)
                                 }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.topMargin: Theme.space
+                                text: qsTr("For homebrew that needs consecutive EEPROM writes, open with buffering. Starts paused so you can copy saves first.")
+                                color: Theme.secondary
+                                wrapMode: Text.WordWrap
+                            }
+                            PlayerButton {
+                                id: openBufferedButton
+                                objectName: "openBufferedButton"
+                                text: qsTr("Open buffered…")
+                                Accessible.description: qsTr("For homebrew that needs consecutive EEPROM writes. Starts paused for this session only.")
+                                enabled: window.canOpen
+                                onClicked: gamePicker.choose(true, true)
                             }
                         }
                         Basic.Label {
@@ -1336,6 +1356,15 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.Paragraph
                     onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                }
+                Basic.Label {
+                    Layout.fillWidth: true
+                    objectName: "bufferedEepromNotice"
+                    visible: window.player.bufferedEeprom
+                    text: qsTr("Buffered EEPROM is on for this session. Writes finish without the usual delay. This uses the same save file. Copy saves before resuming to keep an earlier version.")
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
                 }
                 Basic.Label {
                     Layout.fillWidth: true

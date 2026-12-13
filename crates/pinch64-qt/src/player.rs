@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use pinch64_core::{
-    CartridgeImage, ControllerState, EepromActivity, SaveBoard, SaveDevice, SaveSource,
+    CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard, SaveDevice, SaveSource,
 };
 pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
@@ -132,6 +132,7 @@ pub(crate) enum Problem {
     MissingCard,
     CardConflict,
     UnreadableCardBinding,
+    BufferedEepromUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -211,6 +212,7 @@ pub(crate) struct View {
     eeprom_writes_accepted: u64,
     eeprom_writes_busy: u64,
     eeprom_reads_busy: u64,
+    buffered_eeprom: bool,
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
@@ -350,6 +352,7 @@ pub(crate) enum Action {
 
 pub(crate) struct OpenGame {
     start_paused: bool,
+    eeprom_mode: EepromMode,
     recovery: Option<PathBuf>,
     game: PathBuf,
     profile: PathBuf,
@@ -470,6 +473,7 @@ struct Output {
     save_blocked: bool,
     save_programming: bool,
     eeprom_activity: EepromActivity,
+    buffered_eeprom: bool,
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
@@ -744,9 +748,18 @@ impl Player {
         profile: PathBuf,
         recovery: Option<PathBuf>,
         start_paused: bool,
+        buffered: bool,
     ) -> bool {
+        if buffered && (recovery.is_some() || !start_paused) {
+            return false;
+        }
         self.request(Action::Open(OpenGame {
             start_paused,
+            eeprom_mode: if buffered {
+                EepromMode::Buffered
+            } else {
+                EepromMode::Timed
+            },
             recovery,
             game,
             profile,
@@ -1152,6 +1165,7 @@ impl Player {
                     eeprom_writes_accepted: output.eeprom_activity.writes_accepted,
                     eeprom_writes_busy: output.eeprom_activity.writes_busy,
                     eeprom_reads_busy: output.eeprom_activity.reads_busy,
+                    buffered_eeprom: output.buffered_eeprom,
                     conflicts: output.conflicts,
                     writes: output.writes,
                     save_digest: output.save_digest,
@@ -1694,9 +1708,13 @@ impl Active {
     ) -> Result<(Self, Option<GamePorts>, ExpansionPakUse), Problem> {
         // Resolve the selected, normalized image before opening progress.
         // Restart and restore retain the concrete machine.
+        if request.eeprom_mode == EepromMode::Buffered && !image.supports_buffered_eeprom() {
+            return Err(Problem::BufferedEepromUnavailable);
+        }
         let usage = ExpansionPakUse::for_image(&image);
         let hardware = LaunchHardware {
             expansion_pak: usage.resolve(request.expansion),
+            eeprom_mode: request.eeprom_mode,
             ..LaunchHardware::default()
         };
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
@@ -2092,6 +2110,8 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
                         output.expansion_active = session.session.hardware().expansion_pak;
+                        output.buffered_eeprom =
+                            session.session.hardware().eeprom_mode == EepromMode::Buffered;
                         output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
