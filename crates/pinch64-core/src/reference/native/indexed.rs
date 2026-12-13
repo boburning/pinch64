@@ -1,25 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A cached unsigned byte selects a signed word. Leave the store in the
-//! ordinary delay slot so each entry sees the effects of the last store.
+//! A cached unsigned byte selects a signed word. The byte can itself be
+//! selected by another cached byte at a masked coordinate. Preflight the
+//! entire chain on each entry, leaving the store in the ordinary delay slot.
 
 use super::*;
 use pinch64_native::LoopProgress;
 
 pub(super) struct Indexed {
-    source: usize,
+    source: Source,
     table: usize,
 }
 
 impl Indexed {
     pub(super) fn decode(
-        ops: Vec<IntegerOp>,
+        mut ops: Vec<IntegerOp>,
         condition: Expression,
         take_when_true: bool,
     ) -> Option<DecodedLoop> {
         use Operand::{Constant, Register};
-        let [byte, advance, scale, add, word, update, slot]: [IntegerOp; 7] =
-            ops.try_into().ok()?;
+        let slot = ops.pop()?;
+        let last_load = ops
+            .iter()
+            .rposition(|op| matches!(op.0, Action::Load { .. }))?;
+        let updates = ops.split_off(last_load + 1);
+        if !matches!(updates.len(), 1 | 2) {
+            return None;
+        }
+        let [byte, advance, scale, add, word]: [IntegerOp; 5] =
+            ops.split_off(ops.len().checked_sub(5)?).try_into().ok()?;
         let Action::Load {
             output: temp,
             base: Register(source),
@@ -44,13 +53,7 @@ impl Indexed {
         else {
             return None;
         };
-        let Action::Write {
-            output: address,
-            expression: Expression::Binary(Binary::WordAdd, Register(table), Register(offset)),
-        } = add.0
-        else {
-            return None;
-        };
+        let table = address_base(add, temp)?;
         let Action::Load {
             output,
             base: Register(base),
@@ -61,19 +64,10 @@ impl Indexed {
         else {
             return None;
         };
-        let Action::Write {
-            output: last,
-            expression,
-        } = update.0
-        else {
-            return None;
-        };
-        // Only the first pointer advance intervenes between the two reads.
-        // It must neither observe nor clobber the temporary or table base.
+        // The pointer update must not read the temporary or change
+        // the word table base before the final lookup.
         if temp == 0
-            || [scaled, index, address, offset, output, base]
-                .iter()
-                .any(|&r| r != temp)
+            || [scaled, index, output, base].iter().any(|&r| r != temp)
             || pointer != input
             || pointer == temp
             || table == temp
@@ -82,32 +76,50 @@ impl Indexed {
         {
             return None;
         }
-        // The index, scaled offset and address are overwritten by LW.
-        // Preflight both reads before the first register write and pass
-        // the selected big-endian word through the existing line ABI.
+        let mut operations = Vec::new();
+        let source = if ops.is_empty() {
+            Source::Direct(source)
+        } else {
+            if source != temp {
+                return None;
+            }
+            Source::Mapped(Box::new(Mapping::decode(
+                ops,
+                temp,
+                table,
+                &mut operations,
+            )?))
+        };
+        // All writes to the temporary are overwritten by LW. Keep every
+        // other register write in order, including both coordinate updates.
+        operations.push(Operation::Write {
+            output: pointer,
+            expression: lower_expression(step),
+        });
+        operations.push(Operation::LoadWord { output, offset: 0 });
+        for op in updates {
+            operations.push(register_write(op)?);
+        }
+        // The real slot runs at its guest PC after the native exit.
+        operations.push(Operation::Write {
+            output: 0,
+            expression: lower_expression(Expression::Value(Constant(0))),
+        });
         Some(DecodedLoop {
-            operations: vec![
-                Operation::Write {
-                    output: pointer,
-                    expression: lower_expression(step),
-                },
-                Operation::LoadWord { output, offset: 0 },
-                Operation::Write {
-                    output: last,
-                    expression: lower_expression(expression),
-                },
-                // The real slot runs at its guest PC after the native exit.
-                Operation::Write {
-                    output: 0,
-                    expression: lower_expression(Expression::Value(Constant(0))),
-                },
-            ],
+            operations,
             condition,
             take_when_true,
             annul_head_slot: false,
             data: RegionData::Indexed(Self { source, table }),
             side_exits: Vec::new(),
         })
+    }
+
+    pub(super) fn byte_reads(&self) -> u64 {
+        match self.source {
+            Source::Direct(_) => 1,
+            Source::Mapped(_) => 2,
+        }
     }
 
     pub(super) fn run(&self, machine: &mut Machine, code: &CompiledLoop) -> Option<LoopProgress> {
@@ -117,13 +129,24 @@ impl Indexed {
         }
         let layout = machine.rdram_map();
         let cache = machine.dcache.as_ref()?;
-        let src = VirtualAddress(machine.cpu.gpr[self.source]);
-        let byte = Machine::cached_kernel_physical(cop0, src, Access::Load)?;
-        layout.range(byte, 1)?;
-        let [index] = cache.hit(src, byte)?.read::<1>(byte);
+        let read = |src: VirtualAddress| {
+            let byte = Machine::cached_kernel_physical(cop0, src, Access::Load)?;
+            layout.range(byte, 1)?;
+            Some(cache.hit(src, byte)?.read::<1>(byte)[0])
+        };
+        let gpr = &machine.cpu.gpr;
+        let src = match &self.source {
+            Source::Direct(reg) => VirtualAddress(gpr[*reg]),
+            Source::Mapped(mapping) => {
+                let index = mapping.first.bits(gpr)
+                    | mapping.second.as_ref().map_or(0, |part| part.bits(gpr));
+                let byte = read(add(gpr[mapping.base], index))?;
+                add(gpr[mapping.map], u64::from(byte))
+            }
+        };
+        let index = read(src)?;
         // ADDU sign extends the wrapped low word even with a 64-bit base.
-        let table = machine.cpu.gpr[self.table] as i32;
-        let address = VirtualAddress(table.wrapping_add(i32::from(index) * 4) as u64);
+        let address = add(gpr[self.table], u64::from(index) * 4);
         let word = Machine::cached_kernel_physical(cop0, address, Access::Load)?;
         if !word.0.is_multiple_of(4) {
             return None;
@@ -133,4 +156,174 @@ impl Indexed {
         data[..4].copy_from_slice(&cache.hit(address, word)?.read::<4>(word));
         Some(code.run(&mut machine.cpu.gpr, &mut data, 0, NonZeroU32::MIN))
     }
+}
+
+fn add(base: u64, offset: u64) -> VirtualAddress {
+    VirtualAddress((base as i32).wrapping_add(offset as i32) as u64)
+}
+
+enum Source {
+    Direct(usize),
+    Mapped(Box<Mapping>),
+}
+
+struct Mapping {
+    first: Coordinate,
+    second: Option<Coordinate>,
+    base: usize,
+    map: usize,
+}
+
+struct Coordinate {
+    input: usize,
+    shift: u64,
+    mask: u64,
+}
+
+impl Coordinate {
+    fn decode(shift: &IntegerOp, mask: &IntegerOp) -> Option<(Self, usize)> {
+        use Operand::{Constant, Register};
+        let Action::Write {
+            output,
+            expression:
+                Expression::Binary(Binary::WordShiftRightArithmetic, Register(input), Constant(shift)),
+        } = shift.0
+        else {
+            return None;
+        };
+        let Action::Write {
+            output: result,
+            expression: Expression::Binary(Binary::And, Register(value), Constant(mask)),
+        } = mask.0
+        else {
+            return None;
+        };
+        (output == value && output == result).then_some((Self { input, shift, mask }, output))
+    }
+
+    fn bits(&self, gpr: &[u64; 32]) -> u64 {
+        ((gpr[self.input] as i64 >> (self.shift & 31)) as i32 as u64) & self.mask
+    }
+}
+
+pub(super) fn starts_lookup(ops: &[IntegerOp]) -> bool {
+    matches!(
+        ops[0].0,
+        Action::Write {
+            expression: Expression::Binary(Binary::WordShiftRightArithmetic, _, _),
+            ..
+        }
+    ) && ops.iter().any(|op| {
+        matches!(
+            op.0,
+            Action::Load {
+                width: DataWidth::Byte,
+                ..
+            }
+        )
+    })
+}
+
+fn register_write(op: IntegerOp) -> Option<Operation> {
+    let Action::Write { output, expression } = op.0 else {
+        return None;
+    };
+    Some(Operation::Write {
+        output,
+        expression: lower_expression(expression),
+    })
+}
+
+impl Mapping {
+    fn decode(
+        mut ops: Vec<IntegerOp>,
+        temp: usize,
+        table: usize,
+        writes: &mut Vec<Operation>,
+    ) -> Option<Self> {
+        use Operand::{Constant, Register};
+        let [start, byte, advance, lookup]: [IntegerOp; 4] =
+            ops.split_off(ops.len().checked_sub(4)?).try_into().ok()?;
+        let base = address_base(start, temp)?;
+        let map = address_base(lookup, temp)?;
+        let Action::Load {
+            output,
+            base: Register(input),
+            displacement: 0,
+            width: DataWidth::Byte,
+            unsigned: true,
+        } = byte.0
+        else {
+            return None;
+        };
+        let Action::Write {
+            output: pointer,
+            expression: step @ Expression::Binary(Binary::WordAdd, Register(old), Constant(_)),
+        } = advance.0
+        else {
+            return None;
+        };
+        // All reads use pre-entry bases. Neither an index nor an
+        // intervening pointer update may change a still-needed base.
+        if output != temp
+            || input != temp
+            || pointer != old
+            || [map, table, temp].contains(&pointer)
+            || [base, map, table].contains(&temp)
+        {
+            return None;
+        }
+        let (first, second) = if ops.len() == 2 {
+            let [shift, mask]: [_; 2] = ops.try_into().ok()?;
+            (Coordinate::decode(&shift, &mask)?, None)
+        } else {
+            let [shift, other, mask, bits, combine]: [_; 5] = ops.try_into().ok()?;
+            let (second, reg) = Coordinate::decode(&other, &bits)?;
+            let Action::Write {
+                output,
+                expression: Expression::Binary(Binary::Or, Register(left), Register(right)),
+            } = combine.0
+            else {
+                return None;
+            };
+            if output != temp
+                || left != temp
+                || right != reg
+                || second.input == temp
+                || [base, map, table, temp].contains(&reg)
+            {
+                return None;
+            }
+            // Only the second coordinate survives the final LW.
+            writes.push(register_write(other)?);
+            writes.push(register_write(bits)?);
+            (Coordinate::decode(&shift, &mask)?, Some(second))
+        };
+        let (first, reg) = first;
+        if reg != temp {
+            return None;
+        }
+        writes.push(Operation::Write {
+            output: pointer,
+            expression: lower_expression(step),
+        });
+        Some(Self {
+            first,
+            second,
+            base,
+            map,
+        })
+    }
+}
+
+fn address_base(op: IntegerOp, temp: usize) -> Option<usize> {
+    let Action::Write {
+        output,
+        expression:
+            Expression::Binary(Binary::WordAdd, Operand::Register(base), Operand::Register(index)),
+    } = op.0
+    else {
+        return None;
+    };
+    (output == temp && index == temp).then_some(base)
 }
