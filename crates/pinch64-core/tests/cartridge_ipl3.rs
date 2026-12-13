@@ -2680,6 +2680,93 @@ fn production_ipl3_keeps_the_first_eeprom_read_on_busy_retarget_and_retrigger() 
 }
 
 #[test]
+fn production_ipl3_charges_settled_pif_word_read_time() {
+    // The settled LW controls in Accu64's PIF read history bracket about
+    // 1,000 Count. Use 2,000 CPU ticks for the nominal warmed LW.
+    const READ_TICKS: u64 = 2_000;
+    const TAG: u32 = 0x1234_5678;
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_bfc0,
+        0x3529_07c0, // uncached PIF RAM
+        0x340a_2500, // source frame
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+        0x8d0b_0018, // wait for the upload
+        0x316b_0001,
+        0x1560_fffd,
+        0,
+        0xad00_0018, // ACK
+        0x340c_0bb8, // 3,000 iterations at three CPU ticks each
+        0x258c_ffff, // addiu t4,t4,-1
+        0x1580_fffe, // bnez t4, countdown
+        0,
+    ];
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    words.resize(words.len().next_multiple_of(8), 0);
+    words.extend([
+        0x8d10_0018, // lw s0, SI_STATUS also warms the instruction line
+        0x4011_4800, // mfc0 s1, Count
+        0,           // Count stamps include exactly two extra CPU ticks
+    ]);
+    let load = pc(words.len());
+    words.push(0x8d32_0004); // lw s2, 4(t1)
+    let loaded = pc(words.len());
+    words.push(0x4013_4800); // mfc0 s3, Count
+    let counted = pc(words.len());
+    words.extend([
+        0x0271_9823, // subu s3,s3,s1
+        0x8d14_0018, // lw s4, SI_STATUS
+    ]);
+    let end = pc(words.len());
+    words.resize(0x104 / 4, 0);
+    words.push(TAG);
+    words.resize(0x140 / 4, 0);
+
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let run_to = |machine: &mut Machine, pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+        report.retired
+    };
+    run_to(&mut machine, load);
+    let before = machine.observe_cpu();
+    assert_eq!(before.register(16), Some(0)); // SI idle and IRQ clear
+    let issued = before.time.ticks();
+    assert_eq!(run_to(&mut machine, loaded), 1);
+    assert_eq!(machine.observe_cpu().time.ticks(), issued + 1);
+    assert_eq!(machine.observe_cpu().register(18), Some(u64::from(TAG)));
+
+    let at = GuestTime::from_ticks(issued + READ_TICKS / 2);
+    let stall = machine.run(RunRequest {
+        stop_at: None,
+        event_at: Some(at),
+        instruction_budget: 1,
+    });
+    assert_eq!(stall.exit, ExecutionExit::EventDue { at });
+    assert_eq!(stall.retired, 0);
+    assert_eq!(machine.observe_cpu().pc, loaded);
+
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&machine.snapshot());
+    for current in [&mut machine, &mut restored] {
+        assert_eq!(run_to(current, counted), 1);
+        assert_eq!(current.observe_cpu().time.ticks(), issued + READ_TICKS + 1);
+        run_to(current, end);
+        let cpu = current.observe_cpu();
+        assert_eq!(cpu.register(19), Some(1_001)); // 1,000 Count for LW, 1 for the stamps' gap
+        assert_eq!(cpu.register(20), before.register(16));
+    }
+    assert_eq!(machine.state_digest(), restored.state_digest());
+}
+
+#[test]
 fn direct_pif_load_waits_for_the_controller_reply_without_publishing_dma_early() {
     use pinch64_core::ControllerState;
 

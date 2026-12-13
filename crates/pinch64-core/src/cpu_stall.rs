@@ -1,13 +1,16 @@
 //! Nominal VR4300 memory stall time for cold cartridge execution.
 //!
 //! Each cost is the ticks an access owes after the instruction's own tick.
-//! The values are the pinned CEN64 VR4300 model's interlock constants
+//! The base costs are the pinned CEN64 VR4300 model's interlock constants
 //! (`cycles_to_stall`); see the architecture guide's CPU clock section for
 //! their provenance and status.
 
 /// Base interlock for any uncached access (CEN64 `MEMORY_WORD_DELAY`).
 /// An idle ROM data read can take longer under the live PI domain timing.
 pub(crate) const UNCACHED_ACCESS: u32 = 38;
+/// Settled PIF RAM word load. Accu64's warmed probes take about
+/// 1,000 Count at two CPU ticks per Count, including the issue tick.
+pub(crate) const PIF_RAM_LOAD: u32 = 2_000 - 1;
 /// One instruction-cache line fill on a fetch miss (CEN64
 /// `ICACHE_ACCESS_DELAY`, 50 - 2).
 pub(crate) const INSTRUCTION_LINE_FILL: u32 = 48;

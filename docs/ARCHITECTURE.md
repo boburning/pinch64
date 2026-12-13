@@ -1749,6 +1749,10 @@ caches unchanged. Each iteration advances time by 42 ticks and Random
 by four retirements. A load spanning DMA completion still samples on
 issue and owes its remaining stall after the device event.
 
+For an uncached PIF RAM load, use 1,999 stall ticks instead of the base
+38, plus any wait for the current SI DMA. See
+[cartridge SI](#cartridge-si-eeprom-and-controller-pak) for the timing evidence.
+
 For an uncached CPU data read served by the ROM image on an idle PI,
 use the longer of the base 38 ticks and the programmed PI word transfer.
 Even a byte or halfword load reads two halfwords starting at the
@@ -3063,6 +3067,17 @@ to committed PIF RAM and the supplied bootstrap ROM word path. SI aligns
 to a word boundary before fetching, while PI starts its external read at
 a halfword boundary. See the
 [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses).
+A settled PIF RAM word load takes a nominal 1,000 Count, or 2,000 CPU
+ticks including issue. Accu64 measured
+[idle LW intervals](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L493-L521)
+of 979–1,051 Count across two NTSC SummerCart64 boots. A
+[second sequence](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L544-L570)
+saw 979–1,042 Count for settled reads. The same service time applies
+after waiting for an active DMA and to narrow loads through the word
+path. These are extrapolations. The model omits the longer intervals
+after recent writes and the dependence on the opening sequence.
+SI registers and supplied PIF ROM reads keep their prior costs.
+
 A direct read returns PIF RAM bytes without running Joybus, sampling input
 or raising a new SI interrupt. If a direct write is pending, RD4B sees the
 completed word as the existing two-tick WR4B reaches its retirement boundary.
