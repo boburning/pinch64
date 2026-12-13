@@ -66,6 +66,7 @@ pub struct RunOptions<'a> {
     pub native_cpu: bool,
     pub render: bool,
     pub rdp_draws: bool,
+    pub controller_polls: bool,
     pub memory: &'a [MemoryRange],
     pub vi_memory: Option<u32>,
     pub scanout: Option<&'a PathBuf>,
@@ -81,12 +82,19 @@ pub struct RunOptions<'a> {
     pub format: Format,
 }
 
+#[derive(serde::Serialize)]
+struct Poll {
+    guest_ticks: u64,
+    bytes: Box<[u8]>,
+}
+
 /// One field request's result. `ticks` is the machine's guest time afterwards.
 struct FieldRecord {
     outcome: &'static str,
     ticks: u64,
     scanout: Option<ScanoutDigest>,
     vi_memory: Option<Box<ViMemory>>,
+    polls: Option<Box<[Option<Poll>; 4]>>,
     #[cfg(feature = "rdp")]
     draws: Option<Box<pinch64_host::RdpDraws>>,
     audio: Option<AudioDigest>,
@@ -116,6 +124,9 @@ impl FieldRecord {
                 "incomplete": audio.incomplete,
             })),
         });
+        if let Some(polls) = &self.polls {
+            record["polls"] = serde_json::json!(polls);
+        }
         if let Some(vi) = &self.vi_memory {
             record["vi_memory"] = serde_json::json!({
                 "registers": vi.registers.map(hex32),
@@ -327,6 +338,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
     for index in 0..options.fields {
+        let poll_start = options
+            .controller_polls
+            .then(|| session.machine().observe_cpu().time.ticks());
         let ports = script.as_ref().map_or_else(
             || [Some(ControllerState::default()), None, None, None],
             |script| script.ports_at(u64::from(index)),
@@ -400,7 +414,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 ("halted", None)
             }
         };
+        // Poll history survives disconnects. Include only RD64B issues
+        // from this request, as in desktop control's per-field report.
+        let polls = poll_start.map(|start| {
+            Box::new(std::array::from_fn(|port| {
+                let (time, bytes) = session.machine().last_cartridge_poll(port)?;
+                (time.ticks() >= start).then(|| Poll {
+                    guest_ticks: time.ticks(),
+                    bytes: bytes.into(),
+                })
+            }))
+        });
         fields.push(FieldRecord {
+            polls,
             outcome,
             ticks,
             scanout: digest,
@@ -517,6 +543,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         " scanout {}x{} {}",
                         scanout.width, scanout.height, scanout.rgb_sha256
                     );
+                }
+                if let Some(polls) = &field.polls {
+                    line += &format!(" polls {}", serde_json::json!(polls));
                 }
                 if let Some(vi) = &field.vi_memory {
                     line += &format!(
