@@ -1090,6 +1090,53 @@ fn sram_with(word: u32) -> Vec<u8> {
 }
 
 #[test]
+fn save_output_distinguishes_a_pending_flash_erase_from_committed_bytes() {
+    let scratch = Scratch::new("busy-flash");
+    let mut code = video();
+    code.push(0x3c08_a801); // FlashRAM command port
+    code.extend(store(0, 0x3c00_0000)); // chip erase
+    code.extend(store(0, 0x7800_0000)); // confirm
+    code.extend(IDLE);
+    let mut rom = image(&code, &[]);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x50");
+    let rom = scratch.file("erase.z64", &rom);
+    let seed = vec![0x31; 128 * 1024];
+    let input = scratch.file("seed.sav", &seed);
+    // The 300 ms erase spans about 18 NTSC fields. Exporting the board
+    // before completion must neither finish it nor hide the pending work.
+    for (fields, busy, expected) in [
+        ("4", true, seed.clone()),
+        ("26", false, vec![0xff; seed.len()]),
+    ] {
+        let path = scratch.0.join(format!("{fields}.sav"));
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                fields,
+                "--save",
+                input.to_str().unwrap(),
+                "--save-out",
+                path.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        assert_eq!(json["save_written"], true);
+        assert_eq!(json["save"]["busy"], busy);
+        assert_eq!(json["save"]["final_sha256"], sha256_hex(&expected).as_str());
+        assert!(std::fs::read(path).unwrap() == expected);
+    }
+    assert!(std::fs::read(input).unwrap() == seed);
+    let text = pinch64(&["cartridge", "run", "--fields", "4", rom.to_str().unwrap()]);
+    assert!(text.status.success());
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .contains("Save operation unfinished")
+    );
+}
+
+#[test]
 fn the_save_board_is_reported_and_carried_through_files() {
     let scratch = Scratch::new("save");
     let rom = scratch.file("counter.z64", &sram_counter_image());
@@ -1101,6 +1148,7 @@ fn the_save_board_is_reported_and_carried_through_files() {
     assert!(output.status.success(), "{json}");
     let save = &json["save"];
     assert_eq!(save["kind"], "sram");
+    assert_eq!(save["busy"], false);
     assert_eq!(save["bytes"], SRAM_BYTES);
     assert_eq!(save["initial_sha256"], sha256_hex(&sram_with(!0)).as_str());
     assert_eq!(save["final_sha256"], sha256_hex(&sram_with(0)).as_str());

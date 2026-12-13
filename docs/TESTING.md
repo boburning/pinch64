@@ -574,6 +574,13 @@ is drained each request, it does not fill across requests. Like the scanout
 digest, the PCM digest is a regression observation of Pinch64's AI model,
 unless a test derives the expected PCM from the guest's own data.
 
+Check `save.busy` before treating a save export as completed guest progress.
+It is true if an accepted EEPROM write or FlashRAM operation is still pending
+after the last request. Text output flags that case too. A successful
+`--save-out` writes only committed bytes, even when `busy` is true. The run
+does not wait for programming or include it in the raw file. A false value
+does not establish that the game issued every intended write.
+
 The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
 a range that is not observable guest memory (its `sha256` is `null`),
@@ -628,8 +635,8 @@ instruction for a CPU stop, the exception vector being re-entered for
 halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
 `state_digest`, `expansion_pak`, `save` (`null` for an image without a
 recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
-changed}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover the
-board's committed bytes at boot and after the last request), `save_written`,
+changed, busy}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover
+the board's committed bytes at boot and after the last request), `save_written`,
 and with `--is-viewer`, `is_viewer`. Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
