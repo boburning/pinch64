@@ -501,9 +501,9 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   patch counts those passes (a host TMEM upload, which allocates none, is
   not counted). After a budget of passes since the last rotation (the shim
   sets 512), `flush_queues` submits the open command buffer and calls
-  `next_frame_context` itself, after the pass and before the next command.
-  So a rotation moves no pass boundary, and where it happens depends only
-  on the command stream. `begin_frame_context` restarts the count. The
+  `next_frame_context` itself, after the pass and before later work joins
+  a pass. A rotation lands only on a pass boundary that exists anyway, so it
+  never changes output. `begin_frame_context` restarts the count. The
   patch changes no shader or command semantics. Remove it when the selected
   upstream export bounds per-context allocation itself.
 - **Texture-load tile state.** The build applies

@@ -50,7 +50,7 @@
 +
 +	// Each pass allocates descriptor sets in the current frame context, and
 +	// only a rotation recycles them. Rotating here, after a pass and before
-+	// the next command, moves no pass boundary. The frame context waits for
++	// later work joins a pass, moves no pass boundary. The frame context waits for
 +	// every requested command buffer, so submit this thread's first.
 +	const uint64_t budget = render_pass_budget.load(std::memory_order_relaxed);
 +	if (budget && passes_in_frame_context.fetch_add(1, std::memory_order_relaxed) + 1 >= budget)
