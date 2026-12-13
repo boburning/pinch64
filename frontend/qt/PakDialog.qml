@@ -88,7 +88,7 @@ Dialog {
                 pakDialog.revealScrollItem(portsScroll.viewport, button)
             }
         }
-        readonly property var buttons: [nextNote, rememberCard, removeButton, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
+        readonly property var buttons: [nextNote, removeButton, rememberCard, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
         Layout.fillWidth: true
         spacing: Theme.space
 
@@ -145,6 +145,14 @@ Dialog {
                     note.Accessible.announce(note.text, Accessible.Polite)
                 }
             }
+            PakAction {
+                id: removeButton
+                objectName: "removePak" + (port + 1)
+                port: portSection.index
+                choice: PlayerModel.NoPak
+                visible: portSection.installed !== PlayerModel.NoPak
+                text: qsTr("Remove Pak")
+            }
             PlayerButton {
                 id: rememberCard
                 objectName: "rememberCardPort" + (portSection.index + 1)
@@ -164,14 +172,6 @@ Dialog {
                         ? qsTr("Saved. Choose Game setup → Clear port overrides on Home to use this choice.")
                         : qsTr("Saved for this game. Check the other ports in Controllers before reopening. Each card can be used only once."))
                 }
-            }
-            PakAction {
-                id: removeButton
-                objectName: "removePak" + (port + 1)
-                port: portSection.index
-                choice: PlayerModel.NoPak
-                visible: portSection.installed !== PlayerModel.NoPak
-                text: qsTr("Remove Pak")
             }
             CardAction { id: firstCard; port: portSection.index; card: 0 }
             CardAction { id: secondCard; port: portSection.index; card: 1 }
