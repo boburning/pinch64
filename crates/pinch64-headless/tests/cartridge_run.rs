@@ -293,6 +293,64 @@ fn vi_memory_follows_each_field_origin_without_a_renderer() {
 }
 
 #[test]
+fn cpu_exceptions_report_delivery_in_each_field_request() {
+    let mut code = video();
+    code.extend([
+        0x3c09_2000, // lui t1, CU1
+        0x4089_6000, // mtc0 t1, Status: enable COP1, use the normal vector
+        0x3c08_a000, // lui t0, uncached RDRAM
+    ]);
+    // The general exception handler clears FCSR and enters an idle loop.
+    let handler = [0x44c0_f800, IDLE[0], IDLE[1]]; // ctc1 zero, FCSR; idle
+    for (index, word) in handler.into_iter().enumerate() {
+        code.extend(store(0x180 + 4 * index as u32, word));
+    }
+    code.extend([
+        0x3409_0001, // ori t1, zero, 1 (round toward zero)
+        0x44c9_f800, // ctc1 t1, FCSR
+        0x0000_000c, // syscall at payload word 51
+    ]);
+
+    let scratch = Scratch::new("cpu-exceptions");
+    let rom = scratch.file("syscall.z64", &image(&code, &[]));
+    let (output, mut observed) = run_json(&rom, &["--fields", "2", "--cpu-exceptions"]);
+    assert!(output.status.success(), "{observed}");
+    let fields = observed["fields"].as_array_mut().unwrap();
+    assert_eq!(fields.len(), 2);
+    for field in fields.iter() {
+        assert_eq!(field["outcome"], "field");
+    }
+    let first_request = fields[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("cpu_exceptions")
+        .unwrap();
+    assert_eq!(first_request["count"], 1);
+    let first = &first_request["first"];
+    let exception_ticks = first["guest_ticks"].as_u64().unwrap();
+    assert!((1..fields[0]["ticks"].as_u64().unwrap()).contains(&exception_ticks));
+    // The IPL3 enters at 0x8000_0400. SYSCALL is outside a delay slot, so EPC
+    // is the address of the word itself (0x8000_0400 + 51 * 4).
+    assert_eq!(first["epc"], "ffffffff800004cc");
+    let cause = u32::try_from(first["cause"].as_u64().unwrap()).unwrap();
+    assert_eq!(cause & 0x8000_007c, 8 << 2); // BD clear, ExcCode 8 (Syscall)
+    assert_eq!(first["fcsr"], 1);
+
+    let second_request = fields[1]
+        .as_object_mut()
+        .unwrap()
+        .remove("cpu_exceptions")
+        .unwrap();
+    assert_eq!(
+        second_request,
+        serde_json::json!({"count": 0, "first": null})
+    );
+    let (output, baseline) = run_json(&rom, &["--fields", "2"]);
+    assert!(output.status.success(), "{baseline}");
+    assert_eq!(observed, baseline);
+}
+
+#[test]
 fn rdp_work_without_a_renderer_halts_and_fails() {
     let scratch = Scratch::new("halt");
     let rom = scratch.file("rect.z64", &rectangle_image());

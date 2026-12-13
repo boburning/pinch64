@@ -113,6 +113,9 @@ enum CartridgeAction {
         /// Report the last connected Joybus poll per port in each request.
         #[arg(long)]
         controller_polls: bool,
+        /// Count synchronous guest CPU exceptions and show the first per request.
+        #[arg(long)]
+        cpu_exceptions: bool,
         /// After the last request, report the SHA-256 of this guest physical
         /// range, written PHYSICAL:LENGTH (hexadecimal with 0x, or decimal).
         /// RDRAM is read as devices see it: dirty CPU data-cache lines are
@@ -275,6 +278,7 @@ fn main() -> ExitCode {
                     render,
                     rdp_draws,
                     controller_polls,
+                    cpu_exceptions,
                     memory,
                     vi_memory,
                     scanout,
@@ -293,6 +297,7 @@ fn main() -> ExitCode {
                     render,
                     rdp_draws,
                     controller_polls,
+                    cpu_exceptions,
                     memory: &memory,
                     vi_memory,
                     scanout: scanout.as_ref(),

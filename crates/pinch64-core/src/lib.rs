@@ -60,7 +60,10 @@ pub use m1::{
     GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange,
     PakChangeError, SnapshotError, VideoError, VideoFrame,
 };
-pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
+pub use machine::{
+    CpuObservation, DelaySlot, ExceptionRegisters, GuestTime, Machine, PhysicalAddress,
+    VirtualAddress,
+};
 #[cfg(feature = "rdp-output-window")]
 pub use reference::RdpDrawProgress;
 

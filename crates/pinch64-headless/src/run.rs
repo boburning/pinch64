@@ -67,6 +67,7 @@ pub struct RunOptions<'a> {
     pub render: bool,
     pub rdp_draws: bool,
     pub controller_polls: bool,
+    pub cpu_exceptions: bool,
     pub memory: &'a [MemoryRange],
     pub vi_memory: Option<u32>,
     pub scanout: Option<&'a PathBuf>,
@@ -88,12 +89,33 @@ struct Poll {
     bytes: Box<[u8]>,
 }
 
+#[derive(Default)]
+struct Exceptions {
+    count: u64,
+    first: Option<pinch64_core::ExceptionRegisters>,
+}
+
+impl Exceptions {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "count": self.count,
+            "first": self.first.map(|regs| serde_json::json!({
+                "guest_ticks": regs.time.ticks(),
+                "epc": format!("{:016x}", regs.epc.0),
+                "cause": regs.cause,
+                "fcsr": regs.fcsr,
+            })),
+        })
+    }
+}
+
 /// One field request's result. `ticks` is the machine's guest time afterwards.
 struct FieldRecord {
     outcome: &'static str,
     ticks: u64,
     scanout: Option<ScanoutDigest>,
     vi_memory: Option<Box<ViMemory>>,
+    exceptions: Option<Box<Exceptions>>,
     polls: Option<Box<[Option<Poll>; 4]>>,
     #[cfg(feature = "rdp")]
     draws: Option<Box<pinch64_host::RdpDraws>>,
@@ -124,6 +146,9 @@ impl FieldRecord {
                 "incomplete": audio.incomplete,
             })),
         });
+        if let Some(exceptions) = &self.exceptions {
+            record["cpu_exceptions"] = exceptions.json();
+        }
         if let Some(polls) = &self.polls {
             record["polls"] = serde_json::json!(polls);
         }
@@ -345,14 +370,22 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             || [Some(ControllerState::default()), None, None, None],
             |script| script.ports_at(u64::from(index)),
         );
+        let mut exceptions = Exceptions::default();
+        let mut record = |registers| {
+            exceptions.count += 1;
+            exceptions.first.get_or_insert(registers);
+        };
+        let observe = options
+            .cpu_exceptions
+            .then_some(&mut record as &mut dyn FnMut(_));
         #[cfg(feature = "native-cpu")]
         let outcome = if let Some(cpu) = &mut native {
-            session.run_native_field_with_ports(ports, cpu)
+            session.run_native_field_observing_exceptions(ports, cpu, observe)
         } else {
-            session.run_field_with_ports(ports)
+            session.run_field_observing_exceptions(ports, observe)
         };
         #[cfg(not(feature = "native-cpu"))]
-        let outcome = session.run_field_with_ports(ports);
+        let outcome = session.run_field_observing_exceptions(ports, observe);
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
         let audio = batches.last().map(|last| {
@@ -426,6 +459,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }))
         });
         fields.push(FieldRecord {
+            exceptions: options.cpu_exceptions.then(|| Box::new(exceptions)),
             polls,
             outcome,
             ticks,
@@ -543,6 +577,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         " scanout {}x{} {}",
                         scanout.width, scanout.height, scanout.rgb_sha256
                     );
+                }
+                if let Some(exceptions) = &field.exceptions {
+                    line += &format!(" cpu_exceptions {}", exceptions.json());
                 }
                 if let Some(polls) = &field.polls {
                     line += &format!(" polls {}", serde_json::json!(polls));

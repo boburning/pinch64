@@ -510,6 +510,17 @@ the same request are omitted. A reply alone does not establish that the
 game read it from memory or acted on it. The flag leaves guest execution
 unchanged and the fields are absent by default.
 
+If fields continue but gameplay stops, use `--cpu-exceptions` to check
+whether control reached a guest handler. Each request then includes
+`cpu_exceptions` with a `count` of synchronous CPU exception deliveries
+and `first` (null when zero). The first sample gives `guest_ticks` at
+delivery and the architectural `epc` (16 hexadecimal digits), `cause` and
+`fcsr` (unsigned decimal) before the handler runs. Cause bits 6–2 give the
+exception code. EPC can identify the branch for a delay-slot fault or
+retain an earlier address on nested delivery. Interrupts are excluded.
+A guest can handle exceptions normally, so delivery alone does not
+establish a failure or change the command's exit status.
+
 To investigate a dark or frozen scanout, add `--vi-memory LENGTH` (a positive
 byte count in decimal or `0x` hex). For example, `--vi-memory 307200` follows
 a 640 × 240 RGBA5551 buffer when the guest switches between its two addresses.
