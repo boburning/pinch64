@@ -1484,9 +1484,19 @@ fn unserialize(state: &[u8]) -> bool {
 fn a_state_rebuilds_the_renderer_on_the_frontend_device() {
     let mut instance = Instance::new();
     let core = Core::load(Some(1), true);
+    // The frontend accepted hardware rendering but has no device yet.
+    // SAFETY: the core is loaded and the buffer has the reported size.
+    unsafe {
+        let mut buffer = vec![0xaa; retro_serialize_size()];
+        assert!(!retro_serialize(buffer.as_mut_ptr().cast(), buffer.len()));
+        assert!(buffer.iter().all(|&byte| byte == 0xaa));
+    }
     instance.negotiate();
     context_reset();
-    core.run(4);
+    let early = serialize();
+    let first = core.run(4);
+    assert!(unserialize(&early));
+    assert_eq!(core.run(4), first);
     let state = serialize();
     let expected = core.run(4);
     assert!(

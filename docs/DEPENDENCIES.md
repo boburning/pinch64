@@ -489,7 +489,8 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   staged with LF line endings for Windows Git checkouts. The pinned API has
   no way to carry the RDP primitive index, VI frame index and previous blank
   flag across a rebuild. The patch exposes those values through the command
-  processor after draining the ring and excluding its idle callback. It changes no shader or
+  processor after draining the ring and then taking the command-processing lock.
+  It changes no shader or
   command semantics. Reassess it on each renderer pin update and remove it
   when the selected upstream export can restore equivalent continuation.
 - **Queued render-pass boundary.** The build applies
@@ -502,6 +503,33 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   mappings still wait for every queued pass. Review the patch on a pin
   update and remove it when the selected upstream API offers the same
   boundary.
+- **Command ring idle wait.** The staged
+  [command ring patch](../crates/pinch64-rdp/native/command-ring-wait.patch)
+  waits for queued work, including the shutdown sentinel. The pinned
+  worker otherwise injects a `MetaIdle` after 500 microseconds, which can
+  end a pass mid-list. When color and depth alias, a later depth read can
+  then see different RDRAM depending on host scheduling
+  ([#835](https://github.com/boburning/pinch64/issues/835)). Open passes
+  may stay buffered longer. Explicit synchronization, pass limits and
+  submission of already completed passes remain in place. The
+  [delayed alias test](../crates/pinch64-rdp/tests/pass_budget.rs)
+  distinguishes waiting from an intentional pass boundary. Recheck on
+  each pin update and remove when host idle time cannot end a pass.
+- **Render-pass budget.** The build applies
+  [`render-pass-count.patch`](../crates/pinch64-rdp/native/render-pass-count.patch)
+  to the staged export after the readback patches. Each render pass
+  `flush_queues` submits allocates descriptor sets in the current Granite
+  frame context, which only a rotation recycles. A guest can submit
+  thousands of short passes between scanouts, and lavapipe crashed in
+  descriptor-set allocation when one context collected them (#773). The
+  patch counts those passes (a host TMEM upload, which allocates none, is
+  not counted). After a budget of passes since the last rotation (the shim
+  sets 512), `flush_queues` submits the open command buffer and calls
+  `next_frame_context` itself, after the pass and before later work joins
+  a pass. A rotation lands only on a pass boundary that exists anyway, so it
+  never changes output. `begin_frame_context` restarts the count. The
+  patch changes no shader or command semantics. Remove it when the selected
+  upstream export bounds per-context allocation itself.
 - **Texture-load tile state.** The build applies
   [`texture-load-tile-state.patch`](../crates/pinch64-rdp/native/texture-load-tile-state.patch)
   to the staged `rdp_renderer.cpp`. It records the tile bounds before texture
@@ -773,7 +801,12 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   accepted and dropped, and the shim rejects any opcode below 0x08. Destruction
   idles the device before RDRAM is freed. Each scanout ends a Granite frame
   context (`begin_frame_context`). A cartridge request that publishes RDP effects
-  and returns without a field also rotates the context without scanning out.
+  and returns without a field also rotates the context without scanning out,
+  and so does the host after 256 publications without a scanout. The
+  renderer also rotates after 512 render passes since the last rotation (see
+  the render-pass budget above), even inside one capture. The budget is
+  meant to stay above what ordinary fields submit, so that frame contexts do
+  not start per pass. That is not yet measured on real games.
   In normal execution, rotation lets Granite recycle command pools and staging
   memory and destroy released objects. The shim calls `Device::wait_idle` during
   destruction to retire the remaining resources.

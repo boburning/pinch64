@@ -12,10 +12,12 @@
 
 use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
+
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
-    ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError, IsViewerAttachError,
-    IsViewerOutput, Machine, Snapshot, SnapshotError,
+    ExceptionRegisters, ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError,
+    IsViewerAttachError, IsViewerOutput, Machine, Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -214,8 +216,23 @@ pub struct CartridgeSnapshot {
 /// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
 /// Expansion Pak, bit 1 IS-Viewer), a renderer byte (0 none, 1 three
 /// little-endian continuation words follow), the length of the core's
-/// snapshot bytes as a little-endian u64, and those bytes.
-const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v1\0";
+/// snapshot bytes as a little-endian u64, SHA-256 of this header and the
+/// core snapshot's 4-byte CRC-32 trailer, then the core bytes including that
+/// trailer.
+const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v3\0";
+
+// Bind the continuation to the same checkpoint without hashing RDRAM
+// twice. The core validates the trailer against its own body on decode.
+fn header_digest(header: &[u8], machine: &[u8]) -> Option<[u8; 32]> {
+    let trailer = machine.last_chunk::<4>()?;
+    Some(
+        Sha256::new()
+            .chain_update(header)
+            .chain_update(trailer)
+            .finalize()
+            .into(),
+    )
+}
 
 impl CartridgeSnapshot {
     /// Persistent bytes for this checkpoint. They name the cartridge image,
@@ -235,6 +252,9 @@ impl CartridgeSnapshot {
         }
         let machine = self.machine.to_bytes();
         bytes.extend_from_slice(&(machine.len() as u64).to_le_bytes());
+        let digest =
+            header_digest(&bytes, &machine).expect("core snapshots carry a CRC-32 trailer");
+        bytes.extend_from_slice(&digest);
         bytes.extend_from_slice(&machine);
         bytes
     }
@@ -282,11 +302,17 @@ impl CartridgeSnapshot {
         let (length, rest) = rest
             .split_first_chunk::<8>()
             .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        let header = &bytes[..bytes.len() - rest.len()];
+        let (digest, rest) = rest
+            .split_first_chunk::<32>()
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
         let (machine, padding) = usize::try_from(u64::from_le_bytes(*length))
             .ok()
             .and_then(|length| rest.split_at_checked(length))
             .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
-        if padding.iter().any(|&byte| byte != 0) {
+        if header_digest(header, machine).as_ref() != Some(digest)
+            || padding.iter().any(|&byte| byte != 0)
+        {
             return Err(RestoreError::State(SnapshotError::InvalidState));
         }
         let machine =
@@ -787,7 +813,17 @@ impl CartridgeSession {
     /// Run a field with explicit occupancy on all four cartridge ports.
     /// Paks stay with their logical ports through a disconnect.
     pub fn run_field_with_ports(&mut self, ports: [Option<ControllerState>; 4]) -> CartridgeField {
-        self.run_field_with_cpu::<true>(ports, Machine::run_to_field)
+        self.run_field_observing_exceptions(ports, None)
+    }
+
+    /// Like [Self::run_field_with_ports], optionally reporting each synchronous
+    /// CPU exception after delivery, before executing the guest handler.
+    pub fn run_field_observing_exceptions(
+        &mut self,
+        ports: [Option<ControllerState>; 4],
+        observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
+    ) -> CartridgeField {
+        self.run_field_with_cpu::<true>(ports, observe, Machine::run_to_field)
     }
 
     /// Run the ordinary cartridge field with a caller-owned native CPU engine.
@@ -797,7 +833,18 @@ impl CartridgeSession {
         ports: [Option<ControllerState>; 4],
         engine: &mut pinch64_core::NativeCpu,
     ) -> CartridgeField {
-        self.run_field_with_cpu::<false>(ports, |machine, budget| {
+        self.run_native_field_observing_exceptions(ports, engine, None)
+    }
+
+    /// Native engine counterpart to [Self::run_field_observing_exceptions].
+    #[cfg(feature = "native-cpu")]
+    pub fn run_native_field_observing_exceptions(
+        &mut self,
+        ports: [Option<ControllerState>; 4],
+        engine: &mut pinch64_core::NativeCpu,
+        observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
+    ) -> CartridgeField {
+        self.run_field_with_cpu::<false>(ports, observe, |machine, budget| {
             machine.run_native_to_vi_field(budget, engine)
         })
     }
@@ -805,6 +852,7 @@ impl CartridgeSession {
     fn run_field_with_cpu<const EXTEND_DRAWS: bool>(
         &mut self,
         ports: [Option<ControllerState>; 4],
+        mut observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
         mut run: impl FnMut(&mut Machine, u64) -> Option<pinch64_core::RunReport>,
     ) -> CartridgeField {
         if let Some(halt) = &self.halted {
@@ -851,6 +899,15 @@ impl CartridgeSession {
                 | ExecutionExit::SoftwareExceptionDelivered { .. }
                 | ExecutionExit::ReservedInstructionDelivered { .. }
                 | ExecutionExit::TlbFaultDelivered { .. } => {
+                    if !matches!(report.exit, ExecutionExit::InterruptDelivered)
+                        && let Some(observer) = &mut observe
+                    {
+                        observer(
+                            self.machine
+                                .exception_registers()
+                                .expect("cartridge has CP0"),
+                        );
+                    }
                     if std::mem::take(&mut retired_since_delivery) {
                         continue;
                     }

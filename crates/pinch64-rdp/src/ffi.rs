@@ -181,6 +181,12 @@ unsafe extern "C" {
         capable: *mut u32,
         copied: *mut u64,
     ) -> i32;
+    pub(crate) fn p64_rdp_set_pass_budget(rdp: *mut Rdp, passes: u64) -> i32;
+    pub(crate) fn p64_rdp_pass_budget_stats(
+        rdp: *const Rdp,
+        passes: *mut u64,
+        rotations: *mut u64,
+    ) -> i32;
     pub(crate) fn p64_rdp_read_continuation(rdp: *mut Rdp, out: *mut crate::Continuation) -> i32;
     pub(crate) fn p64_rdp_set_continuation(rdp: *mut Rdp, state: *const crate::Continuation)
     -> i32;

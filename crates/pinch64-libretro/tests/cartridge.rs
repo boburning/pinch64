@@ -738,11 +738,21 @@ static INSTANCE: Mutex<()> = Mutex::new(());
 /// the centre pixel (XRGB8888).
 static FRAMES: Mutex<Vec<(c_uint, c_uint, bool, u32)>> = Mutex::new(Vec::new());
 /// `None` means the frontend does not support this environment command.
+static STATE_CONTEXT: Mutex<Option<c_uint>> = Mutex::new(None);
 static AUDIO_VIDEO_ENABLE: Mutex<Option<c_int>> = Mutex::new(None);
 static AUDIO_VIDEO_QUERIES: Mutex<usize> = Mutex::new(0);
 
 unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
     match command {
+        // RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT
+        65608 => {
+            let Some(context) = *STATE_CONTEXT.lock().unwrap() else {
+                return false;
+            };
+            // SAFETY: the core supplies writable retro_savestate_context storage.
+            unsafe { *data.cast::<c_uint>() = context };
+            true
+        }
         ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION => {
             let mut messages = MESSAGES.lock().unwrap();
             let Some(messages) = messages.as_mut() else {
@@ -1059,6 +1069,7 @@ impl Core {
         *HELD.lock().unwrap() = [0; 4];
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
         *EXPANSION_OPTION.lock().unwrap() = None;
+        *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
         *MESSAGES.lock().unwrap() = None;
@@ -1845,6 +1856,111 @@ fn record(core: &Core, runs: usize) -> (Vec<Frame>, Vec<[i16; 2]>) {
         FRAMES.lock().unwrap().clone(),
         AUDIO.lock().unwrap().clone(),
     )
+}
+
+#[test]
+fn refused_states_warn_once_on_visible_play() {
+    let rom = counter();
+    for (context, extended) in [(Some(0), true), (None, false)] {
+        let core = Core::load_with(&rom, || {
+            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+                version: Some(1),
+                accepts_extended: extended,
+                accepts_legacy: true,
+                ..MessageFrontend::default()
+            });
+            *STATE_CONTEXT.lock().unwrap() = context;
+        })
+        .unwrap();
+        let take = || std::mem::take(&mut MESSAGES.lock().unwrap().as_mut().unwrap().notifications);
+        assert!(!unserialize(&[0]));
+        assert!(!unserialize(&[1]));
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO);
+        core.run(1);
+        assert!(take().is_empty());
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
+        core.run(2);
+        let notices = take();
+        assert_eq!(notices.len(), if extended { 1 } else { 2 });
+        assert_eq!(notices[0].details, Some((2, 1, 0)));
+        if !extended {
+            assert!(notices[1].details.is_none());
+        }
+        assert!(
+            notices
+                .iter()
+                .all(|n| n.text.contains("state was not loaded"))
+        );
+        for speculative in 1..=4 {
+            *STATE_CONTEXT.lock().unwrap() = Some(speculative);
+            assert!(!unserialize(&[0]));
+        }
+        core.run(1);
+        assert!(take().is_empty());
+        *STATE_CONTEXT.lock().unwrap() = context;
+        assert!(!unserialize(&[0]));
+        // SAFETY: this test holds the loaded core's turn.
+        unsafe { retro_unload_game() };
+        assert!(core.load_content(None, &rom));
+        core.run(1);
+        assert!(take().is_empty());
+    }
+}
+
+#[test]
+fn states_before_first_run_capture_frontend_sram_without_consuming_it() {
+    let rom = counter();
+    let mut core = Core::load(&rom).unwrap();
+    core.set_first_word(41);
+    core.save_ram()[PAK_COUNTER] = 55;
+    let before = serialize();
+    assert_eq!(core.first_word(), 41);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 55);
+    // A frontend can prepare state buffers before finishing the SRAM load.
+    core.set_first_word(70);
+    core.save_ram()[PAK_COUNTER] = 88;
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 71);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 88);
+    assert!(unserialize(&before));
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 42);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 55);
+
+    drop(core);
+    let mut fresh = Core::load(&rom).unwrap();
+    fresh.set_first_word(23);
+    fresh.reset();
+    let reset = serialize();
+    fresh.run(RUNS);
+    assert_eq!(fresh.first_word(), 24);
+    assert!(unserialize(&reset));
+    fresh.run(RUNS);
+    assert_eq!(fresh.first_word(), 24);
+}
+
+#[test]
+fn only_a_successful_pre_run_restore_supersedes_frontend_memory() {
+    let rom = counter();
+    for accepted in [false, true] {
+        let mut core = Core::load(&rom).unwrap();
+        core.set_first_word(41);
+        core.save_ram()[PAK_COUNTER] = 55;
+        let mut state = serialize();
+        if !accepted {
+            state[0] ^= 1;
+        }
+        assert_eq!(unserialize(&state), accepted);
+
+        // The frontend finishes loading its files before the first field.
+        core.set_first_word(70);
+        core.save_ram()[PAK_COUNTER] = 88;
+        core.run(RUNS);
+        assert_eq!(
+            (core.first_word(), core.save_ram()[PAK_COUNTER]),
+            if accepted { (42, 55) } else { (71, 88) }
+        );
+    }
 }
 
 /// A cartridge state (#13) restores the machine, its save and, with `rdp`,

@@ -2534,8 +2534,8 @@ bytes are tag `pinch64/snapshot/v2` plus a zero byte; the SHA-256 of the
 core crate's Rust sources and enabled features, computed by its build script;
 the cartridge image and PIF ROM SHA-256s, each after a presence byte; the
 payload length (LE u64); the payload; and a CRC-32 (IEEE, LE) of all
-preceding bytes. The payload is serialized in place after the header, so
-encoding copies the state once.
+preceding bytes, which only has to detect damage and stays cheap enough to
+encode every frame. The payload is serialized in place after the header.
 The payload is every snapshot field in Serde's derived layout, encoded by
 Postcard, except the shared ROM, the PIF ROM, Transfer Pak Game Boy ROMs (named
 by their digests), the AI's memoized sample deadline, the RI chip decode and
@@ -2553,9 +2553,14 @@ trusted to come from this build's encoder: the trailer detects damage, not
 crafted bytes. The RI chip decode is derived again after decoding and the TLB's
 recent lookups start empty, so a state cannot carry a cache that disagrees with
 its source; an RI chain of another size than the restoring machine's is
-refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own
-tag, launch hardware and renderer continuation, and accepts trailing zero
-padding for libretro buffers. Its tag changes when that envelope or the
+refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own v3 tag,
+launch hardware, optional renderer continuation and core byte length. A
+separate SHA-256 covers that header through the length followed by the core
+snapshot's 4-byte CRC-32 trailer. This binds the renderer continuation to the
+same machine checkpoint without hashing RAM twice. A change to the core
+trailer format also requires revisiting this envelope. The decoder refuses
+earlier envelopes and accepts trailing zero padding for libretro buffers. Its
+tag changes when that envelope or the
 continuation's meaning changes, which the core fingerprint does not cover.
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
