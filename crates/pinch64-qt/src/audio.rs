@@ -19,6 +19,7 @@ struct Queue {
     frames: VecDeque<[i16; 2]>,
     reset: bool,
     active: bool,
+    short_since_delivery: bool,
     last_request: usize,
     pulls: PullHealth,
 }
@@ -38,6 +39,7 @@ impl Default for AudioBuffer {
                 frames: VecDeque::with_capacity(Sound::MAX_QUEUE as usize),
                 reset: false,
                 active: false,
+                short_since_delivery: false,
                 last_request: 0,
                 pulls: PullHealth::default(),
             }),
@@ -64,6 +66,7 @@ impl AudioBuffer {
             queue.reset = true;
         }
         queue.active = false;
+        queue.short_since_delivery = false;
         queue.last_request = 0;
         self.low.store(false, Ordering::Relaxed);
         queue.pulls
@@ -85,6 +88,7 @@ impl AudioBuffer {
             return;
         }
         queue.last_request = requested;
+        queue.short_since_delivery |= supplied < requested;
         let low = queue.frames.len() < requested;
         queue.pulls.requests += 1;
         queue.pulls.low_after_pull += u64::from(low);
@@ -121,7 +125,7 @@ pub(crate) struct AudioHealth {
 }
 
 /// Worker-owned rate conversion and buffering. Reuse the diagnostic's
-/// queue targets, steering and restart behavior with a callback-owned device.
+/// queue targets and steering. Callback demand determines when to restart.
 pub(crate) struct Mixer {
     resampler: Resampler,
     output: Vec<[i16; 2]>,
@@ -180,7 +184,9 @@ impl Mixer {
             };
             let plan = QueuePlan::new(Some(queued), self.started, steering);
             self.output.clear();
-            self.output.resize(plan.silence as usize, [0, 0]);
+            if !self.started {
+                self.output.resize(plan.silence as usize, [0, 0]);
+            }
             self.resampler.process(batch, plan.ratio, &mut self.output);
             let mut queue = buffer.queue.lock().unwrap();
             if queue.reset || !buffer.available() {
@@ -188,6 +194,13 @@ impl Mixer {
                 self.health.unavailable_batches += 1;
                 self.guest_silent();
                 continue;
+            }
+            // Unlike an SDL stream, this queue contains only playable PCM.
+            // A full pull can drain it exactly. Prime again only if the
+            // callback missed frames, including during this conversion.
+            if std::mem::take(&mut queue.short_since_delivery) {
+                debug_assert!(queue.frames.is_empty());
+                queue.frames.resize(Sound::TARGET_QUEUE as usize, [0, 0]);
             }
             let frames = &mut queue.frames;
             // The device may have taken more frames during conversion.
