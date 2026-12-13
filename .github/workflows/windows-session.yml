@@ -45,3 +45,7 @@ jobs:
         run: >-
           cargo test --locked -p pinch64-desktop --features native-cpu
           --test cartridge --test control
+      - name: Exercise overlapping SDL save writers
+        run: >-
+          cargo test --locked -p pinch64-desktop --features native-cpu
+          --bin pinch64-desktop overlapping_save_writers_preserve_the_first_publication

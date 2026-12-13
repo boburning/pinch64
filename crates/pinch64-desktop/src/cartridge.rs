@@ -1687,6 +1687,50 @@ mod tests {
         assert_eq!(file.stream_position().unwrap(), 0);
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn overlapping_save_writers_preserve_the_first_publication() {
+        let dir = std::env::temp_dir().join(format!("pinch64-save-writers-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+
+        for (name, baseline) in [("missing.sav", None), ("existing.sav", Some(b"boot"))] {
+            let path = dir.join(name);
+            if let Some(bytes) = baseline {
+                std::fs::write(&path, bytes).unwrap();
+            }
+            let session = || {
+                SaveFile::new(
+                    "save",
+                    "save",
+                    "--save",
+                    Some(&path),
+                    baseline.map(|bytes| bytes.to_vec()),
+                    None,
+                )
+            };
+            let (mut first, mut second) = (session(), session());
+            let target = first.target(&path).unwrap();
+            assert_eq!(target.path, path);
+            assert!(target.matches_baseline);
+
+            let error = second.sync(Some(b"next"), false).unwrap_err();
+            assert!(error.contains("cannot lock destination"), "{name}: {error}");
+            assert!(second.diverted.is_none());
+
+            write_state(&target.path, b"kept").unwrap();
+            drop(target);
+            let conflict = path.with_added_extension("conflict");
+            assert!(!conflict.exists());
+
+            second.sync(Some(b"next"), false).unwrap();
+            assert_eq!(second.diverted.as_deref(), Some(conflict.as_path()));
+            assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+            assert_eq!(std::fs::read(&conflict).unwrap(), b"next");
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn failed_last_port_write_blocks_f7_until_the_same_card_is_saved() {
         let image = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
