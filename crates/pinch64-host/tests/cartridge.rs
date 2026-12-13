@@ -696,6 +696,13 @@ fn restoring_a_snapshot_replays_the_same_fields() {
             Some(RestoreError::State(SnapshotError::Incompatible))
         );
     }
+    // The header checksum covers the core's CRC-32 trailer, the last 4 bytes.
+    let mut trailer = bytes.clone();
+    *trailer.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        CartridgeSnapshot::from_bytes(&trailer, &other).err(),
+        Some(RestoreError::State(SnapshotError::InvalidState))
+    );
     let mut damaged = bytes.clone();
     damaged[40] ^= 1;
     assert_eq!(
