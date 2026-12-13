@@ -424,6 +424,15 @@ impl GameBoyCartridge {
         self.battery.then_some(&*self.ram)
     }
 
+    /// A running timer can differ by less than a second even when the save
+    /// files match. Require the full timer at the same guest tick, including
+    /// its anchor and latch state. Mapper selection is guest execution state.
+    pub(crate) fn same_progress(&self, other: &Self, same_tick: bool) -> bool {
+        self.save() == other.save()
+            && self.clock == other.clock
+            && (self.clock.is_none() || same_tick)
+    }
+
     /// The cartridge lost power or its reset line was asserted: the mapper
     /// registers return to their power-on values. RAM keeps its contents.
     pub(super) fn reset(&mut self) {
