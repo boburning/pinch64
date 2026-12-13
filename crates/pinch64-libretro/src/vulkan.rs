@@ -35,6 +35,7 @@ use pinch64_host::{
     FrontendContext, FrontendNegotiation, QueueLock, RdpDevice, RetainedImage, ScanoutImage,
 };
 
+use crate::frontend::EnvironmentRegistration;
 use crate::sys;
 use crate::sys_vulkan as vk;
 
@@ -255,10 +256,8 @@ pub(crate) fn show(video: sys::retro_video_refresh_t, shown: &Shown) {
     }
 }
 
-/// Ask for the frontend's Vulkan context at load, if it can negotiate the
-/// device. Returns whether it agreed; the renderer then arrives at
-/// [`context_reset`].
-pub(crate) fn request(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) -> bool {
+fn supported_interface(registration: EnvironmentRegistration) -> Option<&'static Negotiation> {
+    let environment = registration.callback()?;
     let mut support = sys::retro_hw_render_context_negotiation_interface {
         interface_type: NEGOTIATION.0.interface_type,
         interface_version: 0,
@@ -272,12 +271,25 @@ pub(crate) fn request(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> 
     };
     // Frontends older than the query support version 1 with the context.
     if answered && support.interface_version == 0 {
-        return false;
-    }
-    let negotiation = if answered && support.interface_version >= 2 {
-        &NEGOTIATION_V2
+        None
+    } else if answered && support.interface_version >= 2 {
+        Some(&NEGOTIATION_V2)
     } else {
-        &NEGOTIATION
+        Some(&NEGOTIATION)
+    }
+}
+
+/// Ask for the frontend's Vulkan context at load, if it can negotiate the
+/// device. Returns whether it agreed; the renderer then arrives at
+/// [`context_reset`].
+pub(crate) fn request() -> bool {
+    let initial = EnvironmentRegistration::current();
+    let Some(negotiation) = supported_interface(initial) else {
+        return false;
+    };
+    // A replacement during the query has not agreed to this exchange.
+    let Some(environment) = initial.callback() else {
+        return false;
     };
     let mut callback = sys::retro_hw_render_callback {
         context_type: sys::retro_hw_context_type_RETRO_HW_CONTEXT_VULKAN,
@@ -293,21 +305,37 @@ pub(crate) fn request(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> 
         context_destroy: Some(context_destroy),
         debug_context: false,
     };
-    // SAFETY: valid structures for the duration of each call; the frontend
-    // keeps only the static negotiation interface.
-    unsafe {
+    // SAFETY: a valid hardware callback structure for the duration of the call.
+    let accepted = unsafe {
         environment(
             sys::RETRO_ENVIRONMENT_SET_HW_RENDER,
             (&raw mut callback).cast(),
-        ) && {
-            // The context is set even if this is refused; see the module notes.
+        )
+    };
+    if !accepted {
+        return false;
+    }
+
+    // SET_HW_RENDER commits us to hardware frames even if the frontend
+    // withdraws its callback. A replacement needs its own version query.
+    let active = EnvironmentRegistration::current();
+    let offer = if active == initial {
+        Some(negotiation)
+    } else {
+        supported_interface(active)
+    };
+    if let Some(negotiation) = offer
+        && let Some(environment) = active.callback()
+    {
+        // SAFETY: the frontend keeps only the static negotiation interface.
+        unsafe {
             environment(
                 sys::RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE,
                 (&raw const negotiation.0).cast_mut().cast(),
             );
-            true
         }
     }
+    true
 }
 
 /// Pass no new frame: before the first image, or without a device to show one.
