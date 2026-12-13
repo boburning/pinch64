@@ -176,7 +176,7 @@ def build_env(source, target, epoch, environ=os.environ):
                 del env[key]
         env.update(CC="clang-cl", CXX="clang-cl")
         c_maps = ["/clang:" + flag for flag in c_maps]
-        rust_maps.extend(["-Clinker=lld-link", "-Clink-arg=/Brepro"])
+        rust_maps.extend(["-Clinker=lld-link", "-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"])
     env.update(
         LC_ALL="C",
         CARGO_HOME=str(cargo_home),
@@ -398,7 +398,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         "files": dict(sorted(files.items())),
     }
     if WINDOWS:
-        manifest["rustflags"] += ", lld-link /Brepro"
+        manifest["rustflags"] += ", lld-link /Brepro /DEBUG:NONE"
         manifest["c_flags"] += ", /EHsc for C++"
         manifest["msvc_tools"] = env.get("VCTOOLSVERSION", "unavailable")
         manifest["windows_sdk"] = env.get("WINDOWSSDKVERSION", "unavailable")
@@ -481,9 +481,18 @@ def main():
         with tempfile.TemporaryDirectory(prefix="pinch64-package-verify-") as tmp:
             other = Path(tmp).resolve()
             (other / "out").mkdir()
-            _, second, _ = package(
+            other_zip, second, other_manifest = package(
                 repo, commit, epoch, other / "elsewhere/b", other / "out"
             )
+            if second != digest:
+                report(other_zip, second, other_manifest)
+                with zipfile.ZipFile(out) as first, zipfile.ZipFile(other_zip) as last:
+                    for name in first.namelist():
+                        a, b = first.read(name), last.read(name)
+                        if a != b:
+                            print(name, len(a), len(b))
+                            print("offsets", [i for i,(x,y) in enumerate(zip(a,b)) if x!=y][:40])
+                            print("build path offsets", [a.find(s) for s in [b"pinch64-package-", b".pdb", b"RSDS"]])
         if second != digest:
             raise Failure(f"not reproducible: second build sha256 {second}")
         print("verified: a second build in other directories is byte-identical")
