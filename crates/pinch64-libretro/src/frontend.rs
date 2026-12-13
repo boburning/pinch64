@@ -889,6 +889,8 @@ struct Frontend {
     reported_audio_gap: bool,
     /// A guest halt was reported; cleared when reset or a state load resumes.
     reported_halt: bool,
+    /// Coalesce refused state loads until the next video-enabled run.
+    state_refused: bool,
 }
 
 static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
@@ -901,6 +903,7 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     retired: Vec::new(),
     reported_audio_gap: false,
     reported_halt: false,
+    state_refused: false,
 });
 
 /// Keep region queries and every AV announcement on the same boot profile.
@@ -1249,6 +1252,7 @@ pub unsafe extern "C" fn retro_deinit() {
 fn unload(state: &mut Frontend) -> [Option<bool>; PORTS] {
     ANNOUNCED_FPS.store(0, Ordering::Relaxed);
     ANNOUNCED_PAL.store(false, Ordering::Relaxed);
+    state.state_refused = false;
     match state.content.take() {
         Some(Content::Cartridge(cartridge)) => {
             cartridge.motors.map(|mut motor| motor.request(false))
@@ -1391,7 +1395,7 @@ pub unsafe extern "C" fn retro_run() {
     // Whether frames go to the frontend's Vulkan device (#33).
     #[cfg_attr(not(feature = "rdp"), allow(unused_mut))]
     let mut hardware = false;
-    let (audio, audio_gap, halted, fresh, rumble) = {
+    let (audio, audio_gap, halted, fresh, rumble, refused) = {
         let mut guard = frontend();
         let state = &mut *guard;
         // A halted guest keeps presenting its last frame until reset (or, for
@@ -1494,7 +1498,8 @@ pub unsafe extern "C" fn retro_run() {
         state.reported_halt |= halt.is_some();
         let audio_gap = audio.as_ref().is_some_and(|batch| batch.incomplete)
             && !std::mem::replace(&mut state.reported_audio_gap, true);
-        (audio, audio_gap, halt, fresh, rumble)
+        let refused = outputs & VIDEO != 0 && std::mem::take(&mut state.state_refused);
+        (audio, audio_gap, halt, fresh, rumble, refused)
     };
 
     set_rumbles(callbacks.rumble, rumble);
@@ -1546,6 +1551,16 @@ pub unsafe extern "C" fn retro_run() {
     };
     if let Some(batch) = audio.filter(|_| outputs & AUDIO != 0) {
         submit_audio(&callbacks, &batch);
+    }
+    // A frontend can announce a successful file read before asking the
+    // core to load it. Request the correction outside the load callback
+    // and after any driver restart.
+    if refused && let Some(environment) = callbacks.environment {
+        display_warning(
+            environment,
+            c"Pinch64: a save state was not loaded.",
+            sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
+        );
     }
     // On the frontend's device, an image stays undelivered while video is
     // declined; the latest is passed at the next enabled run, else the image
@@ -2179,6 +2194,22 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
             true
         }
         Err(error) => {
+            let environment = callbacks().environment;
+            if let Some(query) = environment {
+                let mut context = sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL;
+                // SAFETY: no locks held. The frontend can write one context
+                // for this call. Older frontends may decline the query.
+                let known = unsafe {
+                    query(
+                        sys::RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT,
+                        (&raw mut context).cast(),
+                    )
+                };
+                if !known || context == sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL
+                {
+                    frontend().state_refused = true;
+                }
+            }
             warn_text(&format!("Pinch64: the state was not loaded: {error}\n"));
             false
         }
@@ -2403,6 +2434,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             let max = (cfg!(feature = "rdp") && matches!(content, Content::Cartridge(_)))
                 .then_some((MAX_WIDTH as u16, CARTRIDGE_MAX_HEIGHT));
             state.content = Some(content);
+            state.state_refused = false;
             state.reported_audio_gap = false;
             state.reported_halt = false;
             state.release_frames();
