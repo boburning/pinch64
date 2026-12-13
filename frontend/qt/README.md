@@ -230,6 +230,11 @@ renderer and ordinary cartridge save.
 It accepts a single pending operation and publishes completion at a session
 boundary. A save failure keeps the session open for retry. The first profile
 layout stores ordinary save bytes under `saves/<canonical-image-sha256>.sav`.
+On Unix, before creating a cartridge save, clock file or card, the player
+flushes the profile directory to record the `saves` or `paks` entry. It then
+flushes the file before publication and the media directory afterwards.
+This check starts at the profile. It does not cover the profile’s own entry
+in its parent directory or guarantee survival of device failure.
 This early layout is subject to M4-03's protection and compatibility work
 before public release.
 
