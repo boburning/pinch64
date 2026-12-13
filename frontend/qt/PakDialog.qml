@@ -168,9 +168,9 @@ Dialog {
                 onClicked: {
                     closeButton.forceActiveFocus(Qt.TabFocusReason)
                     const error = pakDialog.player.saveGamePort(portSection.index, code, true)
-                    pakDialog.assignmentFeedback = error || ((pakDialog.player.sessionPaks & (1 << portSection.index)) !== 0
+                    pakDialog.assignmentFeedback = error || pakDialog.player.nextCardConflict || ((pakDialog.player.sessionPaks & (1 << portSection.index)) !== 0
                         ? qsTr("Saved. Choose Game setup → Clear port overrides on Home to use this choice.")
-                        : qsTr("Saved for this game. Check the other ports in Controllers before reopening. Each card can be used only once."))
+                        : qsTr("Saved for the next launch of this game."))
                 }
             }
             CardAction { id: firstCard; port: portSection.index; card: 0 }
@@ -257,7 +257,7 @@ Dialog {
             Layout.rightMargin: pakDialog.rightPadding
             visible: text.length > 0
             text: pakDialog.player.pending === PlayerModel.ChangingPak ? qsTr("Changing Pak…")
-                : pakDialog.assignmentFeedback || pakDialog.player.pakFeedback
+                : pakDialog.assignmentFeedback || pakDialog.player.pakFeedback || pakDialog.player.nextCardConflict
             textFormat: Text.PlainText
             color: Theme.text
             wrapMode: Text.Wrap

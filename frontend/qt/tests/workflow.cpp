@@ -503,6 +503,7 @@ void Workflow::titleCardBinding()
         QVERIFY(player.ready());
         player.setRequestedPak(0, PlayerModel::NoPak);
         player.saveSetup();
+        QVERIFY(player.clearControllerOverrides());
         player.openPaused(fixture);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
         QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
@@ -524,6 +525,21 @@ void Workflow::titleCardBinding()
         QCOMPARE(player.gamePaks().first(), Card2Preference);
         QCOMPARE(player.cards().first(), 2);
         QCOMPARE(player.guestTicks(), qulonglong(0));
+
+        QVERIFY(player.nextCardConflict().isEmpty());
+        QVERIFY(player.saveGamePort(1, PlayerModel::Connected).isEmpty());
+        QVERIFY(player.saveGamePort(1, PlayerModel::ControllerPak, true).isEmpty());
+        const auto conflict = player.nextCardConflict();
+        QVERIFY2(conflict.contains(QStringLiteral("Card 2"), Qt::CaseInsensitive), qPrintable(conflict));
+        QVERIFY2(conflict.contains(QStringLiteral("controllers 1 and 2"), Qt::CaseInsensitive), qPrintable(conflict));
+        QCOMPARE(player.cards(), (QList<int>{2, 0, 0, 0}));
+        QCOMPARE(player.guestTicks(), qulonglong(0));
+        QVERIFY(player.saveGamePort(1, PlayerModel::Empty).isEmpty());
+        QVERIFY(player.nextCardConflict().isEmpty());
+        QCOMPARE(player.cards(), (QList<int>{2, 0, 0, 0}));
+        QCOMPARE(player.guestTicks(), qulonglong(0));
+        QVERIFY(player.saveGamePort(1, UseProfile, true).isEmpty());
+        QVERIFY(player.saveGamePort(1, UseProfile).isEmpty());
         player.endSession();
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
     }
@@ -540,6 +556,12 @@ void Workflow::titleCardBinding()
         QCOMPARE(player.gamePaks().first(), Card2Preference);
         QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
         QCOMPARE(player.cards().first(), 0);
+        // The Home override still wins when previewing the next launch.
+        QVERIFY(player.saveGamePort(1, PlayerModel::Connected).isEmpty());
+        QVERIFY(player.saveGamePort(1, PlayerModel::ControllerPak, true).isEmpty());
+        QVERIFY(player.nextCardConflict().isEmpty());
+        QVERIFY(player.saveGamePort(1, UseProfile, true).isEmpty());
+        QVERIFY(player.saveGamePort(1, UseProfile).isEmpty());
         player.endSession();
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
         QVERIFY(player.clearControllerOverrides());
@@ -560,6 +582,7 @@ void Workflow::titleCardBinding()
         player.openPaused(fixture);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
         QCOMPARE(player.cards(), (QList<int>{2, 0, 0, 0}));
+        QVERIFY(player.nextCardConflict().isEmpty());
         player.endSession();
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
         QVERIFY(player.clearControllerOverrides());
@@ -2026,6 +2049,8 @@ void Workflow::openPausedAndCopySaves()
     QVERIFY2(imported.startsWith(QStringLiteral("Copied to card 2.")), qPrintable(imported));
     QCOMPARE(readBytes(card2Path), card2);
     player.setRequestedPak(0, PlayerModel::ControllerPak);
+    player.saveSetup();
+    QVERIFY(player.clearControllerOverrides());
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
     engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
@@ -2093,9 +2118,15 @@ void Workflow::openPausedAndCopySaves()
     QCOMPARE(player.guestTicks(), qulonglong(0));
     auto *remember = visualItem(window->contentItem(), QStringLiteral("rememberCardPort1"));
     QVERIFY(remember && remember->isVisible() && remember->isEnabled());
+    QVERIFY(player.saveGamePort(1, PlayerModel::Connected).isEmpty());
+    QVERIFY(player.saveGamePort(1, PlayerModel::ControllerPak, true).isEmpty());
     press(remember);
     QTRY_COMPARE(player.gamePaks().first(), 7);
     QTRY_VERIFY(!remember->isEnabled());
+    QTRY_VERIFY(pakFeedback->isVisible()
+        && pakFeedback->property("text").toString().contains(QStringLiteral("controllers 1 and 2")));
+    QVERIFY(player.saveGamePort(1, UseProfile, true).isEmpty());
+    QVERIFY(player.saveGamePort(1, UseProfile).isEmpty());
     QCOMPARE(player.guestTicks(), qulonglong(0));
     press(closePaks);
     QTRY_VERIFY(visibleFocus(paksButton));

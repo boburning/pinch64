@@ -471,6 +471,12 @@ click **Card N** for this port in **Controllers… → Next launch of this game*
 Home overrides still take priority. A plain Controller Pak selection uses
 the card with the same number as its port.
 
+If a saved change would put one card on two controllers, Pause names
+the card and both controllers. In **Controllers…**, change one accessory
+or set an unused port to Empty. You can finish a swap in several steps.
+The check uses the current window’s Home overrides and leaves the running
+game alone. It does not check whether a card file will still be available.
+
 If two active ports request one card or an explicitly chosen card is missing,
 the game won’t start. Restore the missing file or choose **No accessory** for the
 affected port on Home. Open paused, correct the choices in **Controllers…**,

@@ -232,6 +232,7 @@ pub(crate) struct View {
     session_ports: u32,
     session_paks: u32,
     requested_paks: [u32; gamepad::PORTS],
+    next_card_conflict: [u8; 3],
     cards: [u8; gamepad::PORTS],
     free_pages: [u8; gamepad::PORTS],
     free_notes: [u8; gamepad::PORTS],
@@ -352,6 +353,63 @@ pub(crate) struct OpenGame {
     session_ports: u32,
     session_paks: u32,
     requested_paks: [PakPreference; gamepad::PORTS],
+}
+
+/// The effective next launch in this window. Live swaps and the
+/// running session's controller presence do not affect these choices.
+struct LaunchPorts {
+    presence: [Presence; gamepad::PORTS],
+    paks: [PakChoice; gamepad::PORTS],
+    assigned: [Option<usize>; gamepad::PORTS],
+}
+
+impl LaunchPorts {
+    fn resolve(
+        home_presence: [Presence; gamepad::PORTS],
+        session_ports: u32,
+        requested_paks: [PakPreference; gamepad::PORTS],
+        session_paks: u32,
+        game_ports: Option<GamePorts>,
+        automatic: [PakChoice; gamepad::PORTS],
+    ) -> Self {
+        let presence = std::array::from_fn(|port| {
+            Presence::resolve(
+                (session_ports & (1 << port) != 0).then_some(home_presence[port]),
+                game_ports.and_then(|settings| settings.presence[port]),
+                home_presence[port],
+            )
+        });
+        let mut assigned = [None; gamepad::PORTS];
+        // Retain the setup choice without locking a card for a port
+        // explicitly disabled for the whole session.
+        let paks = std::array::from_fn(|port| {
+            if presence[port] == Presence::Empty {
+                return PakChoice::NoPak;
+            }
+            let home = requested_paks[port];
+            let preference = if session_paks & (1 << port) != 0 {
+                home
+            } else {
+                let saved = game_ports.and_then(|settings| settings.paks[port]);
+                if let Some(card) = saved.and_then(GamePorts::card_index) {
+                    assigned[port] = Some(card);
+                    return PakChoice::Controller;
+                }
+                saved
+                    .and_then(|code| PakPreference::decode(u32::from(code)))
+                    .unwrap_or(home)
+            };
+            match preference {
+                PakPreference::Auto => automatic[port],
+                PakPreference::Manual(choice) => choice,
+            }
+        });
+        Self {
+            presence,
+            paks,
+            assigned,
+        }
+    }
 }
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
@@ -1014,6 +1072,21 @@ impl Player {
             } else {
                 output.active_presence
             };
+            let automatic = PakChoice::automatic(output.save_digest);
+            let next_card_conflict = if output.phase == Phase::Paused && output.game_ports.is_some()
+            {
+                let next = LaunchPorts::resolve(
+                    self.presence,
+                    self.session_ports,
+                    self.requested_paks,
+                    self.session_paks,
+                    output.game_ports,
+                    automatic,
+                );
+                Progress::card_conflict(next.paks, next.assigned)
+            } else {
+                None
+            };
             let frame = output.frame.take();
             (
                 View {
@@ -1061,7 +1134,8 @@ impl Player {
                             .presence
                             .map(|mode| mode.map_or(3, |mode| mode as u32))
                     }),
-                    auto_paks: PakChoice::automatic(output.save_digest).map(|choice| choice as u32),
+                    next_card_conflict: next_card_conflict.unwrap_or_default(),
+                    auto_paks: automatic.map(|choice| choice as u32),
                     game_paks: output.game_ports.map_or([5; gamepad::PORTS], |ports| {
                         ports.paks.map(|pak| pak.map_or(3, u32::from))
                     }),
@@ -1575,39 +1649,18 @@ impl Active {
             ..LaunchHardware::default()
         };
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
-        let automatic = PakChoice::automatic(image.sha256());
-        let presence = std::array::from_fn(|port| {
-            Presence::resolve(
-                (request.session_ports & (1 << port) != 0).then_some(request.presence[port]),
-                game_ports.and_then(|settings| settings.presence[port]),
-                request.presence[port],
-            )
-        });
-        let mut assigned = [None; gamepad::PORTS];
-        // Retain the setup choice without locking a card for a port
-        // explicitly disabled for the whole session.
-        let paks = std::array::from_fn(|port| {
-            if presence[port] == Presence::Empty {
-                return PakChoice::NoPak;
-            }
-            let home = request.requested_paks[port];
-            let preference = if request.session_paks & (1 << port) != 0 {
-                home
-            } else {
-                let saved = game_ports.and_then(|settings| settings.paks[port]);
-                if let Some(card) = saved.and_then(GamePorts::card_index) {
-                    assigned[port] = Some(card);
-                    return PakChoice::Controller;
-                }
-                saved
-                    .and_then(|code| PakPreference::decode(u32::from(code)))
-                    .unwrap_or(home)
-            };
-            match preference {
-                PakPreference::Auto => automatic[port],
-                PakPreference::Manual(choice) => choice,
-            }
-        });
+        let LaunchPorts {
+            presence,
+            paks,
+            assigned,
+        } = LaunchPorts::resolve(
+            request.presence,
+            request.session_ports,
+            request.requested_paks,
+            request.session_paks,
+            game_ports,
+            PakChoice::automatic(image.sha256()),
+        );
         // A damaged title file can hide a binding to a different card.
         // Never expose the profile card to guest writes by fallback alone.
         if game_ports.is_none()

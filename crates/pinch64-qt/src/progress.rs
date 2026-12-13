@@ -306,6 +306,24 @@ pub(crate) fn recover_cartridge(
 }
 
 impl Progress {
+    /// One-based card and controller numbers for the first duplicate.
+    pub(crate) fn card_conflict(
+        paks: [PakChoice; PORTS],
+        assigned: [Option<usize>; PORTS],
+    ) -> Option<[u8; 3]> {
+        let mut owners = [None; PORTS];
+        for (port, pak) in paks.iter().enumerate() {
+            if *pak == PakChoice::Controller {
+                let card = assigned[port].unwrap_or(port);
+                let number = port as u8 + 1;
+                if let Some(first) = owners[card].replace(number) {
+                    return Some([card as u8 + 1, first, number]);
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn boot(
         image: CartridgeImage,
         cartridge: &Path,
@@ -336,14 +354,13 @@ impl Progress {
             .then(|| SavePaths::clock(profile, &image));
         // Resolve all owners before opening a save or taking a lock.
         // A title assignment can collide with a same-number Home card.
-        let mut claimed = [false; PORTS];
+        if Self::card_conflict(paks, assigned).is_some() {
+            return Err(Problem::CardConflict);
+        }
         let mut pak_paths: [Option<SavePaths>; PORTS] = Default::default();
         for (port, choice) in paks.iter().enumerate() {
             if *choice == PakChoice::Controller {
                 let card = assigned[port].unwrap_or(port);
-                if std::mem::replace(&mut claimed[card], true) {
-                    return Err(Problem::CardConflict);
-                }
                 pak_paths[port] = Some(SavePaths::pak(profile, card));
             }
         }

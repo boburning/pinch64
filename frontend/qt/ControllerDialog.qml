@@ -311,7 +311,7 @@ Dialog {
                         const next = mode >= 6 ? 3 : order[(order.indexOf(mode) + 1) % order.length]
                         const error = controllerDialog.player.saveGamePort(port, next, pak)
                         const overrides = pak ? controllerDialog.player.sessionPaks : controllerDialog.player.sessionPorts
-                        controllerDialog.feedback = error || ((overrides & (1 << port)) !== 0
+                        controllerDialog.feedback = error || controllerDialog.player.nextCardConflict || ((overrides & (1 << port)) !== 0
                             ? qsTr("Saved. To use this choice, return Home and choose Game setup → Clear port overrides.")
                             : qsTr("Saved for the next launch of this game."))
                     }
@@ -331,7 +331,7 @@ Dialog {
             anchors.leftMargin: controllerDialog.leftPadding
             anchors.rightMargin: controllerDialog.rightPadding
             visible: text.length > 0
-            text: controllerDialog.feedback || (controllerDialog.unavailable
+            text: controllerDialog.feedback || controllerDialog.player.nextCardConflict || (controllerDialog.unavailable
                 ? qsTr("Couldn’t read this game’s controller settings. Using Home setup. Check your profile folder.")
                 : "")
             color: Theme.secondary
