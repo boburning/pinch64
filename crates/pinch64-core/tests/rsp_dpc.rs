@@ -57,6 +57,10 @@ fn set(register: u32, value: u32) -> [u32; 3] {
 /// A cartridge test machine whose CPU uploads `microcode` to IMEM, releases the
 /// manually clocked RSP and then runs `READBACK`.
 fn load(microcode: &[u32]) -> Machine {
+    load_until(microcode, BEFORE_READBACK)
+}
+
+fn load_until(microcode: &[u32], pc: u64) -> Machine {
     let mut loader = vec![
         0x3c08_b000,                          // lui t0, $b000
         0x3508_1100,                          // ori t0, t0, $1100
@@ -99,7 +103,7 @@ fn load(microcode: &[u32]) -> Machine {
         VirtualAddress(ENTRY),
     )
     .unwrap();
-    run_cpu(&mut machine, BEFORE_READBACK);
+    assert_eq!(run_cpu(&mut machine, pc).exit, ExecutionExit::ReachedPc);
     machine
 }
 
@@ -200,12 +204,44 @@ fn the_rsp_reads_status_and_current_while_freeze_holds_an_xbus_command() {
 }
 
 #[test]
+fn rsp_activity_counters_sample_the_shared_pipeline_interval() {
+    // Submit a non-sync command, then let the CPU retire the three loader
+    // instructions after CLR_HALT. Three CPU ticks span exactly two RCP
+    // ticks at either phase. Command fetch and TMEM work take zero time.
+    for (register, expected) in [(13, 0), (14, 2), (15, 0)] {
+        let (mut code, submitted) = xbus_submission(&[SET_FILL_COLOR]);
+        code.truncate(submitted);
+        code.extend([mfc0(13, register), 0xac0d_0000]); // sw r13, 0(zero)
+        code.extend(set(11, 1 << 7)); // CLR_PIPE_BUSY
+        code.extend([mfc0(13, 14), 0xac0d_0004, 0x0000_000d]);
+
+        let mut machine = load_until(&code, BEFORE_READBACK - 12);
+        assert_eq!(
+            machine.run_rsp(submitted as u64).unwrap().retired,
+            submitted as u64
+        );
+        assert_eq!(
+            run_cpu(&mut machine, BEFORE_READBACK).exit,
+            ExecutionExit::ReachedPc
+        );
+        assert_eq!(machine.run_rsp(100).unwrap().exit, RspExit::Break);
+        assert_eq!(run_cpu(&mut machine, DONE).exit, ExecutionExit::ReachedPc);
+        assert_eq!(
+            machine.observe_cpu().register(4),
+            Some(expected),
+            "c{register}"
+        );
+        assert_eq!(machine.observe_cpu().register(5), Some(0));
+    }
+}
+
+#[test]
 fn unsupported_rsp_dpc_moves_stop_before_effects() {
     let cases = [
-        // RSP reads of the three activity counters remain uncovered.
-        vec![mfc0(3, 13)],
-        vec![mfc0(3, 14)],
-        vec![mfc0(3, 15)],
+        // The counters are read-only. Clear them through STATUS.
+        vec![mtc0(3, 13)],
+        vec![mtc0(3, 14)],
+        vec![mtc0(3, 15)],
         // What FLUSH does is not qualified: no START while it is set.
         [set(11, 1 << 5), set(8, 0x100)].concat(),
         // A transfer ending before its start is undocumented.
