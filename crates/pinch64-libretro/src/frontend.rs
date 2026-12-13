@@ -2608,9 +2608,15 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             if let Some(report) = save_board_report {
                 log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &report);
             }
-            warn_launch(environment, extended_sram, missing_expansion);
-            if logger.is_some() {
-                pacing::start(environment);
+            // Both the launch logs and the warning can replace or clear
+            // the environment. Never call a retired frontend callback.
+            if let Some(current) = self::environment() {
+                warn_launch(current, extended_sram, missing_expansion);
+            }
+            if logger.is_some()
+                && let Some(current) = self::environment()
+            {
+                pacing::start(current);
             }
             true
         }
