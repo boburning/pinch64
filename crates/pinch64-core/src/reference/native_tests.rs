@@ -1434,6 +1434,76 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
 }
 
 #[test]
+fn native_likely_replay_delivers_a_store_fault_in_the_live_slot() {
+    // MIPS IV rev. 3.2 A-35 (BEQL) and NEC U10504EJ7V0UM00 §6.4.7.
+    // Shifts 2 and 3 annul SW, retiring eight instructions each. At
+    // shift 4 the taken BEQL retires, but its misaligned store must not.
+    let mut machine = boot_annulled_loop(1, 0xad28_0001); // sw t0, 1(t1)
+    machine.cpu.gpr[7] = 4; // BEQL a3, t0 first takes the branch at shift 4
+    let time = machine.observe_cpu().time.ticks();
+    let mut reference = copy(&machine);
+    let mut split = copy(&machine);
+    let mut native = NativeCpu::default();
+    let address = VirtualAddress(0xffff_ffff_8000_2001);
+    let fault = ExecutionExit::AddressErrorDelivered {
+        address,
+        access: Access::Store,
+    };
+    let expected = RunReport {
+        exit: fault,
+        retired: 17,
+    };
+    assert_eq!(machine.run_native(budget(32), &mut native), expected);
+    assert_eq!(reference.run(budget(32)), expected);
+    let stats = native.stats();
+    assert_eq!(stats.retired, 8); // shift 3, then replay BEQL through the machine
+    assert_eq!(stats.side_exits, 1);
+    assert_eq!(stats.reads, 1);
+    assert_eq!(stats.writes, 0);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time.ticks(), time + 17);
+    assert_eq!(cpu.pc, VirtualAddress(0xffff_ffff_8000_0180));
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.register(10), Some(28)); // four ordinary BEQ slots, no fifth
+    let cop0 = machine.cop0.as_ref().unwrap();
+    assert_eq!(cop0.bad_vaddr, address);
+    assert_eq!(cop0.epc, LOOP_PC);
+    assert_eq!(cop0.cause & 0x8000_007c, 0x8000_0014); // BD and AdES
+    check_dirty_cache_bytes(&mut machine, DATA.0, &[0, 0, 0, 15]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    // Stop after the branch and restore without the generated code.
+    assert_eq!(
+        split.run_native(budget(17), &mut native),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 17,
+        }
+    );
+    assert_eq!(native.stats().retired - stats.retired, 8);
+    drop(native);
+    let cpu = split.observe_cpu();
+    assert_eq!(cpu.time.ticks(), time + 17);
+    assert_eq!(cpu.pc, VirtualAddress(LOOP_PC.0 + 4));
+    assert_eq!(
+        cpu.delay_slot,
+        Some(DelaySlot {
+            branch_pc: LOOP_PC,
+            resume_pc: VirtualAddress(LOOP_PC.0 + 8),
+        })
+    );
+    let mut restored = copy(&split);
+    assert_eq!(
+        restored.run_integer_ir(budget(1)).run,
+        RunReport {
+            exit: fault,
+            retired: 0,
+        }
+    );
+    assert_eq!(restored.state_digest(), machine.state_digest());
+}
+
+#[test]
 fn native_rejoining_likely_slot_respects_the_observation_boundary() {
     let mut machine = boot_annulled_loop(1, ANNULLED_TRACKING_SLOT);
     machine.cpu.gpr[7] = 3;
