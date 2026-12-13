@@ -515,7 +515,6 @@ fn blocked_controller_read_only_adds_the_sticky_error_to_the_fingerprint() {
     let ram = issue_reply(&mut si, &request, 0, 6100, true);
     let encode = |si: &Si| {
         let mut bytes = Vec::new();
-        si.encode(&mut bytes);
         si.encode_cartridge(&mut bytes);
         bytes
     };
