@@ -2728,22 +2728,37 @@ latches the response at issue. On a normal timed cartridge boot, when
 all four controller channels are skipped and an EEPROM is present,
 these live channel 4 packets delay RDRAM publication and SI completion.
 
-| Opcode | TX/RX bytes | Observed CP0 Count | Nominal guest ticks |
-| --- | --- | --- | --- |
-| STATUS (00) | 1/3 | 17,710–17,821 | 35,500 |
-| READ (04) | 2/8 | 27,218–27,324 | 54,500 |
-| WRITE (05) | 10/1 | 28,527–28,606 | 57,100 |
+A configuring WR64B starts preparation at upload completion. Service
+starts at the later of preparation expiry and RD64B issue. The first
+read consumes preparation. A subsequent read pays only service. Padded
+here means one FF between the four channel skips and the TX header.
 
-These are rounded samples inside the long-gap RD issue to raw IRQ
-ranges from a console with SummerCart64 emulating 4 Kbit EEPROM.
-See [padded status and stock read](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1349-L1361)
-and [write](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L148-L173).
-One Count increment spans two guest ticks. The model uses the same
-intervals across padding, repeated reads, busy replies and both EEPROM
-sizes. It omits preparation time that extends the observed intervals
-for short upload-to-read gaps. These approximations do not qualify
-retail chip timing. Programming and busy sampling still start at
-RD64B issue.
+| Opcode | TX/RX bytes | Preparation (ticks) | Service (ticks) |
+| --- | --- | ---: | ---: |
+| STATUS (00) | 1/3 | 25,050 | 35,500 |
+| STATUS padded | 1/3 | 26,100 | 35,500 |
+| READ (04) | 2/8 | 25,050 | 54,500 |
+| READ padded | 2/8 | 26,100 | 54,100 |
+| WRITE (05) | 10/1 | 25,050 | 57,100 |
+
+These nominal values use NTSC console observations with SummerCart64
+emulating 4 Kbit EEPROM. One CP0 Count spans two guest ticks. For
+[WRITE and STATUS](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L148-L191),
+early WRITE replies complete 41,040–41,094 Count after the raw WR IRQ.
+The 8,192 wait gives 41,042–41,131. Subtracting the settled service
+of 28,550 Count admits 12,525 for preparation in both. Padded STATUS
+uses 30,800 total within the observed 30,720–30,810. The unpadded
+control takes less time and shares the stock preparation estimate.
+
+The [staged reads](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1349-L1361)
+supply settled service and short-gap reply ranges. The nominal waits
+exclude ACK and setup, so they are lower bounds on issue gaps. The
+stock READ total of 39,775 Count also fits the separate
+[short-gap raw IRQ observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1427-L1451).
+The preparation split is inferred. Other padding uses the stock times.
+Both capacities and busy replies use the same estimates. Programming
+and busy sampling still start at RD64B issue. Retail chip timing and
+the exact programming edge remain unqualified.
 
 On the same timed path, standard controller polls have separate
 preparation and service times. Each packet sends one byte and all
@@ -2754,7 +2769,7 @@ three ports only READ with every addressed pad responding is timed.
 A zero-port transaction uses the same schedule when every live channel
 is skipped and the packet begins with an explicit end marker (FE),
 optionally preceded by NOPs (FF) and up to four channel skips (00).
-A configuring WR64B reserves preparation through 48,400 CPU ticks after
+A configuring WR64B for these polls reserves 48,400 CPU ticks after
 upload completion. RD64B latches the inputs and responding ports at issue.
 Service starts at the later of issue and the end of preparation. The
 following nominal intervals end at the last reply beat and MI.SI.
