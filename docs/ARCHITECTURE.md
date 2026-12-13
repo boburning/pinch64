@@ -1922,6 +1922,15 @@ next issue under this model. See NEC §7.5.6, Figure 7-9 and the
 This does not model physical pipeline visibility, extra FR=0 alias
 dependencies, load hazards, condition forwarding or faulting consumers.
 
+On cartridge an unusable COP1 or COP2 delivers CpU without retiring.
+The first handler instruction waits four clocks. In the pinned JustFire
+harness, the opening Count read and call with its slot consume three
+clocks and the harness subtracts two. The published five therefore leave
+four for entry. See the [COP1 cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L1318-L1786)
+and [MFC2](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L2259-L2265).
+The COP2 timing applies the MFC2 observation to the same unusable path.
+No operand access or floating execution cost precedes this wait.
+
 For a COP1 computation or comparison that raises FPE on cartridge,
 commit the exception registers, FCSR cause and vector PC at the existing
 exception boundary. The destination stays unchanged and the instruction

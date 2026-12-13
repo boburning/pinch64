@@ -469,6 +469,13 @@ impl Machine {
                 cop0.enter_general_exception(&self.cpu, code);
                 self.cpu.pc = cop0.general_vector();
                 self.flush_cpu_pipeline();
+                if matches!(
+                    exit,
+                    ExecutionExit::Cop1UnusableDelivered | ExecutionExit::Cop2UnusableDelivered
+                ) && let Some(stall) = self.cpu_stall.as_mut()
+                {
+                    stall.pending = cpu_stall::COP_UNUSABLE;
+                }
                 return Err(exit);
             }
         };

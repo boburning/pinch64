@@ -194,6 +194,57 @@ fn cartridge_enabled_cop1_exception_keeps_the_existing_precise_exit() {
     assert_eq!(machine.cop1.read_doubleword(2, true), source);
 }
 
+fn install_count_handler(machine: &mut Machine) {
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.count_offset = 0;
+    cop0.count_origin = 0;
+    let mut handler = [0; LINE_BYTES];
+    handler[..4].copy_from_slice(&0x4002_4800u32.to_be_bytes()); // mfc0 v0, Count
+    machine
+        .icache
+        .as_mut()
+        .unwrap()
+        .fill(VECTOR, PhysicalAddress(0x180), handler);
+}
+
+#[test]
+fn unusable_coprocessor_waits_before_the_first_handler_read() {
+    for (word, exit, ce) in [
+        (DIV_D, ExecutionExit::Cop1UnusableDelivered, 1),
+        (0xd402_0001, ExecutionExit::Cop1UnusableDelivered, 1), // misaligned LDC1
+        (0x4802_0000, ExecutionExit::Cop2UnusableDelivered, 2), // MFC2
+    ] {
+        let mut machine = warm_cartridge(&[word], PAIR_OPERANDS);
+        machine.cop0.as_mut().unwrap().status = 0;
+        install_count_handler(&mut machine);
+        let initial = machine.snapshot();
+        let expected = RunReport { exit, retired: 0 };
+        assert_eq!(machine.run(request(1)), expected);
+        assert_eq!(machine.cpu.time.ticks(), START);
+        let registers = machine.exception_registers().unwrap();
+        assert_eq!(registers.epc, ENTRY);
+        assert_eq!(registers.cause & 0xb000_007c, (ce << 28) | (11 << 2));
+        assert_eq!(machine.cop1.read_doubleword(2, true), PAIR_OPERANDS[0]);
+        let delivered = machine.state_digest();
+        machine.restore_owned(initial);
+        assert_eq!(machine.run_integer_ir(request(1)).run, expected);
+        assert_eq!(machine.state_digest(), delivered);
+
+        run_to(&mut machine, 2, 0);
+        let checkpoint = Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        let finish = |machine: &mut Machine| {
+            run_to(machine, 4, 0);
+            assert_eq!(machine.cpu.pc, VECTOR);
+            run_to(machine, 5, 1);
+            assert_eq!(machine.cpu.register(2), Some((START + 4) / 2));
+            machine.state_digest()
+        };
+        let expected = finish(&mut machine);
+        machine.restore_owned(checkpoint);
+        assert_eq!(finish(&mut machine), expected);
+    }
+}
+
 #[test]
 fn cartridge_cop1_faults_delay_handler_issue_without_retiring() {
     // JustFire subtracts two clocks for JALR and its slot. Our starting
@@ -207,16 +258,7 @@ fn cartridge_cop1_faults_delay_handler_issue_without_retiring() {
     ] {
         let mut machine = warm_cartridge(&[word, READ_F2], [source, 3.0f64.to_bits()]);
         assert!(!machine.cop1.write_fcsr(1 << 7)); // Enable Inexact.
-        let cop0 = machine.cop0.as_mut().unwrap();
-        cop0.count_offset = 0;
-        cop0.count_origin = 0;
-        let mut handler = [0; LINE_BYTES];
-        handler[..4].copy_from_slice(&0x4002_4800u32.to_be_bytes()); // mfc0 v0, Count
-        machine
-            .icache
-            .as_mut()
-            .unwrap()
-            .fill(VECTOR, PhysicalAddress(0x180), handler);
+        install_count_handler(&mut machine);
         let expected = RunReport {
             exit: ExecutionExit::FloatingPointExceptionDelivered,
             retired: 0,
