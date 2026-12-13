@@ -211,6 +211,7 @@ fn install_count_handler(machine: &mut Machine) {
 fn unusable_coprocessor_waits_before_the_first_handler_read() {
     for (word, exit, ce) in [
         (DIV_D, ExecutionExit::Cop1UnusableDelivered, 1),
+        (0x4684_1080, ExecutionExit::Cop1UnusableDelivered, 1), // invalid ADD.W
         (0xd402_0001, ExecutionExit::Cop1UnusableDelivered, 1), // misaligned LDC1
         (0x4802_0000, ExecutionExit::Cop2UnusableDelivered, 2), // MFC2
     ] {
@@ -251,6 +252,10 @@ fn cartridge_cop1_faults_delay_handler_issue_without_retiring() {
     // MFC0 also retires before the fault, so the pending interval is one
     // less than the published end-to-end measurement.
     for (word, source, measured) in [
+        (0x4604_1090, 17, 6),                         // undefined function 16 in S
+        (0x46a4_10af, 17, 6),                         // undefined function 47 in L
+        (0x4684_1080, 17, 7),                         // ADD.W
+        (0x46a0_10a4, 17, 7),                         // CVT.W.L
         (0x4620_10a1, 1.0f64.to_bits(), 6),           // invalid CVT.D.D
         (0x4620_108c, 2147483648.0f64.to_bits(), 10), // ROUND.W.D
         (0x4620_108c, 4294967296.0f64.to_bits(), 7),

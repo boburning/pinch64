@@ -1936,8 +1936,11 @@ commit the exception registers, FCSR cause and vector PC at the existing
 exception boundary. The destination stays unchanged and the instruction
 does not retire. Before the handler can issue, the CPU owes the operation
 clocks plus four ticks. Devices and Count advance during this wait, and
-the remaining ticks survive a snapshot. CTC1 and unknown functions outside
-the computation decoder retain their existing untimed exception entry.
+the remaining ticks survive a snapshot. For Unimplemented Operation in
+the [pinned decode cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L1787-L2245),
+an undefined function in S, D, W or L costs one clock plus four. Arithmetic
+or conversion with an invalid W or L source format costs two plus four.
+CTC1, reserved selectors and W/L comparisons retain untimed exception entry.
 
 The [JustFire loop](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L294-L325)
 samples Count before JALR and its NOP, then [samples again at the vector](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/exception_handler.rs#L90-L112).

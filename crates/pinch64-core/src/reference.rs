@@ -1688,18 +1688,24 @@ impl Machine {
 
         // Preserve fail-atomic stops for unsupported forms of valid operations.
         let function = instruction & 63;
-        let unimplemented = match (instruction >> 21) & 31 {
-            3 | 7 | 9..=15 | 18..=19 | 22..=31 => true,
-            8 => rt > 3,
-            16 | 17 => !matches!(function, 0..=15 | 0x20 | 0x21 | 0x24 | 0x25 | 0x30..=0x3f),
-            20 | 21 => !matches!(function, 0x20 | 0x21),
-            _ => false,
+        // Undefined functions trap one clock sooner than recognizable
+        // arithmetic and conversions with an invalid integer source format.
+        let clocks = match (instruction >> 21) & 31 {
+            16 | 17 | 20 | 21 if !matches!(function, 0..=15 | 0x20 | 0x21 | 0x24 | 0x25 | 0x30..=0x3f) => {
+                Some(1)
+            }
+            20 | 21 if matches!(function, 0..=15 | 0x24 | 0x25) => Some(2),
+            // No timing evidence here for reserved selectors or W/L comparisons.
+            20 | 21 if function >= 0x30 => None,
+            3 | 7 | 9..=15 | 18..=19 | 22..=31 => None,
+            8 if rt > 3 => None,
+            _ => return Err(unsupported),
         };
-        if !unimplemented {
-            return Err(unsupported);
-        }
         self.cop1.signal_unimplemented();
-        Ok(Self::floating_point_exception())
+        Ok(match clocks {
+            Some(clocks) => self.computation_exception(clocks),
+            None => Self::floating_point_exception(),
+        })
     }
 
     fn execute_cop1_memory(
