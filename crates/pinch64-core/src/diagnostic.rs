@@ -194,6 +194,9 @@ impl Snapshot {
         {
             return Err(SnapshotError::Incompatible);
         }
+        if let (Some(saved), Some(live)) = (&mut snapshot.sc64, &machine.sc64) {
+            saved.adopt_image(live);
+        }
         snapshot.cartridge = machine.cartridge.clone();
         snapshot.pif_rom = machine.pif_rom.clone();
         Ok(Self { state: snapshot })
@@ -879,10 +882,9 @@ impl Machine {
                 .get_or_insert_with(crate::is_viewer::IsViewer::new)
                 .restore_ram(ram),
         }
-        match (&snapshot.sc64, self.sc64.as_mut()) {
-            (Some(saved), Some(live)) => live.restore(saved),
-            _ => self.sc64 = None,
-        }
+        // Snapshots carry the whole board, card image included, like the
+        // cartridge image above.
+        self.sc64.clone_from(&snapshot.sc64);
         self.pif_rom.clone_from(&snapshot.pif_rom);
         self.rsp.clone_from(&snapshot.rsp);
         self.pi = snapshot.pi;

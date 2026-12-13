@@ -26,6 +26,8 @@ pub(crate) const SHADOW_BASE: u32 = 0x1ffc_0000;
 pub(crate) const BUFFER_BASE: u32 = 0x1ffe_0000;
 const REGISTER_BASE: u32 = 0x1fff_0000;
 const WINDOW_END: u32 = 0x2000_0000;
+/// The data buffer's address inside the board's memory map.
+const BUFFER_INTERNAL_BASE: u32 = 0x0500_0000;
 pub(crate) const BUFFER_BYTES: usize = 0x2000;
 /// Past the data buffer the window holds the board's EEPROM, 64DD and
 /// FlashRAM buffers up to this offset, then reads zero.
@@ -300,11 +302,19 @@ fn translate(address: u32, length: u32) -> Region {
         return Region::Invalid;
     }
     let address = address & 0x1fff_ffff;
-    let fits = |start: u32, end: u32| {
-        (start..end).contains(&address) && u64::from(address) + u64::from(length) <= u64::from(end)
+    // The firmware adds in 32 bits, so a long transfer can wrap past its
+    // region check. Such a transfer runs on the board but is not modeled.
+    let check = |start: u32, end: u32| {
+        if !(start..end).contains(&address) || address.wrapping_add(length) > end {
+            None
+        } else {
+            Some(u64::from(address) + u64::from(length) <= u64::from(end))
+        }
     };
-    if fits(BUFFER_BASE, BUFFER_BASE + BUFFER_BYTES as u32) {
-        return Region::DataBuffer((address - BUFFER_BASE) as usize);
+    match check(BUFFER_BASE, BUFFER_BASE + BUFFER_BYTES as u32) {
+        Some(true) => return Region::DataBuffer((address - BUFFER_BASE) as usize),
+        Some(false) => return Region::Unmodeled,
+        None => {}
     }
     let unmodeled = [
         (0x0600_0000, 0x0640_0000),
@@ -314,7 +324,10 @@ fn translate(address: u32, length: u32) -> Region {
         (SHADOW_BASE, BUFFER_BASE),
         (BUFFER_BASE + BUFFER_BYTES as u32, BUFFER_BASE + 0x2800),
     ];
-    if unmodeled.iter().any(|&(start, end)| fits(start, end)) {
+    if unmodeled
+        .iter()
+        .any(|&(start, end)| check(start, end).is_some())
+    {
         Region::Unmodeled
     } else {
         Region::Invalid
@@ -454,6 +467,20 @@ impl Sc64 {
     pub(crate) fn decodes_write(&self, address: PhysicalAddress) -> bool {
         (REGISTER_BASE..WINDOW_END).contains(&address.0)
             || self.registers.unlocked && (BUFFER_BASE..REGISTER_BASE).contains(&address.0)
+    }
+
+    /// The start of the window that the board decodes for a PI DMA in the
+    /// given direction, when `address` is below the window's end, so an
+    /// open-bus transfer can end where the window begins. `None` where the
+    /// board decodes nothing at or above `address` in that direction.
+    pub(crate) fn decoded_window_start(&self, address: u32, write: bool) -> Option<u32> {
+        let start = match (write, self.registers.unlocked) {
+            (false, false) => return None,
+            (false, true) => SHADOW_BASE,
+            (true, false) => REGISTER_BASE,
+            (true, true) => BUFFER_BASE,
+        };
+        (address < WINDOW_END).then_some(start)
     }
 
     /// The PI bus word at a halfword-aligned address that the board
@@ -739,8 +766,9 @@ impl Sc64 {
         if u64::from(self.sector) + u64::from(count) > u64::from(card.sectors()) {
             return None;
         }
-        let mut results = arguments;
-        results[0] = address & 0x1fff_ffff;
+        // `cfg_translate_address` rewrites the address argument to the
+        // board's internal buffer address, which the success reply returns.
+        let results = [BUFFER_INTERNAL_BASE + offset as u32, count];
         let effect = if write {
             Effect::WriteSectors { offset, count }
         } else {
@@ -774,13 +802,11 @@ impl Sc64 {
         }
     }
 
-    /// Replace the guest state with a matching snapshot board's, keeping the
-    /// live card image.
-    pub(crate) fn restore(&mut self, saved: &Self) {
-        let image = self.card.as_mut().and_then(|card| card.image.take());
-        *self = saved.clone();
-        if let Some(card) = self.card.as_mut() {
-            card.image = image;
+    /// Give a decoded snapshot board, which matched this live board with
+    /// [`Self::same_media`], the live card image it does not serialize.
+    pub(crate) fn adopt_image(&mut self, live: &Self) {
+        if let (Some(card), Some(live)) = (self.card.as_mut(), live.card.as_ref()) {
+            card.image.clone_from(&live.image);
         }
     }
 

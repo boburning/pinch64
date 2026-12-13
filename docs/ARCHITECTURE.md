@@ -1438,7 +1438,9 @@ not a timing claim. Modeled commands are IDENTIFIER_GET, VERSION_GET
 SD_CARD_OP init, deinit, status and byte swap, SD_SECTOR_SET, and SD_READ and
 SD_WRITE to the data buffer. Results and error codes follow `cfg.c` and
 `sd.c` in their check order, including the SD lock that init takes and
-deinit releases, and the sector advance after each transfer. SAVE_TYPE
+deinit releases, and the sector advance after each transfer. A transfer's
+success reply returns the address that `cfg_translate_address` rewrote:
+the buffer's internal address, `0x05000000` plus the offset. SAVE_TYPE
 reports the cartridge's save board. CONFIG_GET returns ROM write enable as
 the unshifted SCR bit (4). An initialized card reports a high-capacity card
 in 50 MHz mode.
@@ -1447,15 +1449,29 @@ The model refuses, before any effect, a command or window it does not
 represent: other configuration options, GET_INFO, time, settings, USB, AUX,
 64DD, writeback, flash and diagnostics commands, a command-finished
 interrupt request, SD transfers that would reach SDRAM, flash or the
-board's EEPROM buffer, sectors past the card's end, the ROM shadow and save
-buffers in the unlocked windows, DMA that leaves the data buffer, and ROM
-stores while ROM write is enabled. Unknown command IDs and invalid
-arguments return the firmware's error codes instead. ROM beyond the mounted
-image keeps the retail open-bus model rather than the board's SDRAM.
+board's EEPROM buffer, a transfer whose length passes the firmware's
+32-bit range check only by wrapping, sectors past the card's end, the ROM
+shadow and save buffers in the unlocked windows, DMA that leaves the data
+buffer, open-bus DMA that would reach a window the board decodes, and ROM
+stores while ROM write is enabled. Unknown command IDs and the invalid
+arguments of the modeled commands return the firmware's error codes
+instead; CONFIG_SET of another option is refused. ROM beyond the mounted
+image keeps the retail open-bus model rather than the board's SDRAM, a
+qualified choice. The board starts with zero results and buffer, an
+uninitialized card and a free SD lock; leftovers from the board's
+bootloader or menu are not modeled.
+
+Two common libdragon paths therefore stop. `debug_init(DEBUG_FEATURE_ALL)`
+starts USB logging first, and its SC64 heartbeat issues a USB command.
+libcart's `sc_init` turns ROM write on and leaves it on, so a later ROM
+store, such as libdragon's IS-Viewer probe at `0x13FF0000` without an
+attached IS-Viewer board, stops. `debug_init_isviewer()` followed by
+`debug_init_sdfs()` runs.
 
 The card image is read-only media. The machine keeps each sector the guest
 writes that differs from the image, and snapshots carry those sectors and
-name the image by its SHA-256; restore requires the same image. A host
+name the image by its SHA-256; decoding a snapshot requires the same
+image, and an in-memory snapshot carries the image like the cartridge. A host
 exports the image with the written sectors applied as a new file. Only
 headless `cartridge boot` attaches the board so far, and no host keeps it
 across a reset.

@@ -99,8 +99,16 @@ impl Program {
     }
 }
 
-/// A cartridge whose entry jumps to the program written at RDRAM 0.
+/// A cartridge with a SummerCart64 board whose entry jumps to the program
+/// written at RDRAM 0.
 fn machine(program: &Program, card: Option<SdCardImage>) -> Machine {
+    let mut machine = bare_machine(program);
+    machine.attach_sc64(card).unwrap();
+    machine
+}
+
+/// The same cartridge and program without the board.
+fn bare_machine(program: &Program) -> Machine {
     let mut rom = vec![0; 0x1000];
     rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
     // lui t0, $a000; jr t0; nop
@@ -122,7 +130,6 @@ fn machine(program: &Program, card: Option<SdCardImage>) -> Machine {
             .record_test_write(PhysicalAddress(index as u32), byte)
             .unwrap();
     }
-    machine.attach_sc64(card).unwrap();
     machine
 }
 
@@ -190,6 +197,28 @@ fn a_wrong_key_halfword_restarts_the_unlock_sequence() {
     run_program(&mut machine, &program);
     assert_eq!(register(&machine, 12), 0x000c_000c);
     assert_eq!(register(&machine, 13), u32::from_be_bytes(*b"SCv2"));
+}
+
+#[test]
+fn only_two_consecutive_ffff_halfwords_lock_and_locking_keeps_the_results() {
+    let program = Program::start()
+        .unlock()
+        .command(b'v', 0, 0)
+        .store(0xffff_0000, 0x10, T0) // FFFF, then a halfword that disarms
+        .store(0x0000_ffff, 0x10, T0) // a lone FFFF arms again
+        .lw(12, 0x0c, T0)
+        .store(0xffff_ffff, 0x10, T0) // two in a row lock
+        .lw(13, 0x0c, T0)
+        .unlock()
+        .lw(14, 4, T0)
+        .lw(15, 0, T0);
+    let mut machine = machine(&program, None);
+    run_program(&mut machine, &program);
+    assert_eq!(register(&machine, 12), u32::from_be_bytes(*b"SCv2"));
+    assert_eq!(register(&machine, 13), 0x000c_000c);
+    // IDENTIFIER_GET's result survives the lock (cfg_wdata is untouched).
+    assert_eq!(register(&machine, 14), u32::from_be_bytes(*b"SCv2"));
+    assert_eq!(register(&machine, 15), 0x1400_0076);
 }
 
 #[test]
@@ -282,10 +311,16 @@ fn the_sector_number_advances_past_each_transfer() {
         .command(b'I', 0, 0)
         .command(b's', 0x1ffe_0000, 1)
         .command(b's', 0x1ffe_0200, 1) // continues at sector 1
-        .lw(12, 0x204, T1);
+        .lw(12, 0x204, T1)
+        .lw(13, 4, T0)
+        .lw(14, 8, T0);
     let mut machine = machine(&program, Some(card()));
     run_program(&mut machine, &program);
     assert_eq!(register(&machine, 12) >> 24, 1);
+    // cfg.c replies with the address `cfg_translate_address` rewrote: the
+    // buffer's internal address 0x05000000 plus the offset.
+    assert_eq!(register(&machine, 13), 0x0500_0200);
+    assert_eq!(register(&machine, 14), 1);
 }
 
 #[test]
@@ -432,6 +467,18 @@ fn work_outside_the_modeled_subset_stops_at_the_store() {
         .sw(T2, 0, T0);
     assert_stops_at_last_store(sdram, Some(card()), scr);
 
+    // A length that passes the firmware's 32-bit range check only by
+    // wrapping: 0x1FFE0000 + 0x700100 * 512 wraps to 0. The firmware then
+    // goes on to the transfer.
+    let wrapped = Program::start()
+        .unlock()
+        .command(b'i', 0, 1)
+        .store(0x1ffe_0000, 4, T0)
+        .store(0x0070_0100, 8, T0)
+        .li(T2, u32::from(b's'))
+        .sw(T2, 0, T0);
+    assert_stops_at_last_store(wrapped, Some(card()), scr);
+
     // A command-finished interrupt request.
     let interrupt = Program::start()
         .unlock()
@@ -530,4 +577,74 @@ fn a_dma_past_the_data_buffer_stops_at_the_length_store() {
         .li(T2, 0x200 - 1)
         .sw(T2, 0x0c, PI);
     assert_stops_at_last_store(program, None, 0xffff_ffff_a460_000c);
+}
+
+/// Program a PI DMA of `length` bytes between RDRAM and `cart`, ending with
+/// the length store at `register` (0x08 reads RDRAM, 0x0c writes it).
+fn dma(program: Program, cart: u32, length: u32, register: u16) -> Program {
+    program
+        .li(T2, DESTINATION)
+        .sw(T2, 0x00, PI)
+        .li(T2, cart)
+        .sw(T2, 0x04, PI)
+        .li(T2, length - 1)
+        .sw(T2, register, PI)
+}
+
+#[test]
+fn open_bus_dma_stops_where_the_board_decodes() {
+    let pi_rd_len = 0xffff_ffff_a460_0008;
+    let pi_wr_len = 0xffff_ffff_a460_000c;
+    // The register file hears writes even when locked.
+    assert_stops_at_last_store(
+        dma(Program::start(), 0x1ffe_ff00, 0x200, 0x08),
+        None,
+        pi_rd_len,
+    );
+    assert_stops_at_last_store(
+        dma(Program::start(), 0x1fff_0000, 0x20, 0x08),
+        None,
+        pi_rd_len,
+    );
+    // Unlocked, the ROM shadow below the buffer is decoded too.
+    assert_stops_at_last_store(
+        dma(Program::start().unlock(), 0x1ffb_ff00, 0x200, 0x0c),
+        None,
+        pi_wr_len,
+    );
+
+    // Below the decoded windows the open-bus transfers still run.
+    for program in [
+        dma(Program::start(), 0x1ffe_fe00, 0x200, 0x08).wait_for_pi(),
+        dma(Program::start().unlock(), 0x1ffb_fe00, 0x200, 0x0c).wait_for_pi(),
+    ] {
+        let mut machine = machine(&program, None);
+        assert_eq!(run(&mut machine, 20_000), ExecutionExit::BudgetExhausted);
+    }
+}
+
+#[test]
+fn an_in_memory_snapshot_brings_its_board_to_a_machine_without_one() {
+    let program = Program::start()
+        .unlock()
+        .command(b'i', 0, 1)
+        .store(u32::from_be_bytes(*b"NEW!"), 0, T1)
+        .command(b'I', 1, 0)
+        .command(b'S', 0x1ffe_0000, 1)
+        .lw(12, 4, T0);
+    let mut with_board = machine(&program, Some(card()));
+    // Stop just after a register store, while its PI write is pending.
+    let mid = 3 + program.len() - 4;
+    assert_eq!(run(&mut with_board, mid), ExecutionExit::BudgetExhausted);
+    let snapshot = with_board.snapshot();
+    assert_eq!(run(&mut with_board, 20_000), ExecutionExit::BudgetExhausted);
+
+    let mut without = bare_machine(&program);
+    without.restore(&snapshot);
+    assert_eq!(run(&mut without, 20_000), ExecutionExit::BudgetExhausted);
+    assert_eq!(without.state_digest(), with_board.state_digest());
+    assert_eq!(register(&without, 12), 0x0500_0000);
+    let written: Vec<_> = without.sd_card_written_sectors().collect();
+    assert_eq!(written.len(), 1);
+    assert_eq!(&written[0].1[..4], b"NEW!");
 }

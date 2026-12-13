@@ -387,9 +387,15 @@ its SD slot. The file is only read. The report gives the number of sectors
 the guest wrote and the SHA-256 of the image with them applied (`sd_card`
 in JSON). `--sd-card-out NEW` writes that image to a file that must not
 exist yet, and is refused before the run when it does or names the input.
+The output is written whatever ends the run, including an unsupported stop
+that can leave the guest's filesystem half updated; a failed write removes
+the partial file.
 The board is covered by the `cartridge_sc64` core tests and the headless
 `cli` test. A libdragon program using `debug_init_sdfs("sd:/", -1)` can
-read and write files on a FAT image this way:
+read and write files on a FAT image this way, with
+`debug_init_isviewer()` before it. `debug_init(DEBUG_FEATURE_ALL)` stops at
+its USB heartbeat, and ROM stores stop once libcart has turned ROM write on;
+see [Architecture](ARCHITECTURE.md#direct-cartridge-execution-test):
 
 ```sh
 cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \

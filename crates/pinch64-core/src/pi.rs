@@ -710,14 +710,27 @@ impl Pi {
         else {
             return false;
         };
+        let sc64_buffer = sc64.is_some_and(|board| board.decodes_read(PhysicalAddress(self.cart)));
         let open_bus_end = Self::open_bus_window_end(self.cart, save.is_some()).or_else(|| {
             // A DMA requests halfwords, including the last halfword where a
             // complete PIO word would extend past the modeled PI aperture.
-            (UPPER_PI_START..UPPER_PI_END)
-                .contains(&self.cart)
-                .then_some(UPPER_PI_END)
+            if !(UPPER_PI_START..UPPER_PI_END).contains(&self.cart) {
+                return None;
+            }
+            // An attached SummerCart64 decodes part of this space, where
+            // open-bus transfers would diverge.
+            match sc64.and_then(|board| board.decoded_window_start(self.cart, offset == 0x08)) {
+                Some(start) if self.cart >= start => None,
+                Some(start) => Some(start),
+                None => Some(UPPER_PI_END),
+            }
         });
-        if offset == 0x08 && save.is_none() && open_bus_end.is_none() && self.pio_write.is_none() {
+        if offset == 0x08
+            && save.is_none()
+            && open_bus_end.is_none()
+            && !sc64_buffer
+            && self.pio_write.is_none()
+        {
             return false;
         }
         if (self.pending.is_some() || self.pio_write.is_some()) && offset != 0x10 {
@@ -728,9 +741,7 @@ impl Pi {
             0x00 => self.dram = word & 0x00ff_fffe,
             0x04 => self.cart = word & !1,
             0x08 | 0x0c => {
-                let sc64_buffer =
-                    sc64.is_some_and(|board| board.decodes_read(PhysicalAddress(self.cart)));
-                let open_bus_end = open_bus_end.filter(|_| !sc64_buffer).or_else(|| {
+                let open_bus_end = open_bus_end.or_else(|| {
                     if offset == 0x0c {
                         Self::unpopulated_rom_window_end(
                             PhysicalAddress(self.cart),

@@ -56,9 +56,12 @@ pub(crate) fn report(machine: &Machine, out: Option<&Path>) -> Result<Report, St
             .create_new(true)
             .open(out)
             .map_err(|source| error(source.to_string()))?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|source| error(source.to_string()))?;
+        if let Err(source) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            // This run created the file, so a partial copy is removed.
+            let _ = std::fs::remove_file(out);
+            return Err(error(source.to_string()));
+        }
     }
     Ok(Report {
         written_sectors,
