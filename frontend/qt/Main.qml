@@ -18,20 +18,13 @@ ApplicationWindow {
     minimumWidth: 420
     minimumHeight: 400
     color: Theme.background
-    palette.window: Theme.surface
-    palette.windowText: Theme.text
-    // Qt Quick file dialogs use Light for the footer and Button for the path bar.
-    palette.light: Theme.surface
-    palette.button: Theme.raised
-    palette.active.buttonText: Theme.text
-    palette.inactive.buttonText: Theme.text
-    palette.disabled.buttonText: Theme.controlLine
-    palette.dark: Theme.secondary
-    palette.mid: Theme.controlLine
-    palette.base: Theme.background
-    palette.text: Theme.text
-    palette.highlight: Theme.action
-    palette.highlightedText: Theme.actionText
+    // Keep player colors out of Qt’s separate file and folder dialog windows.
+    contentItem.palette.window: Theme.surface
+    contentItem.palette.windowText: Theme.text
+    contentItem.palette.base: Theme.background
+    contentItem.palette.text: Theme.text
+    contentItem.palette.highlight: Theme.action
+    contentItem.palette.highlightedText: Theme.actionText
 
     readonly property bool home: player.phase === PlayerModel.Home
     readonly property bool busy: player.pending !== PlayerModel.None
@@ -74,8 +67,15 @@ ApplicationWindow {
         id: field
         Layout.fillWidth: true
         Layout.minimumWidth: 0
+        palette.light: Theme.selection
+        palette.midlight: Theme.hover
+        palette.button: Theme.raised
+        palette.buttonText: Theme.text
+        palette.dark: Theme.secondary
+        palette.mid: Theme.controlLine
         palette.highlight: Theme.selection
         palette.highlightedText: Theme.text
+        popup.palette: field.palette
         textRole: "label"
         valueRole: "choice"
         background: Rectangle {
@@ -383,6 +383,7 @@ ApplicationWindow {
         id: archiveDialog
         objectName: "archiveDialog"
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(window.width - 2 * window.inset, 580)
         modal: true
@@ -535,6 +536,7 @@ ApplicationWindow {
     Basic.Dialog {
         id: reportDialog
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         objectName: "reportDialog"
         anchors.centerIn: parent
         width: Math.min(580, window.width - 4 * Theme.space)
@@ -635,6 +637,7 @@ ApplicationWindow {
         player: window.player
         revealScrollItem: window.revealScrollItem
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(510, window.width - 6 * Theme.space)
         height: Math.min(implicitHeight, window.height - 4 * Theme.space)
@@ -657,6 +660,7 @@ ApplicationWindow {
         id: keyboardDialog
         player: window.player
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(550, window.width - 4 * Theme.space)
         height: Math.min(750, window.height - 4 * Theme.space)
@@ -672,6 +676,7 @@ ApplicationWindow {
         navigateActions: window.navigateActions
         revealScrollItem: window.revealScrollItem
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(510, window.width - 4 * Theme.space)
         height: Math.min(620, window.height - 4 * Theme.space)
@@ -685,6 +690,7 @@ ApplicationWindow {
         id: controllerDialog
         player: window.player
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(510, window.width - 6 * Theme.space)
         onClosed: {
@@ -698,6 +704,7 @@ ApplicationWindow {
         player: window.player
         revealScrollItem: window.revealScrollItem
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(510, window.width - 6 * Theme.space)
         height: Math.min(implicitHeight, window.height - 4 * Theme.space)
@@ -1191,6 +1198,7 @@ ApplicationWindow {
         id: pauseDialog
         objectName: "pauseOverlay"
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(490, window.width - 4 * Theme.space)
         height: Math.min(window.height - 4 * Theme.space, pauseScroll.contentHeight + 2 * padding)
