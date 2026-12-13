@@ -45,6 +45,15 @@ QQuickItem *visualItem(QQuickItem *root, const QString &name)
     return nullptr;
 }
 
+// XCB can activate a separate dialog window after visible becomes
+// true. Dismissing it too early can leave that window holding focus.
+bool pickerReady(QQuickWindow *window, QObject *dialog)
+{
+    auto *focused = QGuiApplication::focusWindow();
+    return dialog->property("visible").toBool()
+        && (QGuiApplication::platformName() != QStringLiteral("xcb") || (focused && focused != window));
+}
+
 bool visibleFocus(QQuickItem *control)
 {
     const auto *ring = control->findChild<QQuickItem *>(QStringLiteral("focusRing"));
@@ -1717,10 +1726,6 @@ void Workflow::openPausedAndCopySaves()
     auto *view = item(window, "gameView");
     QVERIFY(openPaused && picker && games && copyButton && copyPicker && resume && view);
     const bool xcb = QGuiApplication::platformName() == QStringLiteral("xcb");
-    const auto pickerReady = [=](QObject *dialog) {
-        auto *focused = QGuiApplication::focusWindow();
-        return dialog->property("visible").toBool() && (!xcb || (focused && focused != window));
-    };
     const auto pickerClosed = [window](QObject *dialog) {
         QTRY_VERIFY(!dialog->property("visible").toBool());
         if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
@@ -1733,7 +1738,7 @@ void Workflow::openPausedAndCopySaves()
     QTRY_VERIFY(openPaused->isVisible());
     QVERIFY(picker->setProperty("selectedFile", archive));
     press(openPaused);
-    QTRY_VERIFY(pickerReady(picker));
+    QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     pickerClosed(picker);
     QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
@@ -1752,7 +1757,7 @@ void Workflow::openPausedAndCopySaves()
     QCOMPARE(readBytes(savePath), original);
 
     press(copyButton);
-    QTRY_VERIFY(pickerReady(copyPicker));
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(copyPicker->setProperty("selectedFolder", QUrl::fromLocalFile(recovery.path())));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
     pickerClosed(copyPicker);
@@ -1784,7 +1789,7 @@ void Workflow::openPausedAndCopySaves()
 
     // Dismissing a paused picker must allow the next ordinary open to play.
     press(openPaused);
-    QTRY_VERIFY(pickerReady(picker));
+    QTRY_VERIFY(pickerReady(window, picker));
     if (xcb)
         QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
     else
@@ -1795,7 +1800,7 @@ void Workflow::openPausedAndCopySaves()
 
     QVERIFY(picker->setProperty("selectedFile", fixture));
     press(item(window, "openGameButton"));
-    QTRY_VERIFY(pickerReady(picker));
+    QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     pickerClosed(picker);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
@@ -1848,10 +1853,11 @@ void Workflow::restartGame()
     auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
     QVERIFY(picker && picker->setProperty("selectedFile", QUrl::fromLocalFile(source)));
     press(item(window, "openGameButton"));
-    QTRY_VERIFY(picker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
         window->requestActivate();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     auto *view = item(window, "gameView");
     QTRY_VERIFY(view && view->hasActiveFocus());
@@ -2209,13 +2215,6 @@ void Workflow::copyAndEndAfterFailedReturn()
     auto *view = item(window, "gameView");
     QVERIFY(open && picker && copyPicker && copyAndEnd && notice && view);
     QVERIFY(!notice->isVisible());
-    // XCB can activate a separate dialog window after visible becomes
-    // true. Dismissing it too early can leave that window holding focus.
-    const auto pickerReady = [window](QObject *dialog) {
-        auto *focused = QGuiApplication::focusWindow();
-        return dialog->property("visible").toBool()
-            && (QGuiApplication::platformName() != QStringLiteral("xcb") || (focused && focused != window));
-    };
     const auto reactivateOffscreen = [&] {
         if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
             window->requestActivate();
@@ -2223,7 +2222,7 @@ void Workflow::copyAndEndAfterFailedReturn()
 
     QVERIFY(picker->setProperty("selectedFile", fixture));
     press(open);
-    QTRY_VERIFY(pickerReady(picker));
+    QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     reactivateOffscreen();
     QTRY_COMPARE(QGuiApplication::focusWindow(), window);
@@ -2293,7 +2292,7 @@ void Workflow::copyAndEndAfterFailedReturn()
 
     QVERIFY(copyPicker->setProperty("currentFolder", destination));
     press(copyAndEnd);
-    QTRY_VERIFY(pickerReady(copyPicker));
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "reject"));
     reactivateOffscreen();
     QTRY_COMPARE(QGuiApplication::focusWindow(), window);
@@ -2311,7 +2310,7 @@ void Workflow::copyAndEndAfterFailedReturn()
     const auto unavailable = QUrl::fromLocalFile(recovery.filePath(QStringLiteral("unavailable")));
     QVERIFY(recoveryDir.mkdir(QStringLiteral("unavailable")));
     press(copyAndEnd);
-    QTRY_VERIFY(pickerReady(copyPicker));
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(copyPicker->setProperty("selectedFolder", unavailable));
     QVERIFY(recoveryDir.rmdir(QStringLiteral("unavailable")));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
@@ -2330,7 +2329,7 @@ void Workflow::copyAndEndAfterFailedReturn()
     QVERIFY(recoveryDir.isEmpty());
 
     press(copyAndEnd);
-    QTRY_VERIFY(pickerReady(copyPicker));
+    QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(copyPicker->setProperty("selectedFolder", destination));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
     reactivateOffscreen();
