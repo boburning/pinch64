@@ -450,6 +450,7 @@ unsafe extern "C" fn pinch_game_port(
     let choice = match (pak, value) {
         (true, 0..=2) => GameChoice::Pak(pak_choice(value)),
         (true, 3) => GameChoice::Pak(None),
+        (true, 4) => GameChoice::AutoPak,
         (false, 0) => GameChoice::Connection(Some(player::Presence::Auto)),
         (false, 1) => GameChoice::Connection(Some(player::Presence::Connected)),
         (false, 2) => GameChoice::Connection(Some(player::Presence::Empty)),

@@ -78,7 +78,10 @@ To save a controller or Pak choice for one game, pause it, open
 **Controllers…** and scroll to **Next launch of this game**. Each port
 has two buttons. Cycle the connection through Auto, Connected, Empty
 and Use profile. Cycle the accessory through No Pak, Controller Pak,
-Rumble Pak and Use profile. For example, choose Controller Pak for a
+Rumble Pak, Auto and Use profile. **Auto** shows the recommendation for
+that port. It selects a Rumble Pak for [Driving Strikers 64 release_103](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
+and no Pak for other images, even if the profile supplies a card. The card
+file stays intact. For example, choose Controller Pak for a
 game that stores progress on a card and Rumble Pak for a different game.
 **Use profile** clears just that choice. The running game, mounted cards
 and temporary state stay unchanged. End the session and open the game
@@ -101,7 +104,9 @@ cartridge bytes share the same choices. The profile file
 the 32 digest bytes and four connection bytes (0 Auto, 1 Connected,
 2 Empty, 3 Use profile). Version 1 inherits all accessories. Version 2
 appends four Pak bytes (0 No Pak, 1 Controller Pak, 2 Rumble Pak,
-3 Use profile). Clearing the last Pak override writes version 1 again.
+3 Use profile). Version 3 adds 4 for Auto. The player writes version 3 only
+while at least one Pak is set to Auto. Clearing the last Pak override
+writes version 1 again.
 A damaged, mismatched or unsupported file stays untouched. The game uses
 Home settings and **Controllers…** shows a warning. Close the player and
 move the affected file aside to start over. Concurrent edits require

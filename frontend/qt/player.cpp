@@ -558,9 +558,14 @@ QList<int> PlayerModel::gamePaks() const
     return {std::begin(m_view.gamePaks), std::end(m_view.gamePaks)};
 }
 
+QList<int> PlayerModel::autoPaks() const
+{
+    return {std::begin(m_view.autoPaks), std::end(m_view.autoPaks)};
+}
+
 QString PlayerModel::saveGamePort(int port, int mode, bool pak)
 {
-    if (!m_player || port < 0 || port >= 4 || mode < 0 || mode > 3)
+    if (!m_player || port < 0 || port >= 4 || mode < 0 || mode > (pak ? 4 : 3))
         return tr("Choose a valid controller and mode.");
     const auto result = pinch_game_port(m_player.get(), borrowed(m_profile.toUtf8()),
         std::size_t(port), std::uint32_t(mode), pak);
@@ -952,6 +957,7 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.saveHeaderHint != old.saveHeaderHint
         || m_view.sessionPorts != old.sessionPorts
         || m_view.sessionPaks != old.sessionPaks
+        || !std::equal(std::begin(m_view.autoPaks), std::end(m_view.autoPaks), std::begin(old.autoPaks))
         || !std::equal(std::begin(m_view.gamePaks), std::end(m_view.gamePaks), std::begin(old.gamePaks))
         || !std::equal(std::begin(m_view.gamePorts), std::end(m_view.gamePorts), std::begin(old.gamePorts))
         || !std::equal(std::begin(m_view.presence), std::end(m_view.presence), std::begin(old.presence))

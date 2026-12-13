@@ -220,6 +220,7 @@ pub(crate) struct View {
     presence: [u32; gamepad::PORTS],
     game_ports: [u32; gamepad::PORTS],
     game_paks: [u32; gamepad::PORTS],
+    auto_paks: [u32; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
     requested_paks: [u32; gamepad::PORTS],
@@ -257,9 +258,17 @@ pub(crate) enum PakChoice {
 pub(crate) enum GameChoice {
     Connection(Option<Presence>),
     Pak(Option<PakChoice>),
+    AutoPak,
 }
 
 impl PakChoice {
+    fn automatic(digest: [u8; 32]) -> [Self; gamepad::PORTS] {
+        pinch64_host::AutoPak::for_cartridge(digest).map(|recommendation| match recommendation {
+            pinch64_host::AutoPak::Empty => Self::NoPak,
+            pinch64_host::AutoPak::OptionalRumble => Self::Rumble,
+        })
+    }
+
     fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
         std::array::from_fn(|port| {
             if card_bytes(session, port).is_some() {
@@ -688,6 +697,7 @@ impl Player {
         let mut next = current;
         match choice {
             GameChoice::Connection(mode) => next.presence[port] = mode,
+            GameChoice::AutoPak => next.paks[port] = Some(GamePorts::AUTO_PAK),
             GameChoice::Pak(pak) => next.paks[port] = pak.map(|choice| choice as u8),
         }
         let result = match next.save(profile, digest, current) {
@@ -1002,7 +1012,8 @@ impl Player {
                             .presence
                             .map(|mode| mode.map_or(3, |mode| mode as u32))
                     }),
-                    game_paks: output.game_ports.map_or([4; gamepad::PORTS], |ports| {
+                    auto_paks: PakChoice::automatic(output.save_digest).map(|choice| choice as u32),
+                    game_paks: output.game_ports.map_or([5; gamepad::PORTS], |ports| {
                         ports.paks.map(|pak| pak.map_or(3, u32::from))
                     }),
                     session_ports: self.session_ports,
@@ -1515,6 +1526,7 @@ impl Active {
             ..LaunchHardware::default()
         };
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
+        let automatic = PakChoice::automatic(image.sha256());
         let presence = std::array::from_fn(|port| {
             Presence::resolve(
                 (request.session_ports & (1 << port) != 0).then_some(request.presence[port]),
@@ -1535,10 +1547,11 @@ impl Active {
                 } else if request.session_paks & (1 << port) != 0 {
                     request.requested_paks[port]
                 } else {
-                    game_ports
-                        .and_then(|settings| settings.paks[port])
-                        .and_then(|code| crate::pak_choice(u32::from(code)))
-                        .unwrap_or(request.requested_paks[port])
+                    match game_ports.and_then(|settings| settings.paks[port]) {
+                        Some(GamePorts::AUTO_PAK) => automatic[port],
+                        Some(code) => crate::pak_choice(u32::from(code)).expect("validated Pak"),
+                        None => request.requested_paks[port],
+                    }
                 }
             }),
         )?;
