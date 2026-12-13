@@ -361,8 +361,19 @@ bool PlayerModel::clockOnly() const
 
 QString PlayerModel::clockNote() const
 {
-    return tr("You can keep playing or end the session. Only the clock’s time since its last save is at risk; "
-              "Pinch64 tries again when the clock changes and when the session ends.");
+    return tr("You can keep playing or end the session. Only the clock’s state since its last save is at risk; "
+              "Pinch64 keeps trying while you play and when the session ends.");
+}
+
+QString PlayerModel::clockConflict() const
+{
+    if (!(m_view.conflicts & ClockBit))
+        return {};
+    const auto message = tr("The cartridge clock file changed outside Pinch64, so Pinch64 kept it. To save "
+                            "the clock here, move this file to a safe place.");
+    const auto path = QDir::toNativeSeparators(clockPath());
+    return clockOnly() ? QStringLiteral("%1 %2\n%3").arg(message, clockNote(), path)
+                       : QStringLiteral("%1\n%2").arg(message, path);
 }
 
 QString PlayerModel::sessionProblem() const
@@ -378,10 +389,6 @@ QString PlayerModel::sessionProblem() const
         }
         if (m_view.conflicts & ClockBit)
             files << clockPath();
-        if (clockOnly())
-            return tr("The cartridge clock file changed outside Pinch64, so Pinch64 kept it. To save the clock "
-                      "here, move this file to a safe place.\n%1")
-                .arg(QDir::toNativeSeparators(files.join(QLatin1Char('\n'))));
         if (returnFailed())
             return tr("Progress changed outside Pinch64. Choose Copy saves and end to keep this game’s progress "
                       "separately. To retry saving here, move these files to a safe place first.\n%1")
@@ -395,7 +402,7 @@ QString PlayerModel::sessionProblem() const
     if (stateResult() == RestartFailed)
         return tr("Graphics couldn’t start. End the session and open the game again.");
     switch (m_view.problem) {
-    case NoProblem: return {};
+    case NoProblem: return clockConflict();
     case ReadGame: return tr("Pinch64 couldn’t read this file. Check that it’s accessible, then choose it again.");
     case Boot: return tr("Pinch64 couldn’t start this cartridge. Try a supported N64 cartridge image or ZIP.");
     case ReadArchive: return tr("This ZIP is damaged or incomplete. Try another copy.");
@@ -415,7 +422,7 @@ QString PlayerModel::sessionProblem() const
         return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. Move the file to a safe place before importing a matching backup or starting fresh.\n%3")
             .arg(m_view.saveBytes).arg(saveBoard(), QDir::toNativeSeparators(savePath()));
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
-    case WriteSave: return {}; // Detailed storage or conflict guidance in problem().
+    case WriteSave: return clockConflict(); // Detailed storage or conflict guidance in problem().
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
     case MissingCard:

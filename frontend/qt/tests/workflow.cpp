@@ -17,6 +17,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QDateTime>
 #include <QSet>
 #include <QSignalSpy>
 #include <QStringList>
@@ -3021,6 +3022,19 @@ void Workflow::endWithExternallyEditedClock()
     QVERIFY(writeBytes(game, rom));
     const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256).toHex();
     const auto clockPath = profile.filePath(QStringLiteral("saves/%1.rtc").arg(QString::fromLatin1(digest)));
+    // A clock file whose control block was never written (all ones, as ares
+    // leaves it) mounts as zero, so the first field writes it again. A file
+    // where its history folder belongs makes that write fail.
+    QVERIFY(QDir().mkpath(profile.filePath(QStringLiteral("saves"))));
+    QByteArray clockFile(8, char(0xff));
+    clockFile += QByteArray(8, '\0');
+    clockFile += QByteArray::fromHex("0000121506122601");
+    QByteArray written(8, '\0');
+    qToBigEndian<quint64>(quint64(QDateTime::currentSecsSinceEpoch()), written.data());
+    clockFile += written;
+    QVERIFY(writeBytes(clockPath, clockFile));
+    const auto history = clockPath + QStringLiteral(".previous");
+    QVERIFY(writeBytes(history, QByteArray("not a folder")));
 
     PlayerModel player(profile.path(), {});
     QVERIFY(player.ready());
@@ -3036,8 +3050,16 @@ void Workflow::endWithExternallyEditedClock()
 
     player.openGame(QUrl::fromLocalFile(game));
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
-    // A new clock file is written after the first field.
-    QTRY_COMPARE(readBytes(clockPath).size(), 32);
+    // The failed clock write is shown without blocking the session.
+    QTRY_VERIFY(player.problem().startsWith(QStringLiteral("Cartridge clock — Save failed.")));
+    QVERIFY(player.problem().contains(QStringLiteral("You can keep playing or end the session.")));
+    QVERIFY(!player.saveBlocked() && !player.saveConflict() && !player.returnFailed());
+    QVERIFY(player.diagnosticReport(window).contains(QStringLiteral("cartridge_clock")));
+    QCOMPARE(readBytes(clockPath), clockFile);
+    // Once the write can succeed, the problem clears on a following field.
+    QVERIFY(QFile::remove(history));
+    QTRY_VERIFY(player.problem().isEmpty());
+    QCOMPARE(readBytes(clockPath).left(8), QByteArray(8, '\0'));
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
 

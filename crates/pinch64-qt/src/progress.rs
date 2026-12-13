@@ -718,22 +718,26 @@ impl Progress {
         if let Some(file) = &mut self.cartridge {
             save(0, file, session.save());
         }
-        // A failed clock write is retried at the next steady change or at
-        // the session end, not every field: `SaveFile::sync` retries any
-        // bytes it is given once a write failed.
+        // A failed clock write leaves `committed` as it was, so it is tried
+        // again on every field while the steady blocks differ from it (or no
+        // file exists), and at the session end. Log once per failure.
         if let Some(file) = &mut self.clock
             && let Some(bytes) = &clock_file
         {
-            self.clock_failure = SyncFailure::default();
+            let mut current = SyncFailure::default();
             if let Err(error) = file.sync(Some(bytes)) {
-                report_error!(
-                    "write cartridge clock {}: {error:?}; it is kept and tried again at the \
-                     next change or when the session ends",
-                    file.path.display()
-                );
-                self.clock_failure.record(CLOCK_SLOT, error);
-                self.clock_failure.write = None;
+                if self.clock_failure.status == WriteStatus::default()
+                    && self.clock_failure.conflicts == 0
+                {
+                    report_error!(
+                        "write cartridge clock {}: {error:?}; it is kept and tried again",
+                        file.path.display()
+                    );
+                }
+                current.record(CLOCK_SLOT, error);
+                current.write = None;
             }
+            self.clock_failure = current;
         }
         for (port, mounted) in self.controller_paks.iter_mut().enumerate() {
             if let Some(MountedCard { index, file }) = mounted {
