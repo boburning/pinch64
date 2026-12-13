@@ -18,7 +18,7 @@ pub(crate) struct Cop1 {
 #[must_use]
 pub(crate) enum Computation {
     Complete { clocks: u32 },
-    Exception,
+    Exception { clocks: u32 },
 }
 
 pub(crate) struct Cop1Binary {
@@ -140,10 +140,9 @@ impl Cop1Unary {
                 cop1.sign_operation(destination, source, full, single, negate),
                 1,
             ),
-            UnaryOperation::ToFixed { single, function } => (
-                cop1.convert_to_fixed(destination, source, full, single, function),
-                5,
-            ),
+            UnaryOperation::ToFixed { single, function } => {
+                return cop1.convert_to_fixed(destination, source, full, single, function);
+            }
             UnaryOperation::FromFixed { long, single } => {
                 return cop1.convert_from_fixed(destination, source, full, long, single);
             }
@@ -158,11 +157,16 @@ impl Cop1Unary {
                     source_single,
                     destination_single,
                 ),
-                if source_single { 1 } else { 2 },
+                // Only narrowing D to S takes a second clock.
+                if !source_single && destination_single {
+                    2
+                } else {
+                    1
+                },
             ),
         };
         if exception {
-            Computation::Exception
+            Computation::Exception { clocks }
         } else {
             Computation::Complete { clocks }
         }
@@ -553,7 +557,7 @@ impl Cop1 {
         self.fcsr &= !Self::CAUSES;
         if format.unimplemented_input(bits) {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
-            return Computation::Exception;
+            return Computation::Exception { clocks: 2 };
         }
         let magnitude = bits & !format.sign;
         let (result, flags, clocks) = if format.is_nan(bits) || bits > format.sign {
@@ -588,22 +592,21 @@ impl Cop1 {
             )
         };
         if self.signal_flags(flags) {
-            return Computation::Exception;
+            return Computation::Exception { clocks };
         }
         self.registers[destination] = result;
         Computation::Complete { clocks }
     }
 
     /// Convert a floating-point operand to a signed word or long.
-    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
-    pub(crate) fn convert_to_fixed(
+    fn convert_to_fixed(
         &mut self,
         destination: usize,
         source: usize,
         full: bool,
         single: bool,
         function: u32,
-    ) -> bool {
+    ) -> Computation {
         let long = matches!(function, 0x08..=0x0b | 0x25);
         let round = if function >= 0x24 {
             self.rounding_mode()
@@ -628,7 +631,12 @@ impl Cop1 {
             || (magnitude == limit && (long || bits == magnitude))
         {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
-            return true;
+            // Word overflow is rejected at +2^31 but takes the full
+            // conversion until the magnitude reaches 2^32.
+            let early = long || format.is_subnormal(bits) || magnitude >= limit + format.min_normal;
+            return Computation::Exception {
+                clocks: if early { 2 } else { 5 },
+            };
         }
         let width = if long { 64 } else { 32 };
         let result = if single {
@@ -639,10 +647,10 @@ impl Cop1 {
         // Rounding can still put an in-range word source outside the result range.
         if result.status.contains(Status::INVALID_OP) {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
-            return true;
+            return Computation::Exception { clocks: 5 };
         }
         if result.status.contains(Status::INEXACT) && self.signal_flags(Self::INEXACT) {
-            return true;
+            return Computation::Exception { clocks: 5 };
         }
         // A word result replaces the entire raw destination and clears its high word.
         self.registers[destination] = if long {
@@ -650,7 +658,7 @@ impl Cop1 {
         } else {
             u64::from(result.value as u32)
         };
-        false
+        Computation::Complete { clocks: 5 }
     }
 
     /// Convert a signed word or long to single or double precision.
@@ -673,7 +681,7 @@ impl Cop1 {
         const LIMIT: i64 = 1 << 55;
         if !(-LIMIT..LIMIT).contains(&value) {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
-            return Computation::Exception;
+            return Computation::Exception { clocks: 2 };
         }
         let round = self.rounding_mode();
         let result = if single {
@@ -682,7 +690,7 @@ impl Cop1 {
             Double::from_i128_r(i128::from(value), round).map(|float| float.to_bits())
         };
         if result.status.contains(Status::INEXACT) && self.signal_flags(Self::INEXACT) {
-            return Computation::Exception;
+            return Computation::Exception { clocks: 5 };
         }
         self.registers[destination] = result.value as u64;
         Computation::Complete {
@@ -747,7 +755,7 @@ impl Cop1 {
         self.fcsr &= !Self::CAUSES;
         if format.unimplemented_input(left) || format.unimplemented_input(right) {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
-            return Computation::Exception;
+            return Computation::Exception { clocks: 2 };
         }
         let round = self.rounding_mode();
         let result = if format.is_nan(left) || format.is_nan(right) {
@@ -760,11 +768,7 @@ impl Cop1 {
                 .rounded_binary::<Double, IeeeFloat<ExtendedDouble>>(left, right, round, operation)
         };
 
-        if self.write_computation_result(destination, &format, round, result) {
-            return Computation::Exception;
-        }
-
-        // Classify the original operands, even if fd overwrote one of them.
+        // Classify the original operands, including on a result exception.
         // For MUL a normal power of two needs only exponent adjustment.
         let short = |bits: u64| {
             let magnitude = bits & !format.sign;
@@ -784,7 +788,11 @@ impl Cop1 {
                 BinaryOperation::Divide => 58,
             }
         };
-        Computation::Complete { clocks }
+        if self.write_computation_result(destination, &format, round, result) {
+            Computation::Exception { clocks }
+        } else {
+            Computation::Complete { clocks }
+        }
     }
 
     fn write_computation_result(

@@ -1521,7 +1521,7 @@ impl Machine {
 
     fn finish_computation(&mut self, result: Computation) -> InstructionFlow {
         match result {
-            Computation::Exception => Self::floating_point_exception(),
+            Computation::Exception { clocks } => self.computation_exception(clocks),
             Computation::Complete { clocks } => {
                 self.charge_stall(clocks - 1);
                 InstructionFlow::Sequential
@@ -1610,7 +1610,7 @@ impl Machine {
                     return Err(unsupported);
                 }
                 if self.cop1.compare(fs, ft, full, single, predicate) {
-                    return Ok(Self::floating_point_exception());
+                    return Ok(self.computation_exception(1));
                 }
                 Ok(InstructionFlow::Sequential)
             }
@@ -1971,6 +1971,15 @@ impl Machine {
         if index != 0 {
             self.cpu.gpr[index] = value;
         }
+    }
+
+    fn computation_exception(&mut self, clocks: u32) -> InstructionFlow {
+        if let Some(stall) = self.cpu_stall.as_mut() {
+            // The fault does not retire. The first handler instruction
+            // waits for execution and the remaining exception entry clocks.
+            stall.pending = clocks + 4;
+        }
+        Self::floating_point_exception()
     }
 
     fn floating_point_exception() -> InstructionFlow {

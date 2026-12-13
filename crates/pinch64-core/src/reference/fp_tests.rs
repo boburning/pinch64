@@ -188,6 +188,54 @@ fn cartridge_enabled_cop1_exception_keeps_the_existing_precise_exit() {
 }
 
 #[test]
+fn cartridge_cop1_faults_delay_handler_issue_without_retiring() {
+    // JustFire subtracts two clocks for JALR and its slot. Our starting
+    // MFC0 also retires before the fault, so the pending interval is one
+    // less than the published end-to-end measurement.
+    for (word, source, measured) in [
+        (0x4620_10a1, 1.0f64.to_bits(), 6),           // invalid CVT.D.D
+        (0x4620_108c, 2147483648.0f64.to_bits(), 10), // ROUND.W.D
+        (0x4620_108c, 4294967296.0f64.to_bits(), 7),
+        (DIV_D, 1.0f64.to_bits(), 63), // inexact 1/3
+    ] {
+        let mut machine = warm_cartridge(word, [source, 3.0f64.to_bits()]);
+        assert!(!machine.cop1.write_fcsr(1 << 7)); // Enable Inexact.
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.count_offset = 0;
+        cop0.count_origin = 0;
+        let mut handler = [0; LINE_BYTES];
+        handler[..4].copy_from_slice(&0x4002_4800u32.to_be_bytes()); // mfc0 v0, Count
+        machine
+            .icache
+            .as_mut()
+            .unwrap()
+            .fill(VECTOR, PhysicalAddress(0x180), handler);
+        let expected = RunReport {
+            exit: ExecutionExit::FloatingPointExceptionDelivered,
+            retired: 0,
+        };
+        assert_eq!(machine.run(request(1)), expected);
+        assert_eq!(machine.cpu.time.ticks(), START);
+        assert_eq!(machine.cpu.pc, VECTOR);
+        assert_eq!(machine.cop1.read_doubleword(2, true), source);
+        let wait = measured - 1;
+        run_to(&mut machine, wait / 2, 0);
+        let checkpoint = Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        let finish = |machine: &mut Machine| {
+            run_to(machine, wait, 0);
+            assert_eq!(machine.cpu.pc, VECTOR);
+            assert_eq!(machine.cpu.register(2), Some(0));
+            run_to(machine, wait + 1, 1);
+            assert_eq!(machine.cpu.register(2), Some((START + wait) / 2));
+            machine.state_digest()
+        };
+        let uninterrupted = finish(&mut machine);
+        machine.restore_owned(checkpoint);
+        assert_eq!(finish(&mut machine), uninterrupted);
+    }
+}
+
+#[test]
 fn direct_cop1_divide_keeps_the_one_tick_retirement_coordinate() {
     let mut machine = Machine::load_kernel_test_program(LOAD_AT, ENTRY, &code(DIV_D)).unwrap();
     seed_operands(&mut machine, [12.0f64.to_bits(), 3.0f64.to_bits()]);

@@ -29,9 +29,9 @@ pub(crate) const DATA_LINE_FILL: u32 = 44;
 /// here, at CEN64's fill magnitude.
 pub(crate) const DATA_LINE_WRITE_BACK: u32 = 44;
 
-/// The stall model's state: the ticks still owed by the last retired
-/// instruction. No instruction issues and no interrupt is taken until they
-/// elapse; timers, devices and the CPU-clocked RSP advance through them.
+/// Ticks owed by a retirement or COP1 exception delivery. No instruction
+/// issues and no interrupt is taken until they elapse. Timers, devices
+/// and the CPU-clocked RSP advance through them.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CpuStall {
     pub(crate) pending: u32,

@@ -905,6 +905,35 @@ fn exceptions_count_against_a_blank_request() {
 }
 
 #[test]
+fn a_repeated_cop1_fault_advances_to_the_next_field_without_retiring() {
+    const ADD: u32 = 0x4602_1000; // add.s f0, f2, f2
+    let mut session = Guest::default()
+        .video()
+        .handler(&[ADD])
+        .tap(|code| {
+            code.extend([
+                0x3c08_2400, // lui t0, CU1 | FR
+                0x4088_6000, // mtc0 t0, Status
+                0x3409_0001, // ori t1, zero, 1 (subnormal)
+                0x4489_1000, // mtc1 t1, f2
+                ADD,
+            ])
+        })
+        .idle()
+        .boot();
+    let vector = VirtualAddress(0xffff_ffff_8000_0180);
+    for _ in 0..2 {
+        let before = session_ticks(&session);
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        assert_eq!(session.machine().observe_cpu().pc, vector);
+        assert!(session_ticks(&session) > before);
+    }
+}
+
+#[test]
 fn an_exception_that_never_retires_halts_the_session() {
     // The handler is itself a syscall, so each delivery re-enters it with
     // nothing retired and the machine state unchanged.
