@@ -49,6 +49,47 @@ source record here. Keep disputed facts out of the table.
 - **Rights.** Only Pinch64's measurement and computed identity are included.
   No game data or third-party database entries are bundled.
 
+## Controller accessory recommendations
+
+The shared host resolver embeds [controller accessory recommendations
+v1](../crates/pinch64-host/src/cartridge.rs). Each key is the SHA-256 of a
+complete normalized image, with one recommendation per guest port. Apply an
+optional Rumble Pak to a present standard controller with an unassigned Auto
+slot. Honor explicit choices and existing media assignments first. Unknown
+digests leave unassigned Auto slots empty. Host vibration is a separate output
+route.
+
+### Driving Strikers 64 1.03
+
+- **Identity.** `release_103` asset `drivingstrikers64.z64`, 16,547,840 bytes.
+  Pinch64 measured the normalized SHA-256 as
+  `b1b8475b0b3d7ee0f9f554f1818305d347ebb0e5453918c0801d7788bf7b1185`.
+  [Author release](https://github.com/SpookyIluha/Driving-Strikers-64/releases/tag/release_103) · [Compatibility observations](compatibility.json)
+- **Port 1.** On Pinch64 `a93d4da`, use the release libretro RDP build with the
+  reference CPU and standalone C frontend on Linux x86-64 with Mesa llvmpipe.
+  Cold boot with fresh EEPROM, Auto 8 MiB and four joypads with Rumble Paks.
+  In `retro_run` calls, keep ports 2–4 neutral and send port 1 neutral 860,
+  Start 8, neutral 90, A 8, neutral 80, A 6, neutral 170, A 10, neutral 173.
+  Expect strong port 1 pulses at the title and through Quick Match team
+  selection. This timing then reaches a guest RSP high-priority queue timeout
+  before Choose Stadium. [Port 1 observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7673754626)
+- **Ports 2–4.** Repeat the cold boot with port 1 neutral 877, Start 9,
+  neutral 85, A 10, neutral 88, A 10, neutral 155, A 10, neutral 181.
+  At Choose Stadium, send A 10 and neutral 168 to reach Team Assign. Save state.
+  Send Start for three calls on ports 2–4 together, then neutral for 20.
+  Expect each joining port to request strong vibration at call 1606 and stop
+  at 1613. Restore and send Start for nine calls on port 3 alone, then neutral
+  for 18. Expect only port 3 to join and pulse. Qualification covers the menu
+  route and emulated callbacks in this harness. [Team Assign observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7673791438) · [Release menu code](https://github.com/SpookyIluha/Driving-Strikers-64/blob/cf540504068368970440095a330678766695c689/src/menu.c#L284-L316)
+- **Optional scope.** An earlier Linux SDL run on `20064ef` with an empty port
+  1 Pak slot reached Quick Match kickoff, moved the ball, paused and resumed.
+  The recommendation covers optional menu rumble on all four guest ports.
+  Physical haptics, frontend device mapping and sustained gameplay would need
+  separate qualification. [Quick Match without a Pak](https://github.com/boburning/pinch64/issues/39#issuecomment-7663259049)
+- **Rights.** The table includes Pinch64's measured identity and observations
+  only. Obtain the game asset from the author's release, whose notes record
+  the original developers' distribution approval. [Release notes](https://github.com/SpookyIluha/Driving-Strikers-64/releases/tag/release_103)
+
 ## Pinch64 audit
 
 Reviewed [main at `32dcc22`](https://github.com/boburning/pinch64/tree/32dcc2211930db871b21c77cedb23844b9aa6b4d)

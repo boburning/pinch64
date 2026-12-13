@@ -173,6 +173,44 @@ impl ExpansionPakUse {
     }
 }
 
+/// Cartridge recommendation for an unassigned controller slot set to Auto.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutoPak {
+    /// Leave the slot empty.
+    Empty,
+    /// The game can use a Rumble Pak in this slot as an optional feature.
+    OptionalRumble,
+}
+
+// Offline controller accessory recommendations v1. Provenance, rights and
+// reproduction: HARDWARE_RESEARCH.md, "Controller accessory recommendations".
+const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[(
+    // Driving Strikers 64 1.03 (release_103), Quick Match menus.
+    [
+        0xb1, 0xb8, 0x47, 0x5b, 0x0b, 0x3d, 0x7e, 0xe0, 0xf9, 0xf5, 0x54, 0xf1, 0x81, 0x83, 0x05,
+        0xd3, 0x47, 0xeb, 0xb0, 0xe5, 0x45, 0x39, 0x18, 0xc0, 0x80, 0x1d, 0x77, 0x88, 0xbf, 0x7b,
+        0x11, 0x85,
+    ],
+    [AutoPak::OptionalRumble; 4],
+)];
+
+impl AutoPak {
+    /// Look up the recommendation for guest ports 1–4 by whole normalized
+    /// image SHA-256. Apply it to unassigned Auto slots on present controllers.
+    pub fn for_cartridge(sha256: [u8; 32]) -> [Self; 4] {
+        Self::lookup(sha256, AUTO_PAKS_V1)
+    }
+
+    fn lookup(sha256: [u8; 32], catalog: &[([u8; 32], [Self; 4])]) -> [Self; 4] {
+        for (digest, recommendations) in catalog {
+            if *digest == sha256 {
+                return *recommendations;
+            }
+        }
+        [Self::Empty; 4]
+    }
+}
+
 impl std::error::Error for CartridgeLoadError {}
 
 /// How one field request ended.
@@ -1632,6 +1670,49 @@ mod tests {
     #[test]
     fn memory_catalog_has_unique_ordered_revision_keys() {
         assert!(REQUIRED_MEMORY_V1.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn auto_pak_recommends_rumble_for_driving_strikers_103() {
+        let digest = "b1b8475b0b3d7ee0f9f554f1818305d347ebb0e5453918c0801d7788bf7b1185";
+        let sha256 = std::array::from_fn(|index| {
+            u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap()
+        });
+        assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::OptionalRumble; 4]);
+    }
+
+    #[test]
+    fn auto_pak_catalog_has_unique_ordered_revision_keys() {
+        assert!(AUTO_PAKS_V1.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    }
+
+    #[test]
+    fn auto_pak_catalog_uses_normalized_bytes_and_rejects_changed_payloads() {
+        let mut raw =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        let recommendations = [
+            AutoPak::OptionalRumble,
+            AutoPak::Empty,
+            AutoPak::OptionalRumble,
+            AutoPak::Empty,
+        ];
+        let catalog = [(Sha256::digest(&raw).into(), recommendations)];
+        for unit in [1, 2, 4] {
+            let mut bytes = raw.clone();
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            assert_eq!(AutoPak::lookup(image.sha256(), &catalog), recommendations);
+            assert_eq!(AutoPak::for_cartridge(image.sha256()), [AutoPak::Empty; 4]);
+        }
+
+        *raw.last_mut().unwrap() ^= 1;
+        let modified = CartridgeImage::from_bytes(raw).unwrap();
+        assert_eq!(
+            AutoPak::lookup(modified.sha256(), &catalog),
+            [AutoPak::Empty; 4]
+        );
     }
 
     #[test]
