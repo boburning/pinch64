@@ -63,6 +63,16 @@ pub struct WallClock {
 }
 
 impl WallClock {
+    /// The host's wall clock and local time zone now. A time zone that
+    /// cannot be found counts as UTC.
+    pub fn now() -> Self {
+        let now = jiff::ZonedDateTime::now();
+        Self {
+            unix_seconds: now.timestamp().as_second(),
+            utc_offset_seconds: now.offset().seconds(),
+        }
+    }
+
     /// The written-time field for this instant. Times before 1970 write 0,
     /// so a later mount on a correct host clock counts from 1970.
     pub fn written_at(self) -> u64 {
