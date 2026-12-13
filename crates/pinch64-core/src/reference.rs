@@ -430,10 +430,12 @@ impl Machine {
         let (pc, delay_slot) = match flow? {
             InstructionFlow::Sequential => match prior_slot {
                 Some(slot) => {
+                    // Probe longer padded loops beyond the native 24-word
+                    // region limit. Keep shorter backedges available to it.
                     self.idle_hint = instruction == 0
                         && matches!(
                             slot.branch_pc.0.wrapping_sub(slot.resume_pc.0),
-                            0 | 12 | 64..=256
+                            0 | 12 | 96..=256
                         );
                     (slot.resume_pc, None)
                 }

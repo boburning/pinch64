@@ -115,3 +115,21 @@ fn cached_nop_prefix_preserves_nonzero_cached_instruction() {
     assert_eq!(machine.cpu.register(2), Some(2));
     assert_eq!(machine.cpu.register(3), Some(2));
 }
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn short_padded_backedge_still_enters_native_code() {
+    let mut words = [0u32; 18];
+    words[15] = 0x2442_ffff; // addiu $2, $2, -1
+    words[16] = 0x1440_ffef; // bne $2, $zero, LOOP
+    let bytes: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    let mut machine = Machine::load_kernel_test_program(PHYSICAL, LOOP, &bytes).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1;
+    machine.cpu.gpr[2] = 10;
+    let mut engine = native::NativeCpu::default();
+    let report = machine.run_native(request(180), &mut engine);
+    assert_eq!(report.retired, 180);
+    assert_eq!(machine.cpu.register(2), Some(0));
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP.0 + 72));
+    assert_eq!(engine.stats().retired, 9 * 18, "{:?}", engine.stats());
+}
