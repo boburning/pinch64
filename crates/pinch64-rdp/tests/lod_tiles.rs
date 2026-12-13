@@ -6,8 +6,10 @@
 //!
 //! Eight 4x4 RGBA 16-bit textures, each one solid color, sit in TMEM behind
 //! tiles 0 to 7, so the color a pixel shows names the tile it sampled. Each
-//! case draws one flat-bottomed triangle whose S and T each change by `k`
-//! texels per pixel in X and per scanline in Y, so the LOD is `k`.
+//! case draws one flat-bottomed triangle. In most, S and T each change by
+//! `k` texels per pixel in X and per scanline in Y, so the LOD is `k`; in
+//! four, one of DsDx, DtDx, DsDy and DtDy is 4 and the rest a quarter, so
+//! the LOD comes from that derivative alone.
 //!
 //! Sources:
 //! - Nintendo 64 Programming Manual 13.7, "Tile Selection"
@@ -23,14 +25,19 @@
 //!   (line 573); `src/rdpq/rdpq_tri.c` line 137 puts the mipmap count minus
 //!   one in triangle bits 53:51 and the tile in bits 50:48.
 //! - angrylion-rdp-plus `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc` (MIT),
-//!   `src/core/n64video/rdp/tcoord.c`: `tclod_4x17_to_15` (lines 236–254)
-//!   takes the largest S or T difference to the next pixel and the next
-//!   scanline; `lodfrac_lodtile_signals` (lines 309–392) gives tile step 0
-//!   below one texel per pixel (magnification) and `log2table[lod >> 5]`
-//!   at or above it, and marks the primitive distant once that step reaches
-//!   max_level; `tclod_2cycle` (lines 394–469) then samples tile
-//!   `prim_tile + max_level` when distant and `prim_tile + l_tile`
-//!   otherwise, without detail or sharpen.
+//!   `src/core/n64video/rdp/tcoord.c`: `tclod_4x17_to_15` (lines 236–254),
+//!   called once for the next pixel and once for the next scanline, keeps
+//!   the largest S or T difference; `lodfrac_lodtile_signals` (lines
+//!   309–392) gives tile step 0 below one texel per pixel (magnification)
+//!   and `log2table[lod >> 5]` at or above it, and marks the pixel distant
+//!   once that step reaches max_level (or when max_level is 0, or the LOD
+//!   saturates). With this combiner, which never reads TEXEL1, angrylion
+//!   takes `tclod_2cycle_notexel1` (lines 558–603), which, like
+//!   `tclod_2cycle` (lines 394–469) without detail or sharpen, samples
+//!   TEXEL0 from `prim_tile + max_level` when distant and
+//!   `prim_tile + l_tile` otherwise. Through TEXEL0 the distant flag looks
+//!   the same as clamping the step at max_level; it differs only in TEXEL1's
+//!   tile and the LOD fraction.
 //!
 //! The first cycle passes TEXEL0 and the second the combined color, as in
 //! `two_cycle_texture.rs`. Point sampling, no perspective. Not covered: the
@@ -44,7 +51,7 @@ use common::*;
 
 const FB: u32 = 0x0010_0000;
 const FB_WIDTH: u32 = 64;
-const FB_ROWS: u32 = 32;
+const FB_ROWS: u32 = 48;
 const TEX: u32 = 0x0012_0000;
 /// Texels per side of each texture.
 const SIDE: u32 = 4;
@@ -86,13 +93,36 @@ fn blender(p: u32, a: u32, m: u32, b: u32) -> u32 {
 
 struct Case {
     name: &'static str,
-    /// Texels per pixel in S and T, along both X and Y.
-    k: f64,
+    /// Change of S and T, in texels, per pixel in X.
+    per_x: [f64; 2],
+    /// Change of S and T, in texels, per scanline in Y.
+    per_y: [f64; 2],
     prim_tile: u32,
     max_level: u32,
     lod: bool,
     /// The tile whose color the triangle shows.
     expected: u32,
+}
+
+/// A case whose S and T both change by `k` texels per pixel and per
+/// scanline, so its LOD is `k`.
+const fn iso(
+    name: &'static str,
+    k: f64,
+    prim_tile: u32,
+    max_level: u32,
+    lod: bool,
+    expected: u32,
+) -> Case {
+    Case {
+        name,
+        per_x: [k, k],
+        per_y: [k, k],
+        prim_tile,
+        max_level,
+        lod,
+        expected,
+    }
 }
 
 /// Texture Triangle (0x0A) with its upper-left corner at (`x0`, `y0`): the
@@ -115,11 +145,10 @@ fn texture_triangle(case: &Case, x0: i32, y0: i32) -> Vec<u32> {
         x(x0),
         1 << 16,
     ];
-    // S and T both change by k texels per pixel and per scanline.
-    let step = (case.k * 32.0 * 65536.0) as u32;
+    let fixed = |texels: f64| (texels * 32.0 * 65536.0) as i32 as u32;
     let value = [0; 4];
-    let per_x = [step, step, 0, 0];
-    let per_y = per_x;
+    let per_x = [fixed(case.per_x[0]), fixed(case.per_x[1]), 0, 0];
+    let per_y = [fixed(case.per_y[0]), fixed(case.per_y[1]), 0, 0];
     let integer = |v: [u32; 4]| {
         [
             v[0] & 0xffff_0000 | v[1] >> 16,
@@ -145,69 +174,41 @@ fn texture_triangle(case: &Case, x0: i32, y0: i32) -> Vec<u32> {
 #[test]
 fn lod_selects_prim_tile_plus_log2_texels_per_pixel() {
     let cases = [
+        iso("one texel per pixel", 1.0, 0, 5, true, 0),
+        iso("two texels per pixel", 2.0, 0, 5, true, 1),
+        iso("three texels per pixel", 3.0, 0, 5, true, 1),
+        iso("four texels per pixel", 4.0, 0, 5, true, 2),
+        iso("magnified", 0.5, 0, 5, true, 0),
+        iso("clamped to max_level", 8.0, 0, 2, true, 2),
+        // max_level 3 is below prim_tile + l_tile = 5, so this tells clamping
+        // the step apart from clamping the tile index.
+        iso("from prim_tile 3", 4.0, 3, 3, true, 5),
+        iso("LOD disabled", 4.0, 3, 5, false, 3),
+        // One large derivative and the others a quarter texel, so the LOD
+        // (and the tile) comes from that derivative alone.
         Case {
-            name: "one texel per pixel",
-            k: 1.0,
-            prim_tile: 0,
-            max_level: 5,
-            lod: true,
-            expected: 0,
+            name: "S along X",
+            per_x: [4.0, 0.25],
+            per_y: [0.25, 0.25],
+            ..iso("", 0.0, 0, 5, true, 2)
         },
         Case {
-            name: "two texels per pixel",
-            k: 2.0,
-            prim_tile: 0,
-            max_level: 5,
-            lod: true,
-            expected: 1,
+            name: "T along X",
+            per_x: [0.25, 4.0],
+            per_y: [0.25, 0.25],
+            ..iso("", 0.0, 0, 5, true, 2)
         },
         Case {
-            name: "three texels per pixel",
-            k: 3.0,
-            prim_tile: 0,
-            max_level: 5,
-            lod: true,
-            expected: 1,
+            name: "S along Y",
+            per_x: [0.25, 0.25],
+            per_y: [4.0, 0.25],
+            ..iso("", 0.0, 0, 5, true, 2)
         },
         Case {
-            name: "four texels per pixel",
-            k: 4.0,
-            prim_tile: 0,
-            max_level: 5,
-            lod: true,
-            expected: 2,
-        },
-        Case {
-            name: "magnified",
-            k: 0.5,
-            prim_tile: 0,
-            max_level: 5,
-            lod: true,
-            expected: 0,
-        },
-        Case {
-            name: "clamped to max_level",
-            k: 8.0,
-            prim_tile: 0,
-            max_level: 2,
-            lod: true,
-            expected: 2,
-        },
-        Case {
-            name: "from prim_tile 3",
-            k: 4.0,
-            prim_tile: 3,
-            max_level: 5,
-            lod: true,
-            expected: 5,
-        },
-        Case {
-            name: "LOD disabled",
-            k: 4.0,
-            prim_tile: 3,
-            max_level: 5,
-            lod: false,
-            expected: 3,
+            name: "T along Y",
+            per_x: [0.25, 0.25],
+            per_y: [0.25, 4.0],
+            ..iso("", 0.0, 0, 5, true, 2)
         },
     ];
     let origin = |i: usize| (2 + 15 * (i as i32 % 4), 2 + 15 * (i as i32 / 4));
@@ -241,7 +242,7 @@ fn lod_selects_prim_tile_plus_log2_texels_per_pixel() {
         sync_load().to_vec(),
     ];
     for tile in 0..8 {
-        // Wrap S and T at mask 2, so any coordinate stays in the texture.
+        // Wrap S and T at mask 2 over the 4x4 texture.
         let mut set = set_tile(FORMAT_RGBA, SIZE_16, line, tile * SIDE * line, tile);
         set[1] |= 2 << 14 | 2 << 4;
         commands.push(set.to_vec());
@@ -291,6 +292,7 @@ fn lod_selects_prim_tile_plus_log2_texels_per_pixel() {
             (x0 + 2, y0 - 1),
             (x0 + LEG / 2, y0 + LEG + 1),
             (x0 + LEG - 1, y0 + 2),
+            (x0 + LEG - 1, y0 + LEG - 3),
         ] {
             let actual = pixel16(&mut rdp, FB, FB_WIDTH, x as u32, y as u32);
             if actual != BACKGROUND {
