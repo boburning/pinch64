@@ -176,7 +176,7 @@ impl Ai {
             0 | 4 if self.full() => (),
             0 => self.dram = value & 0x00ff_fff8,
             4 => {
-                if self.transfer.is_none() && !self.serial_frame_fits(self.dac_rate) {
+                if self.transfer.is_none() && !self.serial_setting_fits(self.dac_rate) {
                     return false;
                 }
                 return self.queue_transfer((value as usize) & MAX_DMA_BYTES, tick, layout);
@@ -190,7 +190,7 @@ impl Ai {
             0x10 => {
                 let rate = (value & 0x3fff) as u16;
                 if self.transfer.is_some() {
-                    if self.cartridge.is_none() || !self.serial_frame_fits(rate) {
+                    if self.cartridge.is_none() || !self.serial_setting_fits(rate) {
                         return false;
                     }
                     if rate != self.dac_rate && !self.try_keep_phase_for_rate_change() {
@@ -204,7 +204,7 @@ impl Ai {
                     // AI_BITRATE sets the serial half period, not the PCM
                     // width. Zero stops the bit clock. A queued or playing
                     // buffer needs the frame to fit the current DAC rate.
-                    // Otherwise the AI_LEN that starts playback checks it.
+                    // Otherwise the AI_LEN that fills an empty FIFO checks it.
                     let half_period = (value & 0x0f) as u8 + 1;
                     if half_period == 1
                         || (self.transfer.is_some()
@@ -223,7 +223,7 @@ impl Ai {
     }
 
     /// Whether the last cartridge serial setting, if any, fits `dac_rate`.
-    fn serial_frame_fits(&self, dac_rate: u16) -> bool {
+    fn serial_setting_fits(&self, dac_rate: u16) -> bool {
         self.cartridge
             .as_ref()
             .and_then(|fifo| fifo.half_period)

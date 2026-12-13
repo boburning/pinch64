@@ -3157,8 +3157,8 @@ shifts the same two 16-bit words. As in the
 it changes neither the captured PCM nor the DMA schedule. The cartridge
 AI keeps the last accepted setting and checks the fit whenever a buffer is
 queued or playing, including a paused, gated or zero-length one: at an
-`AI_BITRATE` or `AI_DACRATE` write, and at the `AI_LEN` that starts
-playback. The guest may write either register first. For example, the
+`AI_BITRATE` or `AI_DACRATE` write, and at the `AI_LEN` that submits a
+buffer to an empty FIFO, gated or not. The guest may write either register first. For example, the
 [public-domain PeterLemon PCM examples](https://github.com/PeterLemon/N64/blob/7085543e4a19d8c539fc9e0a4d2869e788b4ed4b/Sound/PCM/SingleShot/MONO/8BIT/SingleShotMONO8BIT.asm#L22-L26)
 write `AI_BITRATE` = 7 before `AI_DACRATE`. A write that would leave a
 queued or playing buffer underclocked stops precisely. Before the first
@@ -3173,16 +3173,19 @@ on the write would place that one sample differently, by less than one old
 period (about 31,500 CPU ticks for DACRATE 16383), and keep the new period
 after it. Mupen64Plus-style models that precompute one deadline per buffer
 instead play the rest of the current buffer at the old rate. A pause after the change resumes on the same phase.
-Rate changes while paused or on a zero-length entry, underclocked serial
-output and physical bit-clock behavior remain uncovered.
+Rate changes while paused or on a zero-length entry and physical bit-clock
+behavior remain uncovered. Underclocked serial output stops as described
+above.
 
 The in-memory cartridge snapshot retains active and queued DMA state, the
-clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
+clock phase, delayed carry, serial setting, IRQ and any undrained capture. The fingerprint
 appends an AI presence byte after SI. When present it appends the M1 AI
 register and active transfer fields, video clock (BE u32), and frame count
 from prior buffers and skipped DAC deadlines (BE u64). It then appends an
 interrupt byte, a byte with delayed-carry in bit 0, paused in bit 1 and a
-kept rate-change deadline in bit 2, and a queued flag byte. A queued
+kept rate-change deadline in bit 2, a queued flag byte, and the last
+accepted serial half period (`AI_BITRATE + 1`), or zero before any
+`AI_BITRATE` write. A queued
 transfer appends start and exclusive end physical addresses (BE u32 each).
 A kept deadline then appends its frame number in the active chain and its
 offset from the chain's start tick, which promoted buffers inherit (BE u64

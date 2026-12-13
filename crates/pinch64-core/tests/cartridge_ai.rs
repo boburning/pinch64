@@ -274,17 +274,22 @@ fn cartridge_bitrate_before_the_dac_rate_is_checked_when_playback_starts() {
     // Field 14 fits exactly at DACRATE 989. With 988 written after it, the
     // AI_LEN that would start playback is refused instead.
     words[3] = 0x340a_000e; // ori t2, zero, 14
-    for (dacrate, refused_at) in [(989, None), (988, Some(10))] {
-        words[5] = 0x340a_0000 | dacrate;
-        let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
-        expect_store_refusal(&mut machine, refused_at, 0xffff_ffff_a450_0004);
-    }
+    words[5] = 0x340a_03dd; // ori t2, zero, 989
+    // ceil(n * 990 * 93,750,000 / 48,681,818) after the first enable.
+    const EXACT_SAMPLE_TICKS: [u64; 4] = [1907, 3814, 5720, 7627];
+    let mut machine = load_program(0x200, 0x300, words, EXACT_SAMPLE_TICKS[3]);
+    tick(&mut machine, SETUP_WORDS as u64);
+    assert_queued(&machine);
+    finish(&mut machine, EXACT_SAMPLE_TICKS, 990);
+    words[5] = 0x340a_03dc; // ori t2, zero, 988
+    let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+    expect_store_refusal(&mut machine, 10, 0xffff_ffff_a450_0004);
 
     // Zero stops the bit clock and is refused with no buffer queued.
     words[3] = 0x340a_0000; // ori t2, zero, 0
     words[5] = 0x340a_044f; // ori t2, zero, 1103
     let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
-    expect_store_refusal(&mut machine, Some(4), 0xffff_ffff_a450_0014);
+    expect_store_refusal(&mut machine, 4, 0xffff_ffff_a450_0014);
 }
 
 #[test]
@@ -297,21 +302,21 @@ fn cartridge_dacrate_refuses_a_rate_too_short_for_the_serial_frame_while_queued(
     words[11] = 0x340c_03dc; // ori t4, zero, 988
     words[12] = 0xad0c_0010; // sw t4, AI_DACRATE -- buffer queued while gated
     let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
-    expect_store_refusal(&mut machine, Some(12), 0xffff_ffff_a450_0010);
-    words[11] = 0x340c_03dd; // the same rate still fits
-    let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
-    expect_store_refusal(&mut machine, None, 0xffff_ffff_a450_0010);
+    expect_store_refusal(&mut machine, 12, 0xffff_ffff_a450_0010);
+    // Rewriting the same rate still fits. The buffer is gated, so it still
+    // waits for the enable at word 14 and plays at 990 clocks per sample.
+    words[11] = 0x340c_03dd; // ori t4, zero, 989
+    words[12] = 0xad0c_0010; // sw t4, AI_DACRATE
+    const EXACT_SAMPLE_TICKS: [u64; 4] = [1907, 3814, 5720, 7627];
+    let mut machine = load_program(0x200, 0x300, words, EXACT_SAMPLE_TICKS[3]);
+    tick(&mut machine, SETUP_WORDS as u64);
+    finish(&mut machine, EXACT_SAMPLE_TICKS, 990);
 }
 
-/// Runs the setup program and expects the store at word `refused_at`, if
-/// any, to stop without retiring or changing state; otherwise the whole
-/// setup retires.
-fn expect_store_refusal(machine: &mut Machine, refused_at: Option<u64>, address: u64) {
-    let Some(word) = refused_at else {
-        tick(machine, SETUP_WORDS as u64);
-        return;
-    };
-    tick(machine, word);
+/// Runs the setup program to word `refused_at` and expects that store to
+/// stop without retiring or changing state.
+fn expect_store_refusal(machine: &mut Machine, refused_at: u64, address: u64) {
+    tick(machine, refused_at);
     let before = machine.state_digest();
     assert_eq!(
         run(machine, 1),
