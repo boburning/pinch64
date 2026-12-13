@@ -296,12 +296,25 @@ retry, so this does not establish that progress was lost. It is separate
 from a failure to write a profile file and does not block ending the
 session. A write still in progress has its own exit protection.
 
+For homebrew that expects back-to-back writes, choose **Game setup →
+Open buffered…** and select a game or a ZIP member. The game
+must declare 4 or 16 Kbit EEPROM in its homebrew header. The player starts
+paused before the first field. Use **Copy saves…** before resuming to keep
+the original progress. Both modes use the same save file. Switching modes
+cannot repair an incomplete save.
+
+Buffered mode completes accepted writes at the SI read reply without the
+usual programming delay. It stays active through Restart game until you end
+the session. Ordinary opens, including **Open paused…**, keep the cartridge
+programming delay.
+
 For a running, paused or interrupted EEPROM game, the diagnostic report
 includes `session.eeprom_activity`. It counts writes that started
 programming (`writes_accepted`), writes rejected during programming
 (`writes_busy`) and reads answered with erased bytes during programming
 (`reads_busy`). Counts start at zero on open or Restart game. Loading a
-temporary state does not rewind them.
+temporary state does not rewind them. The report adds `"buffered": true`
+only for a buffered session.
 
 The current graphics path starts the existing Vulkan renderer on the session
 worker. The synchronized CPU scanout moves into a latest-frame handoff. Qt

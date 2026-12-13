@@ -2571,10 +2571,13 @@ void Workflow::rejectedEepromWrite()
     const auto activity = [](const QJsonObject &report) {
         return report.value("session").toObject().value("eeprom_activity").toObject();
     };
-    player.openPaused(QUrl::fromLocalFile(cartridge.fileName()));
+    const auto game = QUrl::fromLocalFile(cartridge.fileName());
+    player.openPaused(game);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
     QVERIFY(!player.eepromWriteRejected() && !warning->isVisible());
+    QVERIFY(!player.bufferedEeprom());
     const auto initial = activity(diagnostic());
+    QVERIFY(!initial.contains("buffered"));
     QCOMPARE(initial.value("writes_accepted").toInteger(-1), 0);
     QCOMPARE(initial.value("writes_busy").toInteger(-1), 0);
     QCOMPARE(initial.value("reads_busy").toInteger(-1), 0);
@@ -2608,6 +2611,58 @@ void Workflow::rejectedEepromWrite()
     QFile save(profile.filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest))));
     QVERIFY(save.open(QIODevice::ReadOnly));
     QCOMPARE(save.readAll(), data + QByteArray(512 - data.size(), '\xff'));
+    save.close();
+
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
+    auto *resume = item(window, "resumeButton");
+    QVERIFY(picker && resume);
+    const auto pickGame = [&](QQuickItem *button, const QUrl &file) {
+        QVERIFY(picker->setProperty("selectedFile", file));
+        press(button);
+        QTRY_VERIFY(pickerReady(window, picker));
+        QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+        QTRY_VERIFY(!picker->property("visible").toBool());
+        if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+            window->requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+    };
+
+    press(item(window, "gameSetupButton"));
+    auto *openBuffered = item(window, "openBufferedButton");
+    QTRY_VERIFY(openBuffered && openBuffered->isVisible());
+    pickGame(openBuffered, game);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+    QTRY_VERIFY(visibleFocus(resume));
+    QCOMPARE(player.guestTicks(), qulonglong(0));
+    QVERIFY(player.bufferedEeprom());
+    QVERIFY(activity(diagnostic()).value("buffered").toBool());
+    press(resume);
+    QTRY_VERIFY_WITH_TIMEOUT(player.guestTicks() >= 1000000, 15000);
+    player.pause();
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(!player.eepromWriteRejected() && !warning->isVisible());
+    const auto buffered = activity(diagnostic());
+    QCOMPARE(buffered.value("writes_accepted").toInteger(-1), 2);
+    QCOMPARE(buffered.value("writes_busy").toInteger(-1), 0);
+    QCOMPARE(buffered.value("reads_busy").toInteger(-1), 0);
+    press(item(window, "returnButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!player.bufferedEeprom());
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    QCOMPARE(save.readAll(), data + data + QByteArray(512 - 2 * data.size(), '\xff'));
+    save.close();
+
+    pickGame(item(window, "openGameButton"), game);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QTRY_VERIFY_WITH_TIMEOUT(player.eepromWriteRejected() && player.guestTicks() >= 1000000, 15000);
+    QVERIFY(!player.bufferedEeprom());
+    QVERIFY(!activity(diagnostic()).contains("buffered"));
+    player.pause();
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(item(window, "returnButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
 
     player.openPaused(QUrl::fromLocalFile(fixture.fileName()));
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
@@ -2615,6 +2670,27 @@ void Workflow::rejectedEepromWrite()
     QVERIFY(!diagnostic().value("session").toObject().contains("eeprom_activity"));
     player.endSession();
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
+
+    QSignalSpy refusedPhases(&player, &PlayerModel::phaseChanged);
+    window->resize(420, 400);
+    QTRY_COMPARE(window->size(), QSize(420, 400));
+    openBuffered->forceActiveFocus(Qt::TabFocusReason);
+    QTRY_VERIFY(visibleFocus(openBuffered));
+    pickGame(openBuffered, QUrl::fromLocalFile(fixture.fileName()));
+    QTRY_VERIFY_WITH_TIMEOUT(player.problem().contains(QStringLiteral("EEPROM")), 15000);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(refusedPhases.isEmpty() && !player.bufferedEeprom());
+    const auto refused = diagnostic();
+    QCOMPARE(refused.value("outcome").toString(), QStringLiteral("error"));
+    QCOMPARE(refused.value("failure_category").toString(), QStringLiteral("buffered_eeprom_unavailable"));
+    auto *open = item(window, "openGameButton");
+    auto *error = item(window, "openError");
+    auto *view = item(window, "homeView");
+    QVERIFY(open && error && view);
+    QTRY_VERIFY(visibleFocus(open) && error->isVisible() && error->height() > 0);
+    QTRY_VERIFY(view->boundingRect().contains(open->mapRectToItem(view, open->boundingRect())));
+    QTRY_VERIFY(view->boundingRect().contains(error->mapRectToItem(view, error->boundingRect())));
 }
 
 void Workflow::closeWithExternallyEditedProgress_data()

@@ -35,7 +35,7 @@ enum Problem : std::uint32_t {
     NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
     ReadControllerPak, ControllerPakInUse, ReadArchive, UnsupportedArchive, ArchiveLimit,
     ArchiveNoGame, ArchiveChanged, OptionalExpansionRenderer, UnmatchedSave, SaveSize,
-    MissingCard, CardConflict, UnreadableCardBinding
+    MissingCard, CardConflict, UnreadableCardBinding, BufferedEepromUnavailable
 };
 
 PinchText borrowed(const QByteArray &text)
@@ -100,8 +100,10 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         "none", "read_game", "boot", "renderer", "game_stopped",
         "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use",
         "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed", "renderer",
-        "unmatched_save", "save_size", "missing_card", "card_conflict", "unreadable_card_binding"
+        "unmatched_save", "save_size", "missing_card", "card_conflict", "unreadable_card_binding",
+        "buffered_eeprom_unavailable"
     };
+    static_assert(problems.size() == BufferedEepromUnavailable + 1);
 
     QFile executable(QCoreApplication::applicationFilePath());
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -185,11 +187,14 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             session.insert(QStringLiteral("save_failures"), failures);
 
         if (m_view.saveDevice == PinchSaveDevice::Eeprom) {
-            session.insert(QStringLiteral("eeprom_activity"), QJsonObject{
+            QJsonObject activity{
                 {QStringLiteral("writes_accepted"), qint64(m_view.eepromWritesAccepted)},
                 {QStringLiteral("writes_busy"), qint64(m_view.eepromWritesBusy)},
                 {QStringLiteral("reads_busy"), qint64(m_view.eepromReadsBusy)},
-            });
+            };
+            if (bufferedEeprom())
+                activity.insert(QStringLiteral("buffered"), true);
+            session.insert(QStringLiteral("eeprom_activity"), activity);
         }
 
         const auto &audio = m_view.audioHealth;
@@ -435,6 +440,8 @@ QString PlayerModel::sessionProblem() const
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
     case MissingCard:
         return tr("This game’s saved card is missing. Restore the original card or choose No accessory in Game setup, then change the game’s choice in Pause → Controllers.");
+    case BufferedEepromUnavailable:
+        return tr("Buffered EEPROM needs a homebrew game that declares 4 or 16 Kbit EEPROM. Use Open game for normal saves.");
     case UnreadableCardBinding:
         return tr("Pinch64 couldn’t read this game’s controller settings. To avoid using the wrong card, choose No accessory for each Controller Pak in Game setup or select Controller Pak again to use the card matching that port.");
     case CardConflict:
@@ -452,6 +459,11 @@ void PlayerModel::openGame(const QUrl &file)
     requestGame(file, {}, false);
 }
 
+void PlayerModel::openBuffered(const QUrl &file)
+{
+    requestGame(file, {}, true, true);
+}
+
 void PlayerModel::openPaused(const QUrl &file)
 {
     requestGame(file, {}, true);
@@ -466,13 +478,13 @@ bool PlayerModel::recoverSave(const QUrl &game, const QUrl &source)
     return !path.isEmpty() && requestGame(game, path, false);
 }
 
-bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source, bool startPaused)
+bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source, bool startPaused, bool buffered)
 {
     if (!m_player || !file.isLocalFile())
         return false;
     const auto path = file.toLocalFile().toUtf8();
     const auto profile = m_profile.toUtf8();
-    if (!pinch_player_open(m_player.get(), borrowed(path), borrowed(profile), borrowed(source), startPaused))
+    if (!pinch_player_open(m_player.get(), borrowed(path), borrowed(profile), borrowed(source), startPaused, buffered))
         return false;
     m_gameName = file.fileName();
     emit openRequested();
@@ -1025,6 +1037,7 @@ void PlayerModel::poll(bool serviceIo)
         emit gamepadActivityChanged();
     if (m_view.recovery != old.recovery || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || std::memcmp(m_view.saveDigest, old.saveDigest, sizeof m_view.saveDigest) != 0
+        || m_view.bufferedEeprom != old.bufferedEeprom
         || eepromWriteRejected() != (old.eepromWritesBusy != 0)
         || m_view.saveProgramming != old.saveProgramming
         || m_view.saveBlocked != old.saveBlocked || m_view.conflicts != old.conflicts
