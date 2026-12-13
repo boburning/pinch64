@@ -62,9 +62,11 @@ action changes saves, cards, keyboard or gamepad bindings.
 (8 MiB) unless homebrew declares it unused in its `ED` header. The Pak is
 backward compatible, and many games and ROM hacks need it without declaring
 it. Choose **Standard (4 MB)** for a game that misbehaves with the Pak. It
-forces the base console even for a required Pak. In that case the player explains how to return to Auto. End the session
-and reopen to change memory. Restart and temporary restores keep the active
-hardware. All choices share the same cartridge save.
+forces the base console even for a required Pak. In that case the player
+explains how to return to Auto. **Expansion Pak (8 MB)** overrides a declared
+unused Pak. End the session and reopen to change memory. Restart and
+temporary restores keep the active hardware. All choices share the same
+cartridge save.
 
 To save a controller or Pak choice for one game, pause it, open
 **Controllers…** and scroll to **Next launch of this game**. Each port

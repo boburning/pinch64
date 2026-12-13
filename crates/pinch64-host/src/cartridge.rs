@@ -124,10 +124,10 @@ impl ExpansionPakUse {
     }
 
     /// Resolve a manual selection or Auto (None) before boot. Auto installs
-    /// the backward-compatible Pak unless the software declares it unused, as
-    /// ares and Mupen64Plus default to: many images, ROM hacks included, need
-    /// 8 MiB without declaring it. Preserve an explicit base console even
-    /// when the software declares a requirement.
+    /// the backward-compatible Pak unless the software declares it unused,
+    /// matching the ares and Mupen64Plus defaults. Many images, ROM hacks
+    /// included, need 8 MiB without declaring it. Preserve an explicit base
+    /// console even when the software declares a requirement.
     pub fn resolve(self, requested: Option<bool>) -> bool {
         requested.unwrap_or(self != Self::Unused)
     }
