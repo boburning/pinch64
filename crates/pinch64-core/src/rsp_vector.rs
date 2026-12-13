@@ -350,7 +350,8 @@ impl VectorUnit {
             0x03 | 0x0b => self.quantize(function, element, vs, vt),
             0x07 => self.multiply_high::<false>(element, vs, vt),
             0x0f => self.multiply_high::<true>(element, vs, vt),
-            0x04..=0x06 | 0x0c..=0x0e => self.multiply_partial(function, element, vs, vt),
+            0x04..=0x06 => self.multiply_partial::<false>(function, element, vs, vt),
+            0x0c..=0x0e => self.multiply_partial::<true>(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x12 | 0x16..=0x1c | 0x1e | 0x1f | 0x2e | 0x2f | 0x38..=0x3e => {
                 self.write_low_sum(element, vs, vt);
@@ -507,14 +508,13 @@ impl VectorUnit {
         result
     }
 
-    fn multiply_partial(
+    fn multiply_partial<const ACCUMULATE: bool>(
         &mut self,
         function: u32,
         element: usize,
         vs: usize,
         vt: usize,
     ) -> [u8; 16] {
-        let accumulate = function & 8 != 0;
         let format = function & 7;
         let selector = ElementSelector::new(element);
         let left = &self.registers[vs];
@@ -531,12 +531,12 @@ impl VectorUnit {
                 0x06 => i64::from(a) * i64::from(b as i16),
                 _ => unreachable!("qualified vector partial product"),
             };
-            let accumulator = if accumulate {
-                let prior = Self::read_accumulator_lane(&self.accumulator, byte);
-                Self::wrap_accumulator(prior + product)
-            } else {
-                product
-            };
+            if !ACCUMULATE {
+                Self::write_accumulator_lane(&mut self.accumulator, byte, product);
+                continue;
+            }
+            let prior = Self::read_accumulator_lane(&self.accumulator, byte);
+            let accumulator = Self::wrap_accumulator(prior + product);
             let middle = accumulator >> 16;
             let output = if matches!(format, 0x04 | 0x06) {
                 // The low slice is valid when the high slice sign extends the middle.
@@ -553,7 +553,14 @@ impl VectorUnit {
             Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
             result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
         }
-        result
+        if ACCUMULATE {
+            result
+        } else {
+            // VMUDL keeps only the upper half of an unsigned product.
+            // VMUDM/N multiply a signed halfword by an unsigned one, so
+            // the product fits i32. No saturation can change these slices.
+            self.accumulator[if format == 0x05 { 1 } else { 2 }]
+        }
     }
 
     fn multiply_high<const ACCUMULATE: bool>(
