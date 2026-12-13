@@ -1200,6 +1200,93 @@ mod tests {
     }
 
     #[test]
+    fn data_cache_hit_operations_stall_only_for_a_dirty_write_back() {
+        let original = 0x1234_5678u32;
+        let dirty = 0x2345_6789u32;
+        let replacement = 0x3456_789au32;
+        // Each operation starts on a clean line and runs again on a dirty line.
+        // Both write-back operations owe the model's 44 PClocks on the dirty hit.
+        for (operation, refill, write_back, published, loaded) in [
+            (0xbd15_1000, 44, 44, dirty, replacement), // Hit Writeback Invalidate D
+            (0xbd19_1000, 0, 44, dirty, dirty),        // Hit Writeback D
+            (0xbd11_1000, 44, 0, original, replacement), // Hit Invalidate D
+        ] {
+            let program = [
+                0x8d09_1000,        // lw t1, $1000(t0): fill the line clean
+                operation,          // clean hit
+                0xad0a_1000,        // sw t2, $1000(t0): dirty the line
+                operation + 0x2000, // $3000(t0): same index, different tag
+                operation,          // dirty hit
+                operation,          // retained clean line or invalid line
+                0x8d02_1000,        // lw v0, $1000(t0)
+            ];
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            machine.cpu.gpr[8] = CACHED_CODE;
+            machine.cpu.gpr[10] = u64::from(dirty);
+            let target = 0x1000..0x1004;
+            machine.ram[target.clone()].copy_from_slice(&original.to_be_bytes());
+
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            assert_eq!(pending_stall(&machine), 0, "clean hit {operation:#x}");
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(
+                pending_stall(&machine),
+                refill,
+                "store after {operation:#x}"
+            );
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(pending_stall(&machine), 0, "tag miss {operation:#x}");
+            assert_eq!(machine.ram[target.clone()], original.to_be_bytes());
+
+            let retired_at = machine.cpu.time.ticks() + 1;
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(machine.cpu.time.ticks(), retired_at);
+            assert_eq!(
+                pending_stall(&machine),
+                write_back,
+                "dirty hit {operation:#x}"
+            );
+            assert_eq!(machine.ram[target.clone()], published.to_be_bytes());
+
+            if write_back != 0 {
+                let at = crate::GuestTime::from_ticks(retired_at + 43);
+                assert_eq!(
+                    machine.run(RunRequest {
+                        stop_at: None,
+                        instruction_budget: 1,
+                        event_at: Some(at),
+                    }),
+                    RunReport {
+                        exit: ExecutionExit::EventDue { at },
+                        retired: 0,
+                    }
+                );
+                assert_eq!(machine.cpu.time, at);
+                assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 20));
+                assert_eq!(pending_stall(&machine), 1);
+            }
+
+            // A backing-memory update distinguishes the retained clean line
+            // from one that must be refilled. The repeat CACHE must leave it alone.
+            machine.ram[target.clone()].copy_from_slice(&replacement.to_be_bytes());
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(
+                machine.cpu.time.ticks(),
+                retired_at + u64::from(write_back) + 1
+            );
+            assert_eq!(pending_stall(&machine), 0, "repeat {operation:#x}");
+            assert_eq!(machine.ram[target], replacement.to_be_bytes());
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(
+                pending_stall(&machine),
+                refill,
+                "reload after {operation:#x}"
+            );
+            assert_eq!(machine.cpu.register(2), Some(u64::from(loaded)));
+        }
+    }
+
+    #[test]
     fn each_uncached_data_access_charges_once_at_any_width() {
         let program = [
             0x3c08_a000, // lui t0, $a000

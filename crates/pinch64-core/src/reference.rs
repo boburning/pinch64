@@ -2043,12 +2043,14 @@ impl Machine {
                 }
             }
             _ => {
-                if let Some(cache) = &mut self.dcache
-                    && cache
+                if let Some(cache) = &mut self.dcache {
+                    let write_back = operation != 0x11;
+                    let dirty = write_back && cache.dirty_hit(address, physical).is_some();
+                    let unanswered = cache
                         .hit_operation(
                             address,
                             physical,
-                            operation != 0x11,
+                            write_back,
                             operation != 0x19,
                             &mut Rdram {
                                 data: &mut self.ram,
@@ -2056,9 +2058,13 @@ impl Machine {
                             },
                             layout,
                         )
-                        .ok_or(unsupported)?
-                {
-                    self.record_unacknowledged();
+                        .ok_or(unsupported)?;
+                    if dirty {
+                        self.charge_stall(cpu_stall::DATA_LINE_WRITE_BACK);
+                    }
+                    if unanswered {
+                        self.record_unacknowledged();
+                    }
                 }
             }
         }

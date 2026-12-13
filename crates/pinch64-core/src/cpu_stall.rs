@@ -14,7 +14,7 @@ pub(crate) const INSTRUCTION_LINE_FILL: u32 = 48;
 /// One data-cache line fill on a load or store miss (CEN64
 /// `DCACHE_ACCESS_DELAY`, 46 - 2).
 pub(crate) const DATA_LINE_FILL: u32 = 44;
-/// Writing back the dirty line that a data-cache fill replaces. CEN64 writes
+/// Dirty victim or explicit D-cache hit write-back. CEN64 writes
 /// the victim inside the fill's interlock; ares charges it separately, as
 /// here, at CEN64's fill magnitude.
 pub(crate) const DATA_LINE_WRITE_BACK: u32 = 44;

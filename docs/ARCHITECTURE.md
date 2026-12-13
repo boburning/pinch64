@@ -1739,15 +1739,20 @@ retires owes stall ticks for its accesses:
 | Instruction-cache line fill on a fetch miss | 48 |
 | Data-cache line fill on a load or store miss | 44 |
 | Writing back the dirty line that a data-cache fill replaces | 44 |
+| Dirty D-cache hit write-back (CACHE 0x15 or 0x19) | 44 |
 
 The first three rows are the interlock constants (`cycles_to_stall`) of the
 pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.h#L15-L17)
 ([use](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.c#L280-L398)).
 CEN64's pipeline restart may add about one more cycle to each, which is not
 modeled. CEN64 writes a dirty victim back inside the fill's interlock. The
-separate write-back row follows ares, which charges a write-back apart from
+separate write-back costs follow ares, which charges a write-back apart from
 the fill ([`cpu/dcache.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/dcache.cpp#L6-L17)),
-at CEN64's fill magnitude.
+at CEN64's fill magnitude. The same ares
+[CACHE handler](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L220-L243)
+calls that timed write-back on dirty hits for both explicit operations.
+A clean hit, miss or invalidate alone adds no write-back stall. Index write-back
+invalidate and create dirty exclusive remain outside this timing refinement.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
 48 for an instruction fill and 40 for a data fill. Both are software models,
