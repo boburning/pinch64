@@ -2329,22 +2329,22 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
         [
             (
                 "pinch64_pak1".to_owned(),
-                "Controller 1 Pak (auto on reset, remove via none); memory|rumble|none|auto"
+                "Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none"
                     .to_owned()
             ),
             (
                 "pinch64_pak2".to_owned(),
-                "Controller 2 Pak (auto on reset, remove via none); none|memory|rumble|auto"
+                "Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none"
                     .to_owned()
             ),
             (
                 "pinch64_pak3".to_owned(),
-                "Controller 3 Pak (auto on reset, remove via none); none|memory|rumble|auto"
+                "Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none"
                     .to_owned()
             ),
             (
                 "pinch64_pak4".to_owned(),
-                "Controller 4 Pak (auto on reset, remove via none); none|memory|rumble|auto"
+                "Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none"
                     .to_owned()
             ),
             (

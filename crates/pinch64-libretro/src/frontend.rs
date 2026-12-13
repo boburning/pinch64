@@ -86,19 +86,19 @@ const PROTECT_SAVES: &CStr = c"pinch64_protect_saves";
 const OPTIONS: [(&CStr, &CStr); PORTS + 2] = [
     (
         c"pinch64_pak1",
-        c"Controller 1 Pak (auto on reset, remove via none); memory|rumble|none|auto",
+        c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         c"pinch64_pak2",
-        c"Controller 2 Pak (auto on reset, remove via none); none|memory|rumble|auto",
+        c"Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         c"pinch64_pak3",
-        c"Controller 3 Pak (auto on reset, remove via none); none|memory|rumble|auto",
+        c"Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         c"pinch64_pak4",
-        c"Controller 4 Pak (auto on reset, remove via none); none|memory|rumble|auto",
+        c"Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         EXPANSION_PAK,
@@ -309,8 +309,9 @@ impl PakRequest {
         }
     }
 
-    /// The frontend's current choice for controller `port + 1`; the default
-    /// when it offers no value.
+    /// Option-aware frontends supply the advertised Auto default or a
+    /// saved choice. Keep the historical layout on hosts that cannot
+    /// supply a valid value, so their controller 1 card stays accessible.
     fn current(environment: sys::retro_environment_t, port: usize) -> Self {
         Self::requested(environment, port).unwrap_or(Self::Manual(if port == 0 {
             PakChoice::Memory
