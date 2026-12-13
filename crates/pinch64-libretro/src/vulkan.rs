@@ -82,13 +82,17 @@ static NEGOTIATION: Negotiation =
 
 /// The context negotiated with the frontend, and the `VkDevice` it handed
 /// over, until [`context_destroy`].
-struct Negotiated(Option<(Rc<FrontendContext>, *mut c_void)>);
+struct Negotiated {
+    context: Rc<FrontendContext>,
+    device: *mut c_void,
+    reset: bool,
+}
 // SAFETY: reached only from the libretro thread (module contract), under the lock.
 unsafe impl Send for Negotiated {}
 
-static NEGOTIATED: Mutex<Negotiated> = Mutex::new(Negotiated(None));
+static NEGOTIATED: Mutex<Option<Negotiated>> = Mutex::new(None);
 
-fn negotiated() -> std::sync::MutexGuard<'static, Negotiated> {
+fn negotiated() -> std::sync::MutexGuard<'static, Option<Negotiated>> {
     NEGOTIATED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -144,6 +148,10 @@ impl SyncIndex {
 }
 
 impl Presentation {
+    pub(crate) fn replace_interface(&mut self, next: Self) {
+        self.interface = next.interface;
+    }
+
     pub(crate) fn sync_index(&self) -> SyncIndex {
         SyncIndex(self.interface)
     }
@@ -322,6 +330,9 @@ unsafe extern "C" fn create_device(
     _layer_count: c_uint,
     features: *const vk::VkPhysicalDeviceFeatures,
 ) -> bool {
+    // A second negotiation without context_destroy gives us no guarantee
+    // that the old device is alive, even if the new negotiation fails.
+    abandon_context();
     let Some(get_instance_proc_addr) = get_instance_proc_addr else {
         return false;
     };
@@ -354,11 +365,11 @@ unsafe extern "C" fn create_device(
                     presentation_queue_family_index: device.queue_family_index,
                 };
             }
-            // A context the frontend never reset or destroyed may describe a
-            // device it has since destroyed: leak it rather than wait on it.
-            if let Some(stale) = negotiated().0.replace((Rc::new(frontend), device.device)) {
-                std::mem::forget(stale);
-            }
+            *negotiated() = Some(Negotiated {
+                context: Rc::new(frontend),
+                device: device.device,
+                reset: false,
+            });
             true
         }
         Err(error) => {
@@ -367,6 +378,14 @@ unsafe extern "C" fn create_device(
             ));
             false
         }
+    }
+}
+
+fn abandon_context() {
+    let stale = negotiated().take();
+    if let Some(stale) = stale {
+        crate::frontend::with_cartridge(|cartridge| cartridge.abandon_context());
+        std::mem::forget(stale);
     }
 }
 
@@ -380,8 +399,9 @@ unsafe extern "C" fn context_reset() {
             (&raw mut interface).cast(),
         )
     });
-    let negotiated = negotiated().0.clone();
-    let device = negotiated.and_then(|(context, device)| {
+    let mut repeated = false;
+    let device = negotiated().as_mut().and_then(|state| {
+        repeated = std::mem::replace(&mut state.reset, true);
         if !got || interface.is_null() {
             return None;
         }
@@ -403,16 +423,23 @@ unsafe extern "C" fn context_reset() {
                 interface.handle,
             )
         };
-        context.set_queue_lock(lock);
-        if interface.device.cast::<c_void>() != device {
+        state.context.set_queue_lock(lock);
+        if interface.device.cast::<c_void>() != state.device {
             return None;
         }
         interface.set_image?;
         interface.get_sync_index?;
         interface.get_sync_index_mask?;
         interface.wait_sync_index?;
-        Some(RdpDevice::Frontend { context, lock })
+        Some(RdpDevice::Frontend {
+            context: Rc::clone(&state.context),
+        })
     });
+    if repeated && device.is_none() {
+        // No usable replacement interface. The previous callbacks may
+        // already be invalid, so even normal detachment is unsafe.
+        abandon_context();
+    }
     let report = crate::frontend::gain_renderer(device.map(|device| {
         (
             device,
@@ -439,7 +466,7 @@ unsafe extern "C" fn context_destroy() {
     crate::frontend::with_cartridge(|cartridge| {
         cartridge.lose_renderer();
     });
-    let context = negotiated().0.take();
+    let context = negotiated().take();
     drop(context);
 }
 

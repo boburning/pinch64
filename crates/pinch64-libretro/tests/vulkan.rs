@@ -202,6 +202,14 @@ enum SyncCall {
     SetImage,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueueCall {
+    Lock,
+    Unlock,
+    ReplacementLock,
+    ReplacementUnlock,
+}
+
 /// The fake frontend's answers and records.
 struct Frontend {
     /// The answer to the negotiation support query, if any.
@@ -218,7 +226,7 @@ struct Frontend {
     /// Calls in order and whether the frontend queue lock was held.
     sync_calls: Vec<(SyncCall, bool)>,
     locked: i32,
-    locks: usize,
+    queue_calls: Vec<QueueCall>,
     /// Stereo frames passed to the audio callback.
     audio_frames: usize,
 }
@@ -226,6 +234,13 @@ struct Frontend {
 impl Frontend {
     fn record_sync_call(&mut self, call: SyncCall) {
         self.sync_calls.push((call, self.locked != 0));
+    }
+
+    fn locks(&self) -> usize {
+        self.queue_calls
+            .iter()
+            .filter(|&&call| call == QueueCall::Lock)
+            .count()
     }
 }
 
@@ -245,7 +260,7 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     sync_mask: 1,
     sync_calls: Vec::new(),
     locked: 0,
-    locks: 0,
+    queue_calls: Vec::new(),
     audio_frames: 0,
 });
 
@@ -346,6 +361,22 @@ static QUEUE: (Mutex<Option<std::thread::ThreadId>>, std::sync::Condvar) =
     (Mutex::new(None), std::sync::Condvar::new());
 
 unsafe extern "C" fn lock_queue(_: *mut c_void) {
+    acquire_queue(QueueCall::Lock);
+}
+
+unsafe extern "C" fn unlock_queue(_: *mut c_void) {
+    release_queue(QueueCall::Unlock);
+}
+
+unsafe extern "C" fn lock_replacement_queue(_: *mut c_void) {
+    acquire_queue(QueueCall::ReplacementLock);
+}
+
+unsafe extern "C" fn unlock_replacement_queue(_: *mut c_void) {
+    release_queue(QueueCall::ReplacementUnlock);
+}
+
+fn acquire_queue(call: QueueCall) {
     let me = std::thread::current().id();
     let mut holder = QUEUE.0.lock().unwrap();
     assert_ne!(*holder, Some(me), "the queue lock is not recursive");
@@ -356,11 +387,15 @@ unsafe extern "C" fn lock_queue(_: *mut c_void) {
     drop(holder);
     let mut frontend = frontend();
     frontend.locked += 1;
-    frontend.locks += 1;
+    frontend.queue_calls.push(call);
 }
 
-unsafe extern "C" fn unlock_queue(_: *mut c_void) {
-    frontend().locked -= 1;
+fn release_queue(call: QueueCall) {
+    {
+        let mut frontend = frontend();
+        frontend.locked -= 1;
+        frontend.queue_calls.push(call);
+    }
     *QUEUE.0.lock().unwrap() = None;
     QUEUE.1.notify_one();
 }
@@ -498,7 +533,7 @@ impl Core {
                 sync_mask: 1,
                 sync_calls: Vec::new(),
                 locked: 0,
-                locks: 0,
+                queue_calls: Vec::new(),
                 audio_frames: 0,
             };
         }
@@ -546,6 +581,7 @@ struct Instance {
     instance: *mut c_void,
     lookup: *mut c_void,
     device: Option<VulkanContext>,
+    _previous_interface: Option<Box<HwRenderInterface>>,
 }
 
 impl Instance {
@@ -555,6 +591,7 @@ impl Instance {
             instance: std::ptr::null_mut(),
             lookup: std::ptr::null_mut(),
             device: None,
+            _previous_interface: None,
         };
         // SAFETY: valid out-pointers.
         let status = unsafe {
@@ -638,6 +675,19 @@ impl Instance {
         self.device = Some(context);
     }
 
+    fn replace_queue_callbacks(&mut self) {
+        let mut frontend = frontend();
+        let previous = frontend.interface.take().unwrap();
+        frontend.interface = Some(Box::new(HwRenderInterface {
+            lock_queue: Some(lock_replacement_queue),
+            unlock_queue: Some(unlock_replacement_queue),
+            ..*previous
+        }));
+        // Keep the previous callback table valid through teardown even if
+        // the core mistakenly retains its pointer.
+        self._previous_interface = Some(previous);
+    }
+
     fn wait_idle(&self) {
         type VulkanFunction = unsafe extern "system" fn();
         type GetInstanceProcAddr =
@@ -659,7 +709,7 @@ impl Instance {
             unlock_queue(std::ptr::null_mut());
             status
         };
-        assert_eq!(status, 0, "vkDeviceWaitIdle before changing the sync mask");
+        assert_eq!(status, 0, "the frontend waits for its Vulkan device");
     }
 
     /// Destroy the frontend's context: `context_destroy`, then the device.
@@ -691,6 +741,39 @@ fn context_reset() {
     let reset = frontend().callback.unwrap().context_reset.unwrap();
     // SAFETY: the core's callback, outside retro_run.
     unsafe { reset() };
+}
+
+fn hardware_images(frames: &[Frame]) -> Vec<(u64, u64, u32)> {
+    let images = std::mem::take(&mut frontend().images);
+    // Blank fields before the guest programs VI are dupes.
+    let hardware = frames.iter().filter(|&&frame| frame != Frame::Dupe);
+    assert!(
+        hardware
+            .clone()
+            .all(|&frame| frame == Frame::Hardware(640, 240)),
+        "{frames:?}"
+    );
+    assert_eq!(hardware.count(), images.len(), "{frames:?}");
+    for &(image, view, layout) in &images {
+        assert!(image != 0 && view != 0);
+        assert_eq!(layout, SHADER_READ_ONLY_OPTIMAL);
+    }
+    images
+}
+
+fn assert_only_replacement_queue_calls() {
+    let (calls, locked) = {
+        let mut frontend = frontend();
+        (std::mem::take(&mut frontend.queue_calls), frontend.locked)
+    };
+    assert!(!calls.is_empty(), "the replacement callbacks were used");
+    assert!(
+        calls
+            .chunks(2)
+            .all(|pair| { pair == [QueueCall::ReplacementLock, QueueCall::ReplacementUnlock] }),
+        "expected only the replacement lock and unlock: {calls:?}"
+    );
+    assert_eq!(locked, 0, "the replacement queue is unlocked");
 }
 
 #[test]
@@ -732,28 +815,14 @@ fn negotiated_device_images_reach_the_frontend_across_context_loss() {
     context_reset();
 
     let shown = |frames: &[Frame]| {
-        let images = std::mem::take(&mut frontend().images);
-        // Blank fields before the guest programs VI are dupes.
-        let hardware = frames.iter().filter(|&&frame| frame != Frame::Dupe);
-        assert!(
-            hardware
-                .clone()
-                .all(|&frame| frame == Frame::Hardware(640, 240))
-        );
-        assert_eq!(hardware.count(), images.len(), "{frames:?}");
-        assert!(!images.is_empty(), "{frames:?}");
-        for &(image, view, layout) in &images {
-            assert!(image != 0 && view != 0);
-            assert_eq!(layout, SHADER_READ_ONLY_OPTIMAL);
-        }
-        images
+        assert!(!hardware_images(frames).is_empty(), "{frames:?}");
     };
     let first = core.run(4);
     shown(&first);
     assert!(frontend().audio_frames > 0, "the guest passes audio");
     {
         let frontend = frontend();
-        assert!(frontend.locks > 0 && frontend.locked == 0);
+        assert!(frontend.locks() > 0 && frontend.locked == 0);
     }
 
     // RetroArch's reinit, such as a fullscreen toggle: a new device.
@@ -785,9 +854,9 @@ fn negotiated_device_images_reach_the_frontend_across_context_loss() {
     // A frontend that then fails to negotiate keeps that renderer; the next
     // usable context gets images again. Destroying a context no renderer
     // used still waits for its device under the frontend's queue lock.
-    let locks = frontend().locks;
+    let locks = frontend().locks();
     instance.destroy_context();
-    assert!(frontend().locks > locks);
+    assert!(frontend().locks() > locks);
     frontend().interface = None;
     context_reset();
     frontend().audio_frames = 0;
@@ -804,11 +873,92 @@ fn negotiated_device_images_reach_the_frontend_across_context_loss() {
     frontend().interface.as_mut().unwrap().wait_sync_index = None;
     context_reset();
     assert_eq!(core.run(2), [Frame::Dupe; 2]);
-    let locks = frontend().locks;
+    let locks = frontend().locks();
     // RetroArch destroys the context before unloading.
     instance.destroy_context();
-    assert!(frontend().locks > locks);
+    assert!(frontend().locks() > locks);
     drop(core);
+}
+
+#[test]
+fn same_device_context_reset_replaces_queue_callbacks() {
+    let core = Core::load(Some(1), true);
+    let mut instance = Instance::new();
+    instance.negotiate();
+    context_reset();
+    assert!(!hardware_images(&core.run(4)).is_empty());
+    assert!(frontend().locks() > 0);
+
+    instance.wait_idle();
+    frontend().queue_calls.clear();
+    instance.replace_queue_callbacks();
+    context_reset();
+    let images = hardware_images(&core.run(4));
+    assert!(
+        images.windows(2).any(|pair| pair[0] != pair[1]),
+        "the same device presents fresh images with the replacement callbacks"
+    );
+    assert_only_replacement_queue_calls();
+    instance.destroy_context();
+    assert_only_replacement_queue_calls();
+}
+
+#[test]
+fn repeated_device_negotiation_abandons_the_old_context() {
+    const CHILD: &str = "PINCH64_TEST_REPEATED_VULKAN_NEGOTIATION";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "repeated_device_negotiation_abandons_the_old_context",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("start the isolated Vulkan test");
+        assert!(
+            output.status.success(),
+            "isolated Vulkan test exited with {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let core = Core::load(Some(1), true);
+    // The old device and its instance must stay alive even on a failed
+    // assertion. The subprocess exit reclaims the deliberately abandoned
+    // Vulkan objects without interfering with other tests.
+    let mut instance = std::mem::ManuallyDrop::new(Instance::new());
+    instance.negotiate();
+    context_reset();
+    assert!(!hardware_images(&core.run(4)).is_empty());
+    assert!(frontend().locks() > 0);
+    instance.wait_idle();
+
+    frontend().queue_calls.clear();
+    let previous_device = instance.device.as_ref().unwrap().device;
+    std::mem::forget(frontend().interface.take().unwrap());
+    instance.negotiate();
+    assert_ne!(instance.device.as_ref().unwrap().device, previous_device);
+    instance.replace_queue_callbacks();
+    context_reset();
+    // The old renderer's continuation may be unavailable. A frontend can
+    // get dupes until the next guest reset, then it needs fresh scanouts.
+    let before_reset = core.run(2);
+    assert_eq!(before_reset.len(), 2);
+    drop(hardware_images(&before_reset));
+    // SAFETY: content is loaded and the replacement context is current.
+    unsafe { retro_reset() };
+    let images = hardware_images(&core.run(4));
+    assert!(
+        images.windows(2).any(|pair| pair[0] != pair[1]),
+        "the guest reset presents fresh images on the replacement device"
+    );
+    instance.destroy_context();
+    drop(core);
+    assert_only_replacement_queue_calls();
 }
 
 #[test]

@@ -1056,6 +1056,25 @@ impl CartridgeSession {
         }
     }
 
+    /// A frontend replaced its device without warning. Even destroying
+    /// these renderers could wait on a dead queue. Leak only those resources
+    /// and stop the guest: pending output cannot safely be recovered.
+    /// Reattach to select a new device, then cold reset to restart.
+    pub fn abandon_frontend_renderer(&mut self) {
+        if !self
+            .render_device
+            .as_ref()
+            .is_some_and(RdpDevice::is_frontend)
+        {
+            return;
+        }
+        self.render_device = None;
+        std::mem::forget(self.renderer.take());
+        std::mem::forget(self.retired_renderer.take());
+        self.renderer_recovery = Some(RendererRecovery::default());
+        self.halted = Some(Halt::Render(RenderError::Detached));
+    }
+
     /// Stop rendering on the attached renderer's device, as before losing a
     /// frontend's Vulkan context. Deferred output is published first, and
     /// the renderer is destroyed with every replaced one. Returns whether
