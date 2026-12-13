@@ -1785,7 +1785,7 @@ Cold cartridge execution advances the RSP on the second and third guest
 ticks of each group of three. The ratio follows the [VR4300's 93.75 MHz
 PClock](https://n64brew.dev/wiki/VR4300?oldid=5928) and [RSP's 62.5 MHz
 clock](https://n64brew.dev/wiki/Reality_Signal_Processor?oldid=4813). A guest
-tick is one nominal PClock. A CPU retirement takes one tick, the memory stalls
+tick is one nominal PClock. A CPU retirement takes one tick, the CPU stalls
 below add ticks in which nothing retires, and at most one RSP instruction
 issues per tick. CPU accesses and the existing device advances,
 including SP DMA, precede the RSP tick. HALT suppresses issue without changing
@@ -1795,6 +1795,25 @@ The run reports the IMEM PC and word and preserves the pending tick for
 retry before another CPU instruction or interrupt. Request stops are checked
 before retry. The direct cartridge test driver continues to use an independent
 budget.
+
+For cold cartridge execution, integer multiplication and division stall
+the whole pipeline. [NEC Table 3-12](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=76)
+gives the required PClocks. The [pinned nemu64-test interlock probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L661-L761)
+counts these clocks including the producer's own tick. Inserting NOPs
+before MFLO adds their full cost.
+
+| Producer | Total PClocks | Ticks owed after retirement |
+| --- | ---: | ---: |
+| MULT, MULTU | 5 | 4 |
+| DMULT, DMULTU | 8 | 7 |
+| DIV, DIVU | 37 | 36 |
+| DDIV, DDIVU | 69 | 68 |
+
+HI and LO change at the existing retirement boundary. The next instruction,
+even an independent one, waits for all owed ticks. MFHI, MFLO, MTHI and
+MTLO add no stall of their own. The nominal model sums the instruction's
+fetch cost and execution stall. It does not resolve overlapping pipeline
+stages or model hazards between HI/LO reads and later writes.
 
 Cold cartridge execution also charges the VR4300 memory stalls of
 [#497](https://github.com/boburning/pinch64/issues/497). An instruction that

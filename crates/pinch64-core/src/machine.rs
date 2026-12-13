@@ -42,9 +42,8 @@ pub struct PhysicalAddress(pub u32);
 /// The guest-time coordinate: nominal CPU PClock ticks since reset.
 ///
 /// Each retirement takes one tick. Under the cartridge CPU stall model,
-/// memory stalls add ticks in which no instruction retires, so ticks can
-/// exceed retirements there; every other profile has one tick per
-/// retirement.
+/// memory and integer multiply/divide stalls add ticks in which no
+/// instruction retires. Other profiles use one tick per retirement.
 #[derive(
     Clone,
     Copy,
@@ -251,7 +250,7 @@ impl Machine {
         self.idle_ticks_skipped
     }
 
-    /// Owed memory stall ticks this instance passed at once rather than one
+    /// Owed CPU stall ticks this instance passed at once rather than one
     /// at a time. Like [`Self::idle_ticks_skipped`], a host-side attribution
     /// that snapshots, restores and digests ignore.
     pub fn stall_ticks_skipped(&self) -> u64 {

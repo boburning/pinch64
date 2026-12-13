@@ -1894,7 +1894,7 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
         0xad60_0000, // SP_PC = 0
         0x340c_020d,
         0xad0c_0018, // VI_V_SYNC
-        0x340c_0c15,
+        0x340c_0c16,
         0xad0c_001c, // VI_H_SYNC
         0xad0c_0020, // VI_H_SYNC_LEAP, low selected lane
         0x3c0c_0025,
@@ -1904,9 +1904,11 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
         0xad0c_0000, // VI_CTRL
     ]);
     let after_activation = VirtualAddress(SEGMENT + 4 * payload.len() as u64);
-    // This countdown aligns DPC_END with the first active image at tick 4,057,100.
+    // With the IPL3 multiply/divide interlocks, a 3093-clock leap puts
+    // the field on a tick without RSP issue. Use 3094 and align DPC_END
+    // to the first active image with a two-tick countdown.
     payload.extend([
-        0x340d_c5cd, // ori t5, zero, 50,637
+        0x340d_c7c8, // ori t5, zero, 51,144
         0,           // one extra tick between two-tick countdown lengths
         0x15a0_ffff, // delay: bne t5, zero, delay
         0x25ad_ffff, // addiu t5, t5, -1 (delay slot)
@@ -1931,16 +1933,21 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
         ExecutionExit::ReachedPc
     );
     // The blank VI checks every 0x800 video clocks. Line 1 uses the
-    // 3093-clock leap. All other lines last 3094 clocks.
+    // 3094-clock leap. All other lines last 3095 clocks.
     let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
     let activated = machine.observe_cpu().time.ticks();
     let first_line = (1..)
         .map(|step| step * 0x800)
         .find(|&clocks| ticks(clocks) >= activated)
         .unwrap();
-    let field_clocks = first_line + 3093 + 16 * 3094;
+    let field_clocks = first_line + 3094 + 16 * 3095;
     let first_field = GuestTime::from_ticks(ticks(field_clocks));
-    let second_field = GuestTime::from_ticks(ticks(field_clocks + 3093 + 262 * 3094));
+    assert_ne!(
+        first_field.ticks() % 3,
+        1,
+        "RSP must issue at the field tick"
+    );
+    let second_field = GuestTime::from_ticks(ticks(field_clocks + 3094 + 262 * 3095));
 
     let held = run(&mut machine, RUN_BUDGET).unwrap();
     assert_eq!(held.exit, ExecutionExit::RdpOutputPending);

@@ -1049,9 +1049,12 @@ generated stores contribute no byte reads.
 
 A loop that calls one bounded read-only leaf
 can consume up to four live cached words at invariant addresses, with call and
-return slots accounted for. The signed word divide and HI read preserve HI and
-LO. A true equality trap exits before the faulting instruction for reference
-delivery. Cached KSEG0 and cached 32-bit kernel TLB mappings are eligible,
+return slots accounted for. A signed word divide updates HI and LO and
+occupies 37 clocks in a warm cartridge loop. Check a deadline inside the
+interlock, including the pending ticks after restore. A branch that skips
+the divide incurs no divide stall. A true equality trap immediately after
+the divide must leave its result and stall intact when exiting before the
+trap for reference delivery. Cached KSEG0 and cached 32-bit kernel TLB mappings are eligible,
 subject to rechecking the live mapping, store permission where applicable, and
 the guest instruction words of both caller and callee at every entry. Reference
 execution handles work outside those guarded windows, including cache misses

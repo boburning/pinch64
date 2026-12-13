@@ -130,6 +130,7 @@ pub(super) fn decode(
         leaf_slot(call_slot, cop0)?,
     ];
     let mut inputs = Vec::new();
+    let mut divides = Vec::new();
     let mut side_exits = Vec::new();
     let mut sign_extended = 1u32; // architectural zero
     let mut words = body.iter().copied().enumerate();
@@ -221,6 +222,7 @@ pub(super) fn decode(
                 if matches!(right, Operand::Register(index) if sign_extended & (1 << index) == 0) {
                     return None;
                 }
+                divides.push(index as u8 + 3); // call, its slot and leaf through DIV
                 Operation::DivideSignedWord {
                     dividend: lower_operand(left),
                     divisor: lower_operand(right),
@@ -266,7 +268,10 @@ pub(super) fn decode(
         operations,
         condition,
         take_when_true,
-        data: RegionData::ReadOnly(inputs.into()),
+        data: RegionData::ReadOnly {
+            inputs: inputs.into(),
+            divides: divides.into(),
+        },
         side_exits,
     })
 }
