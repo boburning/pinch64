@@ -257,7 +257,8 @@ Dialog {
             Layout.rightMargin: pakDialog.rightPadding
             visible: text.length > 0
             text: pakDialog.player.pending === PlayerModel.ChangingPak ? qsTr("Changing Pak…")
-                : pakDialog.assignmentFeedback || pakDialog.player.pakFeedback || pakDialog.player.nextCardConflict
+                : pakDialog.assignmentFeedback || [pakDialog.player.pakFeedback, pakDialog.player.nextCardConflict]
+                    .filter(message => message.length > 0).join("\n")
             textFormat: Text.PlainText
             color: Theme.text
             wrapMode: Text.Wrap

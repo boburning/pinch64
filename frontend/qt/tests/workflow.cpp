@@ -2125,6 +2125,12 @@ void Workflow::openPausedAndCopySaves()
     QTRY_VERIFY(!remember->isEnabled());
     QTRY_VERIFY(pakFeedback->isVisible()
         && pakFeedback->property("text").toString().contains(QStringLiteral("controllers 1 and 2")));
+    press(closePaks);
+    QTRY_VERIFY(visibleFocus(paksButton));
+    press(paksButton);
+    QTRY_VERIFY(visibleFocus(closePaks));
+    QTRY_VERIFY(pakFeedback->isVisible()
+        && pakFeedback->property("text").toString().contains(QStringLiteral("controllers 1 and 2")));
     QVERIFY(player.saveGamePort(1, UseProfile, true).isEmpty());
     QVERIFY(player.saveGamePort(1, UseProfile).isEmpty());
     QCOMPARE(player.guestTicks(), qulonglong(0));
