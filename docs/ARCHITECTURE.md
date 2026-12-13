@@ -1506,14 +1506,14 @@ and [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312a
 also install it by default. Mupen64Plus's
 [ROM database](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L6711-L6746)
 disables it for one title family, Iggy's Reckin' Balls. Pinch64 has no
-per-title memory exception yet, so Standard memory is the manual choice
+per-title 4 MiB exception yet, so Standard memory is the manual choice
 there. The `ED` declaration describes the supplied bytes and confers no
-known-revision identity or save assignment. A manual choice wins.
-Libretro logs the selection, declaration and effective memory when possible
-and warns on a disabled required Pak, declared or recorded. Reset keeps the resolved hardware.
-Qt resolves the selected raw or ZIP image before opening progress and
-reports a conflict during play and pause. Diagnostic CLI launches retain
-their existing explicit policies.
+known-revision identity or save assignment. A manual choice wins. Libretro
+logs the selection, its source (declaration or exact revision) and effective
+memory when possible and warns on a disabled required Pak, declared or
+recorded. Reset keeps the resolved hardware. Qt resolves the selected raw or
+ZIP image before opening progress and reports a conflict during play and
+pause. Diagnostic CLI launches retain their existing explicit policies.
 
 The cartridge profile exposes the digital RDRAM interface controls at
 physical `0x04700000` through `0x047FFFFF` in 32-byte mirrors. Aligned
