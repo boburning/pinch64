@@ -1154,26 +1154,33 @@ mod tests {
     fn timed_upload_publishes_the_latched_frame_and_interrupt_on_busy_clear() {
         let mut si = Si::cartridge(None);
         let mut ram = [0; 64];
-        ram[0] = 0x42;
         let layout = RdramMap::Linear(ram.len());
         let at = GuestTime::from_ticks;
-        assert!(si.write(0x10, 0x7c0, at(100), &ram, layout, true));
+        // Prime an acknowledged frame so the read can fail only on busy.
+        assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, true));
+        si.advance(at(6098), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(6099), &ram, layout, true));
+        assert!(si.clone().write(4, 0x7c0, at(6100), &ram, layout, true));
+
+        ram[0] = 0x42;
+        assert!(si.write(0x10, 0x7c0, at(6100), &ram, layout, true));
         ram[0] = 0x99;
         // 4065 RCP cycles at 62.5 MHz span 6097.5 CPU ticks at 93.75 MHz.
-        assert_eq!(si.next_due(), Some(6198));
-        si.advance(at(6197), &mut ram, None, layout);
+        assert_eq!(si.next_due(), Some(12198));
+        si.advance(at(12197), &mut ram, None, layout);
         assert_eq!(si.read(0x18), Some(1));
-        assert!(si.pif.is_none());
-        assert!(!si.write(4, 0x7c0, at(6197), &ram, layout, true));
+        assert_eq!(si.pif.unwrap()[0], 0);
+        assert!(!si.write(4, 0x7c0, at(12197), &ram, layout, true));
         let mut restored = si.clone();
         for pending in [&mut si, &mut restored] {
-            pending.advance(at(6198), &mut ram, None, layout);
+            pending.advance(at(12198), &mut ram, None, layout);
             assert_eq!(pending.read(0x18), Some(0x1000));
             assert_eq!(pending.pif.unwrap()[0], 0x42);
             assert_eq!(pending.next_due(), None);
-            assert!(pending.write(0x18, 0, at(6199), &ram, layout, true));
-            pending.advance(at(6200), &mut ram, None, layout);
+            assert!(pending.write(0x18, 0, at(12199), &ram, layout, true));
+            pending.advance(at(12200), &mut ram, None, layout);
             assert_eq!(pending.read(0x18), Some(0));
+            assert!(pending.write(4, 0x7c0, at(12200), &ram, layout, true));
         }
     }
 
