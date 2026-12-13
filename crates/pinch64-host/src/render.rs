@@ -1799,7 +1799,7 @@ mod tests {
         use pinch64_core::ControllerState;
 
         let rom = multi_submission_rom();
-        let run = |defer| {
+        let run = |defer, run_field: &mut dyn FnMut(&mut CartridgeSession) -> CartridgeField| {
             let mut session = CartridgeSession::boot(rom.clone(), None).unwrap();
             let mut renderer = Renderer::new().unwrap();
             renderer.defer = defer;
@@ -1807,7 +1807,7 @@ mod tests {
             assert!(session.attach_renderer(renderer));
             let mut fields = Vec::new();
             for _ in 0..8 {
-                let field = session.run_field(ControllerState::default());
+                let field = run_field(&mut session);
                 let frame = session.take_frame();
                 fields.push((field, session.machine().observe_cpu().time, frame));
             }
@@ -1815,8 +1815,10 @@ mod tests {
             let draws = session.take_rdp_draws().unwrap();
             (fields, digest, draws)
         };
-        let (immediate, immediate_digest, immediate_draws) = run(false);
-        let (deferred, deferred_digest, deferred_draws) = run(true);
+        let mut ordinary =
+            |session: &mut CartridgeSession| session.run_field(ControllerState::default());
+        let (immediate, immediate_digest, immediate_draws) = run(false, &mut ordinary);
+        let (deferred, deferred_digest, deferred_draws) = run(true, &mut ordinary);
         let presented: Vec<_> = immediate
             .iter()
             .filter_map(|(field, _, frame)| (*field == CartridgeField::Field).then_some(frame))
@@ -1844,6 +1846,32 @@ mod tests {
             deferred_draws.publications,
             immediate_draws.publications
         );
+        #[cfg(feature = "native-cpu")]
+        {
+            let mut native = pinch64_core::NativeCpu::default();
+            let mut generated = |session: &mut CartridgeSession| {
+                session.run_native_field_with_ports(
+                    [Some(ControllerState::default()), None, None, None],
+                    &mut native,
+                )
+            };
+            let (fields, digest, draws) = run(true, &mut generated);
+            assert!(native.stats().retired > 0, "{:?}", native.stats());
+            assert!(native.stats().reference_retired > 0, "{:?}", native.stats());
+            assert!(
+                fields == deferred,
+                "native fields differ from deferred reference"
+            );
+            assert_eq!(digest, deferred_digest);
+            assert_eq!(draws.publications, deferred_draws.publications);
+            eprintln!(
+                "RDP publications: {} immediate, {} deferred reference, {} deferred native; generated retirements: {}",
+                immediate_draws.publications,
+                deferred_draws.publications,
+                draws.publications,
+                native.stats().retired,
+            );
+        }
     }
 
     #[test]

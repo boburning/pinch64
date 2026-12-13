@@ -1368,7 +1368,8 @@ impl crate::Machine {
     /// guest runs, until a guest access could observe or change what they
     /// touch, a field starts or the host asks ([`Self::publish_rdp_output`]).
     /// Guest behavior is the same either way; only how often the host renders
-    /// changes. Native CPU requests publish first and do not defer.
+    /// changes. A native CPU request uses ordinary execution while output
+    /// remains deferred.
     pub fn set_rdp_deferral(&mut self, enabled: bool) {
         self.rdp_deferral = enabled;
     }

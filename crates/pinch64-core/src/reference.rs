@@ -96,12 +96,9 @@ impl Machine {
         // or an integer IR request may have left a stale idle hint.
         self.reschedule_devices();
         self.idle_hint = false;
-        // Native code reaches cached RDRAM without these checks.
-        self.rdp_defer_active = self.rdp_deferral && !NATIVE;
+        self.rdp_defer_active = self.rdp_deferral;
         if !self.rdp_defer_active {
-            // Without deferral, DPC writes, RSP DMA and native code do not
-            // check a footprint, so output an earlier request deferred is
-            // published before anything runs.
+            // A request with deferral disabled publishes prior output first.
             self.publish_rdp_output();
         }
         let exit = loop {

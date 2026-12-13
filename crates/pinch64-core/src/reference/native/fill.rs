@@ -217,7 +217,7 @@ impl Fill {
     }
 
     pub(super) fn commit(&self, machine: &mut Machine, start: usize, iterations: u32) {
-        // Native execution publishes pending RDP output before entry.
+        // Entry requires all earlier RDP output to be published.
         // No other CPU access or device can observe an intermediate store.
         let range = start..start + (iterations * self.stores) as usize * self.width as usize;
         let value = self.source.evaluate(&machine.cpu.gpr);

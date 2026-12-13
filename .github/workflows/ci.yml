@@ -175,7 +175,7 @@ jobs:
       - name: Run the host cartridge sessions with paraLLEl-RDP
         run: |
           cargo test --locked -p pinch64-core --features rdp-output-window --lib
-          cargo test --locked -p pinch64-host --features rdp -- --nocapture
+          cargo test --locked -p pinch64-host --features rdp,native-cpu -- --nocapture
       - name: Run the Qt player Rust adapter tests without the Qt SDK
         run: cargo test --locked -p pinch64-qt --features player --lib
       - name: Run desktop cartridges with paraLLEl-RDP
