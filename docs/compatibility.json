@@ -618,6 +618,102 @@
           ]
         }
       ]
+    },
+    {
+      "title": "JUIC’N 64",
+      "revision": "v1.0",
+      "region": "NTSC",
+      "image": "https://github.com/kivan117/juicin64/releases/tag/v1.0",
+      "sha256": "7823d7d64c790cab8129b1bfba41b555ab5efe7cddbc092884f2b1814027a5f1",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "juicin-ntsc-initialize",
+          "origin": "project",
+          "build": "61f7d16d715cff41c9776fd6adbe791c9cfc6bc6",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot with erased EEPROM, port 1 connected, no Paks.",
+          "scenario": "Initialize the 512-byte high-score file with the guest checksum.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The game booted, but only blocks 9, 18, 27, 36, 45, 54 and 63 after the header were zero. The stored checksum was FF and the data required BF. Cold replay retained the same bytes.",
+          "limits": "The first 512 bytes of the RetroArch save matched. High-score persistence remains unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7668631943"
+          ]
+        },
+        {
+          "id": "juicin-ntsc-gym",
+          "origin": "project",
+          "build": "61f7d16d715cff41c9776fd6adbe791c9cfc6bc6",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Erased EEPROM for Pause and that run’s save for the movement comparison.",
+          "scenario": "Advance with A, move right in the gym and pause with Start. Compare against neutral movement.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "At request 588 the player moved right of the neutral position. At 640 the gym displayed Paused at 640×240. The run produced 207,216 guest stereo frames without incomplete audio. Modeled field rate was 59.83 Hz.",
+          "limits": "Scripted input. EEPROM initialization failed. No listening, speed or playability claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7668631943"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "JUIC’N 64",
+      "revision": "v1.0",
+      "region": "PAL",
+      "image": "https://github.com/kivan117/juicin64/releases/tag/v1.0",
+      "sha256": "ba6301bb55d3b97913e6853d095ffbd337716294917e8534cd5fe92066497b6f",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "juicin-pal-initialize",
+          "origin": "project",
+          "build": "61f7d16d715cff41c9776fd6adbe791c9cfc6bc6",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot with erased EEPROM, port 1 connected, no Paks.",
+          "scenario": "Initialize the 512-byte high-score file with the guest checksum.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The game booted, but only blocks 9, 18, 27, 36, 45, 54 and 63 after the header were zero. The stored checksum was FF and the data required BF. Cold replay retained the same bytes.",
+          "limits": "The first 512 bytes of the RetroArch save matched. High-score persistence remains unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7668631943"
+          ]
+        },
+        {
+          "id": "juicin-pal-gym",
+          "origin": "project",
+          "build": "61f7d16d715cff41c9776fd6adbe791c9cfc6bc6",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Erased EEPROM for Pause and that run’s save for the movement comparison.",
+          "scenario": "Advance with A, move right in the gym and pause with Start. Compare against neutral movement.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "At request 588 the player moved right of the neutral position. At 640 the gym displayed Paused at 640×288. The run produced 277,404 guest stereo frames without incomplete audio. Modeled field rate was 49.92 Hz.",
+          "limits": "Scripted input. EEPROM initialization failed. No listening, speed or playability claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7668631943"
+          ]
+        }
+      ]
     }
   ]
 }
