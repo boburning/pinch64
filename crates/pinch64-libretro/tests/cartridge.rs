@@ -2261,8 +2261,12 @@ fn reset_keeps_restored_controller_paks_until_the_next_run() {
         );
 
         if reinsert {
-            *PAK_OPTION.lock().unwrap() = cards;
+            // Reinsert three cards at reset and the fourth via live options.
+            let mut choices = cards;
+            choices[3] = Some(c"none");
+            *PAK_OPTION.lock().unwrap() = choices;
             core.0.reset();
+            change_option(3, c"memory");
             assert!(
                 core.0.save_ram() == current.as_slice(),
                 "{case}: published at reinsertion"
