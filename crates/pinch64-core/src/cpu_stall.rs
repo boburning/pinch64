@@ -5,8 +5,8 @@
 //! (`cycles_to_stall`); see the architecture guide's CPU clock section for
 //! their provenance and status.
 
-/// One uncached access of any width, fetch, load or store, at any physical
-/// address (CEN64 `MEMORY_WORD_DELAY`).
+/// Base interlock for any uncached access (CEN64 `MEMORY_WORD_DELAY`).
+/// An idle ROM data read can take longer under the live PI domain timing.
 pub(crate) const UNCACHED_ACCESS: u32 = 38;
 /// One instruction-cache line fill on a fetch miss (CEN64
 /// `ICACHE_ACCESS_DELAY`, 50 - 2).

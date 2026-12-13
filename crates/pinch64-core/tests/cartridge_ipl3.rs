@@ -1906,7 +1906,8 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
     let after_activation = VirtualAddress(SEGMENT + 4 * payload.len() as u64);
     // This countdown aligns DPC_END with the first active image at tick 4,057,100.
     payload.extend([
-        0x340d_caa8, // ori t5, zero, 51,880
+        0x340d_c5cd, // ori t5, zero, 50,637
+        0,           // one extra tick between two-tick countdown lengths
         0x15a0_ffff, // delay: bne t5, zero, delay
         0x25ad_ffff, // addiu t5, t5, -1 (delay slot)
         0x340c_0005, // CLR_HALT | CLR_BROKE

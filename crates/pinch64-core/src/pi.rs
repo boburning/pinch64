@@ -546,11 +546,20 @@ impl Pi {
         self.pio_write = None;
     }
 
-    pub(crate) fn latch_pio(&mut self, address: PhysicalAddress, word: u32) {
-        if self.dma_idle() && self.pio_write.is_none() {
-            self.cart = (address.0 + 4) & !1;
-            self.bus_latch = word;
+    /// Only an idle bus accepts a new PIO word.
+    pub(crate) fn latch_pio(&mut self, address: PhysicalAddress, word: u32) -> bool {
+        if !self.dma_idle() || self.pio_write.is_some() {
+            return false;
         }
+        self.cart = (address.0 + 4) & !1;
+        self.bus_latch = word;
+        true
+    }
+
+    /// Two halfwords starting at the bus address, even for a subword load.
+    /// Round the whole transfer up to PClocks, as for a programmed write.
+    pub(crate) fn rom_read_ticks(&self, address: PhysicalAddress) -> u32 {
+        Self::transfer_half_ticks(&self.domains, address.0, 4, true).div_ceil(2) as u32
     }
 
     pub(crate) fn read_open_word(&mut self, address: PhysicalAddress) -> u32 {
