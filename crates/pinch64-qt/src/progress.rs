@@ -299,6 +299,7 @@ impl Progress {
         profile: &Path,
         hardware: LaunchHardware,
         paks: [PakChoice; PORTS],
+        assigned: [Option<usize>; PORTS],
     ) -> Result<(CartridgeSession, Self), Problem> {
         let capacity = image.save_capacity();
         let paths = SavePaths::cartridge(profile, &image);
@@ -320,9 +321,19 @@ impl Progress {
         let clock_paths = image
             .has_joybus_clock()
             .then(|| SavePaths::clock(profile, &image));
-        let pak_paths: [_; PORTS] = std::array::from_fn(|port| {
-            (paks[port] == PakChoice::Controller).then(|| SavePaths::pak(profile, port))
-        });
+        // Resolve all owners before opening a save or taking a lock.
+        // A title assignment can collide with a same-number Home card.
+        let mut claimed = [false; PORTS];
+        let mut pak_paths: [Option<SavePaths>; PORTS] = Default::default();
+        for (port, choice) in paks.iter().enumerate() {
+            if *choice == PakChoice::Controller {
+                let card = assigned[port].unwrap_or(port);
+                if std::mem::replace(&mut claimed[card], true) {
+                    return Err(Problem::CardConflict);
+                }
+                pak_paths[port] = Some(SavePaths::pak(profile, card));
+            }
+        }
         Self::check_paths(
             cartridge,
             save_paths.as_ref(),
@@ -382,9 +393,13 @@ impl Progress {
                     .map_err(controller_pak_open_problem)?;
                 let bytes = match file.committed.clone() {
                     Some(bytes) => bytes.try_into().map_err(|_| Problem::ReadControllerPak)?,
+                    None if assigned[port].is_some() => return Err(Problem::MissingCard),
                     None => Box::new([0; CONTROLLER_PAK_BYTES]),
                 };
-                controller_paks[port] = Some(MountedCard { index: port, file });
+                controller_paks[port] = Some(MountedCard {
+                    index: assigned[port].unwrap_or(port),
+                    file,
+                });
                 accessories[port] = Some(Accessory::ControllerPak(bytes));
             } else if pak == PakChoice::Rumble {
                 accessories[port] = Some(Accessory::RumblePak);
@@ -443,6 +458,13 @@ impl Progress {
                 controller_paks,
             },
         ))
+    }
+
+    /// A newly mounted blank card may not have a file yet. Only offer
+    /// durable assignments for cards with an existing profile file.
+    pub(crate) fn card_exists(profile: &Path, card: usize) -> bool {
+        fs::symlink_metadata(SavePaths::pak(profile, card).data)
+            .is_ok_and(|meta| meta.is_file() && meta.len() == CONTROLLER_PAK_BYTES as u64)
     }
 
     /// The profile card number on each port, or zero if no card is mounted.
@@ -941,7 +963,14 @@ mod tests {
         hardware: LaunchHardware,
         paks: [PakChoice; PORTS],
     ) -> Result<(CartridgeSession, Progress), Problem> {
-        Progress::boot(open_image(game), game, profile, hardware, paks)
+        Progress::boot(
+            open_image(game),
+            game,
+            profile,
+            hardware,
+            paks,
+            [None; PORTS],
+        )
     }
 
     fn cartridge_bytes(save: u8) -> Vec<u8> {

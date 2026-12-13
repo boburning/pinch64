@@ -449,6 +449,7 @@ unsafe extern "C" fn pinch_game_port(
     use player::GameChoice;
     let choice = match (pak, value) {
         (true, 3) => GameChoice::Pak(None),
+        (true, 6..=9) => GameChoice::MountedCard((value - 6) as usize),
         (true, _) => match player::PakPreference::decode(value) {
             Some(pak) => GameChoice::Pak(Some(pak)),
             None => return KeyChange::Invalid,

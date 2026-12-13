@@ -376,9 +376,21 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     assert_eq!(json["halt"]["pc"], "0xFFFFFFFF8000043C");
     assert_eq!(json["halt"]["ticks"], fields[0]["ticks"]);
 
-    let (output, observed) = run_json(&rom, &["--fields", "3", "--vi-memory", "4"]);
+    let (output, mut observed) = run_json(
+        &rom,
+        &["--fields", "3", "--vi-memory", "4", "--replay-trace"],
+    );
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("no VI field started"));
+    let trace = observed["fields"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("replay_trace")
+        .unwrap();
+    assert_eq!(
+        trace,
+        format!("0 {} - -", json["state_digest"].as_str().unwrap())
+    );
     assert_eq!(observed, json);
 }
 
@@ -416,10 +428,17 @@ fn a_blank_vi_reports_no_field_in_text() {
     );
     assert!(lines[6].starts_with("State digest "));
 
-    let (output, json) = run_json(&rom, &["--fields", "1", "--vi-memory", "4"]);
+    let (output, json) = run_json(
+        &rom,
+        &["--fields", "1", "--vi-memory", "4", "--replay-trace"],
+    );
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["fields"][0]["outcome"], "no_field");
     assert!(json["fields"][0].get("vi_memory").is_none());
+    assert_eq!(
+        json["fields"][0]["replay_trace"],
+        format!("0 {} - -", json["state_digest"].as_str().unwrap())
+    );
 }
 
 /// 64 stereo frames: left counts up from 0, right is its negation scaled.
@@ -483,15 +502,45 @@ fn guest_audio_is_reported_per_field_and_for_the_run() {
     assert_eq!(json["audio"]["pcm_sha256"], sha256_hex(&expected).as_str());
 
     // The text form reports the same run digest.
-    let text = pinch64(&["cartridge", "run", "--fields", "3", rom.to_str().unwrap()]);
+    let text = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "3",
+        "--replay-trace",
+        rom.to_str().unwrap(),
+    ]);
     assert!(text.status.success());
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(
         text.contains(&format!("\nAudio 64 frames {}\n", sha256_hex(&expected))),
         "{text}"
     );
+    // The desktop hashes little-endian i16 samples, in the same channel order.
+    let mut traces = text.lines().filter_map(|line| line.strip_prefix("Trace "));
+    let mut offset = 0;
     // Field lines carry the same per-request digests as the JSON.
     for (index, field) in json["fields"].as_array().unwrap().iter().enumerate() {
+        assert!(field.get("replay_trace").is_none());
+        let trace = traces.next().unwrap();
+        let tokens: Vec<_> = trace.split_whitespace().collect();
+        assert_eq!(tokens.len(), 4);
+        assert_eq!(tokens[0], index.to_string());
+        assert_eq!(tokens[2], "-");
+        let count = field["audio"]["frames"].as_u64().unwrap_or_default() as usize;
+        if count == 0 {
+            assert_eq!(tokens[3], "-");
+        } else {
+            let end = offset + count * 4;
+            let samples: Vec<_> = expected[offset..end]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|pair| [pair[1], pair[0]])
+                .collect();
+            assert_eq!(tokens[3], format!("{count}:{}", sha256_hex(&samples)));
+            offset = end;
+        }
         let audio = &field["audio"];
         if !audio.is_null() {
             let suffix = format!(
@@ -992,18 +1041,45 @@ mod rendered {
         assert_eq!(pixel(256, 80), [0, 31, 0], "no horizontal shift");
 
         // A second process reports the same digests.
-        let (_, again) = run_json(
+        let (_, mut again) = run_json(
             &rom,
             &[
                 "--fields",
                 "3",
                 "--render",
+                "--replay-trace",
                 "--memory",
                 FRAMEBUFFER,
                 "--vi-memory",
                 "307200",
             ],
         );
+        // Build the desktop's XRGB8888 byte stream directly from the exported PPM.
+        let xrgb: Vec<_> = rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|p| [p[2], p[1], p[0], 0])
+            .collect();
+        let video = format!("{width}x{height}:{}", sha256_hex(&xrgb));
+        for (index, field) in again["fields"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let trace = field
+                .as_object_mut()
+                .unwrap()
+                .remove("replay_trace")
+                .unwrap();
+            let words: Vec<_> = trace.as_str().unwrap().split_whitespace().collect();
+            assert_eq!(words[0], index.to_string());
+            assert_eq!(words[2..], [video.as_str(), "-"]);
+            if index == 2 {
+                assert_eq!(words[1], json["state_digest"].as_str().unwrap());
+            }
+        }
         assert_eq!(again["fields"], json["fields"]);
         assert_eq!(again["memory"], json["memory"]);
         assert_eq!(again["state_digest"], json["state_digest"]);

@@ -526,6 +526,29 @@ whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
 
+To locate the first request that differs from a desktop recording, add
+`--replay-trace` to the matching headless replay. Use the same cartridge,
+starting media, input script, renderer, Vulkan device and request count.
+Headless stops at the first halt. If the desktop kept recording halted
+requests, compare only through that first halt. For a 30-request
+recording with no accessories and 4 MiB, for example:
+
+```sh
+pinch64 cartridge run --fields 30 --input play.script --render --replay-trace \
+  --format json IMAGE.z64 > replay.json
+jq -r '.fields[].replay_trace' replay.json | diff -u desktop.trace -
+```
+
+Each requested trace row follows the [desktop trace format](../crates/pinch64-desktop/README.md#replay-and-restore-m1-05).
+It contains the zero-based request number (one less than JSON `index`),
+canonical state digest, new XRGB8888 scanout and guest PCM tokens. Both
+tokens hash little-endian data. They differ in encoding from the ordinary
+RGB8 and big-endian PCM digests. A dash means no new image or no samples
+respectively. Check the regular outcome and audio completeness alongside
+the trace, including on blank or halted requests. Text mode prefixes each
+row with `Trace `. Hashing state on every request costs time. Leave tracing
+off when measuring throughput.
+
 Use `--controller-polls` with `--input` or the default controller to see
 which requests sampled a connected pad. Each request, including `no_field`
 and `halted`, then has `polls` in port order 1–4. Each entry is `null` if
@@ -698,8 +721,8 @@ The scanout digest is the renderer's VI output on the reported device. It is
 a regression and comparison observation for that device and paraLLEl-RDP
 revision. It is not an expectation derived independently of Pinch64. It is
 defined here over RGB8 and is separate from the XRGB8888 video digest of
-`pinch64_host::trace_line`, which covers the M1 direct-load session's
-RGBA5551 framebuffer conversion instead. For a
+`pinch64_host::trace_line`, which also serves the M1 direct-load
+session's RGBA5551 framebuffer conversion. For a
 5-bit source channel only the upper five bits of each scanout channel are
 specified. The VI's output geometry is not the framebuffer's: on lavapipe the
 authored case below scans out its framebuffer one line lower, with blank

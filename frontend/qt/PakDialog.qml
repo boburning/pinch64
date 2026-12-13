@@ -11,6 +11,7 @@ Dialog {
     readonly property bool canChange: player.phase === PlayerModel.Paused
         && player.pending === PlayerModel.None && !player.saveBlocked
 
+    property string assignmentFeedback: ""
     objectName: "pakDialog"
     title: qsTr("Paks")
     padding: 2 * Theme.space
@@ -40,6 +41,7 @@ Dialog {
     }
 
     onOpened: {
+        assignmentFeedback = ""
         portsScroll.viewport.contentY = 0
         closeButton.forceActiveFocus(Qt.TabFocusReason)
     }
@@ -56,6 +58,7 @@ Dialog {
         Accessible.name: qsTr("%1, controller %2").arg(text).arg(port + 1)
         onClicked: {
             closeButton.forceActiveFocus(Qt.TabFocusReason)
+            pakDialog.assignmentFeedback = ""
             pakDialog.player.changePak(port, choice, card)
         }
         onActiveFocusChanged: if (activeFocus) Qt.callLater(pakDialog.revealFocusedAction)
@@ -85,7 +88,7 @@ Dialog {
                 pakDialog.revealScrollItem(portsScroll.viewport, button)
             }
         }
-        readonly property var buttons: [nextNote, removeButton, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
+        readonly property var buttons: [nextNote, removeButton, rememberCard, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
         Layout.fillWidth: true
         spacing: Theme.space
 
@@ -150,6 +153,26 @@ Dialog {
                 visible: portSection.installed !== PlayerModel.NoPak
                 text: qsTr("Remove Pak")
             }
+            PlayerButton {
+                id: rememberCard
+                objectName: "rememberCardPort" + (portSection.index + 1)
+                readonly property int number: pakDialog.player.cards[portSection.index]
+                readonly property int code: 5 + number
+                readonly property bool saved: pakDialog.player.gamePaks[portSection.index] === code
+                visible: number > 0 && number !== portSection.index + 1
+                enabled: pakDialog.canChange && !saved && pakDialog.player.gamePaks[portSection.index] !== 5
+                text: saved ? qsTr("Card %1 saved for this game").arg(number)
+                    : qsTr("Use card %1 next launch").arg(number)
+                Accessible.name: qsTr("%1, controller %2").arg(text).arg(portSection.index + 1)
+                onActiveFocusChanged: if (activeFocus) Qt.callLater(pakDialog.revealFocusedAction)
+                onClicked: {
+                    closeButton.forceActiveFocus(Qt.TabFocusReason)
+                    const error = pakDialog.player.saveGamePort(portSection.index, code, true)
+                    pakDialog.assignmentFeedback = error || ((pakDialog.player.sessionPaks & (1 << portSection.index)) !== 0
+                        ? qsTr("Saved. Choose Game setup → Clear port overrides on Home to use this choice.")
+                        : qsTr("Saved for this game. Check the other ports in Controllers before reopening. Each card can be used only once."))
+                }
+            }
             CardAction { id: firstCard; port: portSection.index; card: 0 }
             CardAction { id: secondCard; port: portSection.index; card: 1 }
             CardAction { id: thirdCard; port: portSection.index; card: 2 }
@@ -193,8 +216,8 @@ Dialog {
             Label {
                 Layout.fillWidth: true
                 text: pakDialog.player.guestTicks === 0
-                    ? qsTr("The game hasn’t started. Remove a Pak and insert another before resuming. Each card can be in one controller at a time. Changes apply to this session only.")
-                    : qsTr("Changes apply to this session only. Each card can be in one controller at a time. To swap Paks, remove the current Pak and resume so the game can detect its removal. Pause again to insert the new Pak.")
+                    ? qsTr("The game hasn’t started. Remove a Pak and insert another before resuming. Each card can be in one controller at a time. Swaps last for this session unless you save a choice.")
+                    : qsTr("Swaps last for this session unless you save a choice. Each card can be in one controller at a time. To swap Paks, remove the current Pak and resume so the game can detect its removal. Pause again to insert the new Pak.")
                 color: Theme.secondary
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.Paragraph
@@ -234,7 +257,7 @@ Dialog {
             Layout.rightMargin: pakDialog.rightPadding
             visible: text.length > 0
             text: pakDialog.player.pending === PlayerModel.ChangingPak ? qsTr("Changing Pak…")
-                : pakDialog.player.pakFeedback
+                : pakDialog.assignmentFeedback || pakDialog.player.pakFeedback
             textFormat: Text.PlainText
             color: Theme.text
             wrapMode: Text.Wrap

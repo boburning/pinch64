@@ -50,6 +50,7 @@ fn flash_guest(profile: &Path, fill: u8) -> Active {
         profile,
         LaunchHardware::default(),
         [PakChoice::NoPak; gamepad::PORTS],
+        [None; gamepad::PORTS],
     )
     .unwrap();
     session

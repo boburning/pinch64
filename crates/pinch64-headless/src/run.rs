@@ -69,6 +69,7 @@ pub struct RunOptions<'a> {
     pub native_cpu: bool,
     pub render: bool,
     pub rdp_draws: bool,
+    pub replay_trace: bool,
     pub controller_polls: bool,
     pub cpu_exceptions: bool,
     pub memory: &'a [MemoryRange],
@@ -124,6 +125,7 @@ struct FieldRecord {
     #[cfg(feature = "rdp")]
     draws: Option<Box<pinch64_host::RdpDraws>>,
     audio: Option<AudioDigest>,
+    replay_trace: Option<String>,
 }
 
 impl FieldRecord {
@@ -150,6 +152,9 @@ impl FieldRecord {
                 "incomplete": audio.incomplete,
             })),
         });
+        if let Some(trace) = &self.replay_trace {
+            record["replay_trace"] = trace.as_str().into();
+        }
         if let Some(exceptions) = &self.exceptions {
             record["cpu_exceptions"] = exceptions.json();
         }
@@ -250,6 +255,41 @@ struct Scanout {
     width: u32,
     height: u32,
     rgb: Vec<u8>,
+}
+
+/// Match the desktop recording, including its zero-based request number,
+/// XRGB words and guest PCM before resampling. Ordinary JSON digests use
+/// different byte orders and cannot be substituted for either trace token.
+fn replay_trace(
+    index: u32,
+    session: &CartridgeSession,
+    image: Option<&Scanout>,
+    batches: &[pinch64_core::AudioBatch],
+) -> String {
+    let pixels;
+    let video = if let Some(image) = image.filter(|image| image.width != 0) {
+        let side = |n| u16::try_from(n).expect("a VI scanout side fits u16");
+        pixels = image
+            .rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[r, g, b]| u32::from_be_bytes([0, r, g, b]))
+            .collect::<Vec<_>>();
+        Some((side(image.width), side(image.height), pixels.as_slice()))
+    } else {
+        None
+    };
+    let samples: Vec<_> = batches
+        .iter()
+        .flat_map(|batch| batch.samples.iter().copied())
+        .collect();
+    pinch64_host::trace_line(
+        u64::from(index),
+        &session.machine().state_digest(),
+        video,
+        &samples,
+    )
 }
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -493,7 +533,18 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 })
             }))
         });
+        // The PPM destination retains the last image even on a blank or
+        // halted request. Only this request's fresh scanout enters the trace.
+        let replay_trace = options.replay_trace.then(|| {
+            replay_trace(
+                index,
+                &session,
+                digest.as_ref().and(last.as_ref()),
+                &batches,
+            )
+        });
         fields.push(FieldRecord {
+            replay_trace,
             exceptions: options.cpu_exceptions.then(|| Box::new(exceptions)),
             polls,
             outcome,
@@ -656,6 +707,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     }
                 }
                 println!("{line}");
+                if let Some(trace) = &field.replay_trace {
+                    println!("Trace {trace}");
+                }
             }
             println!(
                 "Audio {audio_frames} frames {pcm_sha256}{}",

@@ -295,18 +295,20 @@ Dialog {
                            controllerDialog.player.autoPaks[port] === PlayerModel.RumblePak
                                ? qsTr("Auto (Rumble Pak)") : qsTr("Auto (No Pak)"), qsTr("Unavailable")]
                         : [qsTr("Auto"), qsTr("Connected"), qsTr("Empty"), qsTr("Use profile"), qsTr("Unavailable")]
+                    readonly property string selection: pak && mode >= 6
+                        ? qsTr("Card %1").arg(mode - 5) : labels[mode]
                     objectName: (pak ? "gamePak" : "gamePort") + (port + 1)
                     Layout.fillWidth: true
-                    enabled: controllerDialog.canAssign && mode < labels.length - 1
-                    text: pak ? qsTr("Pak %1 · %2").arg(port + 1).arg(labels[mode])
-                        : qsTr("Controller %1 · %2").arg(port + 1).arg(labels[mode])
-                    Accessible.name: pak ? qsTr("Next launch, controller %1 accessory, %2").arg(port + 1).arg(labels[mode])
-                        : qsTr("Next launch, controller %1, %2").arg(port + 1).arg(labels[mode])
+                    enabled: controllerDialog.canAssign && mode !== labels.length - 1
+                    text: pak ? qsTr("Pak %1 · %2").arg(port + 1).arg(selection)
+                        : qsTr("Controller %1 · %2").arg(port + 1).arg(selection)
+                    Accessible.name: pak ? qsTr("Next launch, controller %1 accessory, %2").arg(port + 1).arg(selection)
+                        : qsTr("Next launch, controller %1, %2").arg(port + 1).arg(selection)
                     onActiveFocusChanged: if (activeFocus) Qt.callLater(controllerDialog.revealFocusedAssignment)
                     onClicked: {
                         // The file stores Use profile as 3. Keep it last in the cycle.
                         const order = pak ? [0, 1, 2, 4, 3] : [0, 1, 2, 3]
-                        const next = order[(order.indexOf(mode) + 1) % order.length]
+                        const next = mode >= 6 ? 3 : order[(order.indexOf(mode) + 1) % order.length]
                         const error = controllerDialog.player.saveGamePort(port, next, pak)
                         const overrides = pak ? controllerDialog.player.sessionPaks : controllerDialog.player.sessionPorts
                         controllerDialog.feedback = error || ((overrides & (1 << port)) !== 0

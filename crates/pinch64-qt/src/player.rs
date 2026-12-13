@@ -126,6 +126,8 @@ pub(crate) enum Problem {
     OptionalExpansionRenderer,
     UnmatchedSave,
     SaveSize,
+    MissingCard,
+    CardConflict,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -283,6 +285,7 @@ impl PakPreference {
 pub(crate) enum GameChoice {
     Connection(Option<Presence>),
     Pak(Option<PakPreference>),
+    MountedCard(usize),
 }
 
 impl PakChoice {
@@ -717,12 +720,23 @@ impl Player {
             let Some(current) = output.game_ports else {
                 return KeyChange::Failed;
             };
+            if let GameChoice::MountedCard(card) = choice
+                && (card == port || usize::from(output.cards[port]) != card + 1)
+            {
+                return KeyChange::Invalid;
+            }
             (output.save_digest, current)
         };
         let mut next = current;
         match choice {
             GameChoice::Connection(mode) => next.presence[port] = mode,
             GameChoice::Pak(pak) => next.paks[port] = pak.map(PakPreference::code),
+            GameChoice::MountedCard(card) => {
+                if !Progress::card_exists(profile, card) {
+                    return KeyChange::Failed;
+                }
+                next.paks[port] = GamePorts::card_code(card);
+            }
         }
         let result = match next.save(profile, digest, current) {
             Ok(()) => KeyChange::Saved,
@@ -1558,6 +1572,7 @@ impl Active {
                 request.presence[port],
             )
         });
+        let mut assigned = [None; gamepad::PORTS];
         let (mut session, progress) = Progress::boot(
             image,
             &request.game,
@@ -1573,8 +1588,12 @@ impl Active {
                 let preference = if request.session_paks & (1 << port) != 0 {
                     home
                 } else {
-                    game_ports
-                        .and_then(|settings| settings.paks[port])
+                    let saved = game_ports.and_then(|settings| settings.paks[port]);
+                    if let Some(card) = saved.and_then(GamePorts::card_index) {
+                        assigned[port] = Some(card);
+                        return PakChoice::Controller;
+                    }
+                    saved
                         .and_then(|code| PakPreference::decode(u32::from(code)))
                         .unwrap_or(home)
                 };
@@ -1583,6 +1602,7 @@ impl Active {
                     PakPreference::Manual(choice) => choice,
                 }
             }),
+            assigned,
         )?;
         let renderer = if session.hardware().expansion_pak {
             Renderer::with_expansion_pak()
