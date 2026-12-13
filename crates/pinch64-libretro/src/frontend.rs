@@ -443,6 +443,8 @@ impl Cadence {
     }
 }
 
+type Card = Box<[u8; pinch64_core::CONTROLLER_PAK_BYTES]>;
+
 /// A booted cartridge and the save memory the frontend persists.
 pub(crate) struct Cartridge {
     cadence: Cadence,
@@ -460,8 +462,11 @@ pub(crate) struct Cartridge {
     presentation: Option<crate::vulkan::Presentation>,
     /// `RETRO_MEMORY_SAVE_RAM` (see [`save`]): the frontend writes the save
     /// file it loaded into it after `retro_load_game`, and it holds the
-    /// committed save after every run and reset.
+    /// committed save after every run.
     save_memory: SaveMemory,
+    /// Between restore and the next run, keep any cards removed by reset
+    /// here. Mounted cards stay authoritative in the machine.
+    removed_after_restore: Option<[Option<Card>; PORTS]>,
     protect_saves: bool,
     /// The first run, reset or successful restore has settled the initial media.
     started: bool,
@@ -541,6 +546,7 @@ impl Cartridge {
             started: false,
             pak,
             pending_paks: [None; PORTS],
+            removed_after_restore: None,
             motors: [Motor::Off; PORTS],
             resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
             game_boy,
@@ -631,6 +637,8 @@ impl Cartridge {
         }
         // Save memory keeps the old save until the next run publishes the
         // restored one: frontends read it between runs (module contract).
+        // A later restore with empty slots leaves removed cards alone.
+        self.removed_after_restore.get_or_insert_default();
         Ok(())
     }
 
@@ -663,10 +671,15 @@ impl Cartridge {
     }
 
     /// The accessory for `choice` in controller `port + 1`; a Controller Pak
-    /// holds what save memory holds for it.
-    fn accessory(&self, port: usize, choice: PakChoice) -> Option<Accessory> {
+    /// reinserted before publication takes its restored bytes back.
+    fn accessory(&mut self, port: usize, choice: PakChoice) -> Option<Accessory> {
         match choice {
-            PakChoice::Memory => Some(Accessory::ControllerPak(self.save_memory.pak(port))),
+            PakChoice::Memory => Some(Accessory::ControllerPak(
+                self.removed_after_restore
+                    .as_mut()
+                    .and_then(|removed| removed[port].take())
+                    .unwrap_or_else(|| self.save_memory.pak(port)),
+            )),
             PakChoice::Rumble => Some(Accessory::RumblePak),
             PakChoice::Empty => None,
             PakChoice::Transfer => self
@@ -708,6 +721,18 @@ impl Cartridge {
         if !self.started {
             self.start(Some(choices));
             return;
+        }
+        if let Some(removed) = &mut self.removed_after_restore {
+            for (port, choice) in choices.iter().enumerate() {
+                if self.pak[port] == PakChoice::Memory && *choice != PakChoice::Memory {
+                    let card = if port == 0 {
+                        self.session.controller_pak()
+                    } else {
+                        self.session.extra_controller_pak(port)
+                    };
+                    removed[port] = card.map(|bytes| Box::new(*bytes));
+                }
+            }
         }
         // Cold-boot first: a halted session may have stopped inside an
         // unfinished tick, and the new machine has not run. The boot keeps
@@ -775,6 +800,15 @@ impl Cartridge {
     /// A new frontend update supersedes any choice waiting for SI. Each
     /// occupied slot must be explicitly emptied before a live insertion.
     fn change_paks(&mut self, update: Option<[Option<PakChoice>; PORTS]>) -> Option<&'static CStr> {
+        // Only retro_run may write loaded save memory. Publish before
+        // a live insertion can read an outdated card from it.
+        if let Some(removed) = self.removed_after_restore.take() {
+            for (port, card) in removed.iter().enumerate() {
+                if let Some(bytes) = card {
+                    self.save_memory.publish_pak(port, bytes);
+                }
+            }
+        }
         if let Some(requested) = update {
             self.pending_paks = requested;
         }
@@ -821,7 +855,7 @@ impl Cartridge {
         if let Some(save) = self.session.save() {
             self.save_memory.publish(save);
         }
-        // Without a Controller Pak, a region stays as the frontend loaded it.
+        // Leave unmounted cards as last loaded or published at removal.
         if let Some(pak) = self.session.controller_pak() {
             self.save_memory.publish_pak(0, pak);
         }
@@ -1366,8 +1400,8 @@ pub unsafe extern "C" fn retro_reset() {
             }
             Some(Content::Cartridge(cartridge)) => {
                 // A console reset keeps the cartridge's committed save.
-                // Save memory already holds the committed save that reset keeps,
-                // so it is not written: a frontend's autosave may read it now.
+                // Autosave may read frontend memory here. Any restored
+                // progress still awaiting publication must wait for retro_run.
                 // A new Pak choice applies here, as with the console off.
                 cartridge.reset(choice);
                 cartridge.rumble_change(false)

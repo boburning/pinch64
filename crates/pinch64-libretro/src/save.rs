@@ -23,8 +23,8 @@
 //! The layout always has four Controller Pak regions, so every cartridge has
 //! save memory, with or without a save board. Controller *n*'s Controller Pak
 //! is kept bytewise in the *n*th region. By default only controller 1 holds
-//! one, as in Mupen64Plus-Next; a region whose controller holds no Controller
-//! Pak is kept as loaded. The initial save buffer has four formatted,
+//! one, as in Mupen64Plus-Next. An unmounted card keeps its last loaded or
+//! published contents. The initial save buffer has four formatted,
 //! empty one-bank cards. Never infer a new card from its contents. Even an
 //! all-zero image supplied by the frontend belongs to the player.
 //!

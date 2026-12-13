@@ -2232,6 +2232,62 @@ fn protected_state_loads_check_the_board_and_each_mounted_pak() {
 }
 
 #[test]
+fn reset_keeps_restored_controller_paks_until_the_next_run() {
+    let rom = pak_counter();
+    let cards = [Some(c"memory"); 4];
+    for (case, reinsert) in [("removed", false), ("reinserted", true)] {
+        let mut core = load_with_paks(cards, &rom);
+        let mut restored = core.0.save_ram().to_vec();
+        for (port, pak) in restored[PAKS].chunks_exact_mut(PAK.len()).enumerate() {
+            pak.fill(0x20 + port as u8);
+        }
+        core.0.save_ram().copy_from_slice(&restored);
+        let state = serialize();
+
+        let mut current = restored.clone();
+        current[PAKS].fill(0x62);
+        core.0.save_ram().copy_from_slice(&current);
+        assert!(unserialize(&state));
+        assert!(
+            core.0.save_ram() == current.as_slice(),
+            "{case}: published at restore"
+        );
+
+        *PAK_OPTION.lock().unwrap() = [Some(c"none"); 4];
+        core.0.reset();
+        assert!(
+            core.0.save_ram() == current.as_slice(),
+            "{case}: published at removal"
+        );
+
+        if reinsert {
+            // Reinsert three cards at reset and the fourth via live options.
+            let mut choices = cards;
+            choices[3] = Some(c"none");
+            *PAK_OPTION.lock().unwrap() = choices;
+            core.0.reset();
+            change_option(3, c"memory");
+            assert!(
+                core.0.save_ram() == current.as_slice(),
+                "{case}: published at reinsertion"
+            );
+            core.0.run(RUNS);
+            // The guest increments the restored counter and zeros the rest
+            // of its block. The remaining cards retain their restored bytes.
+            let block = &mut restored[PAK_COUNTER..][..32];
+            block[0] += 1;
+            block[1..].fill(0);
+        } else {
+            core.0.run(1);
+        }
+        assert!(
+            core.0.save_ram() == restored.as_slice(),
+            "{case}: restored cards lost"
+        );
+    }
+}
+
+#[test]
 fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
     let _core = Core::load(&pak_counter()).unwrap();
     let declared = DECLARED.lock().unwrap().clone();
