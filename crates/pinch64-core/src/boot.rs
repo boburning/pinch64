@@ -488,6 +488,9 @@ mod tests {
             0xadc0_ffcc, // clear the second chip's marker in RDRAM after WR64B
             0xad0a_0000, // SI_DRAM_ADDR
             0xad0b_0004, // RD64B
+            0x8d0c_0018, // wait for publication on both chips
+            0x318c_0001,
+            0x1580_fffd,
             0,
         ];
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");

@@ -2660,7 +2660,42 @@ intervals across padding, repeated reads, busy replies and both EEPROM
 sizes. It omits preparation time that extends the observed intervals
 for short upload-to-read gaps. These approximations do not qualify
 retail chip timing. Programming and busy sampling still start at
-RD64B issue. All other RD64B transfers retain two ticks.
+RD64B issue.
+
+On the same timed path, a standard controller poll (one TX byte,
+opcode 01, four RX bytes) has separate preparation and service times.
+The packet list must address consecutive ports from P1 with no other
+active channel. For two and three ports every addressed pad must respond.
+A configuring WR64B reserves preparation through 48,400 CPU ticks after
+upload completion. RD64B latches the inputs and responding ports at issue.
+Service starts at the later of issue and the end of preparation. The
+following nominal intervals delay the whole reply and MI.SI together.
+
+| Ports addressed | Responders in those ports | Service in CPU ticks |
+| --- | --- | --- |
+| 1 | 0 / 1 | 34,200 / 39,000 |
+| 2 | 2 | 63,400 |
+| 3 | 3 | 87,600 |
+| 4 | 0 / 1 / 2 / 3 / 4 | 93,600 / 98,000 / 102,800 / 107,200 / 112,000 |
+
+The settled four-pad interval uses [Accu64 #1033](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L620-L641),
+55,958–56,086 Count on NTSC. The difference between 56,000 and a
+fresh four-pad 80,200 Count gives the preparation estimate. Other
+service times subtract that same estimate from nominal fresh timings.
+The tests check [presence cohorts](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L122-L160)
+at a two-tick gap after upload and [one to four responding pads](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L682-L732)
+at an 800-tick gap representing the second fixture's sentinel stores.
+These gaps are model inputs. The console observations bound raw interrupt
+timing, leaving the exact preparation curve, packed versus padded lists,
+other settled intervals and repeated reads approximate. Hardware exposes
+intermediate bursts before IRQ. The model still publishes atomically.
+
+Snapshots preserve a pending preparation deadline. The fingerprint
+appends `JPRD`, a zero byte and the big-endian u64 deadline before any
+`JCHL`. Its expiry raises no interrupt. A new upload replaces preparation,
+a committed direct PIF RAM write clears it, and an accepted read consumes
+it. Repeated reads use only service time. Other RD64B transfers, including
+mixed command lists and untimed diagnostics, retain two ticks.
 
 Each DMA asserts MI's SI source on completion. Writing SI_STATUS
 acknowledges it. A prepared frame can be read again. The supported
@@ -2711,7 +2746,7 @@ gamepad's `connect` and `disconnect`. `extra_controller_pak` and
 `extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
-`JCFR` and `JCHL`. The axis check covers every
+`JCFR`, `JPRD` and `JCHL`. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick

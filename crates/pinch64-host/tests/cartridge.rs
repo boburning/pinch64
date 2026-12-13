@@ -217,8 +217,12 @@ impl Guest {
     /// Poll all four controller ports each loop, leaving the reply at `REPLY`.
     fn poll_four_controllers(mut self) -> Self {
         let jal = 0x0c00_0000 | kseg0(EXCHANGE) >> 2 & 0x03ff_ffff;
+        // Complete one exchange before the short first VI field.
+        let poll = [jal, 0x3404_0000 | POLL_FRAME]; // a0 = frame
+        self.code.extend(poll);
+        self = self.video();
         let top = self.code.len();
-        self.code.extend([jal, 0x3404_0000 | POLL_FRAME]); // a0 = frame
+        self.code.extend(poll);
         let back = top as i32 - self.code.len() as i32 - 1;
         self.code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
         self.data.push((EXCHANGE, exchange_routine()));
@@ -538,7 +542,7 @@ fn guest_reads_the_input_held_for_each_field() {
 
 #[test]
 fn each_port_reads_the_input_held_for_it_and_empty_ports_answer_no_device() {
-    let mut session = Guest::default().video().poll_four_controllers().boot();
+    let mut session = Guest::default().poll_four_controllers().boot();
     let port_1 = ControllerState {
         buttons: 0x8000,
         x: 3,

@@ -635,6 +635,12 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
     payload.push(0xadcf_0004); // SI RD64B samples held controller state
     let poll_pending = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
     payload.extend([
+        0,
+        0x8dd2_0018, // s2 = SI_STATUS after the old two-tick read deadline
+        0x8dcb_0018, // wait for the reply before SP DMA reads it
+        0x316b_0003,
+        0x1560_fffd,
+        0,
         0x3c08_a404, // t0 = SP registers, after SI publishes the response
         0x3c09_a408, // t1 = SP PC register
         0xad20_0000, // install IMEM entry 0 while the RSP is halted
@@ -738,7 +744,8 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
             x: -7,
             y: 34,
         }));
-        let started = run(candidate, Some(rsp_started), 1_024);
+        let started = run(candidate, Some(rsp_started), 90_000);
+        assert_eq!(candidate.observe_cpu().register(18).unwrap() & 1, 1);
         assert_eq!(started.exit, ExecutionExit::ReachedPc, "{started:?}");
         assert_eq!(candidate.last_controller_sample(), Some(sampled_at));
         assert_eq!(
