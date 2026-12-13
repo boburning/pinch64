@@ -541,7 +541,7 @@ impl Renderer {
                 at_boundaries.push(state.images);
             }
             state.observe(command);
-            if let (Some(images), Some((_, end))) = (state.images, state.draw_rows(command)) {
+            if let (Some(images), Some((_, end))) = (state.images, state.pass_rows(command)) {
                 let most = rows.entry(images).or_default();
                 *most = (*most).max(end);
             }
@@ -883,7 +883,7 @@ impl WriteTargets {
             }
             _ => {
                 if let (Some((address, width, bytes_per_pixel)), Some((first_row, end_row))) =
-                    (self.color, self.draw_rows(words))
+                    (self.color, self.write_rows(words))
                 {
                     let first = width * first_row;
                     let end = width * end_row;
@@ -896,10 +896,25 @@ impl WriteTargets {
         }
     }
 
-    /// The image rows a draw command may store, for triangles, texture
-    /// rectangles and fill rectangles; `None` for any other command or an
-    /// empty span.
-    fn draw_rows(&self, words: &[u32]) -> Option<(usize, usize)> {
+    fn write_rows(&self, words: &[u32]) -> Option<(usize, usize)> {
+        let span = self.pass_rows(words)?;
+        if matches!((words[0] >> 24) & 0x3f, 0x24 | 0x25 | 0x36) {
+            // rdp_device.cpp decodes unsigned quarter-line YH and YL.
+            // COPY and FILL set the low two bits of YL. Include its whole
+            // row in every mode, even when the encoded edge is integral.
+            let top = ((words[1] & 0xfff) as usize).max(self.scissor_ylo) / 4;
+            let bottom = ((words[0] & 0xfff) as usize).min(self.scissor_yhi) / 4;
+            if top <= bottom {
+                return Some((top, bottom + 1));
+            }
+            // Keep the original bound for inverted or fully clipped spans.
+        }
+        Some(span)
+    }
+
+    /// Pass overlap checks also cover tile initialization, which can read
+    /// outside the rows a rectangle writes. Keep their full scissor bound.
+    fn pass_rows(&self, words: &[u32]) -> Option<(usize, usize)> {
         let opcode = (words[0] >> 24) & 0x3f;
         let (first_row, end_row) = match opcode {
             0x08..=0x0f => {
@@ -1014,7 +1029,7 @@ mod tests {
     const COLOR_16: [u32; 2] = [0x3f10_013f, 0x0010_0000]; // RGBA16, width 320
     const SCISSOR_240: [u32; 2] = [0x2d00_0000, 0x0050_03c0]; // lower bound 240.0
     const DEPTH: [u32; 2] = [0x3e00_0000, 0x0020_0000];
-    const FILL: [u32; 2] = [0x3600_0000, 0];
+    const FILL: [u32; 2] = [0x36ff_ffff, 0]; // extends through the scissor
     const SYNC_FULL: [u32; 2] = [0x2900_0000, 0];
 
     #[test]
@@ -1038,6 +1053,29 @@ mod tests {
             targets(&[&COLOR_16, &SCISSOR_240, &FILL]),
             [0..2 * pixels, 0x10_0000..0x10_0000 + 2 * pixels]
         );
+    }
+
+    #[test]
+    fn rectangle_write_rows_keep_partial_edges_across_rdram_wrap() {
+        let color = [0x3f10_0003, (RDRAM - 16) as u32]; // 8 bytes per row
+        let depth = [0x3e00_0000, (RDRAM - 64) as u32];
+        for opcode in [0xe4, 0xe5, 0xf6] {
+            // YH=1.25, YL=2.0. COPY/FILL can store the second edge row.
+            let rect = [(opcode << 24) | 8, 5, 0, 0];
+            assert_eq!(
+                targets(&[&color, &depth, &SCISSOR_240, &rect]),
+                [0..8, RDRAM - 56..RDRAM - 40, RDRAM - 8..RDRAM]
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_rectangle_keeps_the_pass_overlap_bound() {
+        let mut tracker = WriteTargets::default();
+        tracker.observe(&[0x2d00_0009, 17]); // scissor from 2.25 to 4.25
+        assert_eq!(tracker.write_rows(&FILL), Some((2, 5)));
+        assert_eq!(tracker.pass_rows(&FILL), Some((0, 5)));
+        assert_eq!(tracker.write_rows(&[0x3600_0000, 20]), Some((0, 5)));
     }
 
     #[test]
