@@ -688,6 +688,7 @@ static PAK_OPTION: Mutex<[Option<&'static std::ffi::CStr>; 4]> = Mutex::new([Non
 static PROTECT_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The value this frontend gives the core's Expansion Pak option, if any.
 static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+static EEPROM_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -875,6 +876,8 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *PROTECT_OPTION.lock().unwrap()
             } else if key == c"pinch64_expansion_pak" {
                 *EXPANSION_OPTION.lock().unwrap()
+            } else if key == c"pinch64_homebrew_eeprom" {
+                *EEPROM_OPTION.lock().unwrap()
             } else {
                 let port = [
                     c"pinch64_pak1",
@@ -1092,6 +1095,7 @@ impl Core {
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
         *PROTECT_OPTION.lock().unwrap() = None;
         *EXPANSION_OPTION.lock().unwrap() = None;
+        *EEPROM_OPTION.lock().unwrap() = None;
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
@@ -1592,6 +1596,66 @@ fn eeprom_programmer(during_write: &[u8]) -> Vec<u8> {
     let mut rom = compatibility_rom(code, false);
     rom[0x3c..0x40].copy_from_slice(b"EDE\x10"); // 4 Kbit EEPROM
     rom
+}
+
+#[test]
+fn homebrew_eeprom_buffering_is_a_load_choice_and_preserves_inactive_save_bytes() {
+    // The second command addresses the final block on both capacities.
+    let mut rom = eeprom_programmer(&[10, 1, 5, 0xff, 1, 2, 3, 4, 5, 6, 7, 8]);
+    let seed: Vec<_> = (0..SAVE_MEMORY_BYTES).map(|i| (i % 251) as u8).collect();
+    for (header, last) in [
+        (*b"NEDE\x10", Some(512 - 8)),
+        (*b"NEDE\x20", Some(2048 - 8)),
+        (*b"NSME\x00", None), // retail EEPROM hint
+    ] {
+        rom[0x3b..0x40].copy_from_slice(&header);
+        let mut expected = seed.clone();
+        expected[..8].copy_from_slice(&EEPROM_BLOCK);
+        let mut core = Core::load_with(&rom, || {
+            *EEPROM_OPTION.lock().unwrap() = Some(c"buffered");
+        })
+        .unwrap();
+        let address = core.address();
+        core.save_ram().copy_from_slice(&seed);
+        // Even a change before the first run requires a content reload.
+        *EEPROM_OPTION.lock().unwrap() = Some(c"timed");
+        *OPTION_UPDATE.lock().unwrap() = Some(true);
+        if let Some(offset) = last {
+            expected[offset..offset + 8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        }
+        core.run(RUNS);
+        assert!(core.save_ram() == expected, "{header:?}");
+        let state = serialize();
+        core.reset();
+        assert!(unserialize(&state));
+        core.run(1);
+        assert_eq!(core.address(), address);
+        assert!(core.save_ram() == expected);
+    }
+}
+
+#[test]
+fn a_different_eeprom_mode_refuses_state_before_the_frontend_finishes_loading() {
+    let rom = eeprom_programmer(&[10, 1, 5, 1, 1, 2, 3, 4, 5, 6, 7, 8]);
+    let load = |value| Core::load_with(&rom, || *EEPROM_OPTION.lock().unwrap() = value).unwrap();
+    let core = load(Some(c"buffered"));
+    let buffered = serialize();
+    drop(core);
+    for value in [None, Some(c"timed"), Some(c"unknown")] {
+        let mut core = load(value);
+        let timed = serialize();
+        assert!(!unserialize(&buffered), "{value:?}");
+        assert!(serialize() == timed);
+        core.save_ram()[..16].fill(0x5a);
+        *EEPROM_OPTION.lock().unwrap() = Some(c"buffered");
+        core.reset();
+        core.run(RUNS);
+        assert_eq!(core.save_ram()[..8], EEPROM_BLOCK);
+        assert_eq!(core.save_ram()[8..16], [0x5a; 8]);
+        drop(core);
+        let _core = load(Some(c"buffered"));
+        assert!(!unserialize(&timed));
+    }
 }
 
 #[test]
@@ -2519,6 +2583,10 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             (
                 "pinch64_protect_saves".to_owned(),
                 "Protect saves from state loads (reload game); disabled|enabled".to_owned()
+            ),
+            (
+                "pinch64_homebrew_eeprom".to_owned(),
+                "Homebrew EEPROM writes (reload game); timed|buffered".to_owned()
             ),
         ]
     );
@@ -3693,6 +3761,7 @@ impl Core {
         *HELD.lock().unwrap() = [0; 4];
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
         *EXPANSION_OPTION.lock().unwrap() = None;
+        *EEPROM_OPTION.lock().unwrap() = None;
         *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
         *PROTECT_OPTION.lock().unwrap() = protect;

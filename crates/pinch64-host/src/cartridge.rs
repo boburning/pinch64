@@ -105,6 +105,29 @@ pub struct LaunchHardware {
     pub eeprom_mode: EepromMode,
 }
 
+impl LaunchHardware {
+    /// Resolve player preferences before opening writable media. The
+    /// homebrew setting applies only to an explicitly declared EEPROM.
+    /// Return the memory evidence too, for reporting choices and conflicts.
+    pub fn for_play(
+        image: &CartridgeImage,
+        expansion_pak: Option<bool>,
+        buffer_homebrew_eeprom: bool,
+    ) -> (Self, ExpansionPakUse) {
+        let usage = ExpansionPakUse::for_image(image);
+        let hardware = Self {
+            expansion_pak: usage.resolve(expansion_pak),
+            eeprom_mode: if buffer_homebrew_eeprom && image.supports_buffered_eeprom() {
+                EepromMode::Buffered
+            } else {
+                EepromMode::Timed
+            },
+            ..Self::default()
+        };
+        (hardware, usage)
+    }
+}
+
 // Offline memory requirements v1. Each key is the full normalized
 // SHA-256 of one revision. No aliases or other hardware facts implied.
 // Provenance, rights and reproducer: HARDWARE_RESEARCH.md, "Expansion Pak requirements".
@@ -1676,6 +1699,29 @@ impl CartridgeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn homebrew_buffering_and_memory_choices_are_independent_across_dump_orders() {
+        let mut raw =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        // 4 Kbit EEPROM, Expansion Pak unused.
+        raw[0x3c..0x40].copy_from_slice(b"EDE\x14");
+        for unit in [1, 2, 4] {
+            let mut bytes = raw.clone();
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            let (buffered, usage) = LaunchHardware::for_play(&image, None, true);
+            assert_eq!(usage, ExpansionPakUse::Unused);
+            assert!(!buffered.expansion_pak);
+            assert_eq!(buffered.eeprom_mode, EepromMode::Buffered);
+            let (timed, usage) = LaunchHardware::for_play(&image, Some(true), false);
+            assert_eq!(usage, ExpansionPakUse::Unused);
+            assert!(timed.expansion_pak);
+            assert_eq!(timed.eeprom_mode, EepromMode::Timed);
+        }
+    }
 
     #[test]
     fn auto_installs_the_expansion_pak_unless_declared_unused() {

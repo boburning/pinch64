@@ -42,7 +42,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pinch64_core::{
-    AudioBatch, CartridgeClock, CartridgeImage, SaveDevice, SaveSource, VideoError, VideoFrame,
+    AudioBatch, CartridgeClock, CartridgeImage, EepromMode, SaveDevice, SaveSource, VideoError,
+    VideoFrame,
 };
 
 use crate::retro::{self, RetroPad};
@@ -82,10 +83,12 @@ const EXPANSION_PAK: &CStr = c"pinch64_expansion_pak";
 
 const PROTECT_SAVES: &CStr = c"pinch64_protect_saves";
 
-/// The core options for controller Paks, console memory and save protection, with
+const HOMEBREW_EEPROM: &CStr = c"pinch64_homebrew_eeprom";
+
+/// The core options for controller Paks, console memory and saves, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 2] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 3] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
@@ -109,6 +112,10 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 2] = [
     (
         PROTECT_SAVES,
         c"Protect saves from state loads (reload game); disabled|enabled",
+    ),
+    (
+        HOMEBREW_EEPROM,
+        c"Homebrew EEPROM writes (reload game); timed|buffered",
     ),
 ];
 
@@ -2596,15 +2603,18 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
 
 /// Resolve before boot and defer any conflict notice until the frontend
 /// can query the loaded content from the message callback.
-fn launch_hardware(image: &CartridgeImage, requested: Option<bool>) -> (LaunchHardware, bool) {
-    let usage = host::ExpansionPakUse::for_image(image);
-    let expansion_pak = usage.resolve(requested);
+fn launch_hardware(
+    image: &CartridgeImage,
+    requested: Option<bool>,
+    buffer_homebrew_eeprom: bool,
+) -> (LaunchHardware, bool) {
+    let (hardware, usage) = LaunchHardware::for_play(image, requested, buffer_homebrew_eeprom);
     let selection = match requested {
         None => "auto",
         Some(true) => "enabled",
         Some(false) => "disabled",
     };
-    let mib = if expansion_pak { 8 } else { 4 };
+    let mib = if hardware.expansion_pak { 8 } else { 4 };
     let source = if usage == host::ExpansionPakUse::VerifiedRequired {
         "exact revision"
     } else {
@@ -2616,17 +2626,11 @@ fn launch_hardware(image: &CartridgeImage, requested: Option<bool>) -> (LaunchHa
         let logger = callbacks().log;
         log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &line);
     }
-    let conflict = usage.required() && !expansion_pak;
-    (
-        LaunchHardware {
-            expansion_pak,
-            ..LaunchHardware::default()
-        },
-        conflict,
-    )
+    let conflict = usage.required() && !hardware.expansion_pak;
+    (hardware, conflict)
 }
 
-fn save_board_line(image: &CartridgeImage) -> std::ffi::CString {
+fn save_board_line(image: &CartridgeImage, mode: EepromMode) -> std::ffi::CString {
     let Some(board) = image.save_board() else {
         return c"Pinch64: cartridge save board unresolved\n".to_owned();
     };
@@ -2639,8 +2643,13 @@ fn save_board_line(image: &CartridgeImage) -> std::ffi::CString {
         SaveSource::Homebrew => "homebrew declaration",
         SaveSource::HeaderHint => "header hint",
     };
+    let writes = match (board.device, mode) {
+        (SaveDevice::Eeprom, EepromMode::Timed) => ", timed writes",
+        (SaveDevice::Eeprom, EepromMode::Buffered) => ", buffered writes",
+        _ => "",
+    };
     std::ffi::CString::new(format!(
-        "Pinch64: cartridge save board {device}, {} bytes ({source})\n",
+        "Pinch64: cartridge save board {device}, {} bytes ({source}){writes}\n",
         board.bytes
     ))
     .expect("save board report uses only fixed labels and the byte count")
@@ -2743,7 +2752,9 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 .as_ref()
                 .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
         };
-        let (hardware, conflict) = launch_hardware(&image, requested);
+        let buffer_homebrew_eeprom =
+            option(Some(environment), HOMEBREW_EEPROM, |v| v == b"buffered").unwrap_or(false);
+        let (hardware, conflict) = launch_hardware(&image, requested, buffer_homebrew_eeprom);
         missing_expansion = conflict;
         CartridgeSession::boot_image(image, None, hardware, accessory)
             .map(|session| {
@@ -2777,7 +2788,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                     let machine = cart.session.machine();
                     let report = logger
                         .and_then(|_| machine.cartridge_image())
-                        .map(|image| save_board_line(image));
+                        .map(|image| save_board_line(image, cart.session.hardware().eeprom_mode));
                     (
                         machine.uses_pal_video_clock(),
                         Some(CARTRIDGE_SAMPLE_RATE),
@@ -3195,7 +3206,11 @@ mod tests {
             ),
             (
                 *b"NSME\x00",
-                c"Pinch64: cartridge save board EEPROM, 512 bytes (header hint)\n",
+                c"Pinch64: cartridge save board EEPROM, 512 bytes (header hint), timed writes\n",
+            ),
+            (
+                *b"NEDE\x20",
+                c"Pinch64: cartridge save board EEPROM, 2048 bytes (homebrew declaration), buffered writes\n",
             ),
             (*b"NQQE\x00", c"Pinch64: cartridge save board unresolved\n"),
         ] {
@@ -3203,7 +3218,8 @@ mod tests {
             bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
             bytes[0x3b..0x40].copy_from_slice(&header);
             let image = CartridgeImage::from_bytes(bytes).unwrap();
-            assert_eq!(save_board_line(&image).as_c_str(), expected);
+            let (hardware, _) = LaunchHardware::for_play(&image, None, true);
+            assert_eq!(save_board_line(&image, hardware.eeprom_mode).as_c_str(), expected);
         }
     }
 
