@@ -11,7 +11,7 @@ pub use codec::SnapshotError;
 pub use si::ControllerState;
 pub(crate) use si::Si;
 pub use si::{
-    Accessory, CONTROLLER_PAK_BYTES, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
+    Accessory, CONTROLLER_PAK_BYTES, CartridgeClock, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
     GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
 pub use vi::{VideoError, VideoFrame};
@@ -235,7 +235,7 @@ impl Machine {
     }
 
     /// Host input is accepted only at finished tick boundaries.
-    fn input_closed(&self) -> bool {
+    pub(crate) fn input_closed(&self) -> bool {
         self.dp
             .as_ref()
             .is_some_and(crate::dp::Dpc::tick_unfinished)

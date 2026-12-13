@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod cartridge_clock;
 mod cic;
 mod controller_pak;
 mod eeprom;
@@ -11,6 +12,8 @@ mod poll_tests;
 mod transfer_pak;
 
 use crate::{GuestTime, PhysicalAddress, dp::DmaSpan, rdp_footprint::Access, ri::RdramMap};
+pub use cartridge_clock::CartridgeClock;
+use cartridge_clock::JoybusClock;
 pub use controller_pak::CONTROLLER_PAK_BYTES;
 use controller_pak::ControllerPak;
 use eeprom::Eeprom;
@@ -105,6 +108,7 @@ struct CartridgeJoybus {
     // snapshots, but it cannot affect continuation and is not fingerprinted.
     last_polls: [Option<Poll>; joybus::PORTS],
     eeprom: Option<Eeprom>,
+    clock: Option<JoybusClock>,
     controller_pak: Option<ControllerPak>,
     controller_address_error: bool,
     controller_origin: [i8; 2],
@@ -137,8 +141,15 @@ impl CartridgeJoybus {
         [!self.controller_unplugged, second, third, fourth]
     }
 
+    fn cartridge_devices(&self) -> joybus::CartridgeDevices {
+        joybus::CartridgeDevices {
+            eeprom: self.eeprom.is_some(),
+            clock: self.clock.is_some(),
+        }
+    }
+
     fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
-        joybus::packets(frame, self.connected(), self.eeprom.is_some())
+        joybus::packets(frame, self.connected(), self.cartridge_devices())
     }
 
     fn supports_control(&self, command: u8) -> bool {
@@ -172,7 +183,7 @@ impl CartridgeJoybus {
                     frame,
                     &packets,
                     self.connected(),
-                    self.eeprom.is_some(),
+                    self.cartridge_devices(),
                 )
             {
                 let preparation = if joybus::poll(frame, &active).is_some() {
@@ -300,6 +311,35 @@ impl Si {
             })),
             ..Self::default()
         }
+    }
+
+    /// Put a Joybus clock on the cartridge channel, counting from `time`.
+    pub(crate) fn attach_clock(&mut self, clock: CartridgeClock, time: GuestTime) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("the clock uses cartridge SI")
+        };
+        cartridge.clock = Some(JoybusClock::new(clock, time));
+    }
+
+    /// The cartridge clock's state at `time`, or `None` without one.
+    pub(crate) fn clock_at(&self, time: GuestTime) -> Option<CartridgeClock> {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            return None;
+        };
+        cartridge.clock.as_ref().map(|clock| clock.at(time))
+    }
+
+    /// Replace the cartridge clock's state as of `time`. Returns `false`
+    /// without a clock.
+    pub(crate) fn set_clock(&mut self, state: CartridgeClock, time: GuestTime) -> bool {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            return false;
+        };
+        let Some(clock) = &mut cartridge.clock else {
+            return false;
+        };
+        clock.set(state, time);
+        true
     }
 
     /// Answer the PIF challenge command as a CIC-NUS-6105/7105 does.
@@ -637,6 +677,10 @@ impl Si {
         output.push(u8::from(cartridge.eeprom.is_some()));
         if let Some(eeprom) = &cartridge.eeprom {
             eeprom.encode(output);
+        }
+        if let Some(clock) = &cartridge.clock {
+            output.extend(b"JRTC\0");
+            clock.encode(output);
         }
         output.push(u8::from(cartridge.controller_address_error));
         let memory = cartridge
@@ -1168,7 +1212,7 @@ impl Si {
             frame,
             layout,
             cartridge.connected(),
-            cartridge.eeprom.is_some(),
+            cartridge.cartridge_devices(),
         )?;
         let start = time.ticks().max(cartridge.joybus_ready.unwrap_or_default());
         if timed
@@ -1213,7 +1257,8 @@ impl Si {
             }
         }
         // Refusals come before any device effect: the axis check above, then
-        // EEPROM (channel 4), the only channel that can refuse, which runs first.
+        // the cartridge channel (4), the only channel that can refuse (EEPROM
+        // or clock), which runs first.
         for (channel, prepared) in layout.iter().cloned().enumerate().rev() {
             // A line reset has no packet data or receive buffer. The
             // reference models the PIF frame, leaving wire effects uncovered.
@@ -1262,7 +1307,13 @@ impl Si {
                     }
                 }
                 joybus::EEPROM_CHANNEL => {
-                    if let Some(eeprom) = &mut cartridge.eeprom {
+                    if let Some(clock) = &mut cartridge.clock
+                        && joybus::clock_command(packet[0], packet[1], packet[2])
+                    {
+                        if !clock.exchange(packet, time) {
+                            return None;
+                        }
+                    } else if let Some(eeprom) = &mut cartridge.eeprom {
                         if !eeprom.exchange(packet, time, activity) {
                             return None;
                         }

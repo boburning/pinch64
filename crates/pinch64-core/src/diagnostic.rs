@@ -518,6 +518,31 @@ impl Machine {
         self.cartridge_si.as_ref()?.transfer_pak()
     }
 
+    /// The cartridge's Joybus clock as of the current guest time, or `None`
+    /// without one. It counts guest time from boot, starting at
+    /// [`CartridgeClock::default`](crate::CartridgeClock::default) unless
+    /// the host sets it.
+    pub fn cartridge_clock(&self) -> Option<crate::CartridgeClock> {
+        self.cartridge_si.as_ref()?.clock_at(self.cpu.time)
+    }
+
+    /// Replace the cartridge clock's state at the current guest time, for
+    /// example with a host's saved clock corrected for time that passed
+    /// outside the guest. It counts on from there. Returns `false`, changing
+    /// nothing, without a clock, for a subsecond count of one second or
+    /// more, or inside a tick whose host-rendered RDP submission has not
+    /// finished: like other host input, it is accepted only at finished
+    /// tick boundaries.
+    pub fn set_cartridge_clock(&mut self, state: crate::CartridgeClock) -> bool {
+        let time = self.cpu.time;
+        !self.input_closed()
+            && state.is_representable()
+            && self
+                .cartridge_si
+                .as_mut()
+                .is_some_and(|si| si.set_clock(state, time))
+    }
+
     /// Whether the port-1 Rumble Pak's motor runs, or `None` without a Rumble
     /// Pak. The guest sets it with each motor write.
     pub fn cartridge_rumble_motor(&self) -> Option<bool> {
@@ -637,7 +662,11 @@ impl Machine {
                 }
             }
         }
-        machine.cartridge_si = Some(Si::cartridge(eeprom));
+        let mut si = Si::cartridge(eeprom);
+        if cartridge.has_joybus_clock() {
+            si.attach_clock(crate::CartridgeClock::default(), machine.cpu.time);
+        }
+        machine.cartridge_si = Some(si);
         machine.cartridge_ai = Some(Ai::cartridge(pal));
         machine.vi = Some(crate::vi::Vi::cartridge(pal));
         machine.cartridge = Some(cartridge);

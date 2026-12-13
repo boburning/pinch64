@@ -12,7 +12,7 @@ const TX_SKIP: u8 = 0x80;
 pub(super) const RX_TIMEOUT: u8 = 0x40;
 pub(super) const RESET_INFO: u8 = 0xff;
 /// Real-time clock status, block read and block write. Only a cartridge
-/// with a clock answers them; no modeled board has one.
+/// with a clock answers them.
 pub(super) const RTC_STATUS: u8 = 0x06;
 pub(super) const RTC_READ: u8 = 0x07;
 pub(super) const RTC_WRITE: u8 = 0x08;
@@ -27,13 +27,20 @@ pub(super) enum Channel {
 
 pub(super) type PacketLayout = [Channel; CHANNELS];
 
+/// The devices on the cartridge's Joybus channel.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CartridgeDevices {
+    pub eeprom: bool,
+    pub clock: bool,
+}
+
 /// Parse PIF handshakes using the low six bits of both packet lengths.
 ///
 /// `controllers` says which ports have a standard controller.
 pub(super) fn packets(
     frame: &[u8; PIF_BYTES],
     controllers: [bool; PORTS],
-    has_eeprom: bool,
+    cartridge: CartridgeDevices,
 ) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
     let mut channels = [const { Channel::Skip }; CHANNELS];
@@ -77,7 +84,7 @@ pub(super) fn packets(
                 return None;
             }
             let command = *bytes.get(start + 2)?;
-            if !supported(channel, tx, rx, command, controllers, has_eeprom) {
+            if !supported(channel, tx, rx, command, controllers, cartridge) {
                 return None;
             }
         }
@@ -94,26 +101,37 @@ fn supported(
     rx: u8,
     command: u8,
     controllers: [bool; PORTS],
-    has_eeprom: bool,
+    cartridge: CartridgeDevices,
 ) -> bool {
     match channel {
         port if port < PORTS && controllers[port] => matches!(
             (tx, rx, command),
             (1, 1.., 0 | 1 | RESET_INFO) | (3, 1.., 2) | (35, 1.., 3)
         ),
-        EEPROM_CHANNEL if has_eeprom => {
-            matches!(
-                (tx, rx, command),
-                (1, 1.., 0 | RESET_INFO)
-                    | (2, 1.., 4)
-                    | (10, 1.., 5)
-                    | (1, 3, RTC_STATUS)
-                    | (2, 9, RTC_READ)
-                    | (10, 1, RTC_WRITE)
-            )
+        EEPROM_CHANNEL if cartridge.eeprom => {
+            clock_command(tx, rx, command)
+                || matches!(
+                    (tx, rx, command),
+                    (1, 1.., 0 | RESET_INFO) | (2, 1.., 4) | (10, 1.., 5)
+                )
+        }
+        // Other commands get no answer on a clock-only channel, as with no
+        // device. Clock commands with other lengths stay unqualified.
+        EEPROM_CHANNEL if cartridge.clock => {
+            clock_command(tx, rx, command)
+                || !matches!(command, RTC_STATUS | RTC_READ | RTC_WRITE) && rx != 0
         }
         _ => rx != 0, // An absent device cannot supply any requested reply.
     }
+}
+
+/// The clock commands with the lengths the comparators answer. Other
+/// lengths stay unqualified. `tx` and `rx` may carry the header flags.
+pub(super) fn clock_command(tx: u8, rx: u8, command: u8) -> bool {
+    matches!(
+        (tx & LENGTH, rx & LENGTH, command),
+        (1, 3, RTC_STATUS) | (2, 9, RTC_READ) | (10, 1, RTC_WRITE)
+    )
 }
 
 /// Copy a device reply into a validated live packet. Both counts precede
@@ -144,7 +162,7 @@ pub(super) fn prepared_packets(
     frame: &[u8; PIF_BYTES],
     prepared: &PacketLayout,
     controllers: [bool; PORTS],
-    has_eeprom: bool,
+    cartridge: CartridgeDevices,
 ) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
     let mut channels = prepared.clone();
@@ -171,7 +189,7 @@ pub(super) fn prepared_packets(
         if end > bytes.len() || tx == 0 && rx != 0 {
             return None;
         }
-        if tx != 0 && !supported(channel, tx, rx, bytes[start + 2], controllers, has_eeprom) {
+        if tx != 0 && !supported(channel, tx, rx, bytes[start + 2], controllers, cartridge) {
             return None;
         }
         let span = &mut claimed[start..end];
