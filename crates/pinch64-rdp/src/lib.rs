@@ -1386,10 +1386,10 @@ mod frontend_device_tests {
         // A second replacement also exercises the reused device's pools.
         for tag in [0x51, 0xac] {
             draw_and_show(&mut rdp);
-            // A frontend may still draw the image delivered last, and a
-            // newer undelivered one is discarded. The first round keeps a
-            // retained reference; the second leaves the image to the
-            // renderer alone and also has an earlier image retiring.
+            // A frontend may still draw the image delivered last. The first
+            // round keeps a retained reference and discards a newer
+            // undelivered scanout; the second leaves the image to the
+            // renderer alone, with the earlier delivery still retiring.
             let delivered = device.is_frontend().then(|| {
                 if tag == 0xac {
                     rdp.scanout_image().unwrap().unwrap();
@@ -1399,7 +1399,9 @@ mod frontend_device_tests {
                 rdp.deliver_image().unwrap();
                 let mut held = rdp.retain_delivered_image().unwrap();
                 let texels = TestFrontend::read_retained_image(&mut held, &image);
-                rdp.scanout_image().unwrap().unwrap();
+                if tag == 0x51 {
+                    rdp.scanout_image().unwrap().unwrap();
+                }
                 ((tag == 0x51).then_some(held), image, texels)
             });
             assert!(!rdp.scanout().unwrap().rgba.is_empty());
