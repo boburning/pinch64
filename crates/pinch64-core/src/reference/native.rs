@@ -18,9 +18,9 @@ mod leaf;
 #[derive(Default)]
 pub struct NativeCpu {
     regions: [Option<CachedRegion>; REGION_SLOTS],
-    // Keep four displaced regions across collisions with loops
+    // Keep five displaced regions across collisions with loops
     // that cannot compile. All entries require the same live guards.
-    displaced: [Option<CachedRegion>; 4],
+    displaced: [Option<CachedRegion>; 5],
     stats: NativeCpuStats,
 }
 
