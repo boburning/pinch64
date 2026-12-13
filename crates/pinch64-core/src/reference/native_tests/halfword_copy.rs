@@ -250,3 +250,45 @@ fn native_halfword_copy_stops_at_the_first_line_end() {
         assert_eq!(machine.state_digest(), reference.state_digest());
     }
 }
+
+#[test]
+fn native_halfword_copy_branches_on_the_wrapped_word_during_backward_overlap() {
+    let mut machine = boot_halfword_copy(SOURCE, 2);
+    // Read one halfword ahead of each store. Both pointers start in the
+    // same cache line, and only the source crosses it after two iterations.
+    machine.cpu.gpr[10] = cached_address(SOURCE + 2).0;
+    machine.cpu.gpr[2] = 0x7fff_fffe;
+    machine.cpu.gpr[3] = 0x8000_0000;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+
+    // Discovery steps the first iteration. The generated ADDIU must sign
+    // extend the wrapped word before SLT compares it with the 64-bit limit.
+    // A wide add instead makes them equal and exits the loop.
+    let prefix = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 14,
+    };
+    assert_eq!(machine.run_native(budget(14), &mut native), prefix);
+    assert_eq!(reference.run(budget(14)), prefix);
+    let stats = native.stats();
+    assert_eq!(
+        (stats.halfword_reads, stats.halfword_writes),
+        (1, 1),
+        "{stats:?}"
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_8000_0000));
+    assert_eq!(cpu.register(5), Some(1));
+    assert_eq!(cpu.pc, LOOP_PC);
+    assert_eq!(cpu.delay_slot, None);
+    check_dirty_cache_bytes(&mut machine, SOURCE, &INPUT[2..6]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    // The next load comes from the new line. Commit its store in the old one.
+    let next = budget(7);
+    assert_eq!(machine.run_native(next, &mut native), reference.run(next));
+    assert_eq!(machine.observe_cpu().register(6), Some(0x7687));
+    check_dirty_cache_bytes(&mut machine, SOURCE, &INPUT[2..8]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
