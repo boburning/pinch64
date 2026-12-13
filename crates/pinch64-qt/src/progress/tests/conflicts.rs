@@ -364,3 +364,33 @@ fn previous_cartridge_import_checks_game_digest_and_contents_before_cold_boot() 
     assert_eq!(session.save(), Some(expected.as_slice()));
     assert_eq!(fs::read(source).unwrap(), expected);
 }
+
+#[test]
+fn crowded_history_does_not_accumulate_every_save_in_a_session() {
+    let scratch = scratch("crowded-history");
+    let paths = SavePaths::pak(&scratch.0, 0);
+    let path = paths.data.clone();
+    let history = path.with_added_extension("previous");
+    let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
+    card.sync(Some(&[0; CONTROLLER_PAK_BYTES])).unwrap();
+    fs::create_dir(&history).unwrap();
+    for i in 0..64 {
+        fs::write(history.join(format!("foreign-{i}.raw")), [i]).unwrap();
+    }
+    for i in 1..=64 {
+        card.sync(Some(&[i; CONTROLLER_PAK_BYTES])).unwrap();
+    }
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 65);
+    assert_eq!(fs::read(path).unwrap(), [64; CONTROLLER_PAK_BYTES]);
+    let previous = [63; CONTROLLER_PAK_BYTES];
+    assert_eq!(
+        fs::read(history.join(pinch64_host::previous_save_name(&previous))).unwrap(),
+        previous
+    );
+    for i in 0..64 {
+        assert_eq!(
+            fs::read(history.join(format!("foreign-{i}.raw"))).unwrap(),
+            [i]
+        );
+    }
+}
