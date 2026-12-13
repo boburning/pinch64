@@ -1944,6 +1944,17 @@ mod rendered {
 
         // In place, and through persistent bytes in a fresh session.
         let bytes = snapshot.to_bytes();
+        // A write interrupted between the new header and an old, intact
+        // machine of the same length must not mix two different VI fields.
+        let mut torn = session.snapshot().unwrap().to_bytes();
+        assert_eq!(torn.len(), bytes.len());
+        assert_ne!(&torn[36..40], &bytes[36..40]);
+        torn[84..].copy_from_slice(&bytes[84..]);
+        assert_eq!(
+            CartridgeSnapshot::from_bytes(&torn, &session).err(),
+            Some(RestoreError::State(SnapshotError::InvalidState))
+        );
+
         // The three little-endian continuation words follow the 30-byte
         // tag and two flag bytes. Even a low bit of the VI frame count
         // changes the next dithered picture without changing machine state.

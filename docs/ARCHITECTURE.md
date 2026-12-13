@@ -2549,8 +2549,10 @@ builds the snapshot before anything is restored. Values inside the parts are
 trusted to come from this build's encoder: the trailer detects damage, not
 crafted bytes. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own
 v2 tag, launch hardware, optional renderer continuation and core byte length.
-A separate SHA-256 covers that header through the length, so a damaged VI
-frame counter cannot silently change the next scanout. The decoder refuses
+A separate SHA-256 covers that header through the length followed by the
+core snapshot’s 32-byte SHA-256 trailer. This binds the renderer continuation
+to the same machine checkpoint without hashing RAM twice. A change to the
+core trailer format also requires revisiting this envelope. The decoder refuses
 v1 envelopes without this check and accepts trailing zero padding for
 libretro buffers. Its tag changes when that envelope or the
 continuation's meaning changes, which the core fingerprint does not cover.
