@@ -164,6 +164,7 @@ struct ImageViewCreateInfo {
 }
 
 type SetImage = unsafe extern "C" fn(*mut c_void, *const VulkanImage, u32, *const u64, u32);
+type GetSyncIndex = unsafe extern "C" fn(*mut c_void) -> u32;
 type QueueLock = unsafe extern "C" fn(*mut c_void);
 
 /// `struct retro_hw_render_interface_vulkan`, version 5.
@@ -180,10 +181,10 @@ struct HwRenderInterface {
     queue: *mut c_void,
     queue_index: c_uint,
     set_image: Option<SetImage>,
-    get_sync_index: *const c_void,
-    get_sync_index_mask: *const c_void,
+    get_sync_index: Option<GetSyncIndex>,
+    get_sync_index_mask: Option<GetSyncIndex>,
     set_command_buffers: *const c_void,
-    wait_sync_index: *const c_void,
+    wait_sync_index: Option<unsafe extern "C" fn(*mut c_void)>,
     lock_queue: Option<QueueLock>,
     unlock_queue: Option<QueueLock>,
     set_signal_semaphore: *const c_void,
@@ -194,6 +195,14 @@ enum Frame {
     Dupe,
     Hardware(c_uint, c_uint),
     Software,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncCall {
+    Mask(u32),
+    Index(u32),
+    Wait(u32),
+    SetImage,
 }
 
 /// The fake frontend's answers and records.
@@ -207,10 +216,20 @@ struct Frontend {
     frames: Vec<Frame>,
     /// Image, view and layout of each `set_image`.
     images: Vec<(u64, u64, u32)>,
+    sync_index: u32,
+    sync_mask: u32,
+    /// Calls in order and whether the frontend queue lock was held.
+    sync_calls: Vec<(SyncCall, bool)>,
     locked: i32,
     locks: usize,
     /// Stereo frames passed to the audio callback.
     audio_frames: usize,
+}
+
+impl Frontend {
+    fn record_sync_call(&mut self, call: SyncCall) {
+        self.sync_calls.push((call, self.locked != 0));
+    }
 }
 
 // SAFETY: the tests run one core at a time under `TURN`.
@@ -225,6 +244,9 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     interface: None,
     frames: Vec::new(),
     images: Vec::new(),
+    sync_index: 0,
+    sync_mask: 1,
+    sync_calls: Vec::new(),
     locked: 0,
     locks: 0,
     audio_frames: 0,
@@ -293,11 +315,33 @@ unsafe extern "C" fn set_image(
     // SAFETY: the core passes an image description valid for the call.
     let image = unsafe { &*image };
     assert_eq!(image.create_info.image != 0, image.image_view != 0);
-    frontend().images.push((
+    let mut frontend = frontend();
+    frontend.record_sync_call(SyncCall::SetImage);
+    frontend.images.push((
         image.create_info.image,
         image.image_view,
         image.image_layout,
     ));
+}
+
+unsafe extern "C" fn get_sync_index(_: *mut c_void) -> u32 {
+    let mut frontend = frontend();
+    let index = frontend.sync_index;
+    frontend.record_sync_call(SyncCall::Index(index));
+    index
+}
+
+unsafe extern "C" fn get_sync_index_mask(_: *mut c_void) -> u32 {
+    let mut frontend = frontend();
+    let mask = frontend.sync_mask;
+    frontend.record_sync_call(SyncCall::Mask(mask));
+    mask
+}
+
+unsafe extern "C" fn wait_sync_index(_: *mut c_void) {
+    let mut frontend = frontend();
+    let index = frontend.sync_index;
+    frontend.record_sync_call(SyncCall::Wait(index));
 }
 
 /// The queue lock: exclusive, as a frontend's is, and not recursive.
@@ -336,10 +380,10 @@ unsafe extern "C" fn input(_: c_uint, _: c_uint, _: c_uint, _: c_uint) -> i16 {
 }
 
 /// A guest that fills its 640-pixel RGBA16 framebuffer red with one RDP
-/// list, shows it with an NTSC VI (formats as in pinch64-host's restore
-/// tests), then keeps the AI queue fed with two stereo samples, so a field
-/// the guest runs passes audio.
-fn image() -> Vec<u8> {
+/// list and shows it with an NTSC VI (formats as in pinch64-host's restore
+/// tests). It either blanks the VI after a number of visible fields or
+/// keeps the AI queue fed with two stereo samples so the fields pass audio.
+fn image(blank_after: Option<u16>) -> Vec<u8> {
     const SEGMENT: u32 = 0x400;
     const LIST: u32 = 0x900;
     const PCM: u32 = 0xa00;
@@ -371,18 +415,40 @@ fn image() -> Vec<u8> {
     ] {
         store(&mut code, register, value);
     }
-    code.push(0x3c08_a450); // t0 = AI
-    for (register, value) in [(0x10, 1520), (0x14, 15), (0x08, 1)] {
-        store(&mut code, register, value); // DACRATE, BITRATE, CONTROL
+    if let Some(fields) = blank_after {
+        // Bit 8 of VI_CURRENT rises once per field, after visible scanout
+        // has begun. Wait for its rise and fall before counting each field.
+        code.extend([
+            0x240a_0000 | u32::from(fields), // li t2, fields
+            0x8d09_0010,                     // high: lw t1, VI_CURRENT
+            0x3129_0100,                     // andi t1, t1, 0x100
+            0x1120_fffd,                     // beqz t1, high
+            0,
+            0x8d09_0010, // low: lw t1, VI_CURRENT
+            0x3129_0100, // andi t1, t1, 0x100
+            0x1520_fffd, // bnez t1, low
+            0,
+            0x254a_ffff, // addiu t2, t2, -1
+            0x1540_fff6, // bnez t2, high
+            0,
+            0xad00_0000, // sw zero, VI_CONTROL
+            0x1000_ffff, // idle: b idle
+            0,
+        ]);
+    } else {
+        code.push(0x3c08_a450); // t0 = AI
+        for (register, value) in [(0x10, 1520), (0x14, 15), (0x08, 1)] {
+            store(&mut code, register, value); // DACRATE, BITRATE, CONTROL
+        }
+        code.extend([
+            0x8d09_000c, // loop: lw t1, AI_STATUS
+            0x0520_fffe, // bltz t1, loop (FULL)
+            0,
+        ]);
+        store(&mut code, 0x00, PCM);
+        store(&mut code, 0x04, 8);
+        code.extend([0x1000_fff6, 0]); // b loop
     }
-    code.extend([
-        0x8d09_000c, // loop: lw t1, AI_STATUS
-        0x0520_fffe, // bltz t1, loop (FULL)
-        0,
-    ]);
-    store(&mut code, 0x00, PCM);
-    store(&mut code, 0x04, 8);
-    code.extend([0x1000_fff6, 0]); // b loop
     code.resize(((LIST - SEGMENT) / 4) as usize, 0);
     code.extend([
         0x3f10_027f,
@@ -414,6 +480,10 @@ struct Core {
 
 impl Core {
     fn load(support: Option<c_uint>, accept_hw_render: bool) -> Self {
+        Self::load_rom(support, accept_hw_render, &image(None))
+    }
+
+    fn load_rom(support: Option<c_uint>, accept_hw_render: bool, rom: &[u8]) -> Self {
         let turn = TURN
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -427,12 +497,14 @@ impl Core {
                 interface: None,
                 frames: Vec::new(),
                 images: Vec::new(),
+                sync_index: 0,
+                sync_mask: 1,
+                sync_calls: Vec::new(),
                 locked: 0,
                 locks: 0,
                 audio_frames: 0,
             };
         }
-        let rom = image();
         let game = GameInfo {
             path: std::ptr::null(),
             data: rom.as_ptr().cast(),
@@ -557,16 +629,40 @@ impl Instance {
             queue: context.queue,
             queue_index: context.queue_family_index,
             set_image: Some(set_image),
-            get_sync_index: std::ptr::null(),
-            get_sync_index_mask: std::ptr::null(),
+            get_sync_index: Some(get_sync_index),
+            get_sync_index_mask: Some(get_sync_index_mask),
             set_command_buffers: std::ptr::null(),
-            wait_sync_index: std::ptr::null(),
+            wait_sync_index: Some(wait_sync_index),
             lock_queue: Some(lock_queue),
             unlock_queue: Some(unlock_queue),
             set_signal_semaphore: std::ptr::null(),
         };
         frontend().interface = Some(Box::new(interface));
         self.device = Some(context);
+    }
+
+    fn wait_idle(&self) {
+        type VulkanFunction = unsafe extern "system" fn();
+        type GetInstanceProcAddr =
+            unsafe extern "system" fn(*mut c_void, *const c_char) -> Option<VulkanFunction>;
+
+        let device = self.device.as_ref().unwrap().device;
+        // SAFETY: `lookup` is vkGetInstanceProcAddr for this live instance.
+        let lookup: GetInstanceProcAddr = unsafe { std::mem::transmute(self.lookup) };
+        // SAFETY: the live instance and static command name are valid inputs.
+        let wait = unsafe { lookup(self.instance, c"vkDeviceWaitIdle".as_ptr()) }.unwrap();
+        // SAFETY: the named Vulkan command has this signature.
+        let wait: unsafe extern "system" fn(*mut c_void) -> i32 =
+            unsafe { std::mem::transmute(wait) };
+        // SAFETY: the device is live and the frontend's lock excludes core
+        // submissions during the call.
+        let status = unsafe {
+            lock_queue(std::ptr::null_mut());
+            let status = wait(device);
+            unlock_queue(std::ptr::null_mut());
+            status
+        };
+        assert_eq!(status, 0, "vkDeviceWaitIdle before changing the sync mask");
     }
 
     /// Destroy the frontend's context: `context_destroy`, then the device.
@@ -585,6 +681,9 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
+        if std::thread::panicking() && self.device.is_some() {
+            self.destroy_context();
+        }
         assert!(self.device.is_none(), "destroy the context first");
         // SAFETY: created in `new`; no device remains.
         unsafe { p64_rdp_test_instance_destroy(self.owner) };
@@ -630,8 +729,8 @@ fn a_hardware_context_without_a_device_sends_only_dupes() {
 
 #[test]
 fn negotiated_device_images_reach_the_frontend_across_context_loss() {
-    let mut instance = Instance::new();
     let core = Core::load(Some(1), true);
+    let mut instance = Instance::new();
     instance.negotiate();
     context_reset();
 
@@ -701,9 +800,116 @@ fn negotiated_device_images_reach_the_frontend_across_context_loss() {
     context_reset();
     shown(&core.run(4));
 
+    // Without the wait callback a deferred frontend cannot safely take
+    // images. It still owns a device whose teardown needs the queue lock.
+    instance.destroy_context();
+    instance.negotiate();
+    frontend().interface.as_mut().unwrap().wait_sync_index = None;
+    context_reset();
+    assert_eq!(core.run(2), [Frame::Dupe; 2]);
+    let locks = frontend().locks;
     // RetroArch destroys the context before unloading.
     instance.destroy_context();
+    assert!(frontend().locks > locks);
     drop(core);
+}
+
+#[test]
+fn presentations_wait_for_the_current_sparse_sync_index() {
+    const INITIAL_MASK: u32 = (1 << 3) | (1 << 11) | (1 << 17) | (1 << 29);
+    const CHANGED_MASK: u32 = (1 << 5) | (1 << 11) | (1 << 31);
+
+    let core = Core::load_rom(Some(1), true, &image(Some(8)));
+    let mut instance = Instance::new();
+    {
+        let mut frontend = frontend();
+        frontend.sync_mask = INITIAL_MASK;
+        frontend.sync_index = 3;
+    }
+    instance.negotiate();
+    context_reset();
+
+    let run = |mask, index| {
+        {
+            let mut frontend = frontend();
+            frontend.sync_mask = mask;
+            frontend.sync_index = index;
+            frontend.sync_calls.clear();
+        }
+        let frames = core.run(1);
+        let (images, calls) = {
+            let mut frontend = frontend();
+            (
+                std::mem::take(&mut frontend.images),
+                std::mem::take(&mut frontend.sync_calls),
+            )
+        };
+        assert!(
+            calls
+                .iter()
+                .all(|&(call, locked)| call == SyncCall::SetImage || !locked),
+            "sync callbacks with the queue locked at index {index}: {calls:?}"
+        );
+        if frames == [Frame::Dupe] {
+            assert!(images.is_empty());
+            return None;
+        }
+        assert_eq!(frames, [Frame::Hardware(640, 240)]);
+        let [image] = images.as_slice() else {
+            panic!("expected one image for index {index}: {images:?}");
+        };
+        let handoff = calls
+            .iter()
+            .position(|&(call, _)| call == SyncCall::SetImage)
+            .unwrap();
+        for required in [
+            SyncCall::Mask(mask),
+            SyncCall::Index(index),
+            SyncCall::Wait(index),
+        ] {
+            assert!(
+                calls[..handoff].contains(&(required, false)),
+                "missing {required:?} before set_image at index {index}: {calls:?}"
+            );
+        }
+        assert!(image.0 != 0 && image.1 != 0);
+        assert_eq!(image.2, SHADER_READ_ONLY_OPTIMAL);
+        Some(*image)
+    };
+
+    // Revisit slot 3 only after three other slots have received new images.
+    let first = (0..4)
+        .find_map(|_| run(INITIAL_MASK, 3))
+        .expect("the guest presents its first visible field");
+    let mut first_images = vec![first];
+    for index in [17, 29, 11] {
+        let image = run(INITIAL_MASK, index).expect("a new visible field");
+        assert!(!first_images.contains(&image), "distinct scanouts per slot");
+        first_images.push(image);
+    }
+    assert_ne!(run(INITIAL_MASK, 3).unwrap(), first_images[3]);
+
+    // The frontend guarantees an idle device on a mask change. Keep one
+    // slot, remove the others and add two, including the highest index.
+    instance.wait_idle();
+    let high = run(CHANGED_MASK, 31).unwrap();
+    let shared = run(CHANGED_MASK, 11).unwrap();
+    let last = run(CHANGED_MASK, 5).unwrap();
+    assert_ne!(high, shared);
+    assert_ne!(shared, last);
+
+    // Blanking VI leaves no new scanout. The same image is handed off
+    // under different sync indices, and each handoff still needs a wait.
+    assert_eq!(run(CHANGED_MASK, 31), Some(last));
+    assert_eq!(run(CHANGED_MASK, 11), Some(last));
+
+    // SAFETY: content is loaded, and the frontend's context stays attached.
+    unsafe { retro_reset() };
+    let after_reset = (0..4)
+        .find_map(|_| run(CHANGED_MASK, 5))
+        .expect("the reset guest presents again on the negotiated device");
+    assert_ne!(run(CHANGED_MASK, 31).unwrap(), after_reset);
+    instance.destroy_context();
 }
 
 /// Save a state into a buffer of the reported size.

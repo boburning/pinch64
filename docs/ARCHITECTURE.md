@@ -2662,7 +2662,16 @@ busy interval. [Raw MI.SI observations](https://github.com/rcombs/Accu64/blob/1f
 with a different setup and observer were shorter. The model does not
 resolve individual beats or a separate interrupt phase.
 
-Diagnostic uploads retain two ticks. RD64B runs prepared commands and
+At timed WR64B completion, SI_DRAM_ADDR advances to the last
+eight-byte burst (+56), as checked before ACK in
+[Accu64 #545 and #546](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1150-L1195).
+ACK preserves the cursor. A following RD64B uses that address unless
+the guest sets another one. An in-place reply requires resetting the
+address. The pending transfer tag in the cartridge fingerprint is 3
+for a timed upload, 1 for an untimed upload and 2 for a read.
+
+Diagnostic uploads retain two ticks and their original source address.
+RD64B runs prepared commands and
 latches the response at issue. On a normal timed cartridge boot, when
 all four controller channels are skipped and an EEPROM is present,
 these live channel 4 packets delay RDRAM publication and SI completion.
@@ -2684,10 +2693,12 @@ for short upload-to-read gaps. These approximations do not qualify
 retail chip timing. Programming and busy sampling still start at
 RD64B issue.
 
-On the same timed path, a standard controller poll (one TX byte,
-opcode 01, four RX bytes) has separate preparation and service times.
-The packet list must address consecutive ports from P1 with no other
-active channel. For two and three ports every addressed pad must respond.
+On the same timed path, standard controller polls have separate
+preparation and service times. Each packet sends one byte and all
+packets use the same opcode. READ (01) receives four bytes per port.
+INFO (00) and reset/identify (FF) receive three. The list must address
+consecutive ports from P1 with no other active channel. For two or
+three ports only READ with every addressed pad responding is timed.
 A zero-port transaction uses the same schedule when every live channel
 is skipped and the packet begins with an explicit end marker (FE),
 optionally preceded by NOPs (FF) and up to four channel skips (00).
@@ -2696,21 +2707,32 @@ upload completion. RD64B latches the inputs and responding ports at issue.
 Service starts at the later of issue and the end of preparation. The
 following nominal intervals end at the last reply beat and MI.SI.
 
-| Ports addressed | Responders in those ports | Service in CPU ticks |
-| --- | --- | --- |
-| 0 | 0 | 14,600 |
-| 1 | 0 / 1 | 34,200 / 39,000 |
-| 2 | 2 | 63,400 |
-| 3 | 3 | 87,600 |
-| 4 | 0 / 1 / 2 / 3 / 4 | 93,600 / 98,000 / 102,800 / 107,200 / 112,000 |
+| Ports | Responders | READ | INFO | Reset/identify |
+| --- | --- | --- | --- | --- |
+| 1 | 0 | 34,200 | 36,200 | 35,800 |
+| 1 | 1 | 39,000 | 38,000 | 37,400 |
+| 2 | 2 | 63,400 | — | — |
+| 3 | 3 | 87,600 | — | — |
+| 4 | 0 | 93,600 | 100,800 | 100,800 |
+| 4 | 1 | 98,000 | 102,200 | 101,800 |
+| 4 | 2 | 102,800 | 103,600 | 103,000 |
+| 4 | 3 | 107,200 | 105,400 | 103,800 |
+| 4 | 4 | 112,000 | 106,800 | 105,000 |
 
-The settled four-pad interval uses [Accu64 #1033](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L620-L641),
+All entries are CPU ticks. The zero-port service takes 14,600 ticks.
+INFO and reset/identify use nominal fresh times inside the
+[NTSC detection bounds](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L141-L177).
+The model uses one time per responder count, including where the
+fixture saw an earlier INFO reply on port 2.
+
+The settled four-pad READ interval uses [Accu64 #1033](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L620-L641),
 55,958–56,086 Count on NTSC. The difference between 56,000 and a
 fresh four-pad 80,200 Count gives the preparation estimate. Other
 service times subtract that same estimate from nominal fresh timings.
 The tests check [presence cohorts](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L122-L160)
 at a two-tick gap after upload and [one to four responding pads](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L682-L732)
-at an 800-tick gap representing the second fixture's sentinel stores.
+and reset/identify with one or four pads at an 800-tick gap representing
+the second fixture’s sentinel stores.
 These gaps are model inputs. The console observations bound raw interrupt
 timing, leaving the exact preparation curve, packed versus padded lists,
 other settled intervals and repeated reads approximate.
@@ -2722,7 +2744,7 @@ The immediate terminator and settled service time use that extrapolation.
 
 For these timed polls, RD64B publishes eight ascending eight-byte beats
 to RDRAM. The first lands 2,688 CPU ticks (1,344 Count) before MI.SI,
-inside all five first-data to IRQ brackets above. The
+inside all seven first-data to IRQ brackets above. The
 [uncached observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L783-L803)
 show new first data alongside old last data, intermediate busy cursors
 and a retained offset of +56 after ACK. The model advances the cursor
@@ -3152,16 +3174,23 @@ the 16-bit PCM path. Rewriting the same 14-bit `AI_DACRATE` while the
 cartridge DMA is queued or running preserves sample phase. Cartridge
 `AI_BITRATE` writes ignore bits above the four-bit field. The existing
 setting 15 remains accepted independently of programming order. Settings
-1–14 are covered when the current sample period fits at least 66
+1–14 are covered when the sample period fits at least 66
 [half-bit periods](https://n64brew.dev/wiki/Audio_Interface?oldid=5924#0x0450_0014_-_AI_BITRATE)
 of `AI_BITRATE + 1` video clocks each. For example,
 [libdragon at 48 kHz](https://github.com/DragonMinded/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/audio.c#L206-L223)
 uses 1,014 clocks per NTSC sample and 15 per half bit. The serial clock
 shifts the same two 16-bit words. As in the
 [ares sample path](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp#L35-L48),
-it changes neither the captured PCM nor the DMA schedule. The check is
-at write time only. No serial clock state is retained for later DAC rate
-changes. Writing zero to stop the bit clock remains unsupported.
+it changes neither the captured PCM nor the DMA schedule. The cartridge
+AI keeps the last accepted setting and checks the fit whenever a buffer is
+queued or playing, including a paused, gated or zero-length one: at an
+`AI_BITRATE` or `AI_DACRATE` write, and at the `AI_LEN` that submits a
+buffer to an empty FIFO, gated or not. The guest may write either register first. For example, the
+[public-domain PeterLemon PCM examples](https://github.com/PeterLemon/N64/blob/7085543e4a19d8c539fc9e0a4d2869e788b4ed4b/Sound/PCM/SingleShot/MONO/8BIT/SingleShotMONO8BIT.asm#L22-L26)
+write `AI_BITRATE` = 7 before `AI_DACRATE`. A write that would leave a
+queued or playing buffer underclocked stops precisely. Before the first
+`AI_BITRATE` write, the reset setting is unknown and not checked. Writing
+zero to stop the bit clock remains unsupported.
 
 A new `AI_DACRATE` while DMA runs keeps the sample deadline in progress where the
 old rate put it, and the new period applies from that deadline on, as with
@@ -3171,16 +3200,19 @@ on the write would place that one sample differently, by less than one old
 period (about 31,500 CPU ticks for DACRATE 16383), and keep the new period
 after it. Mupen64Plus-style models that precompute one deadline per buffer
 instead play the rest of the current buffer at the old rate. A pause after the change resumes on the same phase.
-Rate changes while paused or on a zero-length entry, underclocked serial
-output and physical bit-clock behavior remain uncovered.
+Rate changes while paused or on a zero-length entry and physical bit-clock
+behavior remain uncovered. Underclocked serial output stops as described
+above.
 
 The in-memory cartridge snapshot retains active and queued DMA state, the
-clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
+clock phase, delayed carry, serial setting, IRQ and any undrained capture. The fingerprint
 appends an AI presence byte after SI. When present it appends the M1 AI
 register and active transfer fields, video clock (BE u32), and frame count
 from prior buffers and skipped DAC deadlines (BE u64). It then appends an
 interrupt byte, a byte with delayed-carry in bit 0, paused in bit 1 and a
-kept rate-change deadline in bit 2, and a queued flag byte. A queued
+kept rate-change deadline in bit 2, a queued flag byte, and the last
+accepted serial half period (`AI_BITRATE + 1`), or zero before any
+`AI_BITRATE` write. A queued
 transfer appends start and exclusive end physical addresses (BE u32 each).
 A kept deadline then appends its frame number in the active chain and its
 offset from the chain's start tick, which promoted buffers inherit (BE u64

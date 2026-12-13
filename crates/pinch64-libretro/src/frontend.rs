@@ -1538,7 +1538,10 @@ pub unsafe extern "C" fn retro_run() {
         if outputs & VIDEO == 0 {
             return;
         }
-        let shown = frontend().hardware_frame(new);
+        let shown = with_cartridge(|c| c.presentation.as_ref().map(|p| p.sync_index()))
+            .flatten()
+            .and_then(crate::vulkan::SyncIndex::wait)
+            .and_then(|completed| frontend().hardware_frame(new, completed));
         match shown {
             Some(shown) => crate::vulkan::show(callbacks.video, &shown),
             None => crate::vulkan::show_nothing(
@@ -1823,17 +1826,25 @@ impl Frontend {
     /// accepted size, and describe the image to pass: that one, else the one
     /// passed last on this timeline.
     #[cfg(feature = "rdp")]
-    fn hardware_frame(&mut self, new: Option<(u16, u16)>) -> Option<crate::vulkan::Shown> {
+    fn hardware_frame(
+        &mut self,
+        new: Option<(u16, u16)>,
+        completed: crate::vulkan::Completed,
+    ) -> Option<crate::vulkan::Shown> {
         let Some(Content::Cartridge(cartridge)) = self.content.as_mut() else {
             return None;
         };
         let presentation = cartridge.presentation.as_mut()?;
+        if !presentation.current(&completed) {
+            return None;
+        }
         if let Some(size) = new
             && let Some(image) = cartridge.session.deliver_image()
+            && let Some(held) = cartridge.session.retain_delivered_image()
         {
-            presentation.adopt(image, size);
+            presentation.adopt(image, held, size);
         }
-        presentation.frame()
+        presentation.frame(completed)
     }
 
     fn invalidate_frames(&mut self) {
