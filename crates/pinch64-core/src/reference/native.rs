@@ -84,7 +84,7 @@ struct Region {
 enum RegionData {
     None,
     Line(CacheLine),
-    ByteCopy(bytes::ByteCopy),
+    ByteStream(bytes::ByteStream),
     Fill(fill::Fill),
     ReadOnly(Box<[ReadWord]>),
 }
@@ -302,12 +302,14 @@ impl Machine {
                 stalls = cost * u64::from(progress.iterations);
                 progress
             }
-            RegionData::ByteCopy(copy) => {
-                let Some(progress) = copy.run(self, &region.code, limit) else {
+            RegionData::ByteStream(stream) => {
+                let Some(progress) = stream.run(self, &region.code, limit) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                engine.stats.byte_reads += u64::from(progress.iterations);
+                if stream.source.is_some() {
+                    engine.stats.byte_reads += u64::from(progress.iterations);
+                }
                 engine.stats.byte_writes += u64::from(progress.iterations);
                 progress
             }
@@ -472,7 +474,7 @@ fn decode_loop(
             }
         )
     {
-        return bytes::ByteCopy::decode(operations, condition, take_when_true);
+        return bytes::ByteStream::decode(operations, condition, take_when_true);
     }
     // A taken likely head can commit a pure register slot on exit.
     // Other slots replay from the branch. On fallthrough the slot is
@@ -595,6 +597,19 @@ fn decode_loop(
             } => {
                 writes += 1;
                 (base, displacement)
+            }
+            Action::Store {
+                width: DataWidth::Byte,
+                base: Operand::Register(destination),
+                displacement: 0,
+                ..
+            } if !likely && side_exits.is_empty() && fill.is_none() => {
+                return bytes::ByteStream::store(
+                    operations,
+                    destination,
+                    condition,
+                    take_when_true,
+                );
             }
             _ => return None,
         };
