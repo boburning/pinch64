@@ -847,7 +847,9 @@ impl Cartridge {
 
     fn select_auto_cards(&mut self, requests: [PakRequest; PORTS], choices: [PakChoice; PORTS]) {
         self.auto_cards = std::array::from_fn(|port| {
-            matches!(requests[port], PakRequest::Auto) && choices[port] == PakChoice::Memory
+            !(port == 0 && self.game_boy.is_some())
+                && matches!(requests[port], PakRequest::Auto)
+                && choices[port] == PakChoice::Memory
         });
     }
 
@@ -879,10 +881,15 @@ impl Cartridge {
                     loaded.as_ref()
                 }
             };
-            *choice = if matches!(
-                host::pak_directory(bytes).0,
-                host::PakSpace::Formatted { .. }
-            ) {
+            // libdragon verifies the ID inverse in widened arithmetic.
+            // Some standard IDs pass the wrapping check but would be
+            // reformatted by this guest (see HARDWARE_RESEARCH.md).
+            let checksum = u16::from_be_bytes([bytes[0x3c], bytes[0x3d]]);
+            *choice = if checksum <= 0xfff2
+                && matches!(
+                    host::pak_directory(bytes).0,
+                    host::PakSpace::Formatted { .. }
+                ) {
                 PakChoice::Memory
             } else {
                 self.refused_card = true;
@@ -3060,6 +3067,22 @@ mod tests {
         cart.publish_save();
         assert_eq!(cart.save_memory.pak(0), damaged);
 
+        // Standard inverse wraps at this boundary. Free64Doom formats it.
+        let mut wrapped = fresh_card(0);
+        for offset in [0x20, 0x60, 0x80, 0xc0] {
+            let id = &mut wrapped[offset..offset + 32];
+            id[14..16].copy_from_slice(&0xfef2u16.to_be_bytes());
+            id[28..32].copy_from_slice(&[0xff, 0xf3, 0xff, 0xff]);
+        }
+        assert!(matches!(
+            host::pak_directory(&wrapped).0,
+            host::PakSpace::Formatted { .. }
+        ));
+        cart.save_memory.publish_pak(0, &wrapped);
+        cart.adopt_memory(None);
+        assert!(cart.session.controller_pak().is_none());
+        assert_eq!(cart.save_memory.pak(0), wrapped);
+
         // A later frontend load must still be able to supply a valid card.
         let valid = fresh_card(2);
         cart.save_memory.publish_pak(0, &valid);
@@ -3076,6 +3099,24 @@ mod tests {
         cart.select_auto_cards([PakRequest::Manual(Memory); PORTS], choices);
         cart.reset(choices);
         assert_eq!(cart.session.controller_pak(), Some(damaged.as_ref()));
+    }
+
+    #[test]
+    fn reset_keeps_the_transfer_pak_ahead_of_an_auto_save_card() {
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let game = GameBoyMemory::new(&[0; 0x8000]).unwrap();
+        let mut cart = Cartridge::new(session, [PakChoice::Empty; PORTS], Some(game), false);
+        let mut choices = [PakChoice::Empty; PORTS];
+        choices[0] = PakChoice::Memory;
+        for started in [false, true] {
+            cart.started = started;
+            cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
+            cart.reset(choices);
+            assert_eq!(cart.pak[0], PakChoice::Transfer);
+            assert!(cart.session.transfer_pak().is_some());
+            assert!(!cart.refused_card);
+        }
     }
 
     /// The M1 diagnostic: it programs the AI, so a run announces the guest

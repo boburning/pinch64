@@ -102,7 +102,10 @@ route.
   on [controller 1](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/src/i_main.c#L159).
   This includes some [damaged cards with existing data](https://github.com/boburning/pinch64/issues/34#issuecomment-7679471572).
   During boot and reset, libretro Auto leaves the slot empty unless the
-  actual card passes the host's one-bank format and allocation checks.
+  actual card passes the host's one-bank format and allocation checks
+  and its ID checksum is at most `0xfff2`. The guest reformatted a test
+  card with a wrapped inverse even though the generic reader accepted it.
+  See [libdragon's widened subtraction](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/joybus/mempak.c#L105-L117).
   The frontend can supply different bytes after loading content, so check
   again before the first run even after early serialization. The check
   cannot verify note contents. Back up saves before explicit selection.
