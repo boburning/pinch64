@@ -838,19 +838,26 @@ void PlayerModel::changePak(int port, PakChoice choice, int card)
                                         std::size_t(card)));
 }
 
+enum class PakResult : std::uint32_t { Idle, Removed, Inserted, Busy, Unavailable, SavePendingPak, Locked, Unreadable, BusIdle };
+
+bool PlayerModel::pakBusy() const
+{
+    return PakResult(m_view.pakResult) == PakResult::Busy;
+}
+
 QString PlayerModel::pakFeedback() const
 {
-    enum Result : std::uint32_t { Idle, Removed, Inserted, Busy, Unavailable, SavePendingPak, Locked, Unreadable };
-    switch (m_view.pakResult) {
-    case Removed:
+    switch (PakResult(m_view.pakResult)) {
+    case PakResult::Removed:
         return guestTicks() == 0 ? tr("Pak removed. You can insert another Pak before starting the game.")
                                  : tr("Pak removed. Resume so the game can detect the empty slot.");
-    case Inserted: return tr("Pak inserted. Resume to use it.");
-    case Busy: return tr("The game is communicating with a controller. Resume briefly, then pause and try again.");
-    case Unavailable: return tr("This slot can’t accept that change. Remove its current Pak first.");
-    case SavePendingPak: return tr("Check the pause menu for save recovery steps before changing Paks.");
-    case Locked: return tr("Another game is using this card. End that session and try again.");
-    case Unreadable: return tr("This card couldn’t be opened safely. Check the card file and profile folder.");
+    case PakResult::Inserted: return tr("Pak inserted. Resume to use it.");
+    case PakResult::Busy: return tr("Controller busy. Resume until idle runs briefly, then pauses. Open Paks again to retry.");
+    case PakResult::BusIdle: return tr("Controller idle. Try the Pak change again.");
+    case PakResult::Unavailable: return tr("This slot can’t accept that change. Remove its current Pak first.");
+    case PakResult::SavePendingPak: return tr("Check the pause menu for save recovery steps before changing Paks.");
+    case PakResult::Locked: return tr("Another game is using this card. End that session and try again.");
+    case PakResult::Unreadable: return tr("This card couldn’t be opened safely. Check the card file and profile folder.");
     default: return {};
     }
 }
@@ -858,6 +865,11 @@ QString PlayerModel::pakFeedback() const
 void PlayerModel::pause()
 {
     request(m_player && pinch_player_pause(m_player.get()));
+}
+
+void PlayerModel::resumeForPaks()
+{
+    request(m_player && pinch_player_resume_for_paks(m_player.get()));
 }
 
 void PlayerModel::resume()

@@ -497,7 +497,10 @@ Pak, resume so the game can see the empty slot, then pause again to insert
 the next one. Choose any free card by number. For example, removing card 1
 from controller 1 lets you insert it on controller 4. Saves and copies still
 use `controller-1.mpk`. If the game is communicating with the controller,
-resume briefly before trying again. Resolve save errors before changing Paks.
+choose **Resume until idle** to play until the next idle controller boundary
+or for up to 60 field steps (about one second of normal NTSC play). You can
+still pause sooner. Open **Paks** again to retry. The player never queues
+a swap. Resolve save errors before changing Paks.
 
 Swaps last for this session. To keep a different numbered card on this
 port for this game, choose **Use card N next launch** after inserting it.

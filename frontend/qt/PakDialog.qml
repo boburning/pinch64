@@ -26,7 +26,10 @@ Dialog {
             if (port)
                 buttons.push(...port.buttons)
         }
-        buttons.push(createButton, closeButton)
+        buttons.push(createButton)
+        if (waitButton.visible)
+            buttons.push(waitButton)
+        buttons.push(closeButton)
         return buttons
     }
 
@@ -272,15 +275,11 @@ Dialog {
             Layout.leftMargin: pakDialog.leftPadding
             Layout.rightMargin: pakDialog.rightPadding
             Layout.bottomMargin: pakDialog.bottomPadding
-            layoutDirection: Qt.RightToLeft
+            Layout.alignment: Qt.AlignRight
+            Layout.maximumWidth: createButton.implicitWidth + closeButton.implicitWidth + spacing
+                + (waitButton.visible ? waitButton.implicitWidth + spacing : 0)
             spacing: Theme.space
 
-            PlayerButton {
-                id: closeButton
-                objectName: "closePakDialog"
-                text: qsTr("Close")
-                onClicked: pakDialog.close()
-            }
             PlayerButton {
                 id: createButton
                 objectName: "createPausedCard"
@@ -290,6 +289,23 @@ Dialog {
                     closeButton.forceActiveFocus(Qt.TabFocusReason)
                     pakDialog.assignmentFeedback = pakDialog.player.createCard()
                 }
+            }
+            PlayerButton {
+                id: waitButton
+                objectName: "resumeForPaks"
+                visible: pakDialog.player.pakBusy
+                enabled: pakDialog.canChange
+                text: qsTr("Resume until idle")
+                onClicked: {
+                    pakDialog.close()
+                    pakDialog.player.resumeForPaks()
+                }
+            }
+            PlayerButton {
+                id: closeButton
+                objectName: "closePakDialog"
+                text: qsTr("Close")
+                onClicked: pakDialog.close()
             }
         }
     }
