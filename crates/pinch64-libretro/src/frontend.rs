@@ -315,6 +315,8 @@ impl PakChoice {
 #[derive(Clone, Copy)]
 enum Motor {
     Off,
+    // Waiting for earlier ports' callbacks. Disconnect can still cancel it.
+    PendingStart,
     On,
     // Unsupported pads can refuse every start. Wait for the next rising edge.
     RefusedStart,
@@ -323,9 +325,9 @@ enum Motor {
 impl Motor {
     fn request(&mut self, on: bool) -> Option<bool> {
         match (*self, on) {
-            (Self::Off, true) => *self = Self::On,
+            (Self::Off, true) => *self = Self::PendingStart,
             (Self::On, false) => *self = Self::Off,
-            (Self::RefusedStart, false) => {
+            (Self::PendingStart | Self::RefusedStart, false) => {
                 *self = Self::Off;
                 return None;
             }
@@ -348,9 +350,17 @@ fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PO
     let Some(set) = rumble else { return };
     for (port, change) in changes.into_iter().enumerate() {
         let Some(on) = change else { continue };
-        // A callback for an earlier port may have disconnected this one.
-        if on && !CONNECTED[port].load(Ordering::Relaxed) {
-            continue;
+        if on {
+            // An earlier callback can disconnect and reconnect this port.
+            // Only dispatch a start that is still pending.
+            let mut state = frontend();
+            let Some(Content::Cartridge(cartridge)) = state.content.as_mut() else {
+                continue;
+            };
+            if !matches!(cartridge.motors[port], Motor::PendingStart) {
+                continue;
+            }
+            cartridge.motors[port] = Motor::On;
         }
         // SAFETY: the frontend supplied this interface for the loaded content.
         // Even retro_deinit delivers final stops before returning.
@@ -361,7 +371,7 @@ fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PO
                 if on { u16::MAX } else { 0 },
             )
         };
-        // Calls are serialized. Reacquire only after a refusal, never across
+        // Calls are serialized. Reacquire after a refusal, never across
         // the callback. A running motor still needs a stop on the next run,
         // reset or unload. After teardown there is no interface to retry on.
         if !honored && let Some(Content::Cartridge(cartridge)) = frontend().content.as_mut() {
