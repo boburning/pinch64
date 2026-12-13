@@ -3259,7 +3259,10 @@ does without a clock. The frame is accepted, and EEPROM state does not change.
 An ED homebrew header with bit 0 of byte `0x3F` set declares a cartridge
 clock, as libdragon's
 [`ed64romconfig --rtc`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/ed64romconfig.c#L303-L308)
-writes it. The clock shares channel 4 with any declared EEPROM and answers
+writes it. Retail headers declare nothing, so only the board of game ID
+`NAF` (Dōbutsu no Mori), the one clock board in the pinned
+[ares retail table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L460),
+gets a clock beside its FlashRAM. The clock shares channel 4 with any declared EEPROM and answers
 only the three commands above, with those lengths. A clock command with
 other lengths stops precisely before any effect. With no EEPROM, other
 channel 4 commands get no response, as for an absent device. Replies
@@ -3293,8 +3296,27 @@ hardware source. A new machine starts at the running, unlocked
 `Machine::cartridge_clock` let the host seed, observe and correct the
 battery-backed state; like other host input, a set is refused inside a
 tick whose host-rendered RDP submission has not finished. A host session
-reset keeps the counted state. Wall-clock seeding and keeping the clock
-across launches are host policy, not yet adopted. Command timing is not
+reset keeps the counted state. `pinch64_host::cartridge_clock` reads and
+writes a 32-byte clock file in the pinned ares `save.rtc` layout: the
+three blocks, then the big-endian Unix time of the write, all ones if never
+written. Its wall-clock policy applies once, before the guest runs: a new
+clock, or one never written, starts at the host's local time, and a written
+clock counts on by the whole seconds of wall time since its write, as in
+ares. Unlike ares, which counts and restarts every loaded clock at power, a
+clock whose stored control word stops it neither counts nor runs, and its
+locks stay. An all-ones control block, as ares leaves one the guest never
+wrote, mounts as zero; a guest-written all-ones block cannot be told apart
+and mounts the same way, its calibration bytes reading back as zero.
+Without a wall clock, for repeatable runs, a new
+clock starts at the default and a file's clock does not count on. Unlike the
+Game Boy MBC3 file above, which deliberately keeps guest time between
+sessions, this clock counts powered-off time, because keeping real time
+across power cycles is its purpose (#404). The correction is a one-time
+input to the initial state, never to device ordering, so a recording or
+replay must start from the mounted state or mount without a wall clock. The
+ares layout has no version field; the format is that fixed layout.
+`CartridgeSession::cartridge_clock_file` gives the file at the current guest
+time. Applications do not keep the file yet. Command timing is not
 classified, so these frames keep the generic two-tick SI completion.
 
 An accepted write latches its block and data. It commits 562,500 nominal

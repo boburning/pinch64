@@ -102,6 +102,17 @@ impl CartridgeClock {
         self.time = time.plus(seconds).encode();
     }
 
+    /// The state after `seconds` more whole seconds, as a host correction
+    /// for time that passed outside the guest. A stopped clock or an
+    /// invalid time is unchanged, as in the guest.
+    #[must_use]
+    pub fn advanced(mut self, seconds: u64) -> Self {
+        if !self.stopped() && seconds != 0 {
+            self.count(seconds);
+        }
+        self
+    }
+
     /// Whether the subsecond count is less than one second.
     pub fn is_representable(&self) -> bool {
         self.subsecond_ticks < GUEST_TICKS_PER_SECOND
@@ -500,6 +511,20 @@ mod tests {
             assert_eq!(now.block1 == [1, 2, 3, 4, 5, 6, 7, 8], block1_writable);
             assert_eq!(now.time == new_time, time_writable);
         }
+    }
+
+    #[test]
+    fn host_advances_count_running_clocks_only() {
+        let running = CartridgeClock::default();
+        // 850,489,445 s after 2000-01-01 reaches 2026-12-13T15:04:05.
+        let later = running.advanced(850_489_445);
+        assert_eq!(later.time, [0x05, 0x04, 0x95, 0x13, 0x00, 0x12, 0x26, 0x01]);
+        assert_eq!(running.advanced(0), running);
+        let stopped = CartridgeClock {
+            control: [0x00, 0x04, 0, 0, 0, 0, 0, 0],
+            ..running
+        };
+        assert_eq!(stopped.advanced(60), stopped);
     }
 
     #[test]

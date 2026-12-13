@@ -18,6 +18,7 @@
 
 mod audio;
 mod cartridge;
+pub mod cartridge_clock;
 #[cfg(feature = "archive-content")]
 pub mod content;
 #[cfg(feature = "rdp")]
@@ -46,7 +47,7 @@ pub use pak_space::{PakNote, PakSpace, new_controller_pak, pak_directory};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
-pub use pinch64_core::{PakChange, PakChangeError};
+pub use pinch64_core::{CartridgeClock, PakChange, PakChangeError};
 #[cfg(feature = "rdp")]
 pub use pinch64_rdp::{
     FrontendContext, FrontendDevice, FrontendNegotiation, QueueLock, RdpDevice, RetainedImage,

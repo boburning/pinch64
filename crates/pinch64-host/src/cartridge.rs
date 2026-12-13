@@ -15,9 +15,9 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use pinch64_core::{
-    AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
-    ExceptionRegisters, ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError,
-    IsViewerAttachError, IsViewerOutput, Machine, Snapshot, SnapshotError,
+    AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage, CartridgeImageError,
+    ControllerState, ExceptionRegisters, ExecutionExit, ExpansionPakError, GameBoyCartridge,
+    Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -1142,6 +1142,29 @@ impl CartridgeSession {
 
     pub fn machine(&self) -> &Machine {
         &self.machine
+    }
+
+    /// The cartridge's Joybus clock now, or `None` without one.
+    pub fn cartridge_clock(&self) -> Option<CartridgeClock> {
+        self.machine.cartridge_clock()
+    }
+
+    /// Replace the cartridge clock's state, for example with one that
+    /// [`cartridge_clock::mount`](crate::cartridge_clock::mount) read
+    /// before the first field. Returns `false`, changing nothing, as
+    /// [`Machine::set_cartridge_clock`] does.
+    pub fn set_cartridge_clock(&mut self, state: CartridgeClock) -> bool {
+        self.machine.set_cartridge_clock(state)
+    }
+
+    /// The cartridge clock file now, written at Unix time `written_at`, or
+    /// `None` without a clock.
+    pub fn cartridge_clock_file(
+        &self,
+        written_at: u64,
+    ) -> Option<[u8; crate::cartridge_clock::CLOCK_FILE_BYTES]> {
+        self.cartridge_clock()
+            .map(|clock| crate::cartridge_clock::file(&clock, written_at))
     }
 
     /// The current session halt, if requests cannot advance the guest.

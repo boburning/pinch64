@@ -3033,6 +3033,30 @@ fn a_reset_keeps_the_time_a_cartridge_clock_counted() {
     assert_eq!(session.machine().cartridge_clock(), Some(counted));
 }
 
+#[test]
+fn a_session_mounts_and_writes_its_cartridge_clock_file() {
+    let mut guest = Guest::default().video().idle();
+    guest.save_code = Some(0x01); // ED header: no save, Joybus clock
+    let mut session = guest.boot();
+    assert_eq!(Guest::default().boot().cartridge_clock_file(7), None);
+    // 2026-12-13T15:04:05Z, then a day, hour, minute and second later.
+    let mut bytes = [0; pinch64_host::cartridge_clock::CLOCK_FILE_BYTES];
+    bytes[16..24].copy_from_slice(&[0x05, 0x04, 0x95, 0x13, 0x00, 0x12, 0x26, 0x01]);
+    bytes[24..].copy_from_slice(&1_797_174_245u64.to_be_bytes());
+    let now = pinch64_host::cartridge_clock::WallClock {
+        unix_seconds: 1_797_174_245 + 90_061,
+        utc_offset_seconds: 0,
+    };
+    let clock = pinch64_host::cartridge_clock::mount(Some(&bytes), Some(now)).unwrap();
+    assert!(session.set_cartridge_clock(clock));
+    let written = session.cartridge_clock_file(now.written_at()).unwrap();
+    assert_eq!(
+        written[16..24],
+        [0x06, 0x05, 0x96, 0x14, 0x01, 0x12, 0x26, 0x01]
+    );
+    assert_eq!(written[24..], now.written_at().to_be_bytes());
+}
+
 /// Timer and VI interrupt counts the idle-loop handler keeps.
 const TIMER_COUNT: u32 = 0xa94;
 const VI_COUNT: u32 = 0xa98;
