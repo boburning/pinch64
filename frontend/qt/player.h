@@ -74,7 +74,7 @@ class PlayerModel final : public QObject {
 public:
     enum Presence { Auto, Connected, Empty };
     Q_ENUM(Presence)
-    enum PakChoice { NoPak, ControllerPak, RumblePak };
+    enum PakChoice { NoPak, ControllerPak, RumblePak, AutoPak = 4 };
     Q_ENUM(PakChoice)
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)

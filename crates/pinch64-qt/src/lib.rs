@@ -167,7 +167,7 @@ fn pak_choice(requested: u32) -> Option<player::PakChoice> {
 
 #[unsafe(no_mangle)]
 extern "C" fn pinch_player_pak(player: &mut Player, port: usize, requested: u32) {
-    if let Some(choice) = pak_choice(requested) {
+    if let Some(choice) = player::PakPreference::decode(requested) {
         player.set_pak(port, choice);
     }
 }
@@ -448,9 +448,11 @@ unsafe extern "C" fn pinch_game_port(
 ) -> KeyChange {
     use player::GameChoice;
     let choice = match (pak, value) {
-        (true, 0..=2) => GameChoice::Pak(pak_choice(value)),
         (true, 3) => GameChoice::Pak(None),
-        (true, 4) => GameChoice::AutoPak,
+        (true, _) => match player::PakPreference::decode(value) {
+            Some(pak) => GameChoice::Pak(Some(pak)),
+            None => return KeyChange::Invalid,
+        },
         (false, 0) => GameChoice::Connection(Some(player::Presence::Auto)),
         (false, 1) => GameChoice::Connection(Some(player::Presence::Connected)),
         (false, 2) => GameChoice::Connection(Some(player::Presence::Empty)),

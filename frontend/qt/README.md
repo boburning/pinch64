@@ -59,9 +59,10 @@ build's scope.
 **Game setup** on Home controls memory, solo pause, controller connections and Pak
 choices for games opened in this window. Choose **Save as defaults** to
 reuse them across launches in this profile, including positional startup.
-**Use built-in setup** selects Auto memory, Auto connections, no accessories
-and solo pause off. Save again to make those the profile defaults. Neither
-action changes saves, cards, keyboard or gamepad bindings.
+Fresh profiles and **Use built-in setup** select Auto for memory, connections
+and accessories, with solo pause off. Existing profiles keep their choices,
+including No accessory. To keep the built-in choices, choose **Save as
+defaults**. Neither action changes saves, cards, keyboard or gamepad bindings.
 
 **Console memory** defaults to Auto, which installs the Expansion Pak (8
 MiB) unless homebrew declares it unused in its `ED` header. The Pak is
@@ -94,7 +95,7 @@ choose **Game setup → Clear port overrides**. This discards unsaved
 connection and Pak choices. Memory and solo pause stay as set. Each
 connection and Pak uses its saved game choice, then the profile defaults
 loaded at startup or last saved in this window. If setup could not be
-read, the fallback is Auto with no Pak. No files are written. An Empty
+read, the fallback is Auto connections with no Pak. No files are written. An Empty
 port keeps its preference without opening a card. Selecting Controller Pak
 uses the same shared profile card as the equivalent Home choice.
 
@@ -123,12 +124,15 @@ The standalone profile stores these choices in `setup.bin`. Version 1
 uses the six bytes `P64SET`, a version byte, the expansion flag, four
 connection codes (Auto, Connected, Empty) and four accessory codes (none,
 Controller, Rumble). Flags are 0 or 1 and codes start at 0 in the order
-listed. Versions 1 and 2 keep their explicit 4 or 8 MiB choices. For
-explicit memory, enabling solo pause writes version 2 with one trailing
-byte set to 1. Disabling it and saving writes version 1. Saving Auto
-writes version 3 with expansion code 2 and a trailing solo pause byte
-(0 or 1). Older players reject unknown versions and leave them untouched.
-The diagnostic report uses null for Auto in `requested_memory_mib` and
+listed. Versions 1 and 2 keep their explicit 4 or 8 MiB choices.
+When all accessories are manual, explicit memory uses version 1 or, with
+solo pause enabled, version 2 with one trailing byte set to 1. Auto memory
+uses version 3 with expansion code 2 and a trailing solo pause byte (0 or 1).
+Saving any Auto accessory writes version 4 using the same layout,
+accessory code 4 for Auto and expansion code 0, 1 or 2. Older players
+reject unknown versions and leave them untouched. The diagnostic report
+lists `AutoPak` in `requested_paks` and concrete devices during play.
+It uses null for Auto in `requested_memory_mib` and
 reports the active session's concrete size and any declaration conflict.
 Empty ports retain their accessory choice for later use. An
 unreadable or incompatible record stays untouched and disables saving
@@ -374,9 +378,11 @@ In **Game setup**, choose how each of the four ports appears to the game.
 is available. **Empty** hides the controller and accessory from the game,
 even on port 1. Menu controls still work.
 
-Choose No accessory, Controller Pak or Rumble Pak per port. These choices
-apply to games opened in this window. Accessories stay with their ports
-when pads change. Auto reserves a selected card even without a pad.
+For each accessory slot choose Auto, No accessory, Controller Pak or
+Rumble Pak. Accessory Auto uses the game recommendation shown under
+**Next launch of this game**. These choices apply to games opened in this
+window. Accessories stay with their ports when pads change. A connection
+set to Auto reserves a selected Controller Pak even without a gamepad.
 Empty remembers the choice without opening the card. A Rumble Pak vibrates the assigned gamepad when the game starts
 its motor and the gamepad supports vibration. Pause, focus loss and End
 session stop vibration. The virtual Controller Pak is shared across games within the
