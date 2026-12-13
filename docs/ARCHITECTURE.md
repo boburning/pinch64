@@ -2368,7 +2368,8 @@ DPC_PIPE_BUSY counts nominal RCP cycles with the modeled PIPE_BUSY status
 set, up to SYNC_FULL. Its clear at status bit 7 zeros the accumulated count
 while keeping the active interval. DPC_CMD_BUSY and DPC_TMEM_BUSY read zero
 in the zero-time command model. Their status clears leave the values at zero.
-The three activity counter reads by RSP remain uncovered. Counter state
+The RSP reads these same counters through COP0 registers 13–15 at the
+shared guest time. Direct counter writes remain unsupported. Counter state
 survives restore and depends only on guest time. Physical RDP execution
 latency and counter accuracy during unqualified fetch progress remain
 outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
