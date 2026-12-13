@@ -500,6 +500,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   and unchanged TMEM after empty LoadTile, LoadBlock and LoadTLUT commands.
   Reassess the patch on a pin update.
   [Nintendo 64 Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
+- **Frontend worker lifetime.** The staged
+  [frontend workers patch](../crates/pinch64-rdp/native/frontend-workers.patch)
+  processes commands, fence completions and pipeline specialization inline
+  only on a frontend-owned Vulkan device. The frontend can replace queue
+  callbacks between calls or revoke the device without warning. No native
+  renderer worker may keep using those callbacks or outlive an unloaded
+  core. The shim checks the command ring, timeline worker and compiler
+  worker at creation. Recheck all worker sources on pin updates. Private
+  devices retain upstream threading.
 - **Optional host import.** The staged
   [host-import patch](../crates/pinch64-rdp/native/host-import.patch) lets
   the shim disable import for a single processor when the device's import

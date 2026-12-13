@@ -188,6 +188,10 @@ int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, 
 	// its ordinary mirror path when the caller cannot cover that range.
 	RDP::CommandProcessorFlags flags = RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT |
 	                                   RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT;
+	// A frontend can revoke its device between calls and unload the core.
+	// No command, fence or compiler worker may outlive such a call.
+	if (!rdp->owned_context)
+		flags |= RDP::COMMAND_PROCESSOR_FLAG_FRONTEND_BIT;
 	if (info->import_alignment > rdram_alignment || info->import_alignment > rdram_size)
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT;
 
@@ -202,7 +206,7 @@ int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, 
 	                                               hidden_rdram_size, flags,
 	                                               enabled(host_block_mode), rdp->count_host_blocks,
 	                                               enabled(host_tile_mode), rdp->count_host_tiles));
-	if (!rdp->processor->device_is_supported())
+	if (!rdp->processor->device_is_supported() || (!rdp->owned_context && rdp->processor->has_workers()))
 		return P64_RDP_DEVICE_UNSUPPORTED;
 	// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and
 	// import success. Only an imported buffer maps to the caller's own pages.
