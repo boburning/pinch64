@@ -238,16 +238,20 @@ Without that file the clock starts at the host's local time. A written
 clock counts on by the wall time since its write, unless the game stopped
 it. The player writes the file after the first field when none exists,
 whenever the game changes the clock's control or block 1, and when the
-session ends, so its time is current for the next launch; earlier
-versions go to `saves/<canonical-image-sha256>.rtc.previous/` like other
-saves. A time the game sets without changing those blocks is kept only at
-the session end. If the file changed outside Pinch64 or cannot be written,
-the player keeps it, reports the problem on standard error and tries
-again at the next change and when the session ends, without blocking the
-session: only the clock's state since the last successful write is at
-risk. A file of another length is left untouched; the clock starts at
-local time and is not saved. An unreadable clock path refuses to open the
-game, as for the save. Explicit copies do not include it yet.
+session ends, so its time is current for the next launch; earlier versions
+go to `saves/<canonical-image-sha256>.rtc.previous/` like other saves. A
+time the game sets without changing those blocks is kept only at the
+session end. If the file changed outside Pinch64 or cannot be written, the
+player keeps it. It tries again on every field while the game's clock
+settings differ from the file, and when the session ends. Until a write
+succeeds, Pause names the clock file, or "Cartridge clock" for a failed
+write, and diagnostics list `cartridge_clock` under `save_failures`. A
+failure of the final write when the session ends is reported only on
+standard error. A clock problem never blocks playing, ending or changing
+Paks: only the clock's state since the last successful write is at risk. A
+file of another length is left untouched; the clock starts at local time
+and is not saved. An unreadable clock path refuses to open the game, as
+for the save. Explicit copies do not include it yet.
 
 Open stops before mounting cards if the selected image has an existing
 save but no detected cartridge save hardware, or if its save has the wrong

@@ -34,12 +34,13 @@ pub(crate) struct Progress {
     cartridge: Option<SaveFile>,
     /// For a cartridge with a Joybus clock, its file in the ares layout
     /// (`pinch64_host::cartridge_clock`). A conflict or write failure is
-    /// reported on standard error and retried, but does not block the
+    /// reported (slot [`CLOCK_SLOT`]) and retried, but does not block the
     /// session: it risks only the clock's state since the last successful
     /// write, never cartridge or Pak progress.
     clock: Option<SaveFile>,
-    /// The last clock write failed; log again only after a success.
-    clock_failed: bool,
+    /// The last clock write's failure (slot [`CLOCK_SLOT`], without the
+    /// error itself), reported with every sync until a write succeeds.
+    clock_failure: SyncFailure,
     controller_paks: [Option<MountedCard>; PORTS],
 }
 
@@ -73,7 +74,8 @@ pub(crate) enum RecoveryError {
 
 #[derive(Debug, Default)]
 pub(crate) struct SyncFailure {
-    // All masks use bit 0 for the cartridge and bits 1–4 for profile cards.
+    // All masks use bit 0 for the cartridge, bits 1–4 for profile cards and
+    // bit 5 (`CLOCK_SLOT`) for a cartridge clock's file.
     pub(crate) conflicts: u32,
     pub(crate) status: WriteStatus,
     write: Option<WriteStateError>,
@@ -93,7 +95,18 @@ enum FileFailure {
     Write(WriteStateError),
 }
 
+/// The failure masks' bit for a cartridge clock's file. A clock failure is
+/// shown but does not block the session (see [`SyncFailure::blocks`]).
+const CLOCK_SLOT: usize = 5;
+
 impl SyncFailure {
+    /// Whether cartridge or Controller Pak progress is unsaved, so ending or
+    /// changing the session must wait. A clock file alone never blocks: it
+    /// risks only the clock's state since its last successful write.
+    pub(crate) fn blocks(&self) -> bool {
+        self.conflicts & !(1 << CLOCK_SLOT) != 0 || self.write.is_some()
+    }
+
     fn record(&mut self, slot: usize, error: FileFailure) {
         let bit = 1 << slot;
         match error {
@@ -454,7 +467,7 @@ impl Progress {
                 profile: profile.to_owned(),
                 cartridge,
                 clock,
-                clock_failed: false,
+                clock_failure: SyncFailure::default(),
                 controller_paks,
             },
         ))
@@ -673,7 +686,8 @@ impl Progress {
     /// written when the guest changes its control or block 1 or when none
     /// exists yet; its time counts on with the wall
     /// clock between writes, so [`Self::sync_closing`] writes it once more
-    /// when the session ends. Clock failures are logged, not returned.
+    /// when the session ends. A clock failure is returned in slot
+    /// [`CLOCK_SLOT`] until a write succeeds, without blocking.
     pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), SyncFailure> {
         self.sync_with(session, false)
     }
@@ -704,32 +718,41 @@ impl Progress {
         if let Some(file) = &mut self.cartridge {
             save(0, file, session.save());
         }
-        // A failed clock write is retried at the next steady change or at
-        // the session end, not every field: `SaveFile::sync` retries any
-        // bytes it is given once a write failed.
+        // A failed clock write leaves `committed` as it was, so it is tried
+        // again on every field while the steady blocks differ from it (or no
+        // file exists), and at the session end. Log once per failure.
         if let Some(file) = &mut self.clock
             && let Some(bytes) = &clock_file
         {
-            match file.sync(Some(bytes)) {
-                Ok(()) => self.clock_failed = false,
-                Err(error) => {
-                    if !self.clock_failed {
-                        report_error!(
-                            "write cartridge clock {}: {error:?}; it is kept and tried again \
-                             at the next change or when the session ends",
-                            file.path.display()
-                        );
-                    }
-                    self.clock_failed = true;
+            let mut current = SyncFailure::default();
+            if let Err(error) = file.sync(Some(bytes)) {
+                if closing
+                    || (self.clock_failure.status == WriteStatus::default()
+                        && self.clock_failure.conflicts == 0)
+                {
+                    report_error!(
+                        "write cartridge clock {}: {error:?}; it is kept and tried again",
+                        file.path.display()
+                    );
                 }
+                current.record(CLOCK_SLOT, error);
+                current.write = None;
             }
+            self.clock_failure = current;
         }
         for (port, mounted) in self.controller_paks.iter_mut().enumerate() {
             if let Some(MountedCard { index, file }) = mounted {
                 save(*index + 1, file, controller_pak(session, port));
             }
         }
-        if failure.conflicts == 0 && failure.write.is_none() {
+        failure.conflicts |= self.clock_failure.conflicts;
+        failure.status.full |= self.clock_failure.status.full;
+        failure.status.unconfirmed |= self.clock_failure.status.unconfirmed;
+        failure.status.other |= self.clock_failure.status.other;
+        if failure.conflicts == 0
+            && failure.write.is_none()
+            && failure.status == WriteStatus::default()
+        {
             Ok(())
         } else {
             Err(failure)
@@ -2190,9 +2213,39 @@ mod tests {
         let outside = cartridge_clock::file(&stopped_clock(), 1);
         fs::write(&path, outside).unwrap();
         progress.recheck_published();
+        // No attempt yet: nothing changed in the guest's clock.
         progress.sync(&session).unwrap();
-        progress.sync_closing(&session).unwrap();
+        let clock_conflict = |failure: SyncFailure| {
+            assert_eq!(failure.conflicts, 1 << CLOCK_SLOT);
+            assert_eq!(failure.status, WriteStatus::default());
+            assert!(!failure.blocks());
+        };
+        clock_conflict(progress.sync_closing(&session).unwrap_err());
         assert_eq!(fs::read(&path).unwrap(), outside);
+        // The failure stands, without another attempt, until a write succeeds.
+        clock_conflict(progress.sync(&session).unwrap_err());
+        fs::remove_file(&path).unwrap();
+        progress.sync_closing(&session).unwrap();
+        progress.sync(&session).unwrap();
+        assert_eq!(fs::read(&path).unwrap().len(), CLOCK_FILE_BYTES);
+    }
+
+    #[test]
+    fn a_failed_clock_write_is_reported_without_blocking() {
+        let scratch = scratch("clock-write");
+        let (game, profile) = clock_game(&scratch);
+        let path = clock_path(&profile, &game);
+        let (session, mut progress) =
+            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        // A directory where the file goes fails before replacement.
+        fs::create_dir_all(&path).unwrap();
+        let failure = progress.sync(&session).unwrap_err();
+        assert_eq!(failure.conflicts, 0);
+        assert_eq!(failure.status.other, 1 << CLOCK_SLOT);
+        assert!(!failure.blocks());
+        fs::remove_dir(&path).unwrap();
+        progress.sync_closing(&session).unwrap();
+        assert_eq!(fs::read(&path).unwrap().len(), CLOCK_FILE_BYTES);
     }
 
     #[test]

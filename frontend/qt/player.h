@@ -115,7 +115,9 @@ public:
     QString gameName() const { return m_gameName; }
     QStringList archiveGames() const { return m_archiveGames; }
     bool returnFailed() const;
-    bool saveConflict() const { return m_view.conflicts != 0; }
+    // Cartridge or Controller Pak files changed outside Pinch64. A clock
+    // file conflict alone (ClockBit) never blocks and is reported apart.
+    bool saveConflict() const { return (m_view.conflicts & ~ClockBit) != 0; }
     bool eepromWriteRejected() const { return m_view.eepromWritesBusy != 0; }
     bool saveProgramming() const { return m_view.saveProgramming; }
     bool saveBlocked() const { return m_view.saveBlocked; }
@@ -197,6 +199,11 @@ signals:
 
 private:
     QString savePath() const;
+    QString clockPath() const;
+    bool clockOnly() const;
+    QString clockNote() const;
+    QString clockConflict() const;
+    static constexpr std::uint32_t ClockBit = 1u << 5;
     QString sessionProblem() const;
     enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse };
     bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused);

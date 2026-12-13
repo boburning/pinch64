@@ -174,6 +174,8 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
                 if (mask & (1u << card))
                     failures.insert(QStringLiteral("card_%1").arg(card), reason);
             }
+            if (mask & ClockBit)
+                failures.insert(QStringLiteral("cartridge_clock"), reason);
         };
         record(m_view.conflicts, QStringLiteral("conflict"));
         record(m_view.writes.full, QStringLiteral("storage_full"));
@@ -302,6 +304,8 @@ QString PlayerModel::problem() const
             if (mask & (1u << card))
                 names << tr("Card %1").arg(card);
         }
+        if (mask & ClockBit)
+            names << tr("Cartridge clock");
         return names.join(tr(", "));
     };
     QStringList lines;
@@ -314,7 +318,9 @@ QString PlayerModel::problem() const
         lines << tr("%1 — Save failed. Check the profile folder and drive.").arg(media(writes.other));
     if (!session.isEmpty())
         lines << session;
-    if (!saveConflict()) {
+    if (clockOnly() && session.isEmpty())
+        lines << clockNote();
+    else if (!saveConflict()) {
         lines << (returnFailed()
             ? tr("Retry or choose Copy saves and end to keep progress elsewhere.")
             : tr("Use Copy saves to keep progress elsewhere."));
@@ -348,6 +354,36 @@ QString PlayerModel::savePath() const
     return QDir(m_profile).filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest.toHex())));
 }
 
+QString PlayerModel::clockPath() const
+{
+    const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
+    return QDir(m_profile).filePath(QStringLiteral("saves/%1.rtc").arg(QString::fromLatin1(digest.toHex())));
+}
+
+bool PlayerModel::clockOnly() const
+{
+    const auto &writes = m_view.writes;
+    const auto all = m_view.conflicts | writes.full | writes.unconfirmed | writes.other;
+    return all == ClockBit;
+}
+
+QString PlayerModel::clockNote() const
+{
+    return tr("You can keep playing or end the session. Only the clock’s state since its last save is at risk; "
+              "Pinch64 keeps trying while you play and when the session ends.");
+}
+
+QString PlayerModel::clockConflict() const
+{
+    if (!(m_view.conflicts & ClockBit))
+        return {};
+    const auto message = tr("The cartridge clock file changed outside Pinch64, so Pinch64 kept it. To save "
+                            "the clock here, move this file to a safe place.");
+    const auto path = QDir::toNativeSeparators(clockPath());
+    return clockOnly() ? QStringLiteral("%1\n%2\n%3").arg(message, path, clockNote())
+                       : QStringLiteral("%1\n%2").arg(message, path);
+}
+
 QString PlayerModel::sessionProblem() const
 {
     if (saveConflict()) {
@@ -359,6 +395,8 @@ QString PlayerModel::sessionProblem() const
             if (m_view.conflicts & (1u << card))
                 files << profile.filePath(QStringLiteral("paks/controller-%1.mpk").arg(card));
         }
+        if (m_view.conflicts & ClockBit)
+            files << clockPath();
         if (returnFailed())
             return tr("Progress changed outside Pinch64. Choose Copy saves and end to keep this game’s progress "
                       "separately. To retry saving here, move these files to a safe place first.\n%1")
@@ -372,7 +410,7 @@ QString PlayerModel::sessionProblem() const
     if (stateResult() == RestartFailed)
         return tr("Graphics couldn’t start. End the session and open the game again.");
     switch (m_view.problem) {
-    case NoProblem: return {};
+    case NoProblem: return clockConflict();
     case ReadGame: return tr("Pinch64 couldn’t read this file. Check that it’s accessible, then choose it again.");
     case Boot: return tr("Pinch64 couldn’t start this cartridge. Try a supported N64 cartridge image or ZIP.");
     case ReadArchive: return tr("This ZIP is damaged or incomplete. Try another copy.");
@@ -392,7 +430,7 @@ QString PlayerModel::sessionProblem() const
         return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. Move the file to a safe place before importing a matching backup or starting fresh.\n%3")
             .arg(m_view.saveBytes).arg(saveBoard(), QDir::toNativeSeparators(savePath()));
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
-    case WriteSave: return {}; // Detailed storage or conflict guidance in problem().
+    case WriteSave: return clockConflict(); // Detailed storage or conflict guidance in problem().
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
     case MissingCard:
