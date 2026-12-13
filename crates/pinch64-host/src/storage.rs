@@ -566,6 +566,64 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn exit_during_first_publication() {
+        use std::process::{self, Command};
+
+        const CHILD: &str = "PINCH64_TEST_EXIT_AT_LINK";
+        const EXIT: i32 = 73;
+        if let Some(point) = std::env::var_os(CHILD) {
+            let path = Path::new("save");
+            let _owner = lock_save_target(path).unwrap();
+            publish_state_file(path, b"import", None, |stage| {
+                if point == "after" {
+                    fs::hard_link(stage, path)?;
+                }
+                assert!(lock_save_target(Path::new("other")).is_err());
+                // No Rust destructors or staging cleanup. The OS must release
+                // the directory reservation even if the link is already live.
+                process::exit(EXIT);
+            })
+            .unwrap();
+            unreachable!();
+        }
+
+        for point in ["before", "after"] {
+            let dir = std::env::temp_dir().join(format!("pinch64-exit-{}-{point}", process::id()));
+            fs::create_dir(&dir).unwrap();
+            let child = Command::new(std::env::current_exe().unwrap())
+                .current_dir(&dir)
+                .args(["--exact", "storage::tests::exit_during_first_publication"])
+                .env(CHILD, point)
+                .output()
+                .unwrap();
+            assert_eq!(child.status.code(), Some(EXIT), "{child:?}");
+
+            let path = dir.join("save");
+            let stage = path.with_added_extension("partial");
+            assert_eq!(fs::read(&stage).unwrap(), b"import");
+            if point == "before" {
+                assert!(!path.try_exists().unwrap());
+                create_owned_state(&path, b"retry!").unwrap();
+                assert_eq!(fs::read(&path).unwrap(), b"retry!");
+            } else {
+                assert_eq!(fs::read(&path).unwrap(), b"import");
+                assert!(matches!(
+                    create_owned_state(&path, b"retry!"),
+                    Err(WriteStateError::BeforeReplacement(error))
+                        if error.kind() == io::ErrorKind::AlreadyExists
+                ));
+                assert_eq!(fs::read(&path).unwrap(), b"import");
+                let _owner = lock_save_target(&path).unwrap();
+                write_owned_state(&path, b"played").unwrap();
+                assert_eq!(fs::read(&path).unwrap(), b"played");
+            }
+            assert_eq!(fs::read(&stage).unwrap(), b"import");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn publication_reservation_preserves_existing_names_and_excludes_imports() {
