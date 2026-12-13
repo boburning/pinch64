@@ -235,14 +235,18 @@ impl Renderer {
         state: RdpStateRecord<'_>,
         continuation: Continuation,
     ) -> Result<Self, RenderError> {
+        // The session changes devices only while it has no renderer.
+        let retired = retired.filter(|previous| {
+            previous.device.same_as(device) && previous.rdram_bytes() == rdram_bytes
+        });
         let mut renderer = if let Some(previous) = retired {
-            debug_assert!(!device.is_frontend());
-            debug_assert_eq!(previous.rdram_bytes(), rdram_bytes);
-            let rdp = previous
-                .rdp
-                .rebuild_owned()
-                .map_err(RenderError::Renderer)?;
-            Self::fresh(rdp, device.clone(), rdram_bytes)
+            // A frontend may still draw the image delivered last, which the
+            // rebuilt device keeps.
+            let delivered = previous.delivered;
+            let rdp = previous.rdp.rebuild().map_err(RenderError::Renderer)?;
+            let mut renderer = Self::fresh(rdp, device.clone(), rdram_bytes);
+            renderer.delivered = delivered;
+            renderer
         } else {
             Self::on_device_with_rdram_bytes(device.clone(), rdram_bytes)
                 .map_err(RenderError::Renderer)?

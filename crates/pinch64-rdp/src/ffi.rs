@@ -100,7 +100,7 @@ unsafe extern "C" {
         out: *mut *mut Rdp,
         info: *mut DeviceInfo,
     ) -> i32;
-    pub(crate) fn p64_rdp_rebuild_owned(
+    pub(crate) fn p64_rdp_rebuild(
         rdp: *mut Rdp,
         rdram: *mut std::ffi::c_void,
         rdram_size: usize,
