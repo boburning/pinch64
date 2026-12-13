@@ -149,22 +149,34 @@ impl Machine {
         let region_slot = &mut engine.regions[cache_slot];
         let mut words = [0; MAX_INSTRUCTIONS];
         let (caller_words, leaf_words) = words.split_at_mut(caller_len as usize);
-        let fetch = |address| {
-            Self::cached_kernel_physical(cop0, address, Access::Fetch)
-                .and_then(|physical| self.icache.as_ref()?.read(address, physical))
-        };
-        for (index, word) in caller_words.iter_mut().enumerate() {
-            let address = VirtualAddress(start.0 + (index as u64) * 4);
-            let Some(value) = fetch(address) else {
+        // A 32-byte I-cache line cannot cross a translation boundary.
+        // Recheck each live virtual index and physical tag on every entry.
+        let mut remaining = &mut *caller_words;
+        let mut address = start;
+        while !remaining.is_empty() {
+            let Some(line) = Self::cached_kernel_physical(cop0, address, Access::Fetch)
+                .and_then(|physical| self.icache.as_ref()?.line_bytes(address, physical))
+            else {
                 engine.stats.instruction_view += 1;
                 return None;
             };
-            *word = value;
+            let offset = address.0 as usize % crate::icache::LINE_BYTES;
+            let (instructions, _) = line[offset..].as_chunks::<4>();
+            let (part, rest) = remaining.split_at_mut(remaining.len().min(instructions.len()));
+            for (word, bytes) in part.iter_mut().zip(instructions) {
+                *word = u32::from_be_bytes(*bytes);
+            }
+            address.0 += part.len() as u64 * 4;
+            remaining = rest;
         }
         let mut leaf = None;
         if let [call, _, _, _] = *caller_words
             && call >> 26 == 3
         {
+            let fetch = |address| {
+                Self::cached_kernel_physical(cop0, address, Access::Fetch)
+                    .and_then(|physical| self.icache.as_ref()?.read(address, physical))
+            };
             let entry = crate::integer_ir::direct_jump_target(start, call & 0x03ff_ffff);
             match leaf::read_words(entry, start.0..end.0, request.stop_at, leaf_words, fetch) {
                 Ok(count) => leaf = Some((entry, count)),
