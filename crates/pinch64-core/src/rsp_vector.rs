@@ -125,17 +125,17 @@ impl VectorUnit {
         }
     }
 
-    fn bytes(&self, register: usize) -> [u8; 16] {
+    fn register_bytes(&self, register: usize) -> [u8; 16] {
         lane_bytes(&self.registers[register])
     }
 
     pub(crate) fn read_scalar(&self, register: usize, byte: usize) -> u32 {
-        let vector = self.bytes(register);
+        let vector = self.register_bytes(register);
         i16::from_be_bytes([vector[byte], vector[(byte + 1) & 15]]) as i32 as u32
     }
 
     pub(crate) fn write_scalar(&mut self, register: usize, byte: usize, value: u32) {
-        let mut vector = self.bytes(register);
+        let mut vector = self.register_bytes(register);
         let [high, low] = (value as u16).to_be_bytes();
         vector[byte] = high;
         if byte < 15 {
@@ -153,7 +153,7 @@ impl VectorUnit {
         width: usize,
     ) {
         let count = width.min(16 - first);
-        let mut vector = self.bytes(register);
+        let mut vector = self.register_bytes(register);
         for (index, byte) in vector[first..first + count].iter_mut().enumerate() {
             *byte = memory.read_dmem::<1>(address.wrapping_add(index as u32))[0];
         }
@@ -168,10 +168,11 @@ impl VectorUnit {
         address: u32,
         width: usize,
     ) {
-        let vector = self.bytes(register);
+        let vector = self.register_bytes(register);
         let bytes: [u8; 16] = std::array::from_fn(|index| vector[(first + index) & 15]);
         memory.write_dmem(address, &bytes[..width]);
     }
+
     pub(crate) fn load_quad(
         &mut self,
         memory: &SpLocalMemory,
@@ -250,7 +251,7 @@ impl VectorUnit {
         element: usize,
         address: u32,
     ) {
-        let vector = self.bytes(register);
+        let vector = self.register_bytes(register);
         let start = address & !7;
         let offset = address & 7;
         for lane in 0..8 {
@@ -284,7 +285,7 @@ impl VectorUnit {
                 .copy_from_slice(&(u16::from(window[index]) << 7).to_be_bytes());
         }
         let end = (element + 8).min(16);
-        let mut vector = self.bytes(register);
+        let mut vector = self.register_bytes(register);
         vector[element..end].copy_from_slice(&unpacked[element..end]);
         self.registers[register] = bytes_lanes(&vector);
     }
@@ -329,6 +330,7 @@ impl VectorUnit {
         let register_group = register & !7;
         let window = memory.read_dmem::<16>(address & !7);
         let offset = element + (address as usize & 8);
+        // Lane n of each target takes window bytes 2n and 2n + 1.
         for (lane, byte) in (0..8).zip((0..16).step_by(2)) {
             let target = register_group + ((element / 2 + lane) & 7);
             self.registers[target][lane] = u16::from_be_bytes([
@@ -830,24 +832,34 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[test]
-    fn lanes_keep_guest_byte_order_in_transfers_snapshots_and_hashes() {
+    fn lanes_keep_guest_byte_order_in_scalar_moves_snapshots_and_hashes() {
         let mut vector = VectorUnit::default();
         vector.registers[0] = [
             0x0102, 0x0304, 0x0506, 0x0708, 0x090a, 0x0b0c, 0x0d0e, 0x0f10,
         ];
+        vector.accumulator[1] = [0x1112, 0, 0, 0, 0, 0, 0, 0];
         // Lane 0 holds guest bytes 0 (high) and 1; byte 1 starts mid-lane.
         assert_eq!(vector.read_scalar(0, 1), 0x0203);
         assert_eq!(vector.read_scalar(0, 15), 0x1001);
+        // MTC2 at byte 15 writes only the high byte, into lane 7's low byte.
+        vector.write_scalar(1, 15, 0xaabb);
+        assert_eq!(vector.registers[1], [0, 0, 0, 0, 0, 0, 0, 0x00aa]);
+        vector.registers[1] = [0; 8];
         let guest: Vec<u8> = (1..=16).collect();
         let encoded = postcard::to_allocvec(&vector).unwrap();
         assert_eq!(&encoded[..16], guest.as_slice());
+        // Then 31 zero registers, the zero high slice and the middle slice.
+        assert_eq!(&encoded[16 * 33..16 * 33 + 2], &[0x11, 0x12]);
         let decoded: VectorUnit = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded.registers, vector.registers);
+        assert_eq!(decoded.accumulator, vector.accumulator);
         let mut hash = Sha256::default();
         vector.hash_state(&mut hash);
         let mut expected = Sha256::default();
         expected.update(&guest);
-        expected.update([0; 16 * 34]);
+        expected.update([0; 16 * 32]);
+        expected.update([0x11, 0x12]);
+        expected.update([0; 14 + 16]);
         expected.update([0; 5]);
         vector.divider.hash_state(&mut expected);
         assert_eq!(hash.finalize(), expected.finalize());
