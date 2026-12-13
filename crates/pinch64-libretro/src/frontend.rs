@@ -36,6 +36,7 @@
 mod pacing;
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
+use core::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -559,7 +560,7 @@ impl Cartridge {
 
     /// Write the session's state, zero-padded, into a buffer of at least
     /// [`Self::state_size`] bytes, or say why not.
-    fn save_state(&mut self, out: &mut [u8]) -> Result<(), &'static str> {
+    fn save_state(&mut self, out: &mut [MaybeUninit<u8>]) -> Result<(), &'static str> {
         if out.len() < self.state_size {
             return Err("the state buffer is smaller than the reported size");
         }
@@ -574,15 +575,18 @@ impl Cartridge {
         {
             return Err("the renderer is not ready");
         }
-        let state = self
+        let (header, machine) = self
             .session
             .snapshot()
-            .ok_or("the renderer stopped or still has unfinished work")?;
+            .ok_or("the renderer stopped or still has unfinished work")?
+            .encoded_parts();
         // The reported size stays binding even if the frontend supplies more.
-        let used = state
-            .write_bytes(&mut out[..self.state_size])
-            .ok_or("the state outgrew the size reported at load")?;
-        out[used..].fill(0);
+        if header.len() + machine.len() > self.state_size {
+            return Err("the state outgrew the size reported at load");
+        }
+        let (prefix, rest) = out.split_at_mut(header.len());
+        prefix.write_copy_of_slice(&header);
+        write_and_pad(rest, &machine);
         Ok(())
     }
 
@@ -2172,16 +2176,29 @@ pub unsafe extern "C" fn retro_serialize_size() -> usize {
     }
 }
 
+fn write_and_pad(out: &mut [MaybeUninit<u8>], state: &[u8]) {
+    let (used, padding) = out.split_at_mut(state.len());
+    used.write_copy_of_slice(state);
+    padding.fill(MaybeUninit::new(0));
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
     if data.is_null() {
         return false;
     }
     // SAFETY: the frontend passes a writable buffer of `size` bytes (module contract).
-    let out = unsafe { core::slice::from_raw_parts_mut(data.cast::<u8>(), size) };
+    // Writable C storage need not contain initialized bytes on entry.
+    let out = unsafe { core::slice::from_raw_parts_mut(data.cast::<MaybeUninit<u8>>(), size) };
     let mut state = frontend();
     let refusal = match state.content.as_mut() {
-        Some(Content::Program(session)) => return retro::save_state(session, out),
+        Some(Content::Program(session)) => {
+            if out.len() < retro::state_size(session) {
+                return false;
+            }
+            write_and_pad(out, &session.save_state());
+            return true;
+        }
         Some(Content::Cartridge(cartridge)) => match cartridge.save_state(out) {
             Ok(()) => return true,
             Err(refusal) => refusal,

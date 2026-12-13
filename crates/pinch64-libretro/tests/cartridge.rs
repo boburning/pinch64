@@ -2142,6 +2142,9 @@ fn a_direct_load_program_still_offers_states_and_no_save_memory() {
     assert!(core.save_ram().is_empty());
     // SAFETY: content is loaded.
     assert!(unsafe { retro_serialize_size() } > 0);
+    let state = serialize();
+    check_state_output_buffers(&state);
+    assert!(unserialize(&state));
     // Keeps the rlib, and so the core's entry points, linked.
     let _ = retro::RetroPad::default();
 }

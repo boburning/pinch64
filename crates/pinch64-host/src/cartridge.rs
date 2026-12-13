@@ -245,22 +245,10 @@ impl CartridgeSnapshot {
         header
     }
 
-    /// Write the same bytes as [`Self::to_bytes`] into the start of a caller's
-    /// buffer. Return the length written, leaving any excess untouched. If
-    /// the buffer is too small, return `None` without changing it.
-    pub fn write_bytes(&self, out: &mut [u8]) -> Option<usize> {
-        let (header, machine) = self.encoded_parts();
-        let len = header.len() + machine.len();
-        let dst = out.get_mut(..len)?;
-        let (prefix, body) = dst.split_at_mut(header.len());
-        prefix.copy_from_slice(&header);
-        body.copy_from_slice(&machine);
-        Some(len)
-    }
-
-    // Keep the multi-megabyte machine encoding separate until we know its
-    // final destination. The header binds its length and checksum trailer.
-    fn encoded_parts(&self) -> (Vec<u8>, Vec<u8>) {
+    /// Encode [`Self::to_bytes`] as two consecutive chunks for callers with
+    /// their own destination buffer. Concatenate in order without interpreting
+    /// the split, which is not part of the persistent format.
+    pub fn encoded_parts(&self) -> (Vec<u8>, Vec<u8>) {
         let mut bytes = SNAPSHOT_TAG.to_vec();
         bytes.push(u8::from(self.hardware.expansion_pak) | u8::from(self.hardware.is_viewer) << 1);
         #[cfg(feature = "rdp")]
