@@ -663,3 +663,57 @@ fn an_in_memory_snapshot_brings_its_board_to_a_machine_without_one() {
     assert_eq!(written.len(), 1);
     assert_eq!(&written[0].1[..4], b"NEW!");
 }
+
+#[test]
+fn a_carried_board_starts_again_with_the_card_contents() {
+    let program = Program::start()
+        .unlock()
+        .command(b'i', 0, 1)
+        .store(u32::from_be_bytes(*b"KEEP"), 0, T1)
+        .command(b'I', 1, 0)
+        .command(b'S', 0x1ffe_0000, 1);
+    let mut first = machine(&program, Some(card()));
+    run_program(&mut first, &program);
+    let written: Vec<_> = first
+        .sd_card_written_sectors()
+        .map(|(s, b)| (s, *b))
+        .collect();
+    assert_eq!(written.len(), 1);
+
+    // The next power cycle: a locked board whose card needs init again.
+    let after = Program::start()
+        .lw(12, 0x0c, T0) // locked: open bus
+        .unlock()
+        .command(b'I', 1, 0)
+        .command(b's', 0x1ffe_0000, 1)
+        .lw(13, 4, T0) // the SD lock is free again
+        .command(b'i', 0, 1)
+        .command(b'I', 1, 0)
+        .command(b's', 0x1ffe_0000, 1)
+        .lw(14, 0, T1);
+    let mut second = bare_machine(&after);
+    assert_eq!(second.carry_sc64_from(&first), Ok(true));
+    let carried: Vec<_> = second
+        .sd_card_written_sectors()
+        .map(|(s, b)| (s, *b))
+        .collect();
+    assert_eq!(carried, written);
+    run_program(&mut second, &after);
+    assert_eq!(register(&second, 12), 0x000c_000c);
+    assert_eq!(register(&second, 13), 0x0200_001e); // SD error, LOCKED
+    assert_eq!(register(&second, 14), u32::from_be_bytes(*b"KEEP"));
+
+    // An empty slot stays empty, and no board carries nothing.
+    let empty = machine(&after, None);
+    let mut next = bare_machine(&after);
+    assert_eq!(next.carry_sc64_from(&empty), Ok(true));
+    assert!(next.sd_card_image().is_none());
+    assert_eq!(
+        next.attach_sc64(None),
+        Err(Sc64AttachError::AlreadyAttached)
+    );
+    let boardless = bare_machine(&after);
+    let mut target = bare_machine(&after);
+    assert_eq!(target.carry_sc64_from(&boardless), Ok(false));
+    assert!(target.attach_sc64(None).is_ok());
+}

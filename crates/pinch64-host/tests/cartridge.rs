@@ -3368,3 +3368,108 @@ fn snapshot_word(snapshot: &pinch64_core::Snapshot, address: PhysicalAddress) ->
     machine.restore(snapshot);
     machine.observe_word(address)
 }
+
+/// Unlock a SummerCart64, read SD sector 1 into its buffer, add one to the
+/// sector's first word and write it back, following libcart's `sc_*` driver.
+fn count_on_sd_card(code: &mut Vec<u32>) {
+    let wait = |code: &mut Vec<u32>, offset: u32| code.push(0x8d00_0000 | offset); // lw zero, offset(t0)
+    let command = |code: &mut Vec<u32>, writes: &[(u32, u32)]| {
+        for &(offset, value) in writes {
+            code.extend(store(offset, value));
+            wait(code, offset);
+        }
+    };
+    code.push(0x3c08_bfff); // lui t0, SummerCart64 registers
+    command(code, &[(0x10, 0x5f55_4e4c), (0x10, 0x4f43_4b5f)]);
+    command(code, &[(0x08, 1), (0x00, u32::from(b'i'))]);
+    command(code, &[(0x04, 1), (0x00, u32::from(b'I'))]);
+    command(
+        code,
+        &[(0x04, 0x1ffe_0000), (0x08, 1), (0x00, u32::from(b's'))],
+    );
+    code.extend([
+        0x3c0a_bffe, // lui t2, SummerCart64 data buffer
+        0x8d49_0000, // lw t1, 0(t2)
+        0x2529_0001, // addiu t1, t1, 1
+        0xad49_0000, // sw t1, 0(t2)
+        0x8d40_0000, // lw zero, 0(t2)
+    ]);
+    command(code, &[(0x04, 1), (0x00, u32::from(b'I'))]);
+    command(
+        code,
+        &[(0x04, 0x1ffe_0000), (0x08, 1), (0x00, u32::from(b'S'))],
+    );
+}
+
+fn sector_count(session: &CartridgeSession) -> Option<u32> {
+    session
+        .machine()
+        .sd_card_written_sectors()
+        .find(|&(sector, _)| sector == 1)
+        .map(|(_, bytes)| u32::from_be_bytes(bytes[..4].try_into().unwrap()))
+}
+
+#[test]
+fn the_sd_card_keeps_guest_writes_across_a_reset() {
+    let guest = Guest::default().tap(count_on_sd_card).video().idle();
+    let card = || pinch64_host::SdCardImage::new(std::sync::Arc::from(vec![0; 4 * 512])).unwrap();
+    let mut session = guest.boot();
+    session.attach_sd_card(Some(card())).unwrap();
+    session.run_field(ControllerState::default());
+    assert_eq!(sector_count(&session), Some(1));
+    let snapshot = session.snapshot().unwrap();
+    let bytes = snapshot.to_bytes();
+
+    // A reset is a power cycle: the board starts again, the card's contents stay.
+    session.reset();
+    assert_eq!(session_ticks(&session), 0);
+    assert_eq!(sector_count(&session), Some(1));
+    session.run_field(ControllerState::default());
+    assert_eq!(sector_count(&session), Some(2));
+
+    // A state restores the card contents it was taken with.
+    session.restore(&snapshot).unwrap();
+    assert_eq!(sector_count(&session), Some(1));
+
+    // An encoded state needs a session with the same card image.
+    let mut same = guest.boot();
+    same.attach_sd_card(Some(card())).unwrap();
+    let decoded = CartridgeSnapshot::from_bytes(&bytes, &same).unwrap();
+    same.restore_owned(decoded).unwrap();
+    assert_eq!(
+        same.machine().state_digest(),
+        session.machine().state_digest()
+    );
+    assert!(CartridgeSnapshot::from_bytes(&bytes, &guest.boot()).is_err());
+
+    // In memory too, a state needs the same board and card image.
+    let other_card =
+        pinch64_host::SdCardImage::new(std::sync::Arc::from(vec![1; 4 * 512])).unwrap();
+    let mut other = guest.boot();
+    other.attach_sd_card(Some(other_card)).unwrap();
+    let mut empty_slot = guest.boot();
+    empty_slot.attach_sd_card(None).unwrap();
+    for mut target in [other, empty_slot, guest.boot()] {
+        let before = target.machine().state_digest();
+        assert_eq!(target.restore(&snapshot), Err(RestoreError::OtherHardware));
+        assert_eq!(target.machine().state_digest(), before);
+    }
+
+    let boardless = guest.boot().snapshot().unwrap();
+    let mut with_card = guest.boot();
+    with_card.attach_sd_card(Some(card())).unwrap();
+    assert_eq!(
+        with_card.restore(&boardless),
+        Err(RestoreError::OtherHardware)
+    );
+
+    // Attaching is a launch choice, and a session takes one board, also
+    // after a reset carried it.
+    assert!(session.attach_sd_card(None).is_err());
+    session.reset();
+    assert_eq!(
+        session.attach_sd_card(Some(card())),
+        Err(pinch64_host::Sc64AttachError::AlreadyAttached)
+    );
+    assert_eq!(sector_count(&session), Some(1));
+}

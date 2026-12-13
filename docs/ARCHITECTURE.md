@@ -1472,9 +1472,13 @@ The card image is read-only media. The machine keeps each sector the guest
 writes that differs from the image, and snapshots carry those sectors and
 name the image by its SHA-256; decoding a snapshot requires the same
 image, and an in-memory snapshot carries the image like the cartridge. A host
-exports the image with the written sectors applied as a new file. Only
-headless `cartridge boot` attaches the board so far, and no host keeps it
-across a reset.
+exports the image with the written sectors applied as a new file. The host cartridge session attaches the board at launch and keeps it, and
+the card's written sectors, across a reset. A reset is a power cycle, so
+the board starts locked with its card uninitialized while the card keeps
+its contents. A restored state needs the same board and card image and
+brings back the card contents it was taken with. Headless
+`cartridge boot` and `cartridge run` attach it so far; the players do not
+yet.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
@@ -3679,7 +3683,10 @@ same image with the committed save and inserted Paks. `reset_with_save`
 replaces the cartridge save bytes and keeps the accessories. `reset_with_accessory`
 changes the accessory on port 1 and keeps the save. `reset_with_media` accepts
 both the port 1 accessory and an optional replacement save in one cold boot.
-A refused save leaves the session unchanged. Libretro adopts frontend storage
+A refused save leaves the session unchanged. `attach_sd_card` attaches one
+SummerCart64 board, with an SD card image or an empty slot, before the first
+field. Every reset carries it as a power cycle would: a fresh, locked board
+whose card keeps the sectors the guest wrote. Libretro adopts frontend storage
 before the first field, applying any first-reset accessory choices in the
 same boot. Ports 2–4 can be populated before the first guest tick.
 For a rendered session the old Vulkan instance is destroyed
@@ -3689,7 +3696,8 @@ until a subsequent reset can create the renderer.
 `snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
 cartridge identity, launch hardware and renderer choice, except while an RDP
 submission awaits the renderer; `restore` refuses another cartridge's
-snapshot, other launch hardware or renderer choice, a different Pak type
+snapshot, other launch hardware (including a different SummerCart64 board
+or SD card image) or renderer choice, a different Pak type
 on any port, or a different inserted Game Boy ROM (including empty versus
 populated Transfer Paks). This check uses the full Game Boy ROM SHA-256 and
 includes slots on disconnected controllers. Refusal leaves the session and

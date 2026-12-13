@@ -17,8 +17,8 @@ use sha2::{Digest, Sha256};
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage, CartridgeImageError,
     ControllerState, EepromMode, ExceptionRegisters, ExecutionExit, ExpansionPakError,
-    GameBoyCartridge, Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Snapshot,
-    SnapshotError,
+    GameBoyCartridge, Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Sc64AttachError,
+    SdCardImage, Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -508,7 +508,8 @@ impl CartridgeSnapshot {
 pub enum RestoreError {
     /// The snapshot belongs to another cartridge image.
     OtherCartridge,
-    /// The snapshot was taken with other launch hardware.
+    /// The snapshot was taken with other launch hardware, including another
+    /// SummerCart64 board or SD card image.
     OtherHardware,
     /// A Pak type or inserted Game Boy ROM differs on at least one port.
     OtherAccessories,
@@ -878,7 +879,12 @@ impl CartridgeSession {
         // The battery-backed clock keeps counting across a reset.
         let clock = self.machine.cartridge_clock();
         let image = Arc::clone(self.image());
-        self.machine = Self::start(image, save, self.hardware, accessory)?;
+        let mut machine = Self::start(image, save, self.hardware, accessory)?;
+        // The SD card keeps what the guest wrote to it.
+        machine
+            .carry_sc64_from(&self.machine)
+            .expect("a fresh machine with a cartridge takes the board");
+        self.machine = machine;
         if let Some(clock) = clock {
             let accepted = self.machine.set_cartridge_clock(clock);
             assert!(
@@ -1179,6 +1185,16 @@ impl CartridgeSession {
         self.machine.take_is_viewer_output()
     }
 
+    /// Attach a SummerCart64 board with `card`, or an empty SD slot, before
+    /// the first field; a session takes one board. The board and the card's
+    /// written sectors stay across resets. Snapshots name the card by its
+    /// image digest, so they restore only into a session with a board and the
+    /// same card image ([`RestoreError::OtherHardware`] otherwise; an encoded
+    /// state with another card does not decode).
+    pub fn attach_sd_card(&mut self, card: Option<SdCardImage>) -> Result<(), Sc64AttachError> {
+        self.machine.attach_sc64(card)
+    }
+
     /// The console hardware chosen at boot.
     pub fn hardware(&self) -> LaunchHardware {
         self.hardware
@@ -1360,7 +1376,10 @@ impl CartridgeSession {
         if snapshot.cartridge_sha256 != self.cartridge_sha256() {
             return Err(RestoreError::OtherCartridge);
         }
-        if snapshot.header.hardware != self.hardware {
+        // The SummerCart64 board and its card image are launch media too.
+        if snapshot.header.hardware != self.hardware
+            || !snapshot.machine.matches_sd_card(&self.machine)
+        {
             return Err(RestoreError::OtherHardware);
         }
         if !snapshot.machine.matches_cartridge_paks(&self.machine) {
