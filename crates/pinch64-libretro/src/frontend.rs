@@ -550,9 +550,20 @@ impl Cartridge {
 
     /// Write the session's state, zero-padded, into a buffer of at least
     /// [`Self::state_size`] bytes, or say why not.
-    fn save_state(&self, out: &mut [u8]) -> Result<(), &'static str> {
+    fn save_state(&mut self, out: &mut [u8]) -> Result<(), &'static str> {
         if out.len() < self.state_size {
             return Err("the state buffer is smaller than the reported size");
+        }
+        // A frontend may serialize before it finishes loading SRAM. Capture
+        // the current bytes, but let the first run adopt them again.
+        if !self.started {
+            self.adopt_memory(None);
+        }
+        #[cfg(feature = "rdp")]
+        if !self.attach_initial_renderer()
+            || (self.hardware_context && !self.session.renderer_attached())
+        {
+            return Err("the renderer is not ready");
         }
         let state = self
             .session
@@ -578,10 +589,8 @@ impl Cartridge {
             self.start(None);
         }
         #[cfg(feature = "rdp")]
-        if let Some(renderer) = self.initial_renderer.take() {
-            // Only an attached renderer refuses another, and then none is prepared.
-            let attached = self.session.attach_renderer(renderer);
-            debug_assert!(attached);
+        if !self.attach_initial_renderer() {
+            return Err("the renderer is not ready".into());
         }
         let state = host::CartridgeSnapshot::from_bytes(input, &self.session)
             .map_err(|error| error.to_string())?;
@@ -694,10 +703,22 @@ impl Cartridge {
         }
     }
 
-    /// Adopt frontend memory before the first field. A reset before that
-    /// field also selects the final accessories. Install the board and first
-    /// Pak together before the renderer is attached.
+    #[cfg(feature = "rdp")]
+    fn attach_initial_renderer(&mut self) -> bool {
+        self.initial_renderer
+            .take()
+            .is_none_or(|renderer| self.session.attach_renderer(renderer))
+    }
+
     fn start(&mut self, reset: Option<[PakChoice; PORTS]>) {
+        self.adopt_memory(reset);
+        self.started = true;
+    }
+
+    /// Adopt frontend memory before the first field. A reset before that
+    /// field also selects the final accessories. An early snapshot can
+    /// already have attached the renderer when the frontend finishes loading.
+    fn adopt_memory(&mut self, reset: Option<[PakChoice; PORTS]>) {
         let choices = reset.unwrap_or(self.pak);
         let board = self.save_memory.board();
         let first = self.accessory(0, choices[0]);
@@ -725,7 +746,6 @@ impl Cartridge {
                 self.insert_extra(port, choices[port]);
             }
         }
-        self.started = true;
     }
 
     /// A new frontend update supersedes any choice waiting for SI. Each
@@ -1409,11 +1429,9 @@ pub unsafe extern "C" fn retro_run() {
                 if !cartridge.started {
                     cartridge.start(None);
                 }
-                // Save adoption and any resets before this first request can
-                // replace the machine. Only the final one needs the device.
                 #[cfg(feature = "rdp")]
-                if let Some(renderer) = cartridge.initial_renderer.take() {
-                    renderer_refused = !cartridge.session.attach_renderer(renderer);
+                {
+                    renderer_refused = !cartridge.attach_initial_renderer();
                 }
                 let before = cartridge.pak;
                 let requested = updated_paks.unwrap_or(cartridge.pending_paks);
@@ -2114,8 +2132,8 @@ pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool
     }
     // SAFETY: the frontend passes a writable buffer of `size` bytes (module contract).
     let out = unsafe { core::slice::from_raw_parts_mut(data.cast::<u8>(), size) };
-    let state = frontend();
-    let refusal = match state.content.as_ref() {
+    let mut state = frontend();
+    let refusal = match state.content.as_mut() {
         Some(Content::Program(session)) => return retro::save_state(session, out),
         Some(Content::Cartridge(cartridge)) => match cartridge.save_state(out) {
             Ok(()) => return true,
