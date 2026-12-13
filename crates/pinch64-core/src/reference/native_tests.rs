@@ -374,8 +374,10 @@ fn native_register_loop_commits_the_taken_forward_branch_slot_and_exact_prefix()
 
 const ANNULLED_FINISH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 36);
 const ANNULLED_FORWARD_EXIT: VirtualAddress = VirtualAddress(LOOP_PC.0 + 44);
+const ANNULLED_REGISTER_SLOT: u32 = 0x24e7_0010; // addiu a3, a3, 16
 
-fn boot_annulled_loop() -> Machine {
+fn boot_annulled_loop(leading_displacement: u32, slot: u32) -> Machine {
+    let head = 0x50e8_0000 | leading_displacement;
     let mut machine = boot_payload(&[
         0x2408_0000, // addiu t0, zero, 0 (shift count)
         0x2407_0007, // addiu a3, zero, 7 (leading branch threshold)
@@ -385,8 +387,8 @@ fn boot_annulled_loop() -> Machine {
         0x240b_000f, // addiu t3, zero, 15 (seed and mask)
         0x240a_0000, // addiu t2, zero, 0 (count effects of the forward slot)
         0xad2b_0000, // sw t3, 0(t1) (warm, dirty cache line)
-        0x50e8_0001, // loop: beql a3, t0, after_likely
-        0x24e7_0010, // addiu a3, a3, 16 (only executed when BEQL is taken)
+        head,        // loop: beql a3, t0, target
+        slot,        // only executed when BEQL is taken
         0x10c8_0008, // after_likely: beq a2, t0, forward_exit
         0x254a_0007, // addiu t2, t2, 7 (runs on either BEQ outcome)
         0x8d22_0000, // lw v0, 0(t1)
@@ -408,36 +410,75 @@ fn boot_annulled_loop() -> Machine {
 
 #[test]
 fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
-    let machine = boot_annulled_loop();
-    let now = machine.observe_cpu().time.ticks();
-    // At shifts 2 and 3 the mask is nonzero, so each takes eight instructions.
-    // At shift 4, BEQL replays from its own PC when taken, BEQ commits a
-    // three-instruction prefix when taken, and BNEL otherwise exits in seven.
+    let register_slot = boot_annulled_loop(1, ANNULLED_REGISTER_SLOT);
+    let memory_slot = boot_annulled_loop(1, 0x8d27_0000); // lw a3, 0(t1)
+    // At shifts 2 and 3 the mask is nonzero on the eight-instruction backedge.
+    // The BEQL guard can commit its two-instruction register prefix. The BEQ
+    // guard commits three instructions, while the terminal BNEL exits in seven.
     for (
         label,
+        machine,
         [leading, forward],
         stop,
         retired,
-        [native_retired, reads, entries],
+        [native_retired, reads, entries, zero_retirement_entries],
         final_leading,
         mask,
     ) in [
-        ("terminal", [7, 8], ANNULLED_FINISH, 23, [15, 2, 1], 7, 0),
-        // Shift 3 takes the first guard with no generated retirement.
-        // Ordinary execution must make progress before the next entry.
-        ("immediate", [3, 8], ANNULLED_FINISH, 24, [7, 1, 2], 19, 0),
-        ("leading", [4, 8], ANNULLED_FINISH, 24, [8, 1, 1], 20, 0),
+        (
+            "terminal",
+            &register_slot,
+            [7, 8],
+            ANNULLED_FINISH,
+            23,
+            [15, 2, 1, 0],
+            7,
+            0,
+        ),
+        (
+            "immediate",
+            &register_slot,
+            [3, 8],
+            ANNULLED_FINISH,
+            24,
+            [9, 1, 2, 0],
+            19,
+            0,
+        ),
+        (
+            "leading",
+            &register_slot,
+            [4, 8],
+            ANNULLED_FINISH,
+            24,
+            [10, 1, 1, 0],
+            20,
+            0,
+        ),
+        // An immediate guard with a load slot replays the branch and load.
+        (
+            "memory replay",
+            &memory_slot,
+            [3, 8],
+            ANNULLED_FINISH,
+            24,
+            [7, 1, 2, 1],
+            15,
+            0,
+        ),
         (
             "forward",
+            &register_slot,
             [7, 4],
             ANNULLED_FORWARD_EXIT,
             19,
-            [11, 1, 1],
+            [11, 1, 1, 0],
             7,
             8,
         ),
     ] {
-        let mut generated = copy(&machine);
+        let now = machine.observe_cpu().time.ticks();
+        let mut generated = copy(machine);
         generated.cpu.gpr[6] = forward;
         generated.cpu.gpr[7] = leading;
         let mut reference = copy(&generated);
@@ -460,17 +501,15 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
         assert_eq!(ir.run_integer_ir(request).run, expected, "{label}");
         let stats = native.stats();
         assert_eq!(stats.entries, entries, "{label}: {stats:?}");
-        // Each route has one productive entry. Immediate replay adds
-        // one empty entry, then retires just a prefix on the next call.
         assert_eq!(
-            stats.zero_retirement_entries,
-            entries - 1,
+            stats.zero_retirement_entries, zero_retirement_entries,
             "{label}: {stats:?}"
         );
         assert_eq!(stats.retired, native_retired, "{label}: {stats:?}");
         assert_eq!(stats.reads, reads, "{label}: {stats:?}");
         assert_eq!(stats.side_exits, entries, "{label}: {stats:?}");
         let cpu = generated.observe_cpu();
+        assert_eq!(cpu.pc, stop, "{label}");
         assert_eq!(cpu.time.ticks(), now + retired, "{label}");
         assert_eq!(cpu.register(7), Some(final_leading), "{label}");
         assert_eq!(cpu.register(8), Some(4), "{label}");
@@ -484,6 +523,41 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
         );
         assert_eq!(generated.state_digest(), ir.state_digest(), "{label}");
     }
+}
+
+#[test]
+fn native_annulled_loop_resumes_at_the_taken_likely_target() {
+    let mut generated = boot_annulled_loop(10, ANNULLED_REGISTER_SLOT); // target is PC + 44
+    generated.cpu.gpr[7] = 3;
+    let now = generated.observe_cpu().time.ticks();
+    let mut reference = copy(&generated);
+    let mut ir = copy(&generated);
+    let mut native = NativeCpu::default();
+    let request = RunRequest {
+        stop_at: Some(ANNULLED_FORWARD_EXIT),
+        ..budget(200)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 10, // eight instructions at shift 2 and the taken BEQL with its slot
+    };
+    assert_eq!(generated.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(ir.run_integer_ir(request).run, expected);
+    let stats = native.stats();
+    assert_eq!(stats.entries, 1);
+    assert_eq!(stats.side_exits, 1);
+    assert_eq!(stats.retired, 2);
+    assert_eq!(stats.reads, 0);
+    let cpu = generated.observe_cpu();
+    assert_eq!(cpu.pc, ANNULLED_FORWARD_EXIT);
+    assert_eq!(cpu.time.ticks(), now + 10);
+    assert_eq!(cpu.register(7), Some(19));
+    assert_eq!(cpu.register(8), Some(3));
+    assert_eq!(cpu.register(10), Some(21));
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(generated.state_digest(), reference.state_digest());
+    assert_eq!(generated.state_digest(), ir.state_digest());
 }
 
 const LEAF_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 32);
