@@ -60,7 +60,9 @@ cartridge saves. SDL desktop and Kotlin Android diagnostics remain available.
 See the [frontend plan](FRONTEND.md#delivery-through-existing-work-packages) for
 the remaining player, Android and packaging work and the
 [qualification record](TESTING.md#frontend-integration-qualification) for the
-tested scope. Optional library, achievements and online play remain M6 work.
+tested scope. Optional library,
+[RetroAchievements (M6-26)](https://github.com/boburning/pinch64/issues/973)
+and online play remain M6 work.
 
 The [December 11 assessment](audits/2026-12-11-architecture.md) adds current
 implementation evidence after the historical baseline below. Headless and SDL
@@ -212,8 +214,8 @@ adding community submission infrastructure. Order adoption by evidence and
 available maintenance ownership, without bundling these into a new release gate.
 
 **Subsequent enhancements.** Stage richer presentation (M6-20), scoped game
-enhancements and cheats (M6-25), deterministic user tooling (M6-21) and
-developer/homebrew workflows (M6-22) independently.
+enhancements and cheats (M6-25), RetroAchievements (M6-26), deterministic
+user tooling (M6-21) and developer/homebrew workflows (M6-22) independently.
 Run early diagnostic or source-research slices through current owners when they
 help M2/M3. Gate user-facing features on the named restore, device, renderer,
 host and distribution evidence for their actual use.
@@ -271,6 +273,6 @@ declared PC desktop/libretro path and the existing milestone scope.
 | Defer | Automatic patch stacking, IPS/UPS/xdelta, broad texture-pack compatibility and native mod ABI | M6-19's exact-base pilot and M6-20's scoped pack workflow come first. Each added format/pack needs demand, bounded parsing and provenance. M6-25 owns scoped enhancement/cheat delivery; broad catalogs remain deferred. Native-port plugins belong to the separate runtime discussion. |
 | Evaluate later | HDR, VRR certification, encoder/streaming suite and interpolation | M6-20 qualifies native cadence, display recovery and capture first; prefer existing capture tools. Evaluate advanced presentation by visual, latency and guest-behavior evidence. Scoped game-specific widescreen/FPS pilots are planned in M6-25, separate from interpolation. |
 | Defer | Universal movies, cross-version deterministic guarantees, arbitrary remote scripting, TAS editor and hardware playback | Confirm deterministic observation and restore, establish a small movie scope and validate input-poll correspondence on actual hardware. Revisit after verified community use and agreed integrity rules. |
-| Defer | Standalone RetroAchievements, managed online services, all package channels or platforms | Qualify supported libretro paths first for achievements. Respect the multiplayer decision for online delivery. Use official package channels only with a qualified build, support owner and sustainable obligations. |
+| Defer | Standalone RetroAchievements, managed online services, all package channels or platforms | [M6-26](https://github.com/boburning/pinch64/issues/973) qualifies supported libretro paths first for achievements, with standalone as a later optional stage. Respect the multiplayer decision for online delivery. Use official package channels only with a qualified build, support owner and sustainable obligations. |
 | Defer | Additional complete product frontends or replacement of the revised D13 choice | Implement the scoped Qt integration first. Reconsider Slint or a platform-specific alternative only against a concrete rendering, lifecycle, access or sustainable-build limitation and representative evidence. Do not maintain parallel product shells. [Decision checkpoint](FRONTEND.md#decision-checkpoint). |
 | Unsupported | Per-title default fidelity workarounds, automatic native code imports or external executable plugins | Diagnose hardware behavior and use qualified fallback. Local D21 compilation can use verified descriptive hints within the existing pipeline. Behavior-changing enhancements require a separate decision and reproducible scope. |
