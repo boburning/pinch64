@@ -1956,6 +1956,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(accessory->isEnabled());
     QTRY_COMPARE(accessory->property("currentValue").toInt(), int(PlayerModel::ControllerPak));
 
+    // Port 4 can inherit its profile card again for the close-during-open case.
+    QVERIFY(damaged.remove());
     player.openGame(fixture);
     // Close immediately after requesting a real open. The normal close
     // handler must wait for open and any necessary save-aware return.
