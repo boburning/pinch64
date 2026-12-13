@@ -1,71 +1,106 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//! RSP vector unit state and computational instructions.
+//!
+//! Registers and accumulator slices keep their eight halfword lanes as host
+//! integers, lane 0 first, so lane arithmetic compiles to host vector code.
+//! Byte-addressed transfers, the state hash and snapshots use the guest's
+//! big-endian byte order: lane `n` holds bytes `2n` (high) and `2n + 1`.
+
 use crate::{rsp_divider::Divider, sp_memory::SpLocalMemory};
 use sha2::{Digest, Sha256};
 
+/// Eight halfword lanes, lane 0 first.
+type Lanes = [u16; 8];
+
 #[inline]
-fn signed_lanes(bytes: &[u8; 16]) -> [i16; 8] {
+fn lane_bytes(lanes: &Lanes) -> [u8; 16] {
+    lanes
+        .map(u16::to_be_bytes)
+        .as_flattened()
+        .try_into()
+        .expect("sixteen vector bytes")
+}
+
+#[inline]
+fn bytes_lanes(bytes: &[u8; 16]) -> Lanes {
     let (pairs, []) = bytes.as_chunks::<2>() else {
         unreachable!("a vector contains eight halfwords")
     };
     let pairs: &[[u8; 2]; 8] = pairs.try_into().expect("eight lanes");
-    pairs.map(i16::from_be_bytes)
+    pairs.map(u16::from_be_bytes)
 }
 
 #[inline]
-fn vector_from_lanes(lanes: [i16; 8]) -> [u8; 16] {
+fn signed(lanes: &Lanes) -> [i16; 8] {
+    lanes.map(|lane| lane as i16)
+}
+
+/// One bit per lane, lane 0 in bit 0.
+#[inline]
+fn mask(lanes: [bool; 8]) -> u16 {
     lanes
-        .map(i16::to_be_bytes)
-        .as_flattened()
-        .try_into()
-        .expect("sixteen vector bytes")
+        .iter()
+        .enumerate()
+        .fold(0, |bits, (lane, &set)| bits | u16::from(set) << lane)
+}
+
+#[inline]
+fn saturate(value: i32) -> u16 {
+    value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16
+}
+
+/// The vector registers and accumulator slices as the guest's bytes.
+mod guest_bytes {
+    use super::{Lanes, bytes_lanes, lane_bytes};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer, const N: usize>(
+        vectors: &[Lanes; N],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        [[u8; 16]; N]: Serialize,
+    {
+        vectors
+            .map(|lanes| lane_bytes(&lanes))
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>, const N: usize>(
+        deserializer: D,
+    ) -> Result<[Lanes; N], D::Error>
+    where
+        [[u8; 16]; N]: Deserialize<'de>,
+    {
+        Ok(<[[u8; 16]; N]>::deserialize(deserializer)?.map(|bytes| bytes_lanes(&bytes)))
+    }
 }
 
 #[inline(never)]
 fn accumulate_high_product(
     left: [i16; 8],
     right: [i16; 8],
-    high: &mut [u8; 16],
-    middle: &mut [u8; 16],
-) -> [u8; 16] {
-    let prior_high = signed_lanes(high);
-    let prior_middle = signed_lanes(middle);
+    high: &mut Lanes,
+    middle: &mut Lanes,
+) -> Lanes {
     let upper: [i32; 8] = std::array::from_fn(|lane| {
-        let prior = (i32::from(prior_high[lane]) << 16) | i32::from(prior_middle[lane] as u16);
+        let prior = (i32::from(high[lane] as i16) << 16) | i32::from(middle[lane]);
         let product = i32::from(left[lane]) * i32::from(right[lane]);
         prior.wrapping_add(product)
     });
-    *high = vector_from_lanes(upper.map(|lane| (lane >> 16) as i16));
-    *middle = vector_from_lanes(upper.map(|lane| lane as i16));
-    vector_from_lanes(upper.map(|lane| lane.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16))
-}
-
-struct ElementSelector {
-    lane_mask: usize,
-    element_bits: usize,
-}
-
-impl ElementSelector {
-    fn new(element: usize) -> Self {
-        // Each routed bit comes from either the lane or the element field.
-        // Lane 0 gives the fixed bits. Lane 7 sets every lane-dependent bit.
-        let element_bits = VectorUnit::source_lane(element, 0);
-        Self {
-            lane_mask: VectorUnit::source_lane(element, 7) ^ element_bits,
-            element_bits,
-        }
-    }
-
-    fn lane(&self, lane: usize) -> usize {
-        (lane & self.lane_mask) | self.element_bits
-    }
+    *high = upper.map(|lane| (lane >> 16) as u16);
+    *middle = upper.map(|lane| lane as u16);
+    upper.map(saturate)
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct VectorUnit {
-    registers: [[u8; 16]; 32],
+    #[serde(with = "guest_bytes")]
+    registers: [Lanes; 32],
     // High, middle, then low accumulator slices, each in vector lane order.
-    accumulator: [[u8; 16]; 3],
+    #[serde(with = "guest_bytes")]
+    accumulator: [Lanes; 3],
     vco: u16,
     vcc: u16,
     vce: u8,
@@ -90,18 +125,23 @@ impl VectorUnit {
         }
     }
 
+    fn bytes(&self, register: usize) -> [u8; 16] {
+        lane_bytes(&self.registers[register])
+    }
+
     pub(crate) fn read_scalar(&self, register: usize, byte: usize) -> u32 {
-        let vector = &self.registers[register];
+        let vector = self.bytes(register);
         i16::from_be_bytes([vector[byte], vector[(byte + 1) & 15]]) as i32 as u32
     }
 
     pub(crate) fn write_scalar(&mut self, register: usize, byte: usize, value: u32) {
-        let vector = &mut self.registers[register];
+        let mut vector = self.bytes(register);
         let [high, low] = (value as u16).to_be_bytes();
         vector[byte] = high;
         if byte < 15 {
             vector[byte + 1] = low;
         }
+        self.registers[register] = bytes_lanes(&vector);
     }
 
     pub(crate) fn load_bytes(
@@ -113,12 +153,11 @@ impl VectorUnit {
         width: usize,
     ) {
         let count = width.min(16 - first);
-        for (index, byte) in self.registers[register][first..first + count]
-            .iter_mut()
-            .enumerate()
-        {
+        let mut vector = self.bytes(register);
+        for (index, byte) in vector[first..first + count].iter_mut().enumerate() {
             *byte = memory.read_dmem::<1>(address.wrapping_add(index as u32))[0];
         }
+        self.registers[register] = bytes_lanes(&vector);
     }
 
     pub(crate) fn store_bytes(
@@ -129,11 +168,10 @@ impl VectorUnit {
         address: u32,
         width: usize,
     ) {
-        let vector = &self.registers[register];
+        let vector = self.bytes(register);
         let bytes: [u8; 16] = std::array::from_fn(|index| vector[(first + index) & 15]);
         memory.write_dmem(address, &bytes[..width]);
     }
-
     pub(crate) fn load_quad(
         &mut self,
         memory: &SpLocalMemory,
@@ -181,13 +219,11 @@ impl VectorUnit {
         let offset = (address as usize & 7).wrapping_sub(element);
         let shift = if subtype == 6 { 8 } else { 7 };
         let stride = if subtype == 8 { 2 } else { 1 };
-        for lane in 0..8 {
+        self.registers[register] = std::array::from_fn(|lane| {
             let index = (offset.wrapping_add(lane * stride) & 15) as u32;
             let [value] = memory.read_dmem(start.wrapping_add(index));
-            let byte = 2 * lane;
-            self.registers[register][byte..byte + 2]
-                .copy_from_slice(&(u16::from(value) << shift).to_be_bytes());
-        }
+            u16::from(value) << shift
+        });
     }
 
     pub(crate) fn store_packed(
@@ -201,10 +237,8 @@ impl VectorUnit {
         let vector = &self.registers[register];
         let bytes: [u8; 8] = std::array::from_fn(|index| {
             let selected = (element + index) & 15;
-            let byte = 2 * (selected & 7);
-            let lane = u16::from_be_bytes([vector[byte], vector[byte + 1]]);
             let shift = 8 - usize::from(shift_by_seven ^ (selected >= 8));
-            (lane >> shift) as u8
+            (vector[selected & 7] >> shift) as u8
         });
         memory.write_dmem(address, &bytes);
     }
@@ -216,7 +250,7 @@ impl VectorUnit {
         element: usize,
         address: u32,
     ) {
-        let vector = &self.registers[register];
+        let vector = self.bytes(register);
         let start = address & !7;
         let offset = address & 7;
         for lane in 0..8 {
@@ -250,7 +284,9 @@ impl VectorUnit {
                 .copy_from_slice(&(u16::from(window[index]) << 7).to_be_bytes());
         }
         let end = (element + 8).min(16);
-        self.registers[register][element..end].copy_from_slice(&unpacked[element..end]);
+        let mut vector = self.bytes(register);
+        vector[element..end].copy_from_slice(&unpacked[element..end]);
+        self.registers[register] = bytes_lanes(&vector);
     }
 
     pub(crate) fn store_fractional(
@@ -276,9 +312,7 @@ impl VectorUnit {
         for index in 0..4 {
             let value = first_lane.map_or(0, |first| {
                 let lane = (first & 4) | ((first + index) & 3);
-                let byte = 2 * lane;
-                let pair = u16::from_be_bytes([vector[byte], vector[byte + 1]]);
-                (pair >> 7) as u8
+                (vector[lane] >> 7) as u8
             });
             let destination = (offset + 4 * index as u32) & 15;
             memory.write_dmem(start.wrapping_add(destination), &[value]);
@@ -295,10 +329,9 @@ impl VectorUnit {
         let register_group = register & !7;
         let window = memory.read_dmem::<16>(address & !7);
         let offset = element + (address as usize & 8);
-        for lane in 0..8 {
+        for (lane, byte) in (0..8).zip((0..16).step_by(2)) {
             let target = register_group + ((element / 2 + lane) & 7);
-            let byte = 2 * lane;
-            self.registers[target][byte..byte + 2].copy_from_slice(&[
+            self.registers[target][lane] = u16::from_be_bytes([
                 window[(offset + byte) & 15],
                 window[(offset + byte + 1) & 15],
             ]);
@@ -318,11 +351,11 @@ impl VectorUnit {
         let address_offset = lane_offset + (address as usize & 7);
         let mut window = [0; 16];
         for index in 0..8 {
-            let source = &self.registers[register_group + index];
-            let byte = (lane_offset + 2 * index) & 15;
+            let [high, low] =
+                self.registers[register_group + index][(lane_offset / 2 + index) & 7].to_be_bytes();
             let destination = (address_offset + 2 * index) & 15;
-            window[destination] = source[byte];
-            window[(destination + 1) & 15] = source[byte + 1];
+            window[destination] = high;
+            window[(destination + 1) & 15] = low;
         }
         memory.write_dmem(address & !7, &window);
     }
@@ -355,52 +388,42 @@ impl VectorUnit {
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x12 | 0x16..=0x1c | 0x1e | 0x1f | 0x2e | 0x2f | 0x38..=0x3e => {
                 self.write_low_sum(element, vs, vt);
-                [0; 16]
+                [0; 8]
             }
             0x13 => self.apply_sign(element, vs, vt),
             0x1d => match element {
                 8..=10 => self.accumulator[element - 8],
-                _ => [0; 16],
+                _ => [0; 8],
             },
             0x20..=0x23 | 0x27 => self.select(function, element, vs, vt),
             0x24 => self.clip_low(element, vs, vt),
             0x25 | 0x26 => self.clip_signed(element, vs, vt, function == 0x25),
             0x28..=0x2d => {
-                let left = &self.registers[vs];
-                let right = &self.registers[vt];
-                let result = std::array::from_fn(|byte| {
-                    let selected_lane = Self::source_lane(element, byte / 2);
-                    let a = left[byte];
-                    let b = right[2 * selected_lane + byte % 2];
-                    match function {
-                        0x28 => a & b,
-                        0x29 => !(a & b),
-                        0x2a => a | b,
-                        0x2b => !(a | b),
-                        0x2c => a ^ b,
-                        0x2d => !(a ^ b),
-                        _ => unreachable!("qualified vector boolean function"),
-                    }
+                let a = self.registers[vs];
+                let b = self.routed(vt, element);
+                let result = std::array::from_fn(|lane| match function {
+                    0x28 => a[lane] & b[lane],
+                    0x29 => !(a[lane] & b[lane]),
+                    0x2a => a[lane] | b[lane],
+                    0x2b => !(a[lane] | b[lane]),
+                    0x2c => a[lane] ^ b[lane],
+                    0x2d => !(a[lane] ^ b[lane]),
+                    _ => unreachable!("qualified vector boolean function"),
                 });
                 self.accumulator[2] = result;
                 result
             }
             0x30..=0x36 => {
-                let source = &self.registers[vt];
-                let routed: [u8; 16] = std::array::from_fn(|byte| {
-                    source[2 * Self::source_lane(element, byte / 2) + byte % 2]
-                });
-                let byte = 2 * (vs & 7);
+                let routed = self.routed(vt, element);
+                let lane = vs & 7;
                 let mut result = self.registers[vd];
-                if function == 0x33 {
-                    result[byte..byte + 2].copy_from_slice(&routed[byte..byte + 2]);
+                result[lane] = if function == 0x33 {
+                    routed[lane]
                 } else {
                     // The scalar operand uses the raw lane selector. ACC_LO uses routing.
-                    let scalar = 2 * (element & 7);
-                    let operand = u16::from_be_bytes([source[scalar], source[scalar + 1]]);
-                    let output = self.divider.execute(function, operand);
-                    result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
-                }
+                    let operand = self.registers[vt][element & 7];
+                    self.divider.execute(function, operand)
+                };
                 self.accumulator[2] = routed;
                 result
             }
@@ -420,46 +443,39 @@ impl VectorUnit {
         }
     }
 
-    fn write_low_sum(&mut self, element: usize, vs: usize, vt: usize) {
-        let left = &self.registers[vs];
-        let right = &self.registers[vt];
-        for lane in 0..8 {
-            let byte = 2 * lane;
-            let selected = 2 * Self::source_lane(element, lane);
-            let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
-            let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
-            self.accumulator[2][byte..byte + 2].copy_from_slice(&a.wrapping_add(b).to_be_bytes());
+    /// VT's lanes as the element field routes them to each lane.
+    #[inline(always)]
+    fn routed(&self, vt: usize, element: usize) -> Lanes {
+        let source = &self.registers[vt];
+        match element {
+            0 | 1 => *source,
+            8..=15 => [source[element & 7]; 8],
+            _ => std::array::from_fn(|lane| source[Self::source_lane(element, lane)]),
         }
     }
 
-    fn multiply_fraction(
-        &mut self,
-        function: u32,
-        element: usize,
-        vs: usize,
-        vt: usize,
-    ) -> [u8; 16] {
+    fn write_low_sum(&mut self, element: usize, vs: usize, vt: usize) {
+        let a = self.registers[vs];
+        let b = self.routed(vt, element);
+        self.accumulator[2] = std::array::from_fn(|lane| a[lane].wrapping_add(b[lane]));
+    }
+
+    fn multiply_fraction(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> Lanes {
         let accumulate = function & 8 != 0;
         let unsigned_result = function & 1 != 0;
-        let left = signed_lanes(&self.registers[vs]);
-        let right = signed_lanes(&self.registers[vt]);
-        let selector = ElementSelector::new(element);
-        let right = if element < 2 {
-            right
-        } else {
-            std::array::from_fn(|lane| right[selector.lane(lane)])
-        };
-        let [high, middle, low] = self.accumulator.map(|slice| signed_lanes(&slice));
+        let left = signed(&self.registers[vs]);
+        let right = signed(&self.routed(vt, element));
+        let [high, middle, low] = self.accumulator;
         let mut next_low = [0; 8];
         let upper: [i32; 8] = std::array::from_fn(|lane| {
             let product = i32::from(left[lane]) * i32::from(right[lane]);
             // Split before doubling: (-32768)^2 * 2 would overflow i32.
             // VMULF/U round once. VMACF/U keep the prior low slice instead.
-            let initial = if accumulate { low[lane] as u16 } else { 0x8000 };
+            let initial = if accumulate { low[lane] } else { 0x8000 };
             let (sum, carry) = initial.overflowing_add((product as u16) << 1);
-            next_low[lane] = sum as i16;
+            next_low[lane] = sum;
             let prior = if accumulate {
-                (i32::from(high[lane]) << 16) | i32::from(middle[lane] as u16)
+                (i32::from(high[lane] as i16) << 16) | i32::from(middle[lane])
             } else {
                 0
             };
@@ -467,37 +483,33 @@ impl VectorUnit {
             prior.wrapping_add((product >> 15) + i32::from(carry))
         });
         self.accumulator = [
-            vector_from_lanes(upper.map(|lane| (lane >> 16) as i16)),
-            vector_from_lanes(upper.map(|lane| lane as i16)),
-            vector_from_lanes(next_low),
+            upper.map(|lane| (lane >> 16) as u16),
+            upper.map(|lane| lane as u16),
+            next_low,
         ];
-        vector_from_lanes(upper.map(|lane| {
+        upper.map(|lane| {
             if unsigned_result {
                 match lane {
                     ..0 => 0,
-                    0..=0x7fff => lane as i16,
-                    _ => -1,
+                    0..=0x7fff => lane as u16,
+                    _ => u16::MAX,
                 }
             } else {
-                lane.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+                saturate(lane)
             }
-        }))
+        })
     }
 
-    fn quantize(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {
-        let left = &self.registers[vs];
-        let right = &self.registers[vt];
-        let mut result = [0; 16];
+    fn quantize(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> Lanes {
+        let left = signed(&self.registers[vs]);
+        let right = signed(&self.routed(vt, element));
+        let mut result = [0; 8];
         for lane in 0..8 {
-            let byte = 2 * lane;
             let accumulator = if function == 0x03 {
-                let selected = 2 * Self::source_lane(element, lane);
-                let a = i64::from(i16::from_be_bytes([left[byte], left[byte + 1]]));
-                let b = i64::from(i16::from_be_bytes([right[selected], right[selected + 1]]));
-                let product = a * b;
+                let product = i64::from(left[lane]) * i64::from(right[lane]);
                 (product + 31 * i64::from(product < 0)) << 16
             } else {
-                let prior = Self::read_accumulator_lane(&self.accumulator, byte);
+                let prior = Self::read_accumulator_lane(&self.accumulator, lane);
                 // If bit 21 is clear, move the upper part toward zero by 32.
                 // Positive values below 64 already occupy the zero bin.
                 let adjustment = if prior & (1 << 21) != 0 {
@@ -511,9 +523,9 @@ impl VectorUnit {
                 };
                 prior + adjustment
             };
-            Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
+            Self::write_accumulator_lane(&mut self.accumulator, lane, accumulator);
             let output = (accumulator >> 17).clamp(i64::from(i16::MIN), i64::from(i16::MAX));
-            result[byte..byte + 2].copy_from_slice(&(output as u16 & 0xfff0).to_be_bytes());
+            result[lane] = output as u16 & 0xfff0;
         }
         result
     }
@@ -524,52 +536,53 @@ impl VectorUnit {
         element: usize,
         vs: usize,
         vt: usize,
-    ) -> [u8; 16] {
-        let format = function & 7;
-        let selector = ElementSelector::new(element);
-        let left = &self.registers[vs];
-        let right = &self.registers[vt];
-        let mut result = [0; 16];
-        for lane in 0..8 {
-            let byte = 2 * lane;
-            let selected = 2 * selector.lane(lane);
-            let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
-            let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
-            let product = match format {
-                0x04 => (i64::from(a) * i64::from(b)) >> 16,
-                0x05 => i64::from(a as i16) * i64::from(b),
-                0x06 => i64::from(a) * i64::from(b as i16),
-                _ => unreachable!("qualified vector partial product"),
-            };
-            if !ACCUMULATE {
-                Self::write_accumulator_lane(&mut self.accumulator, byte, product);
-                continue;
+    ) -> Lanes {
+        let left = self.registers[vs];
+        let right = self.routed(vt, element);
+        // Each partial product enters the 48-bit accumulator at bit 0.
+        let product: [i32; 8] = match function & 7 {
+            // VMUDL/VMADL: the upper half of an unsigned product.
+            0x04 => std::array::from_fn(|lane| {
+                ((u32::from(left[lane]) * u32::from(right[lane])) >> 16) as i32
+            }),
+            // VMUDM/VMADM and VMUDN/VMADN multiply a signed halfword by an
+            // unsigned one, so the product fits i32.
+            0x05 => {
+                std::array::from_fn(|lane| i32::from(left[lane] as i16) * i32::from(right[lane]))
             }
-            let prior = Self::read_accumulator_lane(&self.accumulator, byte);
-            let accumulator = Self::wrap_accumulator(prior + product);
-            let middle = accumulator >> 16;
-            let output = if matches!(format, 0x04 | 0x06) {
-                // The low slice is valid when the high slice sign extends the middle.
-                if middle < i64::from(i16::MIN) {
-                    0
-                } else if middle > i64::from(i16::MAX) {
-                    u16::MAX
-                } else {
-                    accumulator as u16
-                }
-            } else {
-                middle.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16
-            };
-            Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
-            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+            0x06 => {
+                std::array::from_fn(|lane| i32::from(left[lane]) * i32::from(right[lane] as i16))
+            }
+            _ => unreachable!("qualified vector partial product"),
+        };
+        let [high, middle, low] = &mut self.accumulator;
+        if !ACCUMULATE {
+            // No saturation can change these slices.
+            *high = product.map(|lane| (lane >> 31) as u16);
+            *middle = product.map(|lane| (lane >> 16) as u16);
+            *low = product.map(|lane| lane as u16);
+            return if function & 7 == 0x05 { *middle } else { *low };
         }
-        if ACCUMULATE {
-            result
+        let mut next_low = [0; 8];
+        // The upper 32 bits of the 48-bit sum, wrapped.
+        let upper: [i32; 8] = std::array::from_fn(|lane| {
+            let (sum, carry) = low[lane].overflowing_add(product[lane] as u16);
+            next_low[lane] = sum;
+            let prior = (i32::from(high[lane] as i16) << 16) | i32::from(middle[lane]);
+            prior.wrapping_add((product[lane] >> 16) + i32::from(carry))
+        });
+        *high = upper.map(|lane| (lane >> 16) as u16);
+        *middle = upper.map(|lane| lane as u16);
+        *low = next_low;
+        if function & 7 == 0x05 {
+            upper.map(saturate)
         } else {
-            // VMUDL keeps only the upper half of an unsigned product.
-            // VMUDM/N multiply a signed halfword by an unsigned one, so
-            // the product fits i32. No saturation can change these slices.
-            self.accumulator[if format == 0x05 { 1 } else { 2 }]
+            // The low slice is valid when the high slice sign extends the middle.
+            std::array::from_fn(|lane| match upper[lane] {
+                ..-0x8000 => 0,
+                0x8000.. => u16::MAX,
+                _ => next_low[lane],
+            })
         }
     }
 
@@ -578,75 +591,37 @@ impl VectorUnit {
         element: usize,
         vs: usize,
         vt: usize,
-    ) -> [u8; 16] {
-        let left = &self.registers[vs];
-        let right = &self.registers[vt];
+    ) -> Lanes {
+        let left = signed(&self.registers[vs]);
+        let right = signed(&self.routed(vt, element));
         let [high, middle, low] = &mut self.accumulator;
-        if ACCUMULATE && !(2..8).contains(&element) {
-            let right = if element < 2 {
-                signed_lanes(right)
-            } else {
-                let byte = 2 * (element & 7);
-                [i16::from_be_bytes([right[byte], right[byte + 1]]); 8]
-            };
-            return accumulate_high_product(signed_lanes(left), right, high, middle);
+        if ACCUMULATE {
+            return accumulate_high_product(left, right, high, middle);
         }
-        let selector = ElementSelector::new(element);
-        let mut result = [0; 16];
-        if !ACCUMULATE {
-            *low = [0; 16];
-        }
-        for lane in 0..8 {
-            let byte = 2 * lane;
-            let selected = 2 * selector.lane(lane);
-            let a = i16::from_be_bytes([left[byte], left[byte + 1]]);
-            let b = i16::from_be_bytes([right[selected], right[selected + 1]]);
-            let product = i32::from(a) * i32::from(b);
-            // The product starts at bit 16, so it cannot carry out of ACC_LO.
-            let upper = if ACCUMULATE {
-                let prior = i32::from_be_bytes([
-                    high[byte],
-                    high[byte + 1],
-                    middle[byte],
-                    middle[byte + 1],
-                ]);
-                prior.wrapping_add(product)
-            } else {
-                product
-            };
-            let [hi0, hi1, mi0, mi1] = upper.to_be_bytes();
-            high[byte..byte + 2].copy_from_slice(&[hi0, hi1]);
-            middle[byte..byte + 2].copy_from_slice(&[mi0, mi1]);
-            let output = upper.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
-        }
-        result
+        // The product starts at bit 16, so it cannot carry out of ACC_LO.
+        let upper: [i32; 8] =
+            std::array::from_fn(|lane| i32::from(left[lane]) * i32::from(right[lane]));
+        *high = upper.map(|lane| (lane >> 16) as u16);
+        *middle = upper.map(|lane| lane as u16);
+        *low = [0; 8];
+        upper.map(saturate)
     }
 
-    fn round_accumulator(
-        &mut self,
-        negative: bool,
-        element: usize,
-        vs: usize,
-        vt: usize,
-    ) -> [u8; 16] {
-        let source = &self.registers[vt];
+    fn round_accumulator(&mut self, negative: bool, element: usize, vs: usize, vt: usize) -> Lanes {
+        let source = signed(&self.routed(vt, element));
         // The encoded VS field selects a shift without reading a register.
         let shift = (vs & 1) * 16;
-        let mut result = [0; 16];
+        let mut result = [0; 8];
         for lane in 0..8 {
-            let byte = 2 * lane;
-            let prior = Self::read_accumulator_lane(&self.accumulator, byte);
+            let prior = Self::read_accumulator_lane(&self.accumulator, lane);
             let accumulator = if (prior < 0) == negative {
-                let selected = 2 * Self::source_lane(element, lane);
-                let operand = i16::from_be_bytes([source[selected], source[selected + 1]]);
-                Self::wrap_accumulator(prior + (i64::from(operand) << shift))
+                Self::wrap_accumulator(prior + (i64::from(source[lane]) << shift))
             } else {
                 prior
             };
-            Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
-            let output = (accumulator >> 16).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16;
-            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+            Self::write_accumulator_lane(&mut self.accumulator, lane, accumulator);
+            result[lane] =
+                (accumulator >> 16).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16;
         }
         result
     }
@@ -656,136 +631,103 @@ impl VectorUnit {
         (value << 16) >> 16
     }
 
-    fn read_accumulator_lane(accumulator: &[[u8; 16]; 3], byte: usize) -> i64 {
+    fn read_accumulator_lane(accumulator: &[Lanes; 3], lane: usize) -> i64 {
         let [high, middle, low] = accumulator;
-        i64::from_be_bytes([
-            high[byte],
-            high[byte + 1],
-            middle[byte],
-            middle[byte + 1],
-            low[byte],
-            low[byte + 1],
-            0,
-            0,
-        ]) >> 16
+        (i64::from(high[lane] as i16) << 32)
+            | (i64::from(middle[lane]) << 16)
+            | i64::from(low[lane])
     }
 
-    fn write_accumulator_lane(accumulator: &mut [[u8; 16]; 3], byte: usize, lane: i64) {
-        let [_, _, hi0, hi1, mid0, mid1, lo0, lo1] = lane.to_be_bytes();
-        accumulator[0][byte..byte + 2].copy_from_slice(&[hi0, hi1]);
-        accumulator[1][byte..byte + 2].copy_from_slice(&[mid0, mid1]);
-        accumulator[2][byte..byte + 2].copy_from_slice(&[lo0, lo1]);
+    fn write_accumulator_lane(accumulator: &mut [Lanes; 3], lane: usize, value: i64) {
+        accumulator[0][lane] = (value >> 32) as u16;
+        accumulator[1][lane] = (value >> 16) as u16;
+        accumulator[2][lane] = value as u16;
     }
 
-    fn add_sub(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {
-        let left = &self.registers[vs];
-        let right = &self.registers[vt];
-        let incoming = self.vco;
-        let mut outgoing = 0;
-        let mut accumulator = [0; 16];
-        let mut result = [0; 16];
-        for lane in 0..8 {
-            let byte = 2 * lane;
-            let selected = 2 * Self::source_lane(element, lane);
-            let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
-            let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
-            let (raw, output) = match function {
-                0x14 => {
-                    let (sum, carry) = a.overflowing_add(b);
-                    outgoing |= u16::from(carry) << lane;
-                    (sum, sum)
-                }
-                0x15 => {
-                    let (difference, borrow) = a.overflowing_sub(b);
-                    outgoing |= u16::from(borrow) << lane;
-                    outgoing |= u16::from(difference != 0) << (lane + 8);
-                    (difference, difference)
-                }
-                0x10 | 0x11 => {
-                    let a = i32::from(a as i16);
-                    let b = i32::from(b as i16);
+    fn add_sub(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> Lanes {
+        let left = self.registers[vs];
+        let right = self.routed(vt, element);
+        let (raw, result, outgoing) = match function {
+            0x14 => {
+                // VADDC
+                let sum: Lanes = std::array::from_fn(|lane| left[lane].wrapping_add(right[lane]));
+                let carry = mask(std::array::from_fn(|lane| sum[lane] < left[lane]));
+                (sum, sum, carry)
+            }
+            0x15 => {
+                // VSUBC
+                let difference: Lanes =
+                    std::array::from_fn(|lane| left[lane].wrapping_sub(right[lane]));
+                let borrow = mask(std::array::from_fn(|lane| left[lane] < right[lane]));
+                let nonzero = mask(std::array::from_fn(|lane| difference[lane] != 0));
+                (difference, difference, borrow | nonzero << 8)
+            }
+            0x10 | 0x11 => {
+                // VADD and VSUB consume VCO's low carry bits.
+                let incoming = self.vco;
+                let wide: [i32; 8] = std::array::from_fn(|lane| {
+                    let a = i32::from(left[lane] as i16);
+                    let b = i32::from(right[lane] as i16);
                     let carry_or_borrow = i32::from((incoming >> lane) & 1);
-                    let wide = if function == 0x10 {
+                    if function == 0x10 {
                         a + b + carry_or_borrow
                     } else {
                         a - b - carry_or_borrow
-                    };
-                    (
-                        wide as u16,
-                        wide.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16,
-                    )
-                }
-                _ => unreachable!("qualified vector add or subtract function"),
-            };
-            accumulator[byte..byte + 2].copy_from_slice(&raw.to_be_bytes());
-            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
-        }
+                    }
+                });
+                (wide.map(|lane| lane as u16), wide.map(saturate), 0)
+            }
+            _ => unreachable!("qualified vector add or subtract function"),
+        };
         self.vco = outgoing;
-        self.accumulator[2] = accumulator;
+        self.accumulator[2] = raw;
         result
     }
 
-    fn apply_sign(&mut self, element: usize, vs: usize, vt: usize) -> [u8; 16] {
-        let signs = &self.registers[vs];
-        let values = &self.registers[vt];
-        let mut result = [0; 16];
-        let mut accumulator = [0; 16];
-        for lane in 0..8 {
-            let byte = 2 * lane;
-            let selected = 2 * Self::source_lane(element, lane);
-            let a = i32::from(i16::from_be_bytes([signs[byte], signs[byte + 1]]));
-            let b = i32::from(i16::from_be_bytes([values[selected], values[selected + 1]]));
-            let raw = a.signum() * b;
-            let output = raw.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16;
-            accumulator[byte..byte + 2].copy_from_slice(&(raw as u16).to_be_bytes());
-            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
-        }
-        self.accumulator[2] = accumulator;
-        result
+    fn apply_sign(&mut self, element: usize, vs: usize, vt: usize) -> Lanes {
+        let signs = signed(&self.registers[vs]);
+        let values = signed(&self.routed(vt, element));
+        let raw: [i32; 8] =
+            std::array::from_fn(|lane| i32::from(signs[lane].signum()) * i32::from(values[lane]));
+        self.accumulator[2] = raw.map(|lane| lane as u16);
+        raw.map(saturate)
     }
 
-    fn select(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {
-        let left = &self.registers[vs];
-        let right = &self.registers[vt];
-        let mut condition = 0;
-        let mut result = [0; 16];
-        for lane in 0..8 {
-            let byte = 2 * lane;
-            let selected = 2 * Self::source_lane(element, lane);
-            let a = i16::from_be_bytes([left[byte], left[byte + 1]]);
-            let b = i16::from_be_bytes([right[selected], right[selected + 1]]);
-            let high = self.vco & (1 << (lane + 8)) != 0;
-            let low = self.vco & (1 << lane) != 0;
-            let take_left = match function {
+    fn select(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> Lanes {
+        let left = signed(&self.registers[vs]);
+        let right = signed(&self.routed(vt, element));
+        let (vco, vcc) = (self.vco, self.vcc);
+        let flag = |bits: u16, lane: usize| bits & (1 << lane) != 0;
+        let take_left: [bool; 8] = std::array::from_fn(|lane| {
+            let (a, b) = (left[lane], right[lane]);
+            let high = flag(vco, lane + 8);
+            let low = flag(vco, lane);
+            match function {
                 0x20 => a < b || (a == b && high && low),    // VLT
                 0x21 => a == b && !high,                     // VEQ
                 0x22 => a != b || high,                      // VNE
                 0x23 => a > b || (a == b && !(high && low)), // VGE
-                0x27 => self.vcc & (1 << lane) != 0,         // VMRG
+                0x27 => flag(vcc, lane),                     // VMRG
                 _ => unreachable!("qualified vector comparison or merge"),
-            };
-            condition |= u16::from(take_left) << lane;
-            let value = if take_left { a } else { b };
-            result[byte..byte + 2].copy_from_slice(&value.to_be_bytes());
-        }
+            }
+        });
+        let result =
+            std::array::from_fn(|lane| if take_left[lane] { left[lane] } else { right[lane] } as u16);
         if function != 0x27 {
-            self.vcc = condition;
+            self.vcc = mask(take_left);
         }
         self.vco = 0;
         self.accumulator[2] = result;
         result
     }
 
-    fn clip_low(&mut self, element: usize, vs: usize, vt: usize) -> [u8; 16] {
-        let left = &self.registers[vs];
-        let right = &self.registers[vt];
+    fn clip_low(&mut self, element: usize, vs: usize, vt: usize) -> Lanes {
+        let left = self.registers[vs];
+        let right = self.routed(vt, element);
         let mut condition = self.vcc;
-        let mut result = [0; 16];
+        let mut result = [0; 8];
         for lane in 0..8 {
-            let byte = 2 * lane;
-            let selected = 2 * Self::source_lane(element, lane);
-            let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
-            let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
+            let (a, b) = (left[lane], right[lane]);
             let low_bit = 1u16 << lane;
             let high_bit = low_bit << 8;
             let opposite_sign = self.vco & low_bit != 0;
@@ -812,12 +754,11 @@ impl VectorUnit {
                     condition &= !condition_bit;
                 }
             }
-            let selected = if condition & condition_bit != 0 {
+            result[lane] = if condition & condition_bit != 0 {
                 limit
             } else {
                 a
             };
-            result[byte..byte + 2].copy_from_slice(&selected.to_be_bytes());
         }
         self.vcc = condition;
         self.vco = 0;
@@ -832,18 +773,15 @@ impl VectorUnit {
         vs: usize,
         vt: usize,
         twos_complement: bool,
-    ) -> [u8; 16] {
-        let left = &self.registers[vs];
-        let right = &self.registers[vt];
+    ) -> Lanes {
+        let left = signed(&self.registers[vs]);
+        let right = signed(&self.routed(vt, element));
         let mut condition = 0;
         let mut carry = 0;
         let mut extension = 0;
-        let mut result = [0; 16];
+        let mut result = [0; 8];
         for lane in 0..8 {
-            let byte = 2 * lane;
-            let selected = 2 * Self::source_lane(element, lane);
-            let a = i16::from_be_bytes([left[byte], left[byte + 1]]);
-            let b = i16::from_be_bytes([right[selected], right[selected + 1]]);
+            let (a, b) = (left[lane], right[lane]);
             let opposite_sign = (a ^ b) < 0;
             // A sum of opposite signs and a difference of equal signs fit in i16.
             let delta = if opposite_sign { a + b } else { a - b };
@@ -866,8 +804,7 @@ impl VectorUnit {
             }
 
             let accept_limit = if opposite_sign { low } else { high };
-            let selected = if accept_limit { limit } else { a };
-            result[byte..byte + 2].copy_from_slice(&selected.to_be_bytes());
+            result[lane] = if accept_limit { limit } else { a } as u16;
         }
         self.vcc = condition;
         self.vco = carry;
@@ -877,11 +814,8 @@ impl VectorUnit {
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
-        for vector in &self.registers {
-            hash.update(vector);
-        }
-        for slice in &self.accumulator {
-            hash.update(slice);
+        for vector in self.registers.iter().chain(&self.accumulator) {
+            hash.update(lane_bytes(vector));
         }
         hash.update(self.vco.to_be_bytes());
         hash.update(self.vcc.to_be_bytes());
@@ -893,41 +827,59 @@ impl VectorUnit {
 #[cfg(test)]
 mod tests {
     use super::VectorUnit;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn lanes_keep_guest_byte_order_in_transfers_snapshots_and_hashes() {
+        let mut vector = VectorUnit::default();
+        vector.registers[0] = [
+            0x0102, 0x0304, 0x0506, 0x0708, 0x090a, 0x0b0c, 0x0d0e, 0x0f10,
+        ];
+        // Lane 0 holds guest bytes 0 (high) and 1; byte 1 starts mid-lane.
+        assert_eq!(vector.read_scalar(0, 1), 0x0203);
+        assert_eq!(vector.read_scalar(0, 15), 0x1001);
+        let guest: Vec<u8> = (1..=16).collect();
+        let encoded = postcard::to_allocvec(&vector).unwrap();
+        assert_eq!(&encoded[..16], guest.as_slice());
+        let decoded: VectorUnit = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded.registers, vector.registers);
+        let mut hash = Sha256::default();
+        vector.hash_state(&mut hash);
+        let mut expected = Sha256::default();
+        expected.update(&guest);
+        expected.update([0; 16 * 34]);
+        expected.update([0; 5]);
+        vector.divider.hash_state(&mut expected);
+        assert_eq!(hash.finalize(), expected.finalize());
+    }
 
     #[test]
     fn high_product_accumulates_without_replacing_the_low_slice() {
         let mut vector = VectorUnit::default();
-        vector.registers[1] = [0xff; 16];
-        vector.registers[2] = [0xff; 16];
+        vector.registers[1] = [0xffff; 8];
+        vector.registers[2] = [0xffff; 8];
         // VMUDL seeds 0xfffe from the unsigned product 0xffff * 0xffff.
         assert!(vector.execute(0x4a02_0804));
         // VMADH accumulates (-1 * -1) into the upper slices.
         assert!(vector.execute(0x4a02_080f));
-        assert_eq!(vector.accumulator[0], [0; 16]);
-        assert_eq!(vector.accumulator[1], [0, 1].repeat(8).as_slice());
-        assert_eq!(vector.accumulator[2], [0xff, 0xfe].repeat(8).as_slice());
-        assert_eq!(vector.registers[0], [0, 1].repeat(8).as_slice());
+        assert_eq!(vector.accumulator[0], [0; 8]);
+        assert_eq!(vector.accumulator[1], [1; 8]);
+        assert_eq!(vector.accumulator[2], [0xfffe; 8]);
+        assert_eq!(vector.registers[0], [1; 8]);
         // VMUDH seeds the same upper slices and clears the previous low slice.
         assert!(vector.execute(0x4a02_0807));
-        assert_eq!(vector.accumulator[2], [0; 16]);
-        assert_eq!(vector.registers[0], [0, 1].repeat(8).as_slice());
+        assert_eq!(vector.accumulator[2], [0; 8]);
+        assert_eq!(vector.registers[0], [1; 8]);
     }
 
     #[test]
     fn high_product_direct_and_broadcast_wrap_saturate_and_preserve_low() {
-        let bytes = |lanes: [u16; 8]| -> [u8; 16] {
-            lanes
-                .map(u16::to_be_bytes)
-                .as_flattened()
-                .try_into()
-                .unwrap()
-        };
         let mut initial = VectorUnit::default();
-        initial.registers[1] = bytes([1, 0xfffd, 0x7fff, 0x8000, 4, 0xfffe, 0x7fff, 0x8000]);
-        initial.registers[2] = bytes([0xfffe, 7, 0x7fff, 0x8000, 0xfffb, 123, 0xff80, 127]);
-        initial.accumulator[0] = bytes([0, 0, 0x7fff, 0x7fff, 0x8000, 0x8000, 0xffff, 0]);
-        initial.accumulator[1] = bytes([0, 3, 0xffff, 0, 0, 2, 0xffff, 0]);
-        initial.accumulator[2] = [0xab, 0xcd].repeat(8).try_into().unwrap();
+        initial.registers[1] = [1, 0xfffd, 0x7fff, 0x8000, 4, 0xfffe, 0x7fff, 0x8000];
+        initial.registers[2] = [0xfffe, 7, 0x7fff, 0x8000, 0xfffb, 123, 0xff80, 127];
+        initial.accumulator[0] = [0, 0, 0x7fff, 0x7fff, 0x8000, 0x8000, 0xffff, 0];
+        initial.accumulator[1] = [0, 3, 0xffff, 0, 0, 2, 0xffff, 0];
+        initial.accumulator[2] = [0xabcd; 8];
 
         // VMADH rotates through the upper 32 bits of its 48-bit accumulator.
         // VD aliases VS in direct mode and VT in broadcast mode.
@@ -936,18 +888,18 @@ mod tests {
         assert_eq!(
             direct.accumulator,
             [
-                bytes([
+                [
                     0xffff, 0xffff, 0xbfff, 0xbfff, 0x7fff, 0x7fff, 0xffc0, 0xffc0
-                ]),
-                bytes([0xfffe, 0xffee, 0, 0, 0xffec, 0xff0c, 0x007f, 0x8000]),
+                ],
+                [0xfffe, 0xffee, 0, 0, 0xffec, 0xff0c, 0x007f, 0x8000],
                 initial.accumulator[2],
             ]
         );
         assert_eq!(
             direct.registers[1],
-            bytes([
+            [
                 0xfffe, 0xffee, 0x8000, 0x8000, 0x7fff, 0x7fff, 0x8000, 0x8000
-            ]),
+            ],
         );
 
         let mut broadcast = initial.clone();
@@ -955,16 +907,16 @@ mod tests {
         assert_eq!(
             broadcast.accumulator,
             [
-                bytes([0xffff, 0, 0x7fc0, 0x803f, 0x7fff, 0x8000, 0xffc0, 0x0040]),
-                bytes([0xff80, 0x0183, 0x007f, 0, 0xfe00, 0x0102, 0x007f, 0]),
+                [0xffff, 0, 0x7fc0, 0x803f, 0x7fff, 0x8000, 0xffc0, 0x0040],
+                [0xff80, 0x0183, 0x007f, 0, 0xfe00, 0x0102, 0x007f, 0],
                 initial.accumulator[2],
             ]
         );
         assert_eq!(
             broadcast.registers[2],
-            bytes([
+            [
                 0xff80, 0x0183, 0x7fff, 0x8000, 0x7fff, 0x8000, 0x8000, 0x7fff
-            ]),
+            ],
         );
     }
 }
