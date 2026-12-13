@@ -500,6 +500,16 @@ whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
 
+Use `--controller-polls` with `--input` or the default controller to see
+which requests sampled a connected pad. Each request, including `no_field`
+and `halted`, then has `polls` in port order 1–4. Each entry is `null` if
+there was no connected poll in that request. Otherwise it gives the latest
+poll's `guest_ticks` (RD64B issue time) and `bytes` (decimal reply bytes
+received by the PIF, excluding any timeout suffix). Earlier polls within
+the same request are omitted. A reply alone does not establish that the
+game read it from memory or acted on it. The flag leaves guest execution
+unchanged and the fields are absent by default.
+
 To investigate a dark or frozen scanout, add `--vi-memory LENGTH` (a positive
 byte count in decimal or `0x` hex). For example, `--vi-memory 307200` follows
 a 640 × 240 RGBA5551 buffer when the guest switches between its two addresses.

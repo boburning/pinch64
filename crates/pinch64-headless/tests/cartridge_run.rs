@@ -1261,6 +1261,55 @@ fn controller_image() -> Vec<u8> {
 }
 
 #[test]
+fn controller_poll_reports_contain_only_the_current_requests_replies() {
+    let scratch = Scratch::new("controller-polls");
+    // Read all four ports once before enabling VI, then leave SI alone.
+    let code = [poll_four_ports(), video(), IDLE.to_vec()].concat();
+    let rom = scratch.file("poll-once.z64", &image(&code, &poll_frame()));
+    let input = scratch.file(
+        "poll.script",
+        b"0 0x8000 -2 9\n0 port 3 0x1000 5 -7\n1 0x4000 1 2\n",
+    );
+    let range = format!("{REPLY:#x}:28");
+    let args = [
+        "--fields",
+        "2",
+        "--memory",
+        &range,
+        "--input",
+        input.to_str().unwrap(),
+    ];
+    let (output, mut observed) =
+        run_json(&rom, &[args.as_slice(), &["--controller-polls"]].concat());
+    assert!(output.status.success(), "{observed}");
+    let fields = observed["fields"].as_array_mut().unwrap();
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0]["outcome"], "field");
+    assert_eq!(fields[1]["outcome"], "field");
+    let first = fields[0].as_object_mut().unwrap().remove("polls").unwrap();
+    let second = fields[1].as_object_mut().unwrap().remove("polls").unwrap();
+
+    // Command 0x01 returns the buttons big-endian and the stick as signed bytes.
+    let first = first.as_array().unwrap();
+    assert_eq!(first.len(), 4);
+    assert_eq!(first[0]["bytes"], serde_json::json!([0x80, 0, 0xfe, 9]));
+    assert_eq!(first[1], Value::Null);
+    assert_eq!(first[2]["bytes"], serde_json::json!([0x10, 0, 5, 0xf9]));
+    assert_eq!(first[3], Value::Null);
+    let field_ticks = fields[0]["ticks"].as_u64().unwrap();
+    for port in [&first[0], &first[2]] {
+        let ticks = port["guest_ticks"].as_u64().unwrap();
+        assert!((1..=field_ticks).contains(&ticks), "{port}");
+    }
+    // The second request changes the scripted input without issuing a poll.
+    assert_eq!(second, serde_json::json!([null, null, null, null]));
+
+    let (output, baseline) = run_json(&rom, &args);
+    assert!(output.status.success(), "{baseline}");
+    assert_eq!(observed, baseline);
+}
+
+#[test]
 fn an_input_script_drives_controllers_per_field() {
     let scratch = Scratch::new("input");
     let rom_bytes = controller_image();
