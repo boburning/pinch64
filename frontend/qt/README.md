@@ -266,6 +266,20 @@ source in `session.save_board` during play and on size refusal. This
 describes the expected hardware even when no save could be mounted.
 Neither the path nor the image digest is included.
 
+Some games send another EEPROM write while the cartridge is still
+programming. If the cartridge rejects a write, Pause shows a reminder to
+keep an earlier backup and check progress after reopening. The game can
+retry, so this does not establish that progress was lost. It is separate
+from a failure to write a profile file and does not block ending the
+session. A write still in progress has its own exit protection.
+
+For a running, paused or interrupted EEPROM game, the diagnostic report
+includes `session.eeprom_activity`. It counts writes that started
+programming (`writes_accepted`), writes rejected during programming
+(`writes_busy`) and reads answered with erased bytes during programming
+(`reads_busy`). Counts start at zero on open or Restart game. Loading a
+temporary state does not rewind them.
+
 The current graphics path starts the existing Vulkan renderer on the session
 worker. The synchronized CPU scanout moves into a latest-frame handoff. Qt
 copies those bytes into its own image memory and uploads the image into the

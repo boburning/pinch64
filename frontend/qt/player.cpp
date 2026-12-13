@@ -184,6 +184,14 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         if (!failures.isEmpty())
             session.insert(QStringLiteral("save_failures"), failures);
 
+        if (m_view.saveDevice == PinchSaveDevice::Eeprom) {
+            session.insert(QStringLiteral("eeprom_activity"), QJsonObject{
+                {QStringLiteral("writes_accepted"), qint64(m_view.eepromWritesAccepted)},
+                {QStringLiteral("writes_busy"), qint64(m_view.eepromWritesBusy)},
+                {QStringLiteral("reads_busy"), qint64(m_view.eepromReadsBusy)},
+            });
+        }
+
         const auto &audio = m_view.audioHealth;
         session.insert(QStringLiteral("audio_producer"), QJsonObject{
             {QStringLiteral("batches"), qint64(audio.batches)},
@@ -990,6 +998,7 @@ void PlayerModel::poll(bool serviceIo)
         emit gamepadActivityChanged();
     if (m_view.recovery != old.recovery || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || std::memcmp(m_view.saveDigest, old.saveDigest, sizeof m_view.saveDigest) != 0
+        || eepromWriteRejected() != (old.eepromWritesBusy != 0)
         || m_view.saveProgramming != old.saveProgramming
         || m_view.saveBlocked != old.saveBlocked || m_view.conflicts != old.conflicts
         || m_view.writes.full != old.writes.full || m_view.writes.unconfirmed != old.writes.unconfirmed

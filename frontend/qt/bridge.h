@@ -94,6 +94,9 @@ struct PinchView {
     bool controllerPauseAvailable;
     bool saveBlocked;
     bool saveProgramming;
+    std::uint64_t eepromWritesAccepted;
+    std::uint64_t eepromWritesBusy;
+    std::uint64_t eepromReadsBusy;
     std::uint32_t conflicts;
     PinchWriteStatus writes;
     std::uint8_t saveDigest[32];

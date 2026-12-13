@@ -33,6 +33,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QStringList archiveGames READ archiveGames NOTIFY pendingChanged)
     Q_PROPERTY(bool returnFailed READ returnFailed NOTIFY statusChanged)
     Q_PROPERTY(bool saveConflict READ saveConflict NOTIFY statusChanged)
+    Q_PROPERTY(bool eepromWriteRejected READ eepromWriteRejected NOTIFY statusChanged)
     Q_PROPERTY(bool saveProgramming READ saveProgramming NOTIFY statusChanged)
     Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
     Q_PROPERTY(bool controllerPauseAvailable READ controllerPauseAvailable NOTIFY statusChanged)
@@ -117,6 +118,7 @@ public:
     // Cartridge or Controller Pak files changed outside Pinch64. A clock
     // file conflict alone (ClockBit) never blocks and is reported apart.
     bool saveConflict() const { return (m_view.conflicts & ~ClockBit) != 0; }
+    bool eepromWriteRejected() const { return m_view.eepromWritesBusy != 0; }
     bool saveProgramming() const { return m_view.saveProgramming; }
     bool saveBlocked() const { return m_view.saveBlocked; }
     bool controllerPauseAvailable() const { return m_view.controllerPauseAvailable; }
