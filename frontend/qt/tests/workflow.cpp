@@ -2542,7 +2542,8 @@ void Workflow::importRecoverySave()
     const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256).toHex();
     const auto saveName = QString::fromLatin1(digest) + QStringLiteral(".sav");
     const QDir saves(profile.filePath(QStringLiteral("saves")));
-    const auto savePath = saves.filePath(saveName);
+    const auto savePath = saves.absoluteFilePath(saveName);
+    const auto nativeSavePath = QDir::toNativeSeparators(savePath);
     const QDir copy(recovery.filePath(QStringLiteral("Pinch64-copy-1")));
     QVERIFY(QDir().mkpath(copy.path()));
     QFile source(copy.filePath(saveName));
@@ -2634,6 +2635,29 @@ void Workflow::importRecoverySave()
     QCOMPARE(source.write(original), original.size());
     source.close();
 
+    {
+        PlayerModel owner(profile.path(), {});
+        QVERIFY(owner.ready());
+        owner.openPaused(fixture);
+        QTRY_COMPARE_WITH_TIMEOUT(owner.phase(), PlayerModel::Paused, 15000);
+        QVERIFY(!QFile::exists(savePath));
+
+        selectRecoveryGame(fixture);
+        QTRY_VERIFY(player.recoveryFeedback().contains(QStringLiteral("in use"), Qt::CaseInsensitive));
+        QCOMPARE(player.phase(), PlayerModel::Home);
+        QTRY_VERIFY(notice->isVisible());
+        const auto feedback = notice->property("text").toString();
+        QCOMPARE(feedback, player.recoveryFeedback());
+        QVERIFY(!feedback.contains(QStringLiteral("move"), Qt::CaseInsensitive));
+        QVERIFY(!feedback.contains(nativeSavePath));
+        QVERIFY(!QFile::exists(savePath));
+        QCOMPARE(readBytes(source.fileName()), original);
+        QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
+
+        owner.endSession();
+        QTRY_COMPARE(owner.phase(), PlayerModel::Home);
+    }
+
     selectRecoveryGame(archive);
     QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
     QTRY_VERIFY(chooser->property("visible").toBool() && archiveGames->hasActiveFocus());
@@ -2671,6 +2695,11 @@ void Workflow::importRecoverySave()
     selectRecoveryGame(fixture);
     QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("This game already")));
     QCOMPARE(player.phase(), PlayerModel::Home);
+    QTRY_VERIFY(notice->isVisible());
+    const auto feedback = notice->property("text").toString();
+    QCOMPARE(feedback, player.recoveryFeedback());
+    QVERIFY(feedback.contains(QStringLiteral("move"), Qt::CaseInsensitive));
+    QVERIFY(feedback.split(QLatin1Char('\n')).contains(nativeSavePath));
     QCOMPARE(readBytes(savePath), advanced);
     QCOMPARE(readBytes(source.fileName()), original);
     QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);

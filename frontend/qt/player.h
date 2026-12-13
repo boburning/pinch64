@@ -192,8 +192,9 @@ signals:
     void controllerCommand(PlayerModel::MenuCommand command);
 
 private:
+    QString savePath() const;
     QString sessionProblem() const;
-    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed };
+    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse };
     bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused);
     void poll(bool serviceIo);
     static void scheduleFrame(void *context) noexcept;

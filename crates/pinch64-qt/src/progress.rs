@@ -45,6 +45,7 @@ pub(crate) enum ImportError {
 pub(crate) enum RecoveryError {
     Invalid,
     Occupied,
+    InUse,
     Storage,
     Unconfirmed,
 }
@@ -249,7 +250,9 @@ pub(crate) fn recover_cartridge(
         return Err(RecoveryError::Invalid);
     }
     let _lock = paths.open_lock().map_err(|error| {
-        if error.kind() == io::ErrorKind::WouldBlock || fs::symlink_metadata(&paths.data).is_ok() {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            RecoveryError::InUse
+        } else if fs::symlink_metadata(&paths.data).is_ok() {
             RecoveryError::Occupied
         } else {
             RecoveryError::Storage
@@ -1254,7 +1257,7 @@ mod tests {
         let occupied = Err(RecoveryError::Occupied);
 
         let (_, owner) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
-        assert_eq!(recover(), occupied);
+        assert_eq!(recover(), Err(RecoveryError::InUse));
         assert!(!paths.data.exists());
         drop(owner);
         fs::write(&paths.data, b"preserve malformed progress").unwrap();

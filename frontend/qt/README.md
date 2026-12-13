@@ -523,7 +523,11 @@ or a save renamed for a different game. For a previous generation the
 player checks the enclosing folder name and the SHA-256 of the save
 bytes against the raw filename. Use trusted copies. Checksums detect
 accidental changes but cannot authenticate a file or its origin.
-Import never replaces an existing save. It uses the profile save lock and
+Import never replaces an existing save. If the destination exists, Home shows
+its path for the selected game, including a game chosen from a ZIP. Close all
+players and verify the file before moving it. If the save is locked before
+the file exists, end the other session and retry.
+Import uses the profile save lock and
 requires hard link support just like card import. Keep the copy if storage
 confirmation fails and check the profile before playing.
 
