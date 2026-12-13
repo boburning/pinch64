@@ -37,10 +37,14 @@ pub(crate) mod native;
 mod nop_prefix_tests;
 #[cfg(feature = "rdp-output-window")]
 mod rdp_window;
+mod rsp_lead;
+#[cfg(test)]
+mod rsp_lead_tests;
 #[cfg(test)]
 mod status_poll_tests;
 #[cfg(feature = "rdp-output-window")]
 pub use rdp_window::RdpDrawProgress;
+pub(crate) use rsp_lead::RspLead;
 
 enum InstructionFlow {
     Sequential,
@@ -97,6 +101,9 @@ impl Machine {
         self.reschedule_devices();
         self.idle_hint = false;
         self.rdp_defer_active = self.rdp_deferral;
+        // Integer IR stays a lockstep oracle; native code reads SP memory
+        // through its own paths.
+        self.rsp_lead.open(!INTEGER_IR && !NATIVE, request.event_at);
         if !self.rdp_defer_active {
             // A request with deferral disabled publishes prior output first.
             self.publish_rdp_output();
@@ -266,6 +273,8 @@ impl Machine {
                 break exit;
             }
         };
+        self.catch_up_rsp_lead();
+        self.rsp_lead.close();
         // Other entry points do not check deferred output.
         self.rdp_defer_active = false;
         IntegerIrReport {
@@ -487,13 +496,20 @@ impl Machine {
     /// can submit RDP commands, which the next loop iteration holds for.
     fn advance_rsp_clock(&mut self) -> Result<bool, ExecutionExit> {
         let time = self.cpu.time;
+        if self.rsp_lead.covers(time) {
+            return Ok(false);
+        }
         if self
             .rsp
             .as_ref()
             .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
-            && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
         {
-            if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
+            if self.start_rsp_lead() {
+                return Ok(true);
+            }
+            if let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+                && let Err(exit) = rsp.cpu_clock_tick(&mut dpc)
+            {
                 return Err(self.rsp_exit(exit));
             }
             return Ok(true);
@@ -726,7 +742,9 @@ impl Machine {
             return Ok(false);
         }
         let local_rsp = self.rsp_or_dma_active();
+        let leading = self.rsp_lead.ahead_of(self.cpu.time);
         if local_rsp
+            && !leading
             && !self
                 .rsp
                 .as_ref()
@@ -752,7 +770,10 @@ impl Machine {
             return Ok(false);
         }
         let mut exit = None;
-        if local_rsp {
+        if leading {
+            // The RSP already clocked these ticks.
+            ticks = ticks.min(self.rsp_lead.through() - now.ticks());
+        } else if local_rsp {
             let rsp = self.rsp.as_mut().expect("checked a local RSP");
             (ticks, exit) = rsp.run_local_clocks(now, ticks);
             if ticks == 0 {
@@ -982,10 +1003,13 @@ impl Machine {
         };
         self.idle_hint = true;
         self.stall_accrued = 0;
-        let project_local = self
-            .rsp
-            .as_ref()
-            .is_some_and(crate::rsp::Rsp::local_clock_ready);
+        // A leading RSP has clocked part of the window already; its ticks
+        // pass one CPU tick at a time below.
+        let project_local = !self.rsp_lead.ahead_of(now)
+            && self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::local_clock_ready);
         let mut elapsed = 0;
         while elapsed < ticks {
             let remaining = ticks - elapsed;
@@ -2386,6 +2410,7 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Result<u32, ExecutionExit> {
+        self.catch_up_rsp_lead_before(physical);
         let layout = self.rdram_map();
         if let Some(range) = layout.range(physical, 4) {
             if self.mi_repeat_active() || self.mi_upper_active() {
@@ -2542,6 +2567,7 @@ impl Machine {
         physical: PhysicalAddress,
         value: u32,
     ) -> Result<(), ExecutionExit> {
+        self.catch_up_rsp_lead_before(physical);
         let access = Access::Store;
         if self.rdp_output_deferred() {
             self.publish_before_register_write(physical, value)?;

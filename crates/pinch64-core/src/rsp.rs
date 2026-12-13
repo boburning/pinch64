@@ -375,6 +375,7 @@ impl Rsp {
             })
     }
 
+    #[inline]
     pub(crate) fn local_clock_ready(&self) -> bool {
         matches!(
             self.clock,
@@ -384,6 +385,18 @@ impl Rsp {
         ) && !self.halted
             && !self.single_step
             && !self.dma_active()
+    }
+
+    /// Whether `word` touches only the RSP's own state. COP0 accesses SP
+    /// status/DMA and the time-sensitive DPC port. BREAK can halt and
+    /// request an external interrupt.
+    fn local_word(word: u32) -> bool {
+        !(word >> 26 == 0x10 || word >> 26 == 0 && word & 63 == 0x0d)
+    }
+
+    /// Whether [`Self::run_local_clocks`] would clock the next issue.
+    pub(crate) fn next_issue_local(&self) -> bool {
+        self.local_clock_ready() && Self::local_word(self.memory.instruction(self.pc))
     }
 
     /// Advance the local prefix of an idle or stalled CPU window. The caller
@@ -422,9 +435,7 @@ impl Rsp {
                 };
                 word = fallback;
             }
-            // COP0 accesses SP status/DMA and the time-sensitive DPC port.
-            // BREAK can halt and request an external interrupt.
-            if word >> 26 == 0x10 || word >> 26 == 0 && word & 63 == 0x0d {
+            if !Self::local_word(word) {
                 return (next - 1, None);
             }
             if let Err(exit) = self.cpu_clock_instruction(word, &mut NoLocalDpc) {

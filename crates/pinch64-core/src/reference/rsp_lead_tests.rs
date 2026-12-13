@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::{GuestTime, rsp::Rsp};
+
+const LOAD: PhysicalAddress = PhysicalAddress(0x1000);
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
+
+/// Counts in DMEM, reads a CPU-written word back and mixes in vector work.
+const MICROCODE: [u32; 8] = [
+    0x2508_0001, // addiu t0, t0, 1
+    0xac08_0000, // sw t0, 0(zero)
+    0x8c09_0008, // lw t1, 8(zero)
+    0x0149_5021, // addu t2, t2, t1
+    0xac0a_0004, // sw t2, 4(zero)
+    0x4a02_0850, // vadd v1, v1, v2
+    0x0800_0000, // j 0
+    0,
+];
+
+/// The CPU reads the uncached SP address `observed` after `delay`
+/// iterations of a cached loop with stalling loads, and writes what it
+/// read to DMEM 8.
+fn machine(observed: u32, delay: u16) -> Machine {
+    let program: Vec<u8> = [
+        0x3c08_a400,                       // lui t0, 0xa400
+        0x3c0c_a400 | (observed >> 16),    // lui t4, observed page
+        0x3c0e_8000,                       // lui t6, 0x8000
+        0x8d89_0000 | (observed & 0xffff), // lw t1, observed(t4)
+        0xad09_0008,                       // sw t1, 8(t0)
+        0x240b_0000 | u32::from(delay),    // addiu t3, zero, delay
+        0x2718_0010,                       // addiu t8, t8, 16
+        0x3318_1ff0,                       // andi t8, t8, 0x1ff0
+        0x01d8_7821,                       // addu t7, t6, t8
+        // Two lines 8 KiB apart share a D-cache index, so both miss.
+        0x8ded_0000, // lw t5, 0(t7)
+        0x8ded_2000, // lw t5, 0x2000(t7)
+        0x256b_ffff, // addiu t3, t3, -1
+        0x1560_fff9, // bne t3, zero, -7
+        0,           // nop
+        0x1000_fff4, // beq zero, zero, -12
+        0,           // nop
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+    machine.cpu_stall = Some(Default::default());
+    let mut rsp = Rsp::default();
+    rsp.enable_cpu_clock();
+    for (index, word) in MICROCODE.into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    // Clear halt and broke.
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 5));
+    machine.rsp = Some(rsp);
+    machine
+}
+
+/// The lockstep integer IR engine is the oracle for the leading reference.
+fn compare(observed: u32, delay: u16) {
+    let start = machine(observed, delay).snapshot();
+    let mut candidate = Machine::new(ENTRY);
+    candidate.restore(&start);
+    let mut control = Machine::new(ENTRY);
+    control.restore(&start);
+    for (index, mut request) in requests().into_iter().enumerate() {
+        if let Some(at) = request.event_at {
+            request.event_at = Some(GuestTime::from_ticks(control.cpu.time.ticks() + at.ticks()));
+        }
+        let expected = control.run_integer_ir(request).run;
+        assert_eq!(candidate.run(request), expected, "request {index}");
+        assert_eq!(
+            candidate.state_digest(),
+            control.state_digest(),
+            "request {index}"
+        );
+    }
+    assert!(candidate.rsp_lead.has_led(), "the RSP led the CPU");
+    assert!(!candidate.rsp_lead.ahead_of(GuestTime::from_ticks(0)));
+}
+
+fn requests() -> Vec<RunRequest> {
+    let mut requests = Vec::new();
+    for (budget, event) in [
+        (4000, None),
+        (1, None),
+        (7000, Some(2500)),
+        (333, Some(40_000)),
+    ] {
+        requests.push(RunRequest {
+            stop_at: None,
+            instruction_budget: budget,
+            event_at: event.map(GuestTime::from_ticks),
+        });
+    }
+    requests
+}
+
+#[test]
+fn cpu_reads_and_writes_of_dmem_see_the_lockstep_rsp() {
+    for delay in [1, 3, 40, 700] {
+        compare(0, delay);
+    }
+}
+
+#[test]
+fn cpu_reads_of_sp_status_and_pc_see_the_lockstep_rsp() {
+    // SP_STATUS in the 0x0404 page and SP_PC in the 0x0408 page.
+    for observed in [0x4_0010, 0x8_0000] {
+        for delay in [1, 200] {
+            compare(observed, delay);
+        }
+    }
+}
