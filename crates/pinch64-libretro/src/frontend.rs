@@ -18,7 +18,8 @@
 //!   ([`SaveMemory`]), and writes it only in `retro_load_game`,
 //!   `retro_load_game_special` and `retro_run`.
 //!   The Transfer Pak subsystem's Game Boy save memory
-//!   ([`GAME_BOY_SAVE_MEMORY`]) follows the same rules.
+//!   ([`GAME_BOY_SAVE_MEMORY`]) and a cartridge clock's `RETRO_MEMORY_RTC`
+//!   ([`ClockMemory`]) follow the same rules.
 //!
 //! Frontends re-enter the core from inside callbacks: RetroArch 1.18 calls
 //! `retro_set_environment` and `retro_get_system_av_info` from inside
@@ -40,7 +41,9 @@ use core::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pinch64_core::{AudioBatch, CartridgeImage, SaveDevice, SaveSource, VideoError, VideoFrame};
+use pinch64_core::{
+    AudioBatch, CartridgeClock, CartridgeImage, SaveDevice, SaveSource, VideoError, VideoFrame,
+};
 
 use crate::retro::{self, RetroPad};
 use crate::save::{self, FrontendMemory, SaveMemory};
@@ -127,17 +130,25 @@ struct SubsystemRoms([sys::retro_subsystem_rom_info; 2]);
 // SAFETY: as above.
 unsafe impl Sync for SubsystemRoms {}
 
-struct SubsystemMemory([sys::retro_subsystem_memory_info; 1]);
+struct SubsystemMemory<const N: usize>([sys::retro_subsystem_memory_info; N]);
 // SAFETY: as above.
-unsafe impl Sync for SubsystemMemory {}
+unsafe impl<const N: usize> Sync for SubsystemMemory<N> {}
 
-/// The N64 cartridge's save memory keeps its usual `.srm` file.
-static N64_SAVE: SubsystemMemory = SubsystemMemory([sys::retro_subsystem_memory_info {
-    extension: c"srm".as_ptr(),
-    type_: sys::RETRO_MEMORY_SAVE_RAM,
-}]);
+/// The N64 cartridge's save memory keeps its usual `.srm` file, and a
+/// cartridge clock its `.rtc` file. A cartridge without a clock exposes no
+/// clock memory, so the frontend keeps no file for it.
+static N64_SAVE: SubsystemMemory<2> = SubsystemMemory([
+    sys::retro_subsystem_memory_info {
+        extension: c"srm".as_ptr(),
+        type_: sys::RETRO_MEMORY_SAVE_RAM,
+    },
+    sys::retro_subsystem_memory_info {
+        extension: c"rtc".as_ptr(),
+        type_: sys::RETRO_MEMORY_RTC,
+    },
+]);
 
-static GAME_BOY_SAVE: SubsystemMemory = SubsystemMemory([sys::retro_subsystem_memory_info {
+static GAME_BOY_SAVE: SubsystemMemory<1> = SubsystemMemory([sys::retro_subsystem_memory_info {
     extension: c"sav".as_ptr(),
     type_: GAME_BOY_SAVE_MEMORY,
 }]);
@@ -150,7 +161,7 @@ static TRANSFER_PAK_ROMS: SubsystemRoms = SubsystemRoms([
         block_extract: false,
         required: true,
         memory: N64_SAVE.0.as_ptr(),
-        num_memory: 1,
+        num_memory: N64_SAVE.0.len() as c_uint,
     },
     sys::retro_subsystem_rom_info {
         desc: c"Game Boy Cartridge".as_ptr(),
@@ -221,6 +232,32 @@ impl GameBoyMemory {
             host::game_boy_save::mount(self.rom.clone(), None)
                 .expect("the cartridge mounted at load")
         })
+    }
+}
+
+/// A cartridge clock's file as `RETRO_MEMORY_RTC`, which the frontend
+/// persists as `<content>.rtc` and writes the loaded file into after
+/// `retro_load_game`: the 32-byte layout of
+/// [`host::cartridge_clock`]. Its address and size stay fixed until unload.
+struct ClockMemory(FrontendMemory);
+
+impl ClockMemory {
+    /// An unwritten file, so a frontend without one starts the clock at
+    /// local time.
+    fn new() -> Self {
+        Self(FrontendMemory::new(Box::new(host::cartridge_clock::file(
+            &Default::default(),
+            u64::MAX,
+        ))))
+    }
+
+    /// The clock this memory holds now, counting the wall time since its
+    /// write (see [`host::cartridge_clock`]). The memory always has the
+    /// file's length, so mounting does not fail.
+    fn mount(&self) -> CartridgeClock {
+        let file = self.0.read(0..self.0.len());
+        host::cartridge_clock::mount(Some(&file), Some(host::cartridge_clock::WallClock::now()))
+            .expect("clock memory holds a whole clock file")
     }
 }
 
@@ -531,6 +568,8 @@ pub(crate) struct Cartridge {
     resampler: host::Resampler,
     /// Under the Transfer Pak subsystem, controller 1's Game Boy cartridge.
     game_boy: Option<GameBoyMemory>,
+    /// For a cartridge with a Joybus clock, its file.
+    clock: Option<ClockMemory>,
     /// `retro_serialize_size`, fixed from load to unload (see [`STATE_MARGIN`]).
     state_size: usize,
 }
@@ -575,6 +614,7 @@ impl Cartridge {
         protect_saves: bool,
     ) -> Self {
         let mut save_memory = SaveMemory::new(save::Layout::of(session.machine()));
+        let clock = session.cartridge_clock().map(|_| ClockMemory::new());
         // Erased boards read all ones, as `SaveMemory::new` starts; publishing
         // keeps save memory equal to the core's blank board whatever it holds.
         if let Some(blank) = session.save() {
@@ -602,6 +642,7 @@ impl Cartridge {
             removed_after_restore: None,
             motors: [Motor::Off; PORTS],
             resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
+            clock,
             game_boy,
             state_size: 0,
         };
@@ -838,6 +879,13 @@ impl Cartridge {
                 .expect("save memory holds the declared board's size");
             self.pak[0] = choices[0];
         }
+        // A booted machine that has not run takes any clock.
+        if let Some(clock) = &self.clock {
+            assert!(
+                self.session.set_cartridge_clock(clock.mount()),
+                "a booted machine that has not run accepts its cartridge clock"
+            );
+        }
         // The fresh machine is at a finished tick, even on a reset before
         // the first run. No later boot needs to copy these Paks again.
         for port in 1..PORTS {
@@ -920,6 +968,11 @@ impl Cartridge {
             // The same ROM's save file always has the same length.
             debug_assert_eq!(file.len(), game_boy.memory.len());
             game_boy.memory.write(0, &file);
+        }
+        if let Some(clock) = &mut self.clock
+            && let Some(file) = self.session.cartridge_clock_file(unix_now())
+        {
+            clock.0.write(0, &file);
         }
     }
 
@@ -2756,9 +2809,10 @@ pub unsafe extern "C" fn retro_get_region() -> c_uint {
     }
 }
 
-/// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, and under the
-/// Transfer Pak subsystem the Game Boy save as [`GAME_BOY_SAVE_MEMORY`], which
-/// the frontend persists; no other memory is exposed. The address stays fixed until the
+/// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, a cartridge clock's
+/// file as `RETRO_MEMORY_RTC` and under the Transfer Pak subsystem the Game
+/// Boy save as [`GAME_BOY_SAVE_MEMORY`], which the frontend persists; no
+/// other memory is exposed. The address stays fixed until the
 /// content is unloaded (see [`SaveMemory`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
@@ -2766,6 +2820,10 @@ pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
         Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SAVE_RAM => {
             cartridge.save_memory.as_ptr().cast()
         }
+        Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_RTC => cartridge
+            .clock
+            .as_mut()
+            .map_or(core::ptr::null_mut(), |clock| clock.0.as_ptr().cast()),
         Some(Content::Cartridge(cartridge)) if id == GAME_BOY_SAVE_MEMORY => cartridge
             .game_boy
             .as_mut()
@@ -2782,6 +2840,9 @@ pub unsafe extern "C" fn retro_get_memory_size(id: c_uint) -> usize {
     match frontend().content.as_ref() {
         Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SAVE_RAM => {
             cartridge.save_memory.len()
+        }
+        Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_RTC => {
+            cartridge.clock.as_ref().map_or(0, |clock| clock.0.len())
         }
         Some(Content::Cartridge(cartridge)) if id == GAME_BOY_SAVE_MEMORY => cartridge
             .game_boy
