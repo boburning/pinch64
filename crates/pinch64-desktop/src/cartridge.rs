@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `--cartridge`: boot a cartridge image through `pinch64-host`'s cartridge
-//! session and own its save, Controller Pak and Game Boy save files.
+//! session and own its save, cartridge clock, Controller Pak and Game Boy
+//! save files.
 //!
 //! The session runs the guest's own IPL3 and one VI field per request. This
 //! module only supplies input, pacing by guest time, audio, the window and
@@ -132,6 +133,8 @@ struct SaveTarget {
     matches_baseline: bool,
     #[cfg(target_os = "linux")]
     _lock: host::SaveLock,
+    #[cfg(windows)]
+    _lock: std::fs::File,
 }
 
 impl<'a> SaveFile<'a> {
@@ -171,7 +174,19 @@ impl<'a> SaveFile<'a> {
     fn target(&mut self, path: &'a Path) -> Result<SaveTarget, String> {
         loop {
             let target = self.diverted.clone().unwrap_or_else(|| path.to_path_buf());
-            #[cfg(target_os = "linux")]
+            // Reserve the directory write_state will actually replace in.
+            // A dangling link must stay pending: its referent could appear
+            // in another directory between comparison and publication.
+            #[cfg(windows)]
+            let target = match std::fs::symlink_metadata(&target) {
+                Ok(metadata) if metadata.is_symlink() => std::fs::canonicalize(&target)
+                    .map_err(|e| format!("cannot resolve {}: {e}", target.display()))?,
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("cannot inspect {}: {e}", target.display()));
+                }
+                _ => target,
+            };
+            #[cfg(any(target_os = "linux", windows))]
             let lock = host::lock_save_target(&target).map_err(|error| {
                 format!(
                     "cannot write the {} to {}: cannot lock destination: {error}",
@@ -195,7 +210,7 @@ impl<'a> SaveFile<'a> {
                 return Ok(SaveTarget {
                     path: target,
                     matches_baseline: current == SaveComparison::Same || self.on_disk.is_none(),
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", windows))]
                     _lock: lock,
                 });
             }
@@ -215,8 +230,12 @@ impl<'a> SaveFile<'a> {
     }
 }
 
-/// The write time that ends a Game Boy clock footer.
-const GAME_BOY_WRITE_TIME_BYTES: usize = 8;
+/// The write time that ends a Game Boy clock footer and a cartridge clock
+/// file.
+const WRITE_TIME_BYTES: usize = 8;
+/// A cartridge clock file's blocks 0 and 1, which only the guest changes.
+/// Its time block and write time change as time passes.
+const CLOCK_STEADY_BYTES: usize = 16;
 
 impl SaveFile<'_> {
     /// Write `current`, the session's committed bytes, if they changed.
@@ -230,7 +249,7 @@ impl SaveFile<'_> {
         let compared = match self.steady {
             Some(steady) if !at_exit => steady,
             // The footer ends with its write time, which alone is no change.
-            Some(_) => current.len().saturating_sub(GAME_BOY_WRITE_TIME_BYTES),
+            Some(_) => current.len().saturating_sub(WRITE_TIME_BYTES),
             None => current.len(),
         };
         let persisted = self
@@ -334,10 +353,12 @@ impl SaveFile<'_> {
 }
 
 /// The session's persistent outputs. Every operation visits the save first,
-/// then Controller Pak and Game Boy save files in port order, including when
-/// an earlier write fails.
+/// then the cartridge clock file, then Controller Pak and Game Boy save files
+/// in port order, including when an earlier write fails.
 struct SaveFiles<'a> {
     save: SaveFile<'a>,
+    /// For a cartridge with a Joybus clock, its clock file.
+    clock: Option<SaveFile<'a>>,
     paks: [Option<SaveFile<'a>>; gamepad::PORTS],
     /// Whether each port's file is a Game Boy save rather than a Controller
     /// Pak.
@@ -345,6 +366,12 @@ struct SaveFiles<'a> {
 }
 
 impl<'a> SaveFiles<'a> {
+    fn all(&self) -> impl Iterator<Item = &SaveFile<'a>> {
+        std::iter::once(&self.save)
+            .chain(&self.clock)
+            .chain(self.paks.iter().flatten())
+    }
+
     fn with_contents<'s>(
         &mut self,
         session: &'s CartridgeSession,
@@ -354,23 +381,31 @@ impl<'a> SaveFiles<'a> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        std::iter::once((&mut self.save, session.save().map(Cow::Borrowed))).chain(
-            self.paks
-                .iter_mut()
-                .enumerate()
-                .filter_map(move |(port, file)| {
-                    let contents = if game_boy[port] {
-                        session.game_boy_save_file(port, now).map(Cow::Owned)
-                    } else {
-                        match port {
-                            0 => session.controller_pak(),
-                            _ => session.extra_controller_pak(port),
-                        }
-                        .map(|pak| Cow::Borrowed(pak.as_slice()))
-                    };
-                    file.as_mut().map(|file| (file, contents))
-                }),
-        )
+        let clock = self.clock.as_mut().map(|file| {
+            let contents = session
+                .cartridge_clock_file(now)
+                .map(|bytes| Cow::Owned(bytes.to_vec()));
+            (file, contents)
+        });
+        std::iter::once((&mut self.save, session.save().map(Cow::Borrowed)))
+            .chain(clock)
+            .chain(
+                self.paks
+                    .iter_mut()
+                    .enumerate()
+                    .filter_map(move |(port, file)| {
+                        let contents = if game_boy[port] {
+                            session.game_boy_save_file(port, now).map(Cow::Owned)
+                        } else {
+                            match port {
+                                0 => session.controller_pak(),
+                                _ => session.extra_controller_pak(port),
+                            }
+                            .map(|pak| Cow::Borrowed(pak.as_slice()))
+                        };
+                        file.as_mut().map(|file| (file, contents))
+                    }),
+            )
     }
 
     fn sync_field(&mut self, session: &CartridgeSession) {
@@ -386,7 +421,7 @@ impl<'a> SaveFiles<'a> {
             .filter_map(|(file, contents)| file.sync(contents.as_deref(), true).err())
             .collect();
         // Repeated at exit, so a script that reads the file is not misled.
-        for file in std::iter::once(&self.save).chain(self.paks.iter().flatten()) {
+        for file in self.all() {
             if let (Some(path), Some(diverted), None) = (file.path, &file.diverted, &file.error) {
                 diagnostic!(
                     "the session's {} is in {}, not {}, which another program changed",
@@ -401,22 +436,15 @@ impl<'a> SaveFiles<'a> {
 
     /// The `.conflict` files the session writes instead of its own.
     fn diverted(&self) -> impl Iterator<Item = &Path> {
-        std::iter::once(&self.save)
-            .chain(self.paks.iter().flatten())
-            .filter_map(|file| file.diverted.as_deref())
+        self.all().filter_map(|file| file.diverted.as_deref())
     }
 
     fn pending_write(&self) -> Option<&str> {
-        std::iter::once(&self.save)
-            .chain(self.paks.iter().flatten())
-            .find_map(|file| file.error.as_deref())
+        self.all().find_map(|file| file.error.as_deref())
     }
 
     fn status(&self) -> serde_json::Value {
-        std::iter::once(&self.save)
-            .chain(self.paks.iter().flatten())
-            .filter_map(SaveFile::status)
-            .collect()
+        self.all().filter_map(SaveFile::status).collect()
     }
 }
 
@@ -595,6 +623,9 @@ impl<'a> Launch<'a> {
         if let Some(save) = &options.save {
             outputs.push(("--save", save.as_path()));
         }
+        if let Some(clock) = &options.clock {
+            outputs.push(("--clock", clock.as_path()));
+        }
         for (index, pak) in ports.iter().enumerate() {
             match pak {
                 Some(PortPak::Controller(path)) => outputs.push((PORT_PAK_OPTIONS[index], *path)),
@@ -691,11 +722,20 @@ impl<'a> Launch<'a> {
         // The host API still separates the always-connected first port from
         // ports 2–4. Keep that distinction at launch, not in file ownership.
         let [accessory, extras @ ..] = accessories;
+        let clock_existing = options
+            .clock
+            .as_deref()
+            .map(read_existing)
+            .transpose()?
+            .flatten();
         startup.stage = "boot";
         let mut session = CartridgeSession::boot_image(
             image,
             existing.clone().map(Vec::into_boxed_slice),
-            LaunchHardware::default(),
+            LaunchHardware {
+                expansion_pak: options.expansion_pak,
+                ..LaunchHardware::default()
+            },
             accessory,
         )
         .map_err(|e| format!("cannot boot {}: {e}", options.program.display()))?;
@@ -707,6 +747,51 @@ impl<'a> Launch<'a> {
                 );
             }
         }
+        // A clock counts from its file, or from local time, corrected for
+        // the time now. A replay later swaps in its recorded clock.
+        let clock_file = if session.cartridge_clock().is_some() {
+            let clock = host::cartridge_clock::mount(
+                clock_existing.as_deref(),
+                Some(host::cartridge_clock::WallClock::now()),
+            )
+            .map_err(|e| {
+                let path = options
+                    .clock
+                    .as_deref()
+                    .expect("a read clock file has a path");
+                format!("cannot use {}: {e}", path.display())
+            })?;
+            assert!(
+                session.set_cartridge_clock(clock),
+                "a booted session that has not run accepts a whole-second clock"
+            );
+            // A missing file is written at the end of the first field, so
+            // the clock keeps counting from this launch. Without a file only
+            // a block the guest writes is reported as not kept.
+            let mounted = options
+                .clock
+                .is_none()
+                .then(|| session.cartridge_clock_file(0).map(|bytes| bytes.to_vec()))
+                .flatten();
+            Some(SaveFile {
+                steady: Some(CLOCK_STEADY_BYTES),
+                ..SaveFile::new(
+                    "cartridge clock",
+                    "clock",
+                    "--clock",
+                    options.clock.as_deref(),
+                    clock_existing,
+                    mounted,
+                )
+            })
+        } else if options.clock.is_some() {
+            return Err(format!(
+                "{} has no cartridge clock; omit --clock",
+                options.program.display()
+            ));
+        } else {
+            None
+        };
         let cartridge_id = session
             .cartridge_sha256()
             .iter()
@@ -716,7 +801,11 @@ impl<'a> Launch<'a> {
         // An existing file is the board's starting contents; a new board
         // does not add a save-file identity to a recording.
         let start = script::Start::Boot {
+            expansion_pak: session.hardware().expansion_pak,
             save: existing.as_deref().map(host::sha256_hex),
+            clock: session
+                .cartridge_clock()
+                .map(|clock| script::Start::clock_blocks(&clock)),
             pak,
             ports,
         };
@@ -729,10 +818,14 @@ impl<'a> Launch<'a> {
                 existing,
                 session.save().map(<[u8]>::to_vec),
             ),
+            clock: clock_file,
             paks: files,
             game_boy,
         };
-        for file in std::iter::once(&mut files.save).chain(files.paks.iter_mut().flatten()) {
+        for file in std::iter::once(&mut files.save)
+            .chain(&mut files.clock)
+            .chain(files.paks.iter_mut().flatten())
+        {
             file.reserved = protected_paths
                 .iter()
                 .map(|(_, path)| {
@@ -804,14 +897,28 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
         mut session,
         mut files,
         cartridge_id,
-        start,
+        mut start,
         protected_paths,
     } = Launch::prepare(options, startup)?;
     let script = options
         .input
         .as_deref()
-        .map(|path| load_script(path, &cartridge_id, &start))
+        .map(|path| load_script(path, &cartridge_id, &mut start))
         .transpose()?;
+    // A replay boots with the clock its recording started from. Without a
+    // clock file that clock is the baseline a guest block write is told
+    // apart from.
+    if let Some(clock) = start.boot_clock()
+        && session.cartridge_clock() != Some(clock)
+    {
+        assert!(
+            session.set_cartridge_clock(clock),
+            "a booted session that has not run accepts a whole-second clock"
+        );
+        if let Some(file) = files.clock.as_mut().filter(|file| file.path.is_none()) {
+            file.persisted = Some(host::cartridge_clock::file(&clock, 0).to_vec());
+        }
+    }
     let script_end = script.as_ref().and_then(script::Script::end);
     let mut recorder = script::Recorder::new(&cartridge_id, &start);
     // Before any other output file: a control file that exists belongs to
@@ -845,7 +952,13 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
         );
     }
     #[cfg(feature = "rdp")]
-    match pinch64_host::Renderer::new() {
+    let renderer = if session.hardware().expansion_pak {
+        pinch64_host::Renderer::with_expansion_pak()
+    } else {
+        pinch64_host::Renderer::new()
+    };
+    #[cfg(feature = "rdp")]
+    match renderer {
         Ok(renderer) => {
             assert!(
                 session.attach_renderer(renderer),
@@ -1021,6 +1134,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 };
                 let next = control.serve(&mut control::View {
                     gamepads: gamepads.as_mut(),
+                    keyboard_controller: !options.control_gamepads_only,
                     session: &session,
                     pending_write: files.pending_write().is_some(),
                     #[cfg(feature = "native-cpu")]
@@ -1065,6 +1179,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             // Keep the running schedule across back-to-back queued requests.
             let resumed = std::mem::take(&mut paused);
             if resumed {
+                sound.resumed();
                 pacer = Pacer::new(60.0);
             }
             let readings = control
@@ -1073,13 +1188,19 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             let pads = gamepads
                 .as_ref()
                 .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
-            let held = pump.keyboard_state();
-            let keyboard = input::controller(|key| held.is_scancode_pressed(key));
-            let ports = gamepad::field_input(
-                script.as_ref().map(|script| script.ports_at(run)),
-                keyboard,
-                pads,
-            );
+            let ports = if options.control_gamepads_only {
+                // --control excludes scripts. Use the same live SDL states
+                // on all four ports, including absence on the first.
+                pads
+            } else {
+                let held = pump.keyboard_state();
+                let keyboard = input::controller(|key| held.is_scancode_pressed(key));
+                gamepad::field_input(
+                    script.as_ref().map(|script| script.ports_at(run)),
+                    keyboard,
+                    pads,
+                )
+            };
             if replayable {
                 recorder.record(run, ports);
             }
@@ -1131,12 +1252,18 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             files.sync_field(&session);
             // One batch per AI rate the guest used this request, in order.
             let batches = session.take_audio();
-            for batch in &batches {
+            let mut audio_pressure = None;
+            for (index, batch) in batches.iter().enumerate() {
                 if batch.incomplete && !reported.audio_gap {
                     reported.audio_gap = true;
                     diagnostic!("guest audio capture was incomplete: delivering what was captured");
                 }
-                sound.play(&sdl, batch)?;
+                if index == 0 && control.is_some() && started && !resumed && !options.no_pacing {
+                    audio_pressure =
+                        sound.play_with_pressure(&sdl, batch, Some(pace_for(elapsed)))?;
+                } else {
+                    sound.play(&sdl, batch)?;
+                }
             }
             if batches.is_empty() {
                 sound.guest_silent();
@@ -1217,6 +1344,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 control.field_run(
                     control::FieldRun {
                         polls,
+                        audio_pressure,
                         pacing: schedule.map(|(_, period, decision)| control::Pacing {
                             period_ns: period.as_nanos(),
                             delay_ns: decision.delay.as_nanos(),
@@ -1573,6 +1701,50 @@ mod tests {
         assert_eq!(file.stream_position().unwrap(), 0);
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn overlapping_save_writers_preserve_the_first_publication() {
+        let dir = std::env::temp_dir().join(format!("pinch64-save-writers-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+
+        for (name, baseline) in [("missing.sav", None), ("existing.sav", Some(b"boot"))] {
+            let path = dir.join(name);
+            if let Some(bytes) = baseline {
+                std::fs::write(&path, bytes).unwrap();
+            }
+            let session = || {
+                SaveFile::new(
+                    "save",
+                    "save",
+                    "--save",
+                    Some(&path),
+                    baseline.map(|bytes| bytes.to_vec()),
+                    None,
+                )
+            };
+            let (mut first, mut second) = (session(), session());
+            let target = first.target(&path).unwrap();
+            assert_eq!(target.path, path);
+            assert!(target.matches_baseline);
+
+            let error = second.sync(Some(b"next"), false).unwrap_err();
+            assert!(error.contains("cannot lock destination"), "{name}: {error}");
+            assert!(second.diverted.is_none());
+
+            write_state(&target.path, b"kept").unwrap();
+            drop(target);
+            let conflict = path.with_added_extension("conflict");
+            assert!(!conflict.exists());
+
+            second.sync(Some(b"next"), false).unwrap();
+            assert_eq!(second.diverted.as_deref(), Some(conflict.as_path()));
+            assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+            assert_eq!(std::fs::read(&conflict).unwrap(), b"next");
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn failed_last_port_write_blocks_f7_until_the_same_card_is_saved() {
         let image = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
@@ -1593,6 +1765,7 @@ mod tests {
         std::fs::create_dir(&blocked).unwrap();
         let mut files = SaveFiles {
             save: SaveFile::new("save", "save", "--save", None, None, None),
+            clock: None,
             paks: Default::default(),
             game_boy: [false; gamepad::PORTS],
         };
@@ -1634,7 +1807,7 @@ mod tests {
         let file = |ram: u8, clock: u8, time: u8| {
             let mut bytes = vec![ram; 4];
             bytes.extend([clock; 40]);
-            bytes.extend([time; GAME_BOY_WRITE_TIME_BYTES]);
+            bytes.extend([time; WRITE_TIME_BYTES]);
             bytes
         };
         let mut save = SaveFile {

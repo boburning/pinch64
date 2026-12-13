@@ -116,7 +116,7 @@ pub(crate) enum Access {
 
 /// Pages that deferred RDP commands may read, and pages they may write (and
 /// read), in RDRAM of a fixed size.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RdpFootprint {
     ram_bytes: usize,
     read: Vec<u64>,

@@ -715,6 +715,7 @@ fn cartridge_options_are_refused_where_they_do_not_apply() {
             dir.join("x.pak").as_os_str(),
             rom.as_os_str(),
         ],
+        &["--expansion-pak".as_ref(), rom.as_os_str()],
         &["--rumble-pak".as_ref(), rom.as_os_str()],
         &[
             "--port-controller-pak".as_ref(),
@@ -1856,4 +1857,194 @@ fn transfer_paks_in_other_controllers_keep_their_own_files() {
         vec![0; GB_RAM_BYTES + 1],
         "a refused save is kept"
     );
+}
+
+/// The counting image with a cartridge clock declared in its ED header.
+fn clock_image() -> Vec<u8> {
+    let mut rom = image();
+    rom[0x3f] |= 1;
+    rom
+}
+
+/// Runs the adapter with its local time zone set to UTC, which the clock
+/// then starts from.
+fn utc_desktop(dir: &Path, args: &[&std::ffi::OsStr], success: bool) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"));
+    command.env("TZ", "UTC");
+    let output = desktop_in(command, dir, args);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.success(), success, "{stderr}");
+    stderr
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// The time block of a new clock started at Unix time `start` in UTC.
+fn utc_time(start: i64) -> [u8; 8] {
+    pinch64_host::cartridge_clock::mount(
+        None,
+        Some(pinch64_host::cartridge_clock::WallClock {
+            unix_seconds: start,
+            utc_offset_seconds: 0,
+        }),
+    )
+    .unwrap()
+    .time
+}
+
+/// Whether `time` is the clock time at some second from `from` to `to`.
+fn time_between(time: &[u8], from: i64, to: i64) -> bool {
+    (from..=to).any(|second| utc_time(second) == time)
+}
+
+#[test]
+fn the_clock_file_starts_at_local_time_and_counts_the_time_between_launches() {
+    let dir = out_dir("desktop-cartridge-clock");
+    let rom = dir.join("clock.z64");
+    std::fs::write(&rom, clock_image()).unwrap();
+    let clock = dir.join("clock.rtc");
+    let args: [&std::ffi::OsStr; 4] = [
+        "--cartridge".as_ref(),
+        "--clock".as_ref(),
+        clock.as_os_str(),
+        rom.as_os_str(),
+    ];
+
+    // A new clock starts at local time and is written after the first field.
+    let before = now();
+    utc_desktop(&dir, &args, true);
+    let after = now();
+    let bytes = std::fs::read(&clock).unwrap();
+    assert_eq!(bytes.len(), 32);
+    assert_eq!(bytes[..16], [0; 16], "running and unlocked");
+    assert!(time_between(&bytes[16..24], before, after), "{bytes:02x?}");
+    let written = u64::from_be_bytes(bytes[24..].try_into().unwrap()) as i64;
+    assert!((before..=after).contains(&written));
+
+    // A file written an hour ago counts that hour on.
+    let mut old = bytes.clone();
+    old[16..24].copy_from_slice(&utc_time(1_797_174_245));
+    old[24..].copy_from_slice(&((now() - 3600) as u64).to_be_bytes());
+    std::fs::write(&clock, &old).unwrap();
+    utc_desktop(&dir, &args, true);
+    let bytes = std::fs::read(&clock).unwrap();
+    assert!(
+        time_between(&bytes[16..24], 1_797_174_245 + 3600, 1_797_174_245 + 3605),
+        "{bytes:02x?}"
+    );
+
+    // Without the option the clock runs from local time and nothing is
+    // reported, since the guest wrote no block.
+    let stderr = utc_desktop(&dir, &["--cartridge".as_ref(), rom.as_os_str()], true);
+    assert!(!stderr.contains("clock"), "{stderr}");
+
+    // A cartridge without a clock refuses the option.
+    let plain = dir.join("plain.z64");
+    std::fs::write(&plain, image()).unwrap();
+    let stderr = utc_desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--clock".as_ref(),
+            clock.as_os_str(),
+            plain.as_os_str(),
+        ],
+        false,
+    );
+    assert!(
+        stderr.contains("has no cartridge clock; omit --clock"),
+        "{stderr}"
+    );
+    // So does a file of another length, which is kept.
+    std::fs::write(&clock, [0; 31]).unwrap();
+    let stderr = utc_desktop(&dir, &args, false);
+    assert!(
+        stderr.contains("a cartridge clock file holds 32 bytes, not 31"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(&clock).unwrap(), [0; 31]);
+}
+
+#[test]
+fn a_recording_names_its_boot_clock_and_a_replay_starts_from_it() {
+    let dir = out_dir("desktop-cartridge-clock-replay");
+    let z64 = clock_image();
+    let rom = dir.join("clock.z64");
+    std::fs::write(&rom, &z64).unwrap();
+    let clock = dir.join("clock.rtc");
+    let mut old = vec![0; 32];
+    // Block 1 holds game data, which the replay's clock carries too.
+    old[8..16].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    old[16..24].copy_from_slice(&utc_time(1_797_174_245));
+    old[24..].copy_from_slice(&((now() - 60) as u64).to_be_bytes());
+    std::fs::write(&clock, &old).unwrap();
+    let input = dir.join("input.script");
+    std::fs::write(&input, "0 0x8800 32 -16\n").unwrap();
+    let recorded = dir.join("recorded.script");
+    utc_desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--clock".as_ref(),
+            clock.as_os_str(),
+            "--input".as_ref(),
+            input.as_os_str(),
+            "--record".as_ref(),
+            recorded.as_os_str(),
+            rom.as_os_str(),
+        ],
+        true,
+    );
+    let script = std::fs::read_to_string(&recorded).unwrap();
+    let start = script.lines().nth(1).unwrap();
+    let blocks = start
+        .strip_prefix("start boot clock ")
+        .expect("the start names the clock");
+    assert_eq!(blocks.len(), 48);
+    assert!(
+        blocks.starts_with(&format!("{}0102030405060708", "00".repeat(8))),
+        "{start}"
+    );
+    let time: Vec<u8> = (0..8)
+        .map(|i| u8::from_str_radix(&blocks[32 + 2 * i..34 + 2 * i], 16).unwrap())
+        .collect();
+    assert!(
+        time_between(&time, 1_797_174_245 + 60, 1_797_174_245 + 65),
+        "{start}"
+    );
+    // Later, with or without the clock file, the replay boots that clock:
+    // the start matches although the file now says another time, and with
+    // the file it then holds the replayed clock.
+    let replayed = dir.join("replayed.script");
+    let mut other = vec![0; 32];
+    other[16..24].copy_from_slice(&utc_time(2_000_000_000));
+    other[24..].copy_from_slice(&(now() as u64).to_be_bytes());
+    std::fs::write(&clock, &other).unwrap();
+    for with_file in [true, false] {
+        let mut args: Vec<&std::ffi::OsStr> = vec![
+            "--cartridge".as_ref(),
+            "--input".as_ref(),
+            recorded.as_os_str(),
+            "--record".as_ref(),
+            replayed.as_os_str(),
+        ];
+        if with_file {
+            args.extend(["--clock".as_ref(), clock.as_os_str()]);
+        }
+        args.push(rom.as_os_str());
+        let stderr = utc_desktop(&dir, &args, true);
+        assert_eq!(std::fs::read_to_string(&replayed).unwrap(), script);
+        if with_file {
+            assert_eq!(std::fs::read(&clock).unwrap()[16..24], time, "{start}");
+        } else {
+            // The recorded block 1 is the baseline, not the local-time clock's
+            // zeros: the guest wrote nothing, so nothing is reported.
+            assert!(!stderr.contains("cartridge clock"), "{stderr}");
+        }
+    }
 }

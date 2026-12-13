@@ -206,7 +206,9 @@ When snapshots, settings, replays, case/results or other data become persistent 
 externally consumed, define the relevant format identity/version, field meaning,
 and supported handling of missing, unknown and incompatible data. Use explicit
 encodings and stable semantic identities rather than native object layout or
-incidental enum order. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
+incidental enum order. The one exception is build-bound pre-release machine
+snapshots (D31): they use the derived layout because a fingerprint refuses them
+in every other build. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
 and [Cargo's compatibility guidance](https://doc.rust-lang.org/cargo/reference/semver.html)
 do not make an application's file or CLI contract automatic. Keep unpublished
 internal APIs easy to refactor; qualify only compatibility that is actually promised.
@@ -894,6 +896,14 @@ writes a dirty line to the RAM address reconstructed from its own tag and
 page offset. Hit Write Back writes a dirty line and keeps it valid and
 clean. Hit Invalidate clears validity. Hit Write Back Invalidate writes a
 dirty line and clears validity. All three leave a missed line alone.
+Aligned Hit Write Back D through a direct KSEG1 alias of installed RDRAM
+uses the same virtual index and physical tag. This follows
+[pinned ares dispatch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L120-L127)
+and its [dirty-hit operation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L232-L242).
+The [NEC manual, p. 402](https://static.wikitide.net/n64wiki/5/55/VR4300-Users-Manual.pdf#page=402)
+leaves CACHE in uncached areas undefined. This compatibility choice covers
+only operation 0x19 on that alias and makes no console accuracy claim.
+
 Index Write Back Invalidate instead selects the line by virtual index.
 It writes back a dirty valid line to its stored physical address and
 invalidates either a dirty or clean valid line. The invalidation
@@ -1399,6 +1409,73 @@ ROM space.
 Retail games probe the window for a development board and must see the
 open bus rather than a stop.
 
+A launch may also attach a SummerCart64 board, with a raw SD card image or
+an empty SD slot, before the first retired instruction. The model follows
+the pinned firmware 2.20.2 sources: the
+[register file](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_cfg.sv),
+the [PI decoder](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L266-L286)
+and the controller's
+[command](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/sw/controller/src/cfg.c)
+and [SD](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/sw/controller/src/sd.c)
+handlers. At launch the board is locked. Its windows read as unpopulated
+Domain 1 space, and only the register file at `0x1FFF0000` sees stores,
+where KEY halfwords `5F55 4E4C 4F43 4B5F` in sequence unlock it. A wrong
+halfword restarts the sequence. Unlocked, `0x1FFC0000–0x1FFFFFFF` is
+decoded: the register file answers halfword by halfword (SCR, DATA0/1,
+IDENTIFIER `SCv2`, KEY, IRQ, AUX, zeros past them), and the 8 KiB data
+buffer at `0x1FFE0000` answers PIO and PI DMA in both directions. Two
+`FFFF` KEY halfwords lock it again. Stores use the ROM store's PIO latch
+and deadline, and each completed bus word is two halfword writes. DATA
+writes are the command arguments; reads return the last results. The
+command halfword runs the command; DATA writes later in the same bus word
+are ignored, as by a busy board.
+
+The firmware's microcontroller finishes a command after a delay that
+depends on the command and the card. The model finishes it at the command
+halfword, so `CMD_BUSY` never reads as set; this is a comparator choice,
+not a timing claim. Modeled commands are IDENTIFIER_GET, VERSION_GET
+(2.20.2), CONFIG_GET for options 0–3 and 6, CONFIG_SET of ROM write enable,
+SD_CARD_OP init, deinit, status and byte swap, SD_SECTOR_SET, and SD_READ and
+SD_WRITE to the data buffer. Results and error codes follow `cfg.c` and
+`sd.c` in their check order, including the SD lock that init takes and
+deinit releases, and the sector advance after each transfer. A transfer's
+success reply returns the address that `cfg_translate_address` rewrote:
+the buffer's internal address, `0x05000000` plus the offset. SAVE_TYPE
+reports the cartridge's save board. CONFIG_GET returns ROM write enable as
+the unshifted SCR bit (4). An initialized card reports a high-capacity card
+in 50 MHz mode.
+
+The model refuses, before any effect, a command or window it does not
+represent: other configuration options, GET_INFO, time, settings, USB, AUX,
+64DD, writeback, flash and diagnostics commands, a command-finished
+interrupt request, SD transfers that would reach SDRAM, flash or the
+board's EEPROM buffer, a transfer whose length passes the firmware's
+32-bit range check only by wrapping, sectors past the card's end, the ROM
+shadow and save buffers in the unlocked windows, DMA that leaves the data
+buffer, open-bus DMA that would reach a window the board decodes, and ROM
+stores while ROM write is enabled. Unknown command IDs and the invalid
+arguments of the modeled commands return the firmware's error codes
+instead; CONFIG_SET of another option is refused. ROM beyond the mounted
+image keeps the retail open-bus model rather than the board's SDRAM, a
+qualified choice. The board starts with zero results and buffer, an
+uninitialized card and a free SD lock; leftovers from the board's
+bootloader or menu are not modeled.
+
+Two common libdragon paths therefore stop. `debug_init(DEBUG_FEATURE_ALL)`
+starts USB logging first, and its SC64 heartbeat issues a USB command.
+libcart's `sc_init` turns ROM write on and leaves it on, so a later ROM
+store, such as libdragon's IS-Viewer probe at `0x13FF0000` without an
+attached IS-Viewer board, stops. `debug_init_isviewer()` followed by
+`debug_init_sdfs()` runs.
+
+The card image is read-only media. The machine keeps each sector the guest
+writes that differs from the image, and snapshots carry those sectors and
+name the image by its SHA-256; decoding a snapshot requires the same
+image, and an in-memory snapshot carries the image like the cartridge. A host
+exports the image with the written sectors applied as a new file. Only
+headless `cartridge boot` attaches the board so far, and no host keeps it
+across a reset.
+
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
 latches a new address at each page boundary in the selected domain,
@@ -1490,14 +1567,22 @@ For Qt and libretro Auto, the shared host reads the normalized homebrew declarat
 ([`ED` at 0x3C–0x3D](https://n64brew.dev/wiki/ROM_Header?oldid=5943#Homebrew_ROM_Header_special_flags),
 [libdragon producer](https://github.com/DragonMinded/libdragon/pull/1005)).
 Bits 3:2 at 0x3F encode unspecified, unused, recommended or required in
-ascending order. The last two select 8 MiB. The others and images without
-the marker retain 4 MiB. This declaration describes the supplied bytes and
-confers no known-revision identity or save assignment. A manual choice wins.
-Libretro logs the selection, declaration and effective memory when possible
-and warns on a disabled required Pak. Reset keeps the resolved hardware.
-Qt resolves the selected raw or ZIP image before opening progress and
-reports a conflict during play and pause. Diagnostic CLI launches retain
-their existing explicit policies.
+ascending order. Only a declared unused Pak keeps 4 MiB. Every other
+declaration and every image without the marker gets 8 MiB, because the Pak is
+backward compatible and many images, ROM hacks included, need it without
+declaring it. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/desktop-ui/settings/settings.hpp#L117)
+and [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/main/main.c#L427)
+also install it by default. Mupen64Plus's
+[ROM database](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L6711-L6746)
+disables it for one title family, Iggy's Reckin' Balls. Pinch64 has no
+per-title 4 MiB exception yet, so Standard memory is the manual choice
+there. The `ED` declaration describes the supplied bytes and confers no
+known-revision identity or save assignment. A manual choice wins. Libretro
+logs the selection, its source (declaration or exact revision) and effective
+memory when possible and warns on a disabled required Pak, declared or
+recorded. Reset keeps the resolved hardware. Qt resolves the selected raw or
+ZIP image before opening progress and reports a conflict during play and
+pause. Diagnostic CLI launches retain their existing explicit policies.
 
 The cartridge profile exposes the digital RDRAM interface controls at
 physical `0x04700000` through `0x047FFFFF` in 32-byte mirrors. Aligned
@@ -1717,19 +1802,55 @@ retires owes stall ticks for its accesses:
 
 | Access | Stall ticks |
 | --- | ---: |
-| Uncached fetch, load or store of any width, at any physical address | 38 |
+| Base uncached fetch, load or store of any width | 38 |
 | Instruction-cache line fill on a fetch miss | 48 |
 | Data-cache line fill on a load or store miss | 44 |
 | Writing back the dirty line that a data-cache fill replaces | 44 |
+| Dirty D-cache hit write-back (CACHE 0x15 or 0x19) | 44 |
+
+A cached kernel loop polling the low two PI or SI status bits can
+advance by whole taken iterations before the next event when the RSP
+and its DMA are idle. The uncached status load, mask, branch and NOP
+or cached doubleword load in the delay slot must leave registers and
+caches unchanged. A loop waiting for VI_CURRENT to equal an immediate
+can advance under the same conditions with an uncached word load, XORI,
+branch on nonzero and NOP. The next VI line always bounds that wait,
+including when interrupts are masked. Each iteration advances time by 42
+ticks and Random by four retirements. A load spanning a device event
+still samples on issue and owes its remaining stall after the event.
+
+For an uncached PIF RAM load, use 1,999 stall ticks instead of the base
+38, plus any wait for the current SI DMA or a recent direct store. See
+[cartridge SI](#cartridge-si-eeprom-and-controller-pak) for the timing evidence.
+
+For an uncached CPU data read served by the ROM image on an idle PI,
+use the longer of the base 38 ticks and the programmed PI word transfer.
+Even a byte or halfword load reads two halfwords starting at the
+halfword-aligned bus address. Use the same page setup and pulse/release
+clocks as the PI write latch and round the total up to whole PClocks.
+There is no DMA buffer service charge. A concurrent instruction fetch
+keeps its own cost. Fetches, forwarded writes, reads during DMA and
+other PI devices retain their previous timing. The read still takes
+effect on issue. This models CPU waiting without adding bus arbitration.
+
+The [pinned ares PI read](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp#L55-L68)
+also separates the busy latch from a two-halfword read but uses a fixed
+delay. The [libdragon timing comparison](https://github.com/boburning/pinch64/issues/497#issuecomment-7667709835)
+supports the nominal domain cost for misaligned reads. Filesystem timing
+remains outside the tested tolerances.
 
 The first three rows are the interlock constants (`cycles_to_stall`) of the
 pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.h#L15-L17)
 ([use](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.c#L280-L398)).
 CEN64's pipeline restart may add about one more cycle to each, which is not
 modeled. CEN64 writes a dirty victim back inside the fill's interlock. The
-separate write-back row follows ares, which charges a write-back apart from
+separate write-back costs follow ares, which charges a write-back apart from
 the fill ([`cpu/dcache.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/dcache.cpp#L6-L17)),
-at CEN64's fill magnitude.
+at CEN64's fill magnitude. The same ares
+[CACHE handler](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L220-L243)
+calls that timed write-back on dirty hits for both explicit operations.
+A clean hit, miss or invalidate alone adds no write-back stall. Index write-back
+invalidate and create dirty exclusive remain outside this timing refinement.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
 48 for an instruction fill and 40 for a data fill. Both are software models,
@@ -1745,7 +1866,8 @@ devices, DMA and the CPU-clocked RSP advance through them, Random does not,
 and no interrupt is taken until they end. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
 stops before effects charges nothing. An instruction-cache line filled for an
-instruction that then takes an exception stays filled, uncharged. CACHE operations are not charged. Each
+instruction that then takes an exception stays filled, uncharged. Other CACHE
+operations add no stall of their own. Each
 access charges once per instruction, whatever its width; a failed SC that
 makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
@@ -2313,7 +2435,8 @@ DPC_PIPE_BUSY counts nominal RCP cycles with the modeled PIPE_BUSY status
 set, up to SYNC_FULL. Its clear at status bit 7 zeros the accumulated count
 while keeping the active interval. DPC_CMD_BUSY and DPC_TMEM_BUSY read zero
 in the zero-time command model. Their status clears leave the values at zero.
-The three activity counter reads by RSP remain uncovered. Counter state
+The RSP reads these same counters through COP0 registers 13–15 at the
+shared guest time. Direct counter writes remain unsupported. Counter state
 survives restore and depends only on guest time. Physical RDP execution
 latency and counter accuracy during unqualified fetch progress remain
 outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
@@ -2389,9 +2512,9 @@ A rendered reference session can instead defer publication
 (`Machine::set_rdp_deferral`, on unless `PINCH64_RDP_DEFER=0`). A submission
 that would stop with `RdpOutputPending` retires and completes its tick, and
 the DPC keeps a conservative 4 KiB page footprint of the pending output
-(`rdp_footprint.rs`). Draws write the color and depth images for the lines
-up to the scissor's lower bound, the bound the renderer reads back. Texture
-and TLUT loads read their texels plus 16 bytes, since paraLLEl-RDP reads
+(`rdp_footprint.rs`). For draws it covers both color and depth through
+the scissor's lower row, including tile initialization and any narrower
+readback. Texture and TLUT loads read their texels plus 16 bytes, since paraLLEl-RDP reads
 each line in doublewords from its unaligned start. Further
 submissions join the same deferred batch and extend its footprint. An
 incoming transfer that would overflow the capture first publishes the old
@@ -2513,6 +2636,42 @@ an EBUS bit still stop as unsupported.
 
 #### Direct cartridge snapshot
 
+`Snapshot::to_bytes` and `Snapshot::from_bytes` persist a snapshot (D31). The
+bytes are tag `pinch64/snapshot/v2` plus a zero byte; the SHA-256 of the
+core crate's Rust sources and enabled features, computed by its build script;
+the cartridge image and PIF ROM SHA-256s, each after a presence byte; the
+payload length (LE u64); the payload; and a CRC-32 (IEEE, LE) of all
+preceding bytes, which only has to detect damage and stays cheap enough to
+encode every frame. The payload is serialized in place after the header.
+The payload is every snapshot field in Serde's derived layout, encoded by
+Postcard, except the shared ROM, the PIF ROM, Transfer Pak Game Boy ROMs (named
+by their digests), the AI's memoized sample deadline, the RI chip decode and
+the TLB's recent lookups. A private state type keeps the snapshot's Serde
+implementation out of the public API. `Machine::snapshot_bytes` borrows RDRAM
+and its hidden bits during encoding. It uses the same field list and yields
+the same bytes as an owned checkpoint. Small value types inside the state,
+such as addresses, CPU observations and controller state,
+expose their Serde derives. The layout follows
+the Rust types, so bytes from any other core build are refused as
+incompatible rather than reinterpreted; they are pre-release states, not a
+compatibility promise. Decoding requires a machine with the same image, PIF
+ROM, mounted Game Boy ROMs and RDRAM size and the same machine parts, buffer
+sizes and save board. It refuses truncated, extended or corrupt bytes, and
+builds the snapshot before anything is restored. Values inside the parts are
+trusted to come from this build's encoder: the trailer detects damage, not
+crafted bytes. The RI chip decode is derived again after decoding and the TLB's
+recent lookups start empty, so a state cannot carry a cache that disagrees with
+its source; an RI chain of another size than the restoring machine's is
+refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own v3 tag,
+launch hardware, optional renderer continuation and core byte length. A
+separate SHA-256 covers that header through the length followed by the core
+snapshot's 4-byte CRC-32 trailer. This binds the renderer continuation to the
+same machine checkpoint without hashing RAM twice. A change to the core
+trailer format also requires revisiting this envelope. The decoder refuses
+earlier envelopes and accepts trailing zero padding for libretro buffers. Its
+tag changes when that envelope or the
+continuation's meaning changes, which the core fingerprint does not cover.
+
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, owed CPU stall ticks, SP DMA
@@ -2551,7 +2710,8 @@ appends its direction (one byte, ROM to RDRAM = 0, SRAM to RDRAM = 1,
 RDRAM to SRAM = 2, linear FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
 unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6,
 large-page byte-indexed FlashRAM array read crossing a 32 KiB boundary = 7,
-halfword-indexed FlashRAM array read = 8),
+halfword-indexed FlashRAM array read = 8, SummerCart64 data buffer to
+RDRAM = 9, RDRAM to the SummerCart64 data buffer = 10),
 remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 guest tick and the cumulative deadline in half CPU ticks
@@ -2563,7 +2723,8 @@ A pending ROM write appends `PIPW` and a zero. A pending ignored save
 write (empty window, beyond linear SRAM or beyond the Matsushita array)
 appends `PIEW` and a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
-IS-Viewer write appends `PIIW`, a zero and the same address. Each
+IS-Viewer write appends `PIIW`, a zero and the same address, and a
+pending SummerCart64 write `PI6W`, a zero and the same address. Each
 appends the latched word (BE u32), its start retirement and its duration
 in half CPU ticks (BE u64 each).
 The MI mask
@@ -2618,6 +2779,15 @@ appends the deadline (BE u64) and an operation byte. Operation 0 appends
 the same erase encoding. Operation 1 appends the page number (BE u16).
 An attached IS-Viewer board then appends `ISVW`, a zero and its 64 KiB
 of RAM in guest byte order. Emitted text is host output and is excluded.
+An attached SummerCart64 board then appends `SC64` and a zero, then one
+byte each for the unlocked flag, unlock step, armed lock flag, last command,
+error flag, USB and AUX interrupt masks, ROM write enable and save type.
+The two arguments, the two results and the next SD sector follow (BE u32
+each), then the 8 KiB data buffer. A board without a card ends with a zero
+byte. With a card it appends a one, its initialized, locked and byte-swap
+flags (one byte each), the image's SHA-256, the number of written sectors
+(BE u64) and each written sector's number (BE u32) and 512 bytes in
+ascending order.
 The CPU stall model then appends `CPST`, a zero and the owed stall ticks
 (BE u32), including zero.
 
@@ -2634,10 +2804,154 @@ busy interval. [Raw MI.SI observations](https://github.com/rcombs/Accu64/blob/1f
 with a different setup and observer were shorter. The model does not
 resolve individual beats or a separate interrupt phase.
 
-Diagnostic uploads retain two ticks. RD64B still runs prepared commands
-at issue and publishes the response in RDRAM after two nominal ticks.
-Joybus transaction duration and its dependence on the gap between
-upload and read remain unmodeled.
+At timed WR64B completion, SI_DRAM_ADDR advances to the last
+eight-byte burst (+56), as checked before ACK in
+[Accu64 #545 and #546](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1150-L1195).
+ACK preserves the cursor. A following RD64B uses that address unless
+the guest sets another one. An in-place reply requires resetting the
+address. The pending transfer tag in the cartridge fingerprint is 3
+for a timed upload, 1 for an untimed upload and 2 for a read.
+
+Diagnostic uploads retain two ticks and their original source address.
+RD64B runs prepared commands and
+latches the response at issue. On a normal timed cartridge boot, when
+all four controller channels are skipped and an EEPROM is present,
+these live channel 4 packets delay RDRAM publication and SI completion.
+
+A configuring WR64B starts preparation at upload completion. Service
+starts at the later of preparation expiry and RD64B issue. The first
+read consumes preparation. A subsequent read pays only service. Padded
+here means one FF between the four channel skips and the TX header.
+
+| Opcode | TX/RX bytes | Preparation (ticks) | Service (ticks) |
+| --- | --- | ---: | ---: |
+| STATUS (00) | 1/3 | 25,050 | 35,500 |
+| STATUS padded | 1/3 | 26,100 | 35,500 |
+| READ (04) | 2/8 | 25,050 | 54,500 |
+| READ padded | 2/8 | 26,100 | 54,100 |
+| WRITE (05) | 10/1 | 25,050 | 57,100 |
+
+These nominal values use NTSC console observations with SummerCart64
+emulating 4 Kbit EEPROM. One CP0 Count spans two guest ticks. For
+[WRITE and STATUS](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L148-L191),
+early WRITE replies complete 41,040–41,094 Count after the raw WR IRQ.
+The 8,192 wait gives 41,042–41,131. Subtracting the settled service
+of 28,550 Count admits 12,525 for preparation in both. Padded STATUS
+uses 30,800 total within the observed 30,720–30,810. The unpadded
+control takes less time and shares the stock preparation estimate.
+
+The [staged reads](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1349-L1361)
+supply settled service and short-gap reply ranges. The nominal waits
+exclude ACK and setup, so they are lower bounds on issue gaps. The
+stock READ interval of 39,775 Count from WR IRQ to RD IRQ fits the separate
+[short-gap raw IRQ observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1427-L1451).
+This comparison excludes upload time. Our 3,049 Count upload exceeds the
+2,294–2,410 Count measured there. The preparation split is inferred.
+Other padding uses the stock times.
+Both capacities and busy replies use the same estimates. Programming
+and busy sampling still start at RD64B issue. Retail chip timing and
+the exact programming edge remain unqualified.
+
+On the same timed path, standard controller polls have separate
+preparation and service times. Each packet sends one byte and all
+packets use the same opcode. READ (01) receives four bytes per port.
+INFO (00) and reset/identify (FF) receive three. The list must address
+consecutive ports from P1 with no other active channel. For two or
+three ports only READ with every addressed pad responding is timed.
+A zero-port transaction uses the same schedule when every live channel
+is skipped and the packet begins with an explicit end marker (FE),
+optionally preceded by NOPs (FF) and up to four channel skips (00).
+A configuring WR64B for these polls reserves 48,400 CPU ticks after
+upload completion. RD64B latches the inputs and responding ports at issue.
+Service starts at the later of issue and the end of preparation. The
+following nominal intervals end at the last reply beat and MI.SI.
+
+| Ports | Responders | READ | INFO | Reset/identify |
+| --- | --- | --- | --- | --- |
+| 1 | 0 | 34,200 | 36,200 | 35,800 |
+| 1 | 1 | 39,000 | 38,000 | 37,400 |
+| 2 | 2 | 63,400 | — | — |
+| 3 | 3 | 87,600 | — | — |
+| 4 | 0 | 93,600 | 100,800 | 100,800 |
+| 4 | 1 | 98,000 | 102,200 | 101,800 |
+| 4 | 2 | 102,800 | 103,600 | 103,000 |
+| 4 | 3 | 107,200 | 105,400 | 103,800 |
+| 4 | 4 | 112,000 | 106,800 | 105,000 |
+
+All entries are CPU ticks. The zero-port service takes 14,600 ticks.
+INFO and reset/identify use nominal fresh times inside the
+[NTSC detection bounds](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L141-L177).
+The model uses one time per responder count, including where the
+fixture saw an earlier INFO reply on port 2.
+
+The settled four-pad READ interval uses [Accu64 #1033](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L620-L641),
+55,958–56,086 Count on NTSC. The difference between 56,000 and a
+fresh four-pad 80,200 Count gives the preparation estimate. Other
+service times subtract that same estimate from nominal fresh timings.
+The tests check [presence cohorts](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L122-L160)
+at a two-tick gap after upload and [one to four responding pads](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L682-L732)
+and reset/identify with one or four pads at an 800-tick gap representing
+the second fixture’s sentinel stores.
+These gaps are model inputs. The console observations bound raw interrupt
+timing, leaving the exact preparation curve, packed versus padded lists,
+other settled intervals and repeated reads approximate.
+
+At the same 800-tick gap the no-wire model gives first data at 29,756
+Count and raw IRQ at 31,100. Both fit the padded #552 observations
+above and the [#545 visibility ranges](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1150-L1195).
+The immediate terminator and settled service time use that extrapolation.
+
+For these timed polls, RD64B publishes eight ascending eight-byte beats
+to RDRAM. The first lands 2,688 CPU ticks (1,344 Count) before MI.SI,
+inside all seven first-data to IRQ brackets above. The
+[uncached observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L783-L803)
+show new first data alongside old last data, intermediate busy cursors
+and a retained offset of +56 after ACK. The model advances the cursor
+to the next beat after each publication, capped at +56. It interpolates
+384 ticks between beats, commits the PIF reply, clears busy and asserts
+MI.SI on the last beat. Exact spacing, cursor phase, simultaneous final
+events and extending this pattern to all timed poll shapes are assumptions.
+Other transfers retain their existing atomic publication.
+
+A snapshot retains the latched reply, original destination, next beat
+and its deadline. For a pending timed read the usual transfer deadline
+is the next publication. The cartridge fingerprint also includes `JPBT`,
+a zero byte and the zero-based next beat as one byte before any `JCHL`.
+A resume never republishes an earlier beat over an intervening CPU store.
+
+Snapshots preserve a pending preparation deadline. The fingerprint
+appends `JPRD`, a zero byte and the big-endian u64 deadline before any
+`JCHL`. Its expiry raises no interrupt. A new upload replaces preparation,
+a committed direct PIF RAM write clears it, and an accepted read consumes
+it. Repeated reads use only service time. Other RD64B transfers, including
+mixed command lists and untimed diagnostics, retain two ticks.
+
+On the timed cartridge path, writing SI_DRAM_ADDR or issuing a supported
+RD64B or WR64B during a pending RD64B sets SI_STATUS.DMA_ERROR
+(bit 3). The active read continues to its original destination.
+The rejected request reserves no memory and produces no interrupt.
+For eight-beat reads an unaddressed
+read after completion starts at the retained +56 cursor and overlaps the
+last eight bytes. Applying the same busy rejection to atomically published
+replies, including EEPROM and two-tick fallback reads, is an extrapolation
+from SI ownership. Those replies retain their +60 cursor and original
+deadline. Untimed diagnostics keep their separate overlap behavior.
+See [Accu64 #500–507](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L5-L39).
+The error survives ACK and snapshots until reset. Its presence appends
+`SDME` and a zero byte before any `JCFR` in the cartridge fingerprint.
+During a timed WR64B we apply the same rejection to SI_DRAM_ADDR
+writes and both supported starts. The upload keeps its latched source,
+original deadline and final +56 cursor. A rejected read does not sample
+controllers and a rejected upload does not latch a new frame.
+[N64brew SI_STATUS](https://n64brew.dev/wiki/Serial_Interface?oldid=5663#0x0480_0018_-_SI_STATUS)
+documents DMA_ERROR on overlap. Rejecting the second request agrees with
+[Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/si/si_controller.c#L36-L51),
+which [accepts address writes](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/si/si_controller.c#L139-L141).
+Holding the address and setting the error on retarget alone, and
+rejecting WR64B during either transfer, are provisional extensions of
+the measured busy-read rule. The observations above do not establish
+upload arbitration on a console. Direct PIF writes remain a separate case.
+
 Each DMA asserts MI's SI source on completion. Writing SI_STATUS
 acknowledges it. A prepared frame can be read again. The supported
 frame has up to five commands with `00` channel skips, `ff` NOPs and
@@ -2687,7 +3001,7 @@ gamepad's `connect` and `disconnect`. `extra_controller_pak` and
 `extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
-`JCFR` and `JCHL`. The axis check covers every
+`JCFR`, `JPRD`, `SR4B`, `JPBT` and `JCHL`. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
@@ -2837,11 +3151,58 @@ to committed PIF RAM and the supplied bootstrap ROM word path. SI aligns
 to a word boundary before fetching, while PI starts its external read at
 a halfword boundary. See the
 [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses).
+A settled PIF RAM word load takes a nominal 1,000 Count, or 2,000 CPU
+ticks including issue. Accu64 measured
+[idle LW intervals](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L493-L521)
+of 979–1,051 Count across two NTSC SummerCart64 boots. A
+[second sequence](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L544-L570)
+saw 979–1,042 Count for settled reads. The same service time applies
+after waiting for an active DMA and to narrow loads through the word
+path. These are extrapolations. The model omits the longer intervals
+after recent WR64B uploads and the dependence on the opening sequence.
+SI registers and supplied PIF ROM reads keep their prior costs.
+
 A direct read returns PIF RAM bytes without running Joybus, sampling input
-or raising a new SI interrupt. If a direct write is pending, RD4B sees the
-completed word as the existing two-tick WR4B reaches its retirement boundary.
-That WR4B still commits and raises SI through the normal device tick.
-A pending WR64B or RD64B remains outside this read path. See the
+or raising a new SI interrupt. In the timed profile a posted PIF RAM
+store (WR4B) occupies SI for a nominal 1,100 Count (2,200 CPU ticks)
+from issue. A direct RAM load starts its own service no earlier than
+2,048 Count after the accepted store, even for a different word. It takes
+the eventual value at issue while the store still commits and raises SI
+on the ordinary device tick. Direct-load diagnostics and locked ROM
+stores retain the two-tick WR4B interval.
+
+The [Accu64 return measurements](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L493-L521)
+show a 1,222–1,340 Count LW at the +1,792 opening with SI already idle,
+and 980–1,001 at +2,048. The nominal hold puts a load issued at +1,796
+at 1,252 Count. This approximates the transition between measured openings.
+Acknowledging SI leaves the hold in force. A later accepted RAM store
+renews it. An overlapping DMA and the hold delay the load until the later
+deadline. These ordering choices are extrapolations. The hold itself
+does not assert busy, block DMA or raise an interrupt. Snapshots preserve
+the hold until expiry. While pending, it adds `SR4B`, a zero byte and
+the big-endian u64 release tick to the cartridge fingerprint after any
+`JPRD` and before any `JPBT` or `JCHL`.
+
+[Accu64 direct stores](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L405-L429)
+preserved the first value against an adjacent store and accepted a later
+store after idle and ACK. The nominal duration places simultaneous idle
+and IRQ inside the +1,060 to +1,171 Count
+[status-only observations](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L569-L586).
+Other openings show separate IRQ and idle or longer intervals.
+Applying one deadline to all RAM words, narrow stores and boot commands
+is provisional. Immediate neighbor address redirection remains unmodeled
+([control-word observations](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L596-L635)).
+
+WR4B has no RDRAM cursor. In the timed profile SI_DRAM_ADDR can
+change during WR4B. An overlapping RD64B or WR64B sets DMA_ERROR
+without starting another transfer or reserving RAM, following
+[Mupen64Plus WR4B](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/pif.c#L315-L332)
+and the DMA admission rule above. This overlap remains provisional.
+[ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/si/io.cpp#L58-L115)
+accepts the DMA. Revisit on a console measurement of register writes
+during WR4B.
+
+See the
 [Serial Interface ordering](https://n64brew.dev/wiki/Serial_Interface?oldid=5663#Mapped_PIF-ROM_and_PIF-RAM)
 and [pinned PIF RAM probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/pif_memory/mod.rs).
 Uncached SB and SH to the cartridge PIF window also issue WR4B. The low
@@ -2894,7 +3255,33 @@ and the pinned
 Both keep the parsed offsets. For a `00 00` header, ares passes an unset
 command byte to the device, so it gives no independent expectation for
 that header.
-Reads during a pending WR64B or RD64B, DMA overlap, other control commands,
+A direct PIF RAM load behind a timed cartridge RD64B waits for the serial
+bus. The [Nintendo PIF description](https://patents.justia.com/patent/6383079)
+(figures 5A–5B and 7–8) puts controller results in PIF RAM before the
+64-byte reply. The [SM5 read handler](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/pif.sm5.asm#L385-L400)
+distinguishes direct reads from Joybus transfers and
+[releases the reply after processing the channels](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/pif.sm5.asm#L840-L896).
+We model the blocking direct read as following that reply on the same
+channel. Under the CPU stall convention the load retires with the latched
+word and owes the remaining time through the last beat in addition to its
+normal access cost. For atomic replies the transfer deadline itself ends
+the wait. An EEPROM WRITE returns its latched acceptance byte without
+waiting for the separate programming deadline or issuing a second command.
+Both the RDRAM publication schedule and the SI interrupt retain their
+original deadlines. Untimed diagnostics still reject overlapping loads.
+This is a provisional ordering model. The RCP arbitration and exact wait
+have not been measured on a console. The pinned
+[ares comparison](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/si/io.cpp#L1-L9)
+checks IO busy on direct reads without waiting for DMA busy.
+
+A direct PIF RAM load behind a timed WR64B follows the same CPU stall
+convention. It sees the uploaded word, including the ordinary control-bit
+completion effects, without committing the upload early or running Joybus.
+See [SI mapped reads behind writes](https://n64brew.dev/wiki/Serial_Interface?oldid=5663#Mapped_PIF-ROM_and_PIF-RAM).
+Extending this ordering to uploads and waiting to the modeled busy-clear
+deadline are provisional.
+
+Reads during other pending transfers, other DMA overlaps, other control commands,
 locked ROM readback, and physical serial timing remain uncovered. See
 [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 [N64brew SI rev. 5663](https://n64brew.dev/wiki/Serial_Interface?oldid=5663).
@@ -2944,10 +3331,85 @@ and [the pinned libdragon request](https://github.com/DragonMinded/libdragon/blo
 
 Real-time clock commands `06` status (one byte sent, three received), `07`
 block read (two sent, nine received) and `08` block write (ten sent, one
-received) reach channel 4 too, because games probe for a clock. No modeled
-board has one, so the PIF sets receive bit 7 and leaves the receive bytes
+received) reach channel 4 too, because games probe for a clock. Without a
+clock the PIF sets receive bit 7 and leaves the receive bytes
 in place, as the [pinned ares cartridge Joybus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/joybus.cpp#L54-L83)
 does without a clock. The frame is accepted, and EEPROM state does not change.
+
+An ED homebrew header with bit 0 of byte `0x3F` set declares a cartridge
+clock, as libdragon's
+[`ed64romconfig --rtc`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/ed64romconfig.c#L303-L308)
+writes it. Retail headers declare nothing, so only the board of game ID
+`NAF` (Dōbutsu no Mori), the one clock board in the pinned
+[ares retail table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L460),
+gets a clock beside its FlashRAM. The clock shares channel 4 with any declared EEPROM and answers
+only the three commands above, with those lengths. A clock command with
+other lengths stops precisely before any effect. With no EEPROM, other
+channel 4 commands get no response, as for an absent device. Replies
+follow the [pinned ares clock](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/rtc.cpp)
+and the [libdragon RTC driver](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/rtc.c):
+
+- Status replies `00 10` and a status byte, `80` while stopped and `00` while running.
+- A read replies with the eight-byte block, then the status byte.
+- A write replies with the status byte after the write.
+- Block 0 starts with the big-endian control word, followed by six
+  calibration bytes kept as written. Control bit 2 stops the clock. Bits 8
+  and 9 make writes to blocks 1 and 2 have no effect. libdragon writes
+  `0004` before it sets the time and `0300` after it.
+- Block 1 is kept as written.
+- Block 2 holds BCD seconds, minutes, hours with bit 7 set, day of month,
+  day of week (0 is Sunday) and month (1–12). Then come the years since 1900
+  as two BCD bytes, low digits first. Both references count from 1900.
+- A read or write of block 3 stops precisely before any effect. ares maps
+  that block onto its own host timestamp.
+
+The clock counts guest time while running, one second per 93,750,000
+ticks, so replays read the same times. As in ares, every block 0 write
+starts a new second, so stopping drops the partial second, while a block 2
+write keeps it. The locks come from the stored control word. Counting sets
+hour bit 7, but only when a whole second passes. A block 2 that is not a
+valid Gregorian date and time holds until a valid one is written. ares
+instead applies the leap rule to the years since 1900, which makes 2000 a
+common year. After 11899 the years wrap to 1900. These choices have no
+hardware source. A new machine starts at the running, unlocked
+2000-01-01 00:00:00 Saturday. `Machine::set_cartridge_clock` and
+`Machine::cartridge_clock` let the host seed, observe and correct the
+battery-backed state; like other host input, a set is refused inside a
+tick whose host-rendered RDP submission has not finished. A host session
+reset keeps the counted state. `pinch64_host::cartridge_clock` reads and
+writes a 32-byte clock file in the pinned ares `save.rtc` layout: the
+three blocks, then the big-endian Unix time of the write, all ones if never
+written. Its wall-clock policy applies once, before the guest runs: a new
+clock, or one never written, starts at the host's local time, and a written
+clock counts on by the whole seconds of wall time since its write, as in
+ares. Unlike ares, which counts and restarts every loaded clock at power, a
+clock whose stored control word stops it neither counts nor runs, and its
+locks stay. An all-ones control block, as ares leaves one the guest never
+wrote, mounts as zero; a guest-written all-ones block cannot be told apart
+and mounts the same way, its calibration bytes reading back as zero.
+Without a wall clock, for repeatable runs, a new
+clock starts at the default and a file's clock does not count on. Unlike the
+Game Boy MBC3 file above, which deliberately keeps guest time between
+sessions, this clock counts powered-off time, because keeping real time
+across power cycles is its purpose (#404). The correction is a one-time
+input to the initial state, never to device ordering, so a recording or
+replay must start from the mounted state or mount without a wall clock. The
+ares layout has no version field; the format is that fixed layout.
+`CartridgeSession::cartridge_clock_file` gives the file at the current guest
+time, and `WallClock::now` reads the host's local time through jiff. The
+desktop adapter keeps the file with `--clock`, and the libretro core
+exposes it as `RETRO_MEMORY_RTC` for the frontend's `.rtc` file and mounts
+it before the first field. The Qt player keeps
+`saves/<image SHA-256>.rtc` in its profile and writes it when none exists,
+when the guest changes the control or block 1, and when the session ends;
+clock conflicts and write failures are shown in Pause (bit 5 of the
+failure masks) and retried without blocking the session, and a file of
+another length is left unused (the desktop adapter refuses one).
+A recording's boot start names the clock's blocks (`clock HEX`), and a
+replay in the desktop adapter or `pinch64 cartridge run` boots that state
+instead of one corrected for the time now. `cartridge run` itself starts a
+clock at the default, in guest time only. Command timing is not
+classified, so these frames keep the generic two-tick SI completion.
 
 An accepted write latches its block and data. It commits 562,500 nominal
 CPU ticks after the initiating read DMA, using the documented 6 ms upper
@@ -2967,6 +3429,9 @@ it has no RAM destination. An EEPROM presence byte follows.
 An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),
 the complete EEPROM bytes, a pending-write flag, and, when pending, the
 deadline (BE u64), block index (one byte) and eight bytes of latched data.
+A clock then appends `JRTC` and a zero byte, its three blocks (24 bytes),
+the guest ticks toward its next second and the guest time its state was
+last brought to (BE u64 each). Without a clock nothing is appended.
 A byte records a controller address checksum error, followed by the
 Controller Pak presence byte. When present, an insertion-latch byte precedes
 all 32 KiB of raw SRAM in address order.
@@ -3035,16 +3500,23 @@ the 16-bit PCM path. Rewriting the same 14-bit `AI_DACRATE` while the
 cartridge DMA is queued or running preserves sample phase. Cartridge
 `AI_BITRATE` writes ignore bits above the four-bit field. The existing
 setting 15 remains accepted independently of programming order. Settings
-1–14 are covered when the current sample period fits at least 66
+1–14 are covered when the sample period fits at least 66
 [half-bit periods](https://n64brew.dev/wiki/Audio_Interface?oldid=5924#0x0450_0014_-_AI_BITRATE)
 of `AI_BITRATE + 1` video clocks each. For example,
 [libdragon at 48 kHz](https://github.com/DragonMinded/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/audio.c#L206-L223)
 uses 1,014 clocks per NTSC sample and 15 per half bit. The serial clock
 shifts the same two 16-bit words. As in the
 [ares sample path](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp#L35-L48),
-it changes neither the captured PCM nor the DMA schedule. The check is
-at write time only. No serial clock state is retained for later DAC rate
-changes. Writing zero to stop the bit clock remains unsupported.
+it changes neither the captured PCM nor the DMA schedule. The cartridge
+AI keeps the last accepted setting and checks the fit whenever a buffer is
+queued or playing, including a paused, gated or zero-length one: at an
+`AI_BITRATE` or `AI_DACRATE` write, and at the `AI_LEN` that submits a
+buffer to an empty FIFO, gated or not. The guest may write either register first. For example, the
+[public-domain PeterLemon PCM examples](https://github.com/PeterLemon/N64/blob/7085543e4a19d8c539fc9e0a4d2869e788b4ed4b/Sound/PCM/SingleShot/MONO/8BIT/SingleShotMONO8BIT.asm#L22-L26)
+write `AI_BITRATE` = 7 before `AI_DACRATE`. A write that would leave a
+queued or playing buffer underclocked stops precisely. Before the first
+`AI_BITRATE` write, the reset setting is unknown and not checked. Writing
+zero to stop the bit clock remains unsupported.
 
 A new `AI_DACRATE` while DMA runs keeps the sample deadline in progress where the
 old rate put it, and the new period applies from that deadline on, as with
@@ -3054,16 +3526,19 @@ on the write would place that one sample differently, by less than one old
 period (about 31,500 CPU ticks for DACRATE 16383), and keep the new period
 after it. Mupen64Plus-style models that precompute one deadline per buffer
 instead play the rest of the current buffer at the old rate. A pause after the change resumes on the same phase.
-Rate changes while paused or on a zero-length entry, underclocked serial
-output and physical bit-clock behavior remain uncovered.
+Rate changes while paused or on a zero-length entry and physical bit-clock
+behavior remain uncovered. Underclocked serial output stops as described
+above.
 
 The in-memory cartridge snapshot retains active and queued DMA state, the
-clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
+clock phase, delayed carry, serial setting, IRQ and any undrained capture. The fingerprint
 appends an AI presence byte after SI. When present it appends the M1 AI
 register and active transfer fields, video clock (BE u32), and frame count
 from prior buffers and skipped DAC deadlines (BE u64). It then appends an
 interrupt byte, a byte with delayed-carry in bit 0, paused in bit 1 and a
-kept rate-change deadline in bit 2, and a queued flag byte. A queued
+kept rate-change deadline in bit 2, a queued flag byte, and the last
+accepted serial half period (`AI_BITRATE + 1`), or zero before any
+`AI_BITRATE` write. A queued
 transfer appends start and exclusive end physical addresses (BE u32 each).
 A kept deadline then appends its frame number in the active chain and its
 offset from the chain's start tick, which promoted buffers inherit (BE u64
@@ -3208,8 +3683,11 @@ the previous update (`Machine::take_rdram_writes_for_rdp`, described with
 hidden RDRAM above), so comparing costs about as much as the pages the guest
 wrote.
 After drawing, the host reads potentially written spans of the bound color and
-depth images, including the corresponding hidden RDRAM. Rectangles use a
-conservative span down through the scissor's lower row. Triangle spans use
+depth images, including the corresponding hidden RDRAM. Rectangle readback
+includes both edge rows after clipping to the scissor, including the lower
+row that COPY and FILL can reach. Inverted row ranges retain the full
+scissor bound from row zero, as do rectangle pass overlap checks because
+tile initialization can read beyond the written rows. Triangle spans use
 the first and last rows intersecting the signed primitive bounds clipped to
 the scissor. Addresses wrap at the active RDRAM size. The
 [write tracker](../crates/pinch64-host/src/render.rs) owns the exact bounds;
@@ -3251,8 +3729,17 @@ If the rebuild fails, the session reports it and rebuilds the previous renderer
 from the live machine. If both rebuilds fail, the session halts with the live
 machine, its media views and its latest available CPU frame. An explicit retry
 can rebuild that renderer without changing the guest timeline.
-Each restore creates a new paraLLEl-RDP instance with its Vulkan device and
-shaders. Rewind and rollback need a cheaper path. Without a renderer, a guest
+Each restore creates a fresh paraLLEl-RDP command processor. A healthy
+renderer keeps its Vulkan device, and so its compiled pipelines, after
+draining all work, destroying the processor and clearing its RDRAM
+allocation. On a frontend's device the images the frontend may still draw
+stay alive through the replacement, and the drain holds the frontend's queue
+lock; an undelivered scanout is discarded, and the next field start makes a
+new one. The existing image and queue lifetime rules otherwise apply. Pending
+output or a renderer halt excludes reuse. A failed rebuild destroys the old
+renderer, so on a frontend's device only images the adapter retained stay
+valid; recovery builds from scratch.
+Without a renderer, a guest
 submission that reaches RDRAM halts with the core's unsupported-access exit.
 `cargo test -p pinch64-host
 --test cartridge`, plus `--features rdp` on a Vulkan device, runs authored
@@ -3653,9 +4140,11 @@ For each unresolved Auto choice, use this order within the feasible candidates.
    choice occupies the slot. Host vibration is a separate output route. A pad
    without haptics can still drive the same emulated Rumble Pak and guest state.
 4. Use a stable generic baseline for unknown, conflicting or missing evidence.
-   Preserve safe, explicitly assigned media and controls. Default to the base
-   machine, ordinary controller and empty unassigned slots where no verified
-   need applies. Allow manual selection and documented software-declared
+   Preserve safe, explicitly assigned media and controls. Default to the
+   backward-compatible Expansion Pak machine, as the owner decided on
+   December 13, 2026 (the base machine where software declares the Pak
+   unused), the ordinary controller and empty unassigned slots where no
+   verified need applies. Allow manual selection and documented software-declared
    homebrew configuration within its validated scope. Rejecting a malformed
    image or unsupported boot path remains a loader or machine decision.
 
@@ -3695,6 +4184,13 @@ filename inference is required for play. Distribute only cleared data. Review
 community corrections as ordinary source changes with a scoped evidence record
 and regression, without requiring a separate service. See the
 [source audit](HARDWARE_RESEARCH.md#data-sources-and-adoption).
+
+For Qt and libretro, Auto uses 8 MiB unless the normalized `ED` header
+declares the Pak unused. If memory use is unspecified, an exact match in
+[Expansion Pak requirements](HARDWARE_RESEARCH.md#expansion-pak-requirements)
+records a requirement. A manual 4 MiB selection still boots and reports a
+conflict for a declared or recorded requirement. This
+table supplies no cartridge board, port or save identity.
 
 M2-02's existing ares-derived header board lookup and `ED` declaration are
 separate evidence mechanisms inside the current boot path. Inventory their

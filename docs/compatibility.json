@@ -160,6 +160,25 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7655731259"
           ]
+        },
+        {
+          "id": "jam-recovery-choice",
+          "origin": "project",
+          "build": "4dde1095ef03ae1115a1bcd6c88c1f00daa0d60c",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. The 1889-request 64Beats replay from erased EEPROM produced the same 512 bytes as jam-64beats. Each choice started from a fresh copy.",
+          "scenario": "Try both recovery choices on separate cold launches and restart again with the save exported after choosing No.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The default Yes choice led to a guest invalid read in the minigame restore path. The exception screen appeared at request 990. No reached the title screen, but the prompt returned on the next launch by request 970. Neither choice changed the save.",
+          "limits": "Pinch64 continued running through the guest exception. No physical EEPROM comparison or recovery of an actual interrupted match.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7670787430"
+          ],
+          "compared_with": "jam-restart"
         }
       ]
     },
@@ -246,6 +265,100 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7662323271",
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7662414346"
           ]
+        },
+        {
+          "id": "strikers-quick-match",
+          "origin": "project",
+          "build": "20064efcbb62f34e610532771ed2039d63911cbe",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold process with a copy of the 512-byte EEPROM from strikers-options. SDL agent pad on port 1, other ports empty, no Paks.",
+          "scenario": "Quick Match as Frozen Thunder against Flaming Wheels, with random stadium selection yielding Blue Sky Beach. Start the match, drive to the ball, then pause and resume.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "After kickoff at 1:59, forward plus Z brought the player car to the ball. The ball moved toward goal as the car steered right. Start opened the pause menu and A resumed play at 1:57. Quit normally at 1:56, 0–0, after 2,507 requests with 2,506 fields and 2,000,277 guest stereo frames. No halt or incomplete guest audio. The EEPROM copy was unchanged.",
+          "limits": "Short route only. Options still showed two minutes from the copied save. Dummy audio had underruns. Full match, audible quality, speed, physical devices and title-wide playability unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663259049"
+          ]
+        },
+        {
+          "id": "strikers-restart-after-si-reply-timing",
+          "origin": "project",
+          "build": "dbc57c4db250c18bac187b4b66e814dd66475103",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased 4 Kibit EEPROM for the Options run. Fresh process with a copy of the flushed 512-byte save for the restart. SDL agent pad on port 1, other ports empty, no Paks.",
+          "scenario": "Repeat the Options route to set and save a three-minute Duration. Reopen Options after clean exit and check that Duration remains three minutes.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "The 1,207-request run changed Duration from two to three minutes and Save returned to Mode Select. The fresh process showed two minutes at request 1,049 and left the save copy unchanged. Eight additional EEPROM blocks held zeros instead of erased bytes compared with the build after #791.",
+          "limits": "This run used the SI reply service interval introduced in #793. Physical cartridge behavior and retail timing remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663062591"
+          ],
+          "compared_with": "strikers-restart"
+        },
+        {
+          "id": "strikers-restart-prepared",
+          "origin": "project",
+          "build": "4dde1095ef03ae1115a1bcd6c88c1f00daa0d60c",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased EEPROM, port 1 connected, no Paks. Start a new process with the exported 512-byte save for the restart.",
+          "scenario": "Change Duration to three minutes, choose Save and return to Mode Select by request 1207. Reopen Options through request 1049.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "Options showed three minutes before Save and two after restart. The exported bytes differed from the same script on f0773f7 and stayed unchanged during restart.",
+          "limits": "The earlier SDL write count was not remeasured on this headless run. Physical cartridge behavior remains unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7670075379"
+          ],
+          "compared_with": "strikers-restart"
+        },
+        {
+          "id": "strikers-highpri-timeout",
+          "origin": "project",
+          "build": "a93d4dac9dc56645ba6154409e463109c442e8ec",
+          "host": "Linux x86-64, release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, Auto expansion, fresh EEPROM, four connected joypads with Rumble Paks. Only port 1 sends input through team selection.",
+          "scenario": "Choose Quick Match and accept both teams. In retro_run calls, wait 860, Start 8, wait 90, A 8, wait 80, A 6, wait 170, A 10, wait 173.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "The stadium menu did not appear. Audio stopped at 1,059,035 stereo frames. At call 1405 the guest reported a 200 ms rspq_highpri_sync timeout in rsp_mixer. A traced replay showed the RSP consuming the queued clear before the CPU raised the request, then re-entering an empty high-priority queue and sleeping with SP_STATUS 0x3403.",
+          "limits": "The order matches a race fixed upstream in libdragon. The exact SDK build and console behavior for this release are unverified. Other input timings can progress.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7673754626",
+            "https://github.com/DragonMinded/libdragon/pull/952"
+          ]
+        },
+        {
+          "id": "strikers-team-assignment",
+          "origin": "project",
+          "build": "a93d4dac9dc56645ba6154409e463109c442e8ec",
+          "host": "Linux x86-64, release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, Auto expansion, fresh EEPROM, four connected joypads with Rumble Paks. Only port 1 sends input through team selection.",
+          "scenario": "Repeat Quick Match. Wait 877 calls, Start 9, wait 85, A 10, wait 88, A 10, wait 155, A 10, wait 181. Accept Random with A for 10 calls and wait 168. Save state before joining players.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Changing input timing reached Choose Stadium at call 1425 and Team Assign at 1603. Players 2–4 joined together with Start. Only their ports requested strong vibration at 1606 and a stop at 1613. After restore, pressing Start only on controller 3 joined only player 3 and repeated the pulse on that port alone.",
+          "limits": "Menu inputs and libretro callbacks only. No physical feedback, frontend device mapping or sustained gameplay qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7673791438"
+          ],
+          "compared_with": "strikers-highpri-timeout"
         }
       ]
     },
@@ -384,6 +497,439 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7653112252",
             "https://github.com/boburning/pinch64/issues/10#issuecomment-7653098630"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "VoidStrider64",
+      "revision": "v0.6a",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/Cyd0n1a/VoidStrider64/releases/tag/v0.6a",
+      "sha256": "1be35dc8d27ebd803cfecb78e05f17c4d8ecb27542931070acb6917f035ead9b",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "voidstrider-qt-auto-options",
+          "origin": "project",
+          "build": "6ce4a479df9bf9b6c7b2c180e240ba4d5810c652",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "Staged Qt 6.12.1, XCB on Xvfb, software scene graph, rdp, dummy audio, normal pacing",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Clean profile, Auto hardware, keyboard controller on port 1, no Paks. Restart in a new process with a copy of the profile after clean exit.",
+          "scenario": "Boot to the title, enable Reduce Flash in Options, check About, and reopen Options after a cold restart.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "About reported v0.6a, NTSC 320 × 240, 8192K (Expansion Pak), Rumble No Pak, EEPROM OK and Cold Boot. Reduce Flash changed from OFF to ON and was still ON in the new process. Both processes exited normally and the 512-byte EEPROM matched across exits.",
+          "limits": "Keyboard input and one option on the tested Linux path. Gameplay, audible quality, speed, Windows and physical hardware unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663408000"
+          ]
+        },
+        {
+          "id": "voidstrider-retroarch-auto-title",
+          "origin": "project",
+          "build": "6ce4a479df9bf9b6c7b2c180e240ba4d5810c652",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "RetroArch 1.20.0 b2ceb50, GL on Xvfb, libretro rdp, audio disabled, GLX swap interval request failed",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto hardware, clean save, four default neutral RetroPads, no Paks, 1,450-frame limit.",
+          "scenario": "Boot with Auto hardware to the title and compare the final scanout and initialized EEPROM with a headless run using explicit expansion and four neutral pads.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "The boot log confirmed 8 MiB RDRAM and a 512-byte EEPROM. The 640 × 240 title scanout matched headless request 1,450 pixel for pixel. The first 512 bytes of the frontend save matched the headless EEPROM.",
+          "limits": "Neutral input through the title screen. Menu interaction, cold reload, save interchange, audible quality, speed, Windows and physical hardware unverified on this path.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663408000"
+          ]
+        },
+        {
+          "id": "voidstrider-qt-arena",
+          "origin": "project",
+          "build": "6b4831f7a5f4a5aec999750561f7c391c2a815bd",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "Staged Qt 6.12.1, XCB on Xvfb, software scene graph, rdp, dummy audio, normal pacing",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Clean profile, Auto hardware, keyboard controller on port 1, no Paks. Controller timing candidate from PR #804.",
+          "scenario": "Start an arena, move and fire right and up, then return to the up-facing ship using a temporary state after turning left.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The ship moved and fired in both directions. Pause and resume worked. After loading the temporary state and resuming, the ship faced up again and moved right on input. The player closed normally with unchanged EEPROM bytes across load and exit.",
+          "limits": "Short interactive route and in-session visual restore only. No exact frame replay, audible quality, speed, physical devices, full run or Windows qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663674122"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Pandemonium",
+      "revision": "v0.71",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/Boxingbruin/Pandemonium/releases/tag/v0.71",
+      "sha256": "bc42c98d0e1ed424858b0bf37a45e63963cbb952d12d7e3ac05249dced9b38c3",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "pandemonium-volume-4m",
+          "origin": "project",
+          "build": "dee1c614d8fe712561f28c0a90d63b607a62737e",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "Headless cartridge run, rdp and native-cpu enabled, one llvmpipe worker",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 scripted controller, no Pak. Load the initial 4 MiB Settings save.",
+          "scenario": "Open Settings and Audio, lower Master Volume from 10 to 9 and check the EEPROM.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Volume showed 9 at request 930. Only the volume byte and checksums changed. All three slot hashes and the aggregate CRC passed.",
+          "limits": "Explicit memory selection. No automatic configuration or listening test.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663817749"
+          ]
+        },
+        {
+          "id": "pandemonium-volume-8m",
+          "origin": "project",
+          "build": "dee1c614d8fe712561f28c0a90d63b607a62737e",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "Headless cartridge run, rdp and native-cpu enabled, one llvmpipe worker",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Port 1 scripted controller, no Pak. Cold start with the 4 MiB run’s saved volume.",
+          "scenario": "Open Settings and Audio, then check Master Volume without editing it.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Volume showed 9 at request 850 after a cold restart with the Expansion Pak.",
+          "limits": "Explicit memory selection. No automatic configuration or listening test.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663817749"
+          ]
+        },
+        {
+          "id": "pandemonium-guardian-4m",
+          "origin": "project",
+          "build": "763f7bf30767294a9c0f8747dac7c76b3f53ff1e",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "SDL cartridge control, offscreen scale 1, no pacing, dummy audio, rdp and native-cpu enabled, one llvmpipe worker",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot with erased EEPROM, SDL virtual gamepad on port 1, no Pak.",
+          "scenario": "Select Play, skip the Guardian cinematic, pause and resume twice during the encounter.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Two A presses revealed Skip and entered the arena. The Guardian of the Shackled Sun encounter advanced after both resumes. All 2,613 requests completed with 960,437 guest stereo frames and no incomplete guest audio. The player quit cleanly and the EEPROM checksums passed.",
+          "limits": "Dummy output underruns. No listening, speed, physical controller, Auto, boss defeat or completion claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7664260931"
+          ]
+        },
+        {
+          "id": "pandemonium-guardian-8m",
+          "origin": "project",
+          "build": "78b0ab4845fc3905cc67f369404461316d9093e3",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "SDL cartridge control, offscreen scale 1, no pacing, dummy audio, rdp and native-cpu enabled, one llvmpipe worker",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Explicit Expansion Pak, erased EEPROM, SDL virtual gamepad on port 1, no Pak.",
+          "scenario": "Select Play, skip the Guardian cinematic, pause and resume twice during the encounter.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The same inputs reached the arena and both pause menus. The encounter resumed twice. All 2,613 requests completed with 960,438 guest stereo frames and no incomplete guest audio. Clean quit produced the same 512 EEPROM bytes as the 4 MiB run.",
+          "limits": "Dummy output underruns. No listening, speed, physical controller, Auto, boss defeat or completion claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7664410891"
+          ],
+          "compared_with": "pandemonium-guardian-4m"
+        }
+      ]
+    },
+    {
+      "title": "Legend of Blob 64",
+      "revision": "v0.0.1a",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/Cyd0n1a/LegendOfBlob64/releases/tag/v0.0.1a",
+      "sha256": "e5b75eaefae05c4f9c9e5159615cc590916a46265358caf40209e131570e4500",
+      "save_board": "EEPROM 16 Kibit",
+      "observations": [
+        {
+          "id": "blob-expansion-4m",
+          "origin": "project",
+          "build": "311f37a753ea74d28e7dc0e46d6646e470590294",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot, port 1 connected, no Paks, erased EEPROM.",
+          "scenario": "Reach the arena with neutral input.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "At request 40 the guest showed its Expansion Pak assertion in the Libdragon Inspector.",
+          "limits": "The publisher requires 8 MiB. This was an explicit 4 MiB control.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7665365798"
+          ]
+        },
+        {
+          "id": "blob-frost-8m",
+          "origin": "project",
+          "build": "311f37a753ea74d28e7dc0e46d6646e470590294",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, port 1 connected, no Paks, erased EEPROM.",
+          "scenario": "Roll toward the Frost enemy, absorb with Z, use the power with B and discard it with C-up.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The player turned blue, the full charge bar shortened, then the player returned to purple with an empty bar. All 110 fields completed with 79,362 guest stereo frames and no incomplete audio.",
+          "limits": "The four expected enemy spheres were missing from the neutral scene. Scripted input and explicit Expansion Pak. No playability, listening or speed claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7665365798",
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7665356075"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "JUIC’N 64",
+      "revision": "v1.0",
+      "region": "NTSC",
+      "image": "https://github.com/kivan117/juicin64/releases/tag/v1.0",
+      "sha256": "7823d7d64c790cab8129b1bfba41b555ab5efe7cddbc092884f2b1814027a5f1",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "juicin-ntsc-initialize",
+          "origin": "project",
+          "build": "61f7d16d715cff41c9776fd6adbe791c9cfc6bc6",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot with erased EEPROM, port 1 connected, no Paks.",
+          "scenario": "Initialize the 512-byte high-score file with the guest checksum.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The game booted, but only blocks 9, 18, 27, 36, 45, 54 and 63 after the header were zero. The stored checksum was FF and the data required BF. Cold replay retained the same bytes.",
+          "limits": "The first 512 bytes of the RetroArch save matched. High-score persistence remains unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7668631943"
+          ]
+        },
+        {
+          "id": "juicin-ntsc-gym",
+          "origin": "project",
+          "build": "61f7d16d715cff41c9776fd6adbe791c9cfc6bc6",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Erased EEPROM for Pause and that run’s save for the movement comparison.",
+          "scenario": "Advance with A, move right in the gym and pause with Start. Compare against neutral movement.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "At request 588 the player moved right of the neutral position. At 640 the gym displayed Paused at 640×240. The run produced 207,216 guest stereo frames without incomplete audio. Modeled field rate was 59.83 Hz.",
+          "limits": "Scripted input. EEPROM initialization failed. No listening, speed or playability claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7668631943"
+          ]
+        },
+        {
+          "id": "juicin-ntsc-ranked",
+          "origin": "project",
+          "build": "87ab47a61918bc478675089cbb5d88ffddf7eae4",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100.",
+          "scenario": "Reach the score table after game over by request 5500 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game displayed 200 at ranks 9 and 10 but saved 100 at rank 10. The game issued four writes while the EEPROM was busy, then computed a checksum using four busy reads. Only the checksum changed, from 0x73 to 0xF3 and then 0xFF on restart. Both values were invalid.",
+          "limits": "Keep a separate known-good save before play. The modeled programming interval has not been verified on physical hardware. Tested the integration tree before squash and matched the executable code on main.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669141183",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669227756"
+          ]
+        },
+        {
+          "id": "juicin-ntsc-ranked-prepared",
+          "origin": "project",
+          "build": "4dde1095ef03ae1115a1bcd6c88c1f00daa0d60c",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100.",
+          "scenario": "Reach the score table after game over by request 5500 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game highlighted 300 at rank 8 and displayed 200 at rank 10. The save still held 100 at rank 10. Only the checksum changed, from 0x73 to 0xD6 and then 0xFF on restart. Both values were invalid.",
+          "limits": "Keep a separate known-good save before play. EEPROM programming time remains unverified on hardware.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669141183",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7670031519"
+          ],
+          "compared_with": "juicin-ntsc-ranked"
+        }
+      ]
+    },
+    {
+      "title": "JUIC’N 64",
+      "revision": "v1.0",
+      "region": "PAL",
+      "image": "https://github.com/kivan117/juicin64/releases/tag/v1.0",
+      "sha256": "ba6301bb55d3b97913e6853d095ffbd337716294917e8534cd5fe92066497b6f",
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "juicin-pal-initialize",
+          "origin": "project",
+          "build": "61f7d16d715cff41c9776fd6adbe791c9cfc6bc6",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot with erased EEPROM, port 1 connected, no Paks.",
+          "scenario": "Initialize the 512-byte high-score file with the guest checksum.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The game booted, but only blocks 9, 18, 27, 36, 45, 54 and 63 after the header were zero. The stored checksum was FF and the data required BF. Cold replay retained the same bytes.",
+          "limits": "The first 512 bytes of the RetroArch save matched. High-score persistence remains unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7668631943"
+          ]
+        },
+        {
+          "id": "juicin-pal-gym",
+          "origin": "project",
+          "build": "61f7d16d715cff41c9776fd6adbe791c9cfc6bc6",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Erased EEPROM for Pause and that run’s save for the movement comparison.",
+          "scenario": "Advance with A, move right in the gym and pause with Start. Compare against neutral movement.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "At request 588 the player moved right of the neutral position. At 640 the gym displayed Paused at 640×288. The run produced 277,404 guest stereo frames without incomplete audio. Modeled field rate was 49.92 Hz.",
+          "limits": "Scripted input. EEPROM initialization failed. No listening, speed or playability claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7668631943"
+          ]
+        },
+        {
+          "id": "juicin-pal-ranked",
+          "origin": "project",
+          "build": "87ab47a61918bc478675089cbb5d88ffddf7eae4",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100.",
+          "scenario": "Reach the score table after game over by request 4800 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game highlighted 100 at rank 10, equal to the old score. The game issued four writes while the EEPROM was busy, then computed a checksum using four busy reads. Only the checksum changed, from 0x73 to 0xF3 and then 0xFF on restart. Both values were invalid.",
+          "limits": "Keep a separate known-good save before play. The modeled programming interval has not been verified on physical hardware. Tested the integration tree before squash and matched the executable code on main.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669141183",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669227756"
+          ]
+        },
+        {
+          "id": "juicin-pal-ranked-prepared",
+          "origin": "project",
+          "build": "4dde1095ef03ae1115a1bcd6c88c1f00daa0d60c",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100.",
+          "scenario": "Reach the score table after game over by request 4800 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game highlighted 200 at rank 9 and displayed 200 at rank 10. The save still held 100 at rank 10. Only the checksum changed, from 0x73 to 0xD6 and then 0xFF on restart. Both values were invalid.",
+          "limits": "Keep a separate known-good save before play. EEPROM programming time remains unverified on hardware.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669141183",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7670031519"
+          ],
+          "compared_with": "juicin-pal-ranked"
+        }
+      ]
+    },
+    {
+      "title": "Superbounce64",
+      "revision": "v0.9a alpha",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/Cyd0n1a/Superbounce64/releases/tag/v0.9a",
+      "sha256": "68902cf476926ae483827148e7502fdd3033331a44f6f173f796d2cac89fba22",
+      "save_board": null,
+      "observations": [
+        {
+          "id": "superbounce-pak-write",
+          "origin": "project",
+          "build": "328535b33cd775244de5d93364480376fb506880",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with Auto expansion and a fresh formatted Controller Pak on port 1. Other ports neutral without Paks.",
+          "scenario": "Reach Game Over with a nonzero score. In retro_run calls wait 80, Start 5, left stick Y -32767 for 43, wait 4, A 4, wait 30. Repeat (A 3, wait 4, A 4, wait 5) 42 times.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "At call 838 the score and best were 530. The first card contained a SUPERBOUNCE note with zero game code and company bytes 4535. Both allocation tables referenced page 5 and the SB64 payload stored 530 with a matching XOR checksum.",
+          "limits": "Verified the write only. The same bytes failed the cold lookup below.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7674595388"
+          ]
+        },
+        {
+          "id": "superbounce-pak-reload",
+          "origin": "project",
+          "build": "328535b33cd775244de5d93364480376fb506880",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold process with the complete 296960-byte frontend save from the score write and the same port 1 Controller Pak selection.",
+          "scenario": "Supply the save before the first run. Wait 120 calls, press Start for 6, wait 36 and check BEST during play.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "BEST was 0 instead of 530. The full save stayed byte-identical. Changing only the company bytes from E5 to SB in a scratch copy gave an identical frame at call 162.",
+          "limits": "The game and its pinned SDK disagree on note identification in source. No verified rebuild, root cause or hardware verdict.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7674595388"
+          ],
+          "compared_with": "superbounce-pak-write"
+        },
+        {
+          "id": "superbounce-rumble",
+          "origin": "project",
+          "build": "328535b33cd775244de5d93364480376fb506880",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with a Rumble Pak instead of a Controller Pak on port 1. Other ports neutral without Paks.",
+          "scenario": "Wait 80 calls, Start 5, wait 19. Repeat (A 3, wait 4, A 4, wait 5) 60 times and wait 60.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The frontend received 30 strong motor starts on port 1. The combined save stayed unchanged.",
+          "limits": "Separate input route. Callback evidence only, without physical haptics or a mounted card.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7674595388"
           ]
         }
       ]

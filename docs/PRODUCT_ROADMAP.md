@@ -40,6 +40,17 @@ gate, paid service, telemetry or additional-device prerequisite. D22 Auto keeps
 its host-quality scope; a future separate native session requires explicit
 content, feature and progress compatibility at launch.
 
+## PPSSPP 2.0 follow-through — December 13, 2026
+
+The [architecture-aware comparison](ECOSYSTEM.md#ppsspp-20-applicability) refines
+two existing work items: a bounded generated native-comparison pilot under
+M3-02/M5-01, and measurement of save/snapshot stalls under M4-03/M4-04 with the
+actual Qt player. Their [scope and acceptance](IMPLEMENTATION_PLAN.md#comparative-engineering-follow-through)
+allow a narrow or deferred result when added machinery does not repay its cost.
+They add no milestone or beta gate. Shared execution, conditional preparation and
+native-service research, the renderer/frontend choices and existing enhancement
+owners remain the applicable routes for the other lessons.
+
 ## Frontend direction — December 9, 2026
 
 D13 selects Qt Quick/QML with shared Rust session services. The

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, CartridgeImage, ControllerState, ExecutionExit, GuestTime, Machine, PhysicalAddress,
-    RunReport, RunRequest, VirtualAddress,
+    Access, CartridgeImage, ControllerState, EepromActivity, ExecutionExit, GuestTime, Machine,
+    PhysicalAddress, RunReport, RunRequest, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -704,6 +704,7 @@ fn check_busy_write(rx: u8) {
     run(&mut machine, 11); // Packet configured, yet no cartridge exchange.
     assert!(!machine.cartridge_save_busy());
     assert_eq!(machine.cartridge_eeprom(), Some(&initial));
+    assert_eq!(machine.eeprom_activity(), Some(EepromActivity::default()));
     run(&mut machine, 1); // Both SI reply and EEPROM programming are pending.
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(REPLY + 16), 1),
@@ -715,7 +716,7 @@ fn check_busy_write(rx: u8) {
     committed[504..512].copy_from_slice(&data);
     let mut previous_run = None;
     let mut persistent = initial;
-    for _ in 0..2 {
+    for attempt in 1..=2 {
         assert_eq!(machine.state_digest(), pending_digest);
         assert!(machine.cartridge_save_busy());
         assert_eq!(machine.cartridge_eeprom(), Some(&initial));
@@ -754,6 +755,16 @@ fn check_busy_write(rx: u8) {
         }
         persistent.copy_from_slice(machine.cartridge_eeprom().unwrap());
         machine.restore(&pending);
+        // The accepted write was already in flight at the checkpoint.
+        // Only the busy retry recurs. Neither count changes the digest.
+        assert_eq!(
+            machine.eeprom_activity(),
+            Some(EepromActivity {
+                writes_accepted: 1,
+                writes_busy: attempt,
+                reads_busy: 0,
+            })
+        );
     }
 
     let mut restarted =
@@ -837,7 +848,13 @@ fn eeprom_read_timeout_preserves_received_bytes_and_unwritten_rx_tail() {
                 Some(old_reply.as_slice())
             );
             let mut replay = Machine::new(VirtualAddress(0));
+            assert_eq!(
+                machine.eeprom_activity().unwrap().reads_busy,
+                u64::from(busy)
+            );
+            assert_eq!(replay.eeprom_activity(), None);
             replay.restore(&machine.snapshot());
+            assert_eq!(replay.eeprom_activity(), Some(EepromActivity::default()));
             run(&mut machine, 1);
             let result = replay.run_integer_ir(RunRequest {
                 instruction_budget: 1,

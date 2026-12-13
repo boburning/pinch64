@@ -5,6 +5,7 @@
 mod case;
 mod result;
 mod run;
+mod sd_card;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pinch64_core::{
@@ -72,6 +73,14 @@ enum CartridgeAction {
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
+        /// Attach a SummerCart64 board with this raw disk image in its SD
+        /// slot. The file is only read; guest writes stay in the machine.
+        #[arg(long, value_name = "FILE")]
+        sd_card: Option<PathBuf>,
+        /// After the run, write the SD card image with the guest's writes
+        /// applied to this new file. It never replaces the --sd-card file.
+        #[arg(long, value_name = "FILE", requires = "sd_card")]
+        sd_card_out: Option<PathBuf>,
         /// Stop successfully once the IS-Viewer text contains this string.
         ///
         /// Checked between slices of at most 1,000,000 instructions, so
@@ -89,8 +98,8 @@ enum CartridgeAction {
     /// Reports each request's outcome, the guest time in CPU ticks and, with a
     /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
     /// request ran without halting (with --until-output: when the text
-    /// appeared), every --memory range was observable and any --scanout and
-    /// --save-out file was written; otherwise 1. Reports the save board's
+    /// appeared), every --memory range was observable and all requested
+    /// --scanout, --save-out and --pak-out files were written; otherwise 1. Reports the save board's
     /// kind and the digests of its committed bytes at boot and at the end.
     Run {
         /// A raw z64, v64 or n64 image.
@@ -110,6 +119,16 @@ enum CartridgeAction {
         /// Count submitted draw commands by color image per request.
         #[arg(long, requires = "render")]
         rdp_draws: bool,
+        /// Include a desktop-compatible trace line per request. Hashes the
+        /// canonical guest state each time, which can slow down long replays.
+        #[arg(long)]
+        replay_trace: bool,
+        /// Report the last connected Joybus poll per port in each request.
+        #[arg(long)]
+        controller_polls: bool,
+        /// Count synchronous guest CPU exceptions and show the first per request.
+        #[arg(long)]
+        cpu_exceptions: bool,
         /// After the last request, report the SHA-256 of this guest physical
         /// range, written PHYSICAL:LENGTH (hexadecimal with 0x, or decimal).
         /// RDRAM is read as devices see it: dirty CPU data-cache lines are
@@ -145,12 +164,15 @@ enum CartridgeAction {
         /// board.
         #[arg(long, value_name = "FILE")]
         save_out: Option<PathBuf>,
+        #[command(flatten)]
+        paks: Box<run::PakOptions>,
         /// Replay this per-field controller script, in the desktop's
         /// `--input` format, for controllers 1–4. Without it every request
         /// holds controller 1 at rest and ports 2–4 empty. A script that
         /// names another cartridge or start, or ends before the last
-        /// request, is refused, as is one with a `start` line together with
-        /// --expansion-pak or --is-viewer.
+        /// request, is refused. A declared boot must match the Expansion Pak, save,
+        /// and controller accessories. It excludes --is-viewer. A cartridge clock starts
+        /// at 2000-01-01 unless the boot names one.
         #[arg(long, value_name = "SCRIPT")]
         input: Option<PathBuf>,
         /// Output encoding.
@@ -249,6 +271,8 @@ fn main() -> ExitCode {
                     engine,
                     is_viewer,
                     expansion_pak,
+                    sd_card,
+                    sd_card_out,
                     until_output,
                 } => boot_cartridge(
                     &image,
@@ -262,6 +286,8 @@ fn main() -> ExitCode {
                     BootBoard {
                         is_viewer,
                         expansion_pak,
+                        sd_card,
+                        sd_card_out,
                     },
                 ),
                 CartridgeAction::Run {
@@ -271,11 +297,15 @@ fn main() -> ExitCode {
                     engine,
                     render,
                     rdp_draws,
+                    replay_trace,
+                    controller_polls,
+                    cpu_exceptions,
                     memory,
                     vi_memory,
                     scanout,
                     save,
                     save_out,
+                    paks,
                     expansion_pak,
                     is_viewer,
                     until_output,
@@ -288,11 +318,15 @@ fn main() -> ExitCode {
                     native_cpu: matches!(engine, FieldEngine::Native),
                     render,
                     rdp_draws,
+                    replay_trace,
+                    controller_polls,
+                    cpu_exceptions,
                     memory: &memory,
                     vi_memory,
                     scanout: scanout.as_ref(),
                     save: save.as_deref(),
                     save_out: save_out.as_deref(),
+                    paks: &paks,
                     hardware: pinch64_host::LaunchHardware {
                         expansion_pak,
                         is_viewer,
@@ -364,6 +398,8 @@ struct BootLimits {
 struct BootBoard {
     is_viewer: bool,
     expansion_pak: bool,
+    sd_card: Option<PathBuf>,
+    sd_card_out: Option<PathBuf>,
 }
 
 const OUTPUT_CHECK_SLICE: u64 = 1_000_000;
@@ -378,6 +414,8 @@ fn boot_cartridge(
     let BootBoard {
         is_viewer,
         expansion_pak,
+        sd_card,
+        sd_card_out,
     } = board;
     let image = read_cartridge(path)?;
     let cartridge_sha256 = result::lower_hex(&image.sha256());
@@ -392,6 +430,30 @@ fn boot_cartridge(
         machine
             .attach_is_viewer()
             .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    if let Some(card_path) = &sd_card {
+        let card = sd_card::read(card_path)?;
+        machine
+            .attach_sc64(Some(card))
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    if let Some(out) = &sd_card_out {
+        // Refuse before running; the write itself also refuses to replace.
+        if sd_card
+            .as_deref()
+            .is_some_and(|card| sd_card::same_file(card, out))
+        {
+            return Err(format!(
+                "SD card output {} is the input image; choose a new file",
+                out.display()
+            ));
+        }
+        if out.exists() {
+            return Err(format!(
+                "SD card output {} already exists; choose a new file",
+                out.display()
+            ));
+        }
     }
     let slice = if limits.until_output.is_some() {
         OUTPUT_CHECK_SLICE
@@ -448,6 +510,11 @@ fn boot_cartridge(
             break;
         }
     }
+    let sd_card_report = if sd_card.is_some() {
+        Some(sd_card::report(&machine, sd_card_out.as_deref())?)
+    } else {
+        None
+    };
     let stop_at = limits.stop_at;
     let pc = result::hex64(machine.observe_cpu().pc.0);
     let state_digest = result::lower_hex(&machine.state_digest());
@@ -470,6 +537,10 @@ fn boot_cartridge(
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 println!("Engine native: {:?}", cpu.stats());
+            }
+            if let Some(card) = &sd_card_report {
+                println!("SD card written sectors {}", card.written_sectors);
+                println!("SD card SHA-256 {}", card.sha256);
             }
             if is_viewer {
                 println!("IS-Viewer bytes {}", output.bytes.len());
@@ -500,6 +571,12 @@ fn boot_cartridge(
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 json["execution"] = result::native_execution(cpu.stats());
+            }
+            if let Some(card) = &sd_card_report {
+                json["sd_card"] = serde_json::json!({
+                    "written_sectors": card.written_sectors,
+                    "sha256": card.sha256,
+                });
             }
             if is_viewer {
                 json["is_viewer"] = serde_json::json!({

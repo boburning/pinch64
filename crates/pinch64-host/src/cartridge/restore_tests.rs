@@ -10,7 +10,7 @@ const GREEN: u32 = 0x07c1_07c1;
 
 /// First field: write the target save and render red. After that field
 /// begins, the guest writes its live save, renders green and queues PCM.
-fn image() -> Vec<u8> {
+pub(super) fn image() -> Vec<u8> {
     const SEGMENT: u32 = 0x400;
     const SAVE_TARGET: u32 = 0x800;
     const SAVE_LIVE: u32 = 0x808;
@@ -123,7 +123,7 @@ fn image() -> Vec<u8> {
     rom
 }
 
-fn field(session: &mut CartridgeSession, color: [u8; 3]) {
+pub(super) fn field(session: &mut CartridgeSession, color: [u8; 3]) {
     assert_eq!(
         session.run_field_with_controllers(
             ControllerState::default(),
@@ -168,16 +168,19 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
     let live_digest = session.machine().state_digest();
     {
         let mut other_hardware = snapshot.clone();
-        other_hardware.hardware.expansion_pak = !other_hardware.hardware.expansion_pak;
+        let hardware = &mut other_hardware.header.hardware;
+        hardware.expansion_pak = !hardware.expansion_pak;
         assert_eq!(
-            session.restore_with(&other_hardware, |_, _, _| panic!(
+            session.prepare_restore_with(&other_hardware, |_, _, _, _| panic!(
                 "identity must match first"
             )),
             Err(RestoreError::OtherHardware)
         );
     }
     assert_eq!(
-        session.restore_with(&other_pak, |_, _, _| panic!("must reject before rebuild")),
+        session.prepare_restore_with(&other_pak, |_, _, _, _| panic!(
+            "must reject before rebuild"
+        )),
         Err(RestoreError::OtherAccessories)
     );
     assert!(session.renderer_device().is_some());
@@ -187,10 +190,17 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
     let late_failure = RenderError::Renderer(RdpError::Internal);
     let mut colors = Vec::new();
     assert_eq!(
-        session.restore_with(&snapshot, |bytes, state, continuation| {
+        session.prepare_restore_with(&snapshot, |retired, bytes, state, continuation| {
+            assert_eq!(retired.is_some(), colors.is_empty());
             let color = state.commands.iter().find(|[kind, _]| kind >> 24 == 0x37);
             colors.push(color.unwrap()[1]);
-            let candidate = Renderer::rebuild(bytes, state, continuation)?;
+            let candidate = Renderer::rebuild_after(
+                retired,
+                &pinch64_rdp::RdpDevice::Own,
+                bytes,
+                state,
+                continuation,
+            )?;
             if colors.len() == 1 {
                 // Fail after a real rebuild, so the rejected GPU work has
                 // to be retired before the old renderer can be recreated.
@@ -216,7 +226,7 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
     let create_failure = RenderError::Renderer(RdpError::NoDevice);
     let mut attempts = 0;
     assert_eq!(
-        session.restore_with(&snapshot, |_, _, _| {
+        session.prepare_restore_with(&snapshot, |_, _, _, _| {
             attempts += 1;
             Err(create_failure.clone())
         }),
@@ -273,7 +283,7 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
     session.halt(guest_halt.clone());
     assert!(
         session
-            .restore_with(&snapshot, |_, _, _| Err(create_failure.clone()))
+            .prepare_restore_with(&snapshot, |_, _, _, _| Err(create_failure.clone()))
             .is_err()
     );
     assert!(session.renderer_recovery_pending());
@@ -285,7 +295,7 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
     // A deliberate reset is also possible while the renderer is absent.
     assert!(
         session
-            .restore_with(&snapshot, |_, _, _| Err(create_failure.clone()))
+            .prepare_restore_with(&snapshot, |_, _, _, _| Err(create_failure.clone()))
             .is_err()
     );
     session.reset();

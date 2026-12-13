@@ -1,29 +1,138 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{Action, Binary, DataWidth, Expression, IntegerOp, Machine, Operand, VirtualAddress};
+use crate::integer_ir::CheckedArithmetic;
 
-/// One invariant doubleword stored before a pointer increment in the slot.
+#[derive(Clone, Copy)]
+enum Width {
+    Halfword = 2,
+    Word = 4,
+    Doubleword = 8,
+}
+
+/// Contiguous invariant stores with a fixed pointer increment.
 /// Generated code computes the exact iteration count and all register effects.
 /// The caller commits just that prefix of the destination before returning.
 pub(super) struct Fill {
     base: usize,
     source: Operand,
+    width: Width,
+    pub(super) stores: u32,
 }
 
 impl Fill {
-    pub(super) fn extract(ops: &mut Vec<IntegerOp>) -> Option<Self> {
-        let (slot, body) = ops.split_last()?;
+    // ADDIU before the likely backedge, SH in its taken-only slot.
+    // Leave the increment and branch in generated code. Its existing
+    // fallthrough exit retires both without counting a store iteration.
+    pub(super) fn likely_slot(ops: &mut [IntegerOp]) -> Option<Self> {
+        let [increment, slot] = ops else {
+            return None;
+        };
         let Action::Write {
             output: base,
             expression:
-                Expression::Binary(Binary::WordAdd, Operand::Register(input), Operand::Constant(8)),
+                Expression::Binary(Binary::WordAdd, Operand::Register(input), Operand::Constant(2)),
+        } = increment.0
+        else {
+            return None;
+        };
+        let Action::Store {
+            base: Operand::Register(pointer),
+            source,
+            displacement: 0,
+            width: DataWidth::Halfword,
         } = slot.0
         else {
             return None;
         };
-        if base != input {
+        if base != input || base != pointer || source == Operand::Register(base) {
             return None;
         }
+        slot.0 = Action::Write {
+            output: 0,
+            expression: Expression::Value(Operand::Constant(0)),
+        };
+        Some(Self {
+            base,
+            source,
+            width: Width::Halfword,
+            stores: 1,
+        })
+    }
+
+    pub(super) fn store_in_slot(&self) -> bool {
+        matches!(self.width, Width::Halfword)
+    }
+
+    pub(super) fn extract(ops: &mut Vec<IntegerOp>) -> Option<Self> {
+        let (slot, body) = ops.split_last()?;
+        if matches!(slot.0, Action::Write { output: 0, .. }) {
+            // Unrolled word fills advance before testing the backedge.
+            // Keep the increment and the inert slot in generated code.
+            let (increment, stores) = body.split_last()?;
+            let Action::Write {
+                output: base,
+                expression:
+                    Expression::Binary(
+                        Binary::WordAdd,
+                        Operand::Register(input),
+                        Operand::Constant(step),
+                    ),
+            } = increment.0
+            else {
+                return None;
+            };
+            let count = stores.len() as u32;
+            if base != input || step != u64::from(count) * 4 {
+                return None;
+            }
+            let Action::Store { source, .. } = stores.first()?.0 else {
+                return None;
+            };
+            // Commit reads the source after the final pointer update.
+            if source == Operand::Register(base) {
+                return None;
+            }
+            for (i, op) in stores.iter().enumerate() {
+                let Action::Store {
+                    base: Operand::Register(pointer),
+                    source: value,
+                    displacement,
+                    width: DataWidth::Word,
+                } = op.0
+                else {
+                    return None;
+                };
+                if pointer != base || value != source || displacement != i as i16 * 4 {
+                    return None;
+                }
+            }
+            ops.drain(..stores.len());
+            return Some(Self {
+                base,
+                source,
+                width: Width::Word,
+                stores: count,
+            });
+        }
+        let (base, step) = match slot.0 {
+            Action::Write {
+                output,
+                expression:
+                    Expression::Binary(
+                        Binary::WordAdd,
+                        Operand::Register(input),
+                        Operand::Constant(step),
+                    ),
+            } if output == input && matches!(step, 4 | 8) => (output, step),
+            Action::CheckedArithmetic {
+                output,
+                operation: CheckedArithmetic::WordAdd,
+                left: Operand::Register(input),
+                right: Operand::Constant(4),
+            } if output == input => (output, 4),
+            _ => return None,
+        };
         let mut store = None;
         let mut written = 1u32 << base;
         for (i, op) in body.iter().enumerate() {
@@ -32,26 +141,64 @@ impl Fill {
                 Action::Store {
                     base: Operand::Register(pointer),
                     displacement: 0,
-                    width: DataWidth::Doubleword,
+                    ref width,
                     source,
-                } if pointer == base && store.is_none() => store = Some((i, source)),
+                } if pointer == base && store.is_none() => {
+                    let width = match (width, step) {
+                        (DataWidth::Word, 4) => Width::Word,
+                        (DataWidth::Doubleword, 8) => Width::Doubleword,
+                        _ => return None,
+                    };
+                    store = Some((i, source, width));
+                }
                 _ => return None,
             }
         }
-        let (index, source) = store?;
+        let (index, source, width) = store?;
         if let Operand::Register(r) = source
             && written & (1 << r) != 0
         {
             return None;
         }
+        // Only this guarded region can lower ADDI as ADDIU. Each pointer
+        // is in KSEG1 RDRAM, so even the final increment past the page
+        // cannot overflow a signed word.
+        ops.last_mut()?.0 = Action::Write {
+            output: base,
+            expression: Expression::Binary(
+                Binary::WordAdd,
+                Operand::Register(base),
+                Operand::Constant(step),
+            ),
+        };
         ops.remove(index);
-        Some(Self { base, source })
+        Some(Self {
+            base,
+            source,
+            width,
+            stores: 1,
+        })
+    }
+
+    pub(super) fn count_writes(&self, stats: &mut super::NativeCpuStats, iterations: u32) {
+        let counter = match self.width {
+            Width::Halfword => &mut stats.halfword_writes,
+            Width::Word => &mut stats.writes,
+            Width::Doubleword => &mut stats.doubleword_writes,
+        };
+        *counter += u64::from(iterations) * u64::from(self.stores);
     }
 
     pub(super) fn destination(&self, machine: &Machine, limit: u32) -> Option<(usize, u32)> {
-        let address = VirtualAddress(machine.cpu.gpr[self.base]);
+        let base = machine.cpu.gpr[self.base];
+        let address = VirtualAddress(if self.store_in_slot() {
+            // Guard the first address after ADDIU, including word sign extension.
+            (base as i32).wrapping_add(2) as u64
+        } else {
+            base
+        });
         let physical = address.kseg1_physical()?;
-        if !physical.0.is_multiple_of(8)
+        if !physical.0.is_multiple_of(self.width as u32)
             || machine.cop0.as_ref()?.watch_lo & 3 != 0
             || machine.mi_repeat_active()
             || machine.mi_upper_active()
@@ -60,20 +207,32 @@ impl Fill {
         }
         // Stay in a single 4 KiB page. KSEG1 bypasses both caches and
         // translation, and ADDIU preserves its sign extension throughout.
-        let count = limit.min((4096 - (physical.0 & 4095)) / 8);
-        let range = machine.rdram_range(physical, count as usize * 8)?;
+        let stride = self.width as u32 * self.stores;
+        let count = limit.min((4096 - (physical.0 & 4095)) / stride);
+        if count == 0 {
+            return None;
+        }
+        let range = machine.rdram_range(physical, (count * stride) as usize)?;
         Some((range.start, count))
     }
 
     pub(super) fn commit(&self, machine: &mut Machine, start: usize, iterations: u32) {
         // Entry requires all earlier RDP output to be published.
         // No other CPU access or device can observe an intermediate store.
-        let range = start..start + iterations as usize * 8;
-        let bytes = self.source.evaluate(&machine.cpu.gpr).to_be_bytes();
-        machine.ram[range.clone()]
-            .as_chunks_mut::<8>()
-            .0
-            .fill(bytes);
+        let range = start..start + (iterations * self.stores) as usize * self.width as usize;
+        let value = self.source.evaluate(&machine.cpu.gpr);
+        let bytes = &mut machine.ram[range.clone()];
+        match self.width {
+            Width::Halfword => bytes
+                .as_chunks_mut::<2>()
+                .0
+                .fill((value as u16).to_be_bytes()),
+            Width::Word => bytes
+                .as_chunks_mut::<4>()
+                .0
+                .fill((value as u32).to_be_bytes()),
+            Width::Doubleword => bytes.as_chunks_mut::<8>().0.fill(value.to_be_bytes()),
+        }
         crate::hidden_rdram::transfer(machine.hidden_rdram.as_mut(), &machine.ram, range);
     }
 }

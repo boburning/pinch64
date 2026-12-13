@@ -20,7 +20,7 @@ crate owns only the desktop host side:
 | Pacing | The host clock: one field per nominal field period (the core's `Machine::m1_nominal_field_rate`). If the host falls more than four fields behind, the schedule restarts instead of running a burst. `--no-pacing` runs as fast as the host allows. Guest time never depends on host time. |
 | Video | The latest scanout, expanded from RGBA5551 to XRGB8888 by bit replication, in a streaming texture with nearest sampling. Logical presentation is 320×240 letterboxed; `--scale` sets the initial window size. |
 | Audio | One SDL audio stream opened when the guest first produces PCM, at 48 kHz signed 16-bit stereo, first halfword first. `pinch64-host`'s resampler converts each guest rate to it (cubic interpolation) and keeps its phase across guest rate changes, so a rate change continues the same stream without a gap. The conversion ratio is steered by at most 0.5% from the measured queue to hold about 50 ms of output, absorbing drift between guest-time pacing and the device clock; output starts, and restarts after a guest gap or after the queue runs dry, with silence up to that target. The queue is bounded at 250 ms, past which new output is dropped (as under `--no-pacing`). On exit, underruns and dropped frames are reported if any occurred. An underrun is a delivery (one per AI rate in a field) at which the queue had run dry (under 16 frames, since SDL keeps a few resampler padding frames when the device is not at 48 kHz) although the guest produced PCM in the previous field; a guest gap is not counted. A reset or restore clears queued output and the resampler; a field without guest PCM also resets the resampler, so audio from before a guest gap does not play after it. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, SDL's audio cannot start, or a write to the stream fails), this is reported once and the diagnostic continues without sound; `--audio-dump` still works, and its write errors stay fatal. The stream is on SDL's default playback device. When the backend reports a new default, SDL moves the stream there; when the default device is removed, SDL holds the stream on a silent stand-in that consumes output in real time until a new default is reported, and the host counters cannot tell that apart from playback. If SDL cannot move the stream, it stays on the old device; if that device is later removed, SDL reports it and the stream is reopened at the next guest PCM, with a message, and a failed reopen is reported. For PulseAudio and PipeWire, losing the last listed playback device releases the stream and service connection. If PulseAudio still lists other devices but retains the removed device, the desktop allows one second for migration before checking again on guest PCM and reconnecting if necessary. If SDL audio initialization fails, guest PCM triggers another initialization attempt at most once per second of host time. Once SDL audio is initialized, an output that could not open is tried again at the next guest PCM after SDL reports a new playback device; the desktop reports the failure once. On Linux a failed stream open also allows fresh driver selection after one second, so a fallback driver without a usable output does not strand playback. |
-| Input | Keyboard (below) and SDL gamepads, or a per-field script with `--input`. Each gamepad takes the lowest free controller port when SDL reports it and keeps it until it is disconnected; the program's output names the port. The keyboard also plays controller 1, its buttons combined with controller 1's pad and its arrows winning over that pad's stick. A direct-load program reads controller 1 only. In cartridge mode, an input script plays all four controllers, and a recording records all four. A pad connected while all four ports are taken is not used until it is reconnected. Pads have no deadzone, as in the libretro core, where the frontend owns it. A pad plugged into ports 2–4 can stop the guest in the narrow case `Machine::set_extra_controller` describes, as in the libretro core. |
+| Input | Keyboard (below) and SDL gamepads, or a per-field script with `--input`. Each gamepad takes the lowest free controller port when SDL reports it and keeps it until it is disconnected; the program's output names the port. Unless disabled with `--control-gamepads-only`, the keyboard also plays controller 1, its buttons combined with controller 1's pad and its arrows winning over that pad's stick. A direct-load program reads controller 1 only. In cartridge mode, an input script plays all four controllers, and a recording records all four. A pad connected while all four ports are taken is not used until it is reconnected. Pads have no deadzone, as in the libretro core, where the frontend owns it. A pad plugged into ports 2–4 can stop the guest in the narrow case `Machine::set_extra_controller` describes, as in the libretro core. |
 | State | F5 saves the loaded program's SHA-256 and the core snapshot in the host envelope. F7 restores that envelope. With `--state`, a staged write flushes the whole file before replacing the destination. Without it, F5 uses one in-memory slot. States for another program or with invalid data are rejected. The libretro adapter's serialized state uses the same zero-padded envelope. |
 
 Not provided: configurable keys or buttons, UI, and audio/video synchronisation
@@ -114,6 +114,12 @@ through `pinch64-host`'s cartridge session: the core authenticates the image
 and runs the guest's own IPL3, and each loop iteration runs to the next VI
 field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 
+The SDL diagnostic boots with 4 MiB by default. Add `--expansion-pak` for
+8 MiB, including on reset. Use the same option for replay in this adapter
+or in `pinch64 cartridge run` for recordings without controller accessories.
+The diagnostic memory choice is independent of the Qt and libretro Auto
+setting.
+
 Build with `--features rdp,native-cpu` and launch with `--cartridge --engine native`
 to try Cranelift in this SDL diagnostic. Reference execution is the default.
 A build without the compiler feature reports an error for `--engine native`.
@@ -131,11 +137,12 @@ also appears in `fallback`. All
 
 | Concern | Behaviour |
 | --- | --- |
-| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same staged replacement as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. If a field's write fails, the failure is reported once until a write succeeds, the session continues and the write is retried at the end of each later field (and reported when the file is up to date again). At exit, including an error exit, the save and every Controller Pak and Game Boy save file are written if they changed; a write that still fails then fails the session. After a normal end, the trace, audio dump and `--record` file of the fields that ran are still written, with any of their errors reported, before the session fails; after an error exit the `--record` file is not written, and the trace and audio dump are flushed without reporting errors. Retrying a write that blocks (a stalled disk or mount) can slow pacing. A write that fails partway through its data removes its temporary file and keeps the previous save (checked on Linux with a file size limit and bounded tmpfs exhaustion. Separate injected directory sync errors followed replacement and recovered on retry. Removed media remain untested). A killed process leaves the previous or the new whole save (checked on Linux only); power loss and OS crashes, which also depend on the storage stack, are not qualified. Before each write the adapter reads the file and checks that it still holds what this session last read or wrote there. If another program created, replaced or rewrote it, the file is left as it is, this is reported once and again at exit if the `.conflict` file is then current, a control `screenshot` that names the `.conflict` file is refused like one naming another of the session's files, and the session's later writes go to `FILE.conflict` beside it (or `FILE.conflict-2`, and so on, up to `FILE.conflict-1000`, if that exists or names another of the session's files, now or as resolved at boot), so the other program's file is not replaced; the `.conflict` file is checked the same way. Restart the session to use the changed file. A file that another program removed is written again. Linux desktop sessions coordinate this check and replacement locally as described below. Other writers can still change the file between the check and replacement. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |
+| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same staged replacement as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. If a field's write fails, the failure is reported once until a write succeeds, the session continues and the write is retried at the end of each later field (and reported when the file is up to date again). At exit, including an error exit, the save, the clock file and every Controller Pak and Game Boy save file are written if they changed; a write that still fails then fails the session. After a normal end, the trace, audio dump and `--record` file of the fields that ran are still written, with any of their errors reported, before the session fails; after an error exit the `--record` file is not written, and the trace and audio dump are flushed without reporting errors. Retrying a write that blocks (a stalled disk or mount) can slow pacing. A write that fails partway through its data removes its temporary file and keeps the previous save (checked on Linux with a file size limit and bounded tmpfs exhaustion. Separate injected directory sync errors followed replacement and recovered on retry. Removed media remain untested). A killed process leaves the previous or the new whole save (checked on Linux only); power loss and OS crashes, which also depend on the storage stack, are not qualified. Before each write the adapter reads the file and checks that it still holds what this session last read or wrote there. If another program created, replaced or rewrote it, the file is left as it is, this is reported once and again at exit if the `.conflict` file is then current, a control `screenshot` that names the `.conflict` file is refused like one naming another of the session's files, and the session's later writes go to `FILE.conflict` beside it (or `FILE.conflict-2`, and so on, up to `FILE.conflict-1000`, if that exists or names another of the session's files, now or as resolved at boot), so the other program's file is not replaced; the `.conflict` file is checked the same way. Restart the session to use the changed file. A file that another program removed is written again. Linux and Windows desktop sessions coordinate this check and replacement locally as described below. Other writers can still change the file between the check and replacement. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |
 | Video | Built with `--features rdp`, a paraLLEl-RDP renderer draws guest RDP work and scans out each field start, presented like the diagnostic's image. Without the feature, or when no Vulkan device is usable (reported at start), a guest that draws stops with the core's unsupported-access report. |
 | Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. A halted session retires nothing and waits one nominal 60 Hz period per request. `--frames` counts requests, including blank and halted ones. |
-| Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros. It holds no file system, so most games that use it report it as unformatted or damaged and offer to initialize it; this adapter does not invent one. `--port-controller-pak PORT=FILE` does the same for controller 2, 3 or 4, and can be repeated, one per controller. Every save and Pak option must name a different file, and a controller takes at most one Pak. Without an option, a controller has no Pak. A Pak answers the guest only while its controller is connected: a gamepad, an input script or a control client puts a controller in ports 2–4. |
+| Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros. It holds no file system, so most games that use it report it as unformatted or damaged and offer to initialize it; this adapter does not invent one. `--port-controller-pak PORT=FILE` does the same for controller 2, 3 or 4, and can be repeated, one per controller. Every save, clock and Pak option must name a different file, and a controller takes at most one Pak. Without an option, a controller has no Pak. A Pak answers the guest only while its controller is connected: a gamepad, an input script or a control client puts a controller in ports 2–4. |
 | Rumble Pak | `--rumble-pak` inserts a Rumble Pak in controller 1 instead; it holds no data and conflicts with `--controller-pak`. While the guest runs its motor, controller 1's gamepad vibrates at full strength on both of SDL's motors. The request expires after 250 ms and is renewed each field; because it expires, SDL stops the pad when it is closed, on an error exit too. SDL enforces the expiry only when the adapter pumps events, so a stall inside a field does not stop the pad. The pad stops when the guest halts, when F1 or F7 changes the timeline (the next field's motor state decides), and at exit. A pad that cannot vibrate is reported once. The first field whose motor runs without a gamepad in controller 1 is reported. The motor follows the guest when an input script plays controller 1, too. `--port-rumble-pak PORT` inserts a Rumble Pak in controller 2, 3 or 4 and vibrates that controller's gamepad the same way. |
+| Clock | For a cartridge with a Joybus real-time clock (an ED header that declares one, or the Dōbutsu no Mori board), `--clock FILE` is its clock file, owned like the save file: 32 bytes in the layout ares uses for `save.rtc` (the three clock blocks, then the big-endian Unix time of the write), so a clock moves between them. A missing file, or one whose time was never written, starts at the local date and time; an existing file counts on by the whole seconds since it was written, unless its control word stops the clock. These corrections happen once, before the first field: in the session the clock counts guest time. A block the guest writes (control or block 1) is written at the end of its field; the time, which counts on, is written at exit, so a killed session loses only that. A missing file is written at the end of the first field. A file of the wrong length is refused and kept. Without the option the clock starts at local time on every launch, and a control or block 1 write by the guest is reported once and not kept (a time it sets is not reported). The option is refused for a cartridge without a clock. A recording names the clock as booted (`clock HEX` in its start, 48 lowercase hexadecimal digits), and a replay boots that clock rather than one corrected for the time now, with or without `--clock`; with `--clock` the file then holds the replayed clock, like a replayed save file, so give a replay a copy. A recording made without a clock, such as one of Dōbutsu no Mori before the clock existed, is refused for a cartridge with one. F5/F7 states include the clock, so a load sets it back to the saved time; F1 keeps it running. |
 | Transfer Pak | `--transfer-pak GB_ROM` inserts a Transfer Pak in controller 1 holding the Game Boy or Game Boy Color cartridge of that ROM image (ROM-only, MBC1, MBC2, MBC3 with or without its timer, or MBC5; other mappers and the Pocket Camera are refused). It conflicts with `--controller-pak` and `--rumble-pak`. `--game-boy-save FILE` is that cartridge's save file, owned like the save file: its RAM and, for an MBC3 timer, a 48-byte clock footer in the layout BGB, VBA-M and SameBoy share, so a save moves between them (a 44-byte footer is read too). The timer counts guest time only: the time between sessions does not advance it, and the footer's latched copy and write time are ignored when it is read. A file of RAM alone, as cart readers and some emulators write, is read too and its timer starts at day 0; such a file, or one with a 44-byte footer, is written back in the 48-byte form at its first change. A RAM change is written at the end of its field with the clock; a clock that counted on, or that the guest set without changing RAM, is written only at exit, so a killed session loses it. A file of the wrong length is refused and kept. Without the option a RAM change is reported once and not kept; the clock is not reported. `--port-transfer-pak PORT=GB_ROM` and `--port-game-boy-save PORT=FILE` do the same for controller 2, 3 or 4. A recording names the Game Boy ROM and the save file read at boot: `transfer SHA256 [gbsave SHA256]`, in controller 1's place or after `port P`. |
 | Keys | As above. F1 cold-boots the same image with the current committed save and the same Paks in every controller, a Rumble Pak's motor stopped. F5/F7 save and load one in-memory state, which includes the save board and every controller's Pak, so a load also restores all their files at the end of the next field (a Game Boy save whose clock alone differs, at exit). With the renderer attached, a load rebuilds its RDP state and the next field redraws the image. |
 
@@ -146,7 +153,7 @@ state. Recording and tracing end before the first request after a renderer
 rebuild attempt retires the live renderer. This preserves a replayable prefix
 while the current game can continue after recovery.
 
-If an ordinary cartridge, Controller Pak or Game Boy write failed, F7
+If an ordinary cartridge, clock, Controller Pak or Game Boy write failed, F7
 keeps the current session and saved state intact. Resolve the file error
 and let the session retry on a field request before pressing F7 again.
 Recovering a stopped renderer is still possible. A successful state load
@@ -158,6 +165,15 @@ nonblocking advisory lock before comparing bytes and hold it through
 publication. An existing file is locked by inode and checked against its
 current name. A first write locks the containing directory and rechecks
 absence, so simultaneous first writes in that directory can briefly contend.
+
+On Windows both players exclusively create `.pinch64-publish.lock` beside
+the destination for the same interval, including imports. Other saves in
+that directory can briefly contend. Windows removes the reservation when
+the handle closes. An existing entry blocks writes and is never taken over.
+If it persists after all sessions exit, move it aside before retrying.
+A symbolic link to a save uses the destination directory for this
+reservation. Restore a missing link target before retrying.
+
 A busy destination or a replacement such as a named pipe follows the same
 field retry and final error path as a failed write. A different file length
 already establishes a conflict. The session reads at most one byte beyond
@@ -166,7 +182,7 @@ until pending writes clear. Check the reported conflict path before restarting. 
 value after a failed write still requires a fresh check of the destination.
 Keep directories and links stable. Reserve staging names (`FILE.partial`
 and `.pinch64-*.partial`) for the writer across all sessions.
-This coordination was exercised on local Linux storage. Other platforms,
+This coordination is for local Linux and Windows storage. Other platforms,
 external editors and network or synchronized storage do
 not share this guarantee.
 
@@ -194,14 +210,17 @@ qualification.
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
 (blank and halted requests included). A recording's `program` line is the
 cartridge's canonical SHA-256, so it replays from any dump byte order. Its start
-is `start boot`, followed by `save SHA256` for a save file read at boot and
+is `start boot` for 4 MiB or `start boot expansion-pak` for 8 MiB,
+followed by `save SHA256` for a save file read at boot, `clock HEX` with a
+cartridge clock's three blocks at boot (48 hexadecimal digits; see the Clock
+row), and
 `pak SHA256` for an inserted Controller Pak's starting memory (a new, all-zero Pak
 included), or `rumble` for a Rumble Pak, then `port P pak SHA256` or `port P
 rumble` for each of controllers 2–4 that holds a Pak, in port order. A save file that holds a blank board still counts as a save file.
 Cartridge and direct-load starts never match, so neither mode replays the
 other's recordings, even for the same file. A run replaces the save and Pak
 files as the guest writes them, so to replay a recording again, put the starting
-files back first; a replay with other files, or another choice of Pak, is
+files back first; a replay with other files, memory size or accessory choices is
 refused. The trace's scanout is the renderer's image at each field start, so it
 is `-` without `--features rdp` or a usable Vulkan device. Traces compare only
 between runs with the same renderer and device: the renderer writes RDRAM, which
@@ -320,7 +339,7 @@ flushed stdout line before opening the endpoint. For example:
 `ready` means the paused loop can service `hello`. Check capabilities
 separately. Guest execution, presentation and audible output are untested
 at this point. An initialization error gives `outcome: "error"` and the
-stage reached, one of `configuration`, `paths`, `content`, `media` (save or Pak),
+stage reached, one of `configuration`, `paths`, `content`, `media` (save, clock or Pak file),
 `boot`, `endpoint`, `trace`, `video`, `audio` or `control`. The report omits
 paths and endpoint details. Human diagnostics on stderr may contain both.
 Invalid command lines exit before reporting. Keep a host deadline and treat
@@ -347,7 +366,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | --- | --- |
 | `{"op":"hello","token":T}` | Must come first. The cartridge's SHA-256, its `start` line (as in recordings), the next `field`, `max_step` (600), `focus` and `ports`. A wrong token closes the connection; a second `hello` is refused. |
 | `{"op":"attach","pad":NAME,"port":P}` | Attaches a pad (`NAME`: 1–32 letters, digits, `_` or `-`). The reply comes after SDL has assigned it, with its `port` (1–4). With `port`, a pad that would get another port is detached and refused, so a physical pad never silently moves a test's assignment. A pad that finds all four ports taken, or that SDL does not open as a gamepad (for example because of `SDL_GAMECONTROLLER_IGNORE_DEVICES`), is detached and refused with that reason. |
-| `{"op":"detach","pad":NAME}` | Stops the pad's vibration and detaches it. The reply comes after SDL has removed it, with the `port` it freed. The port is empty from the next field. |
+| `{"op":"detach","pad":NAME}` | Stops the pad's vibration and detaches it. The reply comes after SDL has removed it, with the `port` it freed. By default port 1 retains the keyboard controller. Other freed ports are empty from the next field, including port 1 with `--control-gamepads-only`. |
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
@@ -376,14 +395,33 @@ column of that field's `--trace` row. The response names the **next**
 field. Omit the flag or set it to false to skip hashing guest memory and
 omit the result. Older builds may ignore the flag.
 
+When `hello.save_digests` is true, request
+`{"op":"observe","save_digests":true}` before the first step to identify
+starting progress or after a restore to check the active media. The
+`save_digests` object contains lowercase SHA-256 hashes of the committed
+raw bytes in the machine:
+
+- `cartridge` covers the EEPROM, SRAM or FlashRAM, even without a save
+  path. It is null without a supported save board. Check
+  `cartridge_save_busy` separately for unfinished programming.
+- `controller_paks` lists ports 1–4 in order. Each entry covers the
+  mounted 32 KiB card, even when its pad is disconnected, or is null
+  without a Controller Pak.
+
+Omission or false skips the hashes and the reply field. Clock and
+Transfer Pak data are outside their scope. A digest does not confirm a
+file write. Immediately after restore, the machine can hold older bytes
+than the file on disk. Check `files` for write errors and conflicts.
+
 When `hello.scanout_digest` is true, `{"op":"observe","scanout_digest":true}`
 returns `scanout_digest` for the last completed request. It matches the
 third trace column before window scaling, for example `640x480:` followed
 by the lowercase SHA-256 of the row-major XRGB8888 pixels in little-endian
 order. JSON null corresponds to `-` or no completed request on this
 timeline. A window can still show an older `image` when this value is null.
-Omission or false skips the hash and reply field. Request both digests
-in one observation to compare a restored boundary after the trace ends.
+Omission or false skips the hash and reply field. Request the state and
+scanout digests together to compare a restored boundary after the trace
+ends. You can include save digests in the same observation.
 
 Use matching builds, content, initial media, renderer and device. Compare
 corresponding guest boundaries across a restore using the receipt and guest
@@ -555,6 +593,15 @@ A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
   VI was blank, or `halted`, with the `halt`;
 - `image`: the serial of the new image that the field presented, or `null`. A
   screenshot with an older serial is stale;
+- `audio_pressure`: SDL stream input frames `queued_frames` sampled for
+  queue steering before the first PCM batch and `period_frames` for this
+  field at 48 kHz, rounded
+  up. `imminent` means draining one such period would leave fewer than 16
+  frames, including an already dry queue. This estimates the margin for
+  another field before adding this batch. Later batches do not replace it.
+  The sample is `null` without pacing, on startup or resume, for requests
+  without a VI field or PCM, after silence, or without a measurable running stream.
+  A final request can have this entry even without a subsequent sleep.
 - `pacing`: the scheduling decision after the host present call and before
   sending the reply. `period_ns` follows the guest ticks for this request
   (one nominal 60 Hz interval if halted without advancing). `delay_ns` is the
@@ -613,7 +660,11 @@ output are told apart:
   when the desktop releases a lost service. SDL lists each device
   present at startup, and a driver without enumeration lists one default.
   Underruns are checked per delivery to SDL, one per AI rate a request
-  used, so a request that changed rate can count twice.
+  used, so a request that changed rate can count twice. `resume_underruns`
+  counts the subset on the first delivery after waiting for control input.
+  This includes unpaced steps. Subtract it to exclude those transitions.
+  A dry queue on resume may have drained before or during the pause, or
+  while running the first request. The counter does not assign a cause.
 
 These are the desktop's own counters, read without waiting on the device.
 They show delivery to SDL, not what reached the speakers: under SDL's `dummy`
@@ -629,7 +680,7 @@ time to finish a write. A true flag at exit means the unfinished operation
 was lost, even if `quit` succeeded. The adapter also warns on stderr.
 
 `files` lists each file this session writes, in order: the `--save` file
-(`"file": "save"`), then each Controller Pak or Game Boy save file by its
+(`"file": "save"`), then the `--clock` file (`"file": "clock"`), then each Controller Pak or Game Boy save file by its
 controller (`controller_pak_1` to `controller_pak_4`, `game_boy_save_1` to
 `game_boy_save_4`), with its `path` (as displayed, since a path need not be
 UTF-8), `error` and `conflict`. `conflict` is `null`, or the `.conflict` file
@@ -655,8 +706,17 @@ reply when ending a paused session.
 `frames` when `--frames` ended the run, and `quit` when the window was closed.
 The frame limit takes precedence if the final field also completes the step
 or halts the guest. The field itself still reports any halt.
-Port 1 is always connected, because the keyboard plays it. Ports 2–4 are empty
-without a pad. A connected neutral pad (`0x0000 0 0`) and an empty port
+By default the keyboard keeps port 1 connected. Ports 2–4 are empty
+without a pad. Add `--control-gamepads-only` to let port 1 be empty too.
+This disables keyboard gameplay input for the session and keeps emulator
+shortcuts active. Both `hello` and `observe` report `keyboard_controller`
+(true by default, false in this mode). Older builds omit the field.
+
+To exercise only controller 3 on a host with no other pads, use this mode,
+attach pads in order to 1, 2 and 3, then detach the first two before
+stepping. The optional `port` on attach checks the assignment. It cannot
+skip a lower free port. Check the resulting `step` reply before replay.
+A connected neutral pad (`0x0000 0 0`) and an empty port
 (`null`) are different to the guest.
 
 When `hello` reports `"quit_completion": true`, the `quit` reply comes after

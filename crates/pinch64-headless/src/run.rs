@@ -8,6 +8,9 @@
 //! adapter uses, so a digest here describes the canonical machine, not a
 //! separate headless model.
 
+mod paks;
+pub use paks::PakOptions;
+
 use crate::Format;
 use crate::result::{Outcome, hex32, hex64, lower_hex, stop_reason};
 use pinch64_core::{ControllerState, IsViewerOutput, PhysicalAddress};
@@ -66,6 +69,9 @@ pub struct RunOptions<'a> {
     pub native_cpu: bool,
     pub render: bool,
     pub rdp_draws: bool,
+    pub replay_trace: bool,
+    pub controller_polls: bool,
+    pub cpu_exceptions: bool,
     pub memory: &'a [MemoryRange],
     pub vi_memory: Option<u32>,
     pub scanout: Option<&'a PathBuf>,
@@ -73,6 +79,7 @@ pub struct RunOptions<'a> {
     pub save: Option<&'a Path>,
     /// Where to write the save board's committed bytes after the run.
     pub save_out: Option<&'a Path>,
+    pub paks: &'a PakOptions,
     pub hardware: LaunchHardware,
     /// With an IS-Viewer: stop after the request in which this text appears.
     pub until_output: Option<&'a str>,
@@ -81,15 +88,44 @@ pub struct RunOptions<'a> {
     pub format: Format,
 }
 
+#[derive(serde::Serialize)]
+struct Poll {
+    guest_ticks: u64,
+    bytes: Box<[u8]>,
+}
+
+#[derive(Default)]
+struct Exceptions {
+    count: u64,
+    first: Option<pinch64_core::ExceptionRegisters>,
+}
+
+impl Exceptions {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "count": self.count,
+            "first": self.first.map(|regs| serde_json::json!({
+                "guest_ticks": regs.time.ticks(),
+                "epc": format!("{:016x}", regs.epc.0),
+                "cause": regs.cause,
+                "fcsr": regs.fcsr,
+            })),
+        })
+    }
+}
+
 /// One field request's result. `ticks` is the machine's guest time afterwards.
 struct FieldRecord {
     outcome: &'static str,
     ticks: u64,
     scanout: Option<ScanoutDigest>,
     vi_memory: Option<Box<ViMemory>>,
+    exceptions: Option<Box<Exceptions>>,
+    polls: Option<Box<[Option<Poll>; 4]>>,
     #[cfg(feature = "rdp")]
     draws: Option<Box<pinch64_host::RdpDraws>>,
     audio: Option<AudioDigest>,
+    replay_trace: Option<String>,
 }
 
 impl FieldRecord {
@@ -116,6 +152,15 @@ impl FieldRecord {
                 "incomplete": audio.incomplete,
             })),
         });
+        if let Some(trace) = &self.replay_trace {
+            record["replay_trace"] = trace.as_str().into();
+        }
+        if let Some(exceptions) = &self.exceptions {
+            record["cpu_exceptions"] = exceptions.json();
+        }
+        if let Some(polls) = &self.polls {
+            record["polls"] = serde_json::json!(polls);
+        }
         if let Some(vi) = &self.vi_memory {
             record["vi_memory"] = serde_json::json!({
                 "registers": vi.registers.map(hex32),
@@ -212,12 +257,48 @@ struct Scanout {
     rgb: Vec<u8>,
 }
 
+/// Match the desktop recording, including its zero-based request number,
+/// XRGB words and guest PCM before resampling. Ordinary JSON digests use
+/// different byte orders and cannot be substituted for either trace token.
+fn replay_trace(
+    index: u32,
+    session: &CartridgeSession,
+    image: Option<&Scanout>,
+    batches: &[pinch64_core::AudioBatch],
+) -> String {
+    let pixels;
+    let video = if let Some(image) = image.filter(|image| image.width != 0) {
+        let side = |n| u16::try_from(n).expect("a VI scanout side fits u16");
+        pixels = image
+            .rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[r, g, b]| u32::from_be_bytes([0, r, g, b]))
+            .collect::<Vec<_>>();
+        Some((side(image.width), side(image.height), pixels.as_slice()))
+    } else {
+        None
+    };
+    let samples: Vec<_> = batches
+        .iter()
+        .flat_map(|batch| batch.samples.iter().copied())
+        .collect();
+    pinch64_host::trace_line(
+        u64::from(index),
+        &session.machine().state_digest(),
+        video,
+        &samples,
+    )
+}
+
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum StartupStage {
     OutputPaths,
     ReadImage,
     ReadSave,
+    ReadPak,
     Boot,
     Input,
     Renderer,
@@ -251,6 +332,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     ]
     .into_iter()
     .flatten()
+    .chain(options.paks.files())
     .collect();
     let outputs: Vec<_> = [
         options.save_out.map(|p| ("--save-out", p)),
@@ -258,6 +340,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     ]
     .into_iter()
     .flatten()
+    .chain(options.paks.outputs())
     .collect();
     pinch64_host::check_output_paths(&inputs, &outputs)
         .inspect_err(|_| failed(StartupStage::OutputPaths))?;
@@ -277,24 +360,54 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ),
         None => None,
     };
-    // A cartridge run cold-boots with no accessory in any controller.
-    let start = Start::Boot {
-        save: save.as_deref().map(sha256_hex),
-        pak: None,
-        ports: Default::default(),
+    let save_id = save.as_deref().map(sha256_hex);
+    let mut accessories = options
+        .paks
+        .read()
+        .inspect_err(|_| failed(StartupStage::ReadPak))?;
+    let mut session =
+        CartridgeSession::boot_with_accessory(bytes, save, options.hardware, accessories[0].take())
+            .inspect_err(|_| failed(StartupStage::Boot))
+            .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    for (port, accessory) in accessories.into_iter().enumerate().skip(1) {
+        if accessory.is_some() {
+            assert!(
+                session.set_extra_accessory(port, accessory),
+                "fresh boot has a finished tick"
+            );
+        }
+    }
+    let initial_paks = paks::identities(&session);
+    let [pak, second, third, fourth] = initial_paks.clone();
+    // A cartridge clock starts at the core's default time, in guest time only.
+    let mut start = Start::Boot {
+        expansion_pak: options.hardware.expansion_pak,
+        save: save_id,
+        clock: session
+            .cartridge_clock()
+            .map(|clock| Start::clock_blocks(&clock)),
+        pak,
+        ports: [second, third, fourth],
     };
-    let mut session = CartridgeSession::boot_with_hardware(bytes, save, options.hardware)
-        .inspect_err(|_| failed(StartupStage::Boot))
-        .map_err(|error| format!("{}: {error}", options.image.display()))?;
     let script = match options.input {
         Some(path) => Some(
             load_script(
                 path,
                 &lower_hex(&session.cartridge_sha256()),
-                &start,
+                &mut start,
                 options.fields,
                 options.hardware,
             )
+            .map(|(script, clock)| {
+                // A recorded clock replaces the default before any field.
+                if let Some(clock) = clock {
+                    assert!(
+                        session.set_cartridge_clock(clock),
+                        "a booted session with a clock accepts a whole-second state"
+                    );
+                }
+                script
+            })
             .inspect_err(|_| failed(StartupStage::Input))?,
         ),
         None => None,
@@ -326,18 +439,29 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
     for index in 0..options.fields {
+        let poll_start = options
+            .controller_polls
+            .then(|| session.machine().observe_cpu().time.ticks());
         let ports = script.as_ref().map_or_else(
             || [Some(ControllerState::default()), None, None, None],
             |script| script.ports_at(u64::from(index)),
         );
+        let mut exceptions = Exceptions::default();
+        let mut record = |registers| {
+            exceptions.count += 1;
+            exceptions.first.get_or_insert(registers);
+        };
+        let observe = options
+            .cpu_exceptions
+            .then_some(&mut record as &mut dyn FnMut(_));
         #[cfg(feature = "native-cpu")]
         let outcome = if let Some(cpu) = &mut native {
-            session.run_native_field_with_ports(ports, cpu)
+            session.run_native_field_observing_exceptions(ports, cpu, observe)
         } else {
-            session.run_field_with_ports(ports)
+            session.run_field_observing_exceptions(ports, observe)
         };
         #[cfg(not(feature = "native-cpu"))]
-        let outcome = session.run_field_with_ports(ports);
+        let outcome = session.run_field_observing_exceptions(ports, observe);
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
         let audio = batches.last().map(|last| {
@@ -399,7 +523,31 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 ("halted", None)
             }
         };
+        // Poll history survives disconnects. Include only RD64B issues
+        // from this request, as in desktop control's per-field report.
+        let polls = poll_start.map(|start| {
+            Box::new(std::array::from_fn(|port| {
+                let (time, bytes) = session.machine().last_cartridge_poll(port)?;
+                (time.ticks() >= start).then(|| Poll {
+                    guest_ticks: time.ticks(),
+                    bytes: bytes.into(),
+                })
+            }))
+        });
+        // The PPM destination retains the last image even on a blank or
+        // halted request. Only this request's fresh scanout enters the trace.
+        let replay_trace = options.replay_trace.then(|| {
+            replay_trace(
+                index,
+                &session,
+                digest.as_ref().and(last.as_ref()),
+                &batches,
+            )
+        });
         fields.push(FieldRecord {
+            replay_trace,
+            exceptions: options.cpu_exceptions.then(|| Box::new(exceptions)),
+            polls,
             outcome,
             ticks,
             scanout: digest,
@@ -466,6 +614,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
 
     let pcm_sha256 = lower_hex(&pcm.finalize());
+    let eeprom_activity = session.machine().eeprom_activity();
     let save = initial_save.map(|initial_sha256| {
         let (kind, bytes) = save_board(&session).expect("a save at boot stays attached");
         SaveReport {
@@ -473,6 +622,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             bytes: bytes.len(),
             initial_sha256,
             final_sha256: sha256_hex(bytes),
+            busy: session.machine().cartridge_save_busy(),
         }
     });
     let mut save_written = false;
@@ -497,6 +647,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let (kind, detail) = describe_halt(halt);
         (kind, detail, hex64(cpu.pc.0), cpu.time.ticks())
     });
+    let exported = options.paks.export(&session, &mut problems);
+    let paks = paks::reports(&session, initial_paks, exported);
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -516,6 +668,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         " scanout {}x{} {}",
                         scanout.width, scanout.height, scanout.rgb_sha256
                     );
+                }
+                if let Some(exceptions) = &field.exceptions {
+                    line += &format!(" cpu_exceptions {}", exceptions.json());
+                }
+                if let Some(polls) = &field.polls {
+                    line += &format!(" polls {}", serde_json::json!(polls));
                 }
                 if let Some(vi) = &field.vi_memory {
                     line += &format!(
@@ -551,6 +709,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     }
                 }
                 println!("{line}");
+                if let Some(trace) = &field.replay_trace {
+                    println!("Trace {trace}");
+                }
             }
             println!(
                 "Audio {audio_frames} frames {pcm_sha256}{}",
@@ -576,12 +737,48 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(cpu) = &native {
                 println!("Engine native: {:?}", cpu.stats());
             }
+            for (port, pak) in (1..).zip(&paks) {
+                match pak {
+                    Some(paks::Report::Controller {
+                        initial_sha256,
+                        final_sha256,
+                        written,
+                        ..
+                    }) => {
+                        println!(
+                            "Port {port} Controller Pak initial {initial_sha256} final {final_sha256}"
+                        );
+                        if let Some(written) = written {
+                            println!("Port {port} Controller Pak written: {written}");
+                        }
+                    }
+                    Some(paks::Report::Rumble { motor_on }) => {
+                        println!("Port {port} Rumble Pak motor on: {motor_on}")
+                    }
+                    None => {}
+                }
+            }
             match &save {
-                Some(save) => println!(
-                    "Save {} {} bytes initial {} final {}",
-                    save.kind, save.bytes, save.initial_sha256, save.final_sha256
-                ),
+                Some(save) => {
+                    println!(
+                        "Save {} {} bytes initial {} final {}",
+                        save.kind, save.bytes, save.initial_sha256, save.final_sha256
+                    );
+                    if save.busy {
+                        println!(
+                            "Save operation unfinished. Only committed bytes are reported or exported."
+                        );
+                    }
+                }
                 None => println!("Save none"),
+            }
+            if let Some(activity) = eeprom_activity
+                && (activity.writes_busy != 0 || activity.reads_busy != 0)
+            {
+                println!(
+                    "EEPROM contention recorded (writes accepted {}, writes busy {}, reads busy {}). Guests can retry busy commands.",
+                    activity.writes_accepted, activity.writes_busy, activity.reads_busy
+                );
             }
             if options.hardware.expansion_pak {
                 println!("Expansion Pak installed");
@@ -632,11 +829,20 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "initial_sha256": save.initial_sha256,
                     "final_sha256": save.final_sha256,
                     "changed": save.initial_sha256 != save.final_sha256,
+                    "busy": save.busy,
+                })),
+                "eeprom_activity": eeprom_activity.map(|activity| serde_json::json!({
+                    "writes_accepted": activity.writes_accepted,
+                    "writes_busy": activity.writes_busy,
+                    "reads_busy": activity.reads_busy,
                 })),
                 "save_written": save_written,
                 "state_digest": state_digest,
                 "expansion_pak": options.hardware.expansion_pak,
             });
+            if paks.iter().any(Option::is_some) {
+                json["paks"] = serde_json::json!(paks);
+            }
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 json["execution"] = crate::result::native_execution(cpu.stats());
@@ -742,28 +948,29 @@ fn scanout(_: &CartridgeSession) -> Option<Scanout> {
 const INPUT_READ_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// Read `--input` and refuse a script for another cartridge or start, or one
-/// whose declared end comes before the last requested field.
+/// whose declared end comes before the last requested field. When it
+/// declares a boot clock for a run with a clock, `start` takes that clock and
+/// it is returned for the session to boot with.
 fn load_script(
     path: &Path,
     cartridge: &str,
-    start: &Start,
+    start: &mut Start,
     fields: u32,
     hardware: LaunchHardware,
-) -> Result<Script, String> {
+) -> Result<(Script, Option<pinch64_core::CartridgeClock>), String> {
     let bytes = crate::case::read_bounded(path, INPUT_READ_LIMIT, "input script")
         .map_err(|error| error.to_string())?;
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("{}: the input script is not UTF-8", path.display()))?;
     let script = Script::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let clock = start.adopt_recorded_clock(script.start());
     script
         .check(cartridge, start)
         .map_err(|error| format!("{}: {error}", path.display()))?;
-    // `start boot` does not record launch hardware. Recordings come from the
-    // desktop, which boots without an Expansion Pak or IS-Viewer, so such a
-    // script could not replay the same machine here.
-    if script.start().is_some() && hardware != LaunchHardware::default() {
+    // A declared cartridge start always represents a console without IS-Viewer.
+    if script.start().is_some() && hardware.is_viewer {
         return Err(format!(
-            "{}: the input script declares its start, which assumes no Expansion Pak or IS-Viewer; drop its `start` line to replay it with this hardware",
+            "{}: the input script declares a start without IS-Viewer; omit --is-viewer to replay it",
             path.display()
         ));
     }
@@ -775,7 +982,7 @@ fn load_script(
             path.display()
         ));
     }
-    Ok(script)
+    Ok((script, clock))
 }
 
 /// Largest save board: 128 KiB of FlashRAM or linear SRAM.
@@ -787,6 +994,7 @@ struct SaveReport {
     bytes: usize,
     initial_sha256: String,
     final_sha256: String,
+    busy: bool,
 }
 
 /// The kind of the session's save board and its committed bytes, or `None`

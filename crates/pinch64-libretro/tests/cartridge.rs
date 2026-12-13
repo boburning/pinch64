@@ -70,6 +70,27 @@ fn pi_wait() -> [u32; 6] {
     ]
 }
 
+/// Libdragon `vi_ntsc_p` (src/vi.h at e356bf3f), 16-bit output.
+fn configure_ntsc_vi(code: &mut Vec<u32>) {
+    code.push(0x3c08_a440); // lui t0, VI
+    for (offset, value) in [
+        (0x04, FB),
+        (0x08, 640),
+        (0x14, 0x03e5_2239),
+        (0x18, 0x0000_020d),
+        (0x1c, 0x0000_0c15),
+        (0x20, 0x0c15_0c15),
+        (0x24, 0x006c_02ec),
+        (0x28, 0x0025_01ff),
+        (0x2c, 0x000e_0204),
+        (0x30, 0x400),
+        (0x34, 0x400),
+        (0x00, 0x3302),
+    ] {
+        code.extend(store(offset, value));
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Parts {
     /// Declare 32 KiB SRAM and add one to its first word.
@@ -153,24 +174,7 @@ fn build_guest(parts: Parts, channel: usize, audio_frames: u32, repeat_pak: bool
         ]);
         code.extend(pi_wait());
     }
-    // libdragon `vi_ntsc_p` (src/vi.h at e356bf3f), 16-bit output.
-    code.push(0x3c08_a440); // lui t0, VI
-    for (offset, value) in [
-        (0x04, FB),
-        (0x08, 640),
-        (0x14, 0x03e5_2239),
-        (0x18, 0x0000_020d),
-        (0x1c, 0x0000_0c15),
-        (0x20, 0x0c15_0c15),
-        (0x24, 0x006c_02ec),
-        (0x28, 0x0025_01ff),
-        (0x2c, 0x000e_0204),
-        (0x30, 0x400),
-        (0x34, 0x400),
-        (0x00, 0x3302),
-    ] {
-        code.extend(store(offset, value));
-    }
+    configure_ntsc_vi(&mut code);
     // N64brew "Reality Display Processor/Commands" rev. 5947 encodings.
     let list = [
         0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640
@@ -489,6 +493,7 @@ unsafe extern "C" {
     fn retro_run();
     fn retro_reset();
     fn retro_serialize_size() -> usize;
+    fn retro_serialize(data: *mut c_void, size: usize) -> bool;
     fn retro_unserialize(data: *const c_void, size: usize) -> bool;
     fn retro_get_memory_data(id: c_uint) -> *mut c_void;
     fn retro_get_memory_size(id: c_uint) -> usize;
@@ -588,6 +593,7 @@ struct Notification {
 
 #[derive(Default)]
 struct MessageFrontend {
+    restart_video_on_message: bool,
     version: Option<c_uint>,
     accepts_extended: bool,
     accepts_legacy: bool,
@@ -608,6 +614,7 @@ struct GameInfo {
 
 // libretro.h values used by this frontend.
 const MEMORY_SAVE_RAM: c_uint = 0;
+const MEMORY_RTC: c_uint = 1;
 const ENVIRONMENT_SET_MESSAGE: c_uint = 6;
 const ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
 const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
@@ -677,11 +684,14 @@ struct Variable {
 static OPTION_UPDATE: Mutex<Option<bool>> = Mutex::new(None);
 /// The values this frontend gives the core's Pak options, by port, if any.
 static PAK_OPTION: Mutex<[Option<&'static std::ffi::CStr>; 4]> = Mutex::new([None; 4]);
+/// The value this frontend gives the core's save protection option, if any.
+static PROTECT_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The value this frontend gives the core's Expansion Pak option, if any.
 static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
+static REPLUG_SECOND: Mutex<bool> = Mutex::new(false);
 static OFFER_RUMBLE: Mutex<bool> = Mutex::new(false);
 static REFUSE_RUMBLE: Mutex<Option<(c_uint, c_uint, u16)>> = Mutex::new(None);
 static RUMBLE: Mutex<Vec<(c_uint, c_uint, u16)>> = Mutex::new(Vec::new());
@@ -691,6 +701,13 @@ unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u1
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push((port, effect, strength));
+    if (port, effect, strength) == ON && std::mem::take(&mut *REPLUG_SECOND.lock().unwrap()) {
+        // SAFETY: the frontend changes another port during a callback.
+        unsafe {
+            retro_set_controller_port_device(1, DEVICE_NONE);
+            retro_set_controller_port_device(1, DEVICE_JOYPAD);
+        }
+    }
     // Re-enter the core as RetroArch does from other callbacks: the core must
     // hold no lock across this call.
     // SAFETY: a frontend may call this entry point from inside a callback.
@@ -737,11 +754,21 @@ static INSTANCE: Mutex<()> = Mutex::new(());
 /// the centre pixel (XRGB8888).
 static FRAMES: Mutex<Vec<(c_uint, c_uint, bool, u32)>> = Mutex::new(Vec::new());
 /// `None` means the frontend does not support this environment command.
+static STATE_CONTEXT: Mutex<Option<c_uint>> = Mutex::new(None);
 static AUDIO_VIDEO_ENABLE: Mutex<Option<c_int>> = Mutex::new(None);
 static AUDIO_VIDEO_QUERIES: Mutex<usize> = Mutex::new(0);
 
 unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
     match command {
+        // RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT
+        65608 => {
+            let Some(context) = *STATE_CONTEXT.lock().unwrap() else {
+                return false;
+            };
+            // SAFETY: the core supplies writable retro_savestate_context storage.
+            unsafe { *data.cast::<c_uint>() = context };
+            true
+        }
         ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION => {
             let mut messages = MESSAGES.lock().unwrap();
             let Some(messages) = messages.as_mut() else {
@@ -787,6 +814,10 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             // queries the published save size from inside the notification.
             let save_size = unsafe { retro_get_memory_size(MEMORY_SAVE_RAM) };
             messages.commands.push(command);
+            if messages.restart_video_on_message {
+                // SAFETY: the replacement has the libretro video signature.
+                unsafe { retro_set_video_refresh(Some(restarted_video)) };
+            }
             messages.notifications.push(Notification {
                 text,
                 duration,
@@ -840,7 +871,9 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             let variable = unsafe { &mut *data.cast::<Variable>() };
             // SAFETY: as above.
             let key = unsafe { std::ffi::CStr::from_ptr(variable.key) };
-            let value = if key == c"pinch64_expansion_pak" {
+            let value = if key == c"pinch64_protect_saves" {
+                *PROTECT_OPTION.lock().unwrap()
+            } else if key == c"pinch64_expansion_pak" {
                 *EXPANSION_OPTION.lock().unwrap()
             } else {
                 let port = [
@@ -1057,7 +1090,9 @@ impl Core {
         // Start with idle pads and no option or output override.
         *HELD.lock().unwrap() = [0; 4];
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
+        *PROTECT_OPTION.lock().unwrap() = None;
         *EXPANSION_OPTION.lock().unwrap() = None;
+        *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
         *MESSAGES.lock().unwrap() = None;
@@ -1145,6 +1180,22 @@ impl Core {
         self.save_ram()[SRAM][..4].copy_from_slice(&value.to_le_bytes());
     }
 
+    /// The cartridge clock's file memory, empty without a clock, as a
+    /// frontend reads it to write `<content>.rtc` and loads that file.
+    fn clock_memory(&mut self) -> &mut [u8] {
+        // SAFETY: as for `save_ram`.
+        unsafe {
+            let size = retro_get_memory_size(MEMORY_RTC);
+            let data = retro_get_memory_data(MEMORY_RTC);
+            if size == 0 {
+                assert!(data.is_null());
+                return &mut [];
+            }
+            assert!(!data.is_null());
+            std::slice::from_raw_parts_mut(data.cast::<u8>(), size)
+        }
+    }
+
     fn address(&self) -> usize {
         // SAFETY: content is loaded.
         unsafe { retro_get_memory_data(MEMORY_SAVE_RAM) as usize }
@@ -1206,7 +1257,10 @@ fn expansion_pak_is_selected_at_load_and_kept_at_reset() {
         assert_eq!(&save[SRAM.start + 16..], &file[SRAM.start + 16..]);
     };
 
-    let mut core = Core::load(&rom).unwrap();
+    let mut core = Core::load_with(&rom, || {
+        *EXPANSION_OPTION.lock().unwrap() = Some(c"disabled")
+    })
+    .unwrap();
     core.save_ram().copy_from_slice(&file);
     // Changing the option after load cannot affect the first run, which
     // boots with the frontend's save, or a subsequent reset.
@@ -1231,16 +1285,30 @@ fn expansion_pak_is_selected_at_load_and_kept_at_reset() {
     assert_eq!(core.address(), address);
     drop(core);
 
-    for value in [c"disabled", c"unknown"] {
-        let mut core =
-            Core::load_with(&rom, || *EXPANSION_OPTION.lock().unwrap() = Some(value)).unwrap();
+    // Missing and unknown values select Auto, which installs the Pak for an
+    // unspecified declaration. Disabled is the control.
+    for (value, expanded) in [
+        (Some(c"disabled"), false),
+        (Some(c"unknown"), true),
+        (None, true),
+    ] {
+        let mut core = Core::load_with(&rom, || *EXPANSION_OPTION.lock().unwrap() = value).unwrap();
         core.save_ram().copy_from_slice(&file);
-        check_boot(&mut core, 18, 0x0040_0000, 0);
+        if expanded {
+            check_boot(&mut core, 18, 0x0080_0000, 0x2468_ace0);
+        } else {
+            check_boot(&mut core, 18, 0x0040_0000, 0);
+        }
     }
 
-    // Only ED declarations participate. Preserve both save and low flag bits.
+    // Only a declared unused Pak keeps the base console under Auto. Preserve
+    // both save and low flag bits.
     for (flags, order, value, expanded) in [
+        (0x30, 1, Some(c"auto"), true),
+        (0x30, 2, Some(c"disabled"), false),
         (0x34, 1, Some(c"auto"), false),
+        (0x34, 4, None, false),
+        (0x37, 1, Some(c"unknown"), false),
         (0x34, 1, Some(c"enabled"), true),
         (0x38, 2, Some(c"auto"), true),
         (0x38, 1, Some(c"disabled"), false),
@@ -1277,11 +1345,13 @@ fn expansion_pak_is_selected_at_load_and_kept_at_reset() {
             assert!(notices.is_empty());
         }
     }
+    // Retail headers carry no declaration, so even an "unused" nibble pattern
+    // there leaves Auto installing the Pak.
     let mut retail = rom;
-    retail[0x3b..0x40].copy_from_slice(b"NZLE\x3c");
+    retail[0x3b..0x40].copy_from_slice(b"NZLE\x34");
     let mut core = Core::load(&retail).unwrap();
     core.save_ram().copy_from_slice(&file);
-    check_boot(&mut core, 18, 0x0040_0000, 0);
+    check_boot(&mut core, 18, 0x0080_0000, 0x2468_ace0);
 }
 
 #[test]
@@ -1504,6 +1574,125 @@ fn each_board_gets_its_save_memory_size_and_keeps_a_loaded_file() {
     }
 }
 
+const EEPROM_BLOCK: [u8; 8] = [0x71, 0x25, 0x39, 0xe8, 0xb0, 0xc2, 0x7a, 0xd1];
+
+/// Program block 0, exchange a second packet within the 6 ms programming
+/// window, then idle so a withheld notification cannot come from a new retry.
+fn eeprom_programmer(during_write: &[u8]) -> Vec<u8> {
+    const REQUEST: u32 = 0xe00;
+    let mut code = pif_exchange(REQUEST);
+    code.extend(pif_exchange(REQUEST + 0x40));
+    configure_ntsc_vi(&mut code);
+    code.extend([0x1000_ffff, 0]);
+    code.resize(((REQUEST - 0x400) / 4) as usize, 0);
+    let mut write = [10, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    write[4..].copy_from_slice(&EEPROM_BLOCK);
+    code.extend(pif_frame(4, &write, 1));
+    code.extend(pif_frame(4, during_write, usize::from(during_write[1])));
+    let mut rom = compatibility_rom(code, false);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x10"); // 4 Kbit EEPROM
+    rom
+}
+
+#[test]
+fn busy_eeprom_access_warns_once_per_content_on_visible_play() {
+    for (case, packet, warns, defer) in [
+        ("write with Identify poll", &[1, 3, 0][..], false, false),
+        ("read while busy", &[2, 8, 4, 1][..], true, true),
+        (
+            "write while busy",
+            &[10, 1, 5, 1, 1, 2, 3, 4, 5, 6, 7, 8][..],
+            true,
+            false,
+        ),
+    ] {
+        let mut core = Core::load_with(&eeprom_programmer(packet), || {
+            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+                restart_video_on_message: defer,
+                version: Some(1),
+                accepts_extended: true,
+                ..MessageFrontend::default()
+            });
+            // Only the message callback should replace the video driver.
+            *ACCEPT_AV_INFO.lock().unwrap() = false;
+            let outputs = if defer { AV_AUDIO } else { AV_AUDIO | AV_VIDEO };
+            *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(outputs);
+        })
+        .unwrap();
+        let take_notices = || {
+            let mut messages = MESSAGES.lock().unwrap();
+            std::mem::take(&mut messages.as_mut().unwrap().notifications)
+        };
+        assert!(take_notices().is_empty(), "{case} at load");
+        core.save_ram()[..16].fill(0x5a);
+        core.run(RUNS);
+        assert_eq!(core.save_ram()[..8], EEPROM_BLOCK, "{case}");
+        assert_eq!(core.save_ram()[8..16], [0x5a; 8], "{case}");
+
+        if defer {
+            assert!(take_notices().is_empty(), "{case} without video");
+            assert!(FRAMES.lock().unwrap().is_empty());
+            *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO | AV_VIDEO);
+            // The callback installed by the notice must get this very frame.
+            *RESTARTED_FRAMES.lock().unwrap() = 0;
+            core.run(1);
+            assert_eq!(*RESTARTED_FRAMES.lock().unwrap(), 1);
+        } else {
+            assert_eq!(FRAMES.lock().unwrap().len(), RUNS);
+        }
+        let notices = take_notices();
+        assert_eq!(notices.len(), usize::from(warns), "{case}");
+        for notice in notices {
+            assert!(
+                notice.text.contains("EEPROM") && notice.text.contains("busy"),
+                "{case}: {}",
+                notice.text
+            );
+            assert_eq!(notice.details.map(|(level, _, _)| level), Some(2)); // RETRO_LOG_WARN
+        }
+
+        // The guest repeats its exchanges after reset, within the same load.
+        core.reset();
+        core.run(RUNS);
+        assert!(take_notices().is_empty(), "{case} after reset");
+    }
+}
+
+#[test]
+fn restoring_an_idle_guest_discards_unseen_busy_accesses() {
+    let rom = eeprom_programmer(&[2, 8, 4, 1]);
+    let core = Core::load_with(&rom, || {
+        *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+            version: Some(1),
+            accepts_extended: true,
+            ..MessageFrontend::default()
+        });
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO);
+    })
+    .unwrap();
+    core.run(RUNS);
+    let idle = serialize();
+    core.reset();
+    core.run(RUNS);
+    assert!(unserialize(&idle));
+    *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO | AV_VIDEO);
+    core.run(RUNS);
+    let count = || {
+        MESSAGES
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .notifications
+            .len()
+    };
+    assert_eq!(count(), 0);
+    // A fresh boot can still report a new rejection after the restore.
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(count(), 1);
+}
+
 #[test]
 fn extended_sram_warns_once_when_loaded() {
     let query = ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION;
@@ -1618,6 +1807,76 @@ fn flash_halt(start_erase: bool) -> Vec<u8> {
     rom
 }
 
+#[test]
+fn reset_warns_only_when_it_interrupts_a_running_flash_erase() {
+    // Replace the environment on reset's last Pak query. Only the new
+    // callback accepts messages, including the reentrant save-size query.
+    unsafe extern "C" fn replace_on_last_pak(command: c_uint, data: *mut c_void) -> bool {
+        if matches!(
+            command,
+            ENVIRONMENT_SET_MESSAGE | ENVIRONMENT_SET_MESSAGE_EXT
+        ) {
+            return false;
+        }
+        if command == ENVIRONMENT_GET_VARIABLE {
+            // SAFETY: the core passes a variable with a NUL-terminated key.
+            let key = unsafe { std::ffi::CStr::from_ptr((*data.cast::<Variable>()).key) };
+            if key == c"pinch64_pak4" {
+                // SAFETY: the frontend may replace its callback reentrantly.
+                unsafe { retro_set_environment(Some(environment)) };
+            }
+        }
+        // SAFETY: forward the core's original command and data unchanged.
+        unsafe { environment(command, data) }
+    }
+
+    let mut code = vec![0x3c08_a801]; // FlashRAM command register
+    code.extend(store(0, 0x4b00_0000)); // sector 0
+    code.extend(store(0, 0x7800_0000)); // erase
+    code.extend([0x1000_ffff, 0]); // stay running
+    let mut rom = compatibility_rom(code, false);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x50");
+    for (version, details) in [(Some(1), Some((2, 0, 0))), (None, None)] {
+        let mut core = Core::load_with(&rom, || {
+            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+                version,
+                accepts_extended: true,
+                accepts_legacy: true,
+                ..MessageFrontend::default()
+            });
+        })
+        .unwrap();
+        let take_notices = || {
+            let mut messages = MESSAGES.lock().unwrap();
+            std::mem::take(&mut messages.as_mut().unwrap().notifications)
+        };
+        core.save_ram()[FLASH].fill(0x31);
+        let mut expected = core.save_ram().to_vec();
+        core.reset();
+        core.run(RUNS);
+        assert!(take_notices().is_empty());
+        assert!(core.save_ram() == expected);
+        // SAFETY: the replacement callback implements the same frontend ABI.
+        unsafe { retro_set_environment(Some(replace_on_last_pak)) };
+        core.reset();
+        let notices = take_notices();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].text.contains("unfinished"));
+        assert_eq!(notices[0].details, details);
+        assert_eq!(notices[0].save_size, SAVE_MEMORY_BYTES);
+        assert!(core.save_ram() == expected);
+
+        // Let the same command finish on the next boot. A reset now
+        // keeps the erased sector and should not give another warning.
+        core.run(26);
+        expected[FLASH.start..FLASH.start + 16 * 1024].fill(0xff);
+        assert!(core.save_ram() == expected);
+        core.reset();
+        assert!(take_notices().is_empty());
+        assert!(core.save_ram() == expected);
+    }
+}
+
 fn check_halt_notice(start_erase: bool) {
     let rom = flash_halt(start_erase);
     // A version 1 frontend receives an extended warning. A frontend that
@@ -1703,7 +1962,7 @@ fn filling_counter() -> Vec<u8> {
 
 #[cfg(not(feature = "rdp"))]
 #[test]
-fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
+fn a_drawing_guest_halts_until_reset_even_after_a_state() {
     let mut core = Core::load(&filling_counter()).unwrap();
     // The guest counts, then submits RDP work; with no renderer it halts.
     core.run(RUNS);
@@ -1719,12 +1978,11 @@ fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
             .iter()
             .all(|&(w, h, black, _)| (w, h, black) == (320, 240, true))
     );
-    // SAFETY: content is loaded; the buffer is readable for its size.
-    unsafe {
-        assert_eq!(retro_serialize_size(), 0);
-        let state = [0u8; 64];
-        assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
-    }
+    // A state of the halted machine halts again where it stopped.
+    let state = serialize();
+    assert!(unserialize(&state));
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0, "a halted guest runs no further");
     core.reset();
     core.run(RUNS);
     assert_eq!(
@@ -1734,7 +1992,7 @@ fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
     );
 }
 
-/// The interim renderer (#33) draws the guest's RDP fill, and each field's
+/// The fallback renderer (#33) draws the guest's RDP fill, and each field's
 /// scanout reaches the frontend's software video callback. CI runs this on
 /// lavapipe.
 #[cfg(feature = "rdp")]
@@ -1751,13 +2009,6 @@ fn a_drawing_guest_is_rendered_into_the_software_frame() {
     assert_eq!((width, height, black), (640, 240, false));
     let [b, g, r, _] = centre.to_le_bytes();
     assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0], "{centre:#010x}");
-    // States stay unavailable for cartridges.
-    // SAFETY: content is loaded; the buffer is readable for its size.
-    unsafe {
-        assert_eq!(retro_serialize_size(), 0);
-        let state = [0u8; 64];
-        assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
-    }
     // After a reset the guest counts again. The new boot repeats the
     // original presentation sequence, including any initial blank fields.
     FRAMES.lock().unwrap().clear();
@@ -1806,6 +2057,253 @@ fn declined_video_keeps_drawing_and_restores_the_rendered_frame() {
     assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0], "{centre:#010x}");
 }
 
+/// Save a state into a buffer of the reported size.
+fn serialize() -> Vec<u8> {
+    // SAFETY: content is loaded; the buffer is writable for its size.
+    unsafe {
+        let mut state = vec![0xaa; retro_serialize_size()];
+        assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+        state
+    }
+}
+
+fn unserialize(state: &[u8]) -> bool {
+    // SAFETY: content is loaded; the buffer is readable for its size.
+    unsafe { retro_unserialize(state.as_ptr().cast(), state.len()) }
+}
+
+fn check_state_output_buffers(state: &[u8]) {
+    const CANARY: u8 = 0xa5;
+    let size = state.len();
+    let oversized = size + 17;
+    let mut scratch = vec![CANARY; oversized + 3];
+    // Leave a canary on each side and pass an address unaligned for u64.
+    let start = 1 + usize::from(scratch[1..].as_ptr().cast::<u64>().is_aligned());
+
+    let short = &mut scratch[start..][..size - 1];
+    // SAFETY: the slice is writable for the supplied length.
+    assert!(!unsafe { retro_serialize(short.as_mut_ptr().cast(), short.len()) });
+    assert!(scratch.iter().all(|&byte| byte == CANARY));
+
+    let out = &mut scratch[start..][..oversized];
+    // SAFETY: the slice is writable for the supplied length.
+    assert!(unsafe { retro_serialize(out.as_mut_ptr().cast(), out.len()) });
+    // Restoring the fixed-size state below also checks its internal padding.
+    assert!(&out[..size] == state, "oversized buffer changes the state");
+    assert!(out[size..].iter().all(|&byte| byte == 0));
+    assert!(scratch[..start].iter().all(|&byte| byte == CANARY));
+    assert!(
+        scratch[start + oversized..]
+            .iter()
+            .all(|&byte| byte == CANARY)
+    );
+}
+
+/// Each passed frame as `FRAMES` records it.
+type Frame = (c_uint, c_uint, bool, u32);
+
+/// The frames and audio of `runs` runs.
+fn record(core: &Core, runs: usize) -> (Vec<Frame>, Vec<[i16; 2]>) {
+    FRAMES.lock().unwrap().clear();
+    AUDIO.lock().unwrap().clear();
+    core.run(runs);
+    (
+        FRAMES.lock().unwrap().clone(),
+        AUDIO.lock().unwrap().clone(),
+    )
+}
+
+fn capture_state_notices(extended: bool) {
+    *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+        version: Some(1),
+        accepts_extended: extended,
+        accepts_legacy: true,
+        ..MessageFrontend::default()
+    });
+}
+
+fn take_state_notices() -> Vec<Notification> {
+    std::mem::take(&mut MESSAGES.lock().unwrap().as_mut().unwrap().notifications)
+}
+
+fn assert_protection_notice(reason: &str) {
+    let notices = take_state_notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].details, Some((2, 1, 0)));
+    let text = &notices[0].text;
+    assert!(text.contains("State not loaded"), "{text}");
+    assert!(text.contains(reason), "{text}");
+}
+
+#[test]
+fn refused_states_warn_once_on_visible_play() {
+    let rom = counter();
+    for (context, extended) in [(Some(0), true), (None, false)] {
+        let core = Core::load_with(&rom, || {
+            capture_state_notices(extended);
+            *STATE_CONTEXT.lock().unwrap() = context;
+        })
+        .unwrap();
+        assert!(!unserialize(&[0]));
+        assert!(!unserialize(&[1]));
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO);
+        core.run(1);
+        assert!(take_state_notices().is_empty());
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
+        core.run(2);
+        let notices = take_state_notices();
+        assert_eq!(notices.len(), if extended { 1 } else { 2 });
+        assert_eq!(notices[0].details, Some((2, 1, 0)));
+        if !extended {
+            assert!(notices[1].details.is_none());
+        }
+        assert!(
+            notices
+                .iter()
+                .all(|n| n.text.contains("state was not loaded"))
+        );
+        for speculative in 1..=4 {
+            *STATE_CONTEXT.lock().unwrap() = Some(speculative);
+            assert!(!unserialize(&[0]));
+        }
+        core.run(1);
+        assert!(take_state_notices().is_empty());
+        *STATE_CONTEXT.lock().unwrap() = context;
+        assert!(!unserialize(&[0]));
+        // SAFETY: this test holds the loaded core's turn.
+        unsafe { retro_unload_game() };
+        assert!(core.load_content(None, &rom));
+        core.run(1);
+        assert!(take_state_notices().is_empty());
+    }
+}
+
+#[test]
+fn states_before_first_run_capture_frontend_sram_without_consuming_it() {
+    let rom = counter();
+    let mut core = Core::load(&rom).unwrap();
+    core.set_first_word(41);
+    core.save_ram()[PAK_COUNTER] = 55;
+    let before = serialize();
+    assert_eq!(core.first_word(), 41);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 55);
+    // A frontend can prepare state buffers before finishing the SRAM load.
+    core.set_first_word(70);
+    core.save_ram()[PAK_COUNTER] = 88;
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 71);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 88);
+    assert!(unserialize(&before));
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 42);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 55);
+
+    drop(core);
+    let mut fresh = Core::load(&rom).unwrap();
+    fresh.set_first_word(23);
+    fresh.reset();
+    let reset = serialize();
+    fresh.set_first_word(38);
+    fresh.run(RUNS);
+    assert_eq!(fresh.first_word(), 39);
+    assert!(unserialize(&reset));
+    fresh.run(RUNS);
+    assert_eq!(fresh.first_word(), 24);
+}
+
+#[test]
+fn only_a_successful_pre_run_restore_supersedes_frontend_memory() {
+    let rom = counter();
+    for accepted in [false, true] {
+        let mut core = Core::load(&rom).unwrap();
+        core.set_first_word(41);
+        core.save_ram()[PAK_COUNTER] = 55;
+        let mut state = serialize();
+        if !accepted {
+            state[0] ^= 1;
+        }
+        assert_eq!(unserialize(&state), accepted);
+
+        // The frontend finishes loading its files before the first field.
+        core.set_first_word(70);
+        core.save_ram()[PAK_COUNTER] = 88;
+        core.run(RUNS);
+        assert_eq!(
+            (core.first_word(), core.save_ram()[PAK_COUNTER]),
+            if accepted { (42, 55) } else { (71, 88) }
+        );
+    }
+}
+
+/// A cartridge state (#13) restores the machine, its save and, with `rdp`,
+/// the renderer: every restore of the same state plays and shows the same
+/// fields, also in a newly loaded core before its first run.
+#[test]
+fn a_cartridge_state_replays_the_same_fields_and_save() {
+    let rom = build(Parts {
+        count: true,
+        fill: cfg!(feature = "rdp"),
+        pak: false,
+        rumble: false,
+        ports: false,
+        audio: true,
+        replay: true,
+    });
+    let mut core = Core::load(&rom).unwrap();
+    // SAFETY: content is loaded.
+    let size = unsafe { retro_serialize_size() };
+    assert!(size > 4 << 20, "RDRAM alone is 4 MiB: {size}");
+    core.run(RUNS);
+    // Erased SRAM reads all ones, so the first boot counts to zero.
+    assert_eq!(core.first_word(), 0);
+    let state = serialize();
+    // libretro.h: the size stays fixed while the content is loaded.
+    assert_eq!(unsafe { retro_serialize_size() }, size);
+    check_state_output_buffers(&state);
+
+    assert!(unserialize(&state));
+    let expected = record(&core, RUNS);
+    assert!(!expected.1.is_empty(), "the guest plays audio");
+    #[cfg(feature = "rdp")]
+    {
+        let &(width, height, black, centre) = expected.0.last().unwrap();
+        assert_eq!((width, height, black), (640, 240, false));
+        let [b, g, r, _] = centre.to_le_bytes();
+        assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0], "{centre:#010x}");
+    }
+
+    // A reset boots again and counts; the state brings the old save back.
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 1);
+    let mut damaged = state.clone();
+    damaged[size / 2] ^= 1;
+    assert!(!unserialize(&damaged));
+    assert!(!unserialize(&state[..size / 2]));
+    assert_eq!(core.first_word(), 1, "a refused state changes nothing");
+    assert!(unserialize(&state));
+    // Save memory is written only by runs, which frontends do not overlap
+    // with their reads.
+    assert_eq!(core.first_word(), 1);
+    assert_eq!(record(&core, RUNS), expected);
+    assert_eq!(core.first_word(), 0, "save memory follows the state");
+    assert_eq!(serialize().len(), size);
+
+    // Before the first run of a new load, the frontend's save file must not
+    // replace the restored machine.
+    drop(core);
+    let mut fresh = Core::load(&rom).unwrap();
+    fresh.set_first_word(41);
+    assert!(unserialize(&state));
+    assert_eq!(record(&fresh, RUNS), expected);
+    assert_eq!(fresh.first_word(), 0);
+
+    // Another cartridge refuses it.
+    drop(fresh);
+    let _other = Core::load(&counter()).unwrap();
+    assert!(!unserialize(&state));
+}
+
 #[test]
 fn a_direct_load_program_still_offers_states_and_no_save_memory() {
     let program = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
@@ -1814,6 +2312,9 @@ fn a_direct_load_program_still_offers_states_and_no_save_memory() {
     assert!(core.save_ram().is_empty());
     // SAFETY: content is loaded.
     assert!(unsafe { retro_serialize_size() } > 0);
+    let state = serialize();
+    check_state_output_buffers(&state);
+    assert!(unserialize(&state));
     // Keeps the rlib, and so the core's entry points, linked.
     let _ = retro::RetroPad::default();
 }
@@ -1863,6 +2364,128 @@ const ON: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, u16::MAX);
 const OFF: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, 0);
 
 #[test]
+fn protected_state_loads_check_the_board_and_each_mounted_pak() {
+    let rom = counter();
+    let load = || {
+        PakCore(
+            Core::load_with(&rom, || {
+                *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+                *PAK_OPTION.lock().unwrap() = [Some(c"memory"); 4];
+            })
+            .unwrap(),
+        )
+    };
+    let mut source = load();
+    source.0.set_first_word(41);
+    let state = serialize();
+    drop(source);
+
+    let mut target = load();
+    capture_state_notices(true);
+    target.0.set_first_word(70);
+    assert!(!unserialize(&state));
+    target.0.run(RUNS);
+    assert_protection_notice("cartridge or Controller Pak");
+    assert_eq!(target.0.first_word(), 71);
+    assert!(!unserialize(&state));
+    assert!(unserialize(&serialize()), "matching progress can resume");
+    drop(target);
+
+    for port in 0..4 {
+        let mut target = load();
+        capture_state_notices(true);
+        target.0.set_first_word(41);
+        let offset = PAK_COUNTER + port * PAK.len();
+        target.0.save_ram()[offset] ^= 1;
+        let before = target.0.save_ram()[offset];
+        assert!(!unserialize(&state), "port {}", port + 1);
+        target.0.run(RUNS);
+        assert_protection_notice("cartridge or Controller Pak");
+        assert_eq!(target.0.save_ram()[offset], before);
+    }
+}
+
+#[test]
+fn early_reset_checks_protection_against_the_completed_frontend_load() {
+    let mut core = PakCore(
+        Core::load_with(&counter(), || {
+            *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+            *PAK_OPTION.lock().unwrap() = [Some(c"memory"); 4];
+        })
+        .unwrap(),
+    );
+    core.0.set_first_word(41);
+    core.0.reset();
+    let before = serialize();
+    // Only the last card changed since the reset.
+    let offset = PAK_COUNTER + 3 * PAK.len();
+    core.0.save_ram()[offset] ^= 1;
+    let loaded = core.0.save_ram()[offset];
+    assert!(!unserialize(&before));
+    assert_eq!(core.0.save_ram()[offset], loaded);
+    core.0.set_first_word(70);
+    core.0.run(RUNS);
+    assert_eq!(core.0.first_word(), 71);
+    assert_eq!(core.0.save_ram()[offset], loaded);
+}
+
+#[test]
+fn reset_keeps_restored_controller_paks_until_the_next_run() {
+    let rom = pak_counter();
+    let cards = [Some(c"memory"); 4];
+    for (case, reinsert) in [("removed", false), ("reinserted", true)] {
+        let mut core = load_with_paks(cards, &rom);
+        let mut restored = core.0.save_ram().to_vec();
+        for (port, pak) in restored[PAKS].chunks_exact_mut(PAK.len()).enumerate() {
+            pak.fill(0x20 + port as u8);
+        }
+        core.0.save_ram().copy_from_slice(&restored);
+        let state = serialize();
+
+        let mut current = restored.clone();
+        current[PAKS].fill(0x62);
+        core.0.save_ram().copy_from_slice(&current);
+        assert!(unserialize(&state));
+        assert!(
+            core.0.save_ram() == current.as_slice(),
+            "{case}: published at restore"
+        );
+
+        *PAK_OPTION.lock().unwrap() = [Some(c"none"); 4];
+        core.0.reset();
+        assert!(
+            core.0.save_ram() == current.as_slice(),
+            "{case}: published at removal"
+        );
+
+        if reinsert {
+            // Reinsert three cards at reset and the fourth via live options.
+            let mut choices = cards;
+            choices[3] = Some(c"none");
+            *PAK_OPTION.lock().unwrap() = choices;
+            core.0.reset();
+            change_option(3, c"memory");
+            assert!(
+                core.0.save_ram() == current.as_slice(),
+                "{case}: published at reinsertion"
+            );
+            core.0.run(RUNS);
+            // The guest increments the restored counter and zeros the rest
+            // of its block. The remaining cards retain their restored bytes.
+            let block = &mut restored[PAK_COUNTER..][..32];
+            block[0] += 1;
+            block[1..].fill(0);
+        } else {
+            core.0.run(1);
+        }
+        assert!(
+            core.0.save_ram() == restored.as_slice(),
+            "{case}: restored cards lost"
+        );
+    }
+}
+
+#[test]
 fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
     let _core = Core::load(&pak_counter()).unwrap();
     let declared = DECLARED.lock().unwrap().clone();
@@ -1871,23 +2494,31 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
         [
             (
                 "pinch64_pak1".to_owned(),
-                "Controller 1 Pak (remove via none); memory|rumble|none".to_owned()
+                "Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                    .to_owned()
             ),
             (
                 "pinch64_pak2".to_owned(),
-                "Controller 2 Pak (remove via none); none|memory|rumble".to_owned()
+                "Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                    .to_owned()
             ),
             (
                 "pinch64_pak3".to_owned(),
-                "Controller 3 Pak (remove via none); none|memory|rumble".to_owned()
+                "Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                    .to_owned()
             ),
             (
                 "pinch64_pak4".to_owned(),
-                "Controller 4 Pak (remove via none); none|memory|rumble".to_owned()
+                "Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none"
+                    .to_owned()
             ),
             (
                 "pinch64_expansion_pak".to_owned(),
                 "Expansion Pak (reload game); auto|disabled|enabled".to_owned()
+            ),
+            (
+                "pinch64_protect_saves".to_owned(),
+                "Protect saves from state loads (reload game); disabled|enabled".to_owned()
             ),
         ]
     );
@@ -1954,6 +2585,9 @@ fn live_pak_changes_require_explicit_removal_and_retry_a_refused_motor_stop() {
         accepts_legacy: true,
         ..MessageFrontend::default()
     });
+    change_option(0, c"auto");
+    core.0.run(1);
+    assert_eq!(rumble_calls(), [ON]);
     change_option(0, c"unknown");
     core.0.run(1);
     assert!(
@@ -2032,16 +2666,20 @@ fn retry_refused_rumble_stop_on_the_next_run() {
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON_2]);
     *REFUSE_RUMBLE.lock().unwrap() = Some(OFF_2);
-    // SAFETY: content is loaded. Unplug controller 2 before the next run.
-    unsafe { retro_set_controller_port_device(1, DEVICE_NONE) };
-    let core = returns(core, retro_run);
+    // SAFETY: the frontend repeats its device choice while paused.
+    unsafe {
+        retro_set_controller_port_device(1, DEVICE_NONE);
+        retro_set_controller_port_device(1, DEVICE_NONE);
+    }
     assert_eq!(rumble_calls(), [ON_2, OFF_2]);
+    let core = returns(core, retro_run);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2]);
     *REFUSE_RUMBLE.lock().unwrap() = None;
     let core = returns(core, retro_run);
-    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2]);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2, OFF_2]);
     core.0.run(RUNS);
     let _core = returns(core, retro_unload_game);
-    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2]);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, OFF_2, OFF_2]);
 }
 
 #[test]
@@ -2071,8 +2709,13 @@ fn disconnecting_port_1_stops_its_rumble() {
     let core = load_with_pak(Some(c"rumble"), &rumbler());
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON]);
-    // SAFETY: content is loaded. Update the port before running again.
+    let active = serialize();
+    // SAFETY: content is loaded. Neither change advances the guest.
+    unsafe { retro_set_controller_port_device(3, DEVICE_NONE) };
+    assert_eq!(rumble_calls(), [ON]);
     unsafe { retro_set_controller_port_device(0, DEVICE_NONE) };
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    assert!(serialize() == active);
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON, OFF]);
     // Reconnection alone does not restart the motor.
@@ -2080,6 +2723,61 @@ fn disconnecting_port_1_stops_its_rumble() {
     unsafe { retro_set_controller_port_device(0, DEVICE_JOYPAD) };
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON, OFF]);
+}
+
+#[test]
+fn replug_during_restore_cancels_the_second_pending_start() {
+    let mut code = Vec::new();
+    for frame in 0..4 {
+        code.extend(pif_exchange(PAK_FRAMES + frame * 0x40));
+    }
+    code.extend([0x1000_ffff, 0]); // idle
+    code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
+    for port in [0, 1] {
+        code.extend(pif_frame(port, &[1, 3, 0], 3));
+        let mut motor = [1; 37];
+        motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
+        code.extend(pif_frame(port, &motor, 1));
+    }
+    let rumble = Some(c"rumble");
+    let core = load_with_paks(
+        [rumble, rumble, None, None],
+        &compatibility_rom(code, false),
+    );
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, ON_2]);
+    let active = serialize();
+    core.0.reset();
+    RUMBLE.lock().unwrap().clear();
+    *REPLUG_SECOND.lock().unwrap() = true;
+    assert!(unserialize(&active));
+    let _core = returns(core, retro_unload_game);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+}
+
+#[test]
+fn restoring_an_active_motor_respects_the_current_frontend_port() {
+    let core = load_with_pak(Some(c"rumble"), &rumbler());
+    core.0.run(RUNS);
+    let active = serialize();
+    // SAFETY: the port changes between calls while content is loaded.
+    unsafe { retro_set_controller_port_device(0, DEVICE_NONE) };
+    core.0.run(1);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    assert!(unserialize(&active));
+    // A paused frontend might not request another field for a long time.
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    assert!(
+        serialize() == active,
+        "guest motor still belongs to the state"
+    );
+    core.0.run(1);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+
+    // SAFETY: the core is still loaded.
+    unsafe { retro_set_controller_port_device(0, DEVICE_JOYPAD) };
+    assert!(unserialize(&active));
+    assert_eq!(rumble_calls(), [ON, OFF, ON]);
 }
 
 #[test]
@@ -2107,6 +2805,21 @@ fn disconnecting_port_1_keeps_its_frontend_pak_bytes() {
     core.reset();
     core.run(RUNS);
     assert_eq!(block_starts(&mut core), [6, 6, 7, 8]);
+}
+
+#[test]
+fn auto_on_an_unknown_revision_leaves_the_card_unmounted_and_intact() {
+    let mut core = load_with_pak(Some(c"auto"), &pak_counter());
+    core.0.save_ram()[PAK_COUNTER] = 41;
+    core.0.run(RUNS);
+    assert_eq!(core.0.save_ram()[PAK_COUNTER], 41);
+
+    for (option, expected) in [(c"memory", 42), (c"auto", 42), (c"memory", 43)] {
+        PAK_OPTION.lock().unwrap()[0] = Some(option);
+        core.0.reset();
+        core.0.run(RUNS);
+        assert_eq!(core.0.save_ram()[PAK_COUNTER], expected);
+    }
 }
 
 #[test]
@@ -2434,8 +3147,8 @@ fn a_halted_guest_does_not_keep_controller_2_vibrating() {
 }
 
 #[test]
-fn an_unknown_pak_option_value_is_that_controllers_default() {
-    // Controller 1's default is a Controller Pak, which the guest counts in.
+fn an_unknown_pak_option_value_uses_the_legacy_fallback() {
+    // Controller 1's fallback is a Controller Pak, which the guest counts in.
     let mut core = load_with_paks([Some(c"transfer"), None, None, None], &pak_counter());
     core.0.run(RUNS);
     assert_eq!(core.0.save_ram()[PAK_COUNTER], 1);
@@ -2966,6 +3679,14 @@ fn clock_registers(registers: [u8; 5]) -> Vec<u8> {
 impl Core {
     /// Load the Transfer Pak subsystem with these N64 and Game Boy images.
     fn load_transfer_pak(n64: &[u8], game_boy: &[u8]) -> Option<Self> {
+        Self::load_transfer_pak_with_protection(n64, game_boy, None)
+    }
+
+    fn load_transfer_pak_with_protection(
+        n64: &[u8],
+        game_boy: &[u8],
+        protect: Option<&'static std::ffi::CStr>,
+    ) -> Option<Self> {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2974,6 +3695,7 @@ impl Core {
         *EXPANSION_OPTION.lock().unwrap() = None;
         *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
+        *PROTECT_OPTION.lock().unwrap() = protect;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
         *ACCEPT_AV_INFO.lock().unwrap() = true;
         *MESSAGES.lock().unwrap() = None;
@@ -3029,7 +3751,10 @@ fn the_transfer_pak_subsystem_keeps_the_game_boy_save_and_clock() {
                     "N64 Cartridge".to_owned(),
                     "n64|v64|z64".to_owned(),
                     true,
-                    vec![("srm".to_owned(), MEMORY_SAVE_RAM)],
+                    vec![
+                        ("srm".to_owned(), MEMORY_SAVE_RAM),
+                        ("rtc".to_owned(), MEMORY_RTC),
+                    ],
                 ),
                 (
                     "Game Boy Cartridge".to_owned(),
@@ -3101,6 +3826,162 @@ fn reset_before_run_mounts_both_frontend_saves_and_keeps_the_transfer_pak() {
 }
 
 #[test]
+fn progress_protection_refuses_a_transfer_pak_state_before_first_run() {
+    let n64 = game_boy_counter();
+    let game_boy = game_boy_rom();
+    let clock = GB_RAM_BYTES..GB_RAM_BYTES + 40;
+    let older_clock = clock_registers([1, 2, 3, 5, 0x41]);
+    let newer_clock = clock_registers([11, 22, 3, 14, 0x40]);
+
+    let mut source = Core::load_transfer_pak(&n64, &game_boy).unwrap();
+    source.set_first_word(73);
+    let save = source.game_boy_save();
+    save[0] = 5;
+    save[clock.clone()].copy_from_slice(&older_clock);
+    let state = serialize();
+    drop(source);
+
+    let mut protected =
+        Core::load_transfer_pak_with_protection(&n64, &game_boy, Some(c"enabled")).unwrap();
+    // Keep the N64 save identical to the state's so the Game Boy progress
+    // is the only difference. The frontend writes both files before running.
+    protected.set_first_word(73);
+    protected.game_boy_save()[0] = 5;
+    protected.game_boy_save()[clock.clone()].copy_from_slice(&older_clock);
+    protected.reset();
+    // At reset both saves matched the state. The frontend now finishes
+    // loading the newer Game Boy RAM and clock.
+    let n64_save = protected.save_ram().to_vec();
+    let save = protected.game_boy_save();
+    save[0] = 17;
+    save[clock.clone()].copy_from_slice(&newer_clock);
+    let game_boy_save = save.to_vec();
+    capture_state_notices(true);
+    assert!(!unserialize(&state));
+    assert_eq!(protected.save_ram(), n64_save);
+    assert_eq!(protected.game_boy_save(), game_boy_save);
+    // A refused restore still lets the first run adopt the frontend's file.
+    protected.game_boy_save()[0] = 18;
+    protected.run(RUNS);
+    assert_protection_notice("Game Boy");
+    assert_eq!(protected.save_ram(), n64_save);
+    let save = protected.game_boy_save();
+    assert_eq!(save[0], 19);
+    assert_eq!(save[clock.clone()], newer_clock);
+    drop(protected);
+
+    let mut default = Core::load_transfer_pak(&n64, &game_boy).unwrap();
+    default.save_ram().copy_from_slice(&n64_save);
+    default.game_boy_save().copy_from_slice(&game_boy_save);
+    assert!(unserialize(&state));
+    default.run(RUNS);
+    assert_eq!(default.save_ram(), n64_save);
+    let save = default.game_boy_save();
+    assert_eq!(save[0], 6);
+    assert_eq!(save[clock], older_clock);
+}
+
+#[test]
+fn protected_transfer_pak_restore_checks_all_battery_ram() {
+    let n64 = game_boy_counter();
+    let mut game_boy = game_boy_rom();
+    game_boy[0x147] = 0x03; // MBC1 with RAM and battery.
+
+    let mut source = Core::load_transfer_pak(&n64, &game_boy).unwrap();
+    source.set_first_word(73);
+    let n64_save = source.save_ram().to_vec();
+    let save = source.game_boy_save();
+    assert_eq!(save.len(), GB_RAM_BYTES);
+    save[0] = 5;
+    save[GB_RAM_BYTES - 1] = 0x77;
+    let game_boy_save = save.to_vec();
+    let state = serialize();
+    drop(source);
+
+    let mut target =
+        Core::load_transfer_pak_with_protection(&n64, &game_boy, Some(c"enabled")).unwrap();
+    target.save_ram().copy_from_slice(&n64_save);
+    for offset in [0, GB_RAM_BYTES - 1] {
+        let mut changed = game_boy_save.clone();
+        changed[offset] ^= 1;
+        target.game_boy_save().copy_from_slice(&changed);
+        assert!(!unserialize(&state), "changed RAM byte {offset:#x}");
+        assert_eq!(target.save_ram(), n64_save);
+        assert_eq!(target.game_boy_save(), changed);
+    }
+
+    // The guest enables the mapper's RAM and advances the counter to the
+    // state's value. Matching battery RAM lets it return to the earlier boot.
+    target.game_boy_save().copy_from_slice(&game_boy_save);
+    target.game_boy_save()[0] = 4;
+    target.run(RUNS);
+    assert_eq!(target.save_ram(), n64_save);
+    assert_eq!(target.game_boy_save(), game_boy_save);
+    assert!(unserialize(&state));
+    target.run(RUNS);
+    let save = target.game_boy_save();
+    assert_eq!(save[0], 6);
+    assert_eq!(save[1..], game_boy_save[1..]);
+}
+
+#[test]
+fn protected_transfer_pak_restore_checks_the_running_clock() {
+    let n64 = game_boy_counter();
+    let game_boy = game_boy_rom();
+    let written_at = GB_RAM_BYTES + 40;
+    let clock = GB_RAM_BYTES..written_at;
+    let registers = clock_registers([11, 22, 3, 14, 1]);
+
+    let mut source = Core::load_transfer_pak(&n64, &game_boy).unwrap();
+    source.set_first_word(73);
+    let n64_save = source.save_ram().to_vec();
+    let save = source.game_boy_save();
+    save[0] = 5;
+    save[clock.clone()].copy_from_slice(&registers);
+    let initial_save = save.to_vec();
+    let initial_state = serialize();
+    source.run(RUNS);
+    assert_eq!(source.save_ram(), n64_save);
+    let game_boy_save = source.game_boy_save().to_vec();
+    assert_eq!(game_boy_save[0], 6);
+    assert_eq!(game_boy_save[clock.clone()], registers);
+    let running_state = serialize();
+    drop(source);
+
+    let mut target =
+        Core::load_transfer_pak_with_protection(&n64, &game_boy, Some(c"enabled")).unwrap();
+    target.save_ram().copy_from_slice(&n64_save);
+    let mut changed = initial_save.clone();
+    changed[clock].copy_from_slice(&clock_registers([12, 22, 3, 14, 1]));
+    target.game_boy_save().copy_from_slice(&changed);
+    assert!(!unserialize(&initial_state), "changed RTC seconds");
+    assert_eq!(target.save_ram(), n64_save);
+    assert_eq!(target.game_boy_save(), changed);
+
+    let assert_same_files = |core: &mut Core| {
+        assert_eq!(core.save_ram(), n64_save);
+        let save = core.game_boy_save();
+        // The export's Unix write time can differ across calls.
+        save[written_at..].copy_from_slice(&game_boy_save[written_at..]);
+        assert_eq!(save, game_boy_save);
+    };
+    target.game_boy_save().copy_from_slice(&initial_save);
+    target.run(RUNS);
+    assert_same_files(&mut target);
+    assert!(
+        unserialize(&running_state),
+        "same RTC at the same guest tick"
+    );
+
+    // The running RTC gains a fraction of a second during one more run.
+    // Both ordinary files still match because the footer has whole seconds.
+    target.run(1);
+    assert_same_files(&mut target);
+    assert!(!unserialize(&running_state), "different RTC subsecond");
+    assert_eq!(target.game_boy_save(), game_boy_save);
+}
+
+#[test]
 fn a_file_of_ram_alone_starts_the_clock_at_day_0() {
     let mut core = Core::load_transfer_pak(&game_boy_counter(), &game_boy_rom()).unwrap();
     // RetroArch copies a shorter file into the start of the memory: the
@@ -3150,4 +4031,228 @@ fn the_transfer_pak_subsystem_refuses_what_it_cannot_load() {
     assert!(Core::load_transfer_pak(&partial, &game_boy_rom()).is_none());
     // A direct-load program cannot hold a Transfer Pak.
     assert!(Core::load_transfer_pak(&[0; 64], &game_boy_rom()).is_none());
+}
+
+/// An idle guest on a cartridge whose header extension declares a Joybus
+/// clock and no save.
+fn clock_cartridge() -> Vec<u8> {
+    let mut rom = compatibility_rom(vec![0x1000_ffff, 0], false); // b . ; nop
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x01");
+    rom
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// The clock in a published file, and its write time.
+fn published_clock(file: &[u8]) -> (pinch64_core::CartridgeClock, u64) {
+    let clock = pinch64_host::cartridge_clock::mount(Some(file), None).unwrap();
+    (clock, u64::from_be_bytes(file[24..32].try_into().unwrap()))
+}
+
+/// `clock`'s time `seconds` later, for some `seconds` in `range`: the guest
+/// and the host may each have crossed a second boundary.
+fn advanced_within(
+    clock: pinch64_core::CartridgeClock,
+    range: std::ops::RangeInclusive<u64>,
+    time: [u8; 8],
+) -> bool {
+    range
+        .into_iter()
+        .any(|seconds| clock.advanced(seconds).time == time)
+}
+
+#[test]
+fn a_cartridge_without_a_clock_exposes_no_clock_memory() {
+    let mut core = Core::load(&counter()).unwrap();
+    assert!(core.clock_memory().is_empty());
+    core.run(1);
+    assert!(core.clock_memory().is_empty());
+}
+
+#[test]
+fn the_clock_file_counts_the_time_since_it_was_written() {
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    // Before the frontend loads a file, the memory is an unwritten file.
+    let blank = pinch64_host::cartridge_clock::file(&Default::default(), u64::MAX);
+    assert_eq!(core.clock_memory(), blank);
+    // A file another session wrote a day, an hour and a minute ago, with
+    // block 1 holding the game's bytes.
+    let saved = pinch64_core::CartridgeClock {
+        block1: [1, 2, 3, 4, 5, 6, 7, 8],
+        time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+        ..Default::default()
+    };
+    let before = unix_now();
+    let file = pinch64_host::cartridge_clock::file(&saved, before - 90_061);
+    core.clock_memory().copy_from_slice(&file);
+    core.run(RUNS);
+    let after = unix_now();
+    let (clock, written) = published_clock(core.clock_memory());
+    assert!((before..=after).contains(&written));
+    assert_eq!(clock.block1, saved.block1);
+    assert_eq!(clock.control, saved.control);
+    assert!(
+        advanced_within(saved, 90_061..=90_061 + (after - before) + 2, clock.time),
+        "{:02x?}",
+        clock.time
+    );
+    // The guest has seen less than a second, so the next session continues
+    // from that file.
+    let next = core.clock_memory().to_vec();
+    drop(core);
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    core.clock_memory().copy_from_slice(&next);
+    core.run(RUNS);
+    let later = unix_now();
+    let (continued, _) = published_clock(core.clock_memory());
+    assert!(advanced_within(
+        clock,
+        0..=later - written + 2,
+        continued.time
+    ));
+}
+
+#[test]
+fn a_stopped_clock_keeps_its_time_between_sessions() {
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    let stopped = pinch64_core::CartridgeClock {
+        control: [0x00, 0x04, 0, 0, 0, 0, 0, 0],
+        time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+        ..Default::default()
+    };
+    let file = pinch64_host::cartridge_clock::file(&stopped, unix_now() - 90_061);
+    core.clock_memory().copy_from_slice(&file);
+    core.run(RUNS);
+    let (clock, _) = published_clock(core.clock_memory());
+    assert_eq!(clock, stopped);
+}
+
+#[test]
+fn without_a_file_the_clock_starts_at_local_time() {
+    let start = pinch64_host::cartridge_clock::mount(
+        None,
+        Some(pinch64_host::cartridge_clock::WallClock::now()),
+    )
+    .unwrap();
+    let before = unix_now();
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    core.run(RUNS);
+    let after = unix_now();
+    let (clock, written) = published_clock(core.clock_memory());
+    assert!((before..=after).contains(&written));
+    assert!(advanced_within(start, 0..=after - before + 2, clock.time));
+}
+
+#[test]
+fn an_early_reset_mounts_the_loaded_clock_file() {
+    let mut core = Core::load(&clock_cartridge()).unwrap();
+    let saved = pinch64_core::CartridgeClock {
+        block1: [8, 7, 6, 5, 4, 3, 2, 1],
+        time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+        ..Default::default()
+    };
+    let before = unix_now();
+    let file = pinch64_host::cartridge_clock::file(&saved, before - 3_600);
+    core.clock_memory().copy_from_slice(&file);
+    // A reset before the first run cold-boots and still takes the file.
+    // The first run mounts it again, so this pins the result, not the
+    // reset's own mount, which nothing outside the core can observe.
+    core.reset();
+    core.run(RUNS);
+    let after = unix_now();
+    let (clock, _) = published_clock(core.clock_memory());
+    assert_eq!(clock.block1, saved.block1);
+    assert!(advanced_within(
+        saved,
+        3_600..=3_600 + (after - before) + 2,
+        clock.time
+    ));
+}
+
+#[test]
+fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
+    let stopped = pinch64_core::CartridgeClock {
+        control: [0x00, 0x04, 0, 0, 0, 0, 0, 0],
+        block1: [1, 1, 1, 1, 1, 1, 1, 1],
+        time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+        ..Default::default()
+    };
+    let mut source = Core::load(&clock_cartridge()).unwrap();
+    let file = pinch64_host::cartridge_clock::file(&stopped, unix_now());
+    source.clock_memory().copy_from_slice(&file);
+    // At the boot tick, before any run.
+    let boot_state = serialize();
+    source.run(1);
+    let state = serialize();
+    drop(source);
+
+    // Another file: a different stopped time. A restore uses the state's.
+    let other = pinch64_core::CartridgeClock {
+        time: [0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x00, 0x01],
+        ..stopped
+    };
+    let other_file = pinch64_host::cartridge_clock::file(&other, unix_now());
+    let mut target = Core::load(&clock_cartridge()).unwrap();
+    target.clock_memory().copy_from_slice(&other_file);
+    assert!(unserialize(&state));
+    target.run(1);
+    assert_eq!(published_clock(target.clock_memory()).0, stopped);
+    drop(target);
+
+    let mut protected = Core::load_with(&clock_cartridge(), || {
+        *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+    })
+    .unwrap();
+    protected.clock_memory().copy_from_slice(&other_file);
+    capture_state_notices(true);
+    // Only the latest ordinary failure should reach the next visible run.
+    assert!(!unserialize(&[0]));
+    assert!(
+        !unserialize(&boot_state),
+        "a different clock at the same tick"
+    );
+    *STATE_CONTEXT.lock().unwrap() = Some(1);
+    assert!(!unserialize(&[0]));
+    *STATE_CONTEXT.lock().unwrap() = None;
+    assert!(take_state_notices().is_empty());
+    *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO);
+    protected.run(1);
+    assert!(take_state_notices().is_empty());
+    *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
+    protected.run(2);
+    assert_protection_notice("cartridge clock");
+    for speculative in 1..=4 {
+        *STATE_CONTEXT.lock().unwrap() = Some(speculative);
+        assert!(!unserialize(&boot_state));
+    }
+    *STATE_CONTEXT.lock().unwrap() = None;
+    protected.run(1);
+    assert!(take_state_notices().is_empty());
+    drop(protected);
+    let mut protected = Core::load_with(&clock_cartridge(), || {
+        *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+    })
+    .unwrap();
+    protected.clock_memory().copy_from_slice(&file);
+    assert!(
+        !unserialize(&state),
+        "the same stopped clock at another tick"
+    );
+    assert!(unserialize(&boot_state), "the same clock at the same tick");
+    drop(protected);
+    let mut protected = Core::load_with(&clock_cartridge(), || {
+        *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+    })
+    .unwrap();
+    protected.clock_memory().copy_from_slice(&other_file);
+    protected.run(1);
+    assert_eq!(published_clock(protected.clock_memory()).0, other);
+    // The same clock at the same tick is accepted.
+    let same = serialize();
+    assert!(unserialize(&same));
 }

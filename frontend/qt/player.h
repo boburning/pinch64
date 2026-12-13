@@ -33,6 +33,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QStringList archiveGames READ archiveGames NOTIFY pendingChanged)
     Q_PROPERTY(bool returnFailed READ returnFailed NOTIFY statusChanged)
     Q_PROPERTY(bool saveConflict READ saveConflict NOTIFY statusChanged)
+    Q_PROPERTY(bool eepromWriteRejected READ eepromWriteRejected NOTIFY statusChanged)
     Q_PROPERTY(bool saveProgramming READ saveProgramming NOTIFY statusChanged)
     Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
     Q_PROPERTY(bool controllerPauseAvailable READ controllerPauseAvailable NOTIFY statusChanged)
@@ -43,6 +44,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QString saveBoard READ saveBoard NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePorts READ gamePorts NOTIFY statusChanged)
+    Q_PROPERTY(QList<int> autoPaks READ autoPaks NOTIFY statusChanged)
+    Q_PROPERTY(QString nextCardConflict READ nextCardConflict NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePaks READ gamePaks NOTIFY statusChanged)
     Q_PROPERTY(quint32 sessionPaks READ sessionPaks NOTIFY statusChanged)
     Q_PROPERTY(quint32 sessionPorts READ sessionPorts NOTIFY statusChanged)
@@ -73,7 +76,7 @@ class PlayerModel final : public QObject {
 public:
     enum Presence { Auto, Connected, Empty };
     Q_ENUM(Presence)
-    enum PakChoice { NoPak, ControllerPak, RumblePak };
+    enum PakChoice { NoPak, ControllerPak, RumblePak, AutoPak = 4 };
     Q_ENUM(PakChoice)
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)
@@ -113,7 +116,10 @@ public:
     QString gameName() const { return m_gameName; }
     QStringList archiveGames() const { return m_archiveGames; }
     bool returnFailed() const;
-    bool saveConflict() const { return m_view.conflicts != 0; }
+    // Cartridge or Controller Pak files changed outside Pinch64. A clock
+    // file conflict alone (ClockBit) never blocks and is reported apart.
+    bool saveConflict() const { return (m_view.conflicts & ~ClockBit) != 0; }
+    bool eepromWriteRejected() const { return m_view.eepromWritesBusy != 0; }
     bool saveProgramming() const { return m_view.saveProgramming; }
     bool saveBlocked() const { return m_view.saveBlocked; }
     bool controllerPauseAvailable() const { return m_view.controllerPauseAvailable; }
@@ -123,7 +129,9 @@ public:
     bool cartridgeSave() const { return phase() != Home && m_view.saveDevice != PinchSaveDevice::Absent; }
     QString saveBoard() const;
     QList<int> gamePorts() const;
+    QString nextCardConflict() const;
     QList<int> gamePaks() const;
+    QList<int> autoPaks() const;
     quint32 sessionPaks() const { return m_view.sessionPaks; }
     quint32 sessionPorts() const { return m_view.sessionPorts; }
     Q_INVOKABLE QString saveGamePort(int port, int mode, bool pak = false);
@@ -160,6 +168,7 @@ public:
     QUrl mascot() const;
 
     Q_INVOKABLE void openGame(const QUrl &file);
+    Q_INVOKABLE void openPaused(const QUrl &file);
     Q_INVOKABLE bool recoverSave(const QUrl &game, const QUrl &source);
     Q_INVOKABLE void selectGame(int row);
     Q_INVOKABLE void cancelOpen();
@@ -178,6 +187,7 @@ public:
 
 signals:
     void keyLabelsChanged();
+    void quitRequested();
     void openRequested();
     void phaseChanged();
     void pendingChanged();
@@ -190,9 +200,15 @@ signals:
     void controllerCommand(PlayerModel::MenuCommand command);
 
 private:
+    QString savePath() const;
+    QString clockPath() const;
+    bool clockOnly() const;
+    QString clockNote() const;
+    QString clockConflict() const;
+    static constexpr std::uint32_t ClockBit = 1u << 5;
     QString sessionProblem() const;
-    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed };
-    bool requestGame(const QUrl &game, const QByteArray &source);
+    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse };
+    bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused);
     void poll(bool serviceIo);
     static void scheduleFrame(void *context) noexcept;
     void request(bool accepted);

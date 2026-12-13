@@ -155,17 +155,29 @@ the boundary expands enough that generated bindings would remove manual code.
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
-| `serde` | `pinch64-headless`, `pinch64-desktop` | Typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
+| `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop` | Snapshot state types (D31); typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
+| `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
+| `crc32fast` 1.5.6 | `pinch64-core`; optional `pinch64-host` (`archive-content`) | Snapshot trailer (D31); decoded ZIP entry CRCs | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result`, `pinch64-cartridge-run` and `pinch64-cartridge-startup` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
+| `jiff` 1.1.1 | `pinch64-host` | Local date, time and UTC offset that seed and correct a cartridge clock (`cartridge_clock::WallClock::now`) | `std`, `tz-system`, `tzdb-zoneinfo`, `tzdb-concatenated`, `tzdb-bundle-platform` (no `perf-inline`, `tz-fat`, `serde` or logging) | Unlicense OR MIT | [BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
 | `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `sdl3-src` 3.4.22 (build) | `pinch64-sdl` | Pinned SDL source for Linux | Default | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
 | `cmake` 0.1.58 (build) | `pinch64-sdl` | Build the staged SDL source on Linux | Default | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
 | `rpkg-config` 0.1.2 (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file | Default | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://github.com/maia-s/rpkg-config-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
-- **Core boundary.** `pinch64-core` depends on `sha2` and `rustc_apfloat`.
+- **Core boundary.** `pinch64-core` depends on `sha2`, `rustc_apfloat`,
+  `serde`, `postcard` and `crc32fast`, and on `sha2` at build time for the
+  snapshot schema fingerprint. The snapshot trailer is a CRC-32 rather than a
+  SHA-256 because it only detects damage and a state may be encoded every
+  frame for rewind. `crc32fast` was already locked for ZIP loading and adds no
+  crate to the core graph (`cfg-if` already comes with `sha2`); like `sha2`, it
+  uses `unsafe` SIMD intrinsics behind runtime CPU feature detection. The core owns snapshot contents and so their bytes (D31);
+  Postcard without default features builds only `cobs`, which brings `thiserror`;
+  `Cargo.lock` also records its optional `embedded-io` 0.4 and 0.6, which no
+  enabled feature builds.
   The latter brings `smallvec` with `const_generics` and `union`, and
   shares the existing `bitflags` version. The `sha2` transitives are
   `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
@@ -176,13 +188,32 @@ the boundary expands enough that generated bindings would remove manual code.
   including LoongArch64 and RISC-V, select neither. `sha2` also contains
   architecture-specific Rust intrinsics and inline assembly (for example
   `src/sha256/loongarch64_asm.rs`), compiled by `rustc` for the matching target.
-  Command, encoding and UI crates stay in the adapter.
+  Command, report-encoding and UI crates stay in the adapter.
 - **Core test dependency.** [Proptest](https://github.com/proptest-rs/proptest)
   1.12 (MIT OR Apache-2.0) gives the cartridge normalization cases bounded
   generation and shrinking. Only `pinch64-core` tests depend on it. Enable
   `std` for the test runner and leave default process isolation, timeouts and
   bit sets disabled. Its test graph includes Rand, regex syntax, and number
   and array support. It is absent from normal and build dependency edges.
+- **Host local time.** Rust's standard library has no local time zone, and
+  the cartridge clock starts at the player's local time. jiff (by the author
+  of same-file and regex) reads the system zone: `TZ`, `/etc/localtime` and
+  the zoneinfo database on Unix, the concatenated database on Android, and on
+  Windows the system zone name mapped through its bundled IANA database
+  (`jiff-tzdb`, `jiff-tzdb-platform`, Unlicense OR MIT). It also brings
+  `jiff-core`, and on targets without pointer-width atomics
+  (`cfg(not(target_has_atomic = "ptr"))`, none of the adopted targets)
+  `portable-atomic` and `portable-atomic-util` (Apache-2.0 OR MIT), which
+  have build scripts. On Windows it uses the already locked `windows-link`;
+  on Android it loads libc dynamically to read `persist.sys.timezone`.
+  `Cargo.lock` also records `jiff-static`, a proc macro behind a never-true
+  target condition, and jiff's optional `log` and `serde_core` edges, none
+  of which a build compiles. Required builds Linux. The optional Windows
+  session workflow also compiles the Windows path. The Android path
+  requires an Android build.
+  A zone that cannot be read
+  counts as UTC. The core does not depend on it: wall time enters only as a
+  host correction before the guest runs.
 - **Host file identity.** `pinch64-host` uses the previously locked
   [same-file](https://github.com/BurntSushi/same-file) 1.0.6 crate (MIT or Apache-2.0)
   to compare existing diagnostic files by identity, including hard links.
@@ -318,15 +349,17 @@ the boundary expands enough that generated bindings would remove manual code.
   git source exists. Three files are derived.
   `crates/pinch64-core/src/ipl2_checksum.rs` is described under
   [IPL2 bootcode checksum](#ipl2-bootcode-checksum).
-  `crates/pinch64-libretro/src/sys.rs` holds bindgen declarations generated from the
-  MIT `libretro.h`, with its pinned commit, hash and command in the
+  `crates/pinch64-libretro/src/sys.rs` and `sys_vulkan.rs` hold bindgen declarations
+  generated from the MIT `libretro.h` and `libretro_vulkan.h`, with their pinned commit,
+  hashes and commands in the
   [libretro crate README](../crates/pinch64-libretro/README.md#pinned-libretro-interface).
   `crates/pinch64-core/src/save_boards.rs` holds the retail save-board facts
   from [ares `mia/medium/nintendo-64.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749) at commit
   `99a40a48677075c4b6b120ef69c656fe48fbed98`
   (SHA-256 `78dd779ccf6d7adcfc3fdcbf7dbf6016093b20b5390ce18c573f6773e8b73d4d`).
   It keeps the ares ISC notice, save types and eight explicit MX29L1100
-  assignments. It drops Pak, RTC and 64DD flags. Boards marked Unknown
+  assignments. It drops Pak, RTC and 64DD flags.
+  `CartridgeImage::has_joybus_clock` cites the one RTC board, `NAF`, from the same file. Boards marked Unknown
   for FlashRAM use the Matsushita model. An `ED` declaration takes
   precedence and selects Matsushita for FlashRAM.
   The paraLLEl-RDP submodule and its build-time patch are outside cargo-deny's
@@ -384,12 +417,16 @@ execution.
 | Rust, Cargo, rustfmt, Clippy | `rust-toolchain.toml` (1.100.1, minimal profile) | Rustup, `static.rust-lang.org` | All builds and checks |
 | C linker driver, binutils, C library headers | Host packages (`build-essential` on Debian 13) | OS distribution | Native Linux GNU linking |
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
-| GitHub-hosted `ubuntu-24.04` runner, `actions/checkout`, `actions/setup-node`, `Swatinem/rust-cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3) | GitHub Actions | `Required` CI; the dependency cache is saved only by `main` |
-| Git, ShellCheck | Runner packages | Runner image | Checkout; shell checks inside actionlint |
+| GitHub-hosted `ubuntu-24.04` runner, `actions/checkout`, `actions/setup-node`, `Swatinem/rust-cache`, `actions/cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3, cache v6.1.0) | GitHub Actions | `Required` CI and the optional Qt player workflow; caches are saved only by `main`, and the Qt archives are checked by SHA-256 on every run |
+| GitHub-hosted `windows-2025`, Visual Studio x64 tools and Windows SDK | Runner label and installed toolchain | [Windows runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md) | Optional Windows checks with the same pinned checkout action. The libretro package job uses the developer shell for the MSVC 14.44 libraries, headers and `dumpbin` with the image’s LLVM 20.1.8. |
+| LLVM (`clang-cl`, `lld-link`) | Installed tools on Windows, compiler and linker versions recorded in the archive | Windows runner image or local LLVM installation | Map build paths in native code, link the MSVC-target DLL with a reproducible timestamp. No LLVM tools are shipped. |
+| Git, ShellCheck, 7-Zip | Runner packages | Runner image | Checkout; shell checks inside actionlint; Qt archive extraction in the Qt player workflow |
 | actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in `Required`; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
 | Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` monthly to a release at least three days old. Its transitive npm dependencies are not locked (the package has no shrinkwrap), so it runs with install scripts disabled and only in PR runs, which cannot save the cache | npm registry | `renovate-config-validator --strict --no-global` in `Required` when a PR changes `renovate.json` or `ci.yml` |
-| CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `ci.yml` | OS distribution | Building SDL for `pinch64-desktop` |
+| Qt SDK for CI | Qt 6.12.1 online-repository build `6.12.1-0-202611180427` for Linux x86-64: Qt Base, Qt Declarative, Qt SVG and ICU archives, each SHA-256 in [`qt-player.yml`](../.github/workflows/qt-player.yml), extracted with the runner's 7-Zip. The version and archive names come from the repository's `Updates.xml`, the checksums from Qt's `<archive>.sha256` files, confirmed against a fresh download | `download.qt.io` | The optional native Qt player workflow. Update the build id and all checksums together by hand when qualifying a new Qt patch; a 404 usually means Qt republished the build under a new id |
+| CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `ci.yml`, copied in `qt-player.yml` | OS distribution | Building SDL for `pinch64-desktop` |
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
+| Python, GNU tar, binutils (`objdump`, `ld`) | Python 3.9 or later; host packages | OS distribution | [`tools/package`](../tools/package/README.md) libretro package build and its CI unit tests |
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
 | C++17 compiler (`g++`/`c++`) | Host packages (`build-essential`) | OS distribution | `pinch64-rdp` native build only |
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
@@ -477,7 +514,8 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   staged with LF line endings for Windows Git checkouts. The pinned API has
   no way to carry the RDP primitive index, VI frame index and previous blank
   flag across a rebuild. The patch exposes those values through the command
-  processor after draining the ring and excluding its idle callback. It changes no shader or
+  processor after draining the ring and then taking the command-processing lock.
+  It changes no shader or
   command semantics. Reassess it on each renderer pin update and remove it
   when the selected upstream export can restore equivalent continuation.
 - **Queued render-pass boundary.** The build applies
@@ -490,6 +528,33 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   mappings still wait for every queued pass. Review the patch on a pin
   update and remove it when the selected upstream API offers the same
   boundary.
+- **Command ring idle wait.** The staged
+  [command ring patch](../crates/pinch64-rdp/native/command-ring-wait.patch)
+  waits for queued work, including the shutdown sentinel. The pinned
+  worker otherwise injects a `MetaIdle` after 500 microseconds, which can
+  end a pass mid-list. When color and depth alias, a later depth read can
+  then see different RDRAM depending on host scheduling
+  ([#835](https://github.com/boburning/pinch64/issues/835)). Open passes
+  may stay buffered longer. Explicit synchronization, pass limits and
+  submission of already completed passes remain in place. The
+  [delayed alias test](../crates/pinch64-rdp/tests/pass_budget.rs)
+  distinguishes waiting from an intentional pass boundary. Recheck on
+  each pin update and remove when host idle time cannot end a pass.
+- **Render-pass budget.** The build applies
+  [`render-pass-count.patch`](../crates/pinch64-rdp/native/render-pass-count.patch)
+  to the staged export after the readback patches. Each render pass
+  `flush_queues` submits allocates descriptor sets in the current Granite
+  frame context, which only a rotation recycles. A guest can submit
+  thousands of short passes between scanouts, and lavapipe crashed in
+  descriptor-set allocation when one context collected them (#773). The
+  patch counts those passes (a host TMEM upload, which allocates none, is
+  not counted). After a budget of passes since the last rotation (the shim
+  sets 512), `flush_queues` submits the open command buffer and calls
+  `next_frame_context` itself, after the pass and before later work joins
+  a pass. A rotation lands only on a pass boundary that exists anyway, so it
+  never changes output. `begin_frame_context` restarts the count. The
+  patch changes no shader or command semantics. Remove it when the selected
+  upstream export bounds per-context allocation itself.
 - **Texture-load tile state.** The build applies
   [`texture-load-tile-state.patch`](../crates/pinch64-rdp/native/texture-load-tile-state.patch)
   to the staged `rdp_renderer.cpp`. It records the tile bounds before texture
@@ -499,6 +564,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   and unchanged TMEM after empty LoadTile, LoadBlock and LoadTLUT commands.
   Reassess the patch on a pin update.
   [Nintendo 64 Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
+- **Frontend worker lifetime.** The staged
+  [frontend workers patch](../crates/pinch64-rdp/native/frontend-workers.patch)
+  processes commands, fence completions and pipeline specialization inline
+  only on a frontend-owned Vulkan device. The frontend can replace queue
+  callbacks between calls or revoke the device without warning. No native
+  renderer worker may keep using those callbacks or outlive an unloaded
+  core. The shim checks the command ring, timeline worker and compiler
+  worker at creation. Recheck all worker sources on pin updates. Private
+  devices retain upstream threading.
 - **Optional host import.** The staged
   [host-import patch](../crates/pinch64-rdp/native/host-import.patch) lets
   the shim disable import for a single processor when the device's import
@@ -543,8 +617,9 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   llvmpipe with Mesa 25.0.7-2+deb13u1, LLVM 19.1.7 and 256-bit vectors.
   The [first-output comparison](https://github.com/boburning/pinch64/issues/10#issuecomment-7647371607)
   found a large cold start cost when Mesa compiled the generic pipeline as
-  well. A new raster state can still block on compilation. Other configurations
-  retain upstream scheduling. `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
+  well. A new raster state can still block on compilation. Other private
+  device configurations retain upstream scheduling. On private devices
+  `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
   asynchronous specialization and `1` requests synchronous compilation.
   Recheck first-use stalls and mixed draws on renderer or driver updates.
   Remove the patch when upstream handles the cold fallback cost.
@@ -625,8 +700,20 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   its steady execution and teardown dispatch. The dispatch fixture resolves
   distinct instance functions through actual lavapipe, checks scanout from
   separate rendering threads, and exercises early retirement. Reassess the
-  native input and migration patch together on an export update. Frontend-owned
-  Vulkan loader, context, and queue negotiation are tracked under #33.
+  native input and migration patch together on an export update. The libretro core
+  negotiates a frontend's device by creating it with Granite's
+  `init_device_from_instance` on the frontend's instance and loader, then
+  releasing it to the frontend; renderers on it share the frontend's queue
+  through `Device::set_queue_lock`. The pinned Granite cannot adopt a device
+  the frontend created itself.
+- **Legacy host query reset.** Granite treats an instance it did not create
+  as Vulkan 1.1. On that path it enables `hostQueryReset` but not
+  `VK_EXT_host_query_reset`, so `vkResetQueryPool` is not loaded and the
+  first query pool crashes. The build applies
+  [`legacy-host-query-reset.patch`](../crates/pinch64-rdp/native/legacy-host-query-reset.patch)
+  to enable the extension there. Instances Granite creates use up to
+  Vulkan 1.3 and the core 1.2 feature, and are unaffected. Remove the patch when the selected Granite enables
+  the extension itself.
 - **Shader bank.** The export's bank (SHA-256
   `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`) came from
   an unrecorded `slangmosh`: the export history alternates between two header
@@ -684,8 +771,9 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   Volk is MIT and the Khronos headers are Apache-2.0. Notices stay with their
   source in the submodule, beside the selected Volk files in
   `crates/pinch64-rdp/native/volk/`, and beside the committed shader bank in
-  `crates/pinch64-rdp/generated/`. Packaging (M5-05) carries those notices
-  with redistributed binaries.
+  `crates/pinch64-rdp/generated/`. The
+  [Linux libretro package](../tools/package/README.md) carries those notices
+  with the redistributed core.
 - **Build.** `cc` compiles C++17 (C for volk), with upstream warnings suppressed
   and `VK_USE_PLATFORM_WIN32_KHR` on Windows as `config.mk` specifies. Linux
   links `pthread` and `dl`. Built with GCC 15.2.0 and binutils 2.46 on Ubuntu
@@ -713,8 +801,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [Vulkan permits a different mapped address](https://docs.vulkan.org/spec/latest/appendices/extensions.html#VK_EXT_external_memory_host).
   The [import patch](../crates/pinch64-rdp/native/imported-address.patch)
   releases that mapping before binding and selects the existing mirror path.
-  Remove it when upstream guarantees access through the caller's address or
-  provides an equivalent fallback. See the
+  Granite's host import also allocates outside its heap accounting but
+  subtracts the allocation on release. The patch charges the import once
+  under the memory lock and uses the matching release on every failure
+  path. Otherwise each processor replacement subtracts another RDRAM
+  allocation from the retained device's tracked usage. Remove these changes
+  when upstream guarantees the caller's mapping or an equivalent fallback
+  and balances import accounting through retirement. See the
   [capability and selection strategy](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
   for the runtime profile and remaining qualification under #8.
 - **Creation flags.** The shim sets `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT`
@@ -739,7 +832,12 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   accepted and dropped, and the shim rejects any opcode below 0x08. Destruction
   idles the device before RDRAM is freed. Each scanout ends a Granite frame
   context (`begin_frame_context`). A cartridge request that publishes RDP effects
-  and returns without a field also rotates the context without scanning out.
+  and returns without a field also rotates the context without scanning out,
+  and so does the host after 256 publications without a scanout. The
+  renderer also rotates after 512 render passes since the last rotation (see
+  the render-pass budget above), even inside one capture. The budget is
+  meant to stay above what ordinary fields submit, so that frame contexts do
+  not start per pass. That is not yet measured on real games.
   In normal execution, rotation lets Granite recycle command pools and staging
   memory and destroy released objects. The shim calls `Device::wait_idle` during
   destruction to retire the remaining resources.
@@ -869,7 +967,7 @@ current releases, maintenance, features, and compatibility at adoption.
 | --- | --- | --- |
 | Commands and structured evidence | Clap; Serde/serde_json (adopted in M0-04; see [adopted inputs](#adopted-inputs)) | Command package and typed result/manifests. Define stable consumed schemas; do not grow a custom parser or report encoder unnecessarily. |
 | Errors, identity, observation | thiserror; BLAKE3; tracing | Add where useful. Preserve explicit guest outcomes, canonical bytes for digests, and bounded host logging separate from deterministic guest records. |
-| Compact snapshots | Postcard evaluation if a binary codec is needed | Check maintenance/advisories and optional features. The audit found Bincode unmaintained and Postcard defaults selecting an older heapless; reassess the actual graph. A codec does not define schema compatibility, bounded decoding, complete state, or canonical floating-point bits. |
+| Compact snapshots | Postcard 1.2.0, adopted for persistent snapshots (D31; see the [Cargo graph](#cargo-graph)) | Bincode is unmaintained; Postcard's defaults selected an older heapless, so only `alloc` is enabled. The codec does not define compatibility: the core's source fingerprint refuses states from other builds, a CRC-32 trailer refuses damaged bytes, and decoding is bounded by the input. Floats are encoded as their bits. |
 | Standalone save replacement | Shared host writer (`write_state`) used by Qt and SDL. Evaluated and deferred atomic-write-file. | M4-03 qualifies ownership, durability and recovery across both callers and their filesystems. Qt holds a per-content lock and SDL requires exclusive explicit destinations. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests. A failed commit left a temporary file behind, and the candidate added native/transitive inputs. Reassess a maintained facility when reproduced failure, temporary-file lifetime, or platform semantics justify changing the shared writer. |
 | CPU floating-point reference | Berkeley SoftFloat/TestFloat; rustc_apfloat evaluation | Bounded M2 COP1 comparison/slow-path investigation. Check operation coverage, guest NaN/rounding/flag behavior, and instance state. These do not replace RSP vector semantics or require all runtime arithmetic in software. |
 | Focused testing and measurement | cargo test first; Proptest, cargo-fuzz, Criterion, or another tool at an actual need | Reuse generation/shrinking/benchmarks instead of custom frameworks. Preserve minimized regression inputs and independent expectations. Keep specialist toolchains separate when appropriate. |
@@ -1357,8 +1455,10 @@ tracks the CI Renovate validator. A narrowly scoped regex manager uses Renovate'
 GitHub release attachments datasource to propose the actionlint tag and matching
 Linux x86-64 archive SHA-256. Update cargo-deny's version and checksum together
 by hand while Renovate cannot associate its filename-free checksum with the
-release archive. CI verifies both archives before executing them. Confirm coverage
-and artifact updates in the live dashboard and actual diffs when coverage changes.
+release archive. CI verifies both archives before executing them. Renovate does not
+track the Qt archives that the Qt player workflow checks; update them by hand.
+Confirm coverage and artifact updates in the live dashboard and actual diffs when
+coverage changes.
 
 Group SDL's Rust wrapper and native binding, the exact Cranelift pins, and the
 AndroidX Lifecycle modules. On a Cranelift update, verify the resolved compiler

@@ -4,7 +4,7 @@
 
 use std::{num::NonZeroU32, ops::Range};
 
-use pinch64_native::{CompiledLoop, ExitSlot, LoopExit, Operation, SideExit};
+use pinch64_native::{CompiledLoop, ExitSlot, LoopProgress, Operation, SideExit};
 
 use super::{DecodedLoop, PrefixExit, ReadWord, RegionData, lower_expression, lower_operand};
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, HiLoOperation, IntegerOp, Operand};
@@ -56,7 +56,7 @@ impl Machine {
         inputs: &[ReadWord],
         code: &CompiledLoop,
         limit: NonZeroU32,
-    ) -> Option<(u32, LoopExit)> {
+    ) -> Option<LoopProgress> {
         let cop0 = self.cop0.as_ref()?;
         if cop0.watch_lo & 3 != 0 || self.mi_repeat_active() || self.mi_upper_active() {
             return None;

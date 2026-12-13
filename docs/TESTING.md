@@ -382,8 +382,31 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
   --instruction-budget 4000000000 --is-viewer --until-output "Finished in"
 ```
 
+`--sd-card FILE` attaches a SummerCart64 board with that raw disk image in
+its SD slot. The file is only read. The report gives the number of sectors
+the guest wrote and the SHA-256 of the image with them applied (`sd_card`
+in JSON). `--sd-card-out NEW` writes that image to a file that must not
+exist yet, and is refused before the run when it does or names the input.
+The output is written whatever ends the run, including an unsupported stop
+that can leave the guest's filesystem half updated; a failed write removes
+the partial file.
+The board is covered by the `cartridge_sc64` core tests and the headless
+`cli` test. A libdragon program using `debug_init_sdfs("sd:/", -1)` can
+read and write files on a FAT image this way, alone or after
+`debug_init_isviewer()`. `debug_init(DEBUG_FEATURE_ALL)` stops at its USB
+heartbeat, and ROM stores, such as a later IS-Viewer probe, stop once
+libcart has turned ROM write on;
+see [Architecture](ARCHITECTURE.md#direct-cartridge-execution-test):
+
+```sh
+cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
+  --instruction-budget 400000000 --is-viewer --sd-card card.img \
+  --sd-card-out card-after.img --until-output "done"
+```
+
 `cartridge run` takes the same `--expansion-pak` and `--is-viewer` launch
-hardware; see [Headless cartridge field runs](#headless-cartridge-field-runs).
+hardware, but not yet the SD card; see
+[Headless cartridge field runs](#headless-cartridge-field-runs).
 
 The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`
 uses the pinned production IPL3 with an authored single-segment ELF.
@@ -475,10 +498,63 @@ desktop's `--input` format ([desktop README](../crates/pinch64-desktop/README.md
 parsed by the shared `pinch64_host::script`. Field `N` of the script is request
 `N`, counted from 0. A run refuses a script whose `program` line names another
 cartridge or whose `start` line is not `start boot` with this run's `--save`
-contents and no accessory. It also refuses one that ends before the last
-request. A `start` line does not record launch hardware, and desktop
-recordings boot without an Expansion Pak or IS-Viewer, so a script with a
-`start` line is refused together with `--expansion-pak` or `--is-viewer`.
+contents and per-port Pak identities. A cartridge clock starts at 2000-01-01 00:00:00 in
+guest time; a script's `clock` part replaces it before the first request. A
+`start boot` line without one is refused for a cartridge with a clock, and one
+with a clock for a cartridge without. It also refuses one that ends before the last
+request. A legacy `start boot` selects 4 MiB. For an 8 MiB recording,
+use `--expansion-pak` on both the SDL recording and the headless replay.
+Its start line begins with `start boot expansion-pak`, before any save
+identity. A mismatch in either direction refuses replay. A declared start
+still excludes `--is-viewer`. Scripts without a start line use the requested
+launch hardware.
+
+For a recording with controller accessories, supply the same starting media.
+Use `--controller-pak FILE` or `--rumble-pak` on port 1 and repeat
+`--port-controller-pak PORT=FILE` or `--port-rumble-pak PORT` for ports 2–4.
+Each port accepts one Pak. Omitted slots are empty. Mounting a Pak leaves
+the script's pad connections unchanged. Transfer Pak starts cannot replay here.
+A Controller Pak input must already exist and contain exactly 32 KiB of raw
+card data. Keep a copy from **before** the recording. The desktop may have
+updated its working card since then. Headless runs use independent in-memory
+copies and refuse outputs that alias the inputs.
+
+For example, replay a recording made with a card on port 1 and rumble on port 3.
+
+```sh
+pinch64 cartridge run --fields 180 --input play.script --controller-pak start.pak \
+  --port-rumble-pak 3 --format json IMAGE.z64
+```
+
+With any Pak mounted, JSON includes `paks` in port order 1–4. An empty
+slot is `null`. A `controller` entry reports `initial_sha256`, `final_sha256`
+and `changed` for the entire card. A `rumble` entry reports the guest's
+final `motor_on` bit. The bit does not capture earlier pulses or establish
+physical vibration. Both entries identify their type in `kind`.
+
+To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
+once per card you want to keep. For example, write on port 1 and reopen
+that card on port 3 with a matching second script.
+
+```sh
+pinch64 cartridge run --fields 215 --input write.script --controller-pak start.pak \
+  --pak-out 1=updated.pak --format json IMAGE.z64
+pinch64 cartridge run --fields 145 --input read.script --port-controller-pak 3=updated.pak \
+  --format json IMAGE.z64
+```
+
+Each requested port (1–4) needs a mounted Controller Pak. Disconnecting
+a pad in a script leaves its card mounted. The export includes exactly
+the 32 KiB covered by `final_sha256`, even for an unchanged card or a run
+that halted. It does not wait for unfinished guest operations. Check both
+run completion and the card's `written` flag before using it. Other cards
+omit this flag.
+
+Choose new names in an isolated directory with hard link support. The
+player's staged file creation protects existing files from replacement.
+Exports are independent. If one fails, others may still succeed. After a
+directory sync error the new file may exist with unconfirmed durability.
+Keep the original and use a fresh destination to retry.
 
 ```sh
 cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
@@ -496,6 +572,50 @@ whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
 (repeatable) adds the SHA-256 of a guest physical range after the last
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
+
+To locate the first request that differs from a desktop recording, add
+`--replay-trace` to the matching headless replay. Use the same cartridge,
+starting media, input script, renderer, Vulkan device and request count.
+Headless stops at the first halt. If the desktop kept recording halted
+requests, compare only through that first halt. For a 30-request
+recording with no accessories and 4 MiB, for example:
+
+```sh
+pinch64 cartridge run --fields 30 --input play.script --render --replay-trace \
+  --format json IMAGE.z64 > replay.json
+jq -r '.fields[].replay_trace' replay.json | diff -u desktop.trace -
+```
+
+Each requested trace row follows the [desktop trace format](../crates/pinch64-desktop/README.md#replay-and-restore-m1-05).
+It contains the zero-based request number (one less than JSON `index`),
+canonical state digest, new XRGB8888 scanout and guest PCM tokens. Both
+tokens hash little-endian data. They differ in encoding from the ordinary
+RGB8 and big-endian PCM digests. A dash means no new image or no samples
+respectively. Check the regular outcome and audio completeness alongside
+the trace, including on blank or halted requests. Text mode prefixes each
+row with `Trace `. Hashing state on every request costs time. Leave tracing
+off when measuring throughput.
+
+Use `--controller-polls` with `--input` or the default controller to see
+which requests sampled a connected pad. Each request, including `no_field`
+and `halted`, then has `polls` in port order 1–4. Each entry is `null` if
+there was no connected poll in that request. Otherwise it gives the latest
+poll's `guest_ticks` (RD64B issue time) and `bytes` (decimal reply bytes
+received by the PIF, excluding any timeout suffix). Earlier polls within
+the same request are omitted. A reply alone does not establish that the
+game read it from memory or acted on it. The flag leaves guest execution
+unchanged and the fields are absent by default.
+
+If fields continue but gameplay stops, use `--cpu-exceptions` to check
+whether control reached a guest handler. Each request then includes
+`cpu_exceptions` with a `count` of synchronous CPU exception deliveries
+and `first` (null when zero). The first sample gives `guest_ticks` at
+delivery and the architectural `epc` (16 hexadecimal digits), `cause` and
+`fcsr` (unsigned decimal) before the handler runs. Cause bits 6–2 give the
+exception code. EPC can identify the branch for a delay-slot fault or
+retain an earlier address on nested delivery. Interrupts are excluded.
+A guest can handle exceptions normally, so delivery alone does not
+establish a failure or change the command's exit status.
 
 To investigate a dark or frozen scanout, add `--vi-memory LENGTH` (a positive
 byte count in decimal or `0x` hex). For example, `--vi-memory 307200` follows
@@ -550,12 +670,20 @@ is drained each request, it does not fill across requests. Like the scanout
 digest, the PCM digest is a regression observation of Pinch64's AI model,
 unless a test derives the expected PCM from the guest's own data.
 
+Check `save.busy` before treating a save export as completed guest progress.
+It is true if an accepted EEPROM write or FlashRAM operation is still pending
+after the last request. Text output flags that case too. A successful
+`--save-out` writes only committed bytes, even when `busy` is true. The run
+does not wait for programming or include it in the raw file. A false value
+does not establish that the game issued every intended write.
+
 The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
 a `--scanout` file that was not written, because no field was scanned out
-or the write failed (`scanout_written` is `false`), or a `--save-out` file that
+or the write failed (`scanout_written` is `false`), a requested `--pak-out`
+with `written` set to `false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
 (`save_written` is `false`); the reason is also written to stderr.
 
@@ -568,7 +696,8 @@ For example, when the build lacks the requested renderer, the result is
 ```
 
 Check `format` before interpreting a report. Startup stages are
-`output_paths` (destination checks), `read_image`, `read_save`, `boot`
+`output_paths` (destination checks), `read_image`, `read_save`,
+`read_pak` (Pak files or conflicting assignments), `boot`
 (including image or save rejection), `input` (script loading or validation)
 and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
@@ -604,20 +733,30 @@ instruction for a CPU stop, the exception vector being re-entered for
 halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
 `state_digest`, `expansion_pak`, `save` (`null` for an image without a
 recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
-changed}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover the
-board's committed bytes at boot and after the last request), `save_written`,
-and with `--is-viewer`, `is_viewer`. Opt-in native runs include the
+changed, busy}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover
+the board's committed bytes at boot and after the last request), `eeprom_activity`
+(`null` without EEPROM, otherwise `{writes_accepted, writes_busy, reads_busy}`),
+`save_written`, `paks` when accessories are mounted and `is_viewer` with
+`--is-viewer`. Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
+
+The EEPROM counters cover cartridge Joybus commands at the time of each
+exchange. `writes_accepted` counts commands that started programming.
+`writes_busy` and `reads_busy` count commands that encountered ongoing
+programming. These are run totals, so contention can appear even when
+`save.busy` is false at the end. Text reports flag contention when either busy
+count is nonzero. Guests can retry busy commands. Verify persistence with the
+committed bytes and a cold restart.
 
 `--save FILE` boots with the file as the board's committed bytes (exact board
 size, at most 128 KiB; an image without a board refuses it) and only reads it.
 `--save-out FILE` writes the committed bytes after the run, changed or not,
 through the same staged replacement as the desktop save writer. It fails the
 run for an image without a board. Before running, the diagnostic refuses an
-output that aliases the cartridge, starting save, input script or another
+output that aliases the cartridge, starting save, Controller Pak input, script or another
 output. Only committed bytes are
 digested and written: a FlashRAM erase or program, or an SRAM DMA or PIO
 write, still in flight after the last request is left out, as at power-off.
@@ -630,8 +769,8 @@ The scanout digest is the renderer's VI output on the reported device. It is
 a regression and comparison observation for that device and paraLLEl-RDP
 revision. It is not an expectation derived independently of Pinch64. It is
 defined here over RGB8 and is separate from the XRGB8888 video digest of
-`pinch64_host::trace_line`, which covers the M1 direct-load session's
-RGBA5551 framebuffer conversion instead. For a
+`pinch64_host::trace_line`, which also serves the M1 direct-load
+session's RGBA5551 framebuffer conversion. For a
 5-bit source channel only the upper five bits of each scanout channel are
 specified. The VI's output geometry is not the framebuffer's: on lavapipe the
 authored case below scans out its framebuffer one line lower, with blank
@@ -774,6 +913,26 @@ risk, such as a changed instruction, deadline inside the region or incompatible
 artifact. Record the execution-contract version; retire affected assumptions and
 derived artifacts when the timing or visibility model changes.
 
+### Bounded generated native comparison
+
+M3-02/#2 and M5-01/#38 evaluate one already-supported native-region family using
+the existing case and report machinery. Vary operands, aliases, branch outcomes
+and relevant memory/event exits within that family's contract. Keep CPU and RSP
+semantics distinct; this pilot does not require a general fuzzer or every opcode.
+
+- Preserve the seed, exact guest inputs and initial state, effective configuration,
+  build and execution-contract identity so a result can be replayed.
+- Require actual generated execution and record native coverage, fallback and
+  unsupported cases. Selecting the native engine alone is insufficient.
+- Compare relevant intermediate effects, precise exits and continuation, not only
+  final registers. Use the independent expectations above for the disputed
+  behavior; shared reference/IR/native agreement is not hardware proof.
+- Demonstrate useful additional coverage or a plausible defective control where
+  practical. Keep useful reduced failures as compact regressions; add dedicated
+  shrinking machinery only if demonstrated debugging needs justify it.
+- Report the generator's reach, execution cost and maintenance burden, then retain,
+  narrow, defer or reject it. A pilot disposition creates no new beta gate.
+
 ### Opt-in Cranelift CPU diagnostic
 
 Use [headless setup](DEVELOPMENT.md#bootstrap-and-build-inputs), Python 3, and a
@@ -806,22 +965,67 @@ restore with ordinary execution.
 
 The native diagnostic discovers short loops that already took a backward edge.
 Register-only loops can leave through a forward, non-link, non-likely branch
-with its delay slot committed and its exact prefix retired. Loops with likely
-branches at both the head and backedge can also take this exit and read cached
-words in one line. Generated execution skips the head slot on fallthrough.
+with its delay slot committed and its exact prefix retired. A loop with a
+likely backedge can also take this exit and read cached words in one line.
+When the head is an ordinary instruction, count it on every path and check
+its writes against the load base. When the head is itself a likely branch,
+generated execution skips the head slot on fallthrough.
 A taken head with a supported register write commits the branch and its
-slot, then exits at the branch target. Other taken heads return to ordinary
-execution at the branch. Backedge fallthrough counts as a side exit before
+slot. When its target is the instruction immediately after the slot and
+the slot leaves the cached load base alone, both paths continue in generated
+code. Reserve the longer path for every iteration. Count the slot only
+when taken, including on an iteration ending in a later side exit. Other
+register slots exit at the target. Unsupported slots return to ordinary
+execution at the branch on a taken head. Backedge fallthrough counts as a side exit before
 the annulled slot. Check each prefix against guest time,
 retired instructions, and executed reads. Mixed loops support
 aligned words in one cached line. For a linear fill, a loop can instead store
-one invariant doubleword to uncached KSEG1 RDRAM and advance the pointer
-by eight in the branch slot. Generated code computes the register effects and
-iteration count. The native runner writes the completed prefix, including
+one invariant word or doubleword to uncached KSEG1 RDRAM and advance the
+pointer by the store width in the branch slot. A four-byte ADDI is safe
+only under the same destination guard, including on the final iteration.
+An unrolled word fill can also store the same value at consecutive
+four-byte offsets starting at zero, then advance the pointer by the full
+span before the branch with an inert slot. Charge each store separately.
+A halfword fill can advance the pointer by two with ADDIU before a
+likely backedge and store an invariant halfword at the new address in the
+slot. A fallthrough retires the increment and branch but annuls the store.
+A budget ending on a taken slot must retain its pending memory stall.
+Leave any iteration that straddles a page or deadline to ordinary execution.
+Generated code computes the register effects and iteration count. The native runner writes the completed prefix, including
 hidden bits, within one page. Headless counts these stores in `native_retired`
-and `doubleword_writes`. The `word_writes` count covers 32-bit stores only.
+and reports them by width in `halfword_writes`, `word_writes` and `doubleword_writes`.
 Stall ticks advance guest time without adding retirements. Check a
 boundary inside a store stall against ordinary execution.
+
+For a D-cache Hit Invalidate or Hit Writeback Invalidate loop with a
+four-byte ADDIU pointer step, ordinary backedge and NOP slot, check
+that native execution retires four instructions per miss. It stops at
+the first matching line or the end of the aligned cached KSEG0 page.
+Compare a dirty hit against ordinary execution through the stall and
+restart. Only the writeback form should change RDRAM.
+
+For a forward byte copy with an unsigned byte load, advancing source,
+byte store, register update and ordinary backedge advancing the destination
+in its slot, check both live cache hits. Stop each run at the first line
+boundary on either pointer. Check overlapping copies in issue order, including
+a load that consumes an earlier store, and verify misses or watchpoints
+return to ordinary execution before the load. Headless reports generated
+accesses in `byte_reads` and `byte_writes`.
+
+For a signed halfword copy, check aligned cached KSEG0 lines on both
+pointers. After LH and two scalar updates, both pointers advance by two.
+The ordinary branch slot stores at the previous destination on both
+outcomes. Check sign extension, big-endian bytes, forward overlap and a
+stop before the slot against stepped execution. Bound each entry by
+both line ends. Count generated accesses in `halfword_reads` and
+`halfword_writes`.
+
+For a single cached byte store with register-only work and an ordinary
+backedge, require exactly one pointer increment after the store. Recheck
+the destination hit at each line boundary. Exercise a changing low byte,
+a deadline between branch and slot, and a store watchpoint. Check that
+generated stores contribute no byte reads.
+
 A loop that calls one bounded read-only leaf
 can consume up to four live cached words at invariant addresses, with call and
 return slots accounted for. The signed word divide and HI read preserve HI and
@@ -1263,7 +1467,13 @@ current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference
 when comparing reference and IR. It covers cached self-branches and the
 cached kernel Count wait `MFC0 Count; SUBU; SLTU; BNE; NOP` when whole
 taken iterations preserve the register state before the next deadline.
-The native engine can also use this shortcut during reference fallback.
+For PI and SI busy polls, compare against stepped integer IR across
+DMA completion in an uncached load stall. Check the sampled register,
+remaining stall, interrupt EPC and the first subsequent status read.
+The shortcut can also advance a prefix of cached KSEG0 NOPs at a loop head. Check
+the exact PC at stops inside the prefix and keep the next device access
+and branch in ordinary execution. The native engine can use these
+shortcuts during reference fallback. Count these retirements as reference work.
 A focused direct-stepping case or diagnostic control can isolate the mechanism
 when needed; it does not introduce a normal player-facing backend or fidelity mode.
 
@@ -1329,6 +1539,29 @@ claim pending. For numerical budgets use test repeat variability, hardware
 cadence and user-visible consequences. Resolve or narrow an unmet release
 claim through the existing tradeoff workflow. Keep the budget separate from
 the measured result and from any optional feature comparison.
+
+### Persistence stall evaluation
+
+M4-03/#36 and M4-04/#11 reuse these observations on the actual paced adapter,
+including the Qt player in #370. Separate ordinary cartridge/Pak publication from
+full snapshots. Attribute coherent capture and renderer materialization, encoding
+or compression where present, and write/flush/rename time. A responsive Qt GUI
+does not establish uninterrupted guest/audio production on its session worker;
+an SDL result does not qualify the Qt route.
+
+Evaluate off-thread encoding or storage only when measured blocking cost warrants
+the coordination. Keep capture at its qualified guest/renderer boundary and pass
+owned immutable data through a bounded queue. Preserve one persistence owner,
+request ordering, truthful durable completion and recovery. Compare paced
+queue/audio health and stalls before and after, including controlled slow storage,
+failure/retry, close, save-load-save, bounded backlog/memory and obsolete work
+after a session or timeline replacement. Older work must not overwrite the
+intended later commit.
+
+Retaining the current path when no worthwhile bottleneck appears is a valid
+result. Keep libretro's synchronous serialization and frontend-owned persistence
+obligations; this evaluation does not introduce a competing writer, a new beta
+dependency or an upstream emulator's numerical latency target.
 
 ## Frontend integration qualification
 

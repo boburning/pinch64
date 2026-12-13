@@ -140,6 +140,33 @@ impl Drop for SaveLock {
     }
 }
 
+/// Serialize cooperating local Windows writers in this directory from
+/// comparison through replacement. Pass the actual publication path,
+/// resolving any final symlink the writer intends to follow beforehand.
+/// Windows byte-range locks would also
+/// block reads through other handles and cannot cover a missing target.
+/// Create exclusively so we never open or delete a pre-existing entry.
+/// The OS releases the reservation on last close, even on process exit.
+#[cfg(windows)]
+pub fn lock_save_target(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    File::options()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(parent(path).join(".pinch64-publish.lock"))
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                ".pinch64-publish.lock already exists",
+            ),
+            _ => error,
+        })
+}
+
 /// Coordinate local Linux save writers without blocking a running session.
 /// Keep the returned guard alive from before reading the destination through
 /// publication. Requires stable directories and links. A first publication
@@ -258,43 +285,70 @@ pub fn write_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
 /// Publish progress in an adapter-owned profile. The final path component is
 /// never followed, so a substituted link cannot redirect a save to other media.
 pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
-    write_owned_save(path, bytes, None)
+    SaveHistory::default().write(path, bytes, None)
 }
 
-/// Replace profile progress while retaining the supplied, previously confirmed
-/// raw bytes. The caller owns the profile and checks the destination under its
-/// publication lock. Pass None when there is no prior file to preserve.
-pub fn write_owned_save(
-    path: &Path,
-    bytes: &[u8],
-    previous: Option<&[u8]>,
-) -> Result<(), WriteStateError> {
-    let permissions = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected a regular progress file",
-            )
-            .into());
+/// Cleanup hint for one locked profile save. The on-disk contents are
+/// always revalidated before removal, even for a remembered path.
+#[derive(Default)]
+pub struct SaveHistory {
+    last: Option<PathBuf>,
+    older: Option<PathBuf>,
+}
+
+impl SaveHistory {
+    /// Replace profile progress while retaining the supplied, previously confirmed
+    /// raw bytes. The caller owns the profile and checks the destination under its
+    /// publication lock. Pass None when there is no prior file to preserve.
+    pub fn write(
+        &mut self,
+        path: &Path,
+        bytes: &[u8],
+        previous: Option<&[u8]>,
+    ) -> Result<(), WriteStateError> {
+        let permissions = match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected a regular progress file",
+                )
+                .into());
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let previous = previous.filter(|old| *old != bytes && permissions.is_some());
+        let mut retained = None;
+        let result = publish_state_file(path, bytes, permissions, |stage| {
+            // Stage first. A full disk or failed flush must leave both the active
+            // save and the last recovery copy alone.
+            if let Some(old) = previous {
+                retained = Some(retain_previous(path, old)?);
+            }
+            fs::rename(stage, path)
+        });
+        if let Some(copy) = retained {
+            self.finish_replacement(copy, bytes.len(), &result);
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    let previous = previous.filter(|old| *old != bytes && permissions.is_some());
-    let mut retained = None;
-    publish_state_file(path, bytes, permissions, |stage| {
-        // Stage first. A full disk or failed flush must leave both the active
-        // save and the last recovery copy alone.
-        if let Some(old) = previous {
-            retained = Some(retain_previous(path, old)?);
-        }
-        fs::rename(stage, path)
-    })?;
-    if let Some(copy) = retained {
-        prune_previous(&copy, bytes.len());
+        result
     }
-    Ok(())
+
+    fn finish_replacement(
+        &mut self,
+        copy: PathBuf,
+        size: usize,
+        result: &Result<(), WriteStateError>,
+    ) {
+        self.older = match result {
+            Ok(()) => prune_previous(&copy, size, self.last.take(), self.older.take()),
+            // Rename succeeded. Remember the new order even if the caller
+            // retries with identical bytes, but never prune on a failed sync.
+            Err(WriteStateError::DirectorySync(_)) => self.last.take(),
+            Err(WriteStateError::BeforeReplacement(_)) => return,
+        };
+        self.last = Some(copy);
+    }
 }
 
 /// Filename for the raw previous generation of a profile save.
@@ -354,22 +408,50 @@ fn retain_previous(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 
 // Only after confirmation. Leave interrupted stages, links, unrelated files
 // and edited copies alone. Failed cleanup costs space, not a failed save.
-fn prune_previous(retained: &Path, size: usize) {
-    let Ok(entries) = fs::read_dir(parent(retained)) else {
-        return;
-    };
-    for entry in entries.take(16).flatten() {
-        let path = entry.path();
-        if path != retained
-            && path.extension().is_some_and(|ext| ext == "raw")
-            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size as u64)
+fn prune_previous(
+    retained: &Path,
+    size: usize,
+    last: Option<PathBuf>,
+    older: Option<PathBuf>,
+) -> Option<PathBuf> {
+    // Spend up to two of the 16 checks on known generations. A stable
+    // prefix of unrelated entries must not hide every new recovery file.
+    let directory = parent(retained);
+    let mut paths: Vec<_> = [last.clone(), older]
+        .into_iter()
+        .flatten()
+        .filter(|path| parent(path) == directory)
+        .collect();
+    if let Ok(entries) = fs::read_dir(directory) {
+        let budget = 16 - paths.len();
+        paths.extend(entries.take(budget).flatten().map(|entry| entry.path()));
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    paths.retain(|path| path != retained && path.extension().is_some_and(|ext| ext == "raw"));
+
+    // Keep one more distinct copy in addition to the outgoing save.
+    // Prefer known publication order. On reopen, modification time is
+    // only a hint; a tied or missing timestamp falls back to filename.
+    paths.sort_by_cached_key(|path| {
+        let modified = fs::symlink_metadata(path).and_then(|m| m.modified()).ok();
+        (Some(path) == last.as_ref(), modified)
+    });
+    let mut keep = None;
+    for path in paths.into_iter().rev() {
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size as u64)
             && let Ok(bytes) = read_generation(&path, size)
             && bytes.len() == size
             && path == retained.with_file_name(previous_save_name(&bytes))
         {
-            let _ = fs::remove_file(path);
+            if keep.is_none() {
+                keep = Some(path);
+            } else {
+                let _ = fs::remove_file(path);
+            }
         }
     }
+    keep
 }
 
 /// Publish a complete new profile file without replacing even a racing
@@ -380,6 +462,8 @@ pub fn create_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateErr
     // replacing this import after it already checked for an absent file.
     #[cfg(target_os = "linux")]
     let _directory = lock_save_directory(path)?;
+    #[cfg(windows)]
+    let _directory = lock_save_target(path)?;
     publish_state_file(path, bytes, None, |stage| {
         fs::hard_link(stage, path)?;
         // Once linked, the destination exists. A leftover temporary name
@@ -447,6 +531,132 @@ fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_failed_directory_sync_advances_history_without_pruning() {
+        let dir = std::env::temp_dir().join(format!("pinch64-history-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("save");
+        let raw = |bytes| {
+            path.with_added_extension("previous")
+                .join(previous_save_name(bytes))
+        };
+        let mut history = SaveHistory::default();
+        fs::write(&path, b"0").unwrap();
+        history.write(&path, b"A", Some(b"0")).unwrap();
+        history.write(&path, b"B", Some(b"A")).unwrap();
+
+        // The rename is visible even though its durability is uncertain.
+        let copy = retain_previous(&path, b"B").unwrap();
+        fs::write(&path, b"C").unwrap();
+        history.finish_replacement(
+            copy,
+            1,
+            &Err(WriteStateError::DirectorySync(io::Error::other("test"))),
+        );
+        assert_eq!(fs::read(raw(b"0")).unwrap(), b"0");
+        assert_eq!(fs::read(raw(b"A")).unwrap(), b"A");
+        assert_eq!(fs::read(raw(b"B")).unwrap(), b"B");
+        history.write(&path, b"C", Some(b"C")).unwrap();
+        history.write(&path, b"D", Some(b"C")).unwrap();
+        assert_eq!(fs::read(raw(b"B")).unwrap(), b"B");
+        assert_eq!(fs::read(raw(b"C")).unwrap(), b"C");
+        assert!(!raw(b"A").exists());
+        assert!(!raw(b"0").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn exit_during_first_publication() {
+        use std::process::{self, Command};
+
+        const CHILD: &str = "PINCH64_TEST_EXIT_AT_LINK";
+        const EXIT: i32 = 73;
+        let scratch = |pid, point| std::env::temp_dir().join(format!("pinch64-exit-{pid}-{point}"));
+        let parent_pid = std::env::var(CHILD)
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok());
+        if let Some(pid) = parent_pid {
+            // A stray environment variable must never allow writing into
+            // the caller's working directory or recursively spawning children.
+            let point = ["before", "after"]
+                .into_iter()
+                .find(|point| same_file::is_same_file(".", scratch(pid, *point)).unwrap_or(false))
+                .expect("child must run inside the parent's scratch directory");
+            let path = Path::new("save");
+            let _owner = lock_save_target(path).unwrap();
+            publish_state_file(path, b"import", None, |stage| {
+                if point == "after" {
+                    fs::hard_link(stage, path)?;
+                }
+                assert!(lock_save_target(Path::new("other")).is_err());
+                // No Rust destructors or staging cleanup. The OS must release
+                // the directory reservation even if the link is already live.
+                process::exit(EXIT);
+            })
+            .unwrap();
+            unreachable!();
+        }
+        for point in ["before", "after"] {
+            let dir = scratch(process::id(), point);
+            fs::create_dir(&dir).unwrap();
+            let child = Command::new(std::env::current_exe().unwrap())
+                .current_dir(&dir)
+                .args(["--exact", "storage::tests::exit_during_first_publication"])
+                .env(CHILD, process::id().to_string())
+                // Resolve a relative Unix TMPDIR before changing the child cwd.
+                .env("TMPDIR", std::path::absolute(std::env::temp_dir()).unwrap())
+                .output()
+                .unwrap();
+            assert_eq!(child.status.code(), Some(EXIT), "{child:?}");
+
+            let path = dir.join("save");
+            let stage = path.with_added_extension("partial");
+            assert_eq!(fs::read(&stage).unwrap(), b"import");
+            if point == "before" {
+                assert!(!path.try_exists().unwrap());
+                create_owned_state(&path, b"retry!").unwrap();
+                assert_eq!(fs::read(&path).unwrap(), b"retry!");
+            } else {
+                assert_eq!(fs::read(&path).unwrap(), b"import");
+                assert!(matches!(
+                    create_owned_state(&path, b"retry!"),
+                    Err(WriteStateError::BeforeReplacement(error))
+                        if error.kind() == io::ErrorKind::AlreadyExists
+                ));
+                assert_eq!(fs::read(&path).unwrap(), b"import");
+                let _owner = lock_save_target(&path).unwrap();
+                write_owned_state(&path, b"played").unwrap();
+                assert_eq!(fs::read(&path).unwrap(), b"played");
+            }
+            assert_eq!(fs::read(&stage).unwrap(), b"import");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publication_reservation_preserves_existing_names_and_excludes_imports() {
+        let dir = std::env::temp_dir().join(format!("pinch64-reserve-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("save");
+        let marker = dir.join(".pinch64-publish.lock");
+        fs::write(&marker, b"unrelated").unwrap();
+        assert!(lock_save_target(&path).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), b"unrelated");
+        fs::remove_file(&marker).unwrap();
+
+        let owner = lock_save_target(&path).unwrap();
+        assert!(create_owned_state(&path, b"import").is_err());
+        assert!(!path.exists());
+        drop(owner);
+        assert!(!marker.exists());
+        create_owned_state(&path, b"import").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"import");
+        assert!(!marker.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

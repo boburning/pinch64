@@ -19,16 +19,16 @@ use super::{game_boy::GameBoyCartridge, transfer_pak::TransferPak};
 use crate::GuestTime;
 
 /// What an accessory in the controller's Pak slot holds.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum Kind {
-    Memory(Box<[u8; CONTROLLER_PAK_BYTES]>),
+    Memory(#[serde(with = "crate::snapshot::bytes")] Box<[u8; CONTROLLER_PAK_BYTES]>),
     Rumble { motor: bool },
     Transfer(Box<TransferPak>),
 }
 
 /// An accessory in the controller's Pak slot: a Controller Pak, a Rumble Pak
 /// or a Transfer Pak. (The name predates the other two.)
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ControllerPak {
     kind: Kind,
     inserted: bool,
@@ -57,6 +57,19 @@ impl ControllerPak {
             kind: Kind::Transfer(Box::new(TransferPak::new(cartridge, time))),
             inserted: true,
         }
+    }
+
+    /// Supply decoded state's Game Boy ROM from `live`, the restoring
+    /// machine's accessory in the same slot.
+    pub(super) fn adopt_game_boy_rom(&mut self, live: Option<&Self>) -> bool {
+        let Kind::Transfer(pak) = &mut self.kind else {
+            return true;
+        };
+        let live = live.and_then(|live| match &live.kind {
+            Kind::Transfer(live) => Some(&**live),
+            _ => None,
+        });
+        pak.adopt_rom(live)
     }
 
     // A restore can rewind mutable memory and protocol state. It cannot

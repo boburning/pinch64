@@ -5,6 +5,91 @@ and [qualification plan](TESTING.md#automatic-hardware-qualification). Sources
 below establish observations or research leads at the stated boundaries. The
 audit did not run retail images or measure original hardware.
 
+## Expansion Pak requirements
+
+The shared host resolver embeds [memory requirements
+v1](../crates/pinch64-host/src/cartridge.rs). Each entry means that normal
+boot requires 8 MiB. Auto already installs the Pak for unspecified images, so
+an entry makes a manual 4 MiB choice report the requirement. Keys are strictly
+ordered unique SHA-256 values of complete normalized images. There are no
+aliases, revision groups or save assignments. Add a key only with a
+reproducible boot comparison, an unspecified memory declaration and a cleared
+source record here. Keep disputed facts out of the table.
+
+### VoidStrider64 v0.6a
+
+- **Identity.** [Author release](https://github.com/Cyd0n1a/VoidStrider64/releases/tag/v0.6a),
+  asset `VoidStrider64-v0.6a-alpha.z64`, 42,467,328 bytes,
+  SHA-256 `1be35dc8d27ebd803cfecb78e05f17c4d8ecb27542931070acb6917f035ead9b`.
+  The locally computed digest matches the published asset digest. The
+  `ED` header version 0x10 specifies EEPROM and leaves memory unspecified.
+- **Boot requirement.** [Pinch64 observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7663103286)
+  on dbc57c4. Run `pinch64 cartridge run --render --fields 150 --scanout base.ppm IMAGE`,
+  then repeat with `--expansion-pak` and another output path. Inspect the
+  frames. The 4 MiB guest asserts that expanded memory is required. The
+  8 MiB guest passes the assertion and displays the SDK logo. The release
+  notes independently identify the requirement. This fact covers boot only.
+- **Rights.** The table uses Pinch64's own measurement and computed identity.
+  No game bytes, graphics, software or third-party database entries are bundled.
+
+### Legend of Blob 64 v0.0.1a
+
+- **Identity.** [Author release](https://github.com/Cyd0n1a/LegendOfBlob64/releases/tag/v0.0.1a),
+  asset `legend-of-blob-64-v0.0.1a.z64`, 212,992 bytes,
+  SHA-256 `e5b75eaefae05c4f9c9e5159615cc590916a46265358caf40209e131570e4500`.
+  The computed digest matches the published asset digest. The `ED` header
+  version 0x20 specifies EEPROM and leaves memory unspecified.
+- **Boot requirement.** [Pinch64 observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7665365798)
+  on 311f37a. Run `pinch64 cartridge run --render --fields 40 --scanout base.ppm IMAGE`,
+  then repeat with `--expansion-pak --fields 100` in place of `--fields 40`
+  and another output path. The 4 MiB guest shows its memory assertion.
+  The 8 MiB guest reaches the arena. The release notes and
+  [startup check](https://github.com/Cyd0n1a/LegendOfBlob64/blob/v0.0.1a/src/main.c#L8-L11)
+  independently identify this boot requirement.
+- **Rights.** Only Pinch64's measurement and computed identity are included.
+  No game data or third-party database entries are bundled.
+
+## Controller accessory recommendations
+
+The shared host resolver embeds [controller accessory recommendations
+v1](../crates/pinch64-host/src/cartridge.rs). Each key is the SHA-256 of a
+complete normalized image, with one recommendation per guest port. Apply an
+optional Rumble Pak to a present standard controller with an unassigned Auto
+slot. Honor explicit choices and existing media assignments first. Unknown
+digests leave unassigned Auto slots empty. Host vibration is a separate output
+route.
+
+### Driving Strikers 64 1.03
+
+- **Identity.** `release_103` asset `drivingstrikers64.z64`, 16,547,840 bytes.
+  Pinch64 measured the normalized SHA-256 as
+  `b1b8475b0b3d7ee0f9f554f1818305d347ebb0e5453918c0801d7788bf7b1185`.
+  [Author release](https://github.com/SpookyIluha/Driving-Strikers-64/releases/tag/release_103) · [Compatibility observations](compatibility.json)
+- **Port 1.** On Pinch64 `a93d4da`, use the release libretro RDP build with the
+  reference CPU and standalone C frontend on Linux x86-64 with Mesa llvmpipe.
+  Cold boot with fresh EEPROM, Auto 8 MiB and four joypads with Rumble Paks.
+  In `retro_run` calls, keep ports 2–4 neutral and send port 1 neutral 860,
+  Start 8, neutral 90, A 8, neutral 80, A 6, neutral 170, A 10, neutral 173.
+  Expect strong port 1 pulses at the title and through Quick Match team
+  selection. This timing then reaches a guest RSP high-priority queue timeout
+  before Choose Stadium. [Port 1 observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7673754626)
+- **Ports 2–4.** Repeat the cold boot with port 1 neutral 877, Start 9,
+  neutral 85, A 10, neutral 88, A 10, neutral 155, A 10, neutral 181.
+  At Choose Stadium, send A 10 and neutral 168 to reach Team Assign. Save state.
+  Send Start for three calls on ports 2–4 together, then neutral for 20.
+  Expect each joining port to request strong vibration at call 1606 and stop
+  at 1613. Restore and send Start for nine calls on port 3 alone, then neutral
+  for 18. Expect only port 3 to join and pulse. Qualification covers the menu
+  route and emulated callbacks in this harness. [Team Assign observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7673791438) · [Release menu code](https://github.com/SpookyIluha/Driving-Strikers-64/blob/cf540504068368970440095a330678766695c689/src/menu.c#L284-L316)
+- **Optional scope.** An earlier Linux SDL run on `20064ef` with an empty port
+  1 Pak slot reached Quick Match kickoff, moved the ball, paused and resumed.
+  The recommendation covers optional menu rumble on all four guest ports.
+  Physical haptics, frontend device mapping and sustained gameplay would need
+  separate qualification. [Quick Match without a Pak](https://github.com/boburning/pinch64/issues/39#issuecomment-7663259049)
+- **Rights.** The table includes Pinch64's measured identity and observations
+  only. Obtain the game asset from the author's release, whose notes record
+  the original developers' distribution approval. [Release notes](https://github.com/SpookyIluha/Driving-Strikers-64/releases/tag/release_103)
+
 ## Pinch64 audit
 
 Reviewed [main at `32dcc22`](https://github.com/boburning/pinch64/tree/32dcc2211930db871b21c77cedb23844b9aa6b4d)

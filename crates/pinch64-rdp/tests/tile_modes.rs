@@ -4,9 +4,14 @@
 //! drawn through 1-cycle texture rectangles and executed by paraLLEl-RDP on a
 //! real Vulkan device.
 //!
-//! Every fixture samples one 8x2 RGBA 16-bit texture at one texel per pixel
-//! along S, from S = 0 to 15, so S runs past the tile and each mode's mapping
-//! shows; T stays inside the tile.
+//! Every fixture samples one 8x8 RGBA 16-bit texture at one texel per pixel.
+//! Each test steps one axis across 16 texels so the coordinate runs past the
+//! tile (and, from a negative start, before it) and each mode's mapping
+//! shows; the other axis stays inside the tile:
+//! - S from 0 to 15;
+//! - T from -4 to 11, with the T fields of Set Tile and some tiles whose
+//!   upper-left T is not 0;
+//! - S from -6 to 9, with some tiles whose upper-left S is not 0.
 //!
 //! Sources:
 //! - N64brew "Reality Display Processor/Commands" revision 5947 (see
@@ -31,29 +36,40 @@
 //!   `calculate_tile_derivs` (lines 109–112) sets for clamp or mask 0;
 //!   `tex.c` `tcmask` (lines 3–31) then, with a mask, inverts the coordinate
 //!   when the bit above the mask is set (mirror) and keeps the low mask bits.
+//!   The coordinate is made relative to the tile's upper-left texel after the
+//!   shift (`tex.c` `texture_pipeline_cycle`, lines 175–178; `TRELATIVE` in
+//!   `src/core/n64video.c` line 21), while the clamp's lower-right test
+//!   compares the shifted coordinate with the tile's absolute lower-right;
+//!   clamping sends a negative relative coordinate to texel 0 and one at or
+//!   past the tile's lower-right to lower-right minus upper-left (`tex.c`
+//!   `calculate_clamp_diffs`, lines 102–106); the shifts, the clamp and the
+//!   mask act on two's complement values, so a negative coordinate shifts
+//!   with sign, wrapping keeps the low bits of its two's complement, and its
+//!   mirror bit above the mask is set for -1 down to -(2^mask) (-1 mirrors
+//!   to 0).
 //!
 //! Point sampling, no perspective and no LOD, so each pixel samples the texel
-//! its whole S selects. Negative coordinates, clamping in T, mirror in T,
-//! masks above 10 and filtering are not covered.
+//! its whole coordinate selects. Masks above 10, tile coordinates with
+//! fractional bits and filtering are not covered.
 
 mod common;
 
 use common::*;
 
 const FB: u32 = 0x0010_0000;
-const FB_WIDTH: u32 = 32;
-const FB_ROWS: u32 = 32;
+const FB_WIDTH: u32 = 56;
+const FB_ROWS: u32 = 44;
 const TEX: u32 = 0x0012_0000;
-const TEX_WIDTH: u32 = 8;
-const TEX_HEIGHT: u32 = 2;
-/// Pixels, and texels in S, per rectangle row.
+const TEX_SIDE: u32 = 8;
+/// Texels the stepped axis covers per rectangle.
 const SPAN: u32 = 16;
-const X: u32 = 8;
+/// Texels the other axis covers per rectangle.
+const ACROSS: u32 = 2;
 const SENTINEL: u16 = 0x5a5a;
 
 /// A distinct opaque texel for every (`s`, `t`).
 fn texel(s: u32, t: u32) -> u16 {
-    rgb5((s * 4 + 1) as u16, (t * 20 + 3) as u16, (31 - s) as u16) | 1
+    rgb5((s * 4 + 1) as u16, (t * 4 + 1) as u16, (31 - s) as u16) | 1
 }
 
 /// Set Tile low-word fields for S: clamp (9), mirror (8), mask (7:4) and shift
@@ -62,76 +78,59 @@ fn s_mode(clamp: bool, mirror: bool, mask: u32, shift: u32) -> u32 {
     u32::from(clamp) << 9 | u32::from(mirror) << 8 | mask << 4 | shift
 }
 
-struct Case {
-    name: &'static str,
-    /// Set Tile low-word S bits.
-    mode: u32,
-    /// The tile's lower-right S, in texels.
-    sh: u32,
-    /// The texel S that sample S selects.
-    expected: fn(u32) -> u32,
+/// The same fields for T, ten bits higher: clamp (19), mirror (18), mask
+/// (17:14) and shift (13:10).
+fn t_mode(clamp: bool, mirror: bool, mask: u32, shift: u32) -> u32 {
+    s_mode(clamp, mirror, mask, shift) << 10
 }
 
-#[test]
-fn tile_clamp_wrap_mirror_and_shift_map_s() {
-    let cases = [
-        Case {
-            name: "clamp",
-            mode: s_mode(true, false, 0, 0),
-            sh: 5,
-            expected: |s| s.min(5),
-        },
-        Case {
-            name: "mask 0 clamps",
-            mode: s_mode(false, false, 0, 0),
-            sh: 5,
-            expected: |s| s.min(5),
-        },
-        Case {
-            name: "wrap at mask 2",
-            mode: s_mode(false, false, 2, 0),
-            sh: 7,
-            expected: |s| s & 3,
-        },
-        Case {
-            name: "mirror at mask 2",
-            mode: s_mode(false, true, 2, 0),
-            sh: 7,
-            expected: |s| if s & 4 != 0 { !s & 3 } else { s & 3 },
-        },
-        Case {
-            name: "clamp then wrap",
-            mode: s_mode(true, false, 2, 0),
-            sh: 5,
-            expected: |s| s.min(5) & 3,
-        },
-        Case {
-            name: "shift right 1, wrap at mask 3",
-            mode: s_mode(false, false, 3, 1),
-            sh: 7,
-            expected: |s| (s >> 1) & 7,
-        },
-        Case {
-            name: "shift 15 (left 1), wrap at mask 3",
-            mode: s_mode(false, false, 3, 15),
-            sh: 7,
-            expected: |s| (s << 1) & 7,
-        },
-        Case {
-            name: "shift right 1, then clamp",
-            mode: s_mode(true, false, 0, 1),
-            sh: 5,
-            expected: |s| (s >> 1).min(5),
-        },
-    ];
-    // Eight tiles (the tile index is 3 bits; tile 7 is reused after the
-    // load) and eight 4-row bands fill the 32-row image.
-    assert!(cases.len() <= 8);
-    let y = |i: usize| 1 + 4 * i as u32;
+/// Mirror at `mask` bits: invert when the bit above the mask is set, then
+/// keep the low `mask` bits (two's complement for negative coordinates).
+fn mirror(c: i32, mask: u32) -> u32 {
+    let low = (1 << mask) - 1;
+    (if c & (1 << mask) != 0 {
+        !c & low
+    } else {
+        c & low
+    }) as u32
+}
+
+#[derive(Clone, Copy)]
+enum Axis {
+    S,
+    T,
+}
+
+struct Case {
+    name: &'static str,
+    /// Set Tile low-word bits for the stepped axis.
+    mode: u32,
+    /// The tile's upper-left and lower-right on the stepped axis, in texels.
+    bounds: (u32, u32),
+    /// The texel that coordinate `c` selects on the stepped axis.
+    expected: fn(i32) -> u32,
+}
+
+/// Draws one rectangle per case, each on its own tile, stepping `axis` from
+/// `start` across `SPAN` texels, and checks every pixel and a ring of probes
+/// around each rectangle.
+fn check(axis: Axis, start: i32, cases: &[Case]) {
+    // Ten bands or columns fill the image. The tile index is 3 bits, so the
+    // ninth and tenth cases reuse tiles 0 and 1 (and tile 7 is reused after
+    // the load); each rectangle follows its own Set Tile and Set Tile Size.
+    assert!(cases.len() <= 10);
+    let (width, height) = match axis {
+        Axis::S => (SPAN, ACROSS),
+        Axis::T => (ACROSS, SPAN),
+    };
+    let origin = |i: usize| match axis {
+        Axis::S => (8, 1 + 4 * i as u32),
+        Axis::T => (1 + 5 * i as u32, 1),
+    };
 
     let mut rdp = renderer();
-    let bytes: Vec<u8> = (0..TEX_HEIGHT)
-        .flat_map(|t| (0..TEX_WIDTH).flat_map(move |s| texel(s, t).to_be_bytes()))
+    let bytes: Vec<u8> = (0..TEX_SIDE)
+        .flat_map(|t| (0..TEX_SIDE).flat_map(move |s| texel(s, t).to_be_bytes()))
         .collect();
     rdp.rdram().unwrap().write(TEX as usize, &bytes).unwrap();
     let sentinel: Vec<u8> =
@@ -140,13 +139,13 @@ fn tile_clamp_wrap_mirror_and_shift_map_s() {
             .collect();
     rdp.rdram().unwrap().write(FB as usize, &sentinel).unwrap();
 
-    let line = TEX_WIDTH * 2 / 8;
+    let line = TEX_SIDE * 2 / 8;
     let mut commands: Vec<Vec<u32>> = [
         set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
         set_scissor(0, 0, px(FB_WIDTH), px(FB_ROWS)),
-        set_texture_image(FORMAT_RGBA, SIZE_16, TEX_WIDTH, TEX),
+        set_texture_image(FORMAT_RGBA, SIZE_16, TEX_SIDE, TEX),
         set_tile(FORMAT_RGBA, SIZE_16, line, 0, 7),
-        load_tile(7, 0, 0, px(TEX_WIDTH - 1), px(TEX_HEIGHT - 1)),
+        load_tile(7, 0, 0, px(TEX_SIDE - 1), px(TEX_SIDE - 1)),
         sync_load(),
         combine_d(1),
         // RGB texture filtering in both cycles (bits 43 and 42), point
@@ -156,17 +155,32 @@ fn tile_clamp_wrap_mirror_and_shift_map_s() {
     .iter()
     .map(|command| command.to_vec())
     .collect();
+    // s10.5, so one texel is 32.
+    let start_s10_5 = (start * 32) as i16 as u16;
     for (i, case) in cases.iter().enumerate() {
-        let tile = i as u32;
+        let tile = i as u32 % 8;
         let mut set = set_tile(FORMAT_RGBA, SIZE_16, line, 0, tile);
         set[1] |= case.mode;
         commands.push(set.to_vec());
-        commands.push(set_tile_size(tile, 0, 0, px(case.sh), px(TEX_HEIGHT - 1)).to_vec());
+        let (lo, hi) = (px(case.bounds.0), px(case.bounds.1));
+        let other = px(TEX_SIDE - 1);
+        commands.push(
+            match axis {
+                Axis::S => set_tile_size(tile, lo, 0, hi, other),
+                Axis::T => set_tile_size(tile, 0, lo, other, hi),
+            }
+            .to_vec(),
+        );
+        let (x, y) = origin(i);
+        let (s, t) = match axis {
+            Axis::S => (start_s10_5, 0),
+            Axis::T => (0, start_s10_5),
+        };
         commands.push(
             texture_rectangle(
                 tile,
-                (px(X), px(y(i)), px(X + SPAN), px(y(i) + TEX_HEIGHT)),
-                (0, 0, 1 << 10, 1 << 10),
+                (px(x), px(y), px(x + width), px(y + height)),
+                (s, t, 1 << 10, 1 << 10),
             )
             .to_vec(),
         );
@@ -177,29 +191,30 @@ fn tile_clamp_wrap_mirror_and_shift_map_s() {
 
     let mut mismatches = Vec::new();
     for (i, case) in cases.iter().enumerate() {
-        for t in 0..TEX_HEIGHT {
-            let py = y(i) + t;
-            for s in 0..SPAN {
-                let actual = pixel16(&mut rdp, FB, FB_WIDTH, X + s, py) & !1;
-                let expected = texel((case.expected)(s), t) & !1;
+        let (x0, y0) = origin(i);
+        for dy in 0..height {
+            for dx in 0..width {
+                let (s, t) = match axis {
+                    Axis::S => ((case.expected)(start + dx as i32), dy),
+                    Axis::T => (dx, (case.expected)(start + dy as i32)),
+                };
+                let actual = pixel16(&mut rdp, FB, FB_WIDTH, x0 + dx, y0 + dy) & !1;
+                let expected = texel(s, t) & !1;
                 if actual != expected {
                     mismatches.push(format!(
-                        "{} s {s} t {t}: {actual:#06x}, expected {expected:#06x}",
+                        "{} at ({dx}, {dy}): {actual:#06x}, expected {expected:#06x}",
                         case.name
                     ));
                 }
             }
-            for x in [X - 1, X + SPAN] {
-                let actual = pixel16(&mut rdp, FB, FB_WIDTH, x, py);
-                if actual != SENTINEL {
-                    mismatches.push(format!("{} outside ({x}, {py}): {actual:#06x}", case.name));
-                }
-            }
         }
-        for py in [y(i) - 1, y(i) + TEX_HEIGHT] {
-            let actual = pixel16(&mut rdp, FB, FB_WIDTH, X + SPAN / 2, py);
+        let ring = (0..height).flat_map(|dy| [(x0 - 1, y0 + dy), (x0 + width, y0 + dy)]);
+        let ring =
+            ring.chain((0..width).flat_map(|dx| [(x0 + dx, y0 - 1), (x0 + dx, y0 + height)]));
+        for (x, y) in ring {
+            let actual = pixel16(&mut rdp, FB, FB_WIDTH, x, y);
             if actual != SENTINEL {
-                mismatches.push(format!("{} outside row {py}: {actual:#06x}", case.name));
+                mismatches.push(format!("{} outside ({x}, {y}): {actual:#06x}", case.name));
             }
         }
     }
@@ -208,5 +223,201 @@ fn tile_clamp_wrap_mirror_and_shift_map_s() {
         "{} mismatches:\n{}",
         mismatches.len(),
         mismatches[..mismatches.len().min(24)].join("\n")
+    );
+}
+
+#[test]
+fn tile_clamp_wrap_mirror_and_shift_map_s() {
+    check(
+        Axis::S,
+        0,
+        &[
+            Case {
+                name: "clamp",
+                mode: s_mode(true, false, 0, 0),
+                bounds: (0, 5),
+                expected: |s| s.min(5) as u32,
+            },
+            Case {
+                name: "mask 0 clamps",
+                mode: s_mode(false, false, 0, 0),
+                bounds: (0, 5),
+                expected: |s| s.min(5) as u32,
+            },
+            Case {
+                name: "wrap at mask 2",
+                mode: s_mode(false, false, 2, 0),
+                bounds: (0, 7),
+                expected: |s| (s & 3) as u32,
+            },
+            Case {
+                name: "mirror at mask 2",
+                mode: s_mode(false, true, 2, 0),
+                bounds: (0, 7),
+                expected: |s| mirror(s, 2),
+            },
+            Case {
+                name: "clamp then wrap",
+                mode: s_mode(true, false, 2, 0),
+                bounds: (0, 5),
+                expected: |s| (s.min(5) & 3) as u32,
+            },
+            Case {
+                name: "shift right 1, wrap at mask 3",
+                mode: s_mode(false, false, 3, 1),
+                bounds: (0, 7),
+                expected: |s| ((s >> 1) & 7) as u32,
+            },
+            Case {
+                name: "shift 15 (left 1), wrap at mask 3",
+                mode: s_mode(false, false, 3, 15),
+                bounds: (0, 7),
+                expected: |s| ((s << 1) & 7) as u32,
+            },
+            Case {
+                name: "shift right 1, then clamp",
+                mode: s_mode(true, false, 0, 1),
+                bounds: (0, 5),
+                expected: |s| (s >> 1).min(5) as u32,
+            },
+        ],
+    );
+}
+
+#[test]
+fn tile_t_fields_map_t_from_a_negative_start() {
+    check(
+        Axis::T,
+        -4,
+        &[
+            Case {
+                name: "clamp T",
+                mode: t_mode(true, false, 0, 0),
+                bounds: (0, 5),
+                expected: |t| t.clamp(0, 5) as u32,
+            },
+            Case {
+                name: "mask T 0 clamps",
+                mode: t_mode(false, false, 0, 0),
+                bounds: (0, 5),
+                expected: |t| t.clamp(0, 5) as u32,
+            },
+            Case {
+                name: "wrap T at mask 2",
+                mode: t_mode(false, false, 2, 0),
+                bounds: (0, 7),
+                expected: |t| (t & 3) as u32,
+            },
+            Case {
+                name: "mirror T at mask 2",
+                mode: t_mode(false, true, 2, 0),
+                bounds: (0, 7),
+                expected: |t| mirror(t, 2),
+            },
+            Case {
+                name: "clamp T then wrap",
+                mode: t_mode(true, false, 2, 0),
+                bounds: (0, 5),
+                expected: |t| (t.clamp(0, 5) & 3) as u32,
+            },
+            Case {
+                name: "shift T right 1, wrap at mask 3",
+                mode: t_mode(false, false, 3, 1),
+                bounds: (0, 7),
+                expected: |t| ((t >> 1) & 7) as u32,
+            },
+            Case {
+                name: "shift T right 1, then clamp",
+                mode: t_mode(true, false, 0, 1),
+                bounds: (0, 5),
+                expected: |t| (t >> 1).clamp(0, 5) as u32,
+            },
+            Case {
+                name: "upper-left T 2, clamp",
+                mode: t_mode(true, false, 0, 0),
+                bounds: (2, 7),
+                expected: |t| (t - 2).clamp(0, 5) as u32,
+            },
+            Case {
+                name: "upper-left T 2, wrap at mask 2",
+                mode: t_mode(false, false, 2, 0),
+                bounds: (2, 7),
+                expected: |t| ((t - 2) & 3) as u32,
+            },
+        ],
+    );
+}
+
+#[test]
+fn negative_and_offset_s_clamp_wrap_and_mirror() {
+    check(
+        Axis::S,
+        -6,
+        &[
+            Case {
+                name: "clamp",
+                mode: s_mode(true, false, 0, 0),
+                bounds: (0, 5),
+                expected: |s| s.clamp(0, 5) as u32,
+            },
+            Case {
+                name: "wrap at mask 2",
+                mode: s_mode(false, false, 2, 0),
+                bounds: (0, 7),
+                expected: |s| (s & 3) as u32,
+            },
+            Case {
+                name: "mirror at mask 2",
+                mode: s_mode(false, true, 2, 0),
+                bounds: (0, 7),
+                expected: |s| mirror(s, 2),
+            },
+            Case {
+                name: "mirror at mask 3",
+                mode: s_mode(false, true, 3, 0),
+                bounds: (0, 7),
+                expected: |s| mirror(s, 3),
+            },
+            Case {
+                name: "shift 15 (left 1), wrap at mask 3",
+                mode: s_mode(false, false, 3, 15),
+                bounds: (0, 7),
+                expected: |s| ((s << 1) & 7) as u32,
+            },
+            Case {
+                name: "upper-left S 2, clamp",
+                mode: s_mode(true, false, 0, 0),
+                bounds: (2, 7),
+                expected: |s| (s - 2).clamp(0, 5) as u32,
+            },
+            Case {
+                name: "upper-left S 2, wrap at mask 2",
+                mode: s_mode(false, false, 2, 0),
+                bounds: (2, 7),
+                expected: |s| ((s - 2) & 3) as u32,
+            },
+            Case {
+                name: "upper-left S 2, mirror at mask 2",
+                mode: s_mode(false, true, 2, 0),
+                bounds: (2, 7),
+                expected: |s| mirror(s - 2, 2),
+            },
+            Case {
+                name: "upper-left S 2, shift right 1, then clamp",
+                mode: s_mode(true, false, 0, 1),
+                bounds: (2, 7),
+                expected: |s| ((s >> 1) - 2).clamp(0, 5) as u32,
+            },
+            Case {
+                // The lower-right test compares the shifted coordinate before
+                // it is made relative, with the absolute lower-right 3: from
+                // 3 on it clamps to 3 - 2 = 1, where comparing the relative
+                // coordinate with 3 would still give 1 and then 2.
+                name: "upper-left S 2, lower-right 3, shift right 1, then clamp",
+                mode: s_mode(true, false, 0, 1),
+                bounds: (2, 3),
+                expected: |s| ((s >> 1).clamp(2, 3) - 2) as u32,
+            },
+        ],
     );
 }

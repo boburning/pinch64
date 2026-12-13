@@ -204,6 +204,65 @@ fn hit_writeback_and_invalidation_distinguish_dirty_clean_and_mismatched_lines()
 }
 
 #[test]
+fn kseg1_hit_writeback_selects_the_cached_alias_without_invalidating_it() {
+    let program = [
+        0x340b_aabb, // ori t3, zero, $aabb
+        0xad0b_0000, // sw t3, 0(t0), dirty cached word
+        0xbd39_e000, // Hit Write Back D through KSEG1, same index, wrong tag
+        0x8d22_0000, // lw v0, 0(t1), original RAM
+        0xbd39_0004, // hit inside the dirty line through KSEG1
+        0x8d23_0000, // lw v1, 0(t1), published RAM
+        0xad20_0000, // sw zero, 0(t1), patch RAM behind the cache
+        0xbd39_0000, // a clean hit must not overwrite the patch
+        0x8d04_0000, // lw a0, 0(t0), still cached
+        0x8d25_0000, // lw a1, 0(t1), patch intact
+    ];
+    let mut reference = load(&program);
+    assert_eq!(
+        run(&mut reference, SETUP.len() as u64 + 2).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&reference.snapshot());
+    let bounds = RunRequest {
+        stop_at: None,
+        instruction_budget: 8,
+        event_at: None,
+    };
+    let report = mixed.run_integer_ir(bounds);
+    assert_eq!(report.run, reference.run(bounds));
+    assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(report.ir_retired, 8);
+    assert_eq!(mixed.state_digest(), reference.state_digest());
+    for (register, value) in [(2, 0x1122_3344), (3, 0xaabb), (4, 0xaabb), (5, 0)] {
+        assert_eq!(mixed.observe_cpu().register(register), Some(value));
+    }
+}
+
+#[test]
+fn kseg1_writeback_extension_excludes_mmio_and_other_hit_operations() {
+    for (base, word) in [
+        (0x3c09_a440, 0xbd39_0000), // VI register
+        (0x3c09_a000, 0xbd35_0000), // Hit Write Back Invalidate D
+    ] {
+        let mut machine = load(&[base, word]);
+        assert_eq!(
+            run(&mut machine, SETUP.len() as u64 + 1).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
 fn cache_alignment_checks_apply_only_to_covered_operations() {
     const ADDRESS: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2011);
     for (word, exit) in [

@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use pinch64_core::{CartridgeImage, ControllerState, SaveBoard, SaveDevice, SaveSource};
+use pinch64_core::{
+    CartridgeImage, ControllerState, EepromActivity, SaveBoard, SaveDevice, SaveSource,
+};
 pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
@@ -26,7 +28,7 @@ use sdl3::{EventPump, Sdl};
 
 use crate::FrameReady;
 use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer};
-use crate::progress::{Progress, WriteStatus, card_bytes};
+use crate::progress::{Progress, SyncFailure, WriteStatus, card_bytes};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u32)]
@@ -67,6 +69,7 @@ enum Recovery {
     Occupied,
     Storage,
     Unconfirmed,
+    InUse,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -125,6 +128,9 @@ pub(crate) enum Problem {
     OptionalExpansionRenderer,
     UnmatchedSave,
     SaveSize,
+    MissingCard,
+    CardConflict,
+    UnreadableCardBinding,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -197,9 +203,13 @@ pub(crate) struct View {
     problem: u32,
     menu_command_count: usize,
     menu_commands: *const MenuCommand,
+    quit_requested: bool,
     controller_pause_available: bool,
     save_blocked: bool,
     save_programming: bool,
+    eeprom_writes_accepted: u64,
+    eeprom_writes_busy: u64,
+    eeprom_reads_busy: u64,
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
@@ -218,9 +228,11 @@ pub(crate) struct View {
     presence: [u32; gamepad::PORTS],
     game_ports: [u32; gamepad::PORTS],
     game_paks: [u32; gamepad::PORTS],
+    auto_paks: [u32; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
     requested_paks: [u32; gamepad::PORTS],
+    next_card_conflict: [u8; 3],
     cards: [u8; gamepad::PORTS],
     free_pages: [u8; gamepad::PORTS],
     free_notes: [u8; gamepad::PORTS],
@@ -252,12 +264,45 @@ pub(crate) enum PakChoice {
     Rumble,
 }
 
+/// Home and title preferences are resolved before opening any card file.
+/// Live swaps and restored topology only use concrete PakChoice values.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PakPreference {
+    Auto,
+    Manual(PakChoice),
+}
+
+impl PakPreference {
+    pub(crate) fn decode(code: u32) -> Option<Self> {
+        if code == u32::from(Setup::AUTO_PAK) {
+            Some(Self::Auto)
+        } else {
+            crate::pak_choice(code).map(Self::Manual)
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Auto => Setup::AUTO_PAK,
+            Self::Manual(pak) => pak as u8,
+        }
+    }
+}
+
 pub(crate) enum GameChoice {
     Connection(Option<Presence>),
-    Pak(Option<PakChoice>),
+    Pak(Option<PakPreference>),
+    MountedCard(usize),
 }
 
 impl PakChoice {
+    fn automatic(digest: [u8; 32]) -> [Self; gamepad::PORTS] {
+        pinch64_host::AutoPak::for_cartridge(digest).map(|recommendation| match recommendation {
+            pinch64_host::AutoPak::Empty => Self::NoPak,
+            pinch64_host::AutoPak::OptionalRumble => Self::Rumble,
+        })
+    }
+
     fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
         std::array::from_fn(|port| {
             if card_bytes(session, port).is_some() {
@@ -299,6 +344,7 @@ pub(crate) enum Action {
 }
 
 pub(crate) struct OpenGame {
+    start_paused: bool,
     recovery: Option<PathBuf>,
     game: PathBuf,
     profile: PathBuf,
@@ -306,7 +352,64 @@ pub(crate) struct OpenGame {
     presence: [Presence; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
-    requested_paks: [PakChoice; gamepad::PORTS],
+    requested_paks: [PakPreference; gamepad::PORTS],
+}
+
+/// The effective next launch in this window. Live swaps and the
+/// running session's controller presence do not affect these choices.
+struct LaunchPorts {
+    presence: [Presence; gamepad::PORTS],
+    paks: [PakChoice; gamepad::PORTS],
+    assigned: [Option<usize>; gamepad::PORTS],
+}
+
+impl LaunchPorts {
+    fn resolve(
+        home_presence: [Presence; gamepad::PORTS],
+        session_ports: u32,
+        requested_paks: [PakPreference; gamepad::PORTS],
+        session_paks: u32,
+        game_ports: Option<GamePorts>,
+        automatic: [PakChoice; gamepad::PORTS],
+    ) -> Self {
+        let presence = std::array::from_fn(|port| {
+            Presence::resolve(
+                (session_ports & (1 << port) != 0).then_some(home_presence[port]),
+                game_ports.and_then(|settings| settings.presence[port]),
+                home_presence[port],
+            )
+        });
+        let mut assigned = [None; gamepad::PORTS];
+        // Retain the setup choice without locking a card for a port
+        // explicitly disabled for the whole session.
+        let paks = std::array::from_fn(|port| {
+            if presence[port] == Presence::Empty {
+                return PakChoice::NoPak;
+            }
+            let home = requested_paks[port];
+            let preference = if session_paks & (1 << port) != 0 {
+                home
+            } else {
+                let saved = game_ports.and_then(|settings| settings.paks[port]);
+                if let Some(card) = saved.and_then(GamePorts::card_index) {
+                    assigned[port] = Some(card);
+                    return PakChoice::Controller;
+                }
+                saved
+                    .and_then(|code| PakPreference::decode(u32::from(code)))
+                    .unwrap_or(home)
+            };
+            match preference {
+                PakPreference::Auto => automatic[port],
+                PakPreference::Manual(choice) => choice,
+            }
+        });
+        Self {
+            presence,
+            paks,
+            assigned,
+        }
+    }
 }
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
@@ -361,6 +464,7 @@ struct Output {
     problem: Problem,
     save_blocked: bool,
     save_programming: bool,
+    eeprom_activity: EepromActivity,
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
@@ -389,6 +493,7 @@ struct Output {
 impl Output {
     fn retire_frame(&mut self, session: &CartridgeSession) {
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
+        self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.frame = None;
         self.frame_changed = true;
     }
@@ -460,7 +565,7 @@ pub(crate) struct Player {
     session_ports: u32,
     session_paks: u32,
     presence: [Presence; gamepad::PORTS],
-    requested_paks: [PakChoice; gamepad::PORTS],
+    requested_paks: [PakPreference; gamepad::PORTS],
     input_active: bool,
     window_focused: bool,
     sampled_menu: Option<ControllerMenu>,
@@ -489,7 +594,7 @@ impl Player {
             session_ports: 0,
             session_paks: 0,
             presence: [Presence::Auto; gamepad::PORTS],
-            requested_paks: [PakChoice::NoPak; gamepad::PORTS],
+            requested_paks: [PakPreference::Manual(PakChoice::NoPak); gamepad::PORTS],
             input_active: false,
             window_focused: false,
             sampled_menu: None,
@@ -510,11 +615,14 @@ impl Player {
 
     pub(crate) fn clear_controller_overrides(&mut self) -> bool {
         // Use the same baseline as startup (or the last successful save).
-        // An unreadable setup stays protected and uses built-in defaults.
+        // An unreadable setup stays protected and keeps all slots empty.
         self.use_profile(Setup {
             expansion: self.expansion,
             pause_on_disconnect: self.pause_on_disconnect,
-            ..self.saved_setup.unwrap_or_default()
+            ..self.saved_setup.unwrap_or(Setup {
+                paks: [0; gamepad::PORTS],
+                ..Setup::default()
+            })
         })
     }
 
@@ -543,11 +651,9 @@ impl Player {
             2 => Presence::Empty,
             _ => Presence::Auto,
         });
-        self.requested_paks = setup.paks.map(|v| match v {
-            1 => PakChoice::Controller,
-            2 => PakChoice::Rumble,
-            _ => PakChoice::NoPak,
-        });
+        self.requested_paks = setup
+            .paks
+            .map(|code| PakPreference::decode(u32::from(code)).expect("validated profile Pak"));
         true
     }
 
@@ -568,7 +674,7 @@ impl Player {
             pause_on_disconnect: self.pause_on_disconnect,
             expansion: self.expansion,
             presence: self.presence.map(|v| v as u8),
-            paks: self.requested_paks.map(|v| v as u8),
+            paks: self.requested_paks.map(PakPreference::code),
         };
         let result = match setup.save(path, &previous) {
             Ok(()) => KeyChange::Saved,
@@ -597,8 +703,10 @@ impl Player {
         game: PathBuf,
         profile: PathBuf,
         recovery: Option<PathBuf>,
+        start_paused: bool,
     ) -> bool {
         self.request(Action::Open(OpenGame {
+            start_paused,
             recovery,
             game,
             profile,
@@ -678,12 +786,23 @@ impl Player {
             let Some(current) = output.game_ports else {
                 return KeyChange::Failed;
             };
+            if let GameChoice::MountedCard(card) = choice
+                && (card == port || usize::from(output.cards[port]) != card + 1)
+            {
+                return KeyChange::Invalid;
+            }
             (output.save_digest, current)
         };
         let mut next = current;
         match choice {
             GameChoice::Connection(mode) => next.presence[port] = mode,
-            GameChoice::Pak(pak) => next.paks[port] = pak.map(|choice| choice as u8),
+            GameChoice::Pak(pak) => next.paks[port] = pak.map(PakPreference::code),
+            GameChoice::MountedCard(card) => {
+                if !Progress::card_exists(profile, card) {
+                    return KeyChange::Failed;
+                }
+                next.paks[port] = GamePorts::card_code(card);
+            }
         }
         let result = match next.save(profile, digest, current) {
             Ok(()) => KeyChange::Saved,
@@ -696,7 +815,7 @@ impl Player {
         result
     }
 
-    pub(crate) fn set_pak(&mut self, port: usize, requested: PakChoice) {
+    pub(crate) fn set_pak(&mut self, port: usize, requested: PakPreference) {
         let output = self.exchange.output.lock().unwrap();
         if output.phase == Phase::Home
             && output.pending == Pending::None
@@ -953,6 +1072,21 @@ impl Player {
             } else {
                 output.active_presence
             };
+            let automatic = PakChoice::automatic(output.save_digest);
+            let next_card_conflict = if output.phase == Phase::Paused && output.game_ports.is_some()
+            {
+                let next = LaunchPorts::resolve(
+                    self.presence,
+                    self.session_ports,
+                    self.requested_paks,
+                    self.session_paks,
+                    output.game_ports,
+                    automatic,
+                );
+                Progress::card_conflict(next.paks, next.assigned)
+            } else {
+                None
+            };
             let frame = output.frame.take();
             (
                 View {
@@ -961,9 +1095,13 @@ impl Player {
                     problem: output.problem as u32,
                     menu_command_count: 0,
                     menu_commands: std::ptr::null(),
+                    quit_requested: false,
                     controller_pause_available: self.controller_pause_available,
                     save_blocked: output.save_blocked,
                     save_programming: output.save_programming,
+                    eeprom_writes_accepted: output.eeprom_activity.writes_accepted,
+                    eeprom_writes_busy: output.eeprom_activity.writes_busy,
+                    eeprom_reads_busy: output.eeprom_activity.reads_busy,
                     conflicts: output.conflicts,
                     writes: output.writes,
                     save_digest: output.save_digest,
@@ -996,12 +1134,14 @@ impl Player {
                             .presence
                             .map(|mode| mode.map_or(3, |mode| mode as u32))
                     }),
-                    game_paks: output.game_ports.map_or([4; gamepad::PORTS], |ports| {
+                    next_card_conflict: next_card_conflict.unwrap_or_default(),
+                    auto_paks: automatic.map(|choice| choice as u32),
+                    game_paks: output.game_ports.map_or([5; gamepad::PORTS], |ports| {
                         ports.paks.map(|pak| pak.map_or(3, u32::from))
                     }),
                     session_ports: self.session_ports,
                     session_paks: self.session_paks,
-                    requested_paks: self.requested_paks.map(|pak| pak as u32),
+                    requested_paks: self.requested_paks.map(|pak| u32::from(pak.code())),
                     cards: output.cards,
                     free_pages: output.space.map(|space| match space {
                         None => 255,
@@ -1077,6 +1217,10 @@ impl Player {
             };
             self.controller_pause_available = can_pause;
             view.controller_pause_available = can_pause;
+            view.quit_requested = self
+                .sdl
+                .as_mut()
+                .is_some_and(|io| std::mem::take(&mut io.quit_requested));
             menu_commands = commands;
             view.menu_command_count = menu_commands.len();
             view.menu_commands = menu_commands.as_ptr();
@@ -1156,6 +1300,7 @@ struct DesktopIo {
     audio: Option<DeviceOutput>,
     gamepads: Option<gamepad::Gamepads>,
     events: EventPump,
+    quit_requested: bool,
     menu_buttons_held: [u16; gamepad::PORTS],
     gamepad_revision: u32,
     missing: u32,
@@ -1191,6 +1336,7 @@ impl DesktopIo {
             audio: None,
             gamepads: gamepads.map(gamepad::Gamepads::new),
             events,
+            quit_requested: false,
             menu_buttons_held: [0; gamepad::PORTS],
             gamepad_revision: 0,
             missing: 0,
@@ -1252,6 +1398,12 @@ impl DesktopIo {
         let mut menu_acted = false;
         let mut recovered_primary = false;
         for event in self.events.poll_iter() {
+            // Reassignment can drain events outside the regular GUI poll.
+            // Keep quit pending until the GUI can request a normal close.
+            if matches!(event, Event::Quit { .. }) {
+                self.quit_requested = true;
+                continue;
+            }
             if let Some(audio) = &mut self.audio {
                 audio.event(&event);
             }
@@ -1468,12 +1620,6 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
     pad.buttons &= !*held;
 }
 
-pub(crate) fn changed_paks(session: &CartridgeSession, state: &CartridgeSnapshot) -> bool {
-    session.controller_pak() != state.controller_pak()
-        || (1..gamepad::PORTS)
-            .any(|port| session.extra_controller_pak(port) != state.extra_controller_pak(port))
-}
-
 struct Active {
     presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
@@ -1497,45 +1643,47 @@ impl Active {
     ) -> Result<(Self, Option<GamePorts>, ExpansionPakUse), Problem> {
         // Resolve the selected, normalized image before opening progress.
         // Restart and restore retain the concrete machine.
-        let usage = ExpansionPakUse::declared_by(&image);
+        let usage = ExpansionPakUse::for_image(&image);
         let hardware = LaunchHardware {
             expansion_pak: usage.resolve(request.expansion),
             ..LaunchHardware::default()
         };
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
-        let presence = std::array::from_fn(|port| {
-            Presence::resolve(
-                (request.session_ports & (1 << port) != 0).then_some(request.presence[port]),
-                game_ports.and_then(|settings| settings.presence[port]),
-                request.presence[port],
-            )
-        });
+        let LaunchPorts {
+            presence,
+            paks,
+            assigned,
+        } = LaunchPorts::resolve(
+            request.presence,
+            request.session_ports,
+            request.requested_paks,
+            request.session_paks,
+            game_ports,
+            PakChoice::automatic(image.sha256()),
+        );
+        // A damaged title file can hide a binding to a different card.
+        // Never expose the profile card to guest writes by fallback alone.
+        if game_ports.is_none()
+            && paks.iter().enumerate().any(|(port, pak)| {
+                *pak == PakChoice::Controller && request.session_paks & (1 << port) == 0
+            })
+        {
+            return Err(Problem::UnreadableCardBinding);
+        }
         let (mut session, progress) = Progress::boot(
             image,
             &request.game,
             &request.profile,
             hardware,
-            // Retain the setup choice without locking a card for a port
-            // explicitly disabled for the whole session.
-            std::array::from_fn(|port| {
-                if presence[port] == Presence::Empty {
-                    PakChoice::NoPak
-                } else if request.session_paks & (1 << port) != 0 {
-                    request.requested_paks[port]
-                } else {
-                    game_ports
-                        .and_then(|settings| settings.paks[port])
-                        .and_then(|code| crate::pak_choice(u32::from(code)))
-                        .unwrap_or(request.requested_paks[port])
-                }
-            }),
+            paks,
+            assigned,
         )?;
         let renderer = if session.hardware().expansion_pak {
             Renderer::with_expansion_pak()
         } else {
             Renderer::new()
         };
-        let failure = if hardware.expansion_pak && usage != ExpansionPakUse::Required {
+        let failure = if hardware.expansion_pak && !usage.required() {
             Problem::OptionalExpansionRenderer
         } else {
             Problem::Renderer
@@ -1593,13 +1741,21 @@ impl Active {
         if self.save_blocked {
             return StateResult::SavePending;
         }
-        if !state.matches_save(&self.session) {
+        // A cartridge clock's control and block 1 are progress. Its time
+        // goes back with the state, and the file keeps that time when the
+        // session ends; libretro's save protection refuses any difference.
+        let steady = |clock: Option<pinch64_core::CartridgeClock>| {
+            clock.map(|clock| (clock.control, clock.block1))
+        };
+        if !state.matches_save(&self.session)
+            || steady(state.cartridge_clock()) != steady(self.session.cartridge_clock())
+        {
             return StateResult::ProtectProgress;
         }
         if *paks != PakChoice::installed(&self.session) || *cards != self.progress.cards() {
             return StateResult::DifferentPaks;
         }
-        if changed_paks(&self.session, state) {
+        if !state.matches_controller_paks(&self.session) {
             return StateResult::ProtectControllerPak;
         }
         match self.session.restore(state) {
@@ -1619,12 +1775,26 @@ impl Active {
     // machine, even when the last published view was idle.
     fn prepare_return(&mut self, discard_programming: bool) -> bool {
         self.progress.recheck_published();
-        self.sync_save() && (discard_programming || !self.session.machine().cartridge_save_busy())
+        self.sync_closing()
+            && (discard_programming || !self.session.machine().cartridge_save_busy())
     }
 
     fn sync_save(&mut self) -> bool {
         let result = self.progress.sync(&self.session);
+        self.record_sync(result)
+    }
+
+    /// [`Self::sync_save`] as the session ends, also writing a cartridge
+    /// clock's current time.
+    fn sync_closing(&mut self) -> bool {
+        let result = self.progress.sync_closing(&self.session);
+        self.record_sync(result)
+    }
+
+    fn record_sync(&mut self, result: Result<(), SyncFailure>) -> bool {
+        let blocked = result.as_ref().err().is_some_and(SyncFailure::blocks);
         if let Err(error) = &result
+            && blocked
             && !self.save_blocked
         {
             report_error!("write game progress: {error:?}");
@@ -1634,7 +1804,7 @@ impl Active {
             .as_ref()
             .err()
             .map_or(WriteStatus::default(), |failure| failure.status);
-        self.save_blocked = result.is_err();
+        self.save_blocked = blocked;
         !self.save_blocked
     }
 
@@ -1668,6 +1838,7 @@ impl Active {
         };
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
+        output.eeprom_activity = self.session.machine().eeprom_activity().unwrap_or_default();
         output.audio_health = self.mixer.health;
         output.rumble_motors = std::array::from_fn(|port| {
             !matches!(outcome, CartridgeField::Halted(_))
@@ -1798,11 +1969,13 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                             Ok(()) => Recovery::Imported,
                             Err(RecoveryError::Invalid) => Recovery::Invalid,
                             Err(RecoveryError::Occupied) => Recovery::Occupied,
+                            Err(RecoveryError::InUse) => Recovery::InUse,
                             Err(RecoveryError::Storage) => Recovery::Storage,
                             Err(RecoveryError::Unconfirmed) => Recovery::Unconfirmed,
                         };
                     *exchange.output.lock().unwrap() = Output {
                         recovery,
+                        save_digest: image.sha256(),
                         ..Output::default()
                     };
                     continue;
@@ -1815,7 +1988,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     }
                     digest = image.sha256();
                     board = image.save_board();
-                    Active::open(image, &request)
+                    Active::open(image, &request).map(|opened| (opened, request.start_paused))
                 });
                 let mut output = exchange.output.lock().unwrap();
                 *output = Output::default();
@@ -1823,21 +1996,28 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     continue;
                 }
                 match result {
-                    Ok((session, game_ports, usage)) => {
+                    Ok(((session, game_ports, usage), start_paused)) => {
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
                         output.expansion_active = session.session.hardware().expansion_pak;
-                        output.expansion_conflict =
-                            usage == ExpansionPakUse::Required && !output.expansion_active;
+                        output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);
                         output.cards = session.progress.cards();
                         exchange.audio.begin_session();
+                        // Publish the mounted media before the worker can run a field.
+                        // A later pause request could race a save during startup.
+                        if start_paused {
+                            output.inspect_progress(&session.session);
+                            output.retire_frame(&session.session);
+                            output.phase = Phase::Paused;
+                        } else {
+                            output.phase = Phase::Playing;
+                        }
                         active = Some(session);
                         deadline = Instant::now();
-                        output.phase = Phase::Playing;
                     }
                     Err(problem) => {
                         if matches!(problem, Problem::UnmatchedSave | Problem::SaveSize) {
@@ -2012,7 +2192,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
         }
     }
     if let Some(mut active) = active
-        && !active.sync_save()
+        && !active.sync_closing()
     {
         report_error!("game progress was not written before shutdown");
     }
@@ -2055,7 +2235,7 @@ mod tests {
         player.set_expansion_pak(Some(true));
         player.set_pause_on_disconnect(true);
         player.set_presence(2, Presence::Connected);
-        player.set_pak(0, PakChoice::Rumble);
+        player.set_pak(0, PakPreference::Manual(PakChoice::Rumble));
         player.exchange.output.lock().unwrap().pending = Pending::Opening;
         assert!(!player.clear_controller_overrides());
         assert_eq!((player.session_ports, player.session_paks), (4, 1));
@@ -2063,7 +2243,7 @@ mod tests {
         assert!(player.clear_controller_overrides());
         assert_eq!((player.session_ports, player.session_paks), (0, 0));
         assert_eq!(player.presence, [Presence::Auto; 4]);
-        assert!(player.requested_paks == [PakChoice::NoPak; 4]);
+        assert!(player.requested_paks == [PakPreference::Manual(PakChoice::NoPak); 4]);
         assert!(player.saved_setup.is_none());
         assert!(player.pause_on_disconnect && player.expansion == Some(true));
     }
@@ -2117,6 +2297,21 @@ mod tests {
         .unwrap();
         let joysticks = io.sdl.joystick().unwrap();
         player.sdl = Some(io);
+        // A non-servicing view refresh must not consume an earlier quit.
+        let events = player.sdl.as_ref().unwrap().sdl.event().unwrap();
+        events.push_event(Event::Quit { timestamp: 0 }).unwrap();
+        player.sdl.as_mut().unwrap().pump_events(None, true);
+        player.poll(false, |view| assert!(!view.quit_requested));
+        player.poll(true, |view| assert!(view.quit_requested));
+        player.poll(true, |view| assert!(!view.quit_requested));
+
+        // Multiple quit events within a single pump yield one close request.
+        for _ in 0..2 {
+            events.push_event(Event::Quit { timestamp: 0 }).unwrap();
+        }
+        player.poll(true, |view| assert!(view.quit_requested));
+        player.poll(true, |view| assert!(!view.quit_requested));
+        drop(events);
         // Inspect the exact requests at the worker boundary.
         let (send, requests) = mpsc::channel();
         let worker = player.requests.replace(send);
@@ -2671,6 +2866,7 @@ mod tests {
         io.audio.as_mut().unwrap().check_write_failure(&io.sdl);
         io.pump(None, false, None, true);
         assert!(buffer.available());
+        io.audio.as_ref().unwrap().check_recovered_write();
         drop(io);
         assert!(!buffer.available());
     }

@@ -7,6 +7,8 @@ use crate::{
     RunReport, RunRequest, SoftwareException, TlbFault, VirtualAddress,
 };
 
+#[path = "native_tests/halfword_copy.rs"]
+mod halfword_copy;
 #[path = "receive_service_tests.rs"]
 mod receive_service_tests;
 
@@ -50,6 +52,10 @@ fn boot_loop() -> Machine {
 }
 
 fn boot_payload(payload: &[u32]) -> Machine {
+    boot_payload_at(payload, LOOP_PC)
+}
+
+fn boot_payload_at(payload: &[u32], pc: VirtualAddress) -> Machine {
     let mut rom = include_bytes!("../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
     rom[0x10..0x14].copy_from_slice(&(4 * payload.len() as u32).to_be_bytes());
     rom.extend(payload.iter().copied().flat_map(u32::to_be_bytes));
@@ -58,7 +64,7 @@ fn boot_payload(payload: &[u32]) -> Machine {
     assert_eq!(
         machine
             .run(RunRequest {
-                stop_at: Some(LOOP_PC),
+                stop_at: Some(pc),
                 ..budget(2_000_000)
             })
             .exit,
@@ -141,9 +147,287 @@ fn check_linear_stores(machine: &Machine, count: u32) {
 }
 
 #[test]
+fn native_store_runs_charge_each_word_and_leave_partial_iterations_to_reference() {
+    // Six 64-byte fills. The third crosses 0x3000.
+    let mut program = vec![
+        0x3c04_a000,
+        0x3484_2f60,
+        0x2487_0180, // a0 = KSEG1 pointer, a3 = end
+        0x3c05_89ab,
+        0x34a5_4566,
+        0,
+        0,
+        0, // a1 = fill pattern
+    ];
+    program.extend((0..16).map(|i| 0xac85_0000 + 4 * i)); // sw a1, 4*i(a0)
+    program.extend([0x2484_0040, 0x1487_ffee, 0, 0]); // addiu a0,64; bne a0,a3; nop
+    let mut machine = boot_payload(&program);
+    // Let the native request see the first completed backedge.
+    assert_eq!(machine.run(budget(18)).retired, 18);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    // Interrupt the eighth store's interlock in the fourth iteration.
+    let at = machine.cpu.time.ticks() + 1 + 2 * (19 + 16 * 38) + 7 * 39 + 1 + 7;
+    let request = RunRequest {
+        event_at: Some(GuestTime::from_ticks(at)),
+        ..budget(200)
+    };
+    assert_eq!(
+        machine.run_native(request, &mut native),
+        reference.run(request)
+    );
+    assert_eq!(machine.cpu_stall.unwrap().pending, 31);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(native.stats().writes, 16, "{:?}", native.stats());
+    let finish = RunRequest {
+        stop_at: Some(VirtualAddress(LOOP_PC.0 + 19 * 4)),
+        ..budget(200)
+    };
+    assert_eq!(
+        machine.run_native(finish, &mut native),
+        reference.run(finish)
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(native.stats().writes, 48);
+    assert_eq!(native.stats().retired, 3 * 19);
+    assert_eq!(
+        machine.observe_cpu().register(4),
+        Some(0xffff_ffff_a000_30e0)
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x2f60), 384).unwrap(),
+        [0x89, 0xab, 0x45, 0x66].repeat(96)
+    );
+    let mut hidden = [0; 192];
+    assert!(machine.read_hidden_rdram_for_rdp(0x2f60, &mut hidden));
+    assert_eq!(hidden.as_slice(), [3, 0].repeat(96));
+}
+
+#[test]
+fn native_word_fill_matches_uncached_stalls_and_page_crossing() {
+    for slot in [0x2084_0004, 0x2484_0004] {
+        // ADDI and ADDIU
+        let mut machine = boot_payload(&[
+            0x3c04_a000, // lui a0, 0xa000
+            0x3484_2ff0, // ori a0, a0, 0x2ff0
+            0x2485_002c, // addiu a1, a0, 44 (inclusive)
+            0x3c08_89ab, // lui t0, 0x89ab
+            0x3508_4566, // ori t0, t0, 0x4566
+            0,
+            0,
+            0,
+            0xac88_0000, // sw t0, 0(a0)
+            0x1485_fffe, // bne a0, a1, loop
+            slot,
+            0,
+        ]);
+        assert_eq!(machine.run(budget(3)).retired, 3);
+        let mut reference = copy(&machine);
+        let mut native = NativeCpu::default();
+        // Cross into the next page, then interrupt the sixth store's stall.
+        let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 4 * 41 + 1 + 7);
+        let request = RunRequest {
+            event_at: Some(at),
+            ..budget(100)
+        };
+        assert_eq!(
+            machine.run_native(request, &mut native),
+            reference.run(request)
+        );
+        assert_eq!(machine.cpu_stall.unwrap().pending, 31);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        let finish = RunRequest {
+            stop_at: Some(VirtualAddress(LOOP_PC.0 + 12)),
+            ..budget(100)
+        };
+        assert_eq!(
+            machine.run_native(finish, &mut native),
+            reference.run(finish)
+        );
+        assert_eq!(machine.observe_cpu().register(4), Some(STREAM_BASE + 48));
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        assert_eq!(
+            machine.observe_bytes(STREAM_DATA, 48).unwrap(),
+            [0x89, 0xab, 0x45, 0x66].repeat(12)
+        );
+        let mut hidden = [0; 24];
+        assert!(machine.read_hidden_rdram_for_rdp(STREAM_DATA.0, &mut hidden));
+        assert_eq!(hidden.as_slice(), [3, 0].repeat(12));
+        let stats = native.stats();
+        assert!(stats.writes > 0, "{stats:?}");
+        assert_eq!(stats.doubleword_writes, 0);
+        assert_eq!(stats.retired, 3 * stats.writes);
+    }
+}
+
+const HALFWORD_FILL_DATA: PhysicalAddress = PhysicalAddress(0x2ffc);
+
+fn boot_halfword_fill() -> Machine {
+    let mut machine = boot_payload(&[
+        0x3c02_a000, // lui v0, 0xa000
+        0x3442_2ffc, // ori v0, v0, 0x2ffc
+        0x2443_000a, // addiu v1, v0, 10 (exclusive end)
+        0x3c05_89ab, // lui a1, 0x89ab
+        0x34a5_4567, // ori a1, a1, 0x4567
+        0,
+        0,
+        0,
+        0x2442_0002, // loop: addiu v0, v0, 2
+        0x5443_fffe, // bnel v0, v1, loop
+        0xa445_0000, // sh a1, 0(v0) (taken only)
+        0,
+    ]);
+    machine.ram[0x2ffc..0x3008].copy_from_slice(&[
+        0x12, 0x34, 0x23, 0x44, 0x34, 0x54, 0x45, 0x64, 0x56, 0x74, 0x67, 0x84,
+    ]);
+    machine.hidden_rdram.as_mut().unwrap().values_unrecorded()[0x17fe..0x1804].fill(2);
+    machine
+}
+
+fn check_halfword_fill(machine: &Machine, bytes: [u8; 12], expected_hidden: [u8; 6]) {
+    assert_eq!(
+        machine.observe_bytes(HALFWORD_FILL_DATA, bytes.len()),
+        Some(bytes.as_slice())
+    );
+    let mut hidden = [0; 6];
+    assert!(machine.read_hidden_rdram_for_rdp(HALFWORD_FILL_DATA.0, &mut hidden));
+    assert_eq!(hidden, expected_hidden);
+}
+
+#[test]
+fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
+    const WRITTEN_PAGES: std::ops::Range<u32> = 0x2000..0x4000;
+    let mut machine = boot_halfword_fill();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let start = machine.observe_cpu().time.ticks();
+    for state in [&mut machine, &mut reference] {
+        assert_eq!(state.take_rdram_writes_for_rdp(), None);
+    }
+
+    // The stepped SH writes 0x2ffe. The two native SHs write the next page.
+    let prefix = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 9,
+    };
+    assert_eq!(machine.run_native(budget(9), &mut native), prefix);
+    assert_eq!(reference.run(budget(9)), prefix);
+    let stats = native.stats();
+    assert_eq!(stats.halfword_writes, 2, "{stats:?}");
+    assert_eq!(stats.retired, 6);
+    assert_eq!(stats.writes, 0);
+    assert_eq!(stats.doubleword_writes, 0);
+    for state in [&mut machine, &mut reference] {
+        assert_eq!(state.take_rdram_writes_for_rdp(), Some(vec![WRITTEN_PAGES]));
+    }
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, LOOP_PC);
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3002));
+    assert_eq!(cpu.time.ticks(), start + 48 + 9 + 2 * 38); // cold I-cache line and two paid stalls
+    assert_eq!(machine.cpu_stall.unwrap().pending, 38);
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0x45, 0x67, 0x45, 0x67, 0x45, 0x67, 0x56, 0x74, 0x67, 0x84,
+        ],
+        [2, 3, 3, 3, 2, 2],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let finish = RunRequest {
+        stop_at: Some(VirtualAddress(LOOP_PC.0 + 12)),
+        ..budget(100)
+    };
+    let complete = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 5, // one taken iteration, then only ADDIU and BNEL
+    };
+    assert_eq!(machine.run_native(finish, &mut native), complete);
+    assert_eq!(reference.run(finish), complete);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3006));
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.time.ticks(), start + 48 + 14 + 4 * 38);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(native.stats().halfword_writes, 2);
+    assert_eq!(native.stats().retired, 8);
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0x45, 0x67, 0x45, 0x67, 0x45, 0x67, 0x45, 0x67, 0x67, 0x84,
+        ],
+        [2, 3, 3, 3, 3, 2],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_halfword_fill_falls_back_before_a_watched_delay_slot_store() {
+    let mut machine = boot_halfword_fill();
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status &= !7;
+    cop0.watch_lo = 0x3001; // store watch at physical 0x3000
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::WatchpointDelivered {
+            address: VirtualAddress(0xffff_ffff_a000_3000),
+            access: Access::Store,
+        },
+        retired: 5, // first SH retires, second SH faults in the slot
+    };
+    assert_eq!(machine.run_native(budget(100), &mut native), expected);
+    assert_eq!(reference.run(budget(100)), expected);
+    let stats = native.stats();
+    assert_eq!(stats.halfword_writes, 0);
+    assert!(stats.data_guard > 0, "{stats:?}");
+    let exception = machine.exception_registers().unwrap();
+    assert_eq!(exception.epc, VirtualAddress(LOOP_PC.0 + 4));
+    assert_eq!(exception.cause & 0x8000_007c, 0x8000_005c); // BD with Watch
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0x45, 0x67, 0x34, 0x54, 0x45, 0x64, 0x56, 0x74, 0x67, 0x84,
+        ],
+        [2, 3, 2, 2, 2, 2],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_linear_store_rejects_changes_to_the_fill_value_or_pointer() {
     let machine = boot_linear_store();
     let cop0 = machine.cop0.as_ref().unwrap();
+    for slot in [
+        0xa442_0000, // SH stores the changing pointer
+        0xa465_0000, // SH uses the unchanged end pointer
+        0xa445_0002, // SH skips the first destination
+    ] {
+        let words = [0x2442_0002, 0x5443_fffe, slot];
+        let end = VirtualAddress(LOOP_PC.0 + 12);
+        assert!(super::decode_loop(&words, LOOP_PC, end, cop0).is_none());
+    }
+    for (store, slot) in [
+        (0xac88_0000, 0x2484_0008), // SW with a gap
+        (0xfc88_0000, 0x2084_0004), // overlapping SD
+        (0xac84_0000, 0x2084_0004), // pointer is the stored value
+        (0xac88_0000, 0x20a4_0004), // ADDI uses a different input
+    ] {
+        let end = VirtualAddress(LOOP_PC.0 + 12);
+        assert!(super::decode_loop(&[store, 0x1485_fffe, slot], LOOP_PC, end, cop0).is_none());
+    }
+    for (first, second, step) in [
+        (0xac85_0000, 0xac85_0000, 8), // duplicate destination
+        (0xac85_0000, 0xac85_0008, 8), // gap
+        (0xac85_0000, 0xac86_0004, 8), // different value
+        (0xac84_0000, 0xac84_0004, 8), // value is the pointer
+        (0xac85_0000, 0xac85_0004, 4), // overlapping iterations
+    ] {
+        let words = [first, second, 0x2484_0000 + step, 0x1487_fffc, 0];
+        let end = VirtualAddress(LOOP_PC.0 + 20);
+        assert!(super::decode_loop(&words, LOOP_PC, end, cop0).is_none());
+    }
     for change in [
         0x24a5_0001, // addiu a1, a1, 1 (changing value)
         0x2463_0008, // addiu v1, v1, 8 (second increment)
@@ -274,6 +558,502 @@ fn native_linear_store_falls_back_before_a_watched_store() {
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
+const BYTE_COPY_SOURCE: u32 = 0x240a;
+const BYTE_COPY_OVERLAP: u32 = 0x240c;
+const BYTE_COPY_DESTINATION: u32 = 0x2444;
+const BYTE_COPY_INPUT: [u8; 12] = [
+    0x80, 0xf1, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xab, 0xcd, 0xef,
+];
+const BYTE_COPY_END: VirtualAddress = VirtualAddress(LOOP_PC.0 + 24);
+const BYTE_COPY_STORE: VirtualAddress = VirtualAddress(LOOP_PC.0 + 8);
+
+fn cached_address(physical: u32) -> VirtualAddress {
+    VirtualAddress(0xffff_ffff_8000_0000 | u64::from(physical))
+}
+
+fn boot_byte_copy(destination: u32) -> Machine {
+    let mut machine = boot_payload_at(
+        &[
+            0x3c02_8000,                                    // lui v0, 0x8000
+            0x3442_0000 | BYTE_COPY_SOURCE,                 // ori v0, v0, source
+            0x2446_0000 | (destination - BYTE_COPY_SOURCE), // addiu a2, v0, distance
+            0x240e_000a,                                    // addiu t6, zero, 10
+            0x9040_0000, // lbu zero, 0(v0) (warm the first source line)
+            0x9040_0006, // lbu zero, 6(v0) (warm the second source line)
+            0x90c0_0000, // lbu zero, 0(a2) (warm the destination line)
+            0,
+            0x9048_0000, // loop: lbu t0, 0(v0)
+            0x2442_0001, // addiu v0, v0, 1
+            0xa0c8_0000, // sb t0, 0(a2)
+            0x25ce_ffff, // addiu t6, t6, -1
+            0x1dc0_fffb, // bgtz t6, loop
+            0x24c6_0001, // addiu a2, a2, 1 (also on fallthrough)
+            0,
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    for (start, bytes) in [
+        (BYTE_COPY_SOURCE, &BYTE_COPY_INPUT[..]),
+        (BYTE_COPY_DESTINATION, &[0x55; 10][..]),
+    ] {
+        for (offset, &value) in bytes.iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(start + offset as u32), value)
+                .unwrap();
+        }
+    }
+    assert_eq!(machine.run(budget(8)).retired, 8);
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    machine
+}
+
+fn check_dirty_cache_bytes(machine: &mut Machine, start: u32, expected: &[u8]) {
+    let cache = machine.dcache.as_mut().unwrap();
+    for (offset, &byte) in expected.iter().enumerate() {
+        let address = start + offset as u32;
+        let physical = PhysicalAddress(address);
+        let virtual_address = cached_address(address);
+        assert_eq!(
+            cache.dirty_hit(virtual_address, physical),
+            Some(PhysicalAddress(address & !15))
+        );
+        let line = cache.hit_mut(virtual_address, physical).unwrap();
+        assert_eq!(line.read::<1>(physical), [byte], "{physical:?}");
+    }
+}
+
+#[test]
+fn native_cache_misses_require_a_linear_cached_page() {
+    let mut machine = boot_loop();
+    let limit = std::num::NonZeroU32::new(12).unwrap();
+    assert_eq!(
+        machine
+            .cache_miss_prefix(0xffff_ffff_9fff_fff4, limit)
+            .map(std::num::NonZeroU32::get),
+        Some(3)
+    );
+    for start in [0xffff_ffff_a000_0000, 0xffff_ffff_8000_3002, 0x8000_3000] {
+        assert_eq!(machine.cache_miss_prefix(start, limit), None);
+    }
+    let cop0 = machine.cop0.as_ref().unwrap();
+    for words in [
+        [0xbc90_0000, 0x2484_0004, 0x1485_fffd, 0], // I-cache
+        [0xbc95_0004, 0x2484_0004, 0x1485_fffd, 0], // displaced hit
+        [0xbc91_0000, 0x2484_0008, 0x1485_fffd, 0], // different stride
+        [0xbc91_0000, 0x2484_0004, 0x1485_fffd, 0x2484_0004], // second step
+    ] {
+        assert!(super::decode_loop(&words, LOOP_PC, BRANCH_PC, cop0).is_none());
+    }
+}
+
+const CACHE_PROBE_ORIGINAL: [u8; 16] = [
+    0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+];
+const CACHE_PROBE_DIRTY: [u8; 16] = [
+    0x89, 0xab, 0xcd, 0xef, 0x98, 0xba, 0xdc, 0xfe, 0x11, 0x22, 0x33, 0x44, 0x80, 0x00, 0x24, 0x18,
+];
+
+fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall: u32) {
+    const HIT: PhysicalAddress = PhysicalAddress(0x2430);
+    const ALIAS: PhysicalAddress = PhysicalAddress(0x441c);
+    let mut machine = boot_payload_at(
+        &[
+            0x3c08_8000, // lui t0, 0x8000
+            0x3508_2418, // ori t0, t0, 0x2418
+            0x2509_0030, // addiu t1, t0, 48 (exclusive end at 0x2448)
+            0x3c0a_89ab, // lui t2, 0x89ab
+            0x354a_cdef, // ori t2, t2, 0xcdef
+            0xad0a_0018, // sw t2, 24(t0) (matching line at 0x2430)
+            0xad08_0024, // sw t0, 36(t0) (last word of that line)
+            0xad0a_2004, // sw t2, 0x2004(t0) (aliases 0x241c by index)
+            operation,   // loop: cache operation, 0(t0)
+            0x2508_0004, // addiu t0, t0, 4
+            0x1509_fffd, // bne t0, t1, loop
+            0,           // nop
+            0,
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    for (start, bytes) in [
+        (HIT, &CACHE_PROBE_ORIGINAL[..]),
+        (ALIAS, &[0x12, 0x34, 0x56, 0x78]),
+    ] {
+        for (offset, &byte) in bytes.iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(start.0 + offset as u32), byte)
+                .unwrap();
+        }
+    }
+    assert_eq!(machine.run(budget(12)).retired, 12); // setup and the first backedge
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let start = machine.observe_cpu().time.ticks();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+
+    // Five miss iterations (0x241c through 0x242c) fit before the dirty hit.
+    // The first miss shares a dirty index with a different physical tag.
+    assert_eq!(
+        machine.try_native_loop(&budget(100), 0, edge, &mut native),
+        Some(20)
+    );
+    let stats = native.stats();
+    assert_eq!((stats.entries, stats.iterations, stats.retired), (1, 5, 20));
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, LOOP_PC);
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.time.ticks(), start + 20);
+    assert_eq!(cpu.register(8), Some(0xffff_ffff_8000_2430));
+    assert_eq!(cpu.register(9), Some(0xffff_ffff_8000_2448));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(
+        machine.observe_bytes(HIT, 16),
+        Some(CACHE_PROBE_ORIGINAL.as_slice())
+    );
+    check_dirty_cache_bytes(&mut machine, HIT.0, &CACHE_PROBE_DIRTY);
+    check_dirty_cache_bytes(&mut machine, ALIAS.0, &[0x89, 0xab, 0xcd, 0xef]);
+    assert_eq!(reference.run(budget(20)).retired, 20);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let hit = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 1,
+    };
+    assert_eq!(machine.run_native(budget(1), &mut native), hit);
+    assert_eq!(reference.run(budget(1)), hit);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, VirtualAddress(LOOP_PC.0 + 4));
+    assert_eq!(cpu.time.ticks(), start + 21);
+    assert_eq!(cpu.register(8), Some(0xffff_ffff_8000_2430));
+    assert_eq!(machine.cpu_stall.unwrap().pending, stall);
+    assert_eq!(machine.observe_bytes(HIT, 16), Some(published.as_slice()));
+    assert!(
+        machine
+            .dcache
+            .as_mut()
+            .unwrap()
+            .hit_mut(cached_address(HIT.0), HIT)
+            .is_none()
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let finish = RunRequest {
+        stop_at: Some(VirtualAddress(LOOP_PC.0 + 16)),
+        ..budget(100)
+    };
+    let completed = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 23,
+    };
+    assert_eq!(machine.run_native(finish, &mut native), completed);
+    assert_eq!(reference.run(finish), completed);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time.ticks(), start + 44 + u64::from(stall));
+    assert_eq!(cpu.register(8), Some(0xffff_ffff_8000_2448));
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(machine.observe_word(ALIAS), Some(0x1234_5678));
+    check_dirty_cache_bytes(&mut machine, ALIAS.0, &[0x89, 0xab, 0xcd, 0xef]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_cache_miss_prefix_leaves_dirty_writeback_to_reference() {
+    // The modeled VR4300 dirty D-cache writeback owes 44 ticks after retirement.
+    check_native_cache_dirty_boundary(0xbd15_0000, &CACHE_PROBE_DIRTY, 44);
+}
+
+#[test]
+fn native_cache_miss_prefix_leaves_dirty_discard_to_reference() {
+    check_native_cache_dirty_boundary(0xbd11_0000, &CACHE_PROBE_ORIGINAL, 0);
+}
+
+#[test]
+fn native_byte_copy_observes_forward_overlap_across_a_cache_line() {
+    let mut machine = boot_byte_copy(BYTE_COPY_OVERLAP);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let source = cached_address(BYTE_COPY_SOURCE).0;
+    let destination = cached_address(BYTE_COPY_OVERLAP).0;
+    let prefix = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 12,
+    };
+    assert_eq!(machine.run_native(budget(12), &mut native), prefix);
+    assert_eq!(reference.run(budget(12)), prefix);
+    let stats = native.stats();
+    assert!(stats.byte_reads > 0 && stats.byte_writes > 0, "{stats:?}");
+    assert_eq!(machine.observe_cpu().register(8), Some(0xf1));
+    check_dirty_cache_bytes(&mut machine, BYTE_COPY_OVERLAP, &[0x80, 0xf1, 0x54]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    // Two more iterations complete, then the next BGTZ retires before its slot.
+    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 17);
+    let event = RunRequest {
+        event_at: Some(at),
+        ..budget(100)
+    };
+    let stopped = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 17,
+    };
+    assert_eq!(machine.run_native(event, &mut native), stopped);
+    assert_eq!(reference.run(event), stopped);
+    let at_event = native.stats();
+    assert!(
+        at_event.byte_reads > stats.byte_reads && at_event.byte_writes > stats.byte_writes,
+        "{at_event:?}"
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, SLOT_PC);
+    assert_eq!(
+        cpu.delay_slot,
+        Some(DelaySlot {
+            branch_pc: BRANCH_PC,
+            resume_pc: LOOP_PC,
+        })
+    );
+    assert_eq!(cpu.register(2), Some(source + 5));
+    assert_eq!(cpu.register(6), Some(destination + 4));
+    check_dirty_cache_bytes(
+        &mut machine,
+        BYTE_COPY_OVERLAP,
+        &[0x80, 0xf1, 0x80, 0xf1, 0x80, 0x87],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let finish = RunRequest {
+        stop_at: Some(BYTE_COPY_END),
+        ..budget(100)
+    };
+    let complete = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 31,
+    };
+    assert_eq!(machine.run_native(finish, &mut native), complete);
+    assert_eq!(reference.run(finish), complete);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(source + 10));
+    assert_eq!(cpu.register(6), Some(destination + 10));
+    assert_eq!(cpu.register(8), Some(0xf1));
+    assert_eq!(cpu.register(14), Some(0));
+    assert_eq!(cpu.delay_slot, None);
+    check_dirty_cache_bytes(&mut machine, BYTE_COPY_SOURCE, &[0x80, 0xf1].repeat(6));
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(BYTE_COPY_SOURCE), 12),
+        Some(&BYTE_COPY_INPUT[..])
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_byte_copy_writes_a_distinct_cache_line() {
+    let mut machine = boot_byte_copy(BYTE_COPY_DESTINATION);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let finish = RunRequest {
+        stop_at: Some(BYTE_COPY_END),
+        ..budget(100)
+    };
+    let complete = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 60,
+    };
+    assert_eq!(machine.run_native(finish, &mut native), complete);
+    assert_eq!(reference.run(finish), complete);
+    let stats = native.stats();
+    assert!(stats.byte_reads > 0 && stats.byte_writes > 0, "{stats:?}");
+    assert_eq!(machine.observe_cpu().register(8), Some(0xab));
+    check_dirty_cache_bytes(&mut machine, BYTE_COPY_DESTINATION, &BYTE_COPY_INPUT[..10]);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(BYTE_COPY_DESTINATION), 10),
+        Some(&[0x55; 10][..])
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_byte_copy_falls_back_before_a_watched_store() {
+    let mut machine = boot_byte_copy(BYTE_COPY_DESTINATION);
+    let watched = BYTE_COPY_DESTINATION + 4;
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status &= !7;
+    cop0.watch_lo = watched | 1;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::WatchpointDelivered {
+            address: cached_address(watched),
+            access: Access::Store,
+        },
+        retired: 26, // four iterations, then LBU and ADDIU before SB faults
+    };
+    assert_eq!(machine.run_native(budget(100), &mut native), expected);
+    assert_eq!(reference.run(budget(100)), expected);
+    let stats = native.stats();
+    assert_eq!((stats.byte_reads, stats.byte_writes), (0, 0), "{stats:?}");
+    assert!(stats.data_guard > 0, "{stats:?}");
+    assert_eq!(machine.cop0.as_ref().unwrap().epc, BYTE_COPY_STORE);
+    assert_eq!(machine.observe_cpu().register(8), Some(0x54));
+    check_dirty_cache_bytes(
+        &mut machine,
+        BYTE_COPY_DESTINATION,
+        &[0x80, 0xf1, 0x32, 0x43, 0x55],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+const BYTE_FILL_START: u32 = 0x245c;
+const BYTE_FILL_BRANCH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 12);
+const BYTE_FILL_END: VirtualAddress = VirtualAddress(LOOP_PC.0 + 20);
+
+fn boot_byte_fill() -> Machine {
+    let mut machine = boot_payload_at(
+        &[
+            0x3c06_8000,                   // lui a2, 0x8000
+            0x34c6_0000 | BYTE_FILL_START, // ori a2, a2, destination
+            0x2408_00f4,                   // addiu t0, zero, 0xf4
+            0x240e_0008,                   // addiu t6, zero, 8
+            0x90c0_0000,                   // lbu zero, 0(a2) (warm the first line)
+            0x90c0_0004,                   // lbu zero, 4(a2) (warm the second line)
+            0,
+            0,
+            0x2508_0003, // loop: addiu t0, t0, 3
+            0xa0c8_0000, // sb t0, 0(a2)
+            0x25ce_ffff, // addiu t6, t6, -1
+            0x1dc0_fffc, // bgtz t6, loop
+            0x24c6_0001, // addiu a2, a2, 1 (also on fallthrough)
+            0,
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    for address in BYTE_FILL_START - 1..=BYTE_FILL_START + 8 {
+        machine
+            .record_test_write(PhysicalAddress(address), 0x55)
+            .unwrap();
+    }
+    assert_eq!(machine.run(budget(8)).retired, 8);
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    machine
+}
+
+#[test]
+fn native_byte_fill_crosses_a_cache_line_and_resumes_a_live_slot() {
+    let mut machine = boot_byte_fill();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let destination = cached_address(BYTE_FILL_START).0;
+
+    // Pay the cold instruction fetch and leave two bytes on this line.
+    let prefix = machine.run_native(budget(10), &mut native);
+    assert_eq!(prefix.retired, 10);
+    assert_eq!(reference.run(budget(10)), prefix);
+    let first = native.stats();
+    assert!(first.byte_writes > 0, "{first:?}");
+    assert_eq!(machine.observe_cpu().register(6), Some(destination + 2));
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    // Four further iterations, then the seventh branch before its slot.
+    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 24);
+    let event = RunRequest {
+        event_at: Some(at),
+        ..budget(100)
+    };
+    let stopped = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 24,
+    };
+    assert_eq!(machine.run_native(event, &mut native), stopped);
+    assert_eq!(reference.run(event), stopped);
+    let stats = native.stats();
+    assert_eq!(stats.byte_reads, 0, "{stats:?}");
+    assert!(stats.byte_writes >= first.byte_writes + 2, "{stats:?}");
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, VirtualAddress(BYTE_FILL_BRANCH.0 + 4));
+    assert_eq!(
+        cpu.delay_slot,
+        Some(DelaySlot {
+            branch_pc: BYTE_FILL_BRANCH,
+            resume_pc: LOOP_PC,
+        })
+    );
+    assert_eq!(cpu.register(6), Some(destination + 6));
+    assert_eq!(cpu.register(8), Some(0x109));
+    assert_eq!(cpu.register(14), Some(1));
+    check_dirty_cache_bytes(
+        &mut machine,
+        BYTE_FILL_START - 1,
+        &[0x55, 0xf7, 0xfa, 0xfd, 0x00, 0x03, 0x06, 0x09, 0x55, 0x55],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let finish = RunRequest {
+        stop_at: Some(BYTE_FILL_END),
+        ..budget(100)
+    };
+    let complete = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 6,
+    };
+    assert_eq!(machine.run_native(finish, &mut native), complete);
+    assert_eq!(reference.run(finish), complete);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, BYTE_FILL_END);
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.register(6), Some(destination + 8));
+    assert_eq!(cpu.register(8), Some(0x10c));
+    assert_eq!(cpu.register(14), Some(0));
+    let finished = native.stats();
+    assert_eq!(finished.byte_reads, 0, "{finished:?}");
+
+    check_dirty_cache_bytes(
+        &mut machine,
+        BYTE_FILL_START - 1,
+        &[0x55, 0xf7, 0xfa, 0xfd, 0x00, 0x03, 0x06, 0x09, 0x0c, 0x55],
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(BYTE_FILL_START - 1), 10),
+        Some(&[0x55; 10][..])
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_byte_fill_falls_back_before_a_watched_store() {
+    let mut machine = boot_byte_fill();
+    let watched = BYTE_FILL_START + 4;
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status &= !7;
+    cop0.watch_lo = watched | 1;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::WatchpointDelivered {
+            address: cached_address(watched),
+            access: Access::Store,
+        },
+        retired: 21, // four complete iterations and the next ADDIU before SB faults
+    };
+    assert_eq!(machine.run_native(budget(100), &mut native), expected);
+    assert_eq!(reference.run(budget(100)), expected);
+    let stats = native.stats();
+    assert_eq!((stats.byte_reads, stats.byte_writes), (0, 0), "{stats:?}");
+    assert!(stats.data_guard > 0, "{stats:?}");
+    assert_eq!(
+        machine.cop0.as_ref().unwrap().epc,
+        VirtualAddress(LOOP_PC.0 + 4)
+    );
+    assert_eq!(
+        machine.observe_cpu().register(6),
+        Some(cached_address(watched).0)
+    );
+    assert_eq!(machine.observe_cpu().register(8), Some(0x103));
+    check_dirty_cache_bytes(&mut machine, BYTE_FILL_START, &[0xf7, 0xfa, 0xfd, 0x00]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
 #[test]
 fn native_register_loop_commits_the_taken_forward_branch_slot_and_exact_prefix() {
     let machine = boot_payload(&[
@@ -375,9 +1155,113 @@ fn native_register_loop_commits_the_taken_forward_branch_slot_and_exact_prefix()
     assert_eq!(restored.state_digest(), reference.state_digest());
 }
 
+fn boot_terminal_likely_loop(backedge_slot: u32) -> Machine {
+    let mut machine = boot_payload(&[
+        0x2408_0000, // addiu t0, zero, 0 (iteration number)
+        0x2406_0008, // addiu a2, zero, 8 (forward exit threshold)
+        0x3c09_8000, // lui t1, 0x8000
+        0x3529_2000, // ori t1, t1, 0x2000
+        0x240b_0004, // addiu t3, zero, 4 (terminal threshold)
+        0xad2b_0000, // sw t3, 0(t1) (warm, dirty cache line)
+        0x240a_0000, // addiu t2, zero, 0 (forward slot effects)
+        0x240d_0000, // addiu t5, zero, 0 (backedge slot effects)
+        0x2508_0001, // loop: addiu t0, t0, 1
+        0x1106_0006, // beq t0, a2, forward_exit
+        0x254a_0007, // addiu t2, t2, 7
+        0x8d22_0000, // lw v0, 0(t1)
+        0x0102_602b, // sltu t4, t0, v0
+        0x5580_fffa, // bnel t4, zero, loop
+        backedge_slot,
+        0, // terminal fallthrough
+        0, // forward_exit
+    ]);
+    assert_eq!(machine.run(budget(7)).retired, 7);
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    assert_eq!(machine.observe_cpu().register(8), Some(1));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    machine
+}
+
+#[test]
+fn native_terminal_likely_loop_counts_annulled_and_forward_exit_prefixes() {
+    let machine = boot_terminal_likely_loop(0x25ad_000b); // addiu t5, t5, 11
+    let now = machine.observe_cpu().time;
+    // Each request observes its first backedge after the seven instructions
+    // at t0 = 2. The terminal exit annuls the BNEL slot at t0 = 4. The forward
+    // exit at t0 = 3 executes its own slot and skips the load and backedge.
+    for (forward, stop, retired, [native_retired, iterations, reads], [t0, t2, t4, t5]) in [
+        (
+            8,
+            VirtualAddress(LOOP_PC.0 + 28),
+            20,
+            [13, 1, 2],
+            [4, 28, 0, 33],
+        ),
+        (
+            3,
+            VirtualAddress(LOOP_PC.0 + 32),
+            10,
+            [3, 0, 0],
+            [3, 21, 1, 22],
+        ),
+    ] {
+        let mut generated = copy(&machine);
+        generated.cpu.gpr[6] = forward;
+        let mut reference = copy(&generated);
+        let mut native = NativeCpu::default();
+        let request = RunRequest {
+            stop_at: Some(stop),
+            ..budget(200)
+        };
+        let expected = RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired,
+        };
+        assert_eq!(generated.run_native(request, &mut native), expected);
+        assert_eq!(reference.run(request), expected);
+        let stats = native.stats();
+        assert_eq!(stats.entries, 1, "{stats:?}");
+        assert_eq!(stats.iterations, iterations, "{stats:?}");
+        assert_eq!(stats.side_exits, 1, "{stats:?}");
+        assert_eq!(stats.retired, native_retired, "{stats:?}");
+        assert_eq!(stats.reads, reads, "{stats:?}");
+        let cpu = generated.observe_cpu();
+        assert_eq!(cpu.pc, stop);
+        assert_eq!(cpu.time.ticks(), now.ticks() + retired);
+        assert_eq!(cpu.register(2), Some(4));
+        assert_eq!(cpu.register(8), Some(t0));
+        assert_eq!(cpu.register(10), Some(t2));
+        assert_eq!(cpu.register(12), Some(t4));
+        assert_eq!(cpu.register(13), Some(t5));
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(generated.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
+fn native_terminal_likely_loop_refuses_a_backedge_slot_that_changes_the_load_base() {
+    let mut machine = boot_terminal_likely_loop(0x2529_0001); // addiu t1, t1, 1
+    machine.cpu.gpr[9] -= 1; // undo the warming iteration's slot, keeping the load valid
+    let before = machine.state_digest();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 20),
+        resume_pc: LOOP_PC,
+    };
+    let mut native = NativeCpu::default();
+    assert_eq!(
+        machine.try_native_loop(&budget(40), 0, edge, &mut native),
+        None
+    );
+    let stats = native.stats();
+    assert_eq!(stats.unsupported_region, 1, "{stats:?}");
+    assert_eq!(stats.entries, 0, "{stats:?}");
+    assert_eq!(machine.state_digest(), before);
+}
+
 const ANNULLED_FINISH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 36);
 const ANNULLED_FORWARD_EXIT: VirtualAddress = VirtualAddress(LOOP_PC.0 + 44);
 const ANNULLED_REGISTER_SLOT: u32 = 0x24e7_0010; // addiu a3, a3, 16
+const ANNULLED_TRACKING_SLOT: u32 = 0x24e7_0001; // addiu a3, a3, 1
 
 fn boot_annulled_loop(leading_displacement: u32, slot: u32) -> Machine {
     let head = 0x50e8_0000 | leading_displacement;
@@ -414,10 +1298,11 @@ fn boot_annulled_loop(leading_displacement: u32, slot: u32) -> Machine {
 #[test]
 fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
     let register_slot = boot_annulled_loop(1, ANNULLED_REGISTER_SLOT);
+    let tracking_slot = boot_annulled_loop(1, ANNULLED_TRACKING_SLOT);
     let memory_slot = boot_annulled_loop(1, 0x8d27_0000); // lw a3, 0(t1)
-    // At shifts 2 and 3 the mask is nonzero on the eight-instruction backedge.
-    // The BEQL guard can commit its two-instruction register prefix. The BEQ
-    // guard commits three instructions, while the terminal BNEL exits in seven.
+    // At shifts 2 and 3 the backedge takes eight instructions. A forward BEQ
+    // prefix takes three and a terminal BNEL prefix takes seven. Each taken
+    // BEQL with a rejoining register slot adds one instruction to its route.
     for (
         label,
         machine,
@@ -444,7 +1329,7 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
             [3, 8],
             ANNULLED_FINISH,
             24,
-            [9, 1, 2, 0],
+            [16, 2, 1, 0],
             19,
             0,
         ),
@@ -454,7 +1339,7 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
             [4, 8],
             ANNULLED_FINISH,
             24,
-            [10, 1, 1, 0],
+            [16, 2, 1, 0],
             20,
             0,
         ),
@@ -477,6 +1362,26 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
             19,
             [11, 1, 1, 0],
             7,
+            8,
+        ),
+        (
+            "consecutive taken slots",
+            &tracking_slot,
+            [3, 8],
+            ANNULLED_FINISH,
+            25,
+            [17, 2, 1, 0],
+            5,
+            0,
+        ),
+        (
+            "forward after taken slots",
+            &tracking_slot,
+            [3, 4],
+            ANNULLED_FORWARD_EXIT,
+            21,
+            [13, 1, 1, 0],
+            5,
             8,
         ),
     ] {
@@ -526,6 +1431,83 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
         );
         assert_eq!(generated.state_digest(), ir.state_digest(), "{label}");
     }
+}
+
+#[test]
+fn native_rejoining_likely_slot_respects_the_observation_boundary() {
+    let mut machine = boot_annulled_loop(1, ANNULLED_TRACKING_SLOT);
+    machine.cpu.gpr[7] = 3;
+    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 24);
+    for (request, exit) in [
+        (budget(24), ExecutionExit::BudgetExhausted),
+        (
+            RunRequest {
+                event_at: Some(at),
+                ..budget(200)
+            },
+            ExecutionExit::EventDue { at },
+        ),
+    ] {
+        let mut generated = copy(&machine);
+        let mut reference = copy(&machine);
+        let mut ir = copy(&machine);
+        let mut native = NativeCpu::default();
+        let expected = RunReport { exit, retired: 24 };
+        assert_eq!(generated.run_native(request, &mut native), expected);
+        assert_eq!(reference.run(request), expected);
+        assert_eq!(ir.run_integer_ir(request).run, expected);
+        // Shift 2 retires eight instructions and shift 3 retires nine. Only
+        // seven more fit before the terminal BNEL at shift 4 would retire.
+        let stats = native.stats();
+        assert_eq!(stats.entries, 1);
+        assert_eq!(stats.iterations, 1);
+        assert_eq!(stats.side_exits, 0);
+        assert_eq!(stats.retired, 9);
+        assert_eq!(stats.reads, 1);
+        let cpu = generated.observe_cpu();
+        assert_eq!(cpu.pc, VirtualAddress(LOOP_PC.0 + 28));
+        assert_eq!(cpu.time, at);
+        assert_eq!(cpu.register(7), Some(5));
+        assert_eq!(cpu.register(12), Some(0));
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(generated.state_digest(), reference.state_digest());
+        assert_eq!(generated.state_digest(), ir.state_digest());
+    }
+}
+
+#[test]
+fn native_likely_slot_that_changes_the_cached_load_base_exits() {
+    let mut generated = boot_annulled_loop(1, 0x2529_0001); // addiu t1, t1, 1
+    generated.cpu.gpr[7] = 3;
+    let now = generated.observe_cpu().time.ticks();
+    let mut reference = copy(&generated);
+    let mut ir = copy(&generated);
+    let mut native = NativeCpu::default();
+    let request = budget(200);
+    let expected = RunReport {
+        exit: ExecutionExit::AddressErrorDelivered {
+            address: VirtualAddress(0xffff_ffff_8000_2001),
+            access: Access::Load,
+        },
+        retired: 12, // eight at shift 2, then four before the misaligned load
+    };
+    assert_eq!(generated.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(ir.run_integer_ir(request).run, expected);
+    let stats = native.stats();
+    assert_eq!(stats.entries, 1);
+    assert_eq!(stats.side_exits, 1);
+    assert_eq!(stats.retired, 2);
+    assert_eq!(stats.reads, 0);
+    let cpu = generated.observe_cpu();
+    assert_eq!(cpu.time.ticks(), now + 12);
+    assert_eq!(cpu.register(9), Some(0xffff_ffff_8000_2001));
+    assert_eq!(
+        generated.cop0.as_ref().unwrap().epc,
+        VirtualAddress(LOOP_PC.0 + 16)
+    );
+    assert_eq!(generated.state_digest(), reference.state_digest());
+    assert_eq!(generated.state_digest(), ir.state_digest());
 }
 
 #[test]
@@ -867,6 +1849,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
     const THIRD_COLLISION: VirtualAddress = VirtualAddress(SECOND.0 + 256);
     const THIRD: VirtualAddress = VirtualAddress(LOOP_PC.0 + 64);
     const FOURTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 96);
+    const FIFTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
     let mut payload = [0; 83];
     payload[8..11].copy_from_slice(&[
         0x256b_0003, // addiu t3, t3, 3
@@ -881,7 +1864,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
     payload.copy_within(8..11, 16);
     payload.copy_within(40..43, 48);
     payload.copy_within(40..43, 80);
-    for index in [24, 32] {
+    for index in [12, 24, 32] {
         payload.copy_within(8..11, index);
         payload.copy_within(40..43, index + 32);
     }
@@ -901,11 +1884,13 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
         (VirtualAddress(THIRD.0 + 128), None, 25, 3),
         (FOURTH, None, 15, 4),
         (VirtualAddress(FOURTH.0 + 128), None, 25, 4),
-        (SECOND, None, 15, 4),
-        (THIRD_COLLISION, None, 25, 4),
-        (LOOP_PC, None, 15, 4),
-        (COLLIDING_PC, None, 25, 4),
-        (LOOP_PC, Some(11), 55, 5),
+        (FIFTH, None, 15, 5),
+        (VirtualAddress(FIFTH.0 + 128), None, 25, 5),
+        (SECOND, None, 15, 5),
+        (THIRD_COLLISION, None, 25, 5),
+        (LOOP_PC, None, 15, 5),
+        (COLLIDING_PC, None, 25, 5),
+        (LOOP_PC, Some(11), 55, 6),
     ] {
         for state in [&mut machine, &mut reference] {
             if let Some(immediate) = replacement {
@@ -937,7 +1922,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
         check_prefix(&machine, finish, u64::MAX, word);
         assert_eq!(machine.state_digest(), reference.state_digest());
         let stats = native.stats();
-        let compiled = [LOOP_PC, SECOND, THIRD, FOURTH].contains(&pc);
+        let compiled = [LOOP_PC, SECOND, THIRD, FOURTH, FIFTH].contains(&pc);
         assert_eq!(stats.entries > before.entries, compiled, "{stats:?}");
         assert_eq!(stats.retired > before.retired, compiled, "{stats:?}");
         assert_eq!(
@@ -1089,6 +2074,64 @@ fn native_loop_delivers_timer_interrupt_at_the_first_eligible_instruction_bounda
 }
 
 #[test]
+fn native_loop_delivers_vi_interrupt_at_the_scheduled_line_boundary() {
+    const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
+    // The first line is due after 2,048 video clocks in the cartridge timing
+    // model. At 48,681,818 Hz, that is tick 3,944 of the 93,750,000 Hz CPU.
+    const FIRST_LINE: u64 = 3_944;
+    let program: Vec<_> = [
+        0x2442_0001, // addiu v0, v0, 1
+        0x1440_fffe, // bne v0, zero, ENTRY
+        0x2463_0002, // addiu v1, v1, 2 (delay slot)
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut machine =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), ENTRY, &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+    assert_eq!(machine.run(budget(3)).retired, 3); // Warm the instruction line.
+
+    // The line arrives on the eighteenth delay slot, before the next loop head.
+    machine.cpu.time = GuestTime::from_ticks(FIRST_LINE - 54);
+    let mut vi = crate::vi::Vi::cartridge(false);
+    vi.write(0, 2); // Enable VI.
+    vi.write(3, 2); // Interrupt on line 1.
+    vi.write(6, 525); // Progressive NTSC field.
+    vi.write(8, 3093); // Line 1 lasts 3,093 video clocks.
+    machine.vi = Some(vi);
+    let mi = machine.mi.get_or_insert_with(Default::default);
+    assert!(mi.write_word(PhysicalAddress(0x0430_000c), 0x0080)); // Unmask VI.
+    machine.cop0.as_mut().unwrap().status = 0x0401; // IE and IM2.
+
+    let mut ir = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::InterruptDelivered,
+        retired: 54,
+    };
+    assert_eq!(machine.run_native(budget(200), &mut native), expected);
+    assert_eq!(ir.run_integer_ir(budget(200)).run, expected);
+    assert!(native.stats().retired > 0, "{:?}", native.stats());
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time.ticks(), FIRST_LINE);
+    assert_eq!(cpu.pc, VirtualAddress(0xffff_ffff_8000_0180));
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.register(2), Some(19));
+    assert_eq!(cpu.register(3), Some(38));
+    let vi = machine.vi.as_ref().unwrap();
+    assert_eq!(vi.read(4), 2);
+    assert!(vi.interrupt_pending());
+    let cop0 = machine.cop0.as_ref().unwrap();
+    assert_eq!(cop0.epc, ENTRY);
+    assert_eq!(
+        cop0.cause(machine.rcp_interrupt_requested()) & 0x8000_047c,
+        0x0400
+    );
+    assert_eq!(machine.state_digest(), ir.state_digest());
+}
+
+#[test]
 fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
     let mut machine = boot_loop();
     machine.cop0.as_mut().unwrap().status &= !1; // IE
@@ -1223,6 +2266,69 @@ fn boot_mapped_loop() -> Machine {
     machine.cpu.pc = MAPPED_LOOP;
     machine.cpu.gpr[8] = MAPPED_DATA.0;
     machine
+}
+
+#[test]
+fn native_mapped_caller_checks_both_pages_at_the_delay_slot() {
+    const START: VirtualAddress = VirtualAddress(0x0040_0ff8);
+    const SLOT: VirtualAddress = VirtualAddress(0x0040_1000);
+    const ODD_PFN: u32 = 3;
+    let mut machine = boot_loop();
+    map_cached_page(&mut machine, 0, 0x0040_0000, 0, MAPPED_ASID, false);
+    let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+    assert!(tlb.write_word(3, u64::from((ODD_PFN << 6) | 0x1a)));
+    assert!(tlb.execute(TlbOperation::WriteIndexed));
+
+    let cache = machine.icache.as_mut().unwrap();
+    let mut even_line = [0; 32];
+    even_line[24..28].copy_from_slice(&0x256b_0003u32.to_be_bytes()); // addiu t3, t3, 3
+    even_line[28..32].copy_from_slice(&0x1520_fffeu32.to_be_bytes()); // bne t1, zero, START
+    cache.fill(START, PhysicalAddress(0x0ff8), even_line);
+    let mut odd_line = [0; 32];
+    odd_line[..4].copy_from_slice(&0x2529_ffffu32.to_be_bytes()); // addiu t1, t1, -1
+    cache.fill(SLOT, PhysicalAddress(ODD_PFN << 12), odd_line);
+    machine.cpu.pc = START;
+    machine.cpu.gpr[9] = 4;
+    machine.cpu.gpr[11] = 0;
+
+    let warm = machine.snapshot();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let finish = VirtualAddress(SLOT.0 + 4);
+    let request = RunRequest {
+        stop_at: Some(finish),
+        ..budget(40)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 15, // five iterations, including the final untaken branch and slot
+    };
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    check_prefix(&machine, finish, u64::MAX, 15);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let before = native.stats();
+    assert!(before.retired > 0, "{before:?}");
+
+    machine.restore(&warm);
+    machine
+        .icache
+        .as_mut()
+        .unwrap()
+        .write_indexed_tag(SLOT, 1, true); // valid contiguous-page tag, stale for this mapping
+    let before_miss = machine.state_digest();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(SLOT.0 - 4),
+        resume_pc: START,
+    };
+    assert_eq!(
+        machine.try_native_loop(&request, 0, edge, &mut native),
+        None
+    );
+    let after = native.stats();
+    assert_eq!(after.instruction_view, before.instruction_view + 1);
+    assert_eq!(after.entries, before.entries);
+    assert_eq!(machine.state_digest(), before_miss);
 }
 
 #[test]

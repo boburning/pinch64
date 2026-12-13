@@ -283,6 +283,34 @@ readbacks. The objective is total submission, wait, copy and observation cost.
 | **N64Recomp/N64ModernRuntime/RSPRecomp** use known function/overlay structure and host services; configured static RSP handling simplifies DMA/status. **RT64** separates native RAM effects from enhanced/interpolated presentation. The [pinned comparison below](#recompilation-and-native-ports) records these assumptions and their history. | **Reaffirm** D29/D30. Use symbols and control-flow recovery for diagnosis/preparation; prove an equivalent routine or service can return to ordinary execution at each exposed boundary. Full decompilation is unnecessary, but recognized code is not proof of an equivalent replacement. Defer a separate port runtime and dual authoritative renderers. |
 | **Mupen64Plus-Next** fixed EGL integration by using the frontend-owned current display rather than opening another default display. **simple64X** continues a Windows/Mupen-derived product branch; **Joey64** has the existing pinned Android automation audit. [EGL repair](https://github.com/libretro/mupen64plus-libretro-nx/commit/8623e490a8773fcb6c10f424cebbdb0ac44e88ea) · [simple64X](https://github.com/GamesExObscura/simple64X/tree/59673bdcea962732c981fb8610c65ffe224554e9) · [Joey64](JOEY64_RESEARCH.md) | **Retain** frontend ownership, current SDL/Qt services and shared machine policy. Compare exact recovery/input/package journeys, not marketing feature parity. No new settings database or plugin/backend selection layer is justified. |
 
+### PPSSPP 2.0 applicability
+
+The [December 9 release](https://www.ppsspp.org/news/release-2.0/) is useful prior
+art, with different hardware and product boundaries. PSP's 32-bit Allegrex CPU
+includes a VFPU and has no MMU; its [GE is fixed-function](https://www.ppsspp.org/docs/psp-hardware/gpu/ge-overview/).
+N64 execution includes VR4300 translation/cache visibility, arbitrary RSP
+microcode and RDP/VI observations. PPSSPP's existing HLE operating-system boundary
+also differs from Pinch64's shared guest machine and optional native equivalents.
+[Allegrex](https://www.ppsspp.org/docs/psp-hardware/cpu/allegrex-overview/) ·
+[PPSSPP boundary](https://www.ppsspp.org/docs/development/getting-started/) ·
+[N64 execution resources](https://ultra64.ca/files/documentation/online-manuals/man-v5-2/allman52/pro-man/pro04/04-02.htm) ·
+[N64 linked kernel](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro06/06-01.html)
+
+| Lesson and source | Applicable disposition |
+| --- | --- |
+| Generated [CPU equivalence comparisons](https://github.com/hrydgard/ppsspp/pull/22551), with [documented limits](https://github.com/hrydgard/ppsspp/blob/v2.0/docs/cpu-equivalence.md) | **Evaluate narrowly** under M3-02/#2 and M5-01/#38. Vary an already-supported native family, prove generated execution and observe relevant intermediate boundaries. Reuse current fixtures and independent expectations; backend agreement alone cannot validate N64 timing. No general CPU/RSP fuzzing or second hardware-oracle initiative. |
+| [Background save work](https://github.com/hrydgard/ppsspp/pull/22667) and its [follow-up](https://github.com/hrydgard/ppsspp/pull/22668) | **Measure first** under M4-03/#36 and M4-04/#11 with Qt #370. Distinguish small ordinary saves from snapshots and capture from encoding/storage. Add bounded host work only for measured stalls, preserving ordered durable commits and restored-session identity. Libretro retains its own frontend contract. |
+| Shared IR and metadata outside guest bytes; [compile-cost attribution](https://github.com/hrydgard/ppsspp/pull/23035) | **Reaffirm** existing CPU/RSP separation, Cranelift and code-lifetime owners. Prioritize the measured whole-session bottleneck. E12/E14 cache/preparation remains conditional; equal restored RAM alone does not establish instruction-view, mapping, mode, contract or link validity. No compiler migration or new shadow-map project. |
+| [Selective LLE of original media modules above HLE codecs](https://www.ppsspp.org/docs/development/ppsspp-internals/media-engine/) | **Retain E17/E18's own experiments**, including their early executable entry points. Reintroducing PSP modules above an existing HLE boundary does not prove benefit from replacing an N64 statically linked service with host behavior. Recognition still needs independently qualified effects and ordinary continuation. No firmware/HLE expansion follows from this release. |
+| [Qt removal](https://github.com/hrydgard/ppsspp/pull/22053), [GE tessellation](https://github.com/hrydgard/ppsspp/pull/21844) and [skinning changes](https://github.com/hrydgard/ppsspp/pull/21921) | **Keep the current product and graphics strategy.** Pinch64's Qt player, SDL diagnostic and libretro adapter have distinct consumers. Moving hardwired PSP GE work between host CPU/GPU does not select an implementation for arbitrary RSP code or compute-based RDP. Reuse paraLLEl-RDP's replay/conformance tools plus whole-machine observations; a different GPU API needs Pinch64-specific evidence. |
+| [Low-latency pacing](https://github.com/hrydgard/ppsspp/pull/23026), [headless tools](https://github.com/hrydgard/ppsspp/pull/22975) and [oracle-led VFPU research](https://www.ppsspp.org/news/vfpu-math-re/) | **Use existing owners and methods.** M4-04 preserves guest AI DMA/PCM/event timing while reducing avoidable host delay; upstream sleep/buffer numbers are not targets. #454/#38/#41 package useful existing diagnostics when a consumer needs them. Hardware-derived expectations and scoped host qualification already apply; no new debugger, governance layer or required device matrix. |
+| [Cheat management](https://github.com/hrydgard/ppsspp/pull/21682), [save export](https://github.com/hrydgard/ppsspp/pull/23040) and [named states](https://github.com/hrydgard/ppsspp/pull/22290) | **Reuse product scope.** M6-25 owns N64 cheat semantics, revision identity and invalidation before optional catalog breadth. M4-03 and the Qt journey own safe progress export and state usability; the player already exposes Copy saves. Auto/navigation and compressed loading keep their current owners. These lessons do not add another settings inventory or expand beta scope. |
+
+The [follow-through plan](IMPLEMENTATION_PLAN.md#comparative-engineering-follow-through)
+and [testing requirements](TESTING.md#bounded-generated-native-comparison) own the
+two refinements. Neither is an implementation or performance claim, and neither
+reopens repaired restore defects or previously rejected optimization experiments.
+
 ### Independence, coverage and remaining uncertainty
 
 Gopher64's maintainer explicitly describes the CPU/cache implementation as

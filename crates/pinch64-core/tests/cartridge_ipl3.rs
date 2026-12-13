@@ -629,12 +629,32 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
         0x8dcb_0018, // poll SI_STATUS before read issue
         0x316b_0003,
         0x1560_fffd,
-        0,
+        0x340b_0000 | POLL, // delay slot restores the frame address
     ];
+    payload.extend([
+        0xadc0_0018, // acknowledge upload so the next IRQ belongs to RD64B
+        0xadcb_0000, // reset SI_DRAM_ADDR for an in-place reply
+        0x3c0a_a000, // t2 = uncached RDRAM
+    ]);
     let poll_issue = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
     payload.push(0xadcf_0004); // SI RD64B samples held controller state
     let poll_pending = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
     payload.extend([
+        0,
+        0x8dd2_0018,              // s2 = SI_STATUS after the old two-tick read deadline
+        0x9153_0000 | (POLL + 3), // lbu s3, first button byte
+        0x1260_fffe,              // wait for the first changed beat
+        0,
+        0x8d54_0000 | (POLL + 60), // lw s4, last word (still configure)
+        0x8dd5_0018,               // s5 = SI_STATUS during publication
+        0x8dd6_0000,               // s6 = SI_DRAM_ADDR
+    ]);
+    let split = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
+    payload.extend([
+        0x8dcb_0018, // wait for the reply before SP DMA reads it
+        0x316b_0003,
+        0x1560_fffd,
+        0,
         0x3c08_a404, // t0 = SP registers, after SI publishes the response
         0x3c09_a408, // t1 = SP PC register
         0xad20_0000, // install IMEM entry 0 while the RSP is halted
@@ -738,7 +758,24 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
             x: -7,
             y: 34,
         }));
-        let started = run(candidate, Some(rsp_started), 1_024);
+        let observed = run(candidate, Some(split), 90_000);
+        assert_eq!(observed.exit, ExecutionExit::ReachedPc, "{observed:?}");
+        let cpu = candidate.observe_cpu();
+        assert_eq!(cpu.register(19), Some(0x85));
+        assert_eq!(cpu.register(20), Some(1));
+        assert_eq!(cpu.register(21), Some(1));
+        assert_eq!(cpu.register(22), Some(u64::from(POLL + 8)));
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        let started = run(candidate, Some(rsp_started), 90_000);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(POLL + 60), 4),
+            Some(&[0; 4][..])
+        );
+        assert_eq!(candidate.observe_cpu().register(18).unwrap() & 1, 1);
         assert_eq!(started.exit, ExecutionExit::ReachedPc, "{started:?}");
         assert_eq!(candidate.last_controller_sample(), Some(sampled_at));
         assert_eq!(
@@ -1869,7 +1906,8 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
     let after_activation = VirtualAddress(SEGMENT + 4 * payload.len() as u64);
     // This countdown aligns DPC_END with the first active image at tick 4,057,100.
     payload.extend([
-        0x340d_caa8, // ori t5, zero, 51,880
+        0x340d_c5cd, // ori t5, zero, 50,637
+        0,           // one extra tick between two-tick countdown lengths
         0x15a0_ffff, // delay: bne t5, zero, delay
         0x25ad_ffff, // addiu t5, t5, -1 (delay slot)
         0x340c_0005, // CLR_HALT | CLR_BROKE
@@ -2269,4 +2307,744 @@ fn an_rdp_host_resyncs_everything_until_the_ipl3_maps_rdram_in_order() {
     }
     assert!(identity_after.is_some(), "IPL3 maps RDRAM in order");
     assert!(machine.take_rdram_writes_for_rdp().is_some());
+}
+
+#[test]
+fn production_ipl3_reads_si_response_from_completed_upload_cursor() {
+    // Accu64 #545 and #546 observe the last burst address after WR64B.
+    let wait = [
+        0x8d0b_0018, // lw t3, SI_STATUS
+        0x316b_0001, // andi t3, t3, DMA_BUSY
+        0x1560_fffd,
+        0,
+    ];
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_1fc0,
+        0x3529_07c0, // PIF RAM
+        0x340a_2500, // packet
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+    ];
+    words.extend(wait);
+    words.extend([
+        0x8d10_0000, // s0: completed upload cursor
+        0xad00_0018, // ACK
+        0x8d11_0018, // s1: status after ACK
+        0x8d12_0000, // s2: cursor after ACK
+        0xad09_0004, // RD64B without another SI_DRAM_ADDR
+    ]);
+    words.extend(wait);
+    words.extend([
+        0x8d13_0000, // s3: completed read cursor
+        0x8d14_0018, // s4: completed read status
+    ]);
+    let end = VirtualAddress(0xffff_ffff_8000_2400 + 4 * words.len() as u64);
+    let mut packet = [0x1234_5678u32; 16];
+    packet[0] = 0xfe00_0000; // End-of-frame before any channel request.
+    packet[15] = 1; // Configure Joybus.
+    words.resize(0x100 / 4, 0);
+    words.extend(packet);
+    words.resize(0x180 / 4, 0xa5a5_a5a5);
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let report = machine.run(RunRequest {
+        stop_at: Some(end),
+        event_at: None,
+        instruction_budget: 2_000_000,
+    });
+    assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(16), Some(0x2538));
+    assert_eq!(cpu.register(17), Some(0));
+    assert_eq!(cpu.register(18), Some(0x2538));
+    assert_eq!(cpu.register(19), Some(0x2570));
+    assert_eq!(cpu.register(20), Some(0x1000));
+
+    let packet = packet.map(u32::to_be_bytes).concat();
+    let mut expected = [0xa5; 128];
+    expected[..56].copy_from_slice(&packet[..56]);
+    expected[56..120].copy_from_slice(&packet);
+    expected[119] = 0; // PIF clears the configure flag.
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x2500), expected.len()),
+        Some(expected.as_slice())
+    );
+}
+
+#[test]
+fn production_ipl3_keeps_the_first_si_read_on_busy_retarget_and_retrigger() {
+    // Accu64 #503 and #506. A fresh no-wire packet, two rejected writes
+    // and then another read using the retained last-burst address.
+    let wait = [
+        0x8d0b_0018, // lw t3, SI_STATUS
+        0x316b_0001, // andi t3, t3, DMA_BUSY
+        0x1560_fffd,
+        0,
+    ];
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_1fc0,
+        0x3529_07c0, // PIF RAM
+        0x340a_2500, // packet
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+    ];
+    words.extend(wait);
+    words.extend([
+        0xad00_0018, // ACK
+        0x340a_2600, // destination A
+        0xad0a_0000,
+        0xad09_0004, // RD64B
+        0x340a_2700, // destination B
+        0xad0a_0000, // attempt retarget
+        0xad09_0004, // attempt duplicate
+        0x8d10_0018, // s0: busy and error
+    ]);
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    let pending = pc(words.len());
+    words.extend(wait);
+    words.extend([
+        0x8d11_0000, // s1: retained cursor
+        0x8d12_0018, // s2: interrupt and error
+        0xad00_0018,
+        0x8d13_0018, // s3: error survives ACK
+        0xad09_0004, // RD64B without another SI_DRAM_ADDR
+    ]);
+    words.extend(wait);
+    words.extend([0x8d14_0000, 0x8d15_0018]);
+    let end = pc(words.len());
+    words.resize(0x100 / 4, 0);
+    words.push(0xfe00_0000);
+    words.extend([0x1234_5678; 14]);
+    words.push(1);
+    words.resize(0x340 / 4, 0xa5a5_a5a5);
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let run_to = |machine: &mut Machine, pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+    run_to(&mut machine, pending);
+    assert_eq!(machine.observe_cpu().register(16), Some(9));
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for current in [&mut machine, &mut replay] {
+        run_to(current, end);
+        for (r, expected) in [
+            (17, 0x2638),
+            (18, 0x1008),
+            (19, 8),
+            (20, 0x2670),
+            (21, 0x1008),
+        ] {
+            assert_eq!(current.observe_cpu().register(r), Some(expected));
+        }
+        let mut expected = [0xa5; 0x140];
+        for start in [0, 56] {
+            expected[start..start + 60]
+                .copy_from_slice(current.observe_bytes(PhysicalAddress(0x2500), 60).unwrap());
+            expected[start + 60..start + 64].fill(0);
+        }
+        assert_eq!(
+            current.observe_bytes(PhysicalAddress(0x2600), expected.len()),
+            Some(&expected[..])
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn production_ipl3_rejects_wr64b_during_timed_si_read() {
+    assert_busy_si_upload_is_rejected(0x04);
+}
+
+#[test]
+fn production_ipl3_rejects_wr64b_during_timed_si_upload() {
+    assert_busy_si_upload_is_rejected(0x10);
+}
+
+fn assert_busy_si_upload_is_rejected(active_strobe: u32) {
+    // Configure a no-wire frame, then issue a supported WR64B while only the
+    // first strobe owns SI. There is no busy address write to set DMA_ERROR.
+    let wait = [
+        0x8d0b_0018, // lw t3, SI_STATUS
+        0x316b_0001, // andi t3, t3, DMA_BUSY
+        0x1560_fffd,
+        0,
+    ];
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_1fc0,
+        0x3529_07c0, // PIF RAM
+        0x3c0c_a000, // uncached RDRAM
+        0x340a_2500, // initial frame
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+    ];
+    words.extend(wait);
+    words.extend([
+        0xad00_0018, // ACK setup upload
+        0x340a_2600, // active DMA's RDRAM frame
+        0xad0a_0000,
+        0xad09_0000 | active_strobe,
+        0x8d10_0018, // s0: busy before contention
+        0xad80_2604, // edit the RDRAM marker while the first DMA is busy
+        0xad09_0010, // attempt WR64B
+        0x8d11_0018, // s1: busy and error
+        0x8d12_0000, // s2: active address
+    ]);
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    let pending = pc(words.len());
+    words.extend(wait);
+    words.extend([
+        0x8d13_0000, // s3: completed cursor
+        0x8d14_0018, // s4: interrupt and error
+        0xad00_0018, // ACK first transfer
+        0x8d15_0018, // s5: error survives ACK
+        0x340a_2700, // continuation readback destination
+        0xad0a_0000,
+        0xad09_0004, // RD64B
+    ]);
+    words.extend(wait);
+    words.push(0x8d16_0018); // s6: continuation interrupt and error
+    let end = pc(words.len());
+
+    let mut original = [0x1234_5678u32; 16];
+    original[0] = 0xfe00_0000; // End-of-frame before any channel request.
+    original[15] = 1; // Configure Joybus.
+    let mut upload = original;
+    upload[1] = 0x8765_4321;
+    words.resize(0x100 / 4, 0);
+    words.extend(original);
+    words.resize(0x200 / 4, 0xa5a5_a5a5);
+    words.extend(upload);
+    words.resize(0x340 / 4, 0xa5a5_a5a5);
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let run_to = |machine: &mut Machine, pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+    run_to(&mut machine, pending);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(16), Some(1));
+    assert_eq!(cpu.register(17), Some(9));
+    assert_eq!(cpu.register(18), Some(0x2600));
+    assert_eq!(machine.observe_word(PhysicalAddress(0x2604)), Some(0));
+
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    run_to(&mut replay, end);
+    run_to(&mut machine, end);
+    assert_eq!(machine.state_digest(), replay.state_digest());
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(19), Some(0x2638));
+    assert_eq!(cpu.register(20), Some(0x1008));
+    assert_eq!(cpu.register(21), Some(8));
+    assert_eq!(cpu.register(22), Some(0x1008));
+
+    let reading = active_strobe == 0x04;
+    let mut reply = if reading { original } else { upload };
+    reply[15] = 0; // The PIF clears the configure flag.
+    let reply = reply.map(u32::to_be_bytes).concat();
+    let mut edited = upload;
+    edited[1] = 0;
+    let edited = edited.map(u32::to_be_bytes).concat();
+    let active_buffer = if reading { &reply } else { &edited };
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x2600), 64),
+        Some(active_buffer.as_slice())
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x2700), 64),
+        Some(reply.as_slice())
+    );
+}
+
+#[test]
+fn production_ipl3_keeps_the_first_eeprom_read_on_busy_retarget_and_retrigger() {
+    const FRAME: u32 = 0x2500;
+    const FIRST: u32 = 0x2600;
+    const ALTERNATE: u32 = 0x2700;
+    const RECORD: [u8; 8] = [0x81, 0x29, 0xa3, 0x46, 0xac, 0xe0, 0x7b, 0x12];
+
+    // Exercise the Accu64 #503/#506 busy-read contract with an isolated
+    // EEPROM READ (Joybus rev. 5942), using block 63 of the 4 Kibit save.
+    let wait = [
+        0x8d0b_0018, // lw t3, SI_STATUS
+        0x316b_0001, // andi t3, t3, DMA_BUSY
+        0x1560_fffd,
+        0,
+    ];
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_1fc0,
+        0x3529_07c0, // PIF RAM
+        0x340a_0000 | FRAME,
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+    ];
+    words.extend(wait);
+    words.extend([
+        0xad00_0018, // ACK upload
+        0x340a_0000 | FIRST,
+        0xad0a_0000,
+        0xad09_0004, // RD64B
+        0x8d10_0018, // s0: busy before contention
+        0x340a_0000 | ALTERNATE,
+        0xad0a_0000, // attempt retarget
+        0xad09_0004, // attempt duplicate
+        0x8d11_0018, // s1: busy and error
+        0x8d12_0000, // s2: original destination still selected
+    ]);
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    let pending = pc(words.len());
+    words.extend(wait);
+    words.extend([
+        0x8d13_0018, // s3: interrupt and error
+        0xad00_0018, // ACK reply
+        0x8d14_0018, // s4: error survives ACK
+    ]);
+    let end = pc(words.len());
+
+    let mut frame = [0; 64];
+    frame[4..8].copy_from_slice(&[2, 8, 4, 63]);
+    frame[8..16].fill(0x55);
+    frame[16] = 0xfe;
+    frame[63] = 1;
+    words.resize(((FRAME - 0x2400) / 4) as usize, 0);
+    let (packet_words, _) = frame.as_chunks::<4>();
+    words.extend(packet_words.iter().copied().map(u32::from_be_bytes));
+    words.resize(((ALTERNATE + 64 - 0x2400) / 4) as usize, 0xa5a5_a5a5);
+    let mut rom = production_ipl3_rom(&words);
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x10]);
+    let image = CartridgeImage::from_bytes(rom).unwrap();
+    let mut save = vec![0xff; 512];
+    save[504..].copy_from_slice(&RECORD);
+    let mut machine =
+        Machine::start_cartridge_ipl3_with_save(image, save.into_boxed_slice()).unwrap();
+
+    let run_to = |machine: &mut Machine, pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+    run_to(&mut machine, pending);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(16), Some(1));
+    assert_eq!(cpu.register(17), Some(9));
+    assert_eq!(cpu.register(18), Some(u64::from(FIRST)));
+    let untouched = [0xa5; 64];
+    for destination in [FIRST, ALTERNATE] {
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(destination), 64),
+            Some(untouched.as_slice())
+        );
+    }
+
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    frame[8..16].copy_from_slice(&RECORD);
+    frame[63] = 0;
+    for current in [&mut machine, &mut replay] {
+        run_to(current, end);
+        let cpu = current.observe_cpu();
+        assert_eq!(cpu.register(19), Some(0x1008));
+        assert_eq!(cpu.register(20), Some(8));
+        assert_eq!(
+            current.observe_bytes(PhysicalAddress(FIRST), 64),
+            Some(frame.as_slice())
+        );
+        assert_eq!(
+            current.observe_bytes(PhysicalAddress(ALTERNATE), 64),
+            Some(untouched.as_slice())
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn production_ipl3_keeps_a_posted_pif_store_busy_and_orders_the_load() {
+    // Accu64 direct store controls: an adjacent store loses, immediate
+    // STATUS observes both busy bits and an ordered LW sees the first tag.
+    let words = [
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_bfc0,
+        0x3529_07c0, // PIF RAM
+        0x340a_1357,
+        0x340b_2468,
+        0xad00_0018, // ACK
+        0xad2a_0000, // post first tag
+        0xad2b_0000, // adjacent write must not replace it
+        0x8d10_0018, // s0 = SI_STATUS
+        0x8d31_0000, // s1 = PIF word
+        0x8d12_0018, // s2 = SI_STATUS after LW
+        0xad00_0018, // ACK
+        0xad2b_0000, // word now available
+        0x8d33_0000, // s3 = PIF word
+        0x8d14_0018, // s4 = SI_STATUS
+        0x0000_000d,
+    ];
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let run_to = |machine: &mut Machine, index: u64| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(0xffff_ffff_8000_2400 + 4 * index)),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+    run_to(&mut machine, 10);
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&machine.snapshot());
+    for current in [&mut machine, &mut restored] {
+        run_to(current, 16);
+        let cpu = current.observe_cpu();
+        assert_eq!(cpu.register(17), Some(0x1357));
+        assert_eq!(cpu.register(16), Some(3));
+        assert_eq!(cpu.register(18), Some(0x1000));
+        assert_eq!(cpu.register(19), Some(0x2468));
+        assert_eq!(cpu.register(20), Some(0x1000));
+    }
+    assert_eq!(machine.state_digest(), restored.state_digest());
+}
+
+#[test]
+fn production_ipl3_pif_load_waits_after_the_posted_store_goes_idle() {
+    // Accu64's posted PIF data-read aperture puts the nominal read opening
+    // at 2,048 Count after WR4B, with a settled 1,000 Count LW after it.
+    const RETURN_TICKS: u64 = (2_048 + 1_000) * 2;
+    const TAG: u32 = 0x1234_5678;
+    let words = [
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c0c_a430, // MI
+        0xad00_0018, // ACK
+        0x3c09_bfc0,
+        0x3529_07c0, // PIF RAM
+        0x3c0a_0000 | (TAG >> 16),
+        0x354a_0000 | (TAG & 0xffff),
+        0x340b_06c9, // countdown of 1,738 branch and delay-slot pairs
+        0,           // finish warming the WR4B and LW instruction line
+        0xad2a_0000, // WR4B
+        0x1560_ffff, // bnez t3, countdown
+        0x256b_ffff, // addiu t3,t3,-1
+        0x8d10_0018, // s0 = SI_STATUS before LW
+        0x8d91_0008, // s1 = MI_INTR before LW
+        0x8d32_0000, // s2 = PIF word
+        0x8d13_0018, // s3 = SI_STATUS after LW
+        0x0000_000d,
+    ];
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let run_to = |machine: &mut Machine, index: u64| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(0xffff_ffff_8000_2400 + 4 * index)),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+
+    run_to(&mut machine, 10);
+    let store_issue = machine.observe_cpu().time.ticks();
+    run_to(&mut machine, 15);
+    let before_load = machine.observe_cpu();
+    assert!((2_200..4_096).contains(&(before_load.time.ticks() - store_issue)));
+    assert_eq!(before_load.register(16), Some(0x1000)); // both busy bits clear, SI IRQ set
+    assert_eq!(before_load.register(17).unwrap() & 2, 2); // MI.SI asserted
+
+    let checkpoint =
+        pinch64_core::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&checkpoint);
+    for current in [&mut machine, &mut restored] {
+        run_to(current, 16);
+        // LW issue is one tick before retirement, at the observed
+        // +1,795..1,797 Count opening (two CPU ticks per Count).
+        assert_eq!(current.observe_cpu().time.ticks(), store_issue + 3593 + 1);
+        run_to(current, 17);
+        let cpu = current.observe_cpu();
+        assert_eq!(cpu.register(18), Some(u64::from(TAG)));
+        assert_eq!(cpu.register(19), Some(0x1000));
+        // The status instruction issues at the LW return and retires one tick later.
+        assert_eq!(cpu.time.ticks(), store_issue + RETURN_TICKS + 1);
+    }
+    assert_eq!(machine.state_digest(), restored.state_digest());
+}
+
+#[test]
+fn production_ipl3_charges_settled_pif_word_read_time() {
+    // The settled LW controls in Accu64's PIF read history bracket about
+    // 1,000 Count. Use 2,000 CPU ticks for the nominal warmed LW.
+    const READ_TICKS: u64 = 2_000;
+    const TAG: u32 = 0x1234_5678;
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_bfc0,
+        0x3529_07c0, // uncached PIF RAM
+        0x340a_2500, // source frame
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+        0x8d0b_0018, // wait for the upload
+        0x316b_0001,
+        0x1560_fffd,
+        0,
+        0xad00_0018, // ACK
+        0x340c_0bb8, // 3,000 iterations at three CPU ticks each
+        0x258c_ffff, // addiu t4,t4,-1
+        0x1580_fffe, // bnez t4, countdown
+        0,
+    ];
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    words.resize(words.len().next_multiple_of(8), 0);
+    words.extend([
+        0x8d10_0018, // lw s0, SI_STATUS also warms the instruction line
+        0x4011_4800, // mfc0 s1, Count
+        0,           // Count stamps include exactly two extra CPU ticks
+    ]);
+    let load = pc(words.len());
+    words.push(0x8d32_0004); // lw s2, 4(t1)
+    let loaded = pc(words.len());
+    words.push(0x4013_4800); // mfc0 s3, Count
+    let counted = pc(words.len());
+    words.extend([
+        0x0271_9823, // subu s3,s3,s1
+        0x8d14_0018, // lw s4, SI_STATUS
+    ]);
+    let end = pc(words.len());
+    words.resize(0x104 / 4, 0);
+    words.push(TAG);
+    words.resize(0x140 / 4, 0);
+
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let run_to = |machine: &mut Machine, pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+        report.retired
+    };
+    run_to(&mut machine, load);
+    let before = machine.observe_cpu();
+    assert_eq!(before.register(16), Some(0)); // SI idle and IRQ clear
+    let issued = before.time.ticks();
+    assert_eq!(run_to(&mut machine, loaded), 1);
+    assert_eq!(machine.observe_cpu().time.ticks(), issued + 1);
+    assert_eq!(machine.observe_cpu().register(18), Some(u64::from(TAG)));
+
+    let at = GuestTime::from_ticks(issued + READ_TICKS / 2);
+    let stall = machine.run(RunRequest {
+        stop_at: None,
+        event_at: Some(at),
+        instruction_budget: 1,
+    });
+    assert_eq!(stall.exit, ExecutionExit::EventDue { at });
+    assert_eq!(stall.retired, 0);
+    assert_eq!(machine.observe_cpu().pc, loaded);
+
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&machine.snapshot());
+    for current in [&mut machine, &mut restored] {
+        assert_eq!(run_to(current, counted), 1);
+        assert_eq!(current.observe_cpu().time.ticks(), issued + READ_TICKS + 1);
+        run_to(current, end);
+        let cpu = current.observe_cpu();
+        assert_eq!(cpu.register(19), Some(1_001)); // 1,000 Count for LW, 1 for the stamps' gap
+        assert_eq!(cpu.register(20), before.register(16));
+    }
+    assert_eq!(machine.state_digest(), restored.state_digest());
+}
+
+#[test]
+fn direct_pif_load_waits_for_the_controller_reply_without_publishing_dma_early() {
+    use pinch64_core::ControllerState;
+
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_bfc0,
+        0x3529_07c0, // uncached PIF RAM
+        0x340a_2500,
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+        0x8d0b_0018, // wait for the upload
+        0x316b_0001,
+        0x1560_fffd,
+        0,
+        0xad00_0018, // ACK
+        0x340a_2600,
+        0xad0a_0000,
+        0xad09_0004, // RD64B
+        0x9530_0004, // lhu s0,4(t1): buttons, without checking SI_STATUS
+    ];
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    let loaded = pc(words.len());
+    words.extend([
+        0x8d11_0018, // SI_STATUS
+        0x8132_0006, // lb s2,6(t1): signed X
+        0x8133_0007, // lb s3,7(t1): signed Y
+        0xad00_0018, // ACK
+        0x8d14_0018,
+    ]);
+    let end = pc(words.len());
+    words.resize(0x100 / 4, 0);
+    words.extend([0xff01_0401, 0xdead_beef, 0xfe00_0000]);
+    words.resize(0x13c / 4, 0);
+    words.push(1);
+    words.resize(0x240 / 4, 0xa5a5_a5a5);
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0x8511,
+        x: -7,
+        y: 34,
+    }));
+    let run_to = |machine: &mut Machine, pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+    run_to(&mut machine, loaded);
+    let sample = machine.last_controller_sample().unwrap();
+    assert_eq!(machine.observe_cpu().register(16), Some(0x8511));
+    let reply = PhysicalAddress(0x2604);
+    assert_eq!(machine.observe_bytes(reply, 4), Some(&[0xa5; 4][..]));
+
+    // An event inside the controller service must still be observable.
+    let at = GuestTime::from_ticks(sample.ticks() + 1_000);
+    let wait = machine.run(RunRequest {
+        stop_at: None,
+        event_at: Some(at),
+        instruction_budget: 1,
+    });
+    assert_eq!(wait.exit, ExecutionExit::EventDue { at });
+    assert_eq!(wait.retired, 0);
+    assert_eq!(machine.observe_cpu().pc, loaded);
+    assert_eq!(machine.observe_bytes(reply, 4), Some(&[0xa5; 4][..]));
+
+    // The load has retired with a stall debt. The DMA and its interrupt
+    // still advance at normal device deadlines, including after restore.
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for current in [&mut machine, &mut replay] {
+        assert!(current.set_controller(ControllerState::default()));
+        run_to(current, end);
+        let cpu = current.observe_cpu();
+        assert_eq!(cpu.register(17), Some(0x1000));
+        assert_eq!(cpu.register(18), Some((-7i64) as u64));
+        assert_eq!(cpu.register(19), Some(34));
+        assert_eq!(cpu.register(20), Some(0));
+        assert_eq!(current.last_controller_sample(), Some(sample));
+        assert_eq!(
+            current.observe_bytes(reply, 4),
+            Some(&[0x85, 0x11, 0xf9, 34][..])
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn direct_pif_load_waits_for_eeprom_reply_but_not_for_programming() {
+    // Joybus WRITE block 0. Its response byte at PIF offset 16 is
+    // initially 0xff. The first accepted write should return zero.
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_bfc0,
+        0x3529_07c0, // uncached PIF RAM
+        0x340a_2500,
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+        0x8d0b_0018,
+        0x316b_0001,
+        0x1560_fffd, // wait for upload
+        0,
+        0xad00_0018, // ACK
+        0x340a_2600,
+        0xad0a_0000,
+        0xad09_0004, // RD64B
+        0x9130_0010, // lbu s0,16(t1) without polling SI_STATUS
+    ];
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    let loaded = pc(words.len());
+    words.extend([0x8d11_0018, 0xad00_0018, 0x8d12_0018]); // status, ACK, status
+    let done = pc(words.len());
+    words.extend([0x1000_ffff, 0]); // wait for programming
+    words.resize(0x100 / 4, 0);
+    words.extend([0, 0x0a01_0500, 0x1234_5678, 0x9abc_def0, 0xfffe_0000]);
+    words.resize(0x13c / 4, 0);
+    words.push(1);
+    words.resize(0x240 / 4, 0xa5a5_a5a5);
+    let mut rom = production_ipl3_rom(&words);
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x10]);
+    let mut machine =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    let run = |machine: &mut Machine, stop_at, event_at| {
+        machine.run(RunRequest {
+            stop_at,
+            event_at,
+            instruction_budget: 2_000_000,
+        })
+    };
+    let report = run(&mut machine, Some(loaded), None);
+    assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    assert_eq!(machine.observe_cpu().register(16), Some(0));
+    let start = machine.observe_cpu().time.ticks();
+    let at = GuestTime::from_ticks(start + 1_000);
+    let stalled = run(&mut machine, None, Some(at));
+    assert_eq!(stalled.exit, ExecutionExit::EventDue { at });
+    assert_eq!(stalled.retired, 0);
+    let reply = PhysicalAddress(0x2610);
+    assert_eq!(machine.observe_bytes(reply, 4), Some(&[0xa5; 4][..]));
+
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&machine.snapshot());
+    for current in [&mut machine, &mut restored] {
+        assert_eq!(
+            run(current, Some(done), None).exit,
+            ExecutionExit::ReachedPc
+        );
+        assert_eq!(current.observe_cpu().register(17), Some(0x1000));
+        assert_eq!(current.observe_cpu().register(18), Some(0));
+        assert_eq!(current.observe_bytes(reply, 4), Some(&[0, 0xfe, 0, 0][..]));
+        assert!(current.cartridge_save_busy());
+        assert_eq!(current.cartridge_eeprom().unwrap()[..8], [0xff; 8]);
+        let at = GuestTime::from_ticks(start + 600_000);
+        assert_eq!(
+            run(current, None, Some(at)).exit,
+            ExecutionExit::EventDue { at }
+        );
+        assert!(!current.cartridge_save_busy());
+        assert_eq!(
+            current.cartridge_eeprom().unwrap()[..8],
+            0x1234_5678_9abc_def0u64.to_be_bytes()
+        );
+    }
+    assert_eq!(machine.state_digest(), restored.state_digest());
 }

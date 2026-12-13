@@ -4,7 +4,7 @@ use crate::{GuestTime, Machine, PhysicalAddress};
 use sha2::{Digest, Sha256};
 use std::ops::Range;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum CurrentControl {
     Unloaded,
     Manual(u8),
@@ -188,7 +188,7 @@ enum ChipRegister {
     Unwritten,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Chip {
     device_id: u32,
     mode: u32,
@@ -254,7 +254,7 @@ impl Chip {
 }
 
 /// Digital RDRAM-interface controls in the cold cartridge profile.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RdramInterface {
     mode: u8,
     config: u8,
@@ -274,11 +274,13 @@ pub(crate) struct RdramInterface {
     /// The chip decode that [`Self::memory_map`] reports, derived from the
     /// fields above whenever a method changes them. Every CPU memory access
     /// needs it, and the chips change only through rare RI programming.
+    /// Not persisted: [`Self::finish_decode`] derives it again.
+    #[serde(skip)]
     decode: ChipDecode,
 }
 
 /// The time-independent part of [`RdramMap::Chips`].
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct ChipDecode {
     selected: [Option<u32>; MAX_CHIPS],
     bus_active: bool,
@@ -314,6 +316,16 @@ impl RdramInterface {
     pub(crate) fn install_expansion_pak(&mut self) {
         self.installed = MAX_CHIPS;
         self.refresh_decode();
+    }
+
+    /// Finish decoded snapshot state: refuse a chain of an unsupported size,
+    /// then derive the chip decode the snapshot does not persist.
+    pub(crate) fn finish_decode(&mut self) -> bool {
+        if ![BASE_CHIPS, MAX_CHIPS].contains(&self.installed) {
+            return false;
+        }
+        self.refresh_decode();
+        true
     }
 
     pub(crate) fn installed_bytes(&self) -> usize {
@@ -675,6 +687,29 @@ mod tests {
         assert_eq!(ri.broadcast_delay, Some(0x0000_0008));
         assert!(!ri.write_word(PhysicalAddress(0x0470_0000), 0));
         assert_eq!(ri.broadcast_delay, Some(0x0000_0008));
+    }
+
+    #[test]
+    fn decoded_snapshot_state_derives_its_chip_decode_and_refuses_odd_chains() {
+        let mut ri = RdramInterface::default();
+        ri.enable_chip_routing();
+        assert!(ri.write_word(PhysicalAddress(0x0470_0004), 0x40));
+        assert!(ri.write_word(PhysicalAddress(0x0470_0008), 0));
+        assert!(ri.write_word(PhysicalAddress(0x0470_000c), 0x14));
+        assert!(ri.write_word(PhysicalAddress(0x0470_0000), 0x0e));
+        assert!(ri.write_broadcast_delay(PhysicalAddress(0x03f8_0008), 0x1808_2838, Some(16)));
+        assert!(ri.decode.bus_active);
+
+        let bytes = postcard::to_allocvec(&ri).unwrap();
+        let mut decoded: RdramInterface = postcard::from_bytes(&bytes).unwrap();
+        assert!(!decoded.decode_is_current());
+        assert!(decoded.finish_decode());
+        assert!(decoded.decode_is_current());
+
+        for installed in [0, 3, MAX_CHIPS + 1, usize::MAX] {
+            decoded.installed = installed;
+            assert!(!decoded.finish_decode(), "{installed} chips");
+        }
     }
 
     fn chips(selected: [Option<u32>; MAX_CHIPS], current: [u8; MAX_CHIPS]) -> RdramMap {

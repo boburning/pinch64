@@ -378,7 +378,7 @@ mod tests {
     use super::*;
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
 
-    const BOOT_JOYBUS_EXCHANGE: [u32; 17] = [
+    const BOOT_JOYBUS_EXCHANGE: [u32; 21] = [
         0x3c08_a480, // lui t0, $a480, SI
         0x3c09_bfc0, // lui t1, $bfc0, PIF
         0x340a_0200, // ori t2, zero, $200
@@ -395,6 +395,10 @@ mod tests {
         0x340a_0280, // ori t2, zero, $280
         0xad0a_0000, // sw t2, SI_DRAM_ADDR
         0xad0b_0004, // sw t3, RD64B
+        0,
+        0x8d0c_0018, // poll RD64B before examining the response
+        0x318c_0001,
+        0x1580_fffd,
         0,
     ];
 
@@ -484,6 +488,9 @@ mod tests {
             0xadc0_ffcc, // clear the second chip's marker in RDRAM after WR64B
             0xad0a_0000, // SI_DRAM_ADDR
             0xad0b_0004, // RD64B
+            0x8d0c_0018, // wait for publication on both chips
+            0x318c_0001,
+            0x1580_fffd,
             0,
         ];
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
@@ -1131,6 +1138,7 @@ mod tests {
 
     const UNCACHED_CODE: u64 = 0xffff_ffff_a000_0000;
     const CACHED_CODE: u64 = 0xffff_ffff_8000_0000;
+    const UNCACHED_ROM: u64 = 0xffff_ffff_b000_0000;
 
     #[test]
     fn an_uncached_fetch_stalls_after_its_instruction_retires() {
@@ -1193,6 +1201,93 @@ mod tests {
     }
 
     #[test]
+    fn data_cache_hit_operations_stall_only_for_a_dirty_write_back() {
+        let original = 0x1234_5678u32;
+        let dirty = 0x2345_6789u32;
+        let replacement = 0x3456_789au32;
+        // Each operation starts on a clean line and runs again on a dirty line.
+        // Both write-back operations owe the model's 44 PClocks on the dirty hit.
+        for (operation, refill, write_back, published, loaded) in [
+            (0xbd15_1000, 44, 44, dirty, replacement), // Hit Writeback Invalidate D
+            (0xbd19_1000, 0, 44, dirty, dirty),        // Hit Writeback D
+            (0xbd11_1000, 44, 0, original, replacement), // Hit Invalidate D
+        ] {
+            let program = [
+                0x8d09_1000,        // lw t1, $1000(t0): fill the line clean
+                operation,          // clean hit
+                0xad0a_1000,        // sw t2, $1000(t0): dirty the line
+                operation + 0x2000, // $3000(t0): same index, different tag
+                operation,          // dirty hit
+                operation,          // retained clean line or invalid line
+                0x8d02_1000,        // lw v0, $1000(t0)
+            ];
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            machine.cpu.gpr[8] = CACHED_CODE;
+            machine.cpu.gpr[10] = u64::from(dirty);
+            let target = 0x1000..0x1004;
+            machine.ram[target.clone()].copy_from_slice(&original.to_be_bytes());
+
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            assert_eq!(pending_stall(&machine), 0, "clean hit {operation:#x}");
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(
+                pending_stall(&machine),
+                refill,
+                "store after {operation:#x}"
+            );
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(pending_stall(&machine), 0, "tag miss {operation:#x}");
+            assert_eq!(machine.ram[target.clone()], original.to_be_bytes());
+
+            let retired_at = machine.cpu.time.ticks() + 1;
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(machine.cpu.time.ticks(), retired_at);
+            assert_eq!(
+                pending_stall(&machine),
+                write_back,
+                "dirty hit {operation:#x}"
+            );
+            assert_eq!(machine.ram[target.clone()], published.to_be_bytes());
+
+            if write_back != 0 {
+                let at = crate::GuestTime::from_ticks(retired_at + 43);
+                assert_eq!(
+                    machine.run(RunRequest {
+                        stop_at: None,
+                        instruction_budget: 1,
+                        event_at: Some(at),
+                    }),
+                    RunReport {
+                        exit: ExecutionExit::EventDue { at },
+                        retired: 0,
+                    }
+                );
+                assert_eq!(machine.cpu.time, at);
+                assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 20));
+                assert_eq!(pending_stall(&machine), 1);
+            }
+
+            // A backing-memory update distinguishes the retained clean line
+            // from one that must be refilled. The repeat CACHE must leave it alone.
+            machine.ram[target.clone()].copy_from_slice(&replacement.to_be_bytes());
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(
+                machine.cpu.time.ticks(),
+                retired_at + u64::from(write_back) + 1
+            );
+            assert_eq!(pending_stall(&machine), 0, "repeat {operation:#x}");
+            assert_eq!(machine.ram[target], replacement.to_be_bytes());
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(
+                pending_stall(&machine),
+                refill,
+                "reload after {operation:#x}"
+            );
+            assert_eq!(machine.cpu.register(2), Some(u64::from(loaded)));
+        }
+    }
+
+    #[test]
     fn each_uncached_data_access_charges_once_at_any_width() {
         let program = [
             0x3c08_a000, // lui t0, $a000
@@ -1211,6 +1306,121 @@ mod tests {
             assert_eq!(pending_stall(&machine), stall, "word {index}");
         }
         assert_eq!(machine.cpu.register(11), Some(0));
+    }
+
+    #[test]
+    fn uncached_rom_data_reads_use_the_live_pi_domain_timing() {
+        let program = [
+            0x9d02_0000, // lwu v0, 0(t0)
+            0x9503_0022, // lhu v1, $22(t0)
+            0xad20_0014, // sw zero, DOM1_LAT
+            0xad20_0018, // sw zero, DOM1_PWD
+            0xad20_001c, // sw zero, DOM1_PGS
+            0xad20_0020, // sw zero, DOM1_RLS
+            0x9d04_0000, // lwu a0, 0(t0)
+            0x9105_0021, // lbu a1, $21(t0)
+            0x9506_0022, // lhu a2, $22(t0)
+            0x2407_0001, // addiu a3, zero, 1
+        ];
+        let mut machine = stall_probe(UNCACHED_CODE, &program);
+        machine.cpu.gpr[8] = UNCACHED_ROM;
+        machine.cpu.gpr[9] = 0xffff_ffff_a460_0000;
+
+        // The fixture's header gives 512-byte pages and 125 RCP clocks
+        // for two halfwords in one page, rounding 187.5 PClocks up to 188.
+        let start = machine.cpu.time.ticks();
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.time.ticks(), start + 1);
+        assert_eq!(machine.cpu.register(2), Some(0x8037_1240));
+        assert_eq!(pending_stall(&machine), 38 + 188);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.register(3), Some(0x7261));
+        assert_eq!(pending_stall(&machine), 38 + 188);
+
+        assert_eq!(run_probe(&mut machine, 4).retired, 4);
+        // With all four fields cleared, a single page costs 29 PClocks
+        // before the 38-clock floor. The odd byte aligns down to $20.
+        // The halfword at $22 reads across two four-byte pages in 51 clocks.
+        for (register, value, stall) in [(4, 0x8037_1240, 38), (5, 0x69, 38), (6, 0x7261, 51)] {
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(machine.cpu.register(register), Some(value));
+            assert_eq!(pending_stall(&machine), 38 + stall);
+        }
+
+        let retired_at = machine.cpu.time.ticks();
+        let at = crate::GuestTime::from_ticks(retired_at + 88);
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: Some(at),
+            }),
+            RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired: 0,
+            }
+        );
+        assert_eq!(pending_stall(&machine), 1);
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            assert_eq!(run_probe(candidate, 1).retired, 1);
+            assert_eq!(candidate.cpu.time.ticks(), retired_at + 90);
+            assert_eq!(candidate.cpu.register(7), Some(1));
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+
+    #[test]
+    fn uncached_rom_fetch_and_forwarded_write_keep_fixed_stalls() {
+        // The fixture has a NOP in the second header word.
+        let mut fetch = stall_probe(UNCACHED_ROM + 4, &[]);
+        assert_eq!(run_probe(&mut fetch, 1).retired, 1);
+        assert_eq!(pending_stall(&fetch), 38);
+
+        let program = [
+            0xad0a_0004, // sw t2, 4(t0)
+            0x9d02_0000, // lwu v0, 0(t0): pending write latch
+            0x9d03_0000, // lwu v1, 0(t0): immutable ROM
+        ];
+        let mut machine = stall_probe(UNCACHED_CODE, &program);
+        machine.cpu.gpr[8] = UNCACHED_ROM;
+        machine.cpu.gpr[10] = 0x1234_5678;
+        let status = PhysicalAddress(0x0460_0010);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(pending_stall(&machine), 76);
+        assert_eq!(machine.pi.as_ref().unwrap().read_word(status), Some(2));
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.register(2), Some(0x1234_5678));
+        assert_eq!(pending_stall(&machine), 76);
+        assert_eq!(machine.pi.as_ref().unwrap().read_word(status), Some(0));
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.register(3), Some(0x8037_1240));
+        assert_eq!(pending_stall(&machine), 38 + 188);
+    }
+
+    #[test]
+    fn uncached_rom_data_reads_during_pi_dma_keep_the_fixed_stall() {
+        let program = [
+            0xad2c_0000, // sw t4, PI_DRAM_ADDR
+            0xad2a_0004, // sw t2, PI_CART_ADDR
+            0xad2b_000c, // sw t3, PI_WR_LEN
+            0x9d02_0000, // lwu v0, 0(t0): read ROM during the DMA
+        ];
+        let mut machine = stall_probe(UNCACHED_CODE, &program);
+        machine.cpu.gpr[8] = UNCACHED_ROM;
+        machine.cpu.gpr[9] = 0xffff_ffff_a460_0000;
+        machine.cpu.gpr[10] = 0x1000_0040;
+        machine.cpu.gpr[11] = 0x7f; // 128 bytes from inside the fixture.
+        machine.cpu.gpr[12] = 0x200;
+        assert_eq!(run_probe(&mut machine, 3).retired, 3);
+        assert!(!machine.pi.as_ref().unwrap().dma_idle());
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.register(2), Some(0x8037_1240));
+        assert_eq!(pending_stall(&machine), 76);
+        let pi = machine.pi.as_ref().unwrap();
+        assert!(!pi.dma_idle());
+        assert_eq!(pi.read_word(PhysicalAddress(0x0460_0034)), Some(0));
     }
 
     #[test]
@@ -1526,7 +1736,7 @@ mod tests {
     fn finish_polling_probe(machine: &mut Machine, words: usize) {
         let report = machine.run(RunRequest {
             stop_at: Some(VirtualAddress(IPL3_ENTRY.0 + words as u64 * 4)),
-            instruction_budget: 8_192,
+            instruction_budget: 65_536,
             event_at: None,
         });
         assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");

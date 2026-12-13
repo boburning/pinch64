@@ -15,33 +15,33 @@ pub(crate) const BEAT_BYTES: u32 = 8;
 // PClock without modeling contention. Cold-cartridge memory stalls count.
 const BEAT_TICKS: u8 = 2;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Direction {
     ToSp,
     ToRdram,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Registers {
     sp: u16,
     dram: u32,
     length: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Request {
     registers: Registers,
     direction: Direction,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Active {
     direction: Direction,
     row_length: u32,
     ticks_to_beat: u8,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SpDma {
     programmed_sp: u16,
     programmed_dram: u32,

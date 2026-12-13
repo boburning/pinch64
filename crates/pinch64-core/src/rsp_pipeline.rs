@@ -96,7 +96,7 @@ impl Operands {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Stage(u32);
 
 impl Stage {
@@ -116,7 +116,7 @@ impl Stage {
 }
 
 /// Recent issue history and pending idle cycles.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Pipeline {
     previous: [Stage; 3],
     /// Idle cycles still to elapse before the next issue.

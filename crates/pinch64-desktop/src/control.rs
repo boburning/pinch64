@@ -245,6 +245,8 @@ enum Command {
         state_digest: bool,
         #[serde(default)]
         scanout_digest: bool,
+        #[serde(default)]
+        save_digests: bool,
     },
     ReadMemory {
         address: u32,
@@ -320,6 +322,7 @@ pub struct Image {
 /// The adapter's state that requests observe.
 pub struct View<'a> {
     pub gamepads: Option<&'a mut Gamepads>,
+    pub keyboard_controller: bool,
     pub session: &'a CartridgeSession,
     pub pending_write: bool,
     #[cfg(feature = "native-cpu")]
@@ -453,6 +456,7 @@ fn host_audio_json(audio: HostAudio) -> Value {
         "written_frames": audio.written_frames,
         "silence_frames": audio.silence_frames,
         "underruns": audio.underruns,
+        "resume_underruns": audio.resume_underruns,
         "dropped_frames": audio.dropped_frames,
         "failed_writes": audio.failed_writes,
         "playback_devices": audio.playback_devices,
@@ -495,6 +499,7 @@ pub struct FieldRun<'a> {
     pub polls: &'a Polls,
     /// Guest period and pre-sleep pacing decision, if another request can run.
     pub pacing: Option<Pacing>,
+    pub audio_pressure: Option<pinch64_sdl::AudioPressure>,
     /// The adapter will finish the session after this request.
     pub last: bool,
     pub timeline: u64,
@@ -739,8 +744,14 @@ impl Control {
             return Next::Idle;
         };
         if let Some(waiting) = client.waiting.take() {
+            let before = client.pads.len();
             let reply = client.resolve(waiting, view.gamepads.as_deref());
             client.send(reply);
+            if client.pads.len() < before {
+                // A refused attach dropped its SDL connection. Consume the
+                // removal before answering a pipelined port observation.
+                return Next::Pump;
+            }
         }
         if let Some(step) = &client.step {
             // A keyboard reset or load can intervene on any event pump,
@@ -874,10 +885,12 @@ impl Control {
                 reply["checkpoints"] = json!(true);
                 reply["state_digest"] = json!(true);
                 reply["scanout_digest"] = json!(true);
+                reply["save_digests"] = json!(true);
                 reply["controller_polls"] = json!(true);
                 reply["quit_completion"] = json!(true);
                 reply["engine"] = json!(view.engine());
                 reply["renderer"] = renderer_status(view.session);
+                reply["keyboard_controller"] = json!(view.keyboard_controller);
                 reply["ports"] = ports_json(view.gamepads.as_deref(), &client.pads);
                 reply["focus"] = json!(view.focus);
                 Ok(reply)
@@ -1000,9 +1013,10 @@ impl Control {
             Command::Observe {
                 state_digest,
                 scanout_digest,
+                save_digests,
             } => {
                 let mut reply = observe(view, &client.pads);
-                if state_digest || scanout_digest {
+                if state_digest || scanout_digest || save_digests {
                     // Pump SDL between pipelined digests so a paused
                     // window keeps processing events.
                     next = Next::Pump;
@@ -1011,6 +1025,9 @@ impl Control {
                     reply["scanout_digest"] = json!(view.scanout.map(|(width, height, pixels)| {
                         pinch64_host::trace_video(width, height, pixels)
                     }));
+                }
+                if save_digests {
+                    reply["save_digests"] = mounted_save_digests(view.session);
                 }
                 if state_digest {
                     reply["state_digest"] = json!(hex(&view.session.machine().state_digest()));
@@ -1169,6 +1186,11 @@ impl Control {
             "ports": ports,
             "polls": run.polls.ports,
             "pacing": run.pacing,
+            "audio_pressure": run.audio_pressure.map(|sample| json!({
+                "queued_frames": sample.queued_frames,
+                "period_frames": sample.period_frames,
+                "imminent": sample.imminent,
+            })),
             "rumble": rumble,
             "focus": focus,
             "cartridge_save_busy": run.cartridge_save_busy,
@@ -1293,6 +1315,23 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The guest can be back at a checkpoint while the adapter's files
+/// still contain later progress. Read only the mounted media here.
+fn mounted_save_digests(session: &CartridgeSession) -> Value {
+    let cards: [Option<String>; gamepad::PORTS] = std::array::from_fn(|port| {
+        let card = if port == 0 {
+            session.controller_pak()
+        } else {
+            session.extra_controller_pak(port)
+        };
+        card.map(|bytes| pinch64_host::sha256_hex(bytes))
+    });
+    json!({
+        "cartridge": session.save().map(pinch64_host::sha256_hex),
+        "controller_paks": cards,
+    })
+}
+
 fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
     let gamepads = view.gamepads.as_deref();
     let owned: serde_json::Map<String, Value> = pads
@@ -1323,6 +1362,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
         "halted": view.halted,
         "image": view.image.map(|image| image.serial),
         "image_field": view.image.map(|image| image.field),
+        "keyboard_controller": view.keyboard_controller,
         "ports": ports_json(gamepads, pads),
         "last_polls": view.last_polls,
         "pads": owned,
@@ -1486,16 +1526,21 @@ impl Client {
                         "SDL did not open it as a gamepad (check SDL_GAMECONTROLLER_IGNORE_DEVICES and SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT)"
                             .to_owned(),
                     ),
-                    (Some(actual), Some(wanted)) if actual != wanted => Some(format!(
-                        "it would be controller {}, not {}: controller {} already has {}",
-                        actual + 1,
-                        wanted + 1,
-                        wanted + 1,
-                        gamepads
-                            .and_then(|gamepads| gamepads.pad(wanted))
-                            .and_then(|pad| pad.name())
-                            .unwrap_or_else(|| "a gamepad".into())
-                    )),
+                    (Some(actual), Some(wanted)) if actual != wanted => {
+                        let why = match gamepads.and_then(|gamepads| gamepads.pad(wanted)) {
+                            Some(other) => format!(
+                                "controller {} already has {}",
+                                wanted + 1,
+                                other.name().unwrap_or_else(|| "a gamepad".into())
+                            ),
+                            None => "pads take the lowest free port".to_owned(),
+                        };
+                        Some(format!(
+                            "it would be controller {}, not {}: {why}",
+                            actual + 1,
+                            wanted + 1,
+                        ))
+                    }
                     _ => None,
                 };
                 match refused {

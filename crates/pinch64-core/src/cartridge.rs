@@ -40,7 +40,7 @@ pub enum SaveSource {
     HeaderHint,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum ParallelSave {
     Sram(Box<[u8]>),
     Flash(Box<crate::flash::Flash>),
@@ -190,6 +190,18 @@ impl CartridgeImage {
         self.save_board().map(|board| board.bytes)
     }
 
+    /// Whether the cartridge has a Joybus real-time clock: an ED homebrew
+    /// header with bit 0 of byte `0x3F` set, as libdragon's
+    /// `ed64romconfig --rtc` writes it, or the retail board of game ID
+    /// `NAF` (Dōbutsu no Mori), the one clock board in ares's
+    /// [retail table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L460).
+    pub fn has_joybus_clock(&self) -> bool {
+        if self.bytes[0x3c..0x3e] == *b"ED" {
+            return self.bytes[0x3f] & 1 != 0;
+        }
+        self.header().game_code[..3] == *b"NAF"
+    }
+
     pub(crate) fn configured_save(&self) -> Option<SaveConfiguration> {
         self.resolve_save().map(|(config, _)| config)
     }
@@ -297,5 +309,27 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn the_naf_board_and_ed_clock_flag_declare_a_joybus_clock() {
+        let image = |game_code: &[u8; 4], config: u8| {
+            let mut bytes = vec![0; CARTRIDGE_ROM_MIN_BYTES];
+            bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+            bytes[0x3b..0x3f].copy_from_slice(game_code);
+            bytes[0x3f] = config;
+            CartridgeImage::from_bytes(bytes).unwrap()
+        };
+        let forest = image(b"NAFJ", 0);
+        assert!(forest.has_joybus_clock());
+        assert_eq!(
+            forest.configured_save(),
+            Some(SaveConfiguration::Flash(Model::Mx29l1100)),
+            "the clock board keeps its FlashRAM"
+        );
+        assert!(!image(b"NSME", 0).has_joybus_clock());
+        // An ED header decides by its own flag.
+        assert!(image(b"NEDJ", 0x51).has_joybus_clock());
+        assert!(!image(b"NEDJ", 0x50).has_joybus_clock());
     }
 }

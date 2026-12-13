@@ -5,7 +5,8 @@
 Runs `BUILD cartridge run --format json --fields FIELDS [EXTRA...] ROM`
 for every build, rotating the order each round. Reports each build's best
 wall time, observed VI fields per second and guest clock rate. Every run
-must emit the same cartridge report as the first build's first run.
+must agree on the common cartridge observations. Older v2 builds can omit save
+diagnostics.
 
 Usage: bench.py [--fields N] [--runs N] [--timeout SECONDS] [--format text|json]
                 [--arg=EXTRA]... ROM BUILD...
@@ -47,6 +48,19 @@ def read_report(stdout):
     report.pop("pinch64_version", None)
     report.pop("host", None)
     return report
+
+
+def compare_optional(observations, digest, report, key, prefix=""):
+    name = prefix + key
+    by_build = observations.setdefault(name, {})
+    # Missing on older builds is distinct from an explicit JSON null.
+    value = None
+    if key in report:
+        value = json.dumps(report.pop(key), sort_keys=True, allow_nan=False)
+    if by_build.setdefault(digest, value) != value:
+        raise ValueError(f"{name} changed between runs")
+    if len(set(by_build.values()) - {None}) > 1:
+        raise ValueError(f"{name} differs between builds")
 
 
 def observed_progress(report, requested_fields):
@@ -104,6 +118,7 @@ def main():
     count = len(executables)
     samples = [[] for _ in executables]
     reference = None
+    optional = {}
     for round_index in range(args.runs):
         for offset in range(count):
             index = (round_index + offset) % count
@@ -124,6 +139,14 @@ def main():
                 sys.exit(f"{args.builds[index]} failed with status {result.returncode}: {detail}")
             try:
                 report = read_report(result.stdout)
+                # Earlier v2 builds lack some observations. Require stable
+                # presence per executable and agreement wherever available.
+                save = report.get("save")
+                if isinstance(save, dict):
+                    if "busy" in save and type(save["busy"]) is not bool:
+                        raise ValueError("expected a boolean save.busy")
+                    compare_optional(optional, digests[index], save, "busy", "save.")
+                compare_optional(optional, digests[index], report, "eeprom_activity")
                 # Preserve JSON types, even where Python equality equates
                 # values such as false and 0. Ignore key order and whitespace.
                 comparable = json.dumps(report, sort_keys=True, allow_nan=False)
@@ -141,6 +164,11 @@ def main():
         if executable_sha256(path) != digest:
             sys.exit(f"{path}: executable changed during the comparison")
 
+    mixed = False
+    for name, by_build in optional.items():
+        if len(set(by_build.values())) > 1:
+            mixed = True
+            print(f"Some builds omit {name}. Compared it only where available.", file=sys.stderr)
     results = []
     for build, digest, wall_seconds in zip(args.builds, digests, samples):
         seconds = min(wall_seconds)
@@ -152,7 +180,8 @@ def main():
                   f"({fields}/{requests} requests produced a field); "
                   f"{ticks_per_second / 1e6:.1f}M guest ticks/s "
                   f"({clock_ratio:.2f}x guest clock); "
-                  f"best {seconds:.3f} s of {args.runs}; output same"
+                  f"best {seconds:.3f} s of {args.runs}; "
+                  + ("common observations match" if mixed else "output same")
                   + ("; halted on the marker request" if halted else ""))
             print(f"  executable SHA-256 {digest}")
         else:

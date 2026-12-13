@@ -46,13 +46,13 @@ pub(crate) enum Translation {
     UnsupportedPageMask,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum LookupError {
     MultipleMatches,
     NoncontiguousMask,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Entry {
     hi: u64,
     lo: [u32; 2],
@@ -80,7 +80,7 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Tlb {
     index: u32,
     random: u8,
@@ -94,7 +94,8 @@ pub(crate) struct Tlb {
     entries: [Option<Entry>; 32],
     // Derived host state, never encoded or hashed: recent `lookup` results
     // by tag. A result depends only on the tag and `entries`, so every
-    // entry write clears it.
+    // entry write clears it. A decoded snapshot starts without it.
+    #[serde(skip)]
     recent: [Option<(u64, Lookup)>; RECENT_LOOKUPS],
 }
 
@@ -269,6 +270,7 @@ impl Tlb {
 
     /// [`Self::translate`], remembering the entry lookup for the next
     /// translation with the same tag.
+    #[inline(always)]
     pub(crate) fn translate_cached(
         &mut self,
         address: VirtualAddress,

@@ -35,7 +35,7 @@ impl Cop0Move {
 }
 
 /// COP0 register subset for the 32-bit kernel test profile.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Cop0 {
     pub(crate) bad_vaddr: VirtualAddress,
     pub(crate) status: u32,
@@ -271,7 +271,7 @@ impl Cop0 {
             (self.status & !Self::TLB_SHUTDOWN) | Self::SOFT_RESET | Self::BOOTSTRAP_STATUS;
     }
 
-    fn cause(&self, rcp_interrupt: bool) -> u32 {
+    pub(crate) fn cause(&self, rcp_interrupt: bool) -> u32 {
         self.cause | (u32::from(rcp_interrupt) * Self::RCP_PENDING)
     }
 

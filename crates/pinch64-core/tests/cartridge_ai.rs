@@ -11,6 +11,8 @@ const FIRST_STARTED: u64 = 15;
 const SETUP_WORDS: usize = 32;
 // DACRATE=1103. Ceil(n * 1104 * 93,750,000 / 48,681,818).
 const SAMPLE_TICKS: [u64; 4] = [2127, 4253, 6379, 8505];
+// DACRATE=989, an exact fit for AI_BITRATE 14. Ceil(n * 990 * 93,750,000 / 48,681,818).
+const EXACT_SAMPLE_TICKS: [u64; 4] = [1907, 3814, 5720, 7627];
 const FRAMES: [[i16; 2]; 4] = [[0x1234, -1], [i16::MIN, i16::MAX], [258, -1024], [-2, 1]];
 
 fn program(first: u16, second: u16) -> [u32; SETUP_WORDS] {
@@ -253,6 +255,79 @@ fn cartridge_bitrate_refuses_stopped_or_too_slow_clocks_without_retiring() {
         );
         assert_eq!(machine.state_digest(), before);
     }
+}
+
+#[test]
+fn cartridge_bitrate_before_the_dac_rate_is_checked_when_a_buffer_is_submitted() {
+    // PeterLemon's public-domain PCM examples write AI_BITRATE = 7 before
+    // AI_DACRATE. At that point the cartridge DAC rate is still the reset
+    // value, which leaves no room for 66 half periods of 8 clocks. The rate
+    // written next (1103 here) fits them: 66 * 8 = 528 <= 1104.
+    let mut words = program(0x200, 0x300);
+    words[3] = 0x340a_0007; // ori t2, zero, 7
+    words[4] = 0xad0a_0014; // sw t2, AI_BITRATE -- no buffer queued yet
+    words[5] = 0x340a_044f; // ori t2, zero, 1103
+    words[6] = 0xad0a_0010; // sw t2, AI_DACRATE
+    let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+    tick(&mut machine, SETUP_WORDS as u64);
+    assert_queued(&machine);
+    finish(&mut machine, SAMPLE_TICKS, 1104);
+
+    // Field 14 fits exactly at DACRATE 989. With 988 written after it, the
+    // gated AI_LEN that submits the first buffer is refused instead.
+    words[3] = 0x340a_000e; // ori t2, zero, 14
+    words[5] = 0x340a_03dd; // ori t2, zero, 989
+    let mut machine = load_program(0x200, 0x300, words, EXACT_SAMPLE_TICKS[3]);
+    tick(&mut machine, SETUP_WORDS as u64);
+    assert_queued(&machine);
+    finish(&mut machine, EXACT_SAMPLE_TICKS, 990);
+    words[5] = 0x340a_03dc; // ori t2, zero, 988
+    let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+    expect_store_refusal(&mut machine, 10, 0xffff_ffff_a450_0004);
+
+    // Zero stops the bit clock and is refused with no buffer queued.
+    words[3] = 0x340a_0000; // ori t2, zero, 0
+    words[5] = 0x340a_044f; // ori t2, zero, 1103
+    let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+    expect_store_refusal(&mut machine, 4, 0xffff_ffff_a450_0014);
+}
+
+#[test]
+fn cartridge_dacrate_refuses_a_rate_too_short_for_the_serial_frame_while_queued() {
+    // BITRATE 14 and DACRATE 989 fit exactly. The buffer is queued while
+    // gated; a later rate of 988 no longer fits and is refused.
+    let mut words = program(0x200, 0x300);
+    words[3] = 0x340a_03dd; // ori t2, zero, 989
+    words[5] = 0x340a_000e; // ori t2, zero, 14
+    words[11] = 0x340c_03dc; // ori t4, zero, 988
+    words[12] = 0xad0c_0010; // sw t4, AI_DACRATE -- buffer queued while gated
+    let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+    expect_store_refusal(&mut machine, 12, 0xffff_ffff_a450_0010);
+    // Rewriting the same rate still fits. The buffer is gated, so it still
+    // waits for the enable at word 14 and plays at 990 clocks per sample.
+    words[11] = 0x340c_03dd; // ori t4, zero, 989
+    words[12] = 0xad0c_0010; // sw t4, AI_DACRATE
+    let mut machine = load_program(0x200, 0x300, words, EXACT_SAMPLE_TICKS[3]);
+    tick(&mut machine, SETUP_WORDS as u64);
+    finish(&mut machine, EXACT_SAMPLE_TICKS, 990);
+}
+
+/// Runs the setup program to word `refused_at` and expects that store to
+/// stop without retiring or changing state.
+fn expect_store_refusal(machine: &mut Machine, refused_at: u64, address: u64) {
+    tick(machine, refused_at);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(address),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
 }
 
 #[test]

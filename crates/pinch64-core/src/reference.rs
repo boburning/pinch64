@@ -33,8 +33,12 @@ mod count_wait_tests;
 mod interrupt_cache_tests;
 #[cfg(feature = "native-cpu")]
 pub(crate) mod native;
+#[cfg(test)]
+mod nop_prefix_tests;
 #[cfg(feature = "rdp-output-window")]
 mod rdp_window;
+#[cfg(test)]
+mod status_poll_tests;
 #[cfg(feature = "rdp-output-window")]
 pub use rdp_window::RdpDrawProgress;
 
@@ -175,10 +179,10 @@ impl Machine {
                 .cop0
                 .as_ref()
                 .is_none_or(Cop0::rcp_interrupt_observable)
-                && if INTEGER_IR || NATIVE {
+                && if INTEGER_IR {
                     self.rcp_interrupt_requested()
                 } else {
-                    self.reference_rcp_interrupt_requested()
+                    self.cached_rcp_interrupt_requested()
                 };
             if let Some(cop0) = self.cop0.as_mut()
                 && cop0.interrupt_ready(rcp_interrupt)
@@ -201,7 +205,17 @@ impl Machine {
                         continue;
                     }
                 } else {
-                    retired += self.skip_idle_loop(&request, retired);
+                    let skipped = self.skip_idle_loop(&request, retired);
+                    if skipped != 0 {
+                        retired += skipped;
+                        // A NOP prefix may end at a stop or inside the loop.
+                        // The observed backedge then no longer describes entry.
+                        #[cfg(feature = "native-cpu")]
+                        {
+                            observed_edge = None;
+                        }
+                        continue;
+                    }
                 }
             }
             #[cfg(feature = "native-cpu")]
@@ -415,8 +429,13 @@ impl Machine {
         let (pc, delay_slot) = match flow? {
             InstructionFlow::Sequential => match prior_slot {
                 Some(slot) => {
-                    self.idle_hint = instruction == 0
-                        && matches!(slot.branch_pc.0.wrapping_sub(slot.resume_pc.0), 0 | 12);
+                    // Probe self-branches, status and Count waits, and padded
+                    // loops beyond the native 24-word region limit.
+                    self.idle_hint = match slot.branch_pc.0.wrapping_sub(slot.resume_pc.0) {
+                        8 => instruction == 0 || instruction >> 26 == 0x37, // status poll
+                        0 | 12 | 96..=256 => instruction == 0,
+                        _ => false,
+                    };
                     (slot.resume_pc, None)
                 }
                 None => (next_pc, None),
@@ -554,7 +573,10 @@ impl Machine {
                 },
                 cartridge,
                 self.cartridge_save.as_mut(),
-                self.is_viewer.as_mut(),
+                crate::pi::DevelopmentBoards {
+                    is_viewer: self.is_viewer.as_mut(),
+                    sc64: self.sc64.as_mut(),
+                },
                 layout(),
             );
         }
@@ -586,9 +608,10 @@ impl Machine {
         .unwrap_or(u64::MAX)
     }
 
-    /// Whole taken iterations of a cached self-branch or Count wait can
-    /// change only time and Random. Leave the first possible event and
-    /// any partial iteration to ordinary stepping.
+    /// Whole cached idle iterations change only time and Random.
+    /// A cached NOP prefix also advances PC. Leave the first possible
+    /// event to ordinary stepping. Status polls include uncached
+    /// stalls, which advance guest time without changing Random.
     #[cold]
     #[inline(never)]
     fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) -> u64 {
@@ -619,27 +642,69 @@ impl Machine {
             .instruction_budget
             .saturating_sub(retired_in_request)
             .saturating_sub(1);
-        let available = limit.saturating_sub(now.ticks() + 1).min(budget_left);
-        let ticks = if self.cached_idle_loop(cop0, pc) {
-            available & !1
+        let room = limit.saturating_sub(now.ticks() + 1);
+        let available = room.min(budget_left);
+        let mut stalls = 0;
+        let (ticks, advance_pc) = if self.cached_idle_loop(cop0, pc) {
+            (available & !1, false)
+        } else if let Some(ticks) = self.count_wait_ticks(cop0, request, available) {
+            (ticks, false)
+        } else if self.fixed_status_poll(cop0, request) {
+            // An iteration retires four instructions but the uncached LW
+            // also interlocks the CPU. Leave any partial iteration to step.
+            let cost = u64::from(cpu_stall::UNCACHED_ACCESS);
+            let iterations = (room / (4 + cost)).min(budget_left / 4);
+            stalls = iterations * cost;
+            (iterations * 4, false)
         } else {
-            self.count_wait_ticks(cop0, request, available).unwrap_or(0)
+            (self.cached_nop_prefix(cop0, request, available), true)
         };
         if ticks < 4 {
             return 0;
+        }
+        if advance_pc {
+            self.cpu.pc = VirtualAddress(pc.0 + 4 * ticks);
         }
         self.cop0
             .as_mut()
             .expect("checked")
             .advance_without_timer(now, ticks);
-        self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + ticks);
+        self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + ticks + stalls);
         self.idle_ticks_skipped += ticks;
+        self.stall_ticks_skipped += stalls;
         // `due` is monotonic, so the window's last tick covers all of it.
         debug_assert!(
             !self.any_device_due(self.cpu.time),
             "a device became due inside a skipped idle loop"
         );
         ticks
+    }
+
+    /// Some busy polls pad the loop head with NOPs. The branch distance
+    /// only hints when to look. Require live instruction hits for every word.
+    fn cached_nop_prefix(&self, cop0: &Cop0, request: &RunRequest, available: u64) -> u64 {
+        let pc = self.cpu.pc;
+        if cop0.address_mode().0 != OperatingMode::Kernel || !pc.0.is_multiple_of(4) {
+            return 0;
+        }
+        let Some(cache) = self.icache.as_ref() else {
+            return 0;
+        };
+        let mut count = 0;
+        while count < available.min(64) {
+            let address = VirtualAddress(pc.0.wrapping_add(count * 4));
+            if request.stop_at == Some(address) || !address.is_kseg0() {
+                break;
+            }
+            let Some(physical) = Self::cached_kernel_physical(cop0, address, Access::Fetch) else {
+                break;
+            };
+            if cache.read(address, physical) != Some(0) {
+                break;
+            }
+            count += 1;
+        }
+        count
     }
 
     /// Passes owed stall ticks at once while each would change nothing but
@@ -760,6 +825,98 @@ impl Machine {
         let until = (bound - elapsed) * 2 - (now.ticks() & 1);
         let span = available.min(until);
         Some(span - span % 5)
+    }
+
+    /// LW status / ANDI r,r,3 / BNE r,zero,-3 / NOP or cached LD.
+    /// Or LW VI_CURRENT / XORI r,r,line / BNE r,zero,-3 / NOP.
+    /// These registers are side-effect free and stay constant until
+    /// the scheduled device deadline. Require the whole register file to
+    /// be unchanged after each iteration, including the delay-slot load.
+    fn fixed_status_poll(&self, cop0: &Cop0, request: &RunRequest) -> bool {
+        let pc = self.cpu.pc;
+        if self.cpu_stall.is_none()
+            || cop0.address_mode().0 != OperatingMode::Kernel
+            || !pc.0.is_multiple_of(4)
+            || !cop0.cached_kseg0()
+            || cop0.watch_lo & 3 != 0
+            || self.mi_repeat_active()
+            || self.mi_upper_active()
+        {
+            return false;
+        }
+        let word = |offset| {
+            let address = VirtualAddress(pc.0.wrapping_add(offset));
+            if !address.is_kseg0() || request.stop_at == Some(address) {
+                return None;
+            }
+            self.icache
+                .as_ref()?
+                .read(address, address.direct_physical(true)?)
+        };
+        let Some(load) = word(0) else { return false };
+        let r = (load >> 16) & 31;
+        if load >> 26 != 0x23
+            || r == 0
+            || (load >> 21) & 31 == r
+            || word(8) != Some(0x1400_fffd | r << 21)
+        {
+            return false;
+        }
+        let address = |op: u32| {
+            VirtualAddress(
+                self.cpu.gpr[((op >> 21) & 31) as usize].wrapping_add_signed(i64::from(op as i16)),
+            )
+        };
+        let Some(test) = word(4) else { return false };
+        let operands = r << 21 | r << 16;
+        let physical = address(load).kseg1_physical();
+        if physical == Some(PhysicalAddress(0x0440_0010)) {
+            // VI_CURRENT is a half-line count with field parity in bit 0.
+            // The next VI line bounds the skip even with interrupts masked.
+            return test & 0xffff_0000 == 0x3800_0000 | operands
+                && word(12) == Some(0)
+                && self.vi.as_ref().is_some_and(|vi| {
+                    let result = vi.read(4) ^ (test & 0xffff);
+                    result != 0 && u64::from(result) == self.cpu.gpr[r as usize]
+                });
+        }
+        if test != 0x3000_0003 | operands {
+            return false;
+        }
+        let status = match physical {
+            Some(p @ PhysicalAddress(0x0460_0010)) if self.cartridge.is_some() => {
+                self.pi.as_ref().and_then(|pi| pi.read_word(p))
+            }
+            Some(PhysicalAddress(0x0480_0018)) => {
+                self.cartridge_si.as_ref().and_then(|si| si.read(0x18))
+            }
+            _ => None,
+        };
+        if !status.is_some_and(|s| s & 3 != 0 && u64::from(s & 3) == self.cpu.gpr[r as usize]) {
+            return false;
+        }
+        match word(12) {
+            Some(0) => true,
+            Some(slot) if slot >> 26 == 0x37 => {
+                let stack = address(slot);
+                if !stack.is_kseg0() || !stack.0.is_multiple_of(8) {
+                    return false;
+                }
+                let Some(p) = stack.direct_physical(true) else {
+                    return false;
+                };
+                self.rdram_map().range(p, 8).is_some()
+                    && self
+                        .dcache
+                        .as_ref()
+                        .and_then(|cache| cache.hit(stack, p))
+                        .is_some_and(|line| {
+                            u64::from_be_bytes(line.read(p))
+                                == self.cpu.gpr[((slot >> 16) & 31) as usize]
+                        })
+            }
+            _ => false,
+        }
     }
 
     /// Both fetches are side-effect-free hits for the current kernel mapping.
@@ -1169,13 +1326,13 @@ impl Machine {
         self.immediate_mi_interrupt_sources() | self.scheduled_mi_interrupt_sources()
     }
 
-    fn rcp_interrupt_requested(&self) -> bool {
+    pub(crate) fn rcp_interrupt_requested(&self) -> bool {
         self.mi
             .as_ref()
             .is_some_and(|mi| mi.interrupt_requested(self.mi_interrupt_sources()))
     }
 
-    fn reference_rcp_interrupt_requested(&mut self) -> bool {
+    fn cached_rcp_interrupt_requested(&mut self) -> bool {
         let Some(mi) = self.mi.as_ref() else {
             return false;
         };
@@ -1872,9 +2029,15 @@ impl Machine {
                 operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
             let kseg1_instruction_cache =
                 matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
+            // Match the physical tag through the direct uncached alias.
+            // Keep other D-cache hits and non-RDRAM targets out of scope.
+            let kseg1_data_writeback = operation == 0x19
+                && address.kseg1_physical().is_some()
+                && layout.range(physical, 4).is_some();
             // The split-page guest uses both index invalidations through
             // uncached RDRAM mappings. The operand still selects a virtual index.
             let supported = direct_data_index
+                || kseg1_data_writeback
                 || kseg1_instruction_cache
                 || (matches!(operation, 0 | 1) && layout.range(physical, 4).is_some());
             if !supported {
@@ -1985,12 +2148,14 @@ impl Machine {
                 }
             }
             _ => {
-                if let Some(cache) = &mut self.dcache
-                    && cache
+                if let Some(cache) = &mut self.dcache {
+                    let write_back = operation != 0x11;
+                    let dirty = write_back && cache.dirty_hit(address, physical).is_some();
+                    let unanswered = cache
                         .hit_operation(
                             address,
                             physical,
-                            operation != 0x11,
+                            write_back,
                             operation != 0x19,
                             &mut Rdram {
                                 data: &mut self.ram,
@@ -1998,9 +2163,13 @@ impl Machine {
                             },
                             layout,
                         )
-                        .ok_or(unsupported)?
-                {
-                    self.record_unacknowledged();
+                        .ok_or(unsupported)?;
+                    if dirty {
+                        self.charge_stall(cpu_stall::DATA_LINE_WRITE_BACK);
+                    }
+                    if unanswered {
+                        self.record_unacknowledged();
+                    }
                 }
             }
         }
@@ -2080,7 +2249,11 @@ impl Machine {
             })
             .or_else(|| {
                 let register = Si::register(physical)?;
-                self.cartridge_si.as_ref()?.requested_span(register, value)
+                self.cartridge_si.as_ref()?.requested_span(
+                    register,
+                    value,
+                    self.cpu_stall.is_some(),
+                )
             })
             .or_else(|| {
                 let register = Ai::register(physical)?;
@@ -2116,6 +2289,29 @@ impl Machine {
 
     #[inline(always)]
     fn fetch_instruction(
+        &mut self,
+        address: VirtualAddress,
+    ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
+        // Aligned kernel KSEG0 bypasses the TLB and never reverses
+        // byte lanes. A resident line needs no bus access or stall.
+        if address.0.is_multiple_of(4)
+            && self.cached_kseg0(address)
+            && self
+                .cop0
+                .as_ref()
+                .is_some_and(|cp0| cp0.operating_mode() == OperatingMode::Kernel)
+            && let Some(physical) = address.direct_physical(true)
+            && let Some(word) = self
+                .icache
+                .as_ref()
+                .and_then(|cache| cache.read(address, physical))
+        {
+            return Ok((word, None));
+        }
+        self.fetch_translated_instruction(address)
+    }
+
+    fn fetch_translated_instruction(
         &mut self,
         address: VirtualAddress,
     ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
@@ -2294,11 +2490,18 @@ impl Machine {
         }
         if access == Access::Load
             && let Some(si) = self.cartridge_si.as_ref()
-            && let Some(value) = Si::register(physical)
-                .and_then(|register| si.read(register))
-                .or_else(|| si.read_pif_word(physical, self.cpu.time))
         {
-            return Ok(value);
+            if let Some(value) = Si::register(physical).and_then(|register| si.read(register)) {
+                return Ok(value);
+            }
+            if let Some((value, wait)) =
+                si.read_pif_word(physical, self.cpu.time, self.cpu_stall.is_some())
+            {
+                // The mapped load already paid the uncached interlock.
+                // Bus ownership delays service independently.
+                self.charge_stall(wait + (cpu_stall::PIF_RAM_LOAD - cpu_stall::UNCACHED_ACCESS));
+                return Ok(value);
+            }
         }
         if access == Access::Load
             && let Some(value) = self
@@ -2365,6 +2568,7 @@ impl Machine {
                     rom: cartridge,
                     save: self.cartridge_save.as_ref(),
                     has_is_viewer: self.is_viewer.is_some(),
+                    sc64: self.sc64.as_ref(),
                 },
             )
         {
@@ -2437,16 +2641,16 @@ impl Machine {
         }
         if let Some(si) = self.cartridge_si.as_mut() {
             let written = if let Some(register) = Si::register(physical) {
-                si.write(
-                    register,
-                    value,
+                si.write_observed(
+                    (register, value),
                     self.cpu.time,
                     &self.ram,
                     layout,
                     self.cpu_stall.is_some(),
+                    &mut self.eeprom_activity,
                 )
             } else {
-                si.write_pif_word(physical, value, self.cpu.time)
+                si.write_pif_word(physical, value, self.cpu.time, self.cpu_stall.is_some())
             };
             if written {
                 return Ok(());
@@ -2534,6 +2738,15 @@ impl Machine {
     }
 
     fn read_pi_open_bus_unscheduled(&mut self, physical: PhysicalAddress) -> Option<u32> {
+        // An unlocked SummerCart64 decodes its windows; where the model has no
+        // answer the load stops instead of reading the open-bus pattern.
+        if self
+            .sc64
+            .as_ref()
+            .is_some_and(|board| board.decodes_read(physical))
+        {
+            return None;
+        }
         let pi = self.pi.as_mut().filter(|pi| pi.dma_idle())?;
         let existing_window = Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some());
         if existing_window.is_none()
@@ -2571,14 +2784,22 @@ impl Machine {
             pi.take_pio_write_latch(
                 address,
                 self.cartridge_save.as_mut(),
-                self.is_viewer.as_mut(),
+                crate::pi::DevelopmentBoards {
+                    is_viewer: self.is_viewer.as_mut(),
+                    sc64: self.sc64.as_mut(),
+                },
             )
         }) {
             return Some(word);
         }
         if let Some(word) = self.cartridge.as_ref()?.read_word(address) {
-            if let Some(pi) = self.pi.as_mut() {
-                pi.latch_pio(address, word);
+            if let Some(pi) = self.pi.as_mut()
+                && pi.latch_pio(address, word)
+            {
+                // Translation already charged the uncached interlock. The
+                // idle PI transfer sets a floor on that access alone.
+                let ticks = pi.rom_read_ticks(address);
+                self.charge_stall(ticks.saturating_sub(cpu_stall::UNCACHED_ACCESS));
             }
             return Some(word);
         }
@@ -2588,6 +2809,15 @@ impl Machine {
                 .is_viewer
                 .as_ref()
                 .and_then(|viewer| viewer.read_word(address))
+        {
+            pi.latch_pio(address, word);
+            return Some(word);
+        }
+        if pi.dma_idle()
+            && let Some(word) = self
+                .sc64
+                .as_ref()
+                .and_then(|board| board.read_word(address))
         {
             pi.latch_pio(address, word);
             return Some(word);
@@ -2642,6 +2872,7 @@ impl Machine {
         Ok(bytes)
     }
 
+    #[inline(always)]
     fn read_ram_bytes(
         &mut self,
         address: VirtualAddress,
@@ -2753,6 +2984,7 @@ impl Machine {
         }
     }
 
+    #[inline(always)]
     fn write_ram_bytes(
         &mut self,
         address: VirtualAddress,

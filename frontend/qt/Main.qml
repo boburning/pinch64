@@ -18,12 +18,13 @@ ApplicationWindow {
     minimumWidth: 420
     minimumHeight: 400
     color: Theme.background
-    palette.window: Theme.surface
-    palette.windowText: Theme.text
-    palette.base: Theme.background
-    palette.text: Theme.text
-    palette.highlight: Theme.action
-    palette.highlightedText: Theme.actionText
+    // Keep player colors out of Qt’s separate file and folder dialog windows.
+    contentItem.palette.window: Theme.surface
+    contentItem.palette.windowText: Theme.text
+    contentItem.palette.base: Theme.background
+    contentItem.palette.text: Theme.text
+    contentItem.palette.highlight: Theme.action
+    contentItem.palette.highlightedText: Theme.actionText
 
     readonly property bool home: player.phase === PlayerModel.Home
     readonly property bool busy: player.pending !== PlayerModel.None
@@ -66,6 +67,8 @@ ApplicationWindow {
         id: field
         Layout.fillWidth: true
         Layout.minimumWidth: 0
+        palette.light: Theme.selection
+        palette.midlight: Theme.hover
         palette.button: Theme.raised
         palette.buttonText: Theme.text
         palette.dark: Theme.secondary
@@ -123,6 +126,7 @@ ApplicationWindow {
                 Accessible.name: qsTr("Controller %1 accessory").arg(selector.port + 1)
                 enabled: presenceChoice.currentValue !== PlayerModel.Empty
                 model: [
+                    {label: qsTr("Auto"), choice: PlayerModel.AutoPak},
                     {label: qsTr("No accessory"), choice: PlayerModel.NoPak},
                     {label: qsTr("Controller Pak"), choice: PlayerModel.ControllerPak},
                     {label: qsTr("Rumble Pak"), choice: PlayerModel.RumblePak}
@@ -230,6 +234,7 @@ ApplicationWindow {
 
     Connections {
         target: player
+        function onQuitRequested() { window.close() }
         function onOpenRequested() {
             openError.scheduleAnnouncement()
         }
@@ -356,10 +361,18 @@ ApplicationWindow {
     FileDialog {
         id: gamePicker
         objectName: "gamePicker"
-        title: qsTr("Open an N64 game")
+        property bool startPaused: false
+        function choose(paused) {
+            startPaused = paused
+            open()
+        }
+        title: startPaused ? qsTr("Open a game paused") : qsTr("Open an N64 game")
         nameFilters: [qsTr("N64 games (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)"), qsTr("All files (*)")]
         onAccepted: {
-            player.openGame(selectedFile)
+            if (startPaused)
+                player.openPaused(selectedFile)
+            else
+                player.openGame(selectedFile)
             window.requestFocusRestore()
         }
         onVisibleChanged: if (!visible) window.requestFocusRestore()
@@ -369,6 +382,7 @@ ApplicationWindow {
         id: archiveDialog
         objectName: "archiveDialog"
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(window.width - 2 * window.inset, 580)
         modal: true
@@ -521,6 +535,7 @@ ApplicationWindow {
     Basic.Dialog {
         id: reportDialog
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         objectName: "reportDialog"
         anchors.centerIn: parent
         width: Math.min(580, window.width - 4 * Theme.space)
@@ -621,6 +636,7 @@ ApplicationWindow {
         player: window.player
         revealScrollItem: window.revealScrollItem
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(510, window.width - 6 * Theme.space)
         height: Math.min(implicitHeight, window.height - 4 * Theme.space)
@@ -643,6 +659,7 @@ ApplicationWindow {
         id: keyboardDialog
         player: window.player
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(550, window.width - 4 * Theme.space)
         height: Math.min(750, window.height - 4 * Theme.space)
@@ -658,6 +675,7 @@ ApplicationWindow {
         navigateActions: window.navigateActions
         revealScrollItem: window.revealScrollItem
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(510, window.width - 4 * Theme.space)
         height: Math.min(620, window.height - 4 * Theme.space)
@@ -671,6 +689,7 @@ ApplicationWindow {
         id: controllerDialog
         player: window.player
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(510, window.width - 6 * Theme.space)
         onClosed: {
@@ -684,6 +703,7 @@ ApplicationWindow {
         player: window.player
         revealScrollItem: window.revealScrollItem
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(510, window.width - 6 * Theme.space)
         height: Math.min(implicitHeight, window.height - 4 * Theme.space)
@@ -696,7 +716,7 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Open]
         enabled: window.canOpen
-        onActivated: gamePicker.open()
+        onActivated: gamePicker.choose(false)
     }
     Shortcut {
         sequence: "Escape"
@@ -805,7 +825,7 @@ ApplicationWindow {
             if (window.home && focused === createCardButton && setupMessage.visible)
                 window.revealScrollItem(homeView, setupMessage)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
-                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, homeDiagnosticButton].includes(focused))
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, openPausedButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -851,6 +871,7 @@ ApplicationWindow {
                         Label {
                             id: recoveryNotice
                             objectName: "recoveryNotice"
+                            textFormat: Text.PlainText
                             Layout.fillWidth: true
                             visible: window.home && !window.busy && text.length > 0
                             text: window.home ? (window.player.recoveryFeedback || window.player.copyFeedback) : ""
@@ -879,7 +900,7 @@ ApplicationWindow {
                                     : window.player.pending === PlayerModel.Opening ? (window.player.selectingSave ? qsTr("Checking game…") : qsTr("Opening game…"))
                                     : qsTr("Open game")
                                 enabled: window.canOpen
-                                onClicked: gamePicker.open()
+                                onClicked: gamePicker.choose(false)
                             }
                             PlayerButton {
                                 id: gameSetupButton
@@ -929,7 +950,7 @@ ApplicationWindow {
                             }
                             Basic.Label {
                                 Layout.fillWidth: true
-                                text: qsTr("Auto uses 8 MB when homebrew recommends or requires it. Other games use 4 MB.")
+                                text: qsTr("Auto uses 8 MB unless the game declares it does not use the Expansion Pak.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -961,7 +982,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 visible: window.player.requestedPaks.some(pak => pak !== PlayerModel.NoPak)
-                                text: qsTr("Each port starts with its matching card when a Controller Pak is selected. Move cards from Pause. Vibration needs a compatible gamepad.")
+                                text: qsTr("Auto uses a verified Rumble Pak or leaves the slot empty. Controller Pak uses the matching card. To move cards, choose Open paused, then Paks. Vibration needs a compatible gamepad.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -1024,6 +1045,14 @@ ApplicationWindow {
                                         window.setupFeedback = ""
                                         recoveryPicker.open()
                                     }
+                                }
+                                PlayerButton {
+                                    id: openPausedButton
+                                    objectName: "openPausedButton"
+                                    text: qsTr("Open paused…")
+                                    Accessible.description: qsTr("Copy saves or change Paks before the game starts.")
+                                    enabled: window.canOpen
+                                    onClicked: gamePicker.choose(true)
                                 }
                             }
                             Basic.Label {
@@ -1134,7 +1163,8 @@ ApplicationWindow {
 
     footer: Label {
         objectName: "playStatus"
-        visible: !window.home && !window.paused && (!window.fullscreen || window.primaryMissing || window.player.expansionConflict)
+        visible: !window.home && !window.paused
+                 && (!window.fullscreen || saveWarning.length > 0 || window.primaryMissing || window.player.expansionConflict)
         topPadding: 5
         bottomPadding: 5
         leftPadding: window.inset
@@ -1142,6 +1172,13 @@ ApplicationWindow {
         readonly property string saveWarning: player.saveConflict
             ? qsTr("Progress changed outside Pinch64. Pause for recovery steps.")
             : player.saveBlocked ? qsTr("Saving needs attention. Pause for recovery steps.") : ""
+        // Fullscreen visibility and the warning can change in the same update.
+        // Let the bindings settle and leave paused recovery to the dialog.
+        onSaveWarningChanged: if (saveWarning) Qt.callLater(announceSaveWarning)
+        function announceSaveWarning() {
+            if (visible && window.player.phase === PlayerModel.Playing && saveWarning)
+                Accessible.announce(saveWarning, Accessible.Polite)
+        }
         text: window.primaryMissing
             ? (saveWarning ? saveWarning + " " : "") + window.reconnectHint + " " + qsTr("Press Esc for Controllers.")
             : saveWarning ? saveWarning
@@ -1160,6 +1197,7 @@ ApplicationWindow {
         id: pauseDialog
         objectName: "pauseOverlay"
         parent: Overlay.overlay
+        palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(490, window.width - 4 * Theme.space)
         height: Math.min(window.height - 4 * Theme.space, pauseScroll.contentHeight + 2 * padding)
@@ -1274,6 +1312,16 @@ ApplicationWindow {
                         ? qsTr("The cartridge is still saving. Resume the game to let saving finish.")
                         : qsTr("The game stopped during a cartridge save. Ending will lose the unfinished write.")
                     color: Theme.error
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
+                    onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                }
+                Basic.Label {
+                    Layout.fillWidth: true
+                    objectName: "eepromWriteWarning"
+                    visible: window.player.eepromWriteRejected
+                    text: qsTr("The cartridge was busy and rejected some save writes. The game may have retried. Keep an earlier backup until you’ve checked your progress after reopening.")
+                    color: Theme.text
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.Paragraph
                     onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)

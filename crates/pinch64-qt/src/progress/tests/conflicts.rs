@@ -156,7 +156,7 @@ fn returning_to_the_original_guest_bytes_does_not_clear_a_conflict() {
     assert_eq!(fs::read(aside).unwrap(), external);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn desktop_publication_keeps_a_reverted_profile_save_pending() {
     let scratch = scratch("desktop-save");
@@ -167,8 +167,14 @@ fn desktop_publication_keeps_a_reverted_profile_save_pending() {
     fs::write(&path, original).unwrap();
     let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
 
-    let desktop = File::open(&path).unwrap();
-    desktop.try_lock().unwrap();
+    #[cfg(target_os = "linux")]
+    let desktop = {
+        let file = File::open(&path).unwrap();
+        file.try_lock().unwrap();
+        file
+    };
+    #[cfg(windows)]
+    let desktop = pinch64_host::lock_save_target(&path).unwrap();
     assert!(matches!(
         card.sync(Some(&[0x19; CONTROLLER_PAK_BYTES])),
         Err(FileFailure::Write(WriteStateError::BeforeReplacement(error)))
@@ -189,7 +195,7 @@ fn desktop_publication_keeps_a_reverted_profile_save_pending() {
     assert_eq!(fs::read(path).unwrap(), original);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn desktop_first_publication_excludes_card_import_and_autosave() {
     let scratch = scratch("desktop-first-save");
@@ -200,8 +206,14 @@ fn desktop_first_publication_excludes_card_import_and_autosave() {
     let paths = SavePaths::pak(profile, 0);
     let path = paths.data.clone();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let desktop = File::open(path.parent().unwrap()).unwrap();
-    desktop.try_lock().unwrap();
+    #[cfg(target_os = "linux")]
+    let desktop = {
+        let file = File::open(path.parent().unwrap()).unwrap();
+        file.try_lock().unwrap();
+        file
+    };
+    #[cfg(windows)]
+    let desktop = pinch64_host::lock_save_target(&path).unwrap();
     assert_eq!(import_card(profile, &source), Err(ImportError::Storage));
     let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
     assert!(matches!(
@@ -242,7 +254,7 @@ fn failed_comparison_cannot_hide_a_replacement_when_the_guest_reverts() {
 }
 
 #[test]
-fn replacing_a_card_retains_the_preceding_raw_generation_across_reopen() {
+fn replacing_a_card_retains_two_raw_generations_across_reopen_and_failed_stage() {
     let scratch = scratch("previous-card");
     let paths = SavePaths::pak(&scratch.0, 0);
     let path = paths.data.clone();
@@ -251,27 +263,68 @@ fn replacing_a_card_retains_the_preceding_raw_generation_across_reopen() {
     let first = [0x61; CONTROLLER_PAK_BYTES];
     let second = [0x72; CONTROLLER_PAK_BYTES];
     let third = [0x83; CONTROLLER_PAK_BYTES];
+    let fourth = [0x94; CONTROLLER_PAK_BYTES];
+    let copy = |bytes: &[u8]| history.join(pinch64_host::previous_save_name(bytes));
     card.sync(Some(&first)).unwrap();
     assert!(!history.exists());
     card.sync(Some(&second)).unwrap();
     drop(card);
-    let previous = || {
-        let mut files = fs::read_dir(&history).unwrap();
-        let bytes = fs::read(files.next().unwrap().unwrap().path()).unwrap();
-        assert!(files.next().is_none());
-        bytes
-    };
-    assert_eq!(previous(), first);
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 1);
+    assert_eq!(fs::read(copy(&first)).unwrap(), first);
     let mut card = SaveFile::open(SavePaths::pak(&scratch.0, 0), CONTROLLER_PAK_BYTES).unwrap();
+    card.sync(Some(&third)).unwrap();
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 2);
+    assert_eq!(fs::read(copy(&first)).unwrap(), first);
+    assert_eq!(fs::read(copy(&second)).unwrap(), second);
+
     let stage = path.with_added_extension("partial");
     fs::create_dir(&stage).unwrap();
-    assert!(card.sync(Some(&third)).is_err());
-    assert_eq!(previous(), first);
-    assert_eq!(fs::read(&path).unwrap(), second);
-    fs::remove_dir(stage).unwrap();
-    card.sync(Some(&third)).unwrap();
-    assert_eq!(previous(), second);
+    assert!(matches!(
+        card.sync(Some(&fourth)),
+        Err(FileFailure::Write(WriteStateError::BeforeReplacement(_)))
+    ));
     assert_eq!(fs::read(&path).unwrap(), third);
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 2);
+    assert_eq!(fs::read(copy(&first)).unwrap(), first);
+    assert_eq!(fs::read(copy(&second)).unwrap(), second);
+    fs::remove_dir(stage).unwrap();
+    card.sync(Some(&fourth)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), fourth);
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 2);
+    assert_eq!(fs::read(copy(&second)).unwrap(), second);
+    assert_eq!(fs::read(copy(&third)).unwrap(), third);
+}
+
+#[test]
+fn card_history_rotates_after_reusing_earlier_bytes() {
+    let scratch = scratch("reused-card-bytes");
+    let paths = SavePaths::pak(&scratch.0, 0);
+    let path = paths.data.clone();
+    let history = path.with_added_extension("previous");
+    let copy = |bytes: &[u8]| history.join(pinch64_host::previous_save_name(bytes));
+    let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
+    let first = [0x15; CONTROLLER_PAK_BYTES];
+    let second = [0x26; CONTROLLER_PAK_BYTES];
+    let third = [0x37; CONTROLLER_PAK_BYTES];
+    let fourth = [0x48; CONTROLLER_PAK_BYTES];
+    let fifth = [0x59; CONTROLLER_PAK_BYTES];
+    for bytes in [&first, &second, &first, &third, &first] {
+        card.sync(Some(bytes)).unwrap();
+    }
+    assert_eq!(fs::read(&path).unwrap(), first);
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 2);
+    assert_eq!(fs::read(copy(&third)).unwrap(), third);
+
+    card.sync(Some(&fourth)).unwrap();
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 2);
+    assert_eq!(fs::read(copy(&first)).unwrap(), first);
+    assert_eq!(fs::read(copy(&third)).unwrap(), third);
+
+    card.sync(Some(&fifth)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), fifth);
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 2);
+    assert_eq!(fs::read(copy(&first)).unwrap(), first);
+    assert_eq!(fs::read(copy(&fourth)).unwrap(), fourth);
 }
 
 #[test]
@@ -281,7 +334,9 @@ fn occupied_recovery_names_block_replacement_and_unrelated_files_survive_rotatio
     let path = paths.data.clone();
     let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
     let first = [1; CONTROLLER_PAK_BYTES];
-    let next = [2; CONTROLLER_PAK_BYTES];
+    let second = [2; CONTROLLER_PAK_BYTES];
+    let third = [4; CONTROLLER_PAK_BYTES];
+    let fourth = [5; CONTROLLER_PAK_BYTES];
     card.sync(Some(&first)).unwrap();
     let history = path.with_added_extension("previous");
     fs::create_dir(&history).unwrap();
@@ -289,17 +344,19 @@ fn occupied_recovery_names_block_replacement_and_unrelated_files_survive_rotatio
     let copy = name(&first);
     let edited = [3; CONTROLLER_PAK_BYTES];
     fs::write(&copy, edited).unwrap();
-    assert!(card.sync(Some(&next)).is_err());
+    assert!(card.sync(Some(&second)).is_err());
     assert_eq!(fs::read(&path).unwrap(), first);
     assert_eq!(fs::read(&copy).unwrap(), edited);
     assert!(!path.with_added_extension("partial").exists());
     let unrelated = history.join(format!("{}.raw", pinch64_host::sha256_hex(&edited)));
     fs::rename(&copy, &unrelated).unwrap();
-    card.sync(Some(&next)).unwrap();
+    card.sync(Some(&second)).unwrap();
     assert_eq!(fs::read(&copy).unwrap(), first);
     fs::write(&copy, edited).unwrap();
-    card.sync(Some(&[4; CONTROLLER_PAK_BYTES])).unwrap();
-    assert_eq!(fs::read(name(&next)).unwrap(), next);
+    card.sync(Some(&third)).unwrap();
+    card.sync(Some(&fourth)).unwrap();
+    assert_eq!(fs::read(name(&second)).unwrap(), second);
+    assert_eq!(fs::read(name(&third)).unwrap(), third);
     assert_eq!(fs::read(copy).unwrap(), edited);
     assert_eq!(fs::read(unrelated).unwrap(), edited);
 }
@@ -363,4 +420,75 @@ fn previous_cartridge_import_checks_game_digest_and_contents_before_cold_boot() 
     let (session, _) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
     assert_eq!(session.save(), Some(expected.as_slice()));
     assert_eq!(fs::read(source).unwrap(), expected);
+}
+
+#[test]
+fn crowded_history_does_not_accumulate_every_save_in_a_session() {
+    let scratch = scratch("crowded-history");
+    let paths = SavePaths::pak(&scratch.0, 0);
+    let path = paths.data.clone();
+    let history = path.with_added_extension("previous");
+    let mut card = SaveFile::open(paths, CONTROLLER_PAK_BYTES).unwrap();
+    card.sync(Some(&[0; CONTROLLER_PAK_BYTES])).unwrap();
+    fs::create_dir(&history).unwrap();
+    for i in 0..64 {
+        fs::write(history.join(format!("foreign-{i}.raw")), [i]).unwrap();
+    }
+    for i in 1..=64 {
+        card.sync(Some(&[i; CONTROLLER_PAK_BYTES])).unwrap();
+        assert!(fs::read_dir(&history).unwrap().count() <= 66);
+    }
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 66);
+    assert_eq!(fs::read(path).unwrap(), [64; CONTROLLER_PAK_BYTES]);
+    for i in [62, 63] {
+        let previous = [i; CONTROLLER_PAK_BYTES];
+        assert_eq!(
+            fs::read(history.join(pinch64_host::previous_save_name(&previous))).unwrap(),
+            previous
+        );
+    }
+    for i in 0..64 {
+        assert_eq!(
+            fs::read(history.join(format!("foreign-{i}.raw"))).unwrap(),
+            [i]
+        );
+    }
+}
+
+#[test]
+fn cold_cleanup_prefers_recent_verified_bytes_until_publication_order_is_known() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let scratch = scratch("cold-order");
+    let path = scratch.0.join("test.sav");
+    let history = path.with_added_extension("previous");
+    let copy = |n| history.join(pinch64_host::previous_save_name(&[n; 512]));
+    fs::write(&path, [4; 512]).unwrap();
+    fs::create_dir(&history).unwrap();
+    // The newest name has edited data. Of the two intact copies, prefer
+    // the second. Avoid relying on the filesystem clock's resolution.
+    for n in 1..=3 {
+        fs::write(copy(n), [if n == 3 { 0 } else { n }; 512]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(copy(n))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000 + u64::from(n) * 60))
+            .unwrap();
+    }
+    let mut save = SaveFile::open(SavePaths::new(path), 512).unwrap();
+    save.sync(Some(&[5; 512])).unwrap();
+    assert!(!copy(1).exists());
+    assert_eq!(fs::read(copy(2)).unwrap(), [2; 512]);
+    assert_eq!(fs::read(copy(4)).unwrap(), [4; 512]);
+    fs::File::options()
+        .write(true)
+        .open(copy(4))
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(900_000_000))
+        .unwrap();
+    save.sync(Some(&[6; 512])).unwrap();
+    assert!(!copy(2).exists());
+    assert_eq!(fs::read(copy(3)).unwrap(), [0; 512]);
+    assert_eq!(fs::read(copy(4)).unwrap(), [4; 512]);
+    assert_eq!(fs::read(copy(5)).unwrap(), [5; 512]);
 }

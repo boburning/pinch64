@@ -88,6 +88,40 @@ fn kseg0_instruction_fetch_bypasses_the_cache_only_for_k0_two() {
 }
 
 #[test]
+fn resident_kernel_instructions_still_require_privilege_and_alignment() {
+    // The first stub fetch fills the line. Changing Status at its first
+    // word must prevent execution of the now-resident JR at the next word.
+    for status in [0x08, 0x10] {
+        let program = [SETUP.as_slice(), &[0x340a_0000 | status], &CALL].concat();
+        let mut machine = load(&program, 0x408a_6000); // mtc0 t2, Status
+        assert_eq!(
+            run(&mut machine, None, 32),
+            RunReport {
+                retired: program.len() as u64 + 1,
+                exit: ExecutionExit::AddressErrorDelivered {
+                    address: VirtualAddress(CACHED_STUB.0 + 4),
+                    access: Access::Fetch,
+                },
+            }
+        );
+    }
+
+    // Return from a normal call and jump into the same cached word.
+    let program = [SETUP.as_slice(), &CALL, &[0x2508_0002], &CALL].concat();
+    let mut machine = load(&program, 0);
+    assert_eq!(
+        run(&mut machine, None, 32),
+        RunReport {
+            retired: program.len() as u64 + 3,
+            exit: ExecutionExit::AddressErrorDelivered {
+                address: VirtualAddress(CACHED_STUB.0 + 2),
+                access: Access::Fetch,
+            },
+        }
+    );
+}
+
+#[test]
 fn cached_fetch_keeps_the_old_instruction_until_the_correct_line_is_invalidated() {
     // NEC §11.2 and the pinned nemu64-test IcacheUncachedPatchStallsUntilInvalidate.
     let before = [

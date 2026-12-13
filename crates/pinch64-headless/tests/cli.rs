@@ -363,6 +363,97 @@ fn cartridge_boot_reports_is_viewer_text_and_stops_once_it_appears() {
     assert_eq!(report["retired"], 2_500_000);
 }
 
+/// Store `value` at `offset` from register `base` through the PI, then
+/// wait for PI_STATUS (t3 holds 0xA4600000) to report the bus idle.
+fn pi_store(words: &mut Vec<u32>, value: u32, offset: u16, base: u32) {
+    words.extend([
+        0x3c09_0000 | (value >> 16),                    // lui t1, value upper
+        0x3529_0000 | (value & 0xffff),                 // ori t1, t1, value lower
+        0xac09_0000 | (base << 21) | u32::from(offset), // sw t1, offset(base)
+        0x8d6a_0010,                                    // lw t2, $10(t3): PI_STATUS
+        0x314a_0003,                                    // andi t2, t2, 3
+        0x1540_fffd,                                    // bnez t2, the PI_STATUS load
+        0,
+    ]);
+}
+
+#[test]
+fn cartridge_boot_writes_the_guest_sd_card_sectors_to_a_new_image() {
+    const REGISTERS: u32 = 8; // t0
+    const BUFFER: u32 = 13; // t5
+    let mut payload = vec![
+        0x0000_000du32, // BREAK if execution starts at the segment base
+        0x3c08_bfff,    // lui t0, $bfff: SummerCart64 registers
+        0x3c0d_bffe,    // lui t5, $bffe: SummerCart64 data buffer
+        0x3c0b_a460,    // lui t3, $a460 (PI)
+    ];
+    // Unlock, initialize the card, put a marker in the buffer, then write
+    // it to sector 2.
+    for (value, offset, base) in [
+        (0x5f55_4e4c, 0x10, REGISTERS),
+        (0x4f43_4b5f, 0x10, REGISTERS),
+        (1, 0x08, REGISTERS),
+        (u32::from(b'i'), 0x00, REGISTERS),
+        (u32::from_be_bytes(*b"SC64"), 0x00, BUFFER),
+        (2, 0x04, REGISTERS),
+        (u32::from(b'I'), 0x00, REGISTERS),
+        (0x1ffe_0000, 0x04, REGISTERS),
+        (1, 0x08, REGISTERS),
+        (u32::from(b'S'), 0x00, REGISTERS),
+    ] {
+        pi_store(&mut payload, value, offset, base);
+    }
+    payload.extend([0x1000_ffff, 0]); // b .
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-sd-card");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = dir.join("sd.z64");
+    std::fs::write(&image, production_ipl3_rom(&payload)).unwrap();
+    let card = dir.join("card.img");
+    std::fs::write(&card, vec![0xa5; 4 * 512]).unwrap();
+    let out = dir.join("card-out.img");
+    let _ = std::fs::remove_file(&out);
+    let boot = |extra: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "boot"])
+            .arg(&image)
+            .args(["--instruction-budget", "2500000", "--format", "json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let written = boot(&[
+        "--sd-card".as_ref(),
+        card.as_os_str(),
+        "--sd-card-out".as_ref(),
+        out.as_os_str(),
+    ]);
+    assert!(written.status.success(), "{written:?}");
+    let report: serde_json::Value = serde_json::from_slice(&written.stdout).unwrap();
+    assert_eq!(report["sd_card"]["written_sectors"], 1);
+    let mut expected = vec![0xa5; 4 * 512];
+    expected[1024..1536].fill(0);
+    expected[1024..1028].copy_from_slice(b"SC64");
+    assert_eq!(std::fs::read(&out).unwrap(), expected);
+    assert_eq!(std::fs::read(&card).unwrap(), vec![0xa5; 4 * 512]);
+
+    // The output must be a new file.
+    let again = boot(&[
+        "--sd-card".as_ref(),
+        card.as_os_str(),
+        "--sd-card-out".as_ref(),
+        out.as_os_str(),
+    ]);
+    assert_eq!(again.status.code(), Some(1));
+    let replace_input = boot(&[
+        "--sd-card".as_ref(),
+        card.as_os_str(),
+        "--sd-card-out".as_ref(),
+        card.as_os_str(),
+    ]);
+    assert_eq!(replace_input.status.code(), Some(1));
+    assert_eq!(std::fs::read(&card).unwrap(), vec![0xa5; 4 * 512]);
+}
+
 #[test]
 fn cartridge_boot_with_zero_budget_still_reports_a_stop_at_the_entry() {
     let fixture = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");

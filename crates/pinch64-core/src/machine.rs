@@ -4,7 +4,7 @@ pub(crate) const PIF_ROM_BYTES: usize = 0x7c0;
 pub(crate) const RDRAM_ROW_BYTES: u32 = 0x800;
 
 /// A VR4300 virtual address in the CPU's 64-bit register representation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VirtualAddress(pub u64);
 
 impl VirtualAddress {
@@ -36,7 +36,7 @@ impl VirtualAddress {
 }
 
 /// A guest bus address. Host indexing requires a checked range conversion.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PhysicalAddress(pub u32);
 
 /// The guest-time coordinate: nominal CPU PClock ticks since reset.
@@ -45,7 +45,18 @@ pub struct PhysicalAddress(pub u32);
 /// memory stalls add ticks in which no instruction retires, so ticks can
 /// exceed retirements there; every other profile has one tick per
 /// retirement.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct GuestTime(u64);
 
 impl GuestTime {
@@ -66,14 +77,24 @@ impl GuestTime {
 }
 
 /// State retained between a branch and the retirement of its delay-slot instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DelaySlot {
     pub branch_pc: VirtualAddress,
     pub resume_pc: VirtualAddress,
 }
 
-/// Explicit CPU fields at an instruction boundary. `pc` is the next instruction.
+/// Architectural registers sampled at a CPU exception boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExceptionRegisters {
+    pub time: GuestTime,
+    /// Can name a branch or an earlier exception on nested delivery.
+    pub epc: VirtualAddress,
+    pub cause: u32,
+    pub fcsr: u32,
+}
+
+/// Explicit CPU fields at an instruction boundary. `pc` is the next instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CpuObservation {
     pub pc: VirtualAddress,
     pub time: GuestTime,
@@ -93,7 +114,7 @@ impl CpuObservation {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HiLo {
     pub(crate) hi: u64,
     pub(crate) lo: u64,
@@ -113,6 +134,7 @@ pub struct Machine {
     pub(crate) cartridge: Option<std::sync::Arc<crate::CartridgeImage>>,
     pub(crate) cartridge_save: Option<crate::cartridge::ParallelSave>,
     pub(crate) is_viewer: Option<crate::is_viewer::IsViewer>,
+    pub(crate) sc64: Option<crate::sc64::Sc64>,
     pub(crate) pif_rom: Option<std::sync::Arc<[u8; PIF_ROM_BYTES]>>,
     pub(crate) rsp: Option<crate::rsp::Rsp>,
     pub(crate) pi: Option<crate::pi::Pi>,
@@ -138,10 +160,12 @@ pub struct Machine {
     /// Derived SI, AI, VI and PI interrupt bits between register writes and
     /// scheduled device advances. Rebuilt at each run request and never encoded.
     pub(crate) scheduled_device_interrupts: Option<u8>,
-    /// A NOP completed a possible self-branch or Count wait, or an
+    /// A NOP completed a possible wait-loop branch, or an
     /// idle window left another iteration to qualify. Cleared at each request
     /// start. The idle path always rechecks the cached instruction words.
     pub(crate) idle_hint: bool,
+    /// Host observation only, excluded from guest state and snapshots.
+    pub(crate) eeprom_activity: crate::EepromActivity,
     /// Host attribution for [`Self::idle_ticks_skipped`].
     pub(crate) idle_ticks_skipped: u64,
     /// Host-side attribution, not guest state: owed stall ticks the
@@ -196,6 +220,7 @@ impl Machine {
             cartridge: None,
             cartridge_save: None,
             is_viewer: None,
+            sc64: None,
             pif_rom: None,
             rsp: None,
             pi: None,
@@ -211,6 +236,7 @@ impl Machine {
             device_deadline: 0,
             scheduled_device_interrupts: None,
             idle_hint: false,
+            eeprom_activity: Default::default(),
             idle_ticks_skipped: 0,
             stall_ticks_skipped: 0,
             rdp_deferral: false,
@@ -235,6 +261,17 @@ impl Machine {
     /// The CPU's explicit fields at the current instruction boundary.
     pub fn observe_cpu(&self) -> CpuObservation {
         self.cpu
+    }
+
+    /// Current exception registers without a guest access. Absent without CP0.
+    pub fn exception_registers(&self) -> Option<ExceptionRegisters> {
+        let cp0 = self.cop0.as_ref()?;
+        Some(ExceptionRegisters {
+            time: self.cpu.time,
+            epc: cp0.epc,
+            cause: cp0.cause(self.rcp_interrupt_requested()),
+            fcsr: self.cop1.fcsr(),
+        })
     }
 
     /// Inspect bytes in the implemented physical RAM window without a CPU access.

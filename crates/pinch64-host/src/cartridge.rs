@@ -12,10 +12,12 @@
 
 use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
+
 use pinch64_core::{
-    AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
-    ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError, IsViewerAttachError,
-    IsViewerOutput, Machine, Snapshot,
+    AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage, CartridgeImageError,
+    ControllerState, ExceptionRegisters, ExecutionExit, ExpansionPakError, GameBoyCartridge,
+    Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -52,8 +54,10 @@ use crate::render::{RenderError, Renderer};
 #[cfg(feature = "rdp")]
 use pinch64_core::RdpStateRecord;
 #[cfg(feature = "rdp")]
-use pinch64_rdp::{Continuation, Scanout};
+use pinch64_rdp::{Continuation, RdpDevice, Scanout, ScanoutImage};
 
+#[cfg(all(test, feature = "rdp"))]
+mod frontend_tests;
 #[cfg(all(test, feature = "rdp"))]
 mod restore_tests;
 
@@ -98,19 +102,55 @@ pub struct LaunchHardware {
     pub is_viewer: bool,
 }
 
-/// Expansion Pak use declared by the normalized Advanced Homebrew ROM
-/// Header. Retail revision bits have no meaning here.
+// Offline memory requirements v1. Each key is the full normalized
+// SHA-256 of one revision. No aliases or other hardware facts implied.
+// Provenance, rights and reproducer: HARDWARE_RESEARCH.md, "Expansion Pak requirements".
+const REQUIRED_MEMORY_V1: &[[u8; 32]] = &[
+    // VoidStrider64 v0.6a, normal boot.
+    [
+        0x1b, 0xe3, 0x5d, 0xc8, 0xd2, 0x7e, 0xbd, 0x80, 0x3c, 0xfe, 0xcb, 0x78, 0xe0, 0x5f, 0x17,
+        0xc4, 0xd8, 0xec, 0xb2, 0x75, 0x42, 0x93, 0x10, 0x70, 0xac, 0xb6, 0x91, 0x7f, 0x03, 0x5e,
+        0xad, 0x9b,
+    ],
+    // Legend of Blob 64 v0.0.1a, normal boot.
+    [
+        0xe5, 0xb7, 0x5e, 0xae, 0xfa, 0xe0, 0x5c, 0x4f, 0x9c, 0x9e, 0x51, 0x59, 0x61, 0x5c, 0xc5,
+        0x90, 0x91, 0x6a, 0x46, 0x26, 0x53, 0x58, 0xca, 0xf4, 0x02, 0x09, 0xe1, 0x31, 0x57, 0x0e,
+        0x45, 0x00,
+    ],
+];
+
+/// Expansion Pak evidence for this normalized image. Retail revision
+/// bits have no meaning here.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExpansionPakUse {
     Unspecified,
     Unused,
     Recommended,
     Required,
+    VerifiedRequired,
 }
 
 impl ExpansionPakUse {
+    pub fn for_image(image: &CartridgeImage) -> Self {
+        Self::lookup(image, REQUIRED_MEMORY_V1)
+    }
+
+    fn lookup(image: &CartridgeImage, required: &[[u8; 32]]) -> Self {
+        let declared = Self::declared_by(image);
+        if declared == Self::Unspecified && required.contains(&image.sha256()) {
+            Self::VerifiedRequired
+        } else {
+            declared
+        }
+    }
+
+    pub fn required(self) -> bool {
+        matches!(self, Self::Required | Self::VerifiedRequired)
+    }
+
     /// N64brew ROM Header revision 5943, offset 0x3f bits 2–3.
-    pub fn declared_by(image: &CartridgeImage) -> Self {
+    fn declared_by(image: &CartridgeImage) -> Self {
         let header = image.header();
         if header.game_code[1..3] != *b"ED" {
             return Self::Unspecified;
@@ -123,10 +163,51 @@ impl ExpansionPakUse {
         }
     }
 
-    /// Resolve a manual selection or Auto (None) before boot. Preserve an
-    /// explicit base console even when the software declares a requirement.
+    /// Resolve a manual selection or Auto (None) before boot. Auto installs
+    /// the backward-compatible Pak unless the software declares it unused,
+    /// matching the ares and Mupen64Plus defaults. Many images, ROM hacks
+    /// included, need 8 MiB without declaring it. Preserve an explicit base
+    /// console even when the software declares a requirement.
     pub fn resolve(self, requested: Option<bool>) -> bool {
-        requested.unwrap_or(matches!(self, Self::Recommended | Self::Required))
+        requested.unwrap_or(self != Self::Unused)
+    }
+}
+
+/// Cartridge recommendation for an unassigned controller slot set to Auto.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutoPak {
+    /// Leave the slot empty.
+    Empty,
+    /// The game can use a Rumble Pak in this slot as an optional feature.
+    OptionalRumble,
+}
+
+// Offline controller accessory recommendations v1. Provenance, rights and
+// reproduction: HARDWARE_RESEARCH.md, "Controller accessory recommendations".
+const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[(
+    // Driving Strikers 64 1.03 (release_103), Quick Match menus.
+    [
+        0xb1, 0xb8, 0x47, 0x5b, 0x0b, 0x3d, 0x7e, 0xe0, 0xf9, 0xf5, 0x54, 0xf1, 0x81, 0x83, 0x05,
+        0xd3, 0x47, 0xeb, 0xb0, 0xe5, 0x45, 0x39, 0x18, 0xc0, 0x80, 0x1d, 0x77, 0x88, 0xbf, 0x7b,
+        0x11, 0x85,
+    ],
+    [AutoPak::OptionalRumble; 4],
+)];
+
+impl AutoPak {
+    /// Look up the recommendation for guest ports 1–4 by whole normalized
+    /// image SHA-256. Apply it to unassigned Auto slots on present controllers.
+    pub fn for_cartridge(sha256: [u8; 32]) -> [Self; 4] {
+        Self::lookup(sha256, AUTO_PAKS_V1)
+    }
+
+    fn lookup(sha256: [u8; 32], catalog: &[([u8; 32], [Self; 4])]) -> [Self; 4] {
+        for (digest, recommendations) in catalog {
+            if *digest == sha256 {
+                return *recommendations;
+            }
+        }
+        [Self::Empty; 4]
     }
 }
 
@@ -164,13 +245,149 @@ pub enum Halt {
 #[derive(Clone)]
 pub struct CartridgeSnapshot {
     cartridge_sha256: [u8; 32],
-    hardware: LaunchHardware,
-    #[cfg(feature = "rdp")]
-    renderer: Option<pinch64_rdp::Continuation>,
+    header: SnapshotHeader,
     machine: Snapshot,
 }
 
+#[derive(Clone)]
+struct SnapshotHeader {
+    hardware: LaunchHardware,
+    #[cfg(feature = "rdp")]
+    renderer: Option<Continuation>,
+}
+
+/// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
+/// Expansion Pak, bit 1 IS-Viewer), a renderer byte (0 none, 1 three
+/// little-endian continuation words follow), the length of the core's
+/// snapshot bytes as a little-endian u64, SHA-256 of this header and the
+/// core snapshot's 4-byte CRC-32 trailer, then the core bytes including that
+/// trailer.
+const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v3\0";
+
+// Bind the continuation to the same checkpoint without hashing RDRAM
+// twice. The core validates the trailer against its own body on decode.
+fn header_digest(header: &[u8], machine: &[u8]) -> Option<[u8; 32]> {
+    let trailer = machine.last_chunk::<4>()?;
+    Some(
+        Sha256::new()
+            .chain_update(header)
+            .chain_update(trailer)
+            .finalize()
+            .into(),
+    )
+}
+
+impl SnapshotHeader {
+    fn encode(&self, machine: &[u8]) -> Vec<u8> {
+        let mut bytes = SNAPSHOT_TAG.to_vec();
+        bytes.push(u8::from(self.hardware.expansion_pak) | u8::from(self.hardware.is_viewer) << 1);
+        #[cfg(feature = "rdp")]
+        let renderer = self.renderer.map(Continuation::to_words);
+        #[cfg(not(feature = "rdp"))]
+        let renderer: Option<[u32; 3]> = None;
+        bytes.push(u8::from(renderer.is_some()));
+        for word in renderer.into_iter().flatten() {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.extend_from_slice(&(machine.len() as u64).to_le_bytes());
+        let digest = header_digest(&bytes, machine).expect("core snapshots carry a CRC-32 trailer");
+        bytes.extend_from_slice(&digest);
+        bytes
+    }
+}
+
 impl CartridgeSnapshot {
+    /// Persistent bytes for this checkpoint. They name the cartridge image,
+    /// PIF ROM and Game Boy ROMs by digest and restore only in a core built
+    /// from the same sources. Change its tag when this envelope or
+    /// the meaning of the renderer continuation changes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let machine = self.machine.to_bytes();
+        let mut header = self.header.encode(&machine);
+        header.extend_from_slice(&machine);
+        header
+    }
+
+    /// Decode [`Self::to_bytes`], optionally followed by zero padding (as
+    /// libretro's fixed-size buffers need), for `session`, which must run the
+    /// same cartridge image, PIF ROM, Game Boy ROMs and launch hardware. Paks
+    /// and the renderer are checked by [`CartridgeSession::restore`]. Values
+    /// inside the machine state are trusted to come from this build's encoder
+    /// (see [`Snapshot::from_bytes`]).
+    pub fn from_bytes(bytes: &[u8], session: &CartridgeSession) -> Result<Self, RestoreError> {
+        let rest = bytes
+            .strip_prefix(SNAPSHOT_TAG)
+            .ok_or(RestoreError::State(SnapshotError::Incompatible))?;
+        let (&[hardware, rendered], rest) = rest
+            .split_first_chunk::<2>()
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        if hardware > 0b11 {
+            return Err(RestoreError::State(SnapshotError::InvalidState));
+        }
+        let hardware = LaunchHardware {
+            expansion_pak: hardware & 1 != 0,
+            is_viewer: hardware & 2 != 0,
+        };
+        // Before the core's bytes, whose RDRAM size would also differ.
+        if hardware != session.hardware {
+            return Err(RestoreError::OtherHardware);
+        }
+        let (renderer, rest) = match rendered {
+            0 => (None, rest),
+            1 => {
+                let mut words = [0; 3];
+                let mut rest = rest;
+                for word in &mut words {
+                    let (bytes, tail) = rest
+                        .split_first_chunk::<4>()
+                        .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+                    *word = u32::from_le_bytes(*bytes);
+                    rest = tail;
+                }
+                (Some(words), rest)
+            }
+            _ => return Err(RestoreError::State(SnapshotError::InvalidState)),
+        };
+        let (length, rest) = rest
+            .split_first_chunk::<8>()
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        let header = &bytes[..bytes.len() - rest.len()];
+        let (digest, rest) = rest
+            .split_first_chunk::<32>()
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        let (machine, padding) = usize::try_from(u64::from_le_bytes(*length))
+            .ok()
+            .and_then(|length| rest.split_at_checked(length))
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        if header_digest(header, machine).as_ref() != Some(digest)
+            || padding.iter().any(|&byte| byte != 0)
+        {
+            return Err(RestoreError::State(SnapshotError::InvalidState));
+        }
+        let machine =
+            Snapshot::from_bytes(machine, &session.machine).map_err(RestoreError::State)?;
+        if renderer.is_some() && machine.rdp_state().is_none() {
+            // A renderer continues only from output that was published.
+            return Err(RestoreError::State(SnapshotError::InvalidState));
+        }
+        #[cfg(feature = "rdp")]
+        let renderer = renderer.map(pinch64_rdp::Continuation::from_words);
+        #[cfg(not(feature = "rdp"))]
+        if renderer.is_some() {
+            // This build cannot continue a rendered session.
+            return Err(RestoreError::State(SnapshotError::Incompatible));
+        }
+        Ok(Self {
+            cartridge_sha256: session.cartridge_sha256(),
+            header: SnapshotHeader {
+                hardware,
+                #[cfg(feature = "rdp")]
+                renderer,
+            },
+            machine,
+        })
+    }
+
     /// Ordinary cartridge save bytes included in the checkpoint.
     pub fn save(&self) -> Option<&[u8]> {
         self.machine.cartridge_save_bytes()
@@ -181,6 +398,32 @@ impl CartridgeSnapshot {
     /// hardware and accessory compatibility are separate restore checks.
     pub fn matches_save(&self, session: &CartridgeSession) -> bool {
         self.machine.matches_cartridge_save(&session.machine)
+    }
+
+    /// Whether the mounted Controller Pak bytes match on all four ports.
+    /// Other accessories and cartridge saves are checked separately.
+    pub fn matches_controller_paks(&self, session: &CartridgeSession) -> bool {
+        self.controller_pak() == session.controller_pak()
+            && (1..4)
+                .all(|port| self.extra_controller_pak(port) == session.extra_controller_pak(port))
+    }
+
+    /// Compare all Transfer Pak battery RAM. Timers also require identical
+    /// clock state at the same tick. Restore checks mounted ROMs separately.
+    pub fn matches_transfer_pak_saves(&self, session: &CartridgeSession) -> bool {
+        self.machine.matches_transfer_pak_saves(&session.machine)
+    }
+
+    /// The cartridge clock state included in the checkpoint, or `None`
+    /// without one.
+    pub fn cartridge_clock(&self) -> Option<CartridgeClock> {
+        self.machine.cartridge_clock()
+    }
+
+    /// Whether the cartridge clock matches: both without one, or the same
+    /// state at the same tick.
+    pub fn matches_cartridge_clock(&self, session: &CartridgeSession) -> bool {
+        self.machine.matches_cartridge_clock(&session.machine)
     }
 
     /// Controller 1's memory Pak contents included in the checkpoint.
@@ -197,7 +440,7 @@ impl CartridgeSnapshot {
     fn rendered(&self) -> bool {
         #[cfg(feature = "rdp")]
         {
-            self.renderer.is_some()
+            self.header.renderer.is_some()
         }
         #[cfg(not(feature = "rdp"))]
         {
@@ -206,7 +449,8 @@ impl CartridgeSnapshot {
     }
 }
 
-/// Why a snapshot was not restored. The confirmed guest machine remains intact.
+/// Why a snapshot was not restored, or its bytes were not decoded
+/// ([`CartridgeSnapshot::from_bytes`]). The confirmed guest machine remains intact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RestoreError {
     /// The snapshot belongs to another cartridge image.
@@ -217,6 +461,13 @@ pub enum RestoreError {
     OtherAccessories,
     /// The snapshot and session differ in whether a renderer is configured.
     OtherRenderer,
+    /// A renderer is configured but detached, waiting for a device: nothing
+    /// was changed, and the state can be restored once a device returns.
+    #[cfg(feature = "rdp")]
+    NoRenderDevice,
+    /// The bytes are not a state this build can restore in this session
+    /// ([`CartridgeSnapshot::from_bytes`]).
+    State(SnapshotError),
     /// The current renderer could not provide its continuation for recovery.
     #[cfg(feature = "rdp")]
     RendererContinuation(RenderError),
@@ -236,7 +487,7 @@ impl std::fmt::Debug for CartridgeSnapshot {
         formatter
             .debug_struct("CartridgeSnapshot")
             .field("cartridge_sha256", &self.cartridge_sha256)
-            .field("hardware", &self.hardware)
+            .field("hardware", &self.header.hardware)
             .field("rendered", &self.rendered())
             .finish_non_exhaustive()
     }
@@ -256,6 +507,16 @@ impl std::fmt::Display for RestoreError {
                 "the state was saved with the RDP renderer attached in one session and not the other",
             ),
             #[cfg(feature = "rdp")]
+            Self::NoRenderDevice => formatter.write_str(
+                "no video device to rebuild the renderer on; load the state once the video context returns",
+            ),
+            Self::State(SnapshotError::Incompatible) => formatter.write_str(
+                "the state is from another Pinch64 build, or names a cartridge, PIF ROM or Game Boy ROM this session does not hold",
+            ),
+            Self::State(SnapshotError::InvalidState) => {
+                formatter.write_str("the state is damaged or does not fit this session")
+            }
+            #[cfg(feature = "rdp")]
             Self::RendererContinuation(error) => {
                 write!(formatter, "could not capture the current renderer state ({error})")
             }
@@ -274,7 +535,14 @@ impl std::fmt::Display for RestoreError {
     }
 }
 
-impl std::error::Error for RestoreError {}
+impl std::error::Error for RestoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::State(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// The configured renderer is absent. Keep the last frame on the CPU and
 /// enough information to rebuild the unchanged machine's renderer, if it
@@ -285,6 +553,9 @@ struct RendererRecovery {
     continuation: Option<Continuation>,
     frame: Option<Scanout>,
     halt: Option<Halt>,
+    /// The machine was cold-booted while detached; the next device gets a
+    /// fresh renderer.
+    cold: bool,
 }
 
 /// One booted cartridge and its instance-owned machine.
@@ -296,6 +567,17 @@ pub struct CartridgeSession {
     renderer: Option<Renderer>,
     #[cfg(feature = "rdp")]
     renderer_recovery: Option<RendererRecovery>,
+    /// Where the attached renderer runs, so replacements run there too;
+    /// `None` while detached from a frontend's device.
+    #[cfg(feature = "rdp")]
+    render_device: Option<RdpDevice>,
+    /// A replaced renderer on a frontend's device, kept until an image of
+    /// its replacement is delivered: until then the frontend may draw the
+    /// replaced renderer's last image again. A healthy renderer is rebuilt
+    /// in place instead, keeping that image; if that rebuild fails, only
+    /// images taken with [`Self::retain_delivered_image`] stay valid.
+    #[cfg(feature = "rdp")]
+    retired_renderer: Option<Renderer>,
 }
 
 impl CartridgeSession {
@@ -365,6 +647,10 @@ impl CartridgeSession {
             renderer: None,
             #[cfg(feature = "rdp")]
             renderer_recovery: None,
+            #[cfg(feature = "rdp")]
+            render_device: Some(RdpDevice::Own),
+            #[cfg(feature = "rdp")]
+            retired_renderer: None,
         })
     }
 
@@ -532,8 +818,17 @@ impl CartridgeSession {
     ) -> Result<(), CartridgeLoadError> {
         let save = save.or_else(|| self.save().map(Box::from));
         let extras = self.extra_copies();
+        // The battery-backed clock keeps counting across a reset.
+        let clock = self.machine.cartridge_clock();
         let image = Arc::clone(self.image());
         self.machine = Self::start(image, save, self.hardware, accessory)?;
+        if let Some(clock) = clock {
+            let accepted = self.machine.set_cartridge_clock(clock);
+            assert!(
+                accepted,
+                "a fresh machine with the same image accepts its clock"
+            );
+        }
         // Ports 2–4 keep their accessories, freshly inserted as at power-on.
         for (port, accessory) in (1..).zip(extras) {
             if accessory.is_some() {
@@ -546,9 +841,17 @@ impl CartridgeSession {
             assert!(self.machine.set_rdp_output(pinch64_core::RdpOutput::Host));
             // Cold boot discards the previous frame and continuation. Destroy
             // its Vulkan instance before creation can change the loader's dispatch.
-            drop(self.renderer.take());
+            self.discard_renderer();
+            let Some(device) = self.render_device.clone() else {
+                // Detached: the next device builds a fresh renderer.
+                self.renderer_recovery = Some(RendererRecovery {
+                    cold: true,
+                    ..RendererRecovery::default()
+                });
+                return Ok(());
+            };
             self.renderer_recovery = Some(RendererRecovery::default());
-            match Renderer::with_rdram_bytes(self.renderer_rdram_bytes()) {
+            match Renderer::on_device_with_rdram_bytes(device, self.renderer_rdram_bytes()) {
                 Ok(renderer) => {
                     self.renderer = Some(renderer);
                     self.renderer_recovery = None;
@@ -598,7 +901,17 @@ impl CartridgeSession {
     /// Run a field with explicit occupancy on all four cartridge ports.
     /// Paks stay with their logical ports through a disconnect.
     pub fn run_field_with_ports(&mut self, ports: [Option<ControllerState>; 4]) -> CartridgeField {
-        self.run_field_with_cpu::<true>(ports, Machine::run_to_field)
+        self.run_field_observing_exceptions(ports, None)
+    }
+
+    /// Like [Self::run_field_with_ports], optionally reporting each synchronous
+    /// CPU exception after delivery, before executing the guest handler.
+    pub fn run_field_observing_exceptions(
+        &mut self,
+        ports: [Option<ControllerState>; 4],
+        observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
+    ) -> CartridgeField {
+        self.run_field_with_cpu::<true>(ports, observe, Machine::run_to_field)
     }
 
     /// Run the ordinary cartridge field with a caller-owned native CPU engine.
@@ -608,7 +921,18 @@ impl CartridgeSession {
         ports: [Option<ControllerState>; 4],
         engine: &mut pinch64_core::NativeCpu,
     ) -> CartridgeField {
-        self.run_field_with_cpu::<false>(ports, |machine, budget| {
+        self.run_native_field_observing_exceptions(ports, engine, None)
+    }
+
+    /// Native engine counterpart to [Self::run_field_observing_exceptions].
+    #[cfg(feature = "native-cpu")]
+    pub fn run_native_field_observing_exceptions(
+        &mut self,
+        ports: [Option<ControllerState>; 4],
+        engine: &mut pinch64_core::NativeCpu,
+        observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
+    ) -> CartridgeField {
+        self.run_field_with_cpu::<false>(ports, observe, |machine, budget| {
             machine.run_native_to_vi_field(budget, engine)
         })
     }
@@ -616,6 +940,7 @@ impl CartridgeSession {
     fn run_field_with_cpu<const EXTEND_DRAWS: bool>(
         &mut self,
         ports: [Option<ControllerState>; 4],
+        mut observe: Option<&mut dyn FnMut(ExceptionRegisters)>,
         mut run: impl FnMut(&mut Machine, u64) -> Option<pinch64_core::RunReport>,
     ) -> CartridgeField {
         if let Some(halt) = &self.halted {
@@ -662,6 +987,15 @@ impl CartridgeSession {
                 | ExecutionExit::SoftwareExceptionDelivered { .. }
                 | ExecutionExit::ReservedInstructionDelivered { .. }
                 | ExecutionExit::TlbFaultDelivered { .. } => {
+                    if !matches!(report.exit, ExecutionExit::InterruptDelivered)
+                        && let Some(observer) = &mut observe
+                    {
+                        observer(
+                            self.machine
+                                .exception_registers()
+                                .expect("cartridge has CP0"),
+                        );
+                    }
                     if std::mem::take(&mut retired_since_delivery) {
                         continue;
                     }
@@ -822,12 +1156,37 @@ impl CartridgeSession {
         &self.machine
     }
 
+    /// The cartridge's Joybus clock now, or `None` without one.
+    pub fn cartridge_clock(&self) -> Option<CartridgeClock> {
+        self.machine.cartridge_clock()
+    }
+
+    /// Replace the cartridge clock's state, for example with one that
+    /// [`cartridge_clock::mount`](crate::cartridge_clock::mount) read
+    /// before the first field. Returns `false`, changing nothing, as
+    /// [`Machine::set_cartridge_clock`] does.
+    pub fn set_cartridge_clock(&mut self, state: CartridgeClock) -> bool {
+        self.machine.set_cartridge_clock(state)
+    }
+
+    /// The cartridge clock file now, written at Unix time `written_at`, or
+    /// `None` without a clock.
+    pub fn cartridge_clock_file(
+        &self,
+        written_at: u64,
+    ) -> Option<[u8; crate::cartridge_clock::CLOCK_FILE_BYTES]> {
+        self.cartridge_clock()
+            .map(|clock| crate::cartridge_clock::file(&clock, written_at))
+    }
+
     /// The current session halt, if requests cannot advance the guest.
     pub fn halted(&self) -> Option<&Halt> {
         self.halted.as_ref()
     }
 
-    fn renderer_attached(&self) -> bool {
+    /// Whether a renderer is attached, including one being rebuilt after a
+    /// failed restore or a detach.
+    pub fn renderer_attached(&self) -> bool {
         #[cfg(feature = "rdp")]
         {
             self.renderer.is_some() || self.renderer_recovery.is_some()
@@ -840,7 +1199,28 @@ impl CartridgeSession {
 
     /// In-memory state for this session. `None` while RDP output is pending,
     /// after a render halt, or if the renderer cannot supply its continuation.
+    /// While the renderer is detached, the continuation kept for its rebuild
+    /// stands in for it.
     pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
+        let header = self.snapshot_header()?;
+        Some(CartridgeSnapshot {
+            cartridge_sha256: self.cartridge_sha256(),
+            header,
+            machine: self.machine.snapshot(),
+        })
+    }
+
+    /// Encode the current checkpoint as two consecutive chunks for a caller
+    /// with its own destination buffer. Together they match
+    /// [`CartridgeSnapshot::to_bytes`] for the same checkpoint. Refuses at
+    /// the same boundaries as [`Self::snapshot`].
+    pub fn encoded_snapshot_parts(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+        let header = self.snapshot_header()?;
+        let machine = self.machine.snapshot_bytes();
+        Some((header.encode(&machine), machine))
+    }
+
+    fn snapshot_header(&self) -> Option<SnapshotHeader> {
         if self.machine.rdp_output_pending() || self.machine.rdp_output_deferred() {
             return None;
         }
@@ -850,18 +1230,20 @@ impl CartridgeSession {
             return None;
         }
         #[cfg(feature = "rdp")]
-        let renderer = self
-            .renderer
-            .as_ref()
-            .map(|renderer| renderer.rdp().continuation())
-            .transpose()
-            .ok()?;
-        Some(CartridgeSnapshot {
-            cartridge_sha256: self.cartridge_sha256(),
+        let renderer = match (&self.renderer, &self.renderer_recovery) {
+            (Some(renderer), _) => Some(renderer.rdp().continuation().ok()?),
+            // A cold boot while detached rebuilds a fresh renderer.
+            (None, Some(recovery)) => Some(
+                recovery
+                    .continuation
+                    .or_else(|| recovery.cold.then(Continuation::default))?,
+            ),
+            (None, None) => None,
+        };
+        Some(SnapshotHeader {
             hardware: self.hardware,
             #[cfg(feature = "rdp")]
             renderer,
-            machine: self.machine.snapshot(),
         })
     }
 
@@ -874,17 +1256,45 @@ impl CartridgeSession {
     /// the current machine, media and last frame are retained. If the
     /// current renderer also cannot be rebuilt, guest execution halts.
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
-        self.restore_with(
+        self.prepare_restore(snapshot)?;
+        self.machine.restore(&snapshot.machine);
+        Ok(())
+    }
+
+    /// Apply the same checks and recovery as [`Self::restore`], consuming a
+    /// one-use checkpoint so its RAM can become the machine's RAM directly.
+    pub fn restore_owned(&mut self, snapshot: CartridgeSnapshot) -> Result<(), RestoreError> {
+        self.prepare_restore(&snapshot)?;
+        self.machine.restore_owned(snapshot.machine);
+        Ok(())
+    }
+
+    // Finish all fallible work, including replacing the renderer. On success
+    // the caller must immediately install the corresponding machine state.
+    fn prepare_restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
+        #[cfg(feature = "rdp")]
+        let device = self.render_device.clone();
+        // Detached, there is nothing to rebuild on: refuse before retiring
+        // anything, so the session and its recovery stay as they are.
+        #[cfg(feature = "rdp")]
+        if snapshot.rendered() && device.is_none() {
+            return Err(RestoreError::NoRenderDevice);
+        }
+        self.prepare_restore_with(
             snapshot,
             #[cfg(feature = "rdp")]
-            Renderer::rebuild,
+            |retired, bytes, state, continuation| {
+                let device = device.as_ref().ok_or(RenderError::Detached)?;
+                Renderer::rebuild_after(retired, device, bytes, state, continuation)
+            },
         )
     }
 
-    fn restore_with(
+    fn prepare_restore_with(
         &mut self,
         snapshot: &CartridgeSnapshot,
         #[cfg(feature = "rdp")] mut rebuild: impl FnMut(
+            Option<Renderer>,
             usize,
             RdpStateRecord<'_>,
             Continuation,
@@ -893,7 +1303,7 @@ impl CartridgeSession {
         if snapshot.cartridge_sha256 != self.cartridge_sha256() {
             return Err(RestoreError::OtherCartridge);
         }
-        if snapshot.hardware != self.hardware {
+        if snapshot.header.hardware != self.hardware {
             return Err(RestoreError::OtherHardware);
         }
         if !snapshot.machine.matches_cartridge_paks(&self.machine) {
@@ -903,19 +1313,23 @@ impl CartridgeSession {
             return Err(RestoreError::OtherRenderer);
         }
         #[cfg(feature = "rdp")]
-        if let Some(continuation) = snapshot.renderer {
+        if let Some(continuation) = snapshot.header.renderer {
             let state = snapshot
                 .machine
                 .rdp_state()
-                .expect("rendered snapshots exclude pending submissions");
-            self.retire_renderer()?;
-            match rebuild(self.renderer_rdram_bytes(), state, continuation) {
+                .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+            let retired = self.retire_renderer()?;
+            match rebuild(retired, self.renderer_rdram_bytes(), state, continuation) {
                 Ok(renderer) => {
                     self.renderer = Some(renderer);
                     self.renderer_recovery = None;
                 }
                 Err(error) => {
-                    let recovery_error = self.recover_renderer_with(&mut rebuild).err();
+                    let recovery_error = self
+                        .recover_renderer_with(|bytes, state, continuation| {
+                            rebuild(None, bytes, state, continuation)
+                        })
+                        .err();
                     if self.renderer.is_none() {
                         self.halted = Some(Halt::Render(
                             recovery_error.as_ref().unwrap_or(&error).clone(),
@@ -928,7 +1342,6 @@ impl CartridgeSession {
                 }
             }
         }
-        self.machine.restore(&snapshot.machine);
         self.halted = None;
         Ok(())
     }
@@ -944,9 +1357,9 @@ impl CartridgeSession {
         }
     }
 
-    fn retire_renderer(&mut self) -> Result<(), RestoreError> {
+    fn retire_renderer(&mut self) -> Result<Option<Renderer>, RestoreError> {
         let Some(renderer) = self.renderer.as_ref() else {
-            return Ok(());
+            return Ok(None);
         };
         let continuation =
             if self.machine.rdp_output_pending() || matches!(self.halted, Some(Halt::Render(_))) {
@@ -957,23 +1370,189 @@ impl CartridgeSession {
                     RestoreError::RendererContinuation(RenderError::Renderer(error))
                 })?)
             };
-        let mut renderer = self.renderer.take().expect("attached renderer");
+        let frame = self.renderer.as_mut().and_then(Renderer::take_frame);
         self.renderer_recovery = Some(RendererRecovery {
             continuation,
-            frame: renderer.take_frame(),
+            frame,
             halt: self.halted.take(),
+            cold: false,
         });
-        // Retire every old command and destroy the instance before a new
-        // instance can replace the Vulkan loader's dispatch functions.
-        drop(renderer);
-        Ok(())
+        // A healthy renderer keeps its device, and its compiled pipelines,
+        // for a restore's rebuild (a detach drops it). On a frontend's device
+        // the rebuild also keeps the images the frontend may still draw.
+        if continuation.is_some() {
+            return Ok(self.renderer.take());
+        }
+        self.discard_renderer();
+        Ok(None)
+    }
+
+    /// Retire every old command and destroy the instance before a new
+    /// instance can replace the Vulkan loader's dispatch functions. A
+    /// frontend's device has no such instance, and the frontend may still
+    /// draw the renderer's delivered image, so that renderer waits for the
+    /// next request instead.
+    fn discard_renderer(&mut self) {
+        let renderer = self.renderer.take();
+        if self
+            .render_device
+            .as_ref()
+            .is_none_or(RdpDevice::is_frontend)
+        {
+            // Keep the renderer whose image the frontend received last.
+            if renderer.as_ref().is_some_and(Renderer::delivered) || self.retired_renderer.is_none()
+            {
+                self.retired_renderer = renderer;
+            }
+        } else {
+            drop(renderer);
+        }
+    }
+
+    /// A frontend replaced its device without warning. Even destroying
+    /// these renderers could wait on a dead queue. Leak only those resources
+    /// and stop the guest: pending output cannot safely be recovered.
+    /// Reattach to select a new device, then cold reset to restart.
+    pub fn abandon_frontend_renderer(&mut self) {
+        if !self
+            .render_device
+            .as_ref()
+            .is_some_and(RdpDevice::is_frontend)
+        {
+            return;
+        }
+        self.render_device = None;
+        std::mem::forget(self.renderer.take());
+        std::mem::forget(self.retired_renderer.take());
+        self.renderer_recovery = Some(RendererRecovery::default());
+        self.halted = Some(Halt::Render(RenderError::Detached));
+    }
+
+    /// Stop rendering on the attached renderer's device, as before losing a
+    /// frontend's Vulkan context. Deferred output is published first, and
+    /// the renderer is destroyed with every replaced one. Returns whether
+    /// [`Self::reattach_renderer`] can rebuild it; otherwise the session
+    /// halts and needs a reset. Requests must not run until reattached.
+    pub fn detach_renderer(&mut self) -> bool {
+        if self.renderer.is_some() {
+            // A failed publication halts the session, and then the renderer
+            // keeps no continuation.
+            let _ = self.publish_deferred();
+            if self.retire_renderer().is_err() {
+                self.renderer_recovery = Some(RendererRecovery {
+                    halt: self.halted.take(),
+                    ..RendererRecovery::default()
+                });
+            }
+        }
+        drop(self.renderer.take());
+        drop(self.retired_renderer.take());
+        // Nothing may keep the old device's context alive past its frontend.
+        self.render_device = None;
+        let rebuildable = self.renderer_recovery_pending();
+        if !rebuildable && let Some(recovery) = self.renderer_recovery.as_mut() {
+            let halt = recovery.halt.take();
+            self.halted = self
+                .halted
+                .take()
+                .or(halt)
+                .or(Some(Halt::Render(RenderError::Detached)));
+        }
+        rebuildable
+    }
+
+    /// Rebuild a renderer detached by [`Self::detach_renderer`] on `device`,
+    /// from the machine's RDP state and the detached renderer's
+    /// continuation. Later replacements also run on `device`. The rebuilt
+    /// renderer produces its next frame or image at the next field start.
+    pub fn reattach_renderer(&mut self, device: RdpDevice) -> Result<bool, RenderError> {
+        let target = device.clone();
+        self.reattach_renderer_with(device, |bytes, rebuild| match rebuild {
+            None => Renderer::on_device_with_rdram_bytes(target.clone(), bytes)
+                .map_err(RenderError::Renderer),
+            Some((state, continuation)) => Renderer::rebuild(&target, bytes, state, continuation),
+        })
+    }
+
+    /// As [`Self::reattach_renderer`], creating the renderer with `create`:
+    /// fresh after a reset while detached, otherwise rebuilt from the
+    /// machine's RDP state and continuation. A failure halts the session,
+    /// which a later reattachment or reset retries.
+    fn reattach_renderer_with(
+        &mut self,
+        device: RdpDevice,
+        mut create: impl FnMut(
+            usize,
+            Option<(RdpStateRecord<'_>, Continuation)>,
+        ) -> Result<Renderer, RenderError>,
+    ) -> Result<bool, RenderError> {
+        if self.renderer.is_some() {
+            return Ok(false);
+        }
+        self.render_device = Some(device);
+        let result = if self
+            .renderer_recovery
+            .as_ref()
+            .is_some_and(|recovery| recovery.cold)
+        {
+            // A reset while detached: the cold-booted machine has not run.
+            create(self.renderer_rdram_bytes(), None).map(|renderer| {
+                let recovery = self.renderer_recovery.take().expect("cold recovery");
+                self.renderer = Some(renderer);
+                self.halted = recovery.halt;
+                true
+            })
+        } else {
+            self.recover_renderer_with(|bytes, state, continuation| {
+                create(bytes, Some((state, continuation)))
+            })
+        };
+        if let Err(error) = &result {
+            // The machine still selects host RDP output, so it must not run
+            // without a renderer.
+            self.halted = Some(Halt::Render(error.clone()));
+        }
+        result
+    }
+
+    /// The device renderers are created on, if any; none while detached.
+    pub fn rendering_device(&self) -> Option<&RdpDevice> {
+        self.render_device.as_ref()
+    }
+
+    /// The latest field start's image on a frontend's device, if not yet
+    /// delivered.
+    pub fn undelivered_image(&self) -> Option<ScanoutImage> {
+        self.renderer.as_ref()?.undelivered_image()
+    }
+
+    /// Hand the latest field start's image to the frontend. It stays valid,
+    /// for the frontend to draw again, until the next delivery or a detach,
+    /// or until a failed restore: an adapter that may draw it after one
+    /// keeps it with [`Self::retain_delivered_image`].
+    /// Delivery releases a renderer this one replaced, with its last image.
+    pub fn deliver_image(&mut self) -> Option<ScanoutImage> {
+        let image = self.renderer.as_mut()?.deliver_image()?;
+        drop(self.retired_renderer.take());
+        Some(image)
+    }
+
+    /// Keep the active renderer's last delivery alive across subsequent
+    /// deliveries and renderer replacement, for a deferred frontend.
+    pub fn retain_delivered_image(&self) -> Option<pinch64_rdp::RetainedImage> {
+        self.renderer.as_ref()?.rdp().retain_delivered_image()
     }
 
     /// Retry restoration of the renderer for the current game after a failed
     /// snapshot load. Returns whether the renderer was recovered. This does
     /// not load a snapshot, change guest time, or clear a previous guest halt.
     pub fn recover_renderer(&mut self) -> Result<bool, RenderError> {
-        self.recover_renderer_with(Renderer::rebuild)
+        let Some(device) = self.render_device.clone() else {
+            return Ok(false);
+        };
+        self.recover_renderer_with(|bytes, state, continuation| {
+            Renderer::rebuild(&device, bytes, state, continuation)
+        })
     }
 
     /// Drain successful command submissions since enabling counts or the
@@ -994,7 +1573,7 @@ impl CartridgeSession {
     pub fn renderer_recovery_pending(&self) -> bool {
         self.renderer_recovery
             .as_ref()
-            .is_some_and(|recovery| recovery.continuation.is_some())
+            .is_some_and(|recovery| recovery.continuation.is_some() || recovery.cold)
     }
 
     fn recover_renderer_with(
@@ -1035,6 +1614,7 @@ impl CartridgeSession {
         {
             return false;
         }
+        self.render_device = Some(renderer.device().clone());
         self.renderer = Some(renderer);
         true
     }
@@ -1062,6 +1642,113 @@ impl CartridgeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_installs_the_expansion_pak_unless_declared_unused() {
+        use ExpansionPakUse::{Recommended, Required, Unspecified, Unused, VerifiedRequired};
+        for (usage, auto) in [
+            (Unspecified, true),
+            (Unused, false),
+            (Recommended, true),
+            (Required, true),
+            (VerifiedRequired, true),
+        ] {
+            assert_eq!(usage.resolve(None), auto, "{usage:?}");
+            assert!(usage.resolve(Some(true)), "{usage:?}");
+            assert!(!usage.resolve(Some(false)), "{usage:?}");
+        }
+    }
+
+    #[test]
+    fn memory_requirements_follow_exact_normalized_images_only() {
+        let mut raw =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        raw[0x3c..0x3e].copy_from_slice(b"ED");
+        raw[0x3f] = 0x10;
+        let image = CartridgeImage::from_bytes(raw.clone()).unwrap();
+        let required = [image.sha256()];
+        assert_eq!(
+            ExpansionPakUse::for_image(&image),
+            ExpansionPakUse::Unspecified
+        );
+        for unit in [1, 2, 4] {
+            let mut bytes = raw.clone();
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            let usage = ExpansionPakUse::lookup(&image, &required);
+            assert_eq!(usage, ExpansionPakUse::VerifiedRequired);
+            assert!(usage.required());
+            assert!(usage.resolve(None));
+            assert!(!usage.resolve(Some(false)));
+        }
+
+        *raw.last_mut().unwrap() ^= 1;
+        let modified = CartridgeImage::from_bytes(raw.clone()).unwrap();
+        let usage = ExpansionPakUse::lookup(&modified, &required);
+        assert_eq!(usage, ExpansionPakUse::Unspecified);
+        assert!(!usage.required());
+        // Auto installs the Pak without a requirement too.
+        assert!(usage.resolve(None));
+        assert!(!usage.resolve(Some(false)));
+
+        // Even a conflicting fact cannot override an explicit header.
+        raw[0x3f] = 0x14;
+        let unused = CartridgeImage::from_bytes(raw).unwrap();
+        assert_eq!(
+            ExpansionPakUse::lookup(&unused, &[unused.sha256()]),
+            ExpansionPakUse::Unused
+        );
+    }
+
+    #[test]
+    fn memory_catalog_has_unique_ordered_revision_keys() {
+        assert!(REQUIRED_MEMORY_V1.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn auto_pak_recommends_rumble_for_driving_strikers_103() {
+        let digest = "b1b8475b0b3d7ee0f9f554f1818305d347ebb0e5453918c0801d7788bf7b1185";
+        let sha256 = std::array::from_fn(|index| {
+            u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap()
+        });
+        assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::OptionalRumble; 4]);
+    }
+
+    #[test]
+    fn auto_pak_catalog_has_unique_ordered_revision_keys() {
+        assert!(AUTO_PAKS_V1.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    }
+
+    #[test]
+    fn auto_pak_catalog_uses_normalized_bytes_and_rejects_changed_payloads() {
+        let mut raw =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        let recommendations = [
+            AutoPak::OptionalRumble,
+            AutoPak::Empty,
+            AutoPak::OptionalRumble,
+            AutoPak::Empty,
+        ];
+        let catalog = [(Sha256::digest(&raw).into(), recommendations)];
+        for unit in [1, 2, 4] {
+            let mut bytes = raw.clone();
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            assert_eq!(AutoPak::lookup(image.sha256(), &catalog), recommendations);
+            assert_eq!(AutoPak::for_cartridge(image.sha256()), [AutoPak::Empty; 4]);
+        }
+
+        *raw.last_mut().unwrap() ^= 1;
+        let modified = CartridgeImage::from_bytes(raw).unwrap();
+        assert_eq!(
+            AutoPak::lookup(modified.sha256(), &catalog),
+            [AutoPak::Empty; 4]
+        );
+    }
 
     #[test]
     fn same_image_restore_drops_old_rom_and_reset_reuses_restored_rom() {

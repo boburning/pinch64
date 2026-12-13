@@ -685,9 +685,15 @@ for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
 repository and workflow hygiene, the conformance result parser, formatting, lint,
 build, tests, and dependency policy. Dedicated runs cover opt-in native CPU
 execution and Vulkan across the renderer and the host, desktop, headless, and
-libretro cartridge paths. Its renderer lint includes the opt-in Qt Rust
-adapter. The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
-uses CMake and the Qt SDK. CI also reports the effective SDL configuration.
+libretro cartridge paths. It also lints and tests the opt-in Qt Rust
+adapter without the Qt SDK. The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
+uses CMake and the Qt SDK. The separate, optional
+[Qt player workflow](../.github/workflows/qt-player.yml) builds the player with
+CMake and runs its offscreen workflow test when the player or the crates it links
+change. It is not part of `Required`. Treat its failure as a defect in the change
+unless it is diagnosed as an infrastructure fault, such as a Qt mirror outage,
+and record that diagnosis in the PR. It does not replace native Qt evidence.
+CI also reports the effective SDL configuration.
 The headless renderer lint checks the host-only
 feature combination because Cargo unifies features. Vulkan fixtures run with
 default selection and forced mirroring. Use the reported RDRAM mode to
@@ -695,6 +701,16 @@ substantiate imported-memory coverage, since default selection can use mirroring
 The optimized CI test profile retains Rust debug assertions and overflow checks.
 It optimizes the native SDL and paraLLEl-RDP test builds as well, with SDL's C
 assertions off.
+
+The optional [Windows session workflow](../.github/workflows/windows-session.yml)
+runs when a PR changes that workflow or on manual dispatch. Use
+`gh workflow run windows-session.yml --ref main` for a fresh Windows x64
+MSVC check. Verify the run's SHA, toolchain, selected tests and outcome.
+It exercises generated code in the core, headless cartridge sessions and
+offscreen SDL control with virtual pads. It also checks overlapping SDL
+saves and Qt profile conflicts in the Rust adapter, building the renderer
+submodule without a Qt SDK. It does not exercise rendered native CPU
+sessions, Qt UI, physical devices or release packaging.
 
 On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
 determined), the pinned Renovate validator runs with npm install scripts disabled.

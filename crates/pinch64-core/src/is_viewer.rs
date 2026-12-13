@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 
 pub(crate) const BASE: u32 = 0x13ff_0000;
-const WINDOW_BYTES: usize = 0x1_0000;
+pub(crate) const WINDOW_BYTES: usize = 0x1_0000;
 const SEND_HALF: usize = 0x16;
 const BUFFER_START: usize = 0x20;
 

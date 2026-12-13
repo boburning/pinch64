@@ -174,7 +174,7 @@ fn completes_rdram_access(partial: &[u32], data: &[[u8; 8]]) -> bool {
 }
 
 /// Who applies the RDRAM effects of submitted commands.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RdpOutput {
     /// No renderer: completing a command that accesses RDRAM stops as unsupported.
     #[default]
@@ -303,13 +303,14 @@ const _: () = assert!(STATE_SLOTS <= 32, "RdpState::framed has one bit per slot"
 /// fields of Set Tile Size (Nintendo 64 Programming Manual §13.9). Load Block's
 /// `dxt` takes the place of `th`. The pinned paraLLEl-RDP build retains these
 /// bounds even when a load transfers no texels.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RdpState {
     /// One command doubleword per slot: [`STATE_OPCODES`], then Set Tile for
     /// tiles 0–7, then tile size for tiles 0–7.
     words: [u64; STATE_SLOTS],
     /// Bit `n` set when slot `n` was framed since power-on.
     framed: u32,
+    #[serde(with = "crate::snapshot::bytes")]
     tmem: Box<[u8; RDP_TMEM_BYTES]>,
 }
 
@@ -384,7 +385,7 @@ impl RdpState {
 }
 
 /// Commands the guest submitted since the previous drain, in submission order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RdpCapture {
     pub commands: Vec<RdpCommand>,
     /// A new RDRAM-effecting submission starts at each of these command
@@ -469,7 +470,7 @@ pub(crate) fn overlaps(first: &std::ops::Range<usize>, second: &std::ops::Range<
     first.start < second.end && second.start < first.end
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Cursor {
     start: u32,
     end: u32,
@@ -498,7 +499,7 @@ impl Cursor {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dpc {
     cursor: Cursor,
     xbus: bool,
@@ -549,7 +550,7 @@ enum Completion<'a, 'w> {
 }
 
 /// Progress of a host-rendered submission's RDRAM effects.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum OutputStage {
     #[default]
     Idle,
@@ -1495,10 +1496,6 @@ impl DpcBus<'_> {
 
 impl crate::rsp::DpcPort for DpcBus<'_> {
     fn read(&mut self, register: u32) -> Option<u32> {
-        // The interface documentation only qualifies DPC_CLOCK as an RSP counter.
-        if matches!(register, 0x14 | 0x18 | 0x1c) {
-            return None;
-        }
         self.dp.as_ref()?.read(register, self.time)
     }
 

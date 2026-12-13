@@ -12,13 +12,13 @@ const TX_SKIP: u8 = 0x80;
 pub(super) const RX_TIMEOUT: u8 = 0x40;
 pub(super) const RESET_INFO: u8 = 0xff;
 /// Real-time clock status, block read and block write. Only a cartridge
-/// with a clock answers them; no modeled board has one.
+/// with a clock answers them.
 pub(super) const RTC_STATUS: u8 = 0x06;
 pub(super) const RTC_READ: u8 = 0x07;
 pub(super) const RTC_WRITE: u8 = 0x08;
 const TX_RESET: u8 = 0x40;
 const LENGTH: u8 = 0x3f;
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Channel {
     Skip,
     LineReset,
@@ -27,13 +27,20 @@ pub(super) enum Channel {
 
 pub(super) type PacketLayout = [Channel; CHANNELS];
 
+/// The devices on the cartridge's Joybus channel.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CartridgeDevices {
+    pub eeprom: bool,
+    pub clock: bool,
+}
+
 /// Parse PIF handshakes using the low six bits of both packet lengths.
 ///
 /// `controllers` says which ports have a standard controller.
 pub(super) fn packets(
     frame: &[u8; PIF_BYTES],
     controllers: [bool; PORTS],
-    has_eeprom: bool,
+    cartridge: CartridgeDevices,
 ) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
     let mut channels = [const { Channel::Skip }; CHANNELS];
@@ -77,7 +84,7 @@ pub(super) fn packets(
                 return None;
             }
             let command = *bytes.get(start + 2)?;
-            if !supported(channel, tx, rx, command, controllers, has_eeprom) {
+            if !supported(channel, tx, rx, command, controllers, cartridge) {
                 return None;
             }
         }
@@ -94,26 +101,37 @@ fn supported(
     rx: u8,
     command: u8,
     controllers: [bool; PORTS],
-    has_eeprom: bool,
+    cartridge: CartridgeDevices,
 ) -> bool {
     match channel {
         port if port < PORTS && controllers[port] => matches!(
             (tx, rx, command),
             (1, 1.., 0 | 1 | RESET_INFO) | (3, 1.., 2) | (35, 1.., 3)
         ),
-        EEPROM_CHANNEL if has_eeprom => {
-            matches!(
-                (tx, rx, command),
-                (1, 1.., 0 | RESET_INFO)
-                    | (2, 1.., 4)
-                    | (10, 1.., 5)
-                    | (1, 3, RTC_STATUS)
-                    | (2, 9, RTC_READ)
-                    | (10, 1, RTC_WRITE)
-            )
+        EEPROM_CHANNEL if cartridge.eeprom => {
+            clock_command(tx, rx, command)
+                || matches!(
+                    (tx, rx, command),
+                    (1, 1.., 0 | RESET_INFO) | (2, 1.., 4) | (10, 1.., 5)
+                )
+        }
+        // Other commands get no answer on a clock-only channel, as with no
+        // device. Clock commands with other lengths stay unqualified.
+        EEPROM_CHANNEL if cartridge.clock => {
+            clock_command(tx, rx, command)
+                || !matches!(command, RTC_STATUS | RTC_READ | RTC_WRITE) && rx != 0
         }
         _ => rx != 0, // An absent device cannot supply any requested reply.
     }
+}
+
+/// The clock commands with the lengths the comparators answer. Other
+/// lengths stay unqualified. `tx` and `rx` may carry the header flags.
+pub(super) fn clock_command(tx: u8, rx: u8, command: u8) -> bool {
+    matches!(
+        (tx & LENGTH, rx & LENGTH, command),
+        (1, 3, RTC_STATUS) | (2, 9, RTC_READ) | (10, 1, RTC_WRITE)
+    )
 }
 
 /// Copy a device reply into a validated live packet. Both counts precede
@@ -144,7 +162,7 @@ pub(super) fn prepared_packets(
     frame: &[u8; PIF_BYTES],
     prepared: &PacketLayout,
     controllers: [bool; PORTS],
-    has_eeprom: bool,
+    cartridge: CartridgeDevices,
 ) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
     let mut channels = prepared.clone();
@@ -171,7 +189,7 @@ pub(super) fn prepared_packets(
         if end > bytes.len() || tx == 0 && rx != 0 {
             return None;
         }
-        if tx != 0 && !supported(channel, tx, rx, bytes[start + 2], controllers, has_eeprom) {
+        if tx != 0 && !supported(channel, tx, rx, bytes[start + 2], controllers, cartridge) {
             return None;
         }
         let span = &mut claimed[start..end];
@@ -182,4 +200,111 @@ pub(super) fn prepared_packets(
         *current = Channel::Packet(start..end);
     }
     Some(channels)
+}
+
+pub(super) struct EepromTiming {
+    pub preparation: u64,
+    pub service: u64,
+}
+
+/// Nominal preparation after WR64B and settled RD64B service, from
+/// ARCHITECTURE.md. Only classify live, validated packets after TX flags.
+pub(super) fn eeprom_timing(
+    frame: &[u8; PIF_BYTES],
+    layout: &PacketLayout,
+) -> Option<EepromTiming> {
+    let [
+        Channel::Skip,
+        Channel::Skip,
+        Channel::Skip,
+        Channel::Skip,
+        Channel::Packet(window),
+    ] = layout
+    else {
+        return None;
+    };
+    let packet = &frame[window.clone()];
+    let padded = window.start == 5 && frame[..5] == [0, 0, 0, 0, 0xff];
+    let (prepare, service) = match (packet[0], packet[1] & LENGTH, *packet.get(2)?) {
+        // The measured STATUS and READ with an FF after the four skips
+        // take longer than the unpadded control at short gaps.
+        (1, 3, 0) if padded => (13_050, 17_750),
+        (1, 3, 0) => (12_525, 17_750),
+        (2, 8, 4) if padded => (13_050, 27_050),
+        (2, 8, 4) => (12_525, 27_250),
+        (10, 1, 5) => (12_525, 28_550),
+        _ => return None,
+    };
+    Some(EepromTiming {
+        preparation: 2 * prepare,
+        service: 2 * service,
+    })
+}
+
+pub(super) struct PollRequest {
+    ports: usize,
+    command: Option<u8>,
+}
+
+/// Consecutive, identical standard polls or a terminated no-wire packet.
+/// Use the live layout for RD64B as direct PIF writes can edit a packet.
+pub(super) fn poll(frame: &[u8; PIF_BYTES], layout: &PacketLayout) -> Option<PollRequest> {
+    let mut command = None;
+    let mut ports = 0;
+    for channel in &layout[..PORTS] {
+        let Channel::Packet(window) = channel else {
+            break;
+        };
+        let opcode = match frame[window.clone()] {
+            [1, rx, 1, _, _, _, _] if rx & LENGTH == 4 => 1,
+            [1, rx, op @ (0 | RESET_INFO), _, _, _] if rx & LENGTH == 3 => op,
+            _ => return None,
+        };
+        if command.replace(opcode).is_some_and(|prior| prior != opcode) {
+            return None;
+        }
+        ports += 1;
+    }
+    if !layout[ports..].iter().all(|c| matches!(c, Channel::Skip)) {
+        return None;
+    }
+    if ports == 0 {
+        // Distinguish an explicit empty list from discarded windows,
+        // skipped TX handshakes and all-padding buffers.
+        let terminator = frame[..PIF_BYTES - 1]
+            .iter()
+            .copied()
+            .filter(|&b| b != 0xff)
+            .take(CHANNELS)
+            .find(|&b| b != 0);
+        if terminator != Some(0xfe) {
+            return None;
+        }
+    }
+    if matches!(command, Some(0 | RESET_INFO)) && !matches!(ports, 1 | 4) {
+        return None;
+    }
+    Some(PollRequest { ports, command })
+}
+
+/// Nominal service after preparation. See the Accu64 timing cohorts
+/// and extrapolations in ARCHITECTURE.md. Count advances every two ticks.
+pub(super) fn poll_ticks(poll: PollRequest, connected: [bool; PORTS]) -> Option<u64> {
+    let responders = connected[..poll.ports]
+        .iter()
+        .filter(|&&present| present)
+        .count();
+    let count = match (poll.command, poll.ports, responders) {
+        (None, 0, 0) => 7_300,
+        (Some(1), 1, n) => [17_100, 19_500][n],
+        (Some(1), 2, 2) => 31_700,
+        (Some(1), 3, 3) => 43_800,
+        (Some(1), 4, n) => [46_800, 49_000, 51_400, 53_600, 56_000][n],
+        (Some(0), 1, n) => [18_100, 19_000][n],
+        (Some(0), 4, n) => [50_400, 51_100, 51_800, 52_700, 53_400][n],
+        (Some(RESET_INFO), 1, n) => [17_900, 18_700][n],
+        (Some(RESET_INFO), 4, n) => [50_400, 50_900, 51_500, 51_900, 52_500][n],
+        _ => return None,
+    };
+    Some(count * 2)
 }

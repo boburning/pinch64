@@ -41,7 +41,12 @@ selected in the file picker, dropped on Home as a single copy-capable local
 file, or passed as a positional path. The picker, drop target and positional
 argument accept raw cartridges and standard single-volume ZIPs using Store or
 Deflate. A ZIP with one game opens immediately. Use the chooser for multiple
-games, including entries with the same name. With controller 1, use the D-pad
+games. Long paths keep their beginning and end. If labels match or a name already
+looks like it ends in a revision hint, the player
+adds the cartridge header version and the first eight SHA-256 digits of the
+uncompressed member in its original byte order. These are display hints.
+Use the row number to distinguish identical entries. The game’s normalized
+bytes still determine which save it uses. With controller 1, use the D-pad
 to highlight a game, the bottom face button to open it, and Back to cancel.
 Release the confirming button before using it in the game. Press Cancel to
 abandon preparation or selection. Game data stays in memory and the original
@@ -54,15 +59,19 @@ build's scope.
 **Game setup** on Home controls memory, solo pause, controller connections and Pak
 choices for games opened in this window. Choose **Save as defaults** to
 reuse them across launches in this profile, including positional startup.
-**Use built-in setup** selects Auto memory, Auto connections, no accessories
-and solo pause off. Save again to make those the profile defaults. Neither
-action changes saves, cards, keyboard or gamepad bindings.
+Fresh profiles and **Use built-in setup** select Auto for memory, connections
+and accessories, with solo pause off. Existing profiles keep their choices,
+including No accessory. To keep the built-in choices, choose **Save as
+defaults**. Neither action changes saves, cards, keyboard or gamepad bindings.
 
-**Console memory** defaults to Auto. Homebrew that recommends or requires
-the Expansion Pak in its `ED` header gets 8 MiB. Other games get 4 MiB.
-Choose **Expansion Pak (8 MB)** for a game that needs more memory without
-declaring it. **Standard (4 MB)** forces the base console even for a required
-Pak. In that case the player explains how to return to Auto. End the session
+**Console memory** defaults to Auto, which installs the Expansion Pak (8
+MiB) unless homebrew declares it unused in its `ED` header. The Pak is
+backward compatible, and many games and ROM hacks need it without declaring
+it. Choose **Standard (4 MB)** for a game that misbehaves with the Pak. It
+forces the base console even for a Pak the header or a [verified
+revision](../../docs/HARDWARE_RESEARCH.md#expansion-pak-requirements)
+requires. In that case the player explains how to return to Auto.
+**Expansion Pak (8 MB)** overrides a declared unused Pak. End the session
 and reopen to change memory. Restart and temporary restores keep the active
 hardware. All choices share the same cartridge save.
 
@@ -70,20 +79,23 @@ To save a controller or Pak choice for one game, pause it, open
 **Controllers…** and scroll to **Next launch of this game**. Each port
 has two buttons. Cycle the connection through Auto, Connected, Empty
 and Use profile. Cycle the accessory through No Pak, Controller Pak,
-Rumble Pak and Use profile. For example, choose Controller Pak for a
+Rumble Pak, Auto and Use profile. **Auto** shows the recommendation for
+that port. It selects a Rumble Pak for [Driving Strikers 64 release_103](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
+and no Pak for other images, even if the profile supplies a card. The card
+file stays intact. For example, choose Controller Pak for a
 game that stores progress on a card and Rumble Pak for a different game.
 **Use profile** clears just that choice. The running game, mounted cards
 and temporary state stay unchanged. End the session and open the game
 again to use the new choices.
 
 A change on Home takes priority for this window, even if you explicitly
-choose Auto or No Pak. **Use built-in setup** does this for all four ports
+choose Auto or No accessory. **Use built-in setup** does this for all four ports
 and accessories. To undo all four ports’ window choices, return Home and
 choose **Game setup → Clear port overrides**. This discards unsaved
 connection and Pak choices. Memory and solo pause stay as set. Each
 connection and Pak uses its saved game choice, then the profile defaults
 loaded at startup or last saved in this window. If setup could not be
-read, the fallback is Auto with no Pak. No files are written. An Empty
+read, the fallback is Auto connections with no Pak. No files are written. An Empty
 port keeps its preference without opening a card. Selecting Controller Pak
 uses the same shared profile card as the equivalent Home choice.
 
@@ -93,11 +105,19 @@ cartridge bytes share the same choices. The profile file
 the 32 digest bytes and four connection bytes (0 Auto, 1 Connected,
 2 Empty, 3 Use profile). Version 1 inherits all accessories. Version 2
 appends four Pak bytes (0 No Pak, 1 Controller Pak, 2 Rumble Pak,
-3 Use profile). Clearing the last Pak override writes version 1 again.
-A damaged, mismatched or unsupported file stays untouched. The game uses
-Home settings and **Controllers…** shows a warning. Close the player and
-move the affected file aside to start over. Concurrent edits require
-reopening the game.
+3 Use profile). Version 3 adds 4 for Auto. Version 4 adds 6–9 for
+profile cards 1–4. Code 5 is reserved. The player writes the earliest
+version that can express the choices. Clearing the last Pak override
+writes version 1 again.
+A damaged, mismatched or unsupported file stays untouched. The player
+uses Home settings and **Controllers…** shows a warning. If this would
+mount a profile card automatically, launch stops before opening progress.
+The unreadable file could have assigned a different card. In **Game setup**,
+choose **No accessory** for each affected port or select **Controller Pak**
+again to use that port’s same-numbered card. Choose **Open paused** to
+check the cards before playing. Close the player and move the affected
+settings file aside to start over. A missing settings file uses the
+profile as usual. Concurrent edits require reopening the game.
 
 Turn on **Pause if the gamepad on port 1 disconnects during solo play** to
 pause on a new loss of that pad. Port 1 must be present and ports 2–4
@@ -110,18 +130,21 @@ The standalone profile stores these choices in `setup.bin`. Version 1
 uses the six bytes `P64SET`, a version byte, the expansion flag, four
 connection codes (Auto, Connected, Empty) and four accessory codes (none,
 Controller, Rumble). Flags are 0 or 1 and codes start at 0 in the order
-listed. Versions 1 and 2 keep their explicit 4 or 8 MiB choices. For
-explicit memory, enabling solo pause writes version 2 with one trailing
-byte set to 1. Disabling it and saving writes version 1. Saving Auto
-writes version 3 with expansion code 2 and a trailing solo pause byte
-(0 or 1). Older players reject unknown versions and leave them untouched.
-The diagnostic report uses null for Auto in `requested_memory_mib` and
+listed. Versions 1 and 2 keep their explicit 4 or 8 MiB choices.
+When all accessories are manual, explicit memory uses version 1 or, with
+solo pause enabled, version 2 with one trailing byte set to 1. Auto memory
+uses version 3 with expansion code 2 and a trailing solo pause byte (0 or 1).
+Saving any Auto accessory writes version 4 using the same layout,
+accessory code 4 for Auto and expansion code 0, 1 or 2. Older players
+reject unknown versions and leave them untouched. The diagnostic report
+lists `AutoPak` in `requested_paks` and concrete devices during play.
+It uses null for Auto in `requested_memory_mib` and
 reports the active session's concrete size and any declaration conflict.
 Empty ports retain their accessory choice for later use. An
 unreadable or incompatible record stays untouched and disables saving
 defaults until restart. A competing edit requires reopening the player.
 The pause overlay shows the active memory and whether the cartridge has an
-ordinary save. Exact-title automatic selection remains under
+ordinary save. Further automatic hardware selection remains under
 [M4-01 / #34](https://github.com/boburning/pinch64/issues/34).
 Pass `--profile <directory>` to isolate validation data. To evaluate the
 unpublished v3.1 artwork privately, pass `--brand-dir <production/runtime>`.
@@ -138,7 +161,10 @@ focus and accessible actions, fullscreen and hide/show, save failure and
 retry, and non-silent PCM delivery into SDL's disk sink. Linux also checks
 for continued PCM while the Qt thread is blocked. On Windows the disk sink
 holds an exclusive write handle, so the test reads the samples after close.
-The test uses an isolated save profile. On Linux a developer can use
+The test uses an isolated save profile. The optional
+[Qt player workflow](../../.github/workflows/qt-player.yml) runs it offscreen
+with lavapipe on the hosted Ubuntu runner when the player or the crates it
+links change. On Linux a developer can use
 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software` for Qt-side software
 presentation while the guest renderer still requires Vulkan. The software
 scene graph retains resources on hide, so that run checks the restored view
@@ -204,8 +230,36 @@ renderer and ordinary cartridge save.
 It accepts a single pending operation and publishes completion at a session
 boundary. A save failure keeps the session open for retry. The first profile
 layout stores ordinary save bytes under `saves/<canonical-image-sha256>.sav`.
+On Unix, before creating a cartridge save, clock file or card, the player
+flushes the profile directory to record the `saves` or `paks` entry. It then
+flushes the file before publication and the media directory afterwards.
+This check starts at the profile. It does not cover the profile’s own entry
+in its parent directory or guarantee survival of device failure.
 This early layout is subject to M4-03's protection and compatibility work
 before public release.
+
+A cartridge with a Joybus clock (an ED header that declares one, or the
+Dōbutsu no Mori board) keeps it in `saves/<canonical-image-sha256>.rtc`,
+the 32-byte ares `save.rtc` layout, locked by its own `.rtc.lock` (see
+[ARCHITECTURE](../../docs/ARCHITECTURE.md#cartridge-si-eeprom-and-controller-pak)).
+Without that file the clock starts at the host's local time. A written
+clock counts on by the wall time since its write, unless the game stopped
+it. The player writes the file after the first field when none exists,
+whenever the game changes the clock's control or block 1, and when the
+session ends, so its time is current for the next launch; earlier versions
+go to `saves/<canonical-image-sha256>.rtc.previous/` like other saves. A
+time the game sets without changing those blocks is kept only at the
+session end. If the file changed outside Pinch64 or cannot be written, the
+player keeps it. It tries again on every field while the game's clock
+settings differ from the file, and when the session ends. Until a write
+succeeds, Pause names the clock file, or "Cartridge clock" for a failed
+write, and diagnostics list `cartridge_clock` under `save_failures`. A
+failure of the final write when the session ends is reported only on
+standard error. A clock problem never blocks playing, ending or changing
+Paks: only the clock's state since the last successful write is at risk. A
+file of another length is left untouched; the clock starts at local time
+and is not saved. An unreadable clock path refuses to open the game, as
+for the save. Explicit copies do not include it yet.
 
 Open stops before mounting cards if the selected image has an existing
 save but no detected cartridge save hardware, or if its save has the wrong
@@ -224,6 +278,20 @@ diagnostic report includes the selected device, capacity in bytes and
 source in `session.save_board` during play and on size refusal. This
 describes the expected hardware even when no save could be mounted.
 Neither the path nor the image digest is included.
+
+Some games send another EEPROM write while the cartridge is still
+programming. If the cartridge rejects a write, Pause shows a reminder to
+keep an earlier backup and check progress after reopening. The game can
+retry, so this does not establish that progress was lost. It is separate
+from a failure to write a profile file and does not block ending the
+session. A write still in progress has its own exit protection.
+
+For a running, paused or interrupted EEPROM game, the diagnostic report
+includes `session.eeprom_activity`. It counts writes that started
+programming (`writes_accepted`), writes rejected during programming
+(`writes_busy`) and reads answered with erased bytes during programming
+(`reads_busy`). Counts start at zero on open or Restart game. Loading a
+temporary state does not rewind them.
 
 The current graphics path starts the existing Vulkan renderer on the session
 worker. The synchronized CPU scanout moves into a latest-frame handoff. Qt
@@ -329,6 +397,9 @@ The load stays paused and refuses to replace changed or uncommitted cartridge
 or Controller Pak progress. Even with identical save bytes, a load is
 blocked if it would discard, introduce or change an EEPROM write or a
 FlashRAM program or erase operation already accepted by the cartridge.
+A load also needs the same cartridge clock control and block 1. The
+clock's time goes back with the state, and the clock file keeps that time
+when the session ends.
 Resume to let a live operation finish. Save a new temporary state to keep
 the resulting progress. This check starts when the save device accepts the
 operation. Earlier bus transfers and command setup rewind with gameplay.
@@ -343,7 +414,10 @@ to let the write finish. If the game stopped, or you choose to leave anyway,
 **End session…** asks before discarding the unfinished operation. Closing
 the window again cannot confirm it. Copies include only completed writes.
 Restarting during a write also warns that the operation will be lost.
-Forced termination cannot finish guest programming.
+When SDL delivers a quit request, the player asks the window to close
+with the same progress checks. On Linux this includes SIGINT and SIGTERM
+when SDL handles those signals. A blocked save can keep the player open
+for recovery. Forced termination cannot finish guest programming.
 
 Choose **Restart game…** in **Game progress…** to start over using the
 mounted game without reopening its file. Confirming discards unsaved play
@@ -358,9 +432,11 @@ In **Game setup**, choose how each of the four ports appears to the game.
 is available. **Empty** hides the controller and accessory from the game,
 even on port 1. Menu controls still work.
 
-Choose No accessory, Controller Pak or Rumble Pak per port. These choices
-apply to games opened in this window. Accessories stay with their ports
-when pads change. Auto reserves a selected card even without a pad.
+For each accessory slot choose Auto, No accessory, Controller Pak or
+Rumble Pak. Accessory Auto uses the game recommendation shown under
+**Next launch of this game**. These choices apply to games opened in this
+window. Accessories stay with their ports when pads change. A connection
+set to Auto reserves a selected Controller Pak even without a gamepad.
 Empty remembers the choice without opening the card. A Rumble Pak vibrates the assigned gamepad when the game starts
 its motor and the gamepad supports vibration. Pause, focus loss and End
 session stop vibration. The virtual Controller Pak is shared across games within the
@@ -381,14 +457,39 @@ profile. The player requires regular files for cartridge saves, cards and
 their locks, so a link cannot redirect a write to other progress. The progress
 panel shows when the card is attached.
 
+To start a game with a recovered card on a different port, choose
+**Game setup → Open paused…**, then **Paks…**. For example, if an import
+created card 2 and the game checks controller 1 at startup, remove card 2
+from its current port if mounted. Remove any Pak from controller 1 and
+insert card 2 there. Check the card number before you resume. The game
+has yet to run, so you can make all these changes in one pause.
+
 To change a Pak during play, open **Paks…** in Pause. Remove the current
 Pak, resume so the game can see the empty slot, then pause again to insert
 the next one. Choose any free card by number. For example, removing card 1
 from controller 1 lets you insert it on controller 4. Saves and copies still
-use `controller-1.mpk`. On launch each Controller Pak uses the card with
-the same number as its port. If the game is communicating with the controller, resume
-briefly before trying again. Changes last only for this session. Game setup
-still controls the next launch. Resolve save errors before changing Paks.
+use `controller-1.mpk`. If the game is communicating with the controller,
+resume briefly before trying again. Resolve save errors before changing Paks.
+
+Swaps last for this session. To keep a different numbered card on this
+port for this game, choose **Use card N next launch** after inserting it.
+The card needs a saved 32 KiB file in the profile. This remembers the
+slot, so replacing the file changes what the game sees. To clear the choice,
+click **Card N** for this port in **Controllers… → Next launch of this game**.
+Home overrides still take priority. A plain Controller Pak selection uses
+the card with the same number as its port.
+
+If a saved change would put one card on two controllers, Pause names
+the card and both controllers. In **Controllers…**, change one accessory
+or set an unused port to Empty. You can finish a swap in several steps.
+The check uses the current window’s Home overrides and leaves the running
+game alone. It does not check whether a card file will still be available.
+
+If two active ports request one card or an explicitly chosen card is missing,
+the game won’t start. Restore the missing file or choose **No accessory** for the
+affected port on Home. Open paused, correct the choices in **Controllers…**,
+then return Home and clear the overrides before reopening.
+
 The Paks panel shows free blocks and note slots on an installed card
 when its standard one-bank directory and allocation tables agree. A game
 needs both a slot and enough blocks to create a note. Check the displayed
@@ -396,8 +497,12 @@ name, game code and block count to identify a note before swapping cards.
 **Next note** cycles through the other entries on that card. Names show
 the Latin subset of the Pak alphabet with a replacement character for
 unsupported symbols. Game codes outside A–Z and 0–9 appear in hex.
-Blank means the
-entire card is zero. If free space is unknown, the card may use another
+Some homebrew notes have a zero game code. The player can show their
+names and `00000000` when the [libdragon writer](https://github.com/DragonMinded/libdragon/blob/07f1977bbb66a8f61d949983342c27915932d5a5/src/joybus/mempak.c#L941-L952)
+layout and allocation checks pass. Free space stays unknown because another
+reader may interpret these slots differently. A listed note does not
+guarantee that a game can reload it. Blank means the entire card is zero.
+If free space is unknown, the card may use another
 layout or the game may still be updating it. Use **Copy saves…** before
 letting a game format a card. The panel reads the current session's
 bytes without changing them or checking the contents of individual saves.
@@ -418,6 +523,14 @@ player can identify the media and check recovery copies.
 Select it from Pause or choose Controller Pak on its matching port.
 Import needs hard link support in the profile directory. On Unix the
 player also checks directory synchronization after publishing the card.
+
+To back up progress before a game can change it, choose **Game setup →
+Open paused…** on Home. Select the game or a game inside a ZIP. The
+player mounts the usual cartridge save and configured cards and opens
+Pause before the first field. Choose **Copy saves…**, verify the copy,
+then choose **Resume game** to start play. This choice applies only to
+that open. A game can update progress during startup, before a manual
+pause takes effect.
 
 In Pause, **Copy saves…** writes a separate copy of the current cartridge
 save and all installed Controller Paks to a local folder you choose. Cards
@@ -446,9 +559,18 @@ When Qt replaces an existing cartridge save or Controller Pak with changed
 bytes, it keeps the preceding raw file in a folder beside the active file.
 For example, look in `paks/controller-1.mpk.previous/` for card 1 or in
 `saves/<canonical-image-sha256>.sav.previous/` for a game. Reserve these
-folders for the player. A normal save leaves one `pinch64-<sha256>.raw`
-file named for the SHA-256 of its contents. Rotation can temporarily need
-space for both generations of the active file and both recovery copies.
+folders for the player. After two different replacements you normally have two
+`pinch64-<sha256>.raw` files, each named for the SHA-256 of its contents.
+The second copy can help if a game writes damaged progress and changes
+it again on the next launch. Within a session the player keeps the two
+most recent distinct outgoing files. After reopening, it keeps the outgoing
+file and prefers the most recently modified verified copy it finds.
+Reused copies keep their original modification times. Times can be tied or misleading. A matching digest does
+not mean the game can load the data. Make a separate copy before play
+if you need to keep a particular version.
+
+Rotation can temporarily need space for the active file, its replacement
+and three recovery copies.
 After an interrupted save or failed cleanup, you may see extra copies.
 Only complete files matching their digest are recovery candidates. A copy
 identical to the active file may come from an interrupted replacement.
@@ -463,9 +585,10 @@ the `.mpk.previous` folder. Restoring a card
 affects every game on it. Keep separate copies for longer history or
 before starting a game that might format a card.
 
-When saving needs attention, pause to see which cartridge save or card
-needs help. Free space on the profile drive if it is full. If a replacement
-could not be confirmed, the new file may already be visible. Keep the drive
+Save errors and conflicts stay visible during fullscreen play. Pause to
+see which cartridge save or card needs help. Free space on the profile
+drive if it is full. If a replacement could not be confirmed, the new
+file may already be visible. Keep the drive
 connected and use **Copy saves…** on another drive to protect live progress.
 Other installed media can still save. The player retries during play and
 when ending the session.
@@ -494,7 +617,11 @@ or a save renamed for a different game. For a previous generation the
 player checks the enclosing folder name and the SHA-256 of the save
 bytes against the raw filename. Use trusted copies. Checksums detect
 accidental changes but cannot authenticate a file or its origin.
-Import never replaces an existing save. It uses the profile save lock and
+Import never replaces an existing save. If the destination exists, Home shows
+its path for the selected game, including a game chosen from a ZIP. Close all
+players and verify the file before moving it. If the save is locked before
+the file exists, end the other session and retry.
+Import uses the profile save lock and
 requires hard link support just like card import. Keep the copy if storage
 confirmation fails and check the profile before playing.
 
@@ -511,7 +638,10 @@ diagnostic reports.
 Use a local profile. Pinch64 coordinates its own writers with advisory locks.
 On Linux, if the SDL desktop names the same save or card, both players
 lock the destination during comparison and publication. A first write or
-import briefly locks the directory. If another writer is busy, leave the
+import briefly locks the directory. On Windows both players reserve
+`.pinch64-publish.lock` in that directory during each publication, including
+imports. Windows removes it on close. If the name remains occupied after
+all sessions exit, move it aside. If another writer is busy, leave the
 game open for retry. Wait for both players to stop writing before moving
 files. Keep profile directories and links stable and leave lock and staging
 names to the players.
@@ -527,6 +657,14 @@ device type, numeric vendor, device and driver IDs, raw Vulkan API and driver
 versions, and whether RDRAM is imported or mirrored. This is independent of
 Qt’s window graphics API. The player omits this object at Home and while
 waiting for renderer recovery. It never exports device or driver name strings.
+
+When several saves need attention, the report keeps one primary
+`failure_category`. During a game, `session.save_failures` lists each
+affected file by role (`cartridge` or `card_1` through `card_4` by profile
+card number). A `conflict` means the file changed externally. A
+`storage_full` or `write_failed` result means replacement failed, while
+`replacement_unconfirmed` means the file was replaced but storage did not
+confirm it. The report omits this object when no save failures are pending.
 
 The diagnostic report’s `worker_pacing` section counts guest execution
 requests, including requests that produce no field. `late_requests` counts
@@ -548,12 +686,15 @@ including startup silence. `dropped_frames` counts output discarded at the
 queue limit. Both use 48 kHz stereo frames.
 
 A `dry_restarts` event means the producer saw fewer than 16 frames before a
-continuing batch. The first batch after a pause, guest audio gap, state load
+continuing batch. If the callback received everything it requested, the
+next batch follows without added silence, even when the queue reached
+zero. After a short pull the next delivery restores the 50 ms reserve
+with silence. The first batch after a pause, guest audio gap, state load
 or device reset starts a new interval. Session totals survive these breaks
 and clear on End session. These observations cover the player queue before
 SDL conversion. They cannot establish audible gaps or device latency.
 
-The separate `audio_callback` totals cover positive SDL pull requests
+The `audio_callback` demand counters cover positive SDL pull requests
 during active playback. After a pull, the queue has low reserve if it
 cannot satisfy another request of the same size. The worker reads this
 advisory flag without locking at the start of a step. A refill updates it
@@ -570,5 +711,11 @@ using the last request size. It does not change pacing or guest work.
 Measurement starts with the first queued batch, including startup silence.
 Pause, a gap in guest batches, a state load or a device reset disarms the
 signal until new output. The counters survive those breaks and reset for
-a new game. These are queue observations before SDL stream submission.
-Device write failures and actual endpoint timing are separate.
+a new game.
+
+In the same object, `failed_writes` counts SDL stream submissions that
+returned an error. `failed_write_frames` totals the 48 kHz stereo frames
+offered in those calls, including any startup silence. These session totals
+include pulls draining the queue after guest audio stops. They survive device
+recovery. A frame offered to SDL is separate from a queue deficit or a drop
+at the queue limit. None of these counters measures audible endpoint loss.

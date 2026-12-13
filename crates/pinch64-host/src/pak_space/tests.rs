@@ -206,6 +206,34 @@ fn a_deleted_note_can_retain_the_reserved_byte() {
 }
 
 #[test]
+fn libdragon_zero_code_notes_are_visible_without_claiming_free_space() {
+    let mut card = empty_formatted();
+    note(&mut card, 0, &[5]);
+    note(&mut card, 4, &[7, 6]);
+    card.copy_within(0x100..0x200, 0x200);
+    // The libdragon writer can leave vendor and region zero, set E5,
+    // and mark a completed entry with status 2 and reserved byte 3.
+    entry(&mut card, 0)[..6].copy_from_slice(b"\0\0\0\0E5");
+    let (space, notes) = pak_directory(&card);
+    assert_eq!(space, PakSpace::Unknown);
+    assert_eq!(notes[0].game, [0; 4]);
+    assert_eq!(notes[0].blocks, 1);
+    assert_eq!(notes[0].name[0], 0x29);
+    assert_eq!(notes[4].game, *b"NPQE");
+    assert_eq!(notes[4].blocks, 2);
+
+    let hidden = (PakSpace::Unknown, [PakNote::default(); 16]);
+    for byte in [4, 5, 8, 9, 16] {
+        let mut partial = card;
+        entry(&mut partial, 0)[byte] = 0;
+        assert_eq!(pak_directory(&partial), hidden, "byte {byte}");
+    }
+    // Even a plausible writer signature cannot excuse a cross-linked page.
+    entry(&mut card, 4)[7] = 5;
+    assert_eq!(pak_directory(&card), hidden);
+}
+
+#[test]
 fn rejects_malformed_nonempty_directory_entries() {
     for (case, fields) in [
         ("game ID", 0..4),

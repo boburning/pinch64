@@ -41,6 +41,8 @@ struct PinchPullHealth {
     std::uint64_t lowAfterPull;
     std::uint64_t shortPulls;
     std::uint64_t missingFrames;
+    std::uint64_t failedWrites;
+    std::uint64_t failedWriteFrames;
 };
 struct PinchAudioHealth {
     std::uint64_t batches;
@@ -75,7 +77,8 @@ struct PinchPakNote {
     std::uint8_t extension[4];
     std::uint8_t blocks; // Zero for unused or unavailable slots.
 };
-// Bit 0 identifies cartridge progress, bits 1–4 identify profile cards.
+// Bit 0 identifies cartridge progress, bits 1–4 identify profile cards and
+// bit 5 the cartridge clock's file, whose failures never block the session.
 struct PinchWriteStatus {
     std::uint32_t full;
     std::uint32_t unconfirmed;
@@ -87,9 +90,13 @@ struct PinchView {
     std::uint32_t problem;
     std::size_t menuCommandCount;
     const std::uint32_t *menuCommands;
+    bool quitRequested;
     bool controllerPauseAvailable;
     bool saveBlocked;
     bool saveProgramming;
+    std::uint64_t eepromWritesAccepted;
+    std::uint64_t eepromWritesBusy;
+    std::uint64_t eepromReadsBusy;
     std::uint32_t conflicts;
     PinchWriteStatus writes;
     std::uint8_t saveDigest[32];
@@ -108,9 +115,11 @@ struct PinchView {
     std::uint32_t presence[4];
     std::uint32_t gamePorts[4];
     std::uint32_t gamePaks[4];
+    std::uint32_t autoPaks[4];
     std::uint32_t sessionPorts;
     std::uint32_t sessionPaks;
     std::uint32_t requestedPaks[4];
+    std::uint8_t nextCardConflict[3]; // Card, first port, second port, or all zero.
     std::uint8_t cards[4];
     std::uint8_t freePages[4]; // Free block count or PinchCardSpace status.
     std::uint8_t freeNotes[4]; // Free note slots when freePages is a count.
@@ -134,7 +143,7 @@ struct PinchView {
 };
 PinchPlayer *pinch_player_create(void *context, void (*frameReady)(void *));
 void pinch_player_destroy(PinchPlayer *);
-bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile, PinchText recovery);
+bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile, PinchText recovery, bool startPaused);
 bool pinch_player_select_game(PinchPlayer *, std::size_t row);
 bool pinch_player_cancel_open(PinchPlayer *);
 void pinch_player_archive_labels(const PinchPlayer *, void *context, void (*receive)(void *, PinchText));

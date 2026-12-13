@@ -9,7 +9,7 @@ const V_TOTAL: u32 = 525;
 const H_TOTAL: u32 = 3093;
 const RGBA5551_REPLICATE: u32 = 0x302;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VideoFrame {
     pub width: u16,
     pub height: u16,
@@ -18,7 +18,7 @@ pub struct VideoFrame {
 }
 
 /// Why the VI produced no frame for a field.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum VideoError {
     /// The VI registers select a mode outside the modeled subset.
     UnsupportedMode,
@@ -37,7 +37,7 @@ impl std::fmt::Display for VideoError {
 
 impl std::error::Error for VideoError {}
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Vi {
     control: u32,
     origin: u32,

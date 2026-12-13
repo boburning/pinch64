@@ -27,8 +27,8 @@ use pinch64_core::{
     RdpDrawRegisters, RdpHiddenWrite, RdpStateRecord, RdpWrite,
 };
 use pinch64_rdp::{
-    CommandError, Continuation, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpError, Scanout,
-    ViRegister,
+    CommandError, Continuation, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpDevice, RdpError,
+    Scanout, ScanoutImage, ViRegister,
 };
 
 // Long fields can require thousands of separate GPU readbacks (#773).
@@ -68,6 +68,8 @@ pub enum RenderError {
     /// paraLLEl-RDP rejected a command.
     Command(CommandError),
     Renderer(RdpError),
+    /// The renderer was detached without a continuation to rebuild it.
+    Detached,
 }
 
 impl std::fmt::Display for RenderError {
@@ -78,6 +80,9 @@ impl std::fmt::Display for RenderError {
             Self::Completion(error) => write!(formatter, "RDP completion refused: {error:?}"),
             Self::Command(error) => write!(formatter, "RDP command rejected: {error:?}"),
             Self::Renderer(error) => write!(formatter, "paraLLEl-RDP: {error}"),
+            Self::Detached => {
+                formatter.write_str("the renderer was detached and cannot be rebuilt")
+            }
         }
     }
 }
@@ -107,6 +112,14 @@ pub struct Renderer {
     targets: WriteTargets,
     draws: Option<Box<crate::RdpDraws>>,
     frame: Option<Scanout>,
+    /// Where this renderer runs, so a replacement can run there too. On a
+    /// frontend's device each field start is scanned out to an image there
+    /// ([`Self::deliver_image`]) instead of `frame`.
+    device: RdpDevice,
+    /// The latest undelivered scanout image on a frontend's device.
+    image: Option<ScanoutImage>,
+    /// An image was delivered, which the frontend may still draw.
+    delivered: bool,
     /// Host resource lifetime only. Independent of optional draw diagnostics.
     publications_in_context: usize,
     /// Let submissions stay unpublished until the guest could observe them
@@ -126,9 +139,33 @@ impl Renderer {
         Self::with_rdram_bytes(RDRAM_EXPANDED_BYTES)
     }
 
+    /// Create a renderer on `device`, for 8 MiB RDRAM with the Expansion
+    /// Pak and 4 MiB otherwise. On a frontend's device, field starts produce
+    /// [`CartridgeSession::deliver_image`](crate::CartridgeSession::deliver_image)
+    /// images rather than frames.
+    pub fn on_device(device: RdpDevice, expansion_pak: bool) -> Result<Self, RdpError> {
+        let bytes = if expansion_pak {
+            RDRAM_EXPANDED_BYTES
+        } else {
+            RDRAM_BASE_BYTES
+        };
+        Self::on_device_with_rdram_bytes(device, bytes)
+    }
+
     pub(crate) fn with_rdram_bytes(bytes: usize) -> Result<Self, RdpError> {
-        Ok(Self {
-            rdp: Rdp::new(bytes)?,
+        Self::on_device_with_rdram_bytes(RdpDevice::Own, bytes)
+    }
+
+    pub(crate) fn on_device_with_rdram_bytes(
+        device: RdpDevice,
+        bytes: usize,
+    ) -> Result<Self, RdpError> {
+        Ok(Self::fresh(Rdp::on_device(bytes, &device)?, device, bytes))
+    }
+
+    fn fresh(rdp: Rdp, device: RdpDevice, bytes: usize) -> Self {
+        Self {
+            rdp,
             rdram: vec![0; bytes],
             hidden: vec![0; bytes / 2],
             scratch: vec![0; bytes],
@@ -138,9 +175,12 @@ impl Renderer {
             targets: WriteTargets::default(),
             draws: None,
             frame: None,
+            device,
+            image: None,
+            delivered: false,
             publications_in_context: 0,
             defer: std::env::var_os("PINCH64_RDP_DEFER").is_none_or(|value| value != "0"),
-        })
+        }
     }
 
     /// Start a fresh submitted-draw count for this renderer. Rebuilding
@@ -180,11 +220,37 @@ impl Renderer {
     ///
     /// Debug builds compare the rebuilt TMEM with the record.
     pub(crate) fn rebuild(
+        device: &RdpDevice,
         rdram_bytes: usize,
         state: RdpStateRecord<'_>,
         continuation: Continuation,
     ) -> Result<Self, RenderError> {
-        let mut renderer = Self::with_rdram_bytes(rdram_bytes).map_err(RenderError::Renderer)?;
+        Self::rebuild_after(None, device, rdram_bytes, state, continuation)
+    }
+
+    pub(crate) fn rebuild_after(
+        retired: Option<Self>,
+        device: &RdpDevice,
+        rdram_bytes: usize,
+        state: RdpStateRecord<'_>,
+        continuation: Continuation,
+    ) -> Result<Self, RenderError> {
+        // The session changes devices only while it has no renderer.
+        let retired = retired.filter(|previous| {
+            previous.device.same_as(device) && previous.rdram_bytes() == rdram_bytes
+        });
+        let mut renderer = if let Some(previous) = retired {
+            // A frontend may still draw the image delivered last, which the
+            // rebuilt device keeps.
+            let delivered = previous.delivered;
+            let rdp = previous.rdp.rebuild().map_err(RenderError::Renderer)?;
+            let mut renderer = Self::fresh(rdp, device.clone(), rdram_bytes);
+            renderer.delivered = delivered;
+            renderer
+        } else {
+            Self::on_device_with_rdram_bytes(device.clone(), rdram_bytes)
+                .map_err(RenderError::Renderer)?
+        };
         let mut upload = Vec::new();
         if state.tmem.iter().any(|&byte| byte != 0) {
             let mut access = renderer.rdp.rdram().map_err(RenderError::Renderer)?;
@@ -223,6 +289,29 @@ impl Renderer {
 
     pub fn rdp(&self) -> &Rdp {
         &self.rdp
+    }
+
+    /// The device this renderer was created on.
+    pub fn device(&self) -> &RdpDevice {
+        &self.device
+    }
+
+    pub(crate) fn undelivered_image(&self) -> Option<ScanoutImage> {
+        self.image
+    }
+
+    /// Hand the latest field start's image to the frontend; see
+    /// [`Rdp::deliver_image`].
+    pub(crate) fn deliver_image(&mut self) -> Option<ScanoutImage> {
+        self.image.take()?;
+        let image = self.rdp.deliver_image()?;
+        self.delivered = true;
+        Some(image)
+    }
+
+    /// Whether the frontend has received an image from this renderer.
+    pub(crate) fn delivered(&self) -> bool {
+        self.delivered
     }
 
     /// Whether this renderer lets the machine defer RDP output.
@@ -456,7 +545,7 @@ impl Renderer {
                 at_boundaries.push(state.images);
             }
             state.observe(command);
-            if let (Some(images), Some((_, end))) = (state.images, state.draw_rows(command)) {
+            if let (Some(images), Some((_, end))) = (state.images, state.pass_rows(command)) {
                 let most = rows.entry(images).or_default();
                 *most = (*most).max(end);
             }
@@ -617,7 +706,11 @@ impl Renderer {
                 .set_vi_register(register, value)
                 .map_err(RenderError::Renderer)?;
         }
-        self.frame = Some(self.rdp.scanout().map_err(RenderError::Renderer)?);
+        if self.device.is_frontend() {
+            self.image = self.rdp.scanout_image().map_err(RenderError::Renderer)?;
+        } else {
+            self.frame = Some(self.rdp.scanout().map_err(RenderError::Renderer)?);
+        }
         self.publications_in_context = 0;
         Ok(())
     }
@@ -794,7 +887,7 @@ impl WriteTargets {
             }
             _ => {
                 if let (Some((address, width, bytes_per_pixel)), Some((first_row, end_row))) =
-                    (self.color, self.draw_rows(words))
+                    (self.color, self.write_rows(words))
                 {
                     let first = width * first_row;
                     let end = width * end_row;
@@ -807,10 +900,25 @@ impl WriteTargets {
         }
     }
 
-    /// The image rows a draw command may store, for triangles, texture
-    /// rectangles and fill rectangles; `None` for any other command or an
-    /// empty span.
-    fn draw_rows(&self, words: &[u32]) -> Option<(usize, usize)> {
+    fn write_rows(&self, words: &[u32]) -> Option<(usize, usize)> {
+        let span = self.pass_rows(words)?;
+        if matches!((words[0] >> 24) & 0x3f, 0x24 | 0x25 | 0x36) {
+            // rdp_device.cpp decodes unsigned quarter-line YH and YL.
+            // COPY and FILL set the low two bits of YL. Include its whole
+            // row in every mode, even when the encoded edge is integral.
+            let top = ((words[1] & 0xfff) as usize).max(self.scissor_ylo) / 4;
+            let bottom = ((words[0] & 0xfff) as usize).min(self.scissor_yhi) / 4;
+            if top <= bottom {
+                return Some((top, bottom + 1));
+            }
+            // Keep the original bound for inverted or fully clipped spans.
+        }
+        Some(span)
+    }
+
+    /// Pass overlap checks also cover tile initialization, which can read
+    /// outside the rows a rectangle writes. Keep their full scissor bound.
+    fn pass_rows(&self, words: &[u32]) -> Option<(usize, usize)> {
         let opcode = (words[0] >> 24) & 0x3f;
         let (first_row, end_row) = match opcode {
             0x08..=0x0f => {
@@ -925,7 +1033,7 @@ mod tests {
     const COLOR_16: [u32; 2] = [0x3f10_013f, 0x0010_0000]; // RGBA16, width 320
     const SCISSOR_240: [u32; 2] = [0x2d00_0000, 0x0050_03c0]; // lower bound 240.0
     const DEPTH: [u32; 2] = [0x3e00_0000, 0x0020_0000];
-    const FILL: [u32; 2] = [0x3600_0000, 0];
+    const FILL: [u32; 2] = [0x36ff_ffff, 0]; // extends through the scissor
     const SYNC_FULL: [u32; 2] = [0x2900_0000, 0];
 
     #[test]
@@ -949,6 +1057,29 @@ mod tests {
             targets(&[&COLOR_16, &SCISSOR_240, &FILL]),
             [0..2 * pixels, 0x10_0000..0x10_0000 + 2 * pixels]
         );
+    }
+
+    #[test]
+    fn rectangle_write_rows_keep_partial_edges_across_rdram_wrap() {
+        let color = [0x3f10_0003, (RDRAM - 16) as u32]; // 8 bytes per row
+        let depth = [0x3e00_0000, (RDRAM - 64) as u32];
+        for opcode in [0xe4, 0xe5, 0xf6] {
+            // YH=1.25, YL=2.0. COPY/FILL can store the second edge row.
+            let rect = [(opcode << 24) | 8, 5, 0, 0];
+            assert_eq!(
+                targets(&[&color, &depth, &SCISSOR_240, &rect]),
+                [0..8, RDRAM - 56..RDRAM - 40, RDRAM - 8..RDRAM]
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_rectangle_keeps_the_pass_overlap_bound() {
+        let mut tracker = WriteTargets::default();
+        tracker.observe(&[0x2d00_0009, 17]); // scissor from 2.25 to 4.25
+        assert_eq!(tracker.write_rows(&FILL), Some((2, 5)));
+        assert_eq!(tracker.pass_rows(&FILL), Some((0, 5)));
+        assert_eq!(tracker.write_rows(&[0x3600_0000, 20]), Some((0, 5)));
     }
 
     #[test]

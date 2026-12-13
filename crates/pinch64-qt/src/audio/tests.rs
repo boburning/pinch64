@@ -2,11 +2,13 @@
 
 use super::*;
 
-fn batch() -> AudioBatch {
+const PCM: [i16; 2] = [100, -100];
+
+fn batch(frames: usize) -> AudioBatch {
     AudioBatch {
         clock_hz: 48_000,
         clocks_per_sample: 1,
-        samples: vec![[100, -100]; 4],
+        samples: vec![PCM; frames],
         incomplete: false,
     }
 }
@@ -17,41 +19,103 @@ fn available_buffer() -> AudioBuffer {
     buffer
 }
 
+fn pull_frames(buffer: &AudioBuffer, requested: usize) -> Vec<[i16; 2]> {
+    let mut output = Vec::new();
+    buffer.pull(&mut buffer.queue.lock().unwrap(), requested, &mut output);
+    output
+}
+
 #[test]
-fn dry_restart_requires_continuous_playback() {
+fn full_pull_with_low_reserve_does_not_interrupt_pcm() {
+    let batches = [batch(64)];
+    for remaining in 0..=16 {
+        let buffer = available_buffer();
+        let mut mixer = Mixer::default();
+        mixer.deliver(&buffer, &batches);
+        let queued = buffer.queue.lock().unwrap().frames.len();
+        let requested = queued - remaining;
+        assert_eq!(pull_frames(&buffer, requested).len(), requested);
+
+        mixer.deliver(&buffer, &batches);
+
+        assert_eq!(mixer.health.dry_restarts, u64::from(remaining < 16));
+        assert_eq!(mixer.health.pulls.requests, 1);
+        assert_eq!(mixer.health.pulls.low_after_pull, 1);
+        assert_eq!(mixer.health.pulls.short_pulls, 0);
+        assert_eq!(mixer.health.pulls.missing_frames, 0);
+        assert_eq!(
+            pull_frames(&buffer, remaining + 16),
+            vec![PCM; remaining + 16],
+            "{remaining} frames remained after the first pull"
+        );
+    }
+}
+
+#[test]
+fn short_pull_reprimes_once_before_resuming_pcm() {
     let buffer = available_buffer();
     let mut mixer = Mixer::default();
-    let batches = [batch()];
+    let batches = [batch(64)];
+    mixer.deliver(&buffer, &batches);
+    let queued = buffer.queue.lock().unwrap().frames.len();
+    assert_eq!(pull_frames(&buffer, queued + 3).len(), queued);
 
     mixer.deliver(&buffer, &batches);
-    assert_eq!(mixer.health.dry_restarts, 0);
 
-    // The device callback consumed the queue while the guest was active.
-    buffer.queue.lock().unwrap().frames.clear();
-    mixer.deliver(&buffer, &batches);
-    assert_eq!(mixer.health.dry_restarts, 1);
+    let target = Sound::TARGET_QUEUE as usize;
+    assert_eq!(pull_frames(&buffer, target), vec![[0, 0]; target]);
+    let queued = buffer.queue.lock().unwrap().frames.len();
+    assert!(queued > 0);
+    assert_eq!(pull_frames(&buffer, queued), vec![PCM; queued]);
 
-    mixer.clear(&buffer);
     mixer.deliver(&buffer, &batches);
-    assert_eq!(mixer.health.dry_restarts, 1, "resume after pause");
 
-    mixer.deliver(&buffer, &[]);
-    buffer.queue.lock().unwrap().frames.clear();
-    mixer.deliver(&buffer, &batches);
-    assert_eq!(mixer.health.dry_restarts, 1, "return after a guest gap");
+    assert_eq!(pull_frames(&buffer, 16), vec![PCM; 16]);
+    assert_eq!(mixer.health.batches, 3);
+    assert_eq!(mixer.health.dry_restarts, 2);
+    assert_eq!(mixer.health.pulls.requests, 3);
+    assert_eq!(mixer.health.pulls.low_after_pull, 3);
+    assert_eq!(mixer.health.pulls.short_pulls, 1);
+    assert_eq!(mixer.health.pulls.missing_frames, 3);
+}
 
-    // The device can reopen before the mixer observes it unavailable.
-    buffer.clear();
-    mixer.deliver(&buffer, &batches);
-    assert_eq!(mixer.health.dry_restarts, 1, "resume after device reopen");
-    assert_eq!(mixer.health.batches, 5);
+#[test]
+fn dry_restart_requires_continuous_playback() {
+    let batches = [batch(64)];
+    type Finish = fn(&mut Mixer, &AudioBuffer);
+    let intervals: [(_, Finish); 3] = [
+        ("pause", Mixer::clear),
+        ("guest gap", |mixer, buffer| mixer.deliver(buffer, &[])),
+        ("device reopen", |_, buffer| buffer.clear()),
+    ];
+    for (reason, finish) in intervals {
+        let buffer = available_buffer();
+        let mut mixer = Mixer::default();
+        mixer.deliver(&buffer, &batches);
+        let queued = buffer.queue.lock().unwrap().frames.len();
+        assert_eq!(pull_frames(&buffer, queued + 1).len(), queued);
+
+        finish(&mut mixer, &buffer);
+        assert!(pull_frames(&buffer, 1).is_empty());
+        mixer.deliver(&buffer, &batches);
+
+        let target = Sound::TARGET_QUEUE as usize;
+        assert_eq!(pull_frames(&buffer, target), vec![[0, 0]; target]);
+        // Allow the resampler to warm up, but reject a second reserve.
+        assert_eq!(&pull_frames(&buffer, 16)[8..], &[PCM; 8], "{reason}");
+        assert_eq!(mixer.health.batches, 2);
+        assert_eq!(mixer.health.dry_restarts, 0, "resume after {reason}");
+        assert_eq!(mixer.health.pulls.requests, 1);
+        assert_eq!(mixer.health.pulls.short_pulls, 1);
+        assert_eq!(mixer.health.pulls.missing_frames, 1);
+    }
 }
 
 #[test]
 fn unavailable_device_counts_each_batch_and_resets_playback() {
     let buffer = AudioBuffer::default();
     let mut mixer = Mixer::default();
-    let batches = [batch(), batch()];
+    let batches = [batch(4), batch(4)];
 
     mixer.deliver(&buffer, &[]);
     assert_eq!(mixer.health.unavailable_batches, 0);
@@ -75,7 +139,7 @@ fn unavailable_device_counts_each_batch_and_resets_playback() {
 fn queue_limit_counts_only_frames_that_do_not_fit() {
     let buffer = available_buffer();
     let mut mixer = Mixer::default();
-    let batches = [batch()];
+    let batches = [batch(4)];
     let capacity = Sound::MAX_QUEUE as usize;
 
     // At the target, equal source and output rates leave zero fractional phase.
@@ -180,11 +244,16 @@ impl DeviceOutput {
         }
         .into();
         // The paused stream is live. Change only its input format so
-        // SDL rejects one four-byte stereo frame as a partial frame.
+        // SDL rejects eight bytes of stereo PCM as a partial six-byte frame.
         assert!(unsafe {
             sdl3::sys::audio::SDL_SetAudioStreamFormat(stream.raw(), &source, std::ptr::null())
         });
-        self.buffer.queue.lock().unwrap().frames.push_back([1, -1]);
+        self.buffer
+            .queue
+            .lock()
+            .unwrap()
+            .frames
+            .extend([[1, -1]; 2]);
         stream.resume().unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while self.buffer.available() {
@@ -196,8 +265,33 @@ impl DeviceOutput {
         assert!(self.stream.is_none());
         let queue = self.buffer.queue.lock().unwrap();
         assert!(queue.reset && queue.frames.is_empty());
+        // The drain occurred outside an active producer interval. It was
+        // still a failed submission, independent of any queue shortage.
+        assert_eq!(queue.pulls.failed_writes, 1);
+        assert_eq!(queue.pulls.failed_write_frames, 2);
+        assert_eq!(queue.pulls.missing_frames, 0);
         drop(queue);
         self.retry_at = Instant::now();
+    }
+
+    pub(crate) fn check_recovered_write(&self) {
+        // The reopened stereo stream should take a complete frame. The
+        // callback holds the queue lock until the submission returns.
+        self.buffer.queue.lock().unwrap().frames.push_back([3, -3]);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !self.buffer.queue.lock().unwrap().frames.is_empty() {
+            assert!(Instant::now() < deadline, "no pull after reopening");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(self.buffer.available());
+        let mut mixer = Mixer::default();
+        mixer.clear(&self.buffer);
+        assert_eq!(mixer.health.pulls.failed_writes, 1);
+        assert_eq!(mixer.health.pulls.failed_write_frames, 2);
+        self.buffer.begin_session();
+        let pulls = self.buffer.queue.lock().unwrap().pulls;
+        assert_eq!(pulls.failed_writes, 0);
+        assert_eq!(pulls.failed_write_frames, 0);
     }
 }
 
@@ -212,7 +306,7 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
     };
 
     assert_eq!(pull(3), 0); // not yet producing
-    mixer.deliver(&buffer, &[batch()]);
+    mixer.deliver(&buffer, &[batch(4)]);
     buffer.queue.lock().unwrap().frames.truncate(12);
     assert_eq!(pull(6), 6);
     assert!(!buffer.low_reserve(), "exactly one more pull");
@@ -221,7 +315,7 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
     assert_eq!(pull(0), 0);
     assert!(buffer.low_reserve());
     assert_eq!(pull(5), 2);
-    mixer.deliver(&buffer, &[batch()]);
+    mixer.deliver(&buffer, &[batch(4)]);
     assert!(!buffer.low_reserve());
     let health = mixer.health.pulls;
     assert_eq!(health.requests, 3);
@@ -230,7 +324,7 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
     assert_eq!(health.missing_frames, 3);
 
     for end in 0..3 {
-        mixer.deliver(&buffer, &[batch()]);
+        mixer.deliver(&buffer, &[batch(4)]);
         pull(13000);
         assert!(buffer.low_reserve());
         match end {

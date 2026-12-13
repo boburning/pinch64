@@ -14,7 +14,7 @@ pub mod setup;
 mod sound;
 pub mod stick_settings;
 
-pub use sound::{HostAudio, QueuePlan, Sound};
+pub use sound::{AudioPressure, HostAudio, QueuePlan, Sound};
 
 /// Write a diagnostic line to stderr when it is available.
 /// A write error must not interrupt gameplay, persistence, or shutdown.

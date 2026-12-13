@@ -276,7 +276,7 @@ Dialog {
             Label {
                 Layout.fillWidth: true
                 visible: !controllerDialog.unavailable
-                text: qsTr("Choose a connection and Pak for each controller. Empty ports use no Pak. Home changes take priority in this window.")
+                text: qsTr("Auto uses a verified Pak for this game or leaves the slot empty. Empty ports use no Pak. Home changes take priority in this window.")
                 color: Theme.secondary
                 wrapMode: Text.Wrap
             }
@@ -291,20 +291,27 @@ Dialog {
                     readonly property int mode: pak ? controllerDialog.player.gamePaks[port]
                         : controllerDialog.player.gamePorts[port]
                     readonly property var labels: pak
-                        ? [qsTr("No Pak"), qsTr("Controller Pak"), qsTr("Rumble Pak"), qsTr("Use profile"), qsTr("Unavailable")]
+                        ? [qsTr("No Pak"), qsTr("Controller Pak"), qsTr("Rumble Pak"), qsTr("Use profile"),
+                           controllerDialog.player.autoPaks[port] === PlayerModel.RumblePak
+                               ? qsTr("Auto (Rumble Pak)") : qsTr("Auto (No Pak)"), qsTr("Unavailable")]
                         : [qsTr("Auto"), qsTr("Connected"), qsTr("Empty"), qsTr("Use profile"), qsTr("Unavailable")]
+                    readonly property string selection: pak && mode >= 6
+                        ? qsTr("Card %1").arg(mode - 5) : labels[mode]
                     objectName: (pak ? "gamePak" : "gamePort") + (port + 1)
                     Layout.fillWidth: true
-                    enabled: controllerDialog.canAssign && mode < 4
-                    text: pak ? qsTr("Pak %1 · %2").arg(port + 1).arg(labels[mode])
-                        : qsTr("Controller %1 · %2").arg(port + 1).arg(labels[mode])
-                    Accessible.name: pak ? qsTr("Next launch, controller %1 accessory, %2").arg(port + 1).arg(labels[mode])
-                        : qsTr("Next launch, controller %1, %2").arg(port + 1).arg(labels[mode])
+                    enabled: controllerDialog.canAssign && mode !== labels.length - 1
+                    text: pak ? qsTr("Pak %1 · %2").arg(port + 1).arg(selection)
+                        : qsTr("Controller %1 · %2").arg(port + 1).arg(selection)
+                    Accessible.name: pak ? qsTr("Next launch, controller %1 accessory, %2").arg(port + 1).arg(selection)
+                        : qsTr("Next launch, controller %1, %2").arg(port + 1).arg(selection)
                     onActiveFocusChanged: if (activeFocus) Qt.callLater(controllerDialog.revealFocusedAssignment)
                     onClicked: {
-                        const error = controllerDialog.player.saveGamePort(port, (mode + 1) % 4, pak)
+                        // The file stores Use profile as 3. Keep it last in the cycle.
+                        const order = pak ? [0, 1, 2, 4, 3] : [0, 1, 2, 3]
+                        const next = mode >= 6 ? 3 : order[(order.indexOf(mode) + 1) % order.length]
+                        const error = controllerDialog.player.saveGamePort(port, next, pak)
                         const overrides = pak ? controllerDialog.player.sessionPaks : controllerDialog.player.sessionPorts
-                        controllerDialog.feedback = error || ((overrides & (1 << port)) !== 0
+                        controllerDialog.feedback = error || controllerDialog.player.nextCardConflict || ((overrides & (1 << port)) !== 0
                             ? qsTr("Saved. To use this choice, return Home and choose Game setup → Clear port overrides.")
                             : qsTr("Saved for the next launch of this game."))
                     }
@@ -324,7 +331,7 @@ Dialog {
             anchors.leftMargin: controllerDialog.leftPadding
             anchors.rightMargin: controllerDialog.rightPadding
             visible: text.length > 0
-            text: controllerDialog.feedback || (controllerDialog.unavailable
+            text: controllerDialog.feedback || controllerDialog.player.nextCardConflict || (controllerDialog.unavailable
                 ? qsTr("Couldn’t read this game’s controller settings. Using Home setup. Check your profile folder.")
                 : "")
             color: Theme.secondary

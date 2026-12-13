@@ -14,6 +14,7 @@
 
 mod support;
 
+use pinch64_host::sha256_hex;
 use serde_json::{Value, json};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpStream;
@@ -288,6 +289,18 @@ fn startup_json_requires_control() {
 }
 
 #[test]
+fn control_gamepads_only_requires_control() {
+    let dir = out_dir("desktop-gamepads-only-usage");
+    let mut command = Desktop::command(&dir, "usage");
+    command
+        .arg("--control-gamepads-only")
+        .arg(dir.join("game.z64"));
+    let mut desktop = Desktop::spawn(&dir, "usage", &mut command, false);
+    let log = desktop.wait_for_exit(2);
+    assert!(log.contains("--control <FILE>"), "{log}");
+}
+
+#[test]
 fn startup_json_reports_failures_before_control() {
     let dir = out_dir("desktop-startup-failures");
     let image = probe(false, false);
@@ -454,13 +467,53 @@ fn read(buttons: u16, x: i8, y: i8) -> Option<[u8; 4]> {
 }
 
 #[test]
+fn expanded_boot_records_its_memory_and_reaches_the_upper_bank() {
+    let dir = out_dir("desktop-control-expanded");
+    let recording = dir.join("expanded.script");
+    let image = probe_with_prefix(
+        vec![
+            0x3c08_a060, // t0 = uncached RDRAM at 6 MiB
+            0x3409_1234,
+            0xad09_0000, // sw t1, 0(t0)
+        ],
+        cfg!(feature = "rdp"),
+        false,
+        0,
+    );
+    let desktop = Desktop::launch(
+        &dir,
+        "expanded",
+        &image,
+        &["--expansion-pak", "--record", recording.to_str().unwrap()],
+    );
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["start"], "start boot expansion-pak");
+    client.step(3);
+    let memory = client.ok(json!({"op":"read_memory","address":0x600000,"length":4}));
+    assert_eq!(memory["bytes"], "00001234");
+    if cfg!(feature = "rdp") {
+        assert_eq!(hello["renderer"]["status"], "attached");
+        let color = client.ok(json!({"op":"read_memory","address":FB,"length":2}));
+        assert_eq!(color["bytes"], "f801");
+    }
+    desktop.quit(&mut client);
+    let text = std::fs::read_to_string(recording).unwrap();
+    assert_eq!(text.lines().nth(1), Some("start boot expansion-pak"));
+    assert_eq!(text.lines().last(), Some("end 3"));
+}
+
+#[test]
 fn four_virtual_pads_play_four_controllers_through_sdl() {
     let dir = out_dir("desktop-control-four");
-    let desktop = Desktop::launch(&dir, "four", &probe(false, false), &[]);
+    // Four replies take longer than the first partial VI field. This case
+    // checks published guest bytes as well as the poll receipts at issue.
+    let image = probe_with_prefix(pif_exchange(FRAMES, REPLY), false, false, 0);
+    let desktop = Desktop::launch(&dir, "four", &image, &[]);
     let (mut client, hello) = desktop.client();
     assert_eq!(hello["field"], 0);
     assert_eq!(hello["start"], "start boot");
     assert_eq!(hello["cartridge"].as_str().unwrap().len(), 64);
+    assert_eq!(hello["keyboard_controller"], true);
     // An empty port has every key, each null.
     assert_eq!(
         hello["ports"][1],
@@ -472,6 +525,7 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     let full = client.error(json!({ "op": "attach", "pad": "p5" }));
     assert!(full.contains("all four controller ports"), "{full}");
     let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["keyboard_controller"], true);
     assert_eq!(observed.get("last_polls"), Some(&Value::Null));
     assert_eq!(observed["ports"][3]["pad"], "p4");
     assert_eq!(observed["ports"][3]["sdl"]["left_trigger"], 0);
@@ -647,6 +701,7 @@ fn requests_are_validated_atomically() {
     client.attach("p2", 2);
     let moved = client.error(json!({ "op": "attach", "pad": "p3", "port": 2 }));
     assert!(moved.contains("would be controller 3, not 2"), "{moved}");
+    assert!(moved.contains("controller 2 already has"), "{moved}");
     let observed = client.ok(json!({ "op": "observe" }));
     assert_eq!(observed["ports"][2]["device"], Value::Null, "{observed}");
     desktop.quit(&mut client);
@@ -694,6 +749,102 @@ fn a_disconnected_pad_empties_its_port_and_a_new_one_takes_the_lowest_free_port(
         [read(0, 0, 0), read(0, 0, 0), read(0x1000, 0, 0), None]
     );
     desktop.quit(&mut client);
+}
+
+#[test]
+fn gamepads_only_keeps_sparse_ports_through_the_guest_and_replay() {
+    let dir = out_dir("desktop-control-gamepads-only");
+    let image = probe_with_prefix(pif_exchange(FRAMES, REPLY), false, false, 0);
+    let (record, trace) = (dir.join("sparse.script"), dir.join("sparse.trace"));
+    let desktop = Desktop::launch(
+        &dir,
+        "sparse",
+        &image,
+        &[
+            "--control-gamepads-only",
+            "--record",
+            record.to_str().unwrap(),
+            "--trace",
+            trace.to_str().unwrap(),
+        ],
+    );
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["keyboard_controller"], false);
+    // Queue both requests together. The refused pad must already be gone
+    // when the client inspects the ports, even without a round trip.
+    let attach = json!({"op": "attach", "pad": "p3", "port": 3, "id": 101});
+    let observe = json!({"op": "observe", "id": 102});
+    let requests = format!("{attach}\n{observe}\n");
+    client.writer.write_all(requests.as_bytes()).unwrap();
+    let refused = client.reply();
+    assert_eq!(refused["id"], 101);
+    assert_eq!(refused["ok"], false);
+    let moved = refused["error"].as_str().unwrap();
+    assert!(moved.contains("would be controller 1, not 3"), "{moved}");
+    assert!(moved.contains("lowest free"), "{moved}");
+    assert!(!moved.contains("already has"), "{moved}");
+    let observed = client.reply();
+    assert_eq!(observed["id"], 102);
+    assert_eq!(observed["ok"], true);
+    assert_eq!(observed["ports"][0]["sdl"], Value::Null, "{observed}");
+    assert_eq!(observed["keyboard_controller"], false);
+    assert_eq!(observed["pads"], json!({}));
+
+    let check_field = |client: &mut Client, expected: [Option<(u16, i8, i8)>; 4]| {
+        let step = client.step(1);
+        let field = &step["fields"][0];
+        let ports = expected.map(|state| state.map(|(buttons, x, y)| port(buttons, x, y)));
+        assert_eq!(field["ports"], json!(ports), "{field}");
+        let bytes = expected.map(|state| state.and_then(|(buttons, x, y)| read(buttons, x, y)));
+        let polls = field["polls"].as_array().unwrap();
+        assert_eq!(polls.len(), 4);
+        for (poll, bytes) in polls.iter().zip(bytes) {
+            if let Some(bytes) = bytes {
+                assert_eq!(poll["bytes"], json!(bytes), "{field}");
+            } else {
+                assert_eq!(*poll, Value::Null, "{field}");
+            }
+        }
+        assert_eq!(client.guest_ports(), bytes);
+    };
+    check_field(&mut client, [None; 4]);
+    for (pad, port) in [("p1", 1), ("p2", 2), ("p3", 3)] {
+        client.attach(pad, port);
+    }
+    client.ok(json!({ "op": "set", "pads": {
+        "p1": { "buttons": ["south"] },
+        "p3": { "buttons": ["start"] },
+    }}));
+    let neutral = Some((0, 0, 0));
+    let start = Some((0x1000, 0, 0));
+    check_field(&mut client, [Some((0x8000, 0, 0)), neutral, start, None]);
+    client.ok(json!({ "op": "detach", "pad": "p1" }));
+    client.ok(json!({ "op": "detach", "pad": "p2" }));
+    check_field(&mut client, [None, None, start, None]);
+    client.attach("p1", 1);
+    check_field(&mut client, [neutral, None, start, None]);
+    desktop.quit(&mut client);
+
+    let program = pinch64_host::sha256_hex(&image);
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        format!(
+            "program {program}\nstart boot\n0 none\n1 0x8000 0 0\n1 port 2 0x0000 0 0\n\
+             1 port 3 0x1000 0 0\n2 none\n2 port 2 none\n3 0x0000 0 0\nend 4\n"
+        )
+    );
+    let replay = dir.join("replay.trace");
+    let mut command = Desktop::command(&dir, "replay");
+    command
+        .args(["--no-pacing", "--input"])
+        .arg(&record)
+        .arg("--trace")
+        .arg(&replay)
+        .arg(dir.join("sparse.z64"));
+    Desktop::spawn(&dir, "replay", &mut command, false).wait();
+    let traced = std::fs::read_to_string(&trace).unwrap();
+    assert_eq!(traced.lines().count(), 4);
+    assert_eq!(std::fs::read_to_string(&replay).unwrap(), traced);
 }
 
 #[test]
@@ -769,7 +920,7 @@ fn a_client_that_disconnects_leaves_no_pads_or_held_input() {
     let resumed = hello["field"].as_u64().unwrap();
     assert!((2..601).contains(&resumed), "cancelled mid-step: {hello}");
     let step = second.step(1);
-    // Port 1 is always connected (the keyboard plays it); the others are empty.
+    // Port 1 is connected by default (the keyboard plays it); the others are empty.
     assert_eq!(step["fields"][0]["ports"][0], port(0, 0, 0));
     assert_eq!(step["fields"][0]["ports"][1], Value::Null);
     assert_eq!(second.guest_ports(), [read(0, 0, 0), None, None, None]);
@@ -1169,20 +1320,23 @@ fn audio_probe() -> Vec<u8> {
 }
 
 fn audio_probe_with(sample: impl Fn(u32) -> u32) -> Vec<u8> {
-    let mut code = vi_ntsc(FB);
+    audio_probe_program(vi_ntsc(FB), AUDIO_FRAMES, sample)
+}
+
+fn audio_probe_program(mut code: Vec<u32>, frames: u32, sample: impl Fn(u32) -> u32) -> Vec<u8> {
     code.push(0x3c08_a450); // lui t0, AI
     for (offset, value) in [
         (0x10, DACRATE),
         (0x14, 15), // AI_BITRATE
         (0x08, 1),  // AI_CONTROL: DMA enable
         (0x00, PCM),
-        (0x04, 4 * AUDIO_FRAMES), // AI_LEN starts the buffer
+        (0x04, 4 * frames), // AI_LEN starts the buffer
     ] {
         code.extend(store(offset, value));
     }
     code.extend([0x1000_ffff, 0]); // b .
     code.resize(((PCM - 0x400) / 4) as usize, 0);
-    code.extend((0..AUDIO_FRAMES).map(sample));
+    code.extend((0..frames).map(sample));
     rom(code)
 }
 
@@ -1606,6 +1760,7 @@ fn steps_and_observations_report_guest_and_host_audio() {
     let step = client.step(4);
     let mut frames = 0;
     for field in step["fields"].as_array().unwrap() {
+        assert_eq!(field.get("audio_pressure"), Some(&Value::Null), "unpaced");
         let audio = &field["audio"];
         assert_eq!(audio["incomplete"], false, "{field}");
         let segments = audio["segments"].as_array().unwrap();
@@ -1659,6 +1814,105 @@ fn steps_and_observations_report_guest_and_host_audio() {
     assert_eq!(host["playback_devices"], 1, "{audio}");
     assert_eq!(host["devices_removed"], 0, "{audio}");
     assert_eq!(host["outputs_lost"], 0, "{audio}");
+    desktop.quit(&mut client);
+}
+
+#[test]
+fn paced_steps_report_pressure_at_the_first_delivery() {
+    let dir = out_dir("desktop-control-audio-pressure");
+    let image = audio_probe_program(vi_ntsc(FB), 4096, |_| 0x1000_2000);
+    let desktop = Desktop::launch_paced(&dir, "paced", &image, &[]);
+    let (mut client, hello) = desktop.client();
+    let step = client.step(14);
+    let fields = step["fields"].as_array().unwrap();
+    assert_eq!(fields[0].get("audio_pressure"), Some(&Value::Null));
+    let mut audible = false;
+    let mut silent = false;
+    for pair in fields.windows(2) {
+        let previous = &pair[0];
+        let current = &pair[1];
+        assert_eq!(previous["outcome"], "field", "{previous}");
+        assert_eq!(current["pacing"]["resumed"], false, "{current}");
+        let pressure = current.get("audio_pressure").unwrap();
+        if previous["audio"]["frames"] == 0 || current["audio"]["frames"] == 0 {
+            silent = true;
+            assert_eq!(pressure, &Value::Null, "{current}");
+        } else {
+            audible = true;
+            let queued = pressure["queued_frames"].as_u64().unwrap();
+            let period_ns = current["pacing"]["period_ns"].as_u64().unwrap();
+            let period_frames = (period_ns * 48_000).div_ceil(1_000_000_000);
+            // The SDL disk driver drains independently of the test. Use the
+            // sampled depth to check the exact decision without timing it.
+            assert_eq!(
+                pressure,
+                &json!({
+                    "queued_frames": queued,
+                    "period_frames": period_frames,
+                    "imminent": queued < 16 + period_frames,
+                }),
+                "{current}"
+            );
+        }
+    }
+    assert!(audible && silent, "{step}");
+
+    client.ok(json!({
+        "op": "reset", "session": hello["session"], "timeline": 0, "request": 1,
+    }));
+    for attempt in 0..4 {
+        let step = client.step(1);
+        if step["fields"][0]["audio"]["frames"].as_u64().unwrap() > 0 {
+            break;
+        }
+        assert!(attempt < 3, "the restarted guest produced no audio");
+    }
+    // As in the pacing test, a synchronous observe exhausts the server's
+    // input batch before the next step. The previous field produced PCM.
+    // Let the disk driver drain during the intentional pause. Check the
+    // actual depth instead of assuming a particular playback rate.
+    let start = Instant::now();
+    let before = loop {
+        let observed = client.ok(json!({ "op": "observe" }));
+        let host = &observed["audio"]["host"];
+        assert_eq!(host["output"], "open", "{host}");
+        if host["queued_frames"] == 0 {
+            break host["underruns"].as_u64().unwrap();
+        }
+        assert!(start.elapsed() < TIMEOUT, "queue did not drain: {host}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let step = client.step(1);
+    let resumed = &step["fields"][0];
+    assert_eq!(resumed["pacing"]["resumed"], true, "{resumed}");
+    assert_eq!(resumed.get("audio_pressure"), Some(&Value::Null));
+    let observed = client.ok(json!({ "op": "observe" }));
+    let host = &observed["audio"]["host"];
+    assert_eq!(host["underruns"], before + 1, "{host}");
+    assert_eq!(host["resume_underruns"], 1, "{host}");
+    desktop.quit(&mut client);
+
+    let blank_vi = audio_probe_program(
+        vec![
+            0x3c08_a440, // lui t0, VI
+            0xad00_0000, // sw zero, VI_CONTROL
+        ],
+        4096,
+        |_| 0x1000_2000,
+    );
+    let desktop = Desktop::launch_paced(&dir, "blank", &blank_vi, &[]);
+    let (mut client, _) = desktop.client();
+    let step = client.step(4);
+    let fields = step["fields"].as_array().unwrap();
+    assert!(
+        fields[..3]
+            .iter()
+            .any(|field| field["audio"]["frames"].as_u64().unwrap() > 0)
+    );
+    for field in fields {
+        assert_eq!(field["outcome"], "no_field", "{field}");
+        assert_eq!(field.get("audio_pressure"), Some(&Value::Null), "{field}");
+    }
     desktop.quit(&mut client);
 }
 
@@ -1763,6 +2017,11 @@ fn first_save_word(save: &Path) -> u32 {
 fn a_restore_leaves_pending_save_progress_available_for_retry() {
     let dir = out_dir("desktop-control-restore-pending");
     let save = blocked_save(&dir);
+    let blank = vec![0xff; 32 * 1024];
+    let mut saved = blank.clone();
+    saved[..4].copy_from_slice(&SAVED.to_be_bytes());
+    let blank_digest = sha256_hex(&blank);
+    let saved_digest = sha256_hex(&saved);
     let desktop = Desktop::launch(
         &dir,
         "saving",
@@ -1770,19 +2029,21 @@ fn a_restore_leaves_pending_save_progress_available_for_retry() {
         &["--save", save.to_str().unwrap()],
     );
     let (mut client, _) = desktop.client();
-    let observe = json!({ "op": "observe" });
+    let observe = json!({ "op": "observe", "save_digests": true });
     let initial = client.ok(observe.clone());
+    assert_eq!(initial["save_digests"]["cartridge"], blank_digest);
     let checkpoint = client.ok(slot_request("checkpoint", &initial, 0, 50));
     let step = client.step(1);
     assert!(step["files"][0]["error"].is_string(), "{step}");
 
     let before = client.ok(observe.clone());
+    assert_eq!(before["save_digests"]["cartridge"], saved_digest);
     let error = client.error(slot_request("restore", &before, 1, 51));
     assert!(error.contains("pending"), "{error}");
     let refused = client.ok(observe.clone());
     assert_eq!(refused["last_restore"], Value::Null);
     assert_eq!(refused["checkpoint"], checkpoint["checkpoint"]);
-    for key in ["field", "timeline", "guest_ticks", "files"] {
+    for key in ["field", "timeline", "guest_ticks", "files", "save_digests"] {
         assert_eq!(refused[key], before[key], "{key}: {refused}");
     }
     assert_eq!(first_save_word(&save), 0xffff_ffff);
@@ -1792,15 +2053,19 @@ fn a_restore_leaves_pending_save_progress_available_for_retry() {
     let step = client.step(1);
     assert_eq!(step["files"][0]["error"], Value::Null, "{step}");
     assert_eq!(first_save_word(&save), SAVED);
-    let current = client.ok(observe);
+    let current = client.ok(observe.clone());
     let restored = client.ok(slot_request("restore", &current, 1, 52));
     assert_eq!(restored["restore"]["timeline"], 1);
     assert_eq!(restored["restore"]["field"], 2);
     assert_eq!(restored["restore"]["guest_ticks"], 0);
     // As for F7, the restored bytes are committed on the next field or exit.
     assert_eq!(first_save_word(&save), SAVED);
+    assert_eq!(
+        client.ok(observe)["save_digests"]["cartridge"],
+        blank_digest
+    );
     desktop.quit(&mut client);
-    assert_eq!(std::fs::read(save).unwrap(), vec![0xff; 32 * 1024]);
+    assert_eq!(std::fs::read(save).unwrap(), blank);
 }
 
 #[cfg(target_os = "linux")]
@@ -1845,7 +2110,8 @@ fn a_save_replaced_with_a_fifo_is_left_in_place_until_retry() {
     desktop.quit(&mut client);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(windows, ignore = "requires Windows symbolic link creation privileges")]
 #[test]
 fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
     let dir = out_dir("desktop-control-contested");
@@ -1854,7 +2120,10 @@ fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
     let save = other.join("game.sav");
     let link = dir.join("linked.sav");
     std::fs::write(&save, [0xff; 32 * 1024]).unwrap();
+    #[cfg(target_os = "linux")]
     std::os::unix::fs::symlink(&save, &link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&save, &link).unwrap();
     let desktop = Desktop::launch(
         &dir,
         "saving",
@@ -1863,10 +2132,17 @@ fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
     );
     let (mut client, _) = desktop.client();
 
-    // Another writer holds the destination inode across its final
+    // Losing the referent after boot must not replace the link itself.
+    std::fs::remove_file(&save).unwrap();
+    let step = client.step(1);
+    assert!(step["files"][0]["error"].is_string(), "{step}");
+    assert!(link.is_symlink());
+    assert!(!save.exists());
+    std::fs::write(&save, [0xff; 32 * 1024]).unwrap();
+
+    // Another writer holds the destination reservation across its final
     // comparison and replacement. The control session must remain responsive.
-    let writer = std::fs::File::open(&save).unwrap();
-    writer.try_lock().unwrap();
+    let writer = pinch64_host::lock_save_target(&save).unwrap();
     let step = client.step(1);
     assert!(step["files"][0]["error"].is_string(), "{step}");
     assert_eq!(step["files"][0]["conflict"], Value::Null);
@@ -1876,9 +2152,8 @@ fn a_contested_save_rechecks_the_winning_bytes_before_retrying() {
     drop(writer);
 
     // Diversion must acquire the new directory, too.
-    let second = std::fs::File::open(&dir).unwrap();
-    second.try_lock().unwrap();
     let conflict = link.with_added_extension("conflict");
+    let second = pinch64_host::lock_save_target(&conflict).unwrap();
     let step = client.step(1);
     assert!(step["files"][0]["error"].is_string(), "{step}");
     assert_eq!(step["files"][0]["conflict"], conflict.to_str().unwrap());
@@ -1976,23 +2251,28 @@ fn control_reports_flash_erase_progress_through_quit() {
     let dir = out_dir("desktop-control-flash-erase");
     let save = dir.join("flash.sav");
     let seed = vec![0x31; 128 * 1024];
+    let erased = vec![0xff; seed.len()];
     std::fs::write(&save, &seed).unwrap();
     let image = flash_erase_probe();
     let options = ["--save", save.to_str().unwrap()];
     let files = json!([{ "file": "save", "path": save, "error": null, "conflict": null }]);
+    let observe = json!({ "op": "observe", "save_digests": true });
+    let seed_digest = sha256_hex(&seed);
 
     let mut desktop = Desktop::launch(&dir, "unfinished", &image, &options);
     let (mut client, _) = desktop.client();
-    let initial = client.ok(json!({ "op": "observe" }));
+    let initial = client.ok(observe.clone());
     assert_eq!(initial["cartridge_save_busy"], false, "{initial}");
+    assert_eq!(initial["save_digests"]["cartridge"], seed_digest);
 
     let step = client.step(1);
     let field = &step["fields"][0];
     assert_eq!(field["cartridge_save_busy"], true, "{field}");
     assert_eq!(field["files"], files);
-    let observe = client.ok(json!({ "op": "observe" }));
-    assert_eq!(observe["cartridge_save_busy"], true, "{observe}");
-    assert_eq!(observe["files"], files);
+    let pending = client.ok(observe.clone());
+    assert_eq!(pending["cartridge_save_busy"], true, "{pending}");
+    assert_eq!(pending["files"], files);
+    assert_eq!(pending["save_digests"]["cartridge"], seed_digest);
     assert_eq!(std::fs::read(&save).unwrap(), seed);
 
     let quit = client.ok(json!({ "op": "quit" }));
@@ -2037,9 +2317,10 @@ fn control_reports_flash_erase_progress_through_quit() {
     let field = &step["fields"][29];
     assert_eq!(field["cartridge_save_busy"], false, "{field}");
     assert_eq!(field["files"], files);
-    let observe = client.ok(json!({ "op": "observe" }));
-    assert_eq!(observe["cartridge_save_busy"], false, "{observe}");
-    assert_eq!(std::fs::read(&save).unwrap(), vec![0xff; seed.len()]);
+    let completed = client.ok(observe);
+    assert_eq!(completed["cartridge_save_busy"], false, "{completed}");
+    assert_eq!(completed["save_digests"]["cartridge"], sha256_hex(&erased));
+    assert_eq!(std::fs::read(&save).unwrap(), erased);
 
     let quit = client.ok(json!({ "op": "quit" }));
     assert_eq!(quit["cartridge_save_busy"], false, "{quit}");
@@ -2280,6 +2561,10 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
     let dir = out_dir("desktop-control-files");
     let save = dir.join("game.sav");
     let paks = ["one", "two", "four"].map(|name| dir.join(format!("{name}.pak")));
+    let pak_1 = vec![0x11; 32 * 1024];
+    let pak_4 = vec![0x44; 32 * 1024];
+    std::fs::write(&paks[0], &pak_1).unwrap();
+    std::fs::write(&paks[2], &pak_4).unwrap();
     // Given out of order: the save comes first, then the Paks by controller.
     let desktop = Desktop::launch(
         &dir,
@@ -2296,9 +2581,12 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
             &format!("2={}", paks[1].display()),
         ],
     );
-    let (mut client, _) = desktop.client();
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["save_digests"], true);
+    let omitted = client.ok(json!({ "op": "observe" }));
+    assert!(omitted.get("save_digests").is_none());
     assert_eq!(
-        client.ok(json!({ "op": "observe" }))["files"],
+        omitted["files"],
         json!([
             { "file": "save", "path": save, "error": null, "conflict": null },
             { "file": "controller_pak_1", "path": paks[0], "error": null, "conflict": null },
@@ -2306,6 +2594,22 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
             { "file": "controller_pak_4", "path": paks[2], "error": null, "conflict": null },
         ])
     );
+    let disabled = client.ok(json!({ "op": "observe", "save_digests": false }));
+    assert!(disabled.get("save_digests").is_none());
+    let observe = json!({ "op": "observe", "save_digests": true });
+    let mounted = client.ok(observe.clone());
+    assert_eq!(mounted["ports"][3]["device"], Value::Null);
+    let blank_pak = sha256_hex(&[0; 32 * 1024]);
+    let blank_save = sha256_hex(&[0xff; 32 * 1024]);
+    assert_eq!(
+        mounted["save_digests"],
+        json!({
+            "cartridge": blank_save,
+            "controller_paks": [sha256_hex(&pak_1), blank_pak, null, sha256_hex(&pak_4)],
+        })
+    );
+    assert!(!save.exists());
+    assert!(!paks[1].exists());
     desktop.quit(&mut client);
 
     // Without --save, the save is not listed.
@@ -2317,9 +2621,14 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
         &["--port-controller-pak", &format!("3={}", pak_3.display())],
     );
     let (mut client, _) = desktop.client();
+    let mounted = client.ok(observe.clone());
     assert_eq!(
-        client.ok(json!({ "op": "observe" }))["files"],
+        mounted["files"],
         json!([{ "file": "controller_pak_3", "path": pak_3, "error": null, "conflict": null }])
+    );
+    assert_eq!(
+        mounted["save_digests"],
+        json!({ "cartridge": blank_save, "controller_paks": [null, null, blank_pak, null] })
     );
     desktop.quit(&mut client);
 
@@ -2334,7 +2643,12 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
         &["--save", unused.to_str().unwrap()],
     );
     let (mut client, _) = desktop.client();
-    assert_eq!(client.ok(json!({ "op": "observe" }))["files"], json!([]));
+    let empty = client.ok(observe);
+    assert_eq!(empty["files"], json!([]));
+    assert_eq!(
+        empty["save_digests"],
+        json!({ "cartridge": null, "controller_paks": [null, null, null, null] })
+    );
     let log = desktop.quit(&mut client);
     assert!(log.contains("has no recognized save board"), "{log}");
     assert!(!unused.exists());

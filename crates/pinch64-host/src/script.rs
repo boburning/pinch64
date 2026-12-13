@@ -17,12 +17,18 @@
 //! Two optional lines, before the first change, say what the sequence applies
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
 //! `start fresh`, `start state SHA256 FIELD` or
-//! `start boot [save SHA256] [PAK] [port P PAK]...` the starting point (a fresh
-//! direct load at field 0, a state file restored before field `FIELD`, or a
-//! cartridge cold-booted at field 0 with these save contents, if named, and in
-//! controller 1 the accessory `PAK` or none; the `port` parts do the same for
-//! controllers 2–4, in increasing port order, and a port not named has no
-//! accessory). `PAK` is `pak SHA256` for a Controller Pak with these contents,
+//! `start boot [expansion-pak] [save SHA256] [clock HEX] [PAK] [port P PAK]...` the starting
+//! point (a fresh direct load at field 0, a state file restored before field
+//! `FIELD`, or a cartridge cold-booted at field 0). A boot with `expansion-pak`
+//! uses 8 MiB of RDRAM. Omitting the marker means 4 MiB of RDRAM.
+//! It starts with these save contents if named and with `PAK` in controller 1
+//! if named. `clock HEX` gives a cartridge clock's three blocks at boot as 48
+//! lowercase hexadecimal digits, in the layout of a
+//! [cartridge clock file](crate::cartridge_clock): a recording of a cartridge
+//! with a clock names it, and a replay boots with that state instead of
+//! correcting the clock for the time now. The `port` parts name accessories for controllers 2–4 in
+//! increasing port order. Each unnamed controller has no accessory.
+//! `PAK` is `pak SHA256` for a Controller Pak with these contents,
 //! `rumble` for a Rumble Pak, or `transfer SHA256 [gbsave SHA256]` for a
 //! Transfer Pak holding the Game Boy ROM of the first SHA-256 and, if named,
 //! the Game Boy save file of the second. Direct-load and cartridge
@@ -42,11 +48,14 @@ pub enum Start {
     Fresh,
     /// The state file with this SHA-256, restored before this field.
     State { sha256: String, field: u64 },
-    /// A cartridge cold-booted at field 0, with the save file of this SHA-256
-    /// or without one, this accessory in controller 1 or none, and these in
-    /// controllers 2–4.
+    /// A cartridge cold-booted at field 0, with the selected RDRAM size, the
+    /// save file of this SHA-256 or without one, this accessory in controller 1
+    /// or none, and these in controllers 2–4.
     Boot {
+        expansion_pak: bool,
         save: Option<String>,
+        /// A cartridge clock's three blocks at boot.
+        clock: Option<Box<ClockBlocks>>,
         pak: Option<Pak>,
         ports: [Option<Pak>; 3],
     },
@@ -79,10 +88,25 @@ impl std::fmt::Display for Start {
         match self {
             Self::Fresh => write!(f, "start fresh"),
             Self::State { sha256, field } => write!(f, "start state {sha256} {field}"),
-            Self::Boot { save, pak, ports } => {
+            Self::Boot {
+                expansion_pak,
+                save,
+                clock,
+                pak,
+                ports,
+            } => {
                 write!(f, "start boot")?;
+                if *expansion_pak {
+                    write!(f, " expansion-pak")?;
+                }
                 if let Some(sha256) = save {
                     write!(f, " save {sha256}")?;
+                }
+                if let Some(clock) = clock {
+                    write!(f, " clock ")?;
+                    for byte in clock.iter() {
+                        write!(f, "{byte:02x}")?;
+                    }
                 }
                 let write_pak = |f: &mut std::fmt::Formatter<'_>, pak: &Pak| match pak {
                     Pak::Controller(sha256) => write!(f, " pak {sha256}"),
@@ -138,12 +162,81 @@ fn held<T: Copy>(changes: &[(u64, T)], field: u64) -> Option<T> {
     count.checked_sub(1).map(|index| changes[index].1)
 }
 
-fn sha256(text: &str) -> Option<String> {
-    (text.len() == 64
+/// Lowercase hexadecimal of exactly `digits` digits.
+fn hex(text: &str, digits: usize) -> Option<String> {
+    (text.len() == digits
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
     .then(|| text.to_owned())
+}
+
+fn sha256(text: &str) -> Option<String> {
+    hex(text, 64)
+}
+
+/// A cartridge clock's three eight-byte blocks, as a `clock` part holds
+/// them.
+pub type ClockBlocks = [u8; 24];
+
+/// A `clock` part's 48 lowercase hexadecimal digits as blocks.
+fn clock_blocks(text: &str) -> Option<Box<ClockBlocks>> {
+    let digits = hex(text, 2 * size_of::<ClockBlocks>())?;
+    let mut blocks = [0; 24];
+    for (byte, pair) in blocks.iter_mut().zip(digits.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(Box::new(blocks))
+}
+
+impl Start {
+    /// The `clock` part for a cartridge clock in this state.
+    pub fn clock_blocks(clock: &pinch64_core::CartridgeClock) -> Box<ClockBlocks> {
+        let blocks = [clock.control, clock.block1, clock.time];
+        Box::new(blocks.as_flattened().try_into().expect("three blocks"))
+    }
+
+    /// For a boot with a clock, take the clock that `recorded` (a script's
+    /// start) names instead, and return it for the session to boot with.
+    /// A replay thereby starts from the recorded state rather than one
+    /// corrected for the time now. Otherwise changes nothing.
+    pub fn adopt_recorded_clock(
+        &mut self,
+        recorded: Option<&Start>,
+    ) -> Option<pinch64_core::CartridgeClock> {
+        let (
+            Self::Boot {
+                clock: Some(own), ..
+            },
+            Some(Self::Boot {
+                clock: Some(blocks),
+                ..
+            }),
+        ) = (&mut *self, recorded)
+        else {
+            return None;
+        };
+        own.clone_from(blocks);
+        self.boot_clock()
+    }
+
+    /// A boot's `clock` part as a clock at a whole second, if it names one.
+    pub fn boot_clock(&self) -> Option<pinch64_core::CartridgeClock> {
+        let Self::Boot {
+            clock: Some(blocks),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let block = |first: usize| blocks[first..first + 8].try_into().expect("a block");
+        Some(pinch64_core::CartridgeClock {
+            control: block(0),
+            block1: block(8),
+            time: block(16),
+            subsecond_ticks: 0,
+        })
+    }
 }
 
 impl Script {
@@ -190,8 +283,18 @@ impl Script {
                         });
                     }
                     ["start", "boot", ref rest @ ..] if start.is_none() => {
+                        let (expansion_pak, rest) = match rest {
+                            ["expansion-pak", rest @ ..] => (true, rest),
+                            _ => (false, rest),
+                        };
                         let (save, rest) = match rest {
                             ["save", id, rest @ ..] => (Some(sha256(id).ok_or_else(bad)?), rest),
+                            _ => (None, rest),
+                        };
+                        let (clock, rest) = match rest {
+                            ["clock", blocks, rest @ ..] => {
+                                (Some(clock_blocks(blocks).ok_or_else(bad)?), rest)
+                            }
                             _ => (None, rest),
                         };
                         // A leading accessory, if any, and how many words it used.
@@ -241,7 +344,13 @@ impl Script {
                         if !rest.is_empty() {
                             return Err(bad());
                         }
-                        start = Some(Start::Boot { save, pak, ports });
+                        start = Some(Start::Boot {
+                            expansion_pak,
+                            save,
+                            clock,
+                            pak,
+                            ports,
+                        });
                     }
                     _ => return Err(bad()),
                 }
@@ -528,7 +637,9 @@ mod tests {
         ];
         let program = "ab".repeat(32);
         let start = Start::Boot {
+            expansion_pak: false,
             save: None,
+            clock: None,
             pak: None,
             ports: Default::default(),
         };
@@ -599,12 +710,16 @@ mod tests {
         assert!(script.check(&program, &later).is_err());
         let saved = Script::parse(&format!("start boot save {state}\n0 0x0 0 0\n")).unwrap();
         let save = Start::Boot {
+            expansion_pak: false,
             save: Some(state.clone()),
+            clock: None,
             pak: None,
             ports: Default::default(),
         };
         let blank = Start::Boot {
+            expansion_pak: false,
             save: None,
+            clock: None,
             pak: None,
             ports: Default::default(),
         };
@@ -614,17 +729,23 @@ mod tests {
             Start::Fresh,
             blank.clone(),
             Start::Boot {
+                expansion_pak: false,
                 save: Some("00".repeat(32)),
+                clock: None,
                 pak: None,
                 ports: Default::default(),
             },
             Start::Boot {
+                expansion_pak: false,
                 save: Some(state.clone()),
+                clock: None,
                 pak: Some(Pak::Controller(state.clone())),
                 ports: Default::default(),
             },
             Start::Boot {
+                expansion_pak: false,
                 save: Some(state.clone()),
+                clock: None,
                 pak: Some(Pak::Rumble),
                 ports: Default::default(),
             },
@@ -656,7 +777,9 @@ mod tests {
             (Some(&state), Some(&saved_transfer)),
         ] {
             let start = Start::Boot {
+                expansion_pak: false,
                 save: save.cloned(),
+                clock: None,
                 pak: pak.cloned(),
                 ports: Default::default(),
             };
@@ -665,7 +788,9 @@ mod tests {
         }
         assert_eq!(
             Start::Boot {
+                expansion_pak: false,
                 save: Some(state.clone()),
+                clock: None,
                 pak: Some(Pak::Rumble),
                 ports: Default::default(),
             }
@@ -676,7 +801,9 @@ mod tests {
         let rumble = Script::parse("start boot rumble\n0 0x0 0 0\n").unwrap();
         assert!(rumble.check(&program, &blank).is_err());
         let with_pak = Start::Boot {
+            expansion_pak: false,
             save: None,
+            clock: None,
             pak: Some(controller.clone()),
             ports: Default::default(),
         };
@@ -722,10 +849,133 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_names_its_cartridge_clock_and_a_replay_reads_it_back() {
+        let clock = pinch64_core::CartridgeClock {
+            control: [0x03, 0x00, 1, 2, 3, 4, 5, 6],
+            block1: [0xa0, 0xb1, 0xc2, 0xd3, 0xe4, 0xf5, 0x06, 0x17],
+            time: [0x05, 0x04, 0x95, 0x13, 0x00, 0x12, 0x26, 0x01],
+            subsecond_ticks: 0,
+        };
+        let part = concat!("0300010203040506", "a0b1c2d3e4f50617", "0504951300122601");
+        let start = Start::Boot {
+            expansion_pak: false,
+            save: Some("ab".repeat(32)),
+            clock: Some(Start::clock_blocks(&clock)),
+            pak: Some(Pak::Rumble),
+            ports: Default::default(),
+        };
+        let text = start.to_string();
+        assert_eq!(
+            text,
+            format!("start boot save {} clock {part} rumble", "ab".repeat(32))
+        );
+        let script = Script::parse(&format!("{text}\n0 0x0000 0 0\n")).unwrap();
+        assert_eq!(script.start(), Some(&start));
+        assert_eq!(start.boot_clock(), Some(clock));
+        assert_eq!(Start::Fresh.boot_clock(), None);
+        // A run with a clock takes the recorded one; a run without keeps
+        // its start, which then fails the check.
+        let with_clock = |clock| Start::Boot {
+            expansion_pak: false,
+            save: Some("ab".repeat(32)),
+            clock,
+            pak: Some(Pak::Rumble),
+            ports: Default::default(),
+        };
+        let mut run = with_clock(Some(Start::clock_blocks(
+            &pinch64_core::CartridgeClock::default(),
+        )));
+        assert_eq!(run.adopt_recorded_clock(Some(&start)), Some(clock));
+        assert_eq!(run, start);
+        let mut clockless = with_clock(None);
+        assert_eq!(clockless.adopt_recorded_clock(Some(&start)), None);
+        assert!(script.check(&"00".repeat(32), &clockless).is_err());
+        assert_eq!(run.adopt_recorded_clock(None), None);
+        // Other lengths and uppercase digits are refused.
+        for bad in [&part[1..], &part.to_uppercase()] {
+            assert!(Script::parse(&format!("start boot clock {bad}\n")).is_err());
+        }
+    }
+
+    #[test]
+    fn a_boot_recording_preserves_its_expansion_pak_setting() {
+        let (program, save, controller, rom, gbsave) = (
+            "ab".repeat(32),
+            "cd".repeat(32),
+            "ef".repeat(32),
+            "12".repeat(32),
+            "34".repeat(32),
+        );
+        let boot = |expansion_pak| Start::Boot {
+            expansion_pak,
+            save: Some(save.clone()),
+            clock: None,
+            pak: Some(Pak::Controller(controller.clone())),
+            ports: [
+                Some(Pak::Transfer {
+                    rom: rom.clone(),
+                    save: Some(gbsave.clone()),
+                }),
+                None,
+                Some(Pak::Rumble),
+            ],
+        };
+        for (expansion_pak, marker) in [(false, ""), (true, " expansion-pak")] {
+            let start = boot(expansion_pak);
+            let other = boot(!expansion_pak);
+            let text = Recorder::new(&program, &start).finish(0);
+            assert_eq!(
+                text,
+                format!(
+                    "program {program}\nstart boot{marker} save {save} pak {controller} \
+                     port 2 transfer {rom} gbsave {gbsave} port 4 rumble\nend 0\n"
+                )
+            );
+            let script = Script::parse(&text).unwrap();
+            assert_eq!(script.start(), Some(&start));
+            assert_eq!(script.check(&program, &start), Ok(()));
+            assert_eq!(
+                script.check(&program, &other),
+                Err(format!(
+                    "the input script declares `{start}`, but this run is `{other}`"
+                ))
+            );
+        }
+        assert_eq!(
+            Script::parse("start boot expansion-pak").unwrap().start(),
+            Some(&Start::Boot {
+                expansion_pak: true,
+                save: None,
+                clock: None,
+                pak: None,
+                ports: Default::default(),
+            })
+        );
+    }
+
+    #[test]
+    fn an_expansion_pak_marker_can_only_appear_once_immediately_after_boot() {
+        let hash = "ab".repeat(32);
+        for text in [
+            "start boot expansion-pak expansion-pak",
+            &format!("start boot save {hash} expansion-pak"),
+            "start boot rumble expansion-pak",
+            "start boot port 2 expansion-pak",
+            "start boot port 2 rumble expansion-pak",
+            "start fresh expansion-pak",
+            &format!("start state {hash} 0 expansion-pak"),
+        ] {
+            assert!(Script::parse(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
     fn a_boot_start_names_transfer_paks_by_rom_and_game_boy_save() {
         let (a, b) = ("ab".repeat(32), "cd".repeat(32));
         let start = Start::Boot {
+            expansion_pak: false,
             save: None,
+            clock: None,
             pak: Some(Pak::Transfer {
                 rom: a.clone(),
                 save: Some(b.clone()),
@@ -764,7 +1014,9 @@ mod tests {
                 unreachable!()
             };
             let other = Start::Boot {
+                expansion_pak: false,
                 save,
+                clock: None,
                 pak: Some(pak),
                 ports,
             };
@@ -787,7 +1039,9 @@ mod tests {
     fn a_boot_start_names_the_paks_of_controllers_2_to_4() {
         let (a, b) = ("ab".repeat(32), "cd".repeat(32));
         let start = Start::Boot {
+            expansion_pak: false,
             save: None,
+            clock: None,
             pak: Some(Pak::Rumble),
             ports: [Some(Pak::Controller(a.clone())), None, Some(Pak::Rumble)],
         };
@@ -804,7 +1058,9 @@ mod tests {
             [None, Some(Pak::Controller(a.clone())), Some(Pak::Rumble)],
         ] {
             let other = Start::Boot {
+                expansion_pak: false,
                 save: None,
+                clock: None,
                 pak: Some(Pak::Rumble),
                 ports,
             };
@@ -812,7 +1068,9 @@ mod tests {
         }
         // Controller 1's part is optional before the ports.
         let only = Start::Boot {
+            expansion_pak: false,
             save: Some(b.clone()),
+            clock: None,
             pak: None,
             ports: [None, Some(Pak::Rumble), None],
         };

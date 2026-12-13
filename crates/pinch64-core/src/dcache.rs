@@ -12,7 +12,7 @@ fn backing_address(index: usize, tag: u32) -> PhysicalAddress {
     PhysicalAddress((tag << 12) | page_offset)
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DataLine {
     valid: bool,
     dirty: bool,
@@ -65,8 +65,9 @@ impl DataLine {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DataCache {
+    #[serde(with = "crate::snapshot::array")]
     lines: [DataLine; LINE_COUNT],
 }
 
@@ -81,6 +82,20 @@ impl Default for DataCache {
 impl DataCache {
     fn index(address: VirtualAddress) -> usize {
         (address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
+    }
+
+    #[cfg(feature = "native-cpu")]
+    pub(crate) fn same_index(a: VirtualAddress, b: VirtualAddress) -> bool {
+        Self::index(a) == Self::index(b)
+    }
+
+    pub(crate) fn hit(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+    ) -> Option<&DataLine> {
+        let line = &self.lines[Self::index(address)];
+        line.matches(physical).then_some(line)
     }
 
     pub(crate) fn hit_mut(

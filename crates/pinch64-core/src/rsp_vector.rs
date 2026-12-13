@@ -61,7 +61,7 @@ impl ElementSelector {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct VectorUnit {
     registers: [[u8; 16]; 32],
     // High, middle, then low accumulator slices, each in vector lane order.
@@ -350,7 +350,8 @@ impl VectorUnit {
             0x03 | 0x0b => self.quantize(function, element, vs, vt),
             0x07 => self.multiply_high::<false>(element, vs, vt),
             0x0f => self.multiply_high::<true>(element, vs, vt),
-            0x04..=0x06 | 0x0c..=0x0e => self.multiply_partial(function, element, vs, vt),
+            0x04..=0x06 => self.multiply_partial::<false>(function, element, vs, vt),
+            0x0c..=0x0e => self.multiply_partial::<true>(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x12 | 0x16..=0x1c | 0x1e | 0x1f | 0x2e | 0x2f | 0x38..=0x3e => {
                 self.write_low_sum(element, vs, vt);
@@ -440,37 +441,47 @@ impl VectorUnit {
     ) -> [u8; 16] {
         let accumulate = function & 8 != 0;
         let unsigned_result = function & 1 != 0;
+        let left = signed_lanes(&self.registers[vs]);
+        let right = signed_lanes(&self.registers[vt]);
         let selector = ElementSelector::new(element);
-        let left = &self.registers[vs];
-        let right = &self.registers[vt];
-        let mut result = [0; 16];
-        for lane in 0..8 {
-            let byte = 2 * lane;
-            let selected = 2 * selector.lane(lane);
-            let a = i64::from(i16::from_be_bytes([left[byte], left[byte + 1]]));
-            let b = i64::from(i16::from_be_bytes([right[selected], right[selected + 1]]));
-            let initial = if accumulate {
-                Self::read_accumulator_lane(&self.accumulator, byte)
+        let right = if element < 2 {
+            right
+        } else {
+            std::array::from_fn(|lane| right[selector.lane(lane)])
+        };
+        let [high, middle, low] = self.accumulator.map(|slice| signed_lanes(&slice));
+        let mut next_low = [0; 8];
+        let upper: [i32; 8] = std::array::from_fn(|lane| {
+            let product = i32::from(left[lane]) * i32::from(right[lane]);
+            // Split before doubling: (-32768)^2 * 2 would overflow i32.
+            // VMULF/U round once. VMACF/U keep the prior low slice instead.
+            let initial = if accumulate { low[lane] as u16 } else { 0x8000 };
+            let (sum, carry) = initial.overflowing_add((product as u16) << 1);
+            next_low[lane] = sum as i16;
+            let prior = if accumulate {
+                (i32::from(high[lane]) << 16) | i32::from(middle[lane] as u16)
             } else {
-                0x8000 // VMULF/VMULU round once when seeding the accumulator.
+                0
             };
-            let accumulator = Self::wrap_accumulator(initial + 2 * a * b);
-            Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
-
-            let middle = accumulator >> 16;
-            let output = if unsigned_result {
-                // The unsigned destination maps positive signed-range overflow to 0xffff.
-                match middle {
+            // Wrapping the upper 32 bits completes the 48-bit addition.
+            prior.wrapping_add((product >> 15) + i32::from(carry))
+        });
+        self.accumulator = [
+            vector_from_lanes(upper.map(|lane| (lane >> 16) as i16)),
+            vector_from_lanes(upper.map(|lane| lane as i16)),
+            vector_from_lanes(next_low),
+        ];
+        vector_from_lanes(upper.map(|lane| {
+            if unsigned_result {
+                match lane {
                     ..0 => 0,
-                    0..=0x7fff => middle as u16,
-                    _ => u16::MAX,
+                    0..=0x7fff => lane as i16,
+                    _ => -1,
                 }
             } else {
-                middle.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16
-            };
-            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
-        }
-        result
+                lane.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+            }
+        }))
     }
 
     fn quantize(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {
@@ -507,14 +518,13 @@ impl VectorUnit {
         result
     }
 
-    fn multiply_partial(
+    fn multiply_partial<const ACCUMULATE: bool>(
         &mut self,
         function: u32,
         element: usize,
         vs: usize,
         vt: usize,
     ) -> [u8; 16] {
-        let accumulate = function & 8 != 0;
         let format = function & 7;
         let selector = ElementSelector::new(element);
         let left = &self.registers[vs];
@@ -531,12 +541,12 @@ impl VectorUnit {
                 0x06 => i64::from(a) * i64::from(b as i16),
                 _ => unreachable!("qualified vector partial product"),
             };
-            let accumulator = if accumulate {
-                let prior = Self::read_accumulator_lane(&self.accumulator, byte);
-                Self::wrap_accumulator(prior + product)
-            } else {
-                product
-            };
+            if !ACCUMULATE {
+                Self::write_accumulator_lane(&mut self.accumulator, byte, product);
+                continue;
+            }
+            let prior = Self::read_accumulator_lane(&self.accumulator, byte);
+            let accumulator = Self::wrap_accumulator(prior + product);
             let middle = accumulator >> 16;
             let output = if matches!(format, 0x04 | 0x06) {
                 // The low slice is valid when the high slice sign extends the middle.
@@ -553,7 +563,14 @@ impl VectorUnit {
             Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
             result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
         }
-        result
+        if ACCUMULATE {
+            result
+        } else {
+            // VMUDL keeps only the upper half of an unsigned product.
+            // VMUDM/N multiply a signed halfword by an unsigned one, so
+            // the product fits i32. No saturation can change these slices.
+            self.accumulator[if format == 0x05 { 1 } else { 2 }]
+        }
     }
 
     fn multiply_high<const ACCUMULATE: bool>(

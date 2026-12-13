@@ -1,0 +1,113 @@
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -49,7 +49,8 @@
+ 	COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT = 1 << 4,
+ 	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_READ_BACK_BIT = 1 << 5,
+ 	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT = 1 << 6,
+-	COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT = 1 << 7
++	COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT = 1 << 7,
++	COMMAND_PROCESSOR_FLAG_FRONTEND_BIT = 1 << 8
+ };
+ using CommandProcessorFlags = uint32_t;
+ 
+@@ -126,6 +127,10 @@
+ 	void set_validation_interface(ValidationInterface *iface);
+ 
+ 	bool device_is_supported() const;
++	bool has_workers() const
++	{
++		return ring.has_worker() || timeline_worker.has_worker() || renderer.pipeline_worker != nullptr;
++	}
+ 
+ 	// Synchronization.
+ 	void flush();
+--- a/command_ring.hpp
++++ b/command_ring.hpp
+@@ -43,6 +43,7 @@
+ #endif
+ 			CommandProcessor *processor, unsigned count);
+ 	~CommandRing();
++	bool has_worker() const { return thr.joinable(); }
+ 	void drain();
+ 
+ 	void enqueue_command(unsigned num_words, const uint32_t *words);
+--- a/worker_thread.hpp
++++ b/worker_thread.hpp
+@@ -43,13 +43,14 @@
+ #ifdef PARALLEL_RDP_SHADER_DIR
+ 			Granite::Global::GlobalManagersHandle globals,
+ #endif
+-			Executor exec)
++			Executor exec, bool run_inline = false)
+ 		: executor(std::move(exec))
+ #ifdef PARALLEL_RDP_SHADER_DIR
+ 		, handles(std::move(globals))
+ #endif
+ 	{
+-		thr = std::thread(&WorkerThread::main_loop, this);
++		if (!run_inline)
++			thr = std::thread(&WorkerThread::main_loop, this);
+ 	}
+ 
+ 	~WorkerThread()
+@@ -72,8 +73,17 @@
+ 		to_main_cond.wait(holder, std::forward<Cond>(cond));
+ 	}
+ 
++	bool has_worker() const { return thr.joinable(); }
++
+ 	void push(T &&t)
+ 	{
++		if (!has_worker())
++		{
++			// Inline mode is only used with synchronous command processing.
++			executor.perform_work(t);
++			executor.notify_work_locked(t);
++			return;
++		}
+ 		std::lock_guard<std::mutex> holder{to_thread_mutex};
+ 		work_queue.push(std::move(t));
+ 		to_thread_cond.notify_one();
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -51,7 +51,8 @@
+ #ifdef PARALLEL_RDP_SHADER_DIR
+ 	  timeline_worker(Granite::Global::create_thread_context(), FenceExecutor{&device, &thread_timeline_value, &renderer})
+ #else
+-	  timeline_worker(FenceExecutor{&device, &thread_timeline_value, &renderer})
++	  timeline_worker(FenceExecutor{&device, &thread_timeline_value, &renderer},
++	                  (flags_ & COMMAND_PROCESSOR_FLAG_FRONTEND_BIT) != 0)
+ #endif
+ {
+ 	BufferCreateInfo info = {};
+@@ -150,6 +151,9 @@
+ 		if (single_threaded_processing)
+ 			LOGI("Will use single threaded command processing.\n");
+ 	}
++
++	if (flags & COMMAND_PROCESSOR_FLAG_FRONTEND_BIT)
++		single_threaded_processing = true;
+ 
+ 	if (!single_threaded_processing)
+ 	{
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -75,7 +75,8 @@
+ 	pipeline_worker.reset(new WorkerThread<Vulkan::DeferredPipelineCompile, PipelineExecutor>(
+ 			Granite::Global::create_thread_context(), { device }));
+ #else
+-	pipeline_worker.reset(new WorkerThread<Vulkan::DeferredPipelineCompile, PipelineExecutor>({ device }));
++	if (!(processor.flags & COMMAND_PROCESSOR_FLAG_FRONTEND_BIT))
++		pipeline_worker.reset(new WorkerThread<Vulkan::DeferredPipelineCompile, PipelineExecutor>({ device }));
+ #endif
+ 
+ #ifdef PARALLEL_RDP_SHADER_DIR
+@@ -1861,7 +1862,7 @@
+ 		                                   (state.texture_fmt << 16u));
+ 		cmd.set_specialization_constant_mask(0xff);
+ 
+-		if (!caps.force_sync && !cmd.flush_pipeline_state_without_blocking())
++		if (pipeline_worker && !caps.force_sync && !cmd.flush_pipeline_state_without_blocking())
+ 		{
+ 			Vulkan::DeferredPipelineCompile compile;
+ 			cmd.extract_pipeline_state(compile);

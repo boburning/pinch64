@@ -18,6 +18,7 @@
 
 mod audio;
 mod cartridge;
+pub mod cartridge_clock;
 #[cfg(feature = "archive-content")]
 pub mod content;
 #[cfg(feature = "rdp")]
@@ -34,9 +35,9 @@ mod storage;
 
 pub use audio::{OUTPUT_RATE, QueueSteering, Resampler};
 pub use cartridge::{
-    Accessory, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
-    CartridgeSnapshot, ControllerPak, ExpansionPakUse, GUEST_TICKS_PER_SECOND, Halt,
-    LaunchHardware, RestoreError,
+    Accessory, AutoPak, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError,
+    CartridgeSession, CartridgeSnapshot, ControllerPak, ExpansionPakUse, GUEST_TICKS_PER_SECOND,
+    Halt, LaunchHardware, RestoreError,
 };
 #[cfg(feature = "rdp")]
 pub use draws::{DrawTarget, RdpDraws};
@@ -46,15 +47,20 @@ pub use pak_space::{PakNote, PakSpace, new_controller_pak, pak_directory};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
-pub use pinch64_core::{PakChange, PakChangeError};
+pub use pinch64_core::{CartridgeClock, PakChange, PakChangeError};
+#[cfg(feature = "rdp")]
+pub use pinch64_rdp::{
+    FrontendContext, FrontendDevice, FrontendNegotiation, QueueLock, RdpDevice, RetainedImage,
+    ScanoutImage,
+};
 pub use ports::PortPresence;
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use storage::lock_save_target;
 pub use storage::{
-    SaveLock, WriteStateError, check_output_paths, create_owned_state, output_aliases,
-    previous_save_name, same_path_name, write_owned_save, write_owned_state, write_state,
+    SaveHistory, SaveLock, WriteStateError, check_output_paths, create_owned_state, output_aliases,
+    previous_save_name, same_path_name, write_owned_state, write_state,
 };
 
 use pinch64_core::{

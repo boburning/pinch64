@@ -34,6 +34,8 @@ mod rsp_divider;
 mod rsp_pipeline;
 mod rsp_vector;
 mod save_boards;
+mod sc64;
+mod snapshot;
 mod sp_dma;
 mod sp_memory;
 mod tlb;
@@ -44,7 +46,7 @@ pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeHeader, CartridgeImage,
     CartridgeImageError, SaveBoard, SaveDevice, SaveSource,
 };
-pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
+pub use diagnostic::{EepromActivity, Snapshot, TestLoadError, TestWrite, TestWriteError};
 #[cfg(feature = "rdp-output-window")]
 pub use dp::RdpDrawRegisters;
 pub use dp::{
@@ -56,16 +58,20 @@ pub use execution::{
 };
 pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{
-    Accessory, AudioBatch, CONTROLLER_PAK_BYTES, ControllerState, GUEST_TICKS_PER_SECOND,
-    GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange,
-    PakChangeError, SnapshotError, VideoError, VideoFrame,
+    Accessory, AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, ControllerState,
+    GUEST_TICKS_PER_SECOND, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
+    PakChange, PakChangeError, SnapshotError, VideoError, VideoFrame,
 };
-pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
+pub use machine::{
+    CpuObservation, DelaySlot, ExceptionRegisters, GuestTime, Machine, PhysicalAddress,
+    VirtualAddress,
+};
 #[cfg(feature = "rdp-output-window")]
 pub use reference::RdpDrawProgress;
 
 pub use ri::ExpansionPakError;
 pub use rsp::{RspExit, RspRunReport};
+pub use sc64::{Sc64AttachError, SdCardImage, SdCardImageError};
 
 #[cfg(feature = "native-cpu")]
 pub use reference::native::{NativeCpu, NativeCpuStats};

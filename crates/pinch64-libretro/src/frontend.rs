@@ -18,7 +18,8 @@
 //!   ([`SaveMemory`]), and writes it only in `retro_load_game`,
 //!   `retro_load_game_special` and `retro_run`.
 //!   The Transfer Pak subsystem's Game Boy save memory
-//!   ([`GAME_BOY_SAVE_MEMORY`]) follows the same rules.
+//!   ([`GAME_BOY_SAVE_MEMORY`]) and a cartridge clock's `RETRO_MEMORY_RTC`
+//!   ([`ClockMemory`]) follow the same rules.
 //!
 //! Frontends re-enter the core from inside callbacks: RetroArch 1.18 calls
 //! `retro_set_environment` and `retro_get_system_av_info` from inside
@@ -36,10 +37,13 @@
 mod pacing;
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
+use core::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pinch64_core::{AudioBatch, CartridgeImage, SaveDevice, SaveSource, VideoError, VideoFrame};
+use pinch64_core::{
+    AudioBatch, CartridgeClock, CartridgeImage, SaveDevice, SaveSource, VideoError, VideoFrame,
+};
 
 use crate::retro::{self, RetroPad};
 use crate::save::{self, FrontendMemory, SaveMemory};
@@ -76,30 +80,35 @@ const NO_CALLBACKS: Callbacks = Callbacks {
 
 const EXPANSION_PAK: &CStr = c"pinch64_expansion_pak";
 
-/// The core options for controller Paks and console memory, with
+const PROTECT_SAVES: &CStr = c"pinch64_protect_saves";
+
+/// The core options for controller Paks, console memory and save protection, with
 /// their descriptions and values, the first being the default, in the
-/// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Controller 1 has a Controller Pak
-/// by default and the others none, as in Mupen64Plus-Next.
-const OPTIONS: [(&CStr, &CStr); PORTS + 1] = [
+/// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
+const OPTIONS: [(&CStr, &CStr); PORTS + 2] = [
     (
         c"pinch64_pak1",
-        c"Controller 1 Pak (remove via none); memory|rumble|none",
+        c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         c"pinch64_pak2",
-        c"Controller 2 Pak (remove via none); none|memory|rumble",
+        c"Controller 2 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         c"pinch64_pak3",
-        c"Controller 3 Pak (remove via none); none|memory|rumble",
+        c"Controller 3 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         c"pinch64_pak4",
-        c"Controller 4 Pak (remove via none); none|memory|rumble",
+        c"Controller 4 Pak (auto on reset, remove via none); auto|memory|rumble|none",
     ),
     (
         EXPANSION_PAK,
         c"Expansion Pak (reload game); auto|disabled|enabled",
+    ),
+    (
+        PROTECT_SAVES,
+        c"Protect saves from state loads (reload game); disabled|enabled",
     ),
 ];
 
@@ -121,17 +130,25 @@ struct SubsystemRoms([sys::retro_subsystem_rom_info; 2]);
 // SAFETY: as above.
 unsafe impl Sync for SubsystemRoms {}
 
-struct SubsystemMemory([sys::retro_subsystem_memory_info; 1]);
+struct SubsystemMemory<const N: usize>([sys::retro_subsystem_memory_info; N]);
 // SAFETY: as above.
-unsafe impl Sync for SubsystemMemory {}
+unsafe impl<const N: usize> Sync for SubsystemMemory<N> {}
 
-/// The N64 cartridge's save memory keeps its usual `.srm` file.
-static N64_SAVE: SubsystemMemory = SubsystemMemory([sys::retro_subsystem_memory_info {
-    extension: c"srm".as_ptr(),
-    type_: sys::RETRO_MEMORY_SAVE_RAM,
-}]);
+/// The N64 cartridge's save memory keeps its usual `.srm` file, and a
+/// cartridge clock its `.rtc` file. A cartridge without a clock exposes no
+/// clock memory, so the frontend keeps no file for it.
+static N64_SAVE: SubsystemMemory<2> = SubsystemMemory([
+    sys::retro_subsystem_memory_info {
+        extension: c"srm".as_ptr(),
+        type_: sys::RETRO_MEMORY_SAVE_RAM,
+    },
+    sys::retro_subsystem_memory_info {
+        extension: c"rtc".as_ptr(),
+        type_: sys::RETRO_MEMORY_RTC,
+    },
+]);
 
-static GAME_BOY_SAVE: SubsystemMemory = SubsystemMemory([sys::retro_subsystem_memory_info {
+static GAME_BOY_SAVE: SubsystemMemory<1> = SubsystemMemory([sys::retro_subsystem_memory_info {
     extension: c"sav".as_ptr(),
     type_: GAME_BOY_SAVE_MEMORY,
 }]);
@@ -144,7 +161,7 @@ static TRANSFER_PAK_ROMS: SubsystemRoms = SubsystemRoms([
         block_extract: false,
         required: true,
         memory: N64_SAVE.0.as_ptr(),
-        num_memory: 1,
+        num_memory: N64_SAVE.0.len() as c_uint,
     },
     sys::retro_subsystem_rom_info {
         desc: c"Game Boy Cartridge".as_ptr(),
@@ -218,6 +235,32 @@ impl GameBoyMemory {
     }
 }
 
+/// A cartridge clock's file as `RETRO_MEMORY_RTC`, which the frontend
+/// persists as `<content>.rtc` and writes the loaded file into after
+/// `retro_load_game`: the 32-byte layout of
+/// [`host::cartridge_clock`]. Its address and size stay fixed until unload.
+struct ClockMemory(FrontendMemory);
+
+impl ClockMemory {
+    /// An unwritten file, so a frontend without one starts the clock at
+    /// local time.
+    fn new() -> Self {
+        Self(FrontendMemory::new(Box::new(host::cartridge_clock::file(
+            &Default::default(),
+            u64::MAX,
+        ))))
+    }
+
+    /// The clock this memory holds now, counting the wall time since its
+    /// write (see [`host::cartridge_clock`]). The memory always has the
+    /// file's length, so mounting does not fail.
+    fn mount(&self) -> CartridgeClock {
+        let file = self.0.read(0..self.0.len());
+        host::cartridge_clock::mount(Some(&file), Some(host::cartridge_clock::WallClock::now()))
+            .expect("clock memory holds a whole clock file")
+    }
+}
+
 /// Unix seconds now, for a Game Boy clock footer's write time.
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -262,34 +305,70 @@ enum PakChoice {
     Transfer,
 }
 
-impl PakChoice {
-    /// The frontend's current choice for each controller.
-    fn all(environment: sys::retro_environment_t) -> [Self; PORTS] {
-        std::array::from_fn(|port| Self::current(environment, port))
+/// Only a boot or reset resolves Auto. Live swaps require an explicit
+/// accessory or explicit removal, even on an unrecognized image.
+#[derive(Clone, Copy)]
+enum PakRequest {
+    Auto,
+    Manual(PakChoice),
+}
+
+impl PakRequest {
+    fn resolve(requests: [Self; PORTS], digest: [u8; 32]) -> [PakChoice; PORTS] {
+        let automatic = host::AutoPak::for_cartridge(digest);
+        std::array::from_fn(|port| match requests[port] {
+            Self::Manual(choice) => choice,
+            Self::Auto => match automatic[port] {
+                host::AutoPak::Empty => PakChoice::Empty,
+                host::AutoPak::OptionalRumble => PakChoice::Rumble,
+            },
+        })
     }
 
-    /// The frontend's current choice for controller `port + 1`; the default
-    /// when it offers no value.
+    fn report(requests: [Self; PORTS], choices: [PakChoice; PORTS]) {
+        for (port, request) in requests.into_iter().enumerate() {
+            if !matches!(request, Self::Auto) {
+                continue;
+            }
+            let reason = match choices[port] {
+                PakChoice::Rumble => "optional Rumble Pak verified for this revision",
+                PakChoice::Empty => "no verified Pak recommendation, leaving slot empty",
+                PakChoice::Transfer | PakChoice::Memory => continue,
+            };
+            let message = std::ffi::CString::new(format!(
+                "Pinch64: controller {} Pak auto, {reason}\n",
+                port + 1
+            ))
+            .expect("static reason has no NUL");
+            let log = callbacks().log;
+            log_line(log, sys::retro_log_level::RETRO_LOG_INFO, &message);
+        }
+    }
+
+    /// Option-aware frontends supply the advertised Auto default or a
+    /// saved choice. Keep the historical layout on hosts that cannot
+    /// supply a valid value, so their controller 1 card stays accessible.
     fn current(environment: sys::retro_environment_t, port: usize) -> Self {
-        Self::requested(environment, port).unwrap_or(if port == 0 {
-            Self::Memory
+        Self::requested(environment, port).unwrap_or(Self::Manual(if port == 0 {
+            PakChoice::Memory
         } else {
-            Self::Empty
-        })
+            PakChoice::Empty
+        }))
     }
 
     // Missing or malformed replies cannot authorize live removal.
     fn requested(environment: sys::retro_environment_t, port: usize) -> Option<Self> {
         option(environment, OPTIONS[port].0, |value| match value {
-            b"memory" => Some(Self::Memory),
-            b"rumble" => Some(Self::Rumble),
-            b"none" => Some(Self::Empty),
+            b"auto" => Some(Self::Auto),
+            b"memory" => Some(Self::Manual(PakChoice::Memory)),
+            b"rumble" => Some(Self::Manual(PakChoice::Rumble)),
+            b"none" => Some(Self::Manual(PakChoice::Empty)),
             _ => None,
         })
         .flatten()
     }
 
-    fn updates(environment: sys::retro_environment_t) -> Option<[Option<Self>; PORTS]> {
+    fn updates(environment: sys::retro_environment_t) -> Option<[Option<PakChoice>; PORTS]> {
         let query = environment?;
         let mut changed = false;
         // SAFETY: writable bool per libretro.h. No locks held across callbacks.
@@ -299,8 +378,12 @@ impl PakChoice {
                 (&raw mut changed).cast(),
             )
         };
-        (supported && changed)
-            .then(|| std::array::from_fn(|port| Self::requested(environment, port)))
+        (supported && changed).then(|| {
+            std::array::from_fn(|port| match Self::requested(environment, port) {
+                Some(Self::Manual(choice)) => Some(choice),
+                Some(Self::Auto) | None => None,
+            })
+        })
     }
 }
 
@@ -308,6 +391,8 @@ impl PakChoice {
 #[derive(Clone, Copy)]
 enum Motor {
     Off,
+    // Waiting for earlier ports' callbacks. Disconnect can still cancel it.
+    PendingStart,
     On,
     // Unsupported pads can refuse every start. Wait for the next rising edge.
     RefusedStart,
@@ -316,9 +401,9 @@ enum Motor {
 impl Motor {
     fn request(&mut self, on: bool) -> Option<bool> {
         match (*self, on) {
-            (Self::Off, true) => *self = Self::On,
+            (Self::Off, true) => *self = Self::PendingStart,
             (Self::On, false) => *self = Self::Off,
-            (Self::RefusedStart, false) => {
+            (Self::PendingStart | Self::RefusedStart, false) => {
                 *self = Self::Off;
                 return None;
             }
@@ -341,6 +426,18 @@ fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PO
     let Some(set) = rumble else { return };
     for (port, change) in changes.into_iter().enumerate() {
         let Some(on) = change else { continue };
+        if on {
+            // An earlier callback can disconnect and reconnect this port.
+            // Only dispatch a start that is still pending.
+            let mut state = frontend();
+            let Some(Content::Cartridge(cartridge)) = state.content.as_mut() else {
+                continue;
+            };
+            if !matches!(cartridge.motors[port], Motor::PendingStart) {
+                continue;
+            }
+            cartridge.motors[port] = Motor::On;
+        }
         // SAFETY: the frontend supplied this interface for the loaded content.
         // Even retro_deinit delivers final stops before returning.
         let honored = unsafe {
@@ -350,7 +447,7 @@ fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PO
                 if on { u16::MAX } else { 0 },
             )
         };
-        // Calls are serialized. Reacquire only after a refusal, never across
+        // Calls are serialized. Reacquire after a refusal, never across
         // the callback. A running motor still needs a stop on the next run,
         // reset or unload. After teardown there is no interface to retry on.
         if !honored && let Some(Content::Cartridge(cartridge)) = frontend().content.as_mut() {
@@ -436,18 +533,35 @@ impl Cadence {
     }
 }
 
+type Card = Box<[u8; pinch64_core::CONTROLLER_PAK_BYTES]>;
+
 /// A booted cartridge and the save memory the frontend persists.
-struct Cartridge {
+pub(crate) struct Cartridge {
     cadence: Cadence,
     session: CartridgeSession,
-    /// Created at load. No machine has submitted work to this device yet.
+    /// Host counters survive state restore. Ignore activity from the
+    /// previous timeline, including any hidden fields the frontend undid.
+    busy_at_restore: (u64, u64),
+    /// Created at load, or at the frontend's context reset. No machine has
+    /// submitted work to this device yet.
     #[cfg(feature = "rdp")]
     initial_renderer: Option<host::Renderer>,
+    /// The frontend accepted its Vulkan context for this content (#33).
+    #[cfg(feature = "rdp")]
+    hardware_context: bool,
+    /// While the renderer runs on the frontend's Vulkan device: how images
+    /// reach the frontend.
+    #[cfg(feature = "rdp")]
+    presentation: Option<crate::vulkan::Presentation>,
     /// `RETRO_MEMORY_SAVE_RAM` (see [`save`]): the frontend writes the save
     /// file it loaded into it after `retro_load_game`, and it holds the
-    /// committed save after every run and reset.
+    /// committed save after every run.
     save_memory: SaveMemory,
-    /// The first run has applied what the frontend loaded into save memory.
+    /// Between restore and the next run, keep any cards removed by reset
+    /// here. Mounted cards stay authoritative in the machine.
+    removed_after_restore: Option<[Option<Card>; PORTS]>,
+    protect_saves: bool,
+    /// The first executing run or successful restore has settled the initial media.
     started: bool,
     /// Effective slots, independent of requested options during a swap.
     pak: [PakChoice; PORTS],
@@ -457,7 +571,17 @@ struct Cartridge {
     resampler: host::Resampler,
     /// Under the Transfer Pak subsystem, controller 1's Game Boy cartridge.
     game_boy: Option<GameBoyMemory>,
+    /// For a cartridge with a Joybus clock, its file.
+    clock: Option<ClockMemory>,
+    /// `retro_serialize_size`, fixed from load to unload (see [`STATE_MARGIN`]).
+    state_size: usize,
 }
+
+/// Room above the state measured at load for what can grow later in the
+/// same session: Controller Paks chosen at run time (32 KiB each), an attached
+/// renderer's continuation, captured RDP commands and growing counters. It is
+/// a best effort, not a proven bound: a state that outgrows it is refused.
+const STATE_MARGIN: usize = 1 << 20;
 
 // SAFETY: with `rdp`, the paraLLEl-RDP renderer is held first by Cartridge
 // and then by its session. Its Vulkan state is not Send.
@@ -470,14 +594,33 @@ struct Cartridge {
 // from another thread stays memory-safe. Libretro calls entry points from one
 // thread (module contract), so no such log is expected.
 // Dropping the renderer idles and joins its
-// own threads from any thread. The rest of a `Cartridge` is `Send`
-// (`FrontendMemory` states why).
+// own threads from any thread. On the frontend's device, the renderer, the
+// session and `vulkan.rs`'s negotiated context share an `Rc<FrontendContext>`
+// whose count is changed only on the libretro thread (the module contract),
+// and the queue lock's handle is the frontend's, valid on any thread. The rest
+// of a `Cartridge` is `Send` (`FrontendMemory` states why).
 unsafe impl Send for Cartridge {}
 
 // Each player gets a distinct serial. Fixed defaults keep fresh boots
 // reproducible across peers. The frontend can replace every byte at load.
 fn fresh_card(port: usize) -> host::ControllerPak {
     host::new_controller_pak((port + 1) as u64)
+}
+
+/// Keep detailed diagnostics in the log. Only fixed player-facing text
+/// crosses the frontend message interface.
+struct StateRefusal {
+    detail: String,
+    notice: &'static CStr,
+}
+
+impl StateRefusal {
+    fn other(detail: impl ToString) -> Self {
+        Self {
+            detail: detail.to_string(),
+            notice: c"Pinch64: a save state was not loaded.",
+        }
+    }
 }
 
 impl Cartridge {
@@ -487,8 +630,10 @@ impl Cartridge {
         session: CartridgeSession,
         pak: [PakChoice; PORTS],
         game_boy: Option<GameBoyMemory>,
+        protect_saves: bool,
     ) -> Self {
         let mut save_memory = SaveMemory::new(save::Layout::of(session.machine()));
+        let clock = session.cartridge_clock().map(|_| ClockMemory::new());
         // Erased boards read all ones, as `SaveMemory::new` starts; publishing
         // keeps save memory equal to the core's blank board whatever it holds.
         if let Some(blank) = session.save() {
@@ -504,18 +649,123 @@ impl Cartridge {
             session,
             #[cfg(feature = "rdp")]
             initial_renderer: None,
+            #[cfg(feature = "rdp")]
+            hardware_context: false,
+            #[cfg(feature = "rdp")]
+            presentation: None,
             save_memory,
+            protect_saves,
             started: false,
+            busy_at_restore: (0, 0),
             pak,
             pending_paks: [None; PORTS],
+            removed_after_restore: None,
             motors: [Motor::Off; PORTS],
             resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
+            clock,
             game_boy,
+            state_size: 0,
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
         }
+        // A booted machine that has not run offers a state; without one the
+        // content offers none.
+        cartridge.state_size = cartridge
+            .session
+            .encoded_snapshot_parts()
+            .map_or(0, |(header, machine)| {
+                header.len() + machine.len() + STATE_MARGIN
+            });
         cartridge
+    }
+
+    /// Write the session's state, zero-padded, into a buffer of at least
+    /// [`Self::state_size`] bytes, or say why not.
+    fn save_state(&mut self, out: &mut [MaybeUninit<u8>]) -> Result<(), &'static str> {
+        if out.len() < self.state_size {
+            return Err("the state buffer is smaller than the reported size");
+        }
+        // A frontend may serialize before it finishes loading SRAM. Capture
+        // the current bytes, but let the first run adopt them again.
+        if !self.started {
+            self.adopt_memory(None);
+        }
+        #[cfg(feature = "rdp")]
+        if !self.attach_initial_renderer()
+            || (self.hardware_context && !self.session.renderer_attached())
+        {
+            return Err("the renderer is not ready");
+        }
+        let (header, machine) = self
+            .session
+            .encoded_snapshot_parts()
+            .ok_or("the renderer stopped or still has unfinished work")?;
+        // The reported size stays binding even if the frontend supplies more.
+        if header.len() + machine.len() > self.state_size {
+            return Err("the state outgrew the size reported at load");
+        }
+        let (prefix, rest) = out.split_at_mut(header.len());
+        prefix.write_copy_of_slice(&header);
+        write_and_pad(rest, &machine);
+        Ok(())
+    }
+
+    /// Prepare the current media and renderer for a pre-run restore.
+    /// On refusal the frontend may still finish loading its save files.
+    fn load_state(&mut self, input: &[u8]) -> Result<(), StateRefusal> {
+        if !self.started {
+            self.adopt_memory(None);
+        }
+        #[cfg(feature = "rdp")]
+        if !self.attach_initial_renderer() {
+            return Err(StateRefusal::other("the renderer is not ready"));
+        }
+        let state = host::CartridgeSnapshot::from_bytes(input, &self.session)
+            .map_err(StateRefusal::other)?;
+        if self.protect_saves {
+            // The frontend may copy its SRAM backup back immediately after
+            // unserialize. We publish at retro_run, so refuse conflicts here.
+            if !state.matches_save(&self.session) || !state.matches_controller_paks(&self.session) {
+                return Err(StateRefusal {
+                    detail:
+                        "save protection blocked a change to cartridge or Controller Pak progress"
+                            .into(),
+                    notice: c"State not loaded. Protecting cartridge or Controller Pak progress.",
+                });
+            }
+            if !state.matches_transfer_pak_saves(&self.session) {
+                return Err(StateRefusal {
+                    detail: "save protection blocked a change to Game Boy progress".into(),
+                    notice: c"State not loaded. Protecting Game Boy progress.",
+                });
+            }
+            if !state.matches_cartridge_clock(&self.session) {
+                return Err(StateRefusal {
+                    detail: "save protection blocked a change to the cartridge clock".into(),
+                    notice: c"State not loaded. Protecting the cartridge clock.",
+                });
+            }
+        }
+        self.session
+            .restore_owned(state)
+            .map_err(StateRefusal::other)?;
+        self.busy_at_restore = self.busy_accesses();
+        // Only a completed restore supersedes later pre-run memory writes.
+        self.started = true;
+        self.pending_paks = [None; PORTS];
+        self.cadence = Cadence::default();
+        self.resampler.reset();
+        // The restore rebuilt an attached renderer and its images.
+        #[cfg(feature = "rdp")]
+        if let Some(presentation) = self.presentation.as_mut() {
+            presentation.invalidate();
+        }
+        // Save memory keeps the old save until the next run publishes the
+        // restored one: frontends read it between runs (module contract).
+        // A later restore with empty slots leaves removed cards alone.
+        self.removed_after_restore.get_or_insert_default();
+        Ok(())
     }
 
     /// The field's guest PCM at the fixed [`CARTRIDGE_SAMPLE_RATE`]. Games
@@ -547,10 +797,15 @@ impl Cartridge {
     }
 
     /// The accessory for `choice` in controller `port + 1`; a Controller Pak
-    /// holds what save memory holds for it.
-    fn accessory(&self, port: usize, choice: PakChoice) -> Option<Accessory> {
+    /// reinserted before publication takes its restored bytes back.
+    fn accessory(&mut self, port: usize, choice: PakChoice) -> Option<Accessory> {
         match choice {
-            PakChoice::Memory => Some(Accessory::ControllerPak(self.save_memory.pak(port))),
+            PakChoice::Memory => Some(Accessory::ControllerPak(
+                self.removed_after_restore
+                    .as_mut()
+                    .and_then(|removed| removed[port].take())
+                    .unwrap_or_else(|| self.save_memory.pak(port)),
+            )),
             PakChoice::Rumble => Some(Accessory::RumblePak),
             PakChoice::Empty => None,
             PakChoice::Transfer => self
@@ -572,6 +827,13 @@ impl Cartridge {
         self.pak[port] = choice;
     }
 
+    fn busy_accesses(&self) -> (u64, u64) {
+        self.session
+            .machine()
+            .eeprom_activity()
+            .map_or((0, 0), |counts| (counts.writes_busy, counts.reads_busy))
+    }
+
     /// Cold-boot again with the committed save, as `retro_reset` does, with
     /// `choices` in the controllers' Pak slots. A slot whose choice is
     /// unchanged keeps its accessory and contents.
@@ -584,10 +846,30 @@ impl Cartridge {
         self.cadence = Cadence::default();
         // The new boot's audio starts from silence, not the old timeline's tail.
         self.resampler.reset();
+        // A reset replaces an attached renderer and its images.
+        #[cfg(feature = "rdp")]
+        if let Some(presentation) = self.presentation.as_mut() {
+            presentation.invalidate();
+        }
         if !self.started {
-            self.start(Some(choices));
+            // Reset selects accessories now, but the frontend may still
+            // finish loading its files before the first executing run.
+            self.adopt_memory(Some(choices));
             return;
         }
+        if let Some(removed) = &mut self.removed_after_restore {
+            for (port, choice) in choices.iter().enumerate() {
+                if self.pak[port] == PakChoice::Memory && *choice != PakChoice::Memory {
+                    let card = if port == 0 {
+                        self.session.controller_pak()
+                    } else {
+                        self.session.extra_controller_pak(port)
+                    };
+                    removed[port] = card.map(|bytes| Box::new(*bytes));
+                }
+            }
+        }
+        self.busy_at_restore = (0, 0);
         // Cold-boot first: a halted session may have stopped inside an
         // unfinished tick, and the new machine has not run. The boot keeps
         // the old extras; a changed choice then replaces them before anything
@@ -606,10 +888,17 @@ impl Cartridge {
         }
     }
 
+    #[cfg(feature = "rdp")]
+    fn attach_initial_renderer(&mut self) -> bool {
+        self.initial_renderer
+            .take()
+            .is_none_or(|renderer| self.session.attach_renderer(renderer))
+    }
+
     /// Adopt frontend memory before the first field. A reset before that
-    /// field also selects the final accessories. Install the board and first
-    /// Pak together before the renderer is attached.
-    fn start(&mut self, reset: Option<[PakChoice; PORTS]>) {
+    /// field also selects the final accessories. An early snapshot can
+    /// already have attached the renderer when the frontend finishes loading.
+    fn adopt_memory(&mut self, reset: Option<[PakChoice; PORTS]>) {
         let choices = reset.unwrap_or(self.pak);
         let board = self.save_memory.board();
         let first = self.accessory(0, choices[0]);
@@ -630,6 +919,13 @@ impl Cartridge {
                 .expect("save memory holds the declared board's size");
             self.pak[0] = choices[0];
         }
+        // A booted machine that has not run takes any clock.
+        if let Some(clock) = &self.clock {
+            assert!(
+                self.session.set_cartridge_clock(clock.mount()),
+                "a booted machine that has not run accepts its cartridge clock"
+            );
+        }
         // The fresh machine is at a finished tick, even on a reset before
         // the first run. No later boot needs to copy these Paks again.
         for port in 1..PORTS {
@@ -637,12 +933,20 @@ impl Cartridge {
                 self.insert_extra(port, choices[port]);
             }
         }
-        self.started = true;
     }
 
     /// A new frontend update supersedes any choice waiting for SI. Each
     /// occupied slot must be explicitly emptied before a live insertion.
     fn change_paks(&mut self, update: Option<[Option<PakChoice>; PORTS]>) -> Option<&'static CStr> {
+        // Only retro_run may write loaded save memory. Publish before
+        // a live insertion can read an outdated card from it.
+        if let Some(removed) = self.removed_after_restore.take() {
+            for (port, card) in removed.iter().enumerate() {
+                if let Some(bytes) = card {
+                    self.save_memory.publish_pak(port, bytes);
+                }
+            }
+        }
         if let Some(requested) = update {
             self.pending_paks = requested;
         }
@@ -689,7 +993,7 @@ impl Cartridge {
         if let Some(save) = self.session.save() {
             self.save_memory.publish(save);
         }
-        // Without a Controller Pak, a region stays as the frontend loaded it.
+        // Leave unmounted cards as last loaded or published at removal.
         if let Some(pak) = self.session.controller_pak() {
             self.save_memory.publish_pak(0, pak);
         }
@@ -705,6 +1009,11 @@ impl Cartridge {
             debug_assert_eq!(file.len(), game_boy.memory.len());
             game_boy.memory.write(0, &file);
         }
+        if let Some(clock) = &mut self.clock
+            && let Some(file) = self.session.cartridge_clock_file(unix_now())
+        {
+            clock.0.write(0, &file);
+        }
     }
 
     /// Request each motor transition and retry any outstanding stops.
@@ -716,7 +1025,10 @@ impl Cartridge {
             } else {
                 self.session.extra_rumble(port)
             };
-            let motor = !halted && motor.unwrap_or(false);
+            // A restored guest can still have a motor running on a port
+            // the frontend has since disconnected, even before retro_run.
+            let motor =
+                !halted && motor.unwrap_or(false) && CONNECTED[port].load(Ordering::Relaxed);
             self.motors[port].request(motor)
         })
     }
@@ -779,8 +1091,12 @@ struct Frontend {
     retired: Vec<Vec<u32>>,
     /// An incomplete guest audio capture was already reported for this content.
     reported_audio_gap: bool,
+    /// One advisory per loaded game, including resets and state loads.
+    reported_eeprom_busy: bool,
     /// A guest halt was reported; cleared when reset or a state load resumes.
     reported_halt: bool,
+    /// Show only the latest ordinary refusal on the next video-enabled run.
+    state_notice: Option<&'static CStr>,
 }
 
 static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
@@ -792,7 +1108,9 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     presented: None,
     retired: Vec::new(),
     reported_audio_gap: false,
+    reported_eeprom_busy: false,
     reported_halt: false,
+    state_notice: None,
 });
 
 /// Keep region queries and every AV announcement on the same boot profile.
@@ -891,6 +1209,39 @@ fn announce_av(
         ANNOUNCED_MAX.store(previous.1, Ordering::Relaxed);
     }
     accepted
+}
+
+/// The frontend's environment callback, copied out of its lock.
+pub(crate) fn environment() -> sys::retro_environment_t {
+    callbacks().environment
+}
+
+/// Run `f` on the loaded cartridge under the frontend lock; `f` must not
+/// call the frontend.
+#[cfg(feature = "rdp")]
+pub(crate) fn with_cartridge<R>(f: impl FnOnce(&mut Cartridge) -> R) -> Option<R> {
+    match frontend().content.as_mut() {
+        Some(Content::Cartridge(cartridge)) => Some(f(cartridge)),
+        _ => None,
+    }
+}
+
+/// [`Cartridge::gain_renderer`] at the frontend's context reset. A halt it
+/// lifts, such as a failed rebuild that now succeeded, may be reported again.
+#[cfg(feature = "rdp")]
+pub(crate) fn gain_renderer(
+    device: Option<(host::RdpDevice, crate::vulkan::Presentation)>,
+) -> Option<Result<String, String>> {
+    let mut state = frontend();
+    let Some(Content::Cartridge(cartridge)) = state.content.as_mut() else {
+        return None;
+    };
+    let was_halted = cartridge.session.halted().is_some();
+    let report = cartridge.gain_renderer(device);
+    if was_halted && cartridge.session.halted().is_none() {
+        state.reported_halt = false;
+    }
+    Some(report)
 }
 
 fn frontend() -> std::sync::MutexGuard<'static, Frontend> {
@@ -1107,6 +1458,7 @@ pub unsafe extern "C" fn retro_deinit() {
 fn unload(state: &mut Frontend) -> [Option<bool>; PORTS] {
     ANNOUNCED_FPS.store(0, Ordering::Relaxed);
     ANNOUNCED_PAL.store(false, Ordering::Relaxed);
+    state.state_notice = None;
     match state.content.take() {
         Some(Content::Cartridge(cartridge)) => {
             cartridge.motors.map(|mut motor| motor.request(false))
@@ -1168,24 +1520,39 @@ fn av_info() -> sys::retro_system_av_info {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_controller_port_device(port: c_uint, device: c_uint) {
     // Any device but none, subclassed or not, is a standard controller.
-    if let Some(connected) = usize::try_from(port)
-        .ok()
-        .and_then(|index| CONNECTED.get(index))
-    {
-        connected.store(
-            device & DEVICE_MASK != sys::RETRO_DEVICE_NONE,
-            Ordering::Relaxed,
-        );
+    let Ok(port) = usize::try_from(port) else {
+        return;
+    };
+    let Some(connected) = CONNECTED.get(port) else {
+        return;
+    };
+    let present = device & DEVICE_MASK != sys::RETRO_DEVICE_NONE;
+    if !connected.swap(present, Ordering::Relaxed) || present {
+        return;
     }
+
+    // A paused frontend may never run another field. Stop only the host
+    // motor here. The guest samples the port on its next run as usual.
+    let mut changes = [None; PORTS];
+    if let Some(Content::Cartridge(cartridge)) = frontend().content.as_mut() {
+        changes[port] = cartridge.motors[port].request(false);
+    }
+    let rumble = callbacks().rumble;
+    set_rumbles(rumble, changes);
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_reset() {
-    let callbacks = *callbacks();
-    // Read before taking the lock: the frontend may re-enter.
-    let choice = PakChoice::all(callbacks.environment);
-    let rumble = {
+    // Option reads and motor stops can replace the environment. Copy
+    // it out of its lock afresh for each query and the later warning.
+    let requests = std::array::from_fn(|port| PakRequest::current(environment(), port));
+    let mut resolved = None;
+    let (rumble, interrupted) = {
         let mut state = frontend();
+        // A halt already warned about losing the pending operation.
+        // A running cartridge can also be reset during programming.
+        let interrupted = !state.reported_halt
+            && matches!(state.content.as_ref(), Some(Content::Cartridge(c)) if c.session.machine().cartridge_save_busy());
         let rumble = match state.content.as_mut() {
             Some(Content::Program(session)) => {
                 session.reset();
@@ -1193,19 +1560,31 @@ pub unsafe extern "C" fn retro_reset() {
             }
             Some(Content::Cartridge(cartridge)) => {
                 // A console reset keeps the cartridge's committed save.
-                // Save memory already holds the committed save that reset keeps,
-                // so it is not written: a frontend's autosave may read it now.
+                // Autosave may read frontend memory here. Any restored
+                // progress still awaiting publication must wait for retro_run.
                 // A new Pak choice applies here, as with the console off.
-                cartridge.reset(choice);
+                let choices = PakRequest::resolve(requests, cartridge.session.cartridge_sha256());
+                cartridge.reset(choices);
+                resolved = Some(cartridge.pak);
                 cartridge.rumble_change(false)
             }
             None => return,
         };
         state.invalidate_frames();
         state.reported_halt = false;
-        rumble
+        (rumble, interrupted)
     };
-    set_rumbles(callbacks.rumble, rumble);
+    let set_rumble = callbacks().rumble;
+    set_rumbles(set_rumble, rumble);
+    if let Some(choices) = resolved {
+        PakRequest::report(requests, choices);
+    }
+    if interrupted && let Some(environment) = environment() {
+        notify_warning(
+            environment,
+            c"Reset interrupted an unfinished save. The last committed data was kept.",
+        );
+    }
 }
 
 const VIDEO: sys::retro_av_enable_flags = sys::retro_av_enable_flags_RETRO_AV_ENABLE_VIDEO;
@@ -1237,16 +1616,20 @@ pub unsafe extern "C" fn retro_run() {
         current = *callbacks();
     }
     let outputs = requested_outputs(current.environment);
-    let updated_paks = PakChoice::updates(current.environment);
+    let updated_paks = PakRequest::updates(current.environment);
     #[cfg(feature = "rdp")]
     let mut renderer_refused = false;
     let mut pak_notice = None;
+    let mut eeprom_notice = false;
     let mut pak_report = None;
     let mut callbacks = *callbacks();
     let ports = read_pads(callbacks.input_poll, callbacks.input_state)
         .map(|pad| pad.map(retro::controller));
     let mut cadence = None;
-    let (audio, audio_gap, halted, fresh, rumble) = {
+    // Whether frames go to the frontend's Vulkan device (#33).
+    #[cfg_attr(not(feature = "rdp"), allow(unused_mut))]
+    let mut hardware = false;
+    let (audio, audio_gap, halted, fresh, rumble, notice) = {
         let mut guard = frontend();
         let state = &mut *guard;
         // A halted guest keeps presenting its last frame until reset (or, for
@@ -1273,15 +1656,21 @@ pub unsafe extern "C" fn retro_run() {
                 };
                 (halt, audio, fresh)
             }
+            #[cfg(feature = "rdp")]
+            Some(Content::Cartridge(cartridge)) if cartridge.awaiting_context() => {
+                // The renderer waits for the frontend's next Vulkan context;
+                // the frontend gets dupes, never software frames.
+                hardware = cartridge.hardware_context;
+                (None, None, None)
+            }
             Some(Content::Cartridge(cartridge)) => {
                 if !cartridge.started {
-                    cartridge.start(None);
+                    cartridge.adopt_memory(None);
+                    cartridge.started = true;
                 }
-                // Save adoption and any resets before this first request can
-                // replace the machine. Only the final one needs the device.
                 #[cfg(feature = "rdp")]
-                if let Some(renderer) = cartridge.initial_renderer.take() {
-                    renderer_refused = !cartridge.session.attach_renderer(renderer);
+                {
+                    renderer_refused = !cartridge.attach_initial_renderer();
                 }
                 let before = cartridge.pak;
                 let requested = updated_paks.unwrap_or(cartridge.pending_paks);
@@ -1297,6 +1686,17 @@ pub unsafe extern "C" fn retro_run() {
                     ports.map(|port| port.map(|pad| host::gameplay_input(pad, Default::default())));
                 let outcome = cartridge.session.run_field_with_ports(ports);
                 let started = matches!(outcome, CartridgeField::Field);
+                // Give halts, state refusals and Pak warnings priority.
+                if started
+                    && !state.reported_eeprom_busy
+                    && outputs & VIDEO != 0
+                    && state.state_notice.is_none()
+                    && pak_notice.is_none()
+                    && cartridge.busy_accesses() != cartridge.busy_at_restore
+                {
+                    state.reported_eeprom_busy = true;
+                    eeprom_notice = true;
+                }
                 cadence = cartridge.cadence.observe(if started {
                     cartridge.session.machine().cartridge_field_rate()
                 } else {
@@ -1320,18 +1720,36 @@ pub unsafe extern "C" fn retro_run() {
                     _ => None,
                 };
                 // Only a request that reached a field start has a new image.
-                let fresh = started
-                    .then(|| {
-                        cartridge_frame(&cartridge.session, &mut state.pending, &mut state.retired)
-                    })
-                    .flatten();
+                // On the frontend's device an image waits until delivered.
+                #[cfg(feature = "rdp")]
+                {
+                    hardware = cartridge.hardware_context;
+                }
+                let fresh = if hardware {
+                    undelivered_size(&cartridge.session)
+                } else {
+                    started
+                        .then(|| {
+                            cartridge_frame(
+                                &cartridge.session,
+                                &mut state.pending,
+                                &mut state.retired,
+                            )
+                        })
+                        .flatten()
+                };
                 (halt, cartridge.audio(), fresh)
             }
         };
         state.reported_halt |= halt.is_some();
         let audio_gap = audio.as_ref().is_some_and(|batch| batch.incomplete)
             && !std::mem::replace(&mut state.reported_audio_gap, true);
-        (audio, audio_gap, halt, fresh, rumble)
+        let notice = if outputs & VIDEO != 0 {
+            state.state_notice.take()
+        } else {
+            None
+        };
+        (audio, audio_gap, halt, fresh, rumble, notice)
     };
 
     set_rumbles(callbacks.rumble, rumble);
@@ -1383,6 +1801,49 @@ pub unsafe extern "C" fn retro_run() {
     };
     if let Some(batch) = audio.filter(|_| outputs & AUDIO != 0) {
         submit_audio(&callbacks, &batch);
+    }
+    // A frontend can announce a successful file read before asking the
+    // core to load it. Request the correction outside the load callback
+    // and after any driver restart.
+    if notice.is_some() || eeprom_notice {
+        if let Some(environment) = environment() {
+            if let Some(text) = notice {
+                display_warning(
+                    environment,
+                    text,
+                    sys::retro_message_target::RETRO_MESSAGE_TARGET_OSD,
+                );
+            } else {
+                notify_warning(
+                    environment,
+                    c"Game accessed busy EEPROM. Saves may be incomplete.",
+                );
+            }
+        }
+        // A message callback can replace the video driver.
+        callbacks.video = self::callbacks().video;
+    }
+    // On the frontend's device, an image stays undelivered while video is
+    // declined; the latest is passed at the next enabled run, else the image
+    // passed last. Before the first, the frontend gets a dupe, as libretro
+    // allows no software frame with a hardware context.
+    #[cfg(feature = "rdp")]
+    if hardware {
+        if outputs & VIDEO == 0 {
+            return;
+        }
+        let shown = with_cartridge(|c| c.presentation.as_ref().map(|p| p.sync_index()))
+            .flatten()
+            .and_then(crate::vulkan::SyncIndex::wait)
+            .and_then(|completed| frontend().hardware_frame(new, completed));
+        match shown {
+            Some(shown) => crate::vulkan::show(callbacks.video, &shown),
+            None => crate::vulkan::show_nothing(
+                callbacks.video,
+                (BASE_WIDTH as u16, BASE_HEIGHT as u16),
+            ),
+        }
+        return;
     }
     // Every video-enabled run passes a frame: the new one, else the frame passed last, or
     // black of the nominal size before the first, as libretro expects a frame
@@ -1490,6 +1951,22 @@ fn cartridge_frame(
     (pending.len() == usize::from(size.0) * usize::from(size.1)).then_some(size)
 }
 
+/// The size of the latest image on the frontend's device that the frontend
+/// has not yet received.
+#[cfg(feature = "rdp")]
+fn undelivered_size(session: &CartridgeSession) -> Option<(u16, u16)> {
+    let image = session.undelivered_image()?;
+    Some((
+        u16::try_from(image.width).ok()?,
+        u16::try_from(image.height).ok()?,
+    ))
+}
+
+#[cfg(not(feature = "rdp"))]
+fn undelivered_size(_: &CartridgeSession) -> Option<(u16, u16)> {
+    None
+}
+
 #[cfg(not(feature = "rdp"))]
 fn cartridge_frame(
     _: &CartridgeSession,
@@ -1499,7 +1976,123 @@ fn cartridge_frame(
     None
 }
 
-/// Prepare the interim renderer (see [`cartridge_frame`]) at load;
+/// The renderer's lifetime on the frontend's Vulkan context (see `vulkan.rs`).
+#[cfg(feature = "rdp")]
+impl Cartridge {
+    /// At the frontend's context reset: build the renderer on `device`, or
+    /// rebuild one detached at a context loss. Without a negotiated device the
+    /// renderer runs on the core's own device, and with a hardware context its
+    /// video cannot be shown. Returns a line for the log, or a warning.
+    pub(crate) fn gain_renderer(
+        &mut self,
+        device: Option<(host::RdpDevice, crate::vulkan::Presentation)>,
+    ) -> Result<String, String> {
+        let (device, presentation) = match device {
+            Some((device, presentation)) => (device, Some(presentation)),
+            None => (host::RdpDevice::Own, None),
+        };
+        // A renderer on another device, such as a context the frontend reset
+        // without destroying it, must not outlive that device.
+        if self
+            .initial_renderer
+            .as_ref()
+            .is_some_and(|renderer| !renderer.device().same_as(&device))
+        {
+            self.initial_renderer = None;
+        }
+        if self.session.renderer_attached()
+            && self
+                .session
+                .rendering_device()
+                .is_some_and(|current| !current.same_as(&device))
+        {
+            self.session.detach_renderer();
+        }
+        let frontend = presentation.is_some();
+        match (&mut self.presentation, presentation) {
+            // An unpaired reset on the same device changes callbacks, but
+            // is no proof of completion for any outstanding image.
+            (Some(current), Some(next)) => current.replace_interface(next),
+            (slot, next) => *slot = next,
+        }
+        let place = if frontend {
+            "the frontend's Vulkan device"
+        } else {
+            "a private Vulkan device, whose video the frontend cannot show"
+        };
+        if let Some(info) = self
+            .session
+            .renderer_device()
+            .or(self.initial_renderer.as_ref().map(|r| r.rdp().device()))
+        {
+            return Ok(format!("Pinch64: rendering on {place} ({info})\n"));
+        }
+        if self.session.renderer_attached() {
+            // A context loss detached the renderer the first run attached.
+            return match self.session.reattach_renderer(device) {
+                Ok(true) => Ok(format!(
+                    "Pinch64: rebuilt the renderer on {place} ({})\n",
+                    self.session.renderer_device().expect("reattached")
+                )),
+                Ok(false) => Err(format!(
+                    "Pinch64: the renderer could not be rebuilt on {place}; reset to restart\n"
+                )),
+                Err(error) => Err(format!(
+                    "Pinch64: the renderer could not be rebuilt on {place} ({error}); reset to restart\n"
+                )),
+            };
+        }
+        let expansion_pak = self.session.hardware().expansion_pak;
+        match host::Renderer::on_device(device, expansion_pak) {
+            Ok(renderer) => {
+                let line = format!(
+                    "Pinch64: rendering on {place} ({})\n",
+                    renderer.rdp().device()
+                );
+                self.initial_renderer = Some(renderer);
+                Ok(line)
+            }
+            Err(error) => {
+                self.presentation = None;
+                Err(format!(
+                    "Pinch64: no RDP renderer on {place} ({error}); a guest that draws will stop\n"
+                ))
+            }
+        }
+    }
+
+    /// Unpaired device creation invalidates the old queue and callbacks.
+    /// Do not release even a retained image, which can own the last device.
+    pub(crate) fn abandon_context(&mut self) {
+        std::mem::forget(self.presentation.take());
+        if self
+            .initial_renderer
+            .as_ref()
+            .is_some_and(|r| r.device().is_frontend())
+        {
+            std::mem::forget(self.initial_renderer.take());
+        }
+        self.session.abandon_frontend_renderer();
+    }
+
+    /// Before the frontend's Vulkan context goes away: stop using it. The
+    /// session keeps what it needs to rebuild the renderer at the next
+    /// context reset, and requests wait for it.
+    pub(crate) fn lose_renderer(&mut self) {
+        if self.presentation.take().is_none() {
+            return;
+        }
+        self.initial_renderer = None;
+        self.session.detach_renderer();
+    }
+
+    /// Whether requests must wait for the frontend's next context.
+    fn awaiting_context(&self) -> bool {
+        self.presentation.is_none() && self.session.renderer_recovery_pending()
+    }
+}
+
+/// Prepare the fallback renderer (see [`cartridge_frame`]) at load;
 /// a report when there is none, so a guest that draws will stop.
 #[cfg(feature = "rdp")]
 fn prepare_renderer(cartridge: &mut Cartridge) -> Option<String> {
@@ -1519,12 +2112,54 @@ fn prepare_renderer(cartridge: &mut Cartridge) -> Option<String> {
     }
 }
 
+#[cfg(feature = "rdp")]
+fn request_hardware_context(
+    cartridge: &mut Cartridge,
+    environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+) -> bool {
+    cartridge.hardware_context = crate::vulkan::request(environment);
+    cartridge.hardware_context
+}
+
+#[cfg(not(feature = "rdp"))]
+fn request_hardware_context(
+    _: &mut Cartridge,
+    _: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+) -> bool {
+    false
+}
+
 #[cfg(not(feature = "rdp"))]
 fn prepare_renderer(_: &mut Cartridge) -> Option<String> {
     Some("Pinch64: built without the rdp feature; a guest that draws will stop\n".to_owned())
 }
 
 impl Frontend {
+    /// Deliver the latest image on the frontend's device when `new` gives its
+    /// accepted size, and describe the image to pass: that one, else the one
+    /// passed last on this timeline.
+    #[cfg(feature = "rdp")]
+    fn hardware_frame(
+        &mut self,
+        new: Option<(u16, u16)>,
+        completed: crate::vulkan::Completed,
+    ) -> Option<crate::vulkan::Shown> {
+        let Some(Content::Cartridge(cartridge)) = self.content.as_mut() else {
+            return None;
+        };
+        let presentation = cartridge.presentation.as_mut()?;
+        if !presentation.current(&completed) {
+            return None;
+        }
+        if let Some(size) = new
+            && let Some(image) = cartridge.session.deliver_image()
+            && let Some(held) = cartridge.session.retain_delivered_image()
+        {
+            presentation.adopt(image, held, size);
+        }
+        presentation.frame(completed)
+    }
+
     fn invalidate_frames(&mut self) {
         self.presented = None;
         self.deferred_size = None;
@@ -1546,7 +2181,16 @@ const SIZE_REFUSED: &CStr =
 
 /// Log `message` as a warning, copying the log callback out first so no lock
 /// is held while the frontend runs it.
-fn warn_text(message: &str) {
+/// Log `message` at info level, as [`warn_text`] does.
+#[cfg(feature = "rdp")]
+pub(crate) fn info_text(message: &str) {
+    let log = callbacks().log;
+    if let Ok(message) = std::ffi::CString::new(message) {
+        log_line(log, sys::retro_log_level::RETRO_LOG_INFO, &message);
+    }
+}
+
+pub(crate) fn warn_text(message: &str) {
     let log = callbacks().log;
     if let Ok(message) = std::ffi::CString::new(message) {
         warn(log, &message);
@@ -1581,19 +2225,21 @@ fn notify_warning(
 }
 
 fn display_warning(
-    environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+    query: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
     text: &'static CStr,
     target: sys::retro_message_target,
 ) {
     let mut version: c_uint = 0;
     // SAFETY: the frontend writes an unsigned interface version during the call.
     if unsafe {
-        environment(
+        query(
             sys::RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
             (&raw mut version).cast(),
         )
     } && version >= 1
     {
+        // Even the version query can install a different callback.
+        let Some(send) = environment() else { return };
         let mut message = sys::retro_message_ext {
             msg: text.as_ptr(),
             duration: 8000,
@@ -1605,7 +2251,7 @@ fn display_warning(
         };
         // SAFETY: the v1 message lives through the callback and its text is static.
         if unsafe {
-            environment(
+            send(
                 sys::RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
                 (&raw mut message).cast(),
             )
@@ -1613,13 +2259,14 @@ fn display_warning(
             return;
         }
     }
+    let Some(send) = environment() else { return };
     let mut message = sys::retro_message {
         msg: text.as_ptr(),
         frames: 480,
     };
     // SAFETY: the legacy message lives through the callback and its text is static.
     unsafe {
-        environment(
+        send(
             sys::RETRO_ENVIRONMENT_SET_MESSAGE,
             (&raw mut message).cast(),
         )
@@ -1750,12 +2397,17 @@ fn submit_audio(current: &Callbacks, batch: &AudioBatch) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_serialize_size() -> usize {
-    // Cartridge machines have no serialized state yet: 0 tells the frontend
-    // that this content offers none.
     match frontend().content.as_ref() {
         Some(Content::Program(session)) => retro::state_size(session),
-        Some(Content::Cartridge(_)) | None => 0,
+        Some(Content::Cartridge(cartridge)) => cartridge.state_size,
+        None => 0,
     }
+}
+
+fn write_and_pad(out: &mut [MaybeUninit<u8>], state: &[u8]) {
+    let (used, padding) = out.split_at_mut(state.len());
+    used.write_copy_of_slice(state);
+    padding.fill(MaybeUninit::new(0));
 }
 
 #[unsafe(no_mangle)]
@@ -1764,11 +2416,26 @@ pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool
         return false;
     }
     // SAFETY: the frontend passes a writable buffer of `size` bytes (module contract).
-    let out = unsafe { core::slice::from_raw_parts_mut(data.cast::<u8>(), size) };
-    match frontend().content.as_ref() {
-        Some(Content::Program(session)) => retro::save_state(session, out),
-        Some(Content::Cartridge(_)) | None => false,
-    }
+    // Writable C storage need not contain initialized bytes on entry.
+    let out = unsafe { core::slice::from_raw_parts_mut(data.cast::<MaybeUninit<u8>>(), size) };
+    let mut state = frontend();
+    let refusal = match state.content.as_mut() {
+        Some(Content::Program(session)) => {
+            if out.len() < retro::state_size(session) {
+                return false;
+            }
+            write_and_pad(out, &session.save_state());
+            return true;
+        }
+        Some(Content::Cartridge(cartridge)) => match cartridge.save_state(out) {
+            Ok(()) => return true,
+            Err(refusal) => refusal,
+        },
+        None => return false,
+    };
+    drop(state);
+    warn_text(&format!("Pinch64: the state was not saved: {refusal}\n"));
+    false
 }
 
 #[unsafe(no_mangle)]
@@ -1780,16 +2447,16 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     let input = unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size) };
     let result = {
         let mut state = frontend();
-        let session = match state.content.as_mut() {
-            Some(Content::Program(session)) => session,
-            Some(Content::Cartridge(_)) => {
-                drop(state);
-                warn_text("Pinch64: cartridges have no states yet\n");
-                return false;
-            }
+        let result = match state.content.as_mut() {
+            Some(Content::Program(session)) => session
+                .restore_state(input)
+                .map(|()| [None; PORTS])
+                .map_err(StateRefusal::other),
+            Some(Content::Cartridge(cartridge)) => cartridge
+                .load_state(input)
+                .map(|()| cartridge.rumble_change(false)),
             None => return false,
         };
-        let result = session.restore_state(input);
         if result.is_ok() {
             state.invalidate_frames();
             state.reported_halt = false;
@@ -1797,9 +2464,33 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         result
     };
     match result {
-        Ok(()) => true,
+        Ok(changes) => {
+            // Copied out: no lock is held while the frontend runs it.
+            let rumble = callbacks().rumble;
+            set_rumbles(rumble, changes);
+            true
+        }
         Err(error) => {
-            warn_text(&format!("Pinch64: the state was not loaded: {error}\n"));
+            let environment = callbacks().environment;
+            if let Some(query) = environment {
+                let mut context = sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL;
+                // SAFETY: no locks held. The frontend can write one context
+                // for this call. Older frontends may decline the query.
+                let known = unsafe {
+                    query(
+                        sys::RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT,
+                        (&raw mut context).cast(),
+                    )
+                };
+                if !known || context == sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL
+                {
+                    frontend().state_notice = Some(error.notice);
+                }
+            }
+            warn_text(&format!(
+                "Pinch64: the state was not loaded: {}\n",
+                error.detail
+            ));
             false
         }
     }
@@ -1832,7 +2523,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
 /// Resolve before boot and defer any conflict notice until the frontend
 /// can query the loaded content from the message callback.
 fn launch_hardware(image: &CartridgeImage, requested: Option<bool>) -> (LaunchHardware, bool) {
-    let usage = host::ExpansionPakUse::declared_by(image);
+    let usage = host::ExpansionPakUse::for_image(image);
     let expansion_pak = usage.resolve(requested);
     let selection = match requested {
         None => "auto",
@@ -1840,13 +2531,18 @@ fn launch_hardware(image: &CartridgeImage, requested: Option<bool>) -> (LaunchHa
         Some(false) => "disabled",
     };
     let mib = if expansion_pak { 8 } else { 4 };
+    let source = if usage == host::ExpansionPakUse::VerifiedRequired {
+        "exact revision"
+    } else {
+        "declaration"
+    };
     if let Ok(line) = std::ffi::CString::new(format!(
-        "Pinch64: Expansion Pak {selection}, declaration {usage:?}, booting with {mib} MiB RDRAM\n"
+        "Pinch64: Expansion Pak {selection}, {source} {usage:?}, booting with {mib} MiB RDRAM\n"
     )) {
         let logger = callbacks().log;
         log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &line);
     }
-    let conflict = usage == host::ExpansionPakUse::Required && !expansion_pak;
+    let conflict = usage.required() && !expansion_pak;
     (
         LaunchHardware {
             expansion_pak,
@@ -1939,22 +2635,10 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         )
     };
     callbacks().rumble = rumble.set_rumble_state.filter(|_| offered);
-    let mut choice = PakChoice::all(Some(environment));
-    if game_boy.is_some() {
-        choice[0] = PakChoice::Transfer;
-    }
+    let mut resolved_paks = None;
     let missing_expansion;
     let content = if cartridge {
-        // Match the initial save RAM so a new card needs no second boot.
-        let accessory = match choice[0] {
-            PakChoice::Memory => Some(Accessory::ControllerPak(fresh_card(0))),
-            PakChoice::Rumble => Some(Accessory::RumblePak),
-            PakChoice::Empty => None,
-            // A new cartridge until the frontend loads its save.
-            PakChoice::Transfer => game_boy
-                .as_ref()
-                .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
-        };
+        let requests = std::array::from_fn(|port| PakRequest::current(Some(environment), port));
         let requested = option(Some(environment), EXPANSION_PAK, |value| match value {
             b"enabled" => Some(true),
             b"disabled" => Some(false),
@@ -1970,12 +2654,34 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 return false;
             }
         };
+        let mut choice = PakRequest::resolve(requests, image.sha256());
+        if game_boy.is_some() {
+            choice[0] = PakChoice::Transfer;
+        }
+        resolved_paks = Some((requests, choice));
+        // Match the initial save RAM so a new card needs no second boot.
+        let accessory = match choice[0] {
+            PakChoice::Memory => Some(Accessory::ControllerPak(fresh_card(0))),
+            PakChoice::Rumble => Some(Accessory::RumblePak),
+            PakChoice::Empty => None,
+            // A new cartridge until the frontend loads its save.
+            PakChoice::Transfer => game_boy
+                .as_ref()
+                .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
+        };
         let (hardware, conflict) = launch_hardware(&image, requested);
         missing_expansion = conflict;
         CartridgeSession::boot_image(image, None, hardware, accessory)
             .map(|session| {
-                let mut cartridge = Box::new(Cartridge::new(session, choice, game_boy));
-                if let Some(report) = prepare_renderer(&mut cartridge) {
+                let protect_saves =
+                    option(Some(environment), PROTECT_SAVES, |v| v == b"enabled").unwrap_or(false);
+                let mut cartridge =
+                    Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
+                // With the frontend's Vulkan context, the renderer arrives
+                // at its context reset.
+                if !request_hardware_context(&mut cartridge, environment)
+                    && let Some(report) = prepare_renderer(&mut cartridge)
+                {
                     warn_text(&report);
                 }
                 Content::Cartridge(cartridge)
@@ -2014,19 +2720,30 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             let max = (cfg!(feature = "rdp") && matches!(content, Content::Cartridge(_)))
                 .then_some((MAX_WIDTH as u16, CARTRIDGE_MAX_HEIGHT));
             state.content = Some(content);
+            state.state_notice = None;
             state.reported_audio_gap = false;
+            state.reported_eeprom_busy = false;
             state.reported_halt = false;
             state.release_frames();
             announce_rate(rate);
             announce_max(max);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
             drop(state);
+            if let Some((requests, choices)) = resolved_paks {
+                PakRequest::report(requests, choices);
+            }
             if let Some(report) = save_board_report {
                 log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &report);
             }
-            warn_launch(environment, extended_sram, missing_expansion);
-            if logger.is_some() {
-                pacing::start(environment);
+            // Both the launch logs and the warning can replace or clear
+            // the environment. Never call a retired frontend callback.
+            if let Some(current) = self::environment() {
+                warn_launch(current, extended_sram, missing_expansion);
+            }
+            if logger.is_some()
+                && let Some(current) = self::environment()
+            {
+                pacing::start(current);
             }
             true
         }
@@ -2166,9 +2883,10 @@ pub unsafe extern "C" fn retro_get_region() -> c_uint {
     }
 }
 
-/// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, and under the
-/// Transfer Pak subsystem the Game Boy save as [`GAME_BOY_SAVE_MEMORY`], which
-/// the frontend persists; no other memory is exposed. The address stays fixed until the
+/// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, a cartridge clock's
+/// file as `RETRO_MEMORY_RTC` and under the Transfer Pak subsystem the Game
+/// Boy save as [`GAME_BOY_SAVE_MEMORY`], which the frontend persists; no
+/// other memory is exposed. The address stays fixed until the
 /// content is unloaded (see [`SaveMemory`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
@@ -2176,6 +2894,10 @@ pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
         Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SAVE_RAM => {
             cartridge.save_memory.as_ptr().cast()
         }
+        Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_RTC => cartridge
+            .clock
+            .as_mut()
+            .map_or(core::ptr::null_mut(), |clock| clock.0.as_ptr().cast()),
         Some(Content::Cartridge(cartridge)) if id == GAME_BOY_SAVE_MEMORY => cartridge
             .game_boy
             .as_mut()
@@ -2193,6 +2915,9 @@ pub unsafe extern "C" fn retro_get_memory_size(id: c_uint) -> usize {
         Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SAVE_RAM => {
             cartridge.save_memory.len()
         }
+        Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_RTC => {
+            cartridge.clock.as_ref().map_or(0, |clock| clock.0.len())
+        }
         Some(Content::Cartridge(cartridge)) if id == GAME_BOY_SAVE_MEMORY => cartridge
             .game_boy
             .as_ref()
@@ -2207,6 +2932,24 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn auto_resolves_each_port_without_replacing_manual_choices() {
+        use PakChoice::{Empty, Memory, Rumble};
+        use PakRequest::{Auto, Manual};
+        let digest = "b1b8475b0b3d7ee0f9f554f1818305d347ebb0e5453918c0801d7788bf7b1185";
+        let sha256 =
+            std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
+        let requests = [Manual(Memory), Auto, Manual(Empty), Auto];
+        assert_eq!(
+            PakRequest::resolve(requests, sha256),
+            [Memory, Rumble, Empty, Rumble]
+        );
+        assert_eq!(
+            PakRequest::resolve(requests, [0; 32]),
+            [Memory, Empty, Empty, Empty]
+        );
+    }
 
     /// The M1 diagnostic: it programs the AI, so a run announces the guest
     /// audio rate through `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`.

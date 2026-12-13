@@ -11,10 +11,14 @@ pinch64-core = { path = "../pinch64-core" }
 # Program identity in saved state; the same version and features as pinch64-core.
 sha2.workspace = true
 same-file = "1.0.6"
+# The local date, time and UTC offset that seed and correct a cartridge clock.
+# System time zone lookup: zoneinfo on Unix, the concatenated database on
+# Android and the bundled database where the platform has none (Windows).
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 # ZipIterable is an upstream unstable API, so its version is pinned exactly.
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"], optional = true }
-crc32fast = { version = "1.5.6", optional = true }
+crc32fast = { workspace = true, optional = true }
 # Cartridge rendering and VI scanout on a Vulkan device. Off by default so GPU-free
 # consumers do not build the C++ renderer.
 pinch64-rdp = { path = "../pinch64-rdp", optional = true }
