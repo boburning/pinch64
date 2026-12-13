@@ -713,7 +713,9 @@ fn distinguish_labels(members: &mut [Member]) {
     let mut sorted: Vec<_> = members.iter_mut().collect();
     sorted.sort_unstable_by(|a, b| a.label.cmp(&b.label));
     for group in sorted.chunk_by_mut(|a, b| a.label == b.label) {
-        if group.len() > 1 {
+        // Give names that imitate a generated suffix their own hint too.
+        let label = &group[0].label;
+        if group.len() > 1 || (label.ends_with(']') && label.contains(" [v")) {
             for member in group {
                 // A short hint about the file as stored, never a progress key.
                 let digest = crate::hex(&member.digest);

@@ -130,6 +130,21 @@ fn long_paths_keep_the_filename_and_sanitize_both_ends() {
 }
 
 #[test]
+fn literal_revision_suffix_cannot_impersonate_a_decorated_row() {
+    let mut rows = ["a", "a", "a [v1 · 00000000]"].map(|label| Member {
+        ordinal: 0,
+        label: label.into(),
+        version: 1,
+        digest: [0; 32],
+    });
+    rows[1].digest[0] = 1;
+    rows[2].version = 2;
+    distinguish_labels(&mut rows);
+    assert_eq!(rows[0].label, "a [v1 · 00000000]");
+    assert_eq!(rows[2].label, "a [v1 · 00000000] [v2 · 00000000]");
+}
+
+#[test]
 fn duplicate_names_select_in_archive_order_and_in_place_replacement_fails() {
     let scratch = Scratch::new();
     let original = game();
