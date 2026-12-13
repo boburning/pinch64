@@ -913,6 +913,26 @@ risk, such as a changed instruction, deadline inside the region or incompatible
 artifact. Record the execution-contract version; retire affected assumptions and
 derived artifacts when the timing or visibility model changes.
 
+### Bounded generated native comparison
+
+M3-02/#2 and M5-01/#38 evaluate one already-supported native-region family using
+the existing case and report machinery. Vary operands, aliases, branch outcomes
+and relevant memory/event exits within that family's contract. Keep CPU and RSP
+semantics distinct; this pilot does not require a general fuzzer or every opcode.
+
+- Preserve the seed, exact guest inputs and initial state, effective configuration,
+  build and execution-contract identity so a result can be replayed.
+- Require actual generated execution and record native coverage, fallback and
+  unsupported cases. Selecting the native engine alone is insufficient.
+- Compare relevant intermediate effects, precise exits and continuation, not only
+  final registers. Use the independent expectations above for the disputed
+  behavior; shared reference/IR/native agreement is not hardware proof.
+- Demonstrate useful additional coverage or a plausible defective control where
+  practical. Keep useful reduced failures as compact regressions; add dedicated
+  shrinking machinery only if demonstrated debugging needs justify it.
+- Report the generator's reach, execution cost and maintenance burden, then retain,
+  narrow, defer or reject it. A pilot disposition creates no new beta gate.
+
 ### Opt-in Cranelift CPU diagnostic
 
 Use [headless setup](DEVELOPMENT.md#bootstrap-and-build-inputs), Python 3, and a
@@ -1519,6 +1539,29 @@ claim pending. For numerical budgets use test repeat variability, hardware
 cadence and user-visible consequences. Resolve or narrow an unmet release
 claim through the existing tradeoff workflow. Keep the budget separate from
 the measured result and from any optional feature comparison.
+
+### Persistence stall evaluation
+
+M4-03/#36 and M4-04/#11 reuse these observations on the actual paced adapter,
+including the Qt player in #370. Separate ordinary cartridge/Pak publication from
+full snapshots. Attribute coherent capture and renderer materialization, encoding
+or compression where present, and write/flush/rename time. A responsive Qt GUI
+does not establish uninterrupted guest/audio production on its session worker;
+an SDL result does not qualify the Qt route.
+
+Evaluate off-thread encoding or storage only when measured blocking cost warrants
+the coordination. Keep capture at its qualified guest/renderer boundary and pass
+owned immutable data through a bounded queue. Preserve one persistence owner,
+request ordering, truthful durable completion and recovery. Compare paced
+queue/audio health and stalls before and after, including controlled slow storage,
+failure/retry, close, save-load-save, bounded backlog/memory and obsolete work
+after a session or timeline replacement. Older work must not overwrite the
+intended later commit.
+
+Retaining the current path when no worthwhile bottleneck appears is a valid
+result. Keep libretro's synchronous serialization and frontend-owned persistence
+obligations; this evaluation does not introduce a competing writer, a new beta
+dependency or an upstream emulator's numerical latency target.
 
 ## Frontend integration qualification
 
