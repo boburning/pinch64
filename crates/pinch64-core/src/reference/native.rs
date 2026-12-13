@@ -252,10 +252,12 @@ impl Machine {
         // Revalidate all words, even when the first likely branch skips
         // its slot. Only executed instructions retire and advance time.
         let elapsed = elapsed - u64::from(region.annul_head_slot);
-        let limit = NonZeroU32::new((available / elapsed).min(u64::from(u32::MAX)) as u32)
+        // Reserve a slot on every iteration when both head paths continue.
+        let longest = elapsed + u64::from(region.code.rejoins());
+        let limit = NonZeroU32::new((available / longest).min(u64::from(u32::MAX)) as u32)
             .expect("at least one iteration fits");
         let mut stalls = 0;
-        let (iterations, exit) = match &region.data {
+        let progress = match &region.data {
             RegionData::Fill(fill) => {
                 // The SD precedes the branch, so every admitted iteration
                 // pays the entire interlock before reaching its next edge.
@@ -273,16 +275,16 @@ impl Machine {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                let (iterations, exit) = region.code.run(
+                let progress = region.code.run(
                     &mut self.cpu.gpr,
                     &mut [0; dcache::LINE_BYTES],
                     0,
                     NonZeroU32::new(count).expect("an aligned doubleword fits"),
                 );
-                fill.commit(self, start, iterations);
-                engine.stats.doubleword_writes += u64::from(iterations);
-                stalls = cost * u64::from(iterations);
-                (iterations, exit)
+                fill.commit(self, start, progress.iterations);
+                engine.stats.doubleword_writes += u64::from(progress.iterations);
+                stalls = cost * u64::from(progress.iterations);
+                progress
             }
             RegionData::Line(data) => {
                 let address = VirtualAddress(
@@ -314,15 +316,15 @@ impl Machine {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                let (iterations, exit) = region.code.run(
+                let progress = region.code.run(
                     &mut self.cpu.gpr,
                     line.native_bytes(data.writes != 0),
                     offset,
                     limit,
                 );
-                engine.stats.reads += u64::from(data.reads) * u64::from(iterations);
-                engine.stats.writes += u64::from(data.writes) * u64::from(iterations);
-                (iterations, exit)
+                engine.stats.reads += u64::from(data.reads) * u64::from(progress.iterations);
+                engine.stats.writes += u64::from(data.writes) * u64::from(progress.iterations);
+                progress
             }
             RegionData::None => {
                 region
@@ -330,18 +332,17 @@ impl Machine {
                     .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
             }
             RegionData::ReadOnly(inputs) => {
-                let Some((iterations, exit)) = self.run_read_only_leaf(inputs, &region.code, limit)
-                else {
+                let Some(progress) = self.run_read_only_leaf(inputs, &region.code, limit) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                engine.stats.reads += u64::from(iterations) * inputs.len() as u64;
-                (iterations, exit)
+                engine.stats.reads += u64::from(progress.iterations) * inputs.len() as u64;
+                progress
             }
         };
-        let iterations = u64::from(iterations);
-        let mut count = elapsed * iterations;
-        self.cpu.pc = match exit {
+        let iterations = u64::from(progress.iterations);
+        let mut count = elapsed * iterations + u64::from(progress.extra_slots);
+        self.cpu.pc = match progress.exit {
             LoopExit::BackEdge => start,
             LoopExit::Fallthrough => end,
             LoopExit::SideExit(index) => {
@@ -562,6 +563,16 @@ fn decode_loop(
     }
     if !arithmetic {
         return None;
+    }
+    // A displacement of one joins the annul path at the same PC. If
+    // the slot changes the cached address, keep the original side exit
+    // so the next load translates again with the new base.
+    if likely
+        && side_exits[0].1.target.0 == start.0 + 8
+        && let Action::Write { output, .. } = operations[0].0
+        && base_register != Some(output)
+    {
+        side_exits[0].0.slot = ExitSlot::Rejoin;
     }
     let data = if let Some(fill) = fill {
         RegionData::Fill(fill)
