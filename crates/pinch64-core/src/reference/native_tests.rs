@@ -652,30 +652,30 @@ fn native_byte_fill_crosses_a_cache_line_and_resumes_a_live_slot() {
     let mut native = NativeCpu::default();
     let destination = cached_address(BYTE_FILL_START).0;
 
-    // Pay the cold instruction fetch and finish the first line.
-    let prefix = machine.run_native(budget(20), &mut native);
-    assert_eq!(prefix.retired, 20);
-    assert_eq!(reference.run(budget(20)), prefix);
+    // Pay the cold instruction fetch and leave two bytes on this line.
+    let prefix = machine.run_native(budget(10), &mut native);
+    assert_eq!(prefix.retired, 10);
+    assert_eq!(reference.run(budget(10)), prefix);
     let first = native.stats();
     assert!(first.byte_writes > 0, "{first:?}");
-    assert_eq!(machine.observe_cpu().register(6), Some(destination + 4));
+    assert_eq!(machine.observe_cpu().register(6), Some(destination + 2));
     assert_eq!(machine.state_digest(), reference.state_digest());
 
-    // Two further iterations, then the seventh branch before its slot.
-    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 14);
+    // Four further iterations, then the seventh branch before its slot.
+    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 24);
     let event = RunRequest {
         event_at: Some(at),
         ..budget(100)
     };
     let stopped = RunReport {
         exit: ExecutionExit::EventDue { at },
-        retired: 14,
+        retired: 24,
     };
     assert_eq!(machine.run_native(event, &mut native), stopped);
     assert_eq!(reference.run(event), stopped);
     let stats = native.stats();
     assert_eq!(stats.byte_reads, 0, "{stats:?}");
-    assert!(stats.byte_writes > first.byte_writes, "{stats:?}");
+    assert!(stats.byte_writes >= first.byte_writes + 2, "{stats:?}");
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.pc, VirtualAddress(BYTE_FILL_BRANCH.0 + 4));
     assert_eq!(
