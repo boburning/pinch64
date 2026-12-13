@@ -118,3 +118,87 @@ fn unusable_bytes_are_refused_and_leave_the_machine_unchanged() {
     target.restore(&Snapshot::from_bytes(&bytes, &target).unwrap());
     assert_eq!(target.state_digest(), machine.state_digest());
 }
+
+/// Bytes a checkpoint changes between nearby steps of the boot: device and
+/// processor fields rather than bulk memory.
+fn changing_positions(states: &[Vec<u8>]) -> Vec<usize> {
+    let first = &states[0];
+    (0..first.len())
+        .filter(|&i| states.iter().any(|state| state[i] != first[i]))
+        .collect()
+}
+
+#[test]
+fn crafted_fields_behind_a_valid_trailer_never_panic() {
+    let mut machine = Machine::start_cartridge_ipl3(aplib_cartridge()).unwrap();
+    step(&mut machine);
+    let mut states = Vec::new();
+    for _ in 0..40 {
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 1_500,
+            event_at: None,
+        });
+        states.push(machine.snapshot().to_bytes());
+    }
+    // Postcard's variable-length integers move later fields, so compare
+    // only checkpoints of one length.
+    let length = (states.iter().map(Vec::len))
+        .max_by_key(|&length| states.iter().filter(|state| state.len() == length).count())
+        .unwrap();
+    states.retain(|state| state.len() == length);
+    assert!(
+        states.len() >= 4,
+        "{} equal-length checkpoints",
+        states.len()
+    );
+    let trailer = states[0].len() - 4;
+    let changing: Vec<usize> = changing_positions(&states)
+        .into_iter()
+        .filter(|&i| i < trailer)
+        .collect();
+    assert!(changing.len() > 50, "{} changing bytes", changing.len());
+
+    // A fixed xorshift sequence keeps the cases reproducible.
+    let mut seed = 0x1234_5678_9abc_def0_u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let (mut accepted, mut refused) = (0, 0);
+    for case in 0..64 {
+        let mut bytes = states[case % states.len()].clone();
+        for _ in 0..=next() % 3 {
+            let position = changing[next() as usize % changing.len()];
+            bytes[position] = match next() % 3 {
+                0 => bytes[position] ^ (1 << (next() % 8)),
+                1 => 0xff,
+                _ => next() as u8,
+            };
+        }
+        let crc = crc32fast::hash(&bytes[..trailer]);
+        bytes[trailer..].copy_from_slice(&crc.to_le_bytes());
+
+        let mut target = Machine::start_cartridge_ipl3(aplib_cartridge()).unwrap();
+        // Accepted values are trusted, so the only requirement is that
+        // decoding, restoring and running on stay free of panics.
+        match Snapshot::from_bytes(&bytes, &target) {
+            Ok(snapshot) => {
+                target.restore(&snapshot);
+                target.run(RunRequest {
+                    stop_at: None,
+                    instruction_budget: 20_000,
+                    event_at: None,
+                });
+                accepted += 1;
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(
+        accepted > 0 && refused > 0,
+        "{accepted} accepted, {refused} refused"
+    );
+}

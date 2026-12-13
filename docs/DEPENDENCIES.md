@@ -157,6 +157,7 @@ the boundary expands enough that generated bindings would remove manual code.
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop` | Snapshot state types (D31); typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
+| `crc32fast` 1.5.6 | `pinch64-core`; optional `pinch64-host` (`archive-content`) | Snapshot trailer (D31); decoded ZIP entry CRCs | default (`std`) | MIT OR Apache-2.0 | [srijs/rust-crc32fast](https://github.com/srijs/rust-crc32fast) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result`, `pinch64-cartridge-run` and `pinch64-cartridge-startup` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
@@ -167,8 +168,11 @@ the boundary expands enough that generated bindings would remove manual code.
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
 - **Core boundary.** `pinch64-core` depends on `sha2`, `rustc_apfloat`,
-  `serde` and `postcard`, and on `sha2` at build time for the snapshot schema
-  fingerprint. The core owns snapshot contents and so their bytes (D31);
+  `serde`, `postcard` and `crc32fast`, and on `sha2` at build time for the
+  snapshot schema fingerprint. The snapshot trailer is a CRC-32 rather than a
+  SHA-256 because it only detects damage and a state may be encoded every
+  frame for rewind; `crc32fast` was already locked for ZIP loading and adds
+  only `cfg-if`. The core owns snapshot contents and so their bytes (D31);
   Postcard without default features builds only `cobs`, which brings `thiserror`;
   `Cargo.lock` also records its optional `embedded-io` 0.4 and 0.6, which no
   enabled feature builds.

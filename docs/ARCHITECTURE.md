@@ -2530,10 +2530,12 @@ an EBUS bit still stop as unsupported.
 #### Direct cartridge snapshot
 
 `Snapshot::to_bytes` and `Snapshot::from_bytes` persist a snapshot (D31). The
-bytes are tag `pinch64/snapshot/v1` plus a zero byte; the SHA-256 of the
+bytes are tag `pinch64/snapshot/v2` plus a zero byte; the SHA-256 of the
 core crate's Rust sources and enabled features, computed by its build script;
 the cartridge image and PIF ROM SHA-256s, each after a presence byte; the
-payload length (LE u64); the payload; and a SHA-256 of all preceding bytes.
+payload length (LE u64); the payload; and a CRC-32 (IEEE, LE) of all
+preceding bytes. The payload is serialized in place after the header, so
+encoding copies the state once.
 The payload is every snapshot field in Serde's derived layout, encoded by
 Postcard, except the shared ROM, the PIF ROM, Transfer Pak Game Boy ROMs (named
 by their digests) and the AI's memoized sample deadline. A crate-private
@@ -2547,7 +2549,10 @@ ROM, mounted Game Boy ROMs and RDRAM size and the same machine parts, buffer
 sizes and save board. It refuses truncated, extended or corrupt bytes, and
 builds the snapshot before anything is restored. Values inside the parts are
 trusted to come from this build's encoder: the trailer detects damage, not
-crafted bytes. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own
+crafted bytes. Caches derived from other fields (the RI chip decode, the TLB's
+recent lookups) are not persisted but rebuilt after decoding, so a state
+cannot carry a cache that disagrees with its source, and an RI chain of
+another size than the restoring machine's is refused. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own
 tag, launch hardware and renderer continuation, and accepts trailing zero
 padding for libretro buffers. Its tag changes when that envelope or the
 continuation's meaning changes, which the core fingerprint does not cover.

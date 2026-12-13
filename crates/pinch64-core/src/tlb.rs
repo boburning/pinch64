@@ -94,7 +94,8 @@ pub(crate) struct Tlb {
     entries: [Option<Entry>; 32],
     // Derived host state, never encoded or hashed: recent `lookup` results
     // by tag. A result depends only on the tag and `entries`, so every
-    // entry write clears it.
+    // entry write clears it. A decoded snapshot starts without it.
+    #[serde(skip)]
     recent: [Option<(u64, Lookup)>; RECENT_LOOKUPS],
 }
 

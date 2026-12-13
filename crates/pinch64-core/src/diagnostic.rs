@@ -195,7 +195,8 @@ impl Snapshot {
         if identity != current || snapshot.ram.len() != machine.ram.len() {
             return Err(SnapshotError::Incompatible);
         }
-        if !snapshot.shaped_like(machine) {
+        let ri_decoded = snapshot.ri.as_mut().is_none_or(RdramInterface::decoded);
+        if !ri_decoded || !snapshot.shaped_like(machine) {
             return Err(SnapshotError::InvalidState);
         }
         if let (Some(saved), Some(live)) = (&mut snapshot.cartridge_si, &machine.cartridge_si)
@@ -242,6 +243,10 @@ impl Snapshot {
                     machine.cartridge_si.as_ref(),
                     machine.cartridge_save.as_ref(),
                 )
+            && match (&self.ri, &machine.ri) {
+                (Some(saved), Some(live)) => saved.installed_bytes() == live.installed_bytes(),
+                _ => true,
+            }
             && self
                 .hidden_rdram
                 .as_ref()

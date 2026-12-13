@@ -6,27 +6,28 @@
 //!
 //! | Bytes | Content |
 //! |---|---|
-//! | 20 | tag `pinch64/snapshot/v1\0` |
+//! | 20 | tag `pinch64/snapshot/v2\0` |
 //! | 32 | schema: SHA-256 of this crate's sources (`build.rs`) |
 //! | 1 + 32 | cartridge image SHA-256, after a presence byte (0 or 1) |
 //! | 1 + 32 | PIF ROM SHA-256, after a presence byte |
 //! | 8 | payload length |
 //! | n | payload: the snapshot's fields in postcard encoding |
-//! | 32 | SHA-256 of every byte before it |
+//! | 4 | CRC-32 (IEEE) of every byte before it |
 //!
 //! The schema field ties the bytes to one build of the core's sources and
 //! features: the serde layout follows the Rust types, so a state from any
 //! other build is refused as incompatible instead of being decoded field by
-//! field. The trailer catches truncation and corruption, not crafted bytes;
+//! field. The CRC-32 trailer catches truncation and accidental corruption at
+//! a cost small enough for per-frame rewind; it does not stop crafted bytes:
 //! `Snapshot::from_bytes` checks shapes against the restoring machine and
 //! otherwise trusts the payload to come from this build's encoder.
 
 use crate::m1::SnapshotError;
-use sha2::{Digest, Sha256};
 
-const TAG: &[u8; 20] = b"pinch64/snapshot/v1\0";
+const TAG: &[u8; 20] = b"pinch64/snapshot/v2\0";
 const SCHEMA: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/snapshot_schema.rs"));
 const DIGEST_BYTES: usize = 32;
+const TRAILER_BYTES: usize = 4;
 const HEADER_BYTES: usize = TAG.len() + DIGEST_BYTES + 2 * (1 + DIGEST_BYTES) + 8;
 
 /// The content a snapshot names but does not carry.
@@ -52,16 +53,18 @@ fn take_digest(field: &[u8]) -> Result<Option<[u8; 32]>, SnapshotError> {
 }
 
 pub(crate) fn encode<T: serde::Serialize>(identity: &Identity, state: &T) -> Vec<u8> {
-    let payload = postcard::to_allocvec(state).expect("snapshot state serializes");
-    let mut bytes = Vec::with_capacity(HEADER_BYTES + payload.len() + DIGEST_BYTES);
+    let mut bytes = Vec::with_capacity(HEADER_BYTES);
     bytes.extend_from_slice(TAG);
     bytes.extend_from_slice(&SCHEMA);
     put_digest(&mut bytes, identity.cartridge);
     put_digest(&mut bytes, identity.pif_rom);
-    bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-    bytes.extend_from_slice(&payload);
-    let trailer = Sha256::digest(&bytes);
-    bytes.extend_from_slice(&trailer);
+    bytes.extend_from_slice(&[0; 8]);
+    // Serialize in place after the header, then fill in the length.
+    let mut bytes = postcard::to_extend(state, bytes).expect("snapshot state serializes");
+    let length = (bytes.len() - HEADER_BYTES) as u64;
+    bytes[HEADER_BYTES - 8..HEADER_BYTES].copy_from_slice(&length.to_le_bytes());
+    let trailer = crc32fast::hash(&bytes);
+    bytes.extend_from_slice(&trailer.to_le_bytes());
     bytes
 }
 
@@ -72,11 +75,11 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     let rest = rest
         .strip_prefix(&SCHEMA)
         .ok_or(SnapshotError::Incompatible)?;
-    if bytes.len() < HEADER_BYTES + DIGEST_BYTES {
+    if bytes.len() < HEADER_BYTES + TRAILER_BYTES {
         return Err(SnapshotError::InvalidState);
     }
-    let (body, trailer) = bytes.split_at(bytes.len() - DIGEST_BYTES);
-    if Sha256::digest(body).as_slice() != trailer {
+    let (body, trailer) = bytes.split_at(bytes.len() - TRAILER_BYTES);
+    if crc32fast::hash(body).to_le_bytes() != trailer {
         return Err(SnapshotError::InvalidState);
     }
     let (cartridge, rest) = rest.split_at(1 + DIGEST_BYTES);
@@ -87,7 +90,7 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     };
     let (length, rest) = rest.split_at(8);
     let length = u64::from_le_bytes(length.try_into().expect("eight bytes"));
-    let payload = &rest[..rest.len() - DIGEST_BYTES];
+    let payload = &rest[..rest.len() - TRAILER_BYTES];
     if u64::try_from(payload.len()) != Ok(length) {
         return Err(SnapshotError::InvalidState);
     }

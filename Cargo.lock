@@ -660,6 +660,7 @@ dependencies = [
 name = "pinch64-core"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "pinch64-native",
  "postcard",
  "proptest",
