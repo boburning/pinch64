@@ -1654,6 +1654,53 @@ fn flash_halt(start_erase: bool) -> Vec<u8> {
     rom
 }
 
+#[test]
+fn reset_warns_only_when_it_interrupts_a_running_flash_erase() {
+    let mut code = vec![0x3c08_a801]; // FlashRAM command register
+    code.extend(store(0, 0x4b00_0000)); // sector 0
+    code.extend(store(0, 0x7800_0000)); // erase
+    code.extend([0x1000_ffff, 0]); // stay running
+    let mut rom = compatibility_rom(code, false);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x50");
+    for (version, details) in [(Some(1), Some((2, 0, 0))), (None, None)] {
+        let mut core = Core::load_with(&rom, || {
+            *MESSAGES.lock().unwrap() = Some(MessageFrontend {
+                version,
+                accepts_extended: true,
+                accepts_legacy: true,
+                ..MessageFrontend::default()
+            });
+        })
+        .unwrap();
+        let take_notices = || {
+            let mut messages = MESSAGES.lock().unwrap();
+            std::mem::take(&mut messages.as_mut().unwrap().notifications)
+        };
+        core.save_ram()[FLASH].fill(0x31);
+        let mut expected = core.save_ram().to_vec();
+        core.reset();
+        core.run(RUNS);
+        assert!(take_notices().is_empty());
+        assert!(core.save_ram() == expected);
+        core.reset();
+        let notices = take_notices();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].text.contains("unfinished"));
+        assert_eq!(notices[0].details, details);
+        assert_eq!(notices[0].save_size, SAVE_MEMORY_BYTES);
+        assert!(core.save_ram() == expected);
+
+        // Let the same command finish on the next boot. A reset now
+        // keeps the erased sector and should not give another warning.
+        core.run(26);
+        expected[FLASH.start..FLASH.start + 16 * 1024].fill(0xff);
+        assert!(core.save_ram() == expected);
+        core.reset();
+        assert!(take_notices().is_empty());
+        assert!(core.save_ram() == expected);
+    }
+}
+
 fn check_halt_notice(start_erase: bool) {
     let rom = flash_halt(start_erase);
     // A version 1 frontend receives an extended warning. A frontend that

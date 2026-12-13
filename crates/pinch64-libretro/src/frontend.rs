@@ -1351,8 +1351,12 @@ pub unsafe extern "C" fn retro_reset() {
     let callbacks = *callbacks();
     // Read before taking the lock: the frontend may re-enter.
     let choice = PakChoice::all(callbacks.environment);
-    let rumble = {
+    let (rumble, interrupted) = {
         let mut state = frontend();
+        // A halt already warned about losing the pending operation.
+        // A running cartridge can also be reset during programming.
+        let interrupted = !state.reported_halt
+            && matches!(state.content.as_ref(), Some(Content::Cartridge(c)) if c.session.machine().cartridge_save_busy());
         let rumble = match state.content.as_mut() {
             Some(Content::Program(session)) => {
                 session.reset();
@@ -1370,9 +1374,15 @@ pub unsafe extern "C" fn retro_reset() {
         };
         state.invalidate_frames();
         state.reported_halt = false;
-        rumble
+        (rumble, interrupted)
     };
     set_rumbles(callbacks.rumble, rumble);
+    if interrupted && let Some(environment) = callbacks.environment {
+        notify_warning(
+            environment,
+            c"Reset interrupted an unfinished save. The last committed data was kept.",
+        );
+    }
 }
 
 const VIDEO: sys::retro_av_enable_flags = sys::retro_av_enable_flags_RETRO_AV_ENABLE_VIDEO;
