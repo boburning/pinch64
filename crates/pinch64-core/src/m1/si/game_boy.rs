@@ -32,6 +32,7 @@ const OPEN_BUS: u8 = 0xff;
 /// The memory bank controller that a cartridge header declares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum GameBoyMapper {
     /// No MBC: 32 KiB of ROM and up to 8 KiB of RAM.
     RomOnly,
@@ -106,7 +107,7 @@ impl std::error::Error for GameBoyCartridgeError {}
 
 /// Mapper registers, kept as written (masked to the bits the MBC stores,
 /// except MBC3's select) and translated where they are used.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Registers {
     ram_enabled: bool,
     /// The ROM bank register for 4000–7FFF.
@@ -156,6 +157,58 @@ pub struct GameBoyCartridge {
     registers: Registers,
 }
 
+/// The persisted form of [`GameBoyCartridge`], crate-private like the
+/// snapshot's. The ROM is named by its digest and supplied again by the
+/// restoring machine ([`GameBoyCartridge::adopt_rom`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "GameBoyCartridge")]
+struct Persisted {
+    #[serde(skip, default = "no_rom")]
+    rom: Arc<[u8]>,
+    rom_sha256: [u8; 32],
+    mapper: GameBoyMapper,
+    battery: bool,
+    rumble: bool,
+    clock: Option<Rtc>,
+    ram: Box<[u8]>,
+    registers: Registers,
+}
+
+fn no_rom() -> Arc<[u8]> {
+    Arc::from([])
+}
+
+/// Serde adapter for an optional inserted cartridge (see [`Persisted`]).
+pub(super) mod persisted {
+    use super::{GameBoyCartridge, Persisted};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    struct Borrowed<'a>(&'a GameBoyCartridge);
+
+    impl Serialize for Borrowed<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            Persisted::serialize(self.0, serializer)
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Owned(#[serde(with = "Persisted")] GameBoyCartridge);
+
+    pub(in crate::m1::si) fn serialize<S: Serializer>(
+        value: &Option<GameBoyCartridge>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.as_ref().map(Borrowed).serialize(serializer)
+    }
+
+    pub(in crate::m1::si) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<GameBoyCartridge>, D::Error> {
+        Ok(Option::<Owned>::deserialize(deserializer)?.map(|Owned(cartridge)| cartridge))
+    }
+}
+
 impl PartialEq for GameBoyCartridge {
     /// Cartridges are equal when their ROM digests and all other state are:
     /// comparing whole ROMs would read up to 8 MiB.
@@ -187,6 +240,25 @@ impl std::fmt::Debug for GameBoyCartridge {
 }
 
 impl GameBoyCartridge {
+    /// Take the ROM of `live`, the same cartridge mounted in the restoring
+    /// machine, into decoded state that names it by digest. Refuses another
+    /// ROM, and state whose mapper or RAM does not fit this ROM's header.
+    pub(super) fn adopt_rom(&mut self, live: &Self) -> bool {
+        let Ok(header) = Self::parse_rom_header(&live.rom) else {
+            return false;
+        };
+        let fits = self.rom_sha256 == live.rom_sha256
+            && self.mapper == header.mapper
+            && self.battery == header.battery
+            && self.rumble == header.rumble
+            && self.clock.is_some() == header.has_clock
+            && self.ram.len() == header.ram_bytes;
+        if fits {
+            self.rom = live.rom.clone();
+        }
+        fits
+    }
+
     /// Validate a borrowed ROM image's header and length before mounting it.
     pub fn check_rom(rom: &[u8]) -> Result<(), GameBoyCartridgeError> {
         Self::parse_rom_header(rom).map(|_| ())

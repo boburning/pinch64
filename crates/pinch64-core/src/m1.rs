@@ -32,7 +32,7 @@ pub(crate) fn cpu_ticks_at(video_clocks: u128, clock_hz: u128) -> u128 {
     (video_clocks * CPU_HZ).div_ceil(clock_hz)
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Devices {
     vi: vi::Vi,
     si: si::Si,

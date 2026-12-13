@@ -18,7 +18,7 @@ pub(super) const RTC_READ: u8 = 0x07;
 pub(super) const RTC_WRITE: u8 = 0x08;
 const TX_RESET: u8 = 0x40;
 const LENGTH: u8 = 0x3f;
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Channel {
     Skip,
     LineReset,

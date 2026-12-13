@@ -34,6 +34,7 @@ mod rsp_divider;
 mod rsp_pipeline;
 mod rsp_vector;
 mod save_boards;
+mod snapshot;
 mod sp_dma;
 mod sp_memory;
 mod tlb;

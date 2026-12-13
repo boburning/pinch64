@@ -15,7 +15,7 @@ use std::sync::Arc;
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
     ExceptionRegisters, ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError,
-    IsViewerAttachError, IsViewerOutput, Machine, Snapshot,
+    IsViewerAttachError, IsViewerOutput, Machine, Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -211,7 +211,106 @@ pub struct CartridgeSnapshot {
     machine: Snapshot,
 }
 
+/// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
+/// Expansion Pak, bit 1 IS-Viewer), a renderer byte (0 none, 1 three
+/// little-endian continuation words follow), the length of the core's
+/// snapshot bytes as a little-endian u64, and those bytes.
+const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v1\0";
+
 impl CartridgeSnapshot {
+    /// Persistent bytes for this checkpoint. They name the cartridge image,
+    /// PIF ROM and Game Boy ROMs by digest and restore only in a core built
+    /// from the same sources. Change its tag when this envelope or
+    /// the meaning of the renderer continuation changes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = SNAPSHOT_TAG.to_vec();
+        bytes.push(u8::from(self.hardware.expansion_pak) | u8::from(self.hardware.is_viewer) << 1);
+        #[cfg(feature = "rdp")]
+        let renderer = self.renderer.map(pinch64_rdp::Continuation::to_words);
+        #[cfg(not(feature = "rdp"))]
+        let renderer: Option<[u32; 3]> = None;
+        bytes.push(u8::from(renderer.is_some()));
+        for word in renderer.into_iter().flatten() {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let machine = self.machine.to_bytes();
+        bytes.extend_from_slice(&(machine.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&machine);
+        bytes
+    }
+
+    /// Decode [`Self::to_bytes`], optionally followed by zero padding (as
+    /// libretro's fixed-size buffers need), for `session`, which must run the
+    /// same cartridge image, PIF ROM, Game Boy ROMs and launch hardware. Paks
+    /// and the renderer are checked by [`CartridgeSession::restore`]. Values
+    /// inside the machine state are trusted to come from this build's encoder
+    /// (see [`Snapshot::from_bytes`]).
+    pub fn from_bytes(bytes: &[u8], session: &CartridgeSession) -> Result<Self, RestoreError> {
+        let rest = bytes
+            .strip_prefix(SNAPSHOT_TAG)
+            .ok_or(RestoreError::State(SnapshotError::Incompatible))?;
+        let (&[hardware, rendered], rest) = rest
+            .split_first_chunk::<2>()
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        if hardware > 0b11 {
+            return Err(RestoreError::State(SnapshotError::InvalidState));
+        }
+        let hardware = LaunchHardware {
+            expansion_pak: hardware & 1 != 0,
+            is_viewer: hardware & 2 != 0,
+        };
+        // Before the core's bytes, whose RDRAM size would also differ.
+        if hardware != session.hardware {
+            return Err(RestoreError::OtherHardware);
+        }
+        let (renderer, rest) = match rendered {
+            0 => (None, rest),
+            1 => {
+                let mut words = [0; 3];
+                let mut rest = rest;
+                for word in &mut words {
+                    let (bytes, tail) = rest
+                        .split_first_chunk::<4>()
+                        .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+                    *word = u32::from_le_bytes(*bytes);
+                    rest = tail;
+                }
+                (Some(words), rest)
+            }
+            _ => return Err(RestoreError::State(SnapshotError::InvalidState)),
+        };
+        let (length, rest) = rest
+            .split_first_chunk::<8>()
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        let (machine, padding) = usize::try_from(u64::from_le_bytes(*length))
+            .ok()
+            .and_then(|length| rest.split_at_checked(length))
+            .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
+        if padding.iter().any(|&byte| byte != 0) {
+            return Err(RestoreError::State(SnapshotError::InvalidState));
+        }
+        let machine =
+            Snapshot::from_bytes(machine, &session.machine).map_err(RestoreError::State)?;
+        if renderer.is_some() && machine.rdp_state().is_none() {
+            // A renderer continues only from output that was published.
+            return Err(RestoreError::State(SnapshotError::InvalidState));
+        }
+        #[cfg(feature = "rdp")]
+        let renderer = renderer.map(pinch64_rdp::Continuation::from_words);
+        #[cfg(not(feature = "rdp"))]
+        if renderer.is_some() {
+            // This build cannot continue a rendered session.
+            return Err(RestoreError::State(SnapshotError::Incompatible));
+        }
+        Ok(Self {
+            cartridge_sha256: session.cartridge_sha256(),
+            hardware,
+            #[cfg(feature = "rdp")]
+            renderer,
+            machine,
+        })
+    }
+
     /// Ordinary cartridge save bytes included in the checkpoint.
     pub fn save(&self) -> Option<&[u8]> {
         self.machine.cartridge_save_bytes()
@@ -247,7 +346,8 @@ impl CartridgeSnapshot {
     }
 }
 
-/// Why a snapshot was not restored. The confirmed guest machine remains intact.
+/// Why a snapshot was not restored, or its bytes were not decoded
+/// ([`CartridgeSnapshot::from_bytes`]). The confirmed guest machine remains intact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RestoreError {
     /// The snapshot belongs to another cartridge image.
@@ -258,6 +358,13 @@ pub enum RestoreError {
     OtherAccessories,
     /// The snapshot and session differ in whether a renderer is configured.
     OtherRenderer,
+    /// A renderer is configured but detached, waiting for a device: nothing
+    /// was changed, and the state can be restored once a device returns.
+    #[cfg(feature = "rdp")]
+    NoRenderDevice,
+    /// The bytes are not a state this build can restore in this session
+    /// ([`CartridgeSnapshot::from_bytes`]).
+    State(SnapshotError),
     /// The current renderer could not provide its continuation for recovery.
     #[cfg(feature = "rdp")]
     RendererContinuation(RenderError),
@@ -297,6 +404,16 @@ impl std::fmt::Display for RestoreError {
                 "the state was saved with the RDP renderer attached in one session and not the other",
             ),
             #[cfg(feature = "rdp")]
+            Self::NoRenderDevice => formatter.write_str(
+                "no video device to rebuild the renderer on; load the state once the video context returns",
+            ),
+            Self::State(SnapshotError::Incompatible) => formatter.write_str(
+                "the state is from another Pinch64 build, or names a cartridge, PIF ROM or Game Boy ROM this session does not hold",
+            ),
+            Self::State(SnapshotError::InvalidState) => {
+                formatter.write_str("the state is damaged or does not fit this session")
+            }
+            #[cfg(feature = "rdp")]
             Self::RendererContinuation(error) => {
                 write!(formatter, "could not capture the current renderer state ({error})")
             }
@@ -315,7 +432,14 @@ impl std::fmt::Display for RestoreError {
     }
 }
 
-impl std::error::Error for RestoreError {}
+impl std::error::Error for RestoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::State(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 /// The configured renderer is absent. Keep the last frame on the CPU and
 /// enough information to rebuild the unchanged machine's renderer, if it
@@ -938,6 +1062,8 @@ impl CartridgeSession {
 
     /// In-memory state for this session. `None` while RDP output is pending,
     /// after a render halt, or if the renderer cannot supply its continuation.
+    /// While the renderer is detached, the continuation kept for its rebuild
+    /// stands in for it.
     pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
         if self.machine.rdp_output_pending() || self.machine.rdp_output_deferred() {
             return None;
@@ -948,12 +1074,16 @@ impl CartridgeSession {
             return None;
         }
         #[cfg(feature = "rdp")]
-        let renderer = self
-            .renderer
-            .as_ref()
-            .map(|renderer| renderer.rdp().continuation())
-            .transpose()
-            .ok()?;
+        let renderer = match (&self.renderer, &self.renderer_recovery) {
+            (Some(renderer), _) => Some(renderer.rdp().continuation().ok()?),
+            // A cold boot while detached rebuilds a fresh renderer.
+            (None, Some(recovery)) => Some(
+                recovery
+                    .continuation
+                    .or_else(|| recovery.cold.then(Continuation::default))?,
+            ),
+            (None, None) => None,
+        };
         Some(CartridgeSnapshot {
             cartridge_sha256: self.cartridge_sha256(),
             hardware: self.hardware,
@@ -974,6 +1104,12 @@ impl CartridgeSession {
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
         #[cfg(feature = "rdp")]
         let device = self.render_device.clone();
+        // Detached, there is nothing to rebuild on: refuse before retiring
+        // anything, so the session and its recovery stay as they are.
+        #[cfg(feature = "rdp")]
+        if snapshot.rendered() && device.is_none() {
+            return Err(RestoreError::NoRenderDevice);
+        }
         self.restore_with(
             snapshot,
             #[cfg(feature = "rdp")]
@@ -1010,7 +1146,7 @@ impl CartridgeSession {
             let state = snapshot
                 .machine
                 .rdp_state()
-                .expect("rendered snapshots exclude pending submissions");
+                .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
             self.retire_renderer()?;
             match rebuild(self.renderer_rdram_bytes(), state, continuation) {
                 Ok(renderer) => {

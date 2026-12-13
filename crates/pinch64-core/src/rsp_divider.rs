@@ -18,7 +18,7 @@
 
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Divider {
     pending_high: Option<u16>,
     output_high: u16,

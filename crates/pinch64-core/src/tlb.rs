@@ -46,13 +46,13 @@ pub(crate) enum Translation {
     UnsupportedPageMask,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum LookupError {
     MultipleMatches,
     NoncontiguousMask,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Entry {
     hi: u64,
     lo: [u32; 2],
@@ -80,7 +80,7 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Tlb {
     index: u32,
     random: u8,

@@ -4,7 +4,7 @@ pub(crate) const PIF_ROM_BYTES: usize = 0x7c0;
 pub(crate) const RDRAM_ROW_BYTES: u32 = 0x800;
 
 /// A VR4300 virtual address in the CPU's 64-bit register representation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VirtualAddress(pub u64);
 
 impl VirtualAddress {
@@ -36,7 +36,7 @@ impl VirtualAddress {
 }
 
 /// A guest bus address. Host indexing requires a checked range conversion.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PhysicalAddress(pub u32);
 
 /// The guest-time coordinate: nominal CPU PClock ticks since reset.
@@ -45,7 +45,18 @@ pub struct PhysicalAddress(pub u32);
 /// memory stalls add ticks in which no instruction retires, so ticks can
 /// exceed retirements there; every other profile has one tick per
 /// retirement.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct GuestTime(u64);
 
 impl GuestTime {
@@ -66,7 +77,7 @@ impl GuestTime {
 }
 
 /// State retained between a branch and the retirement of its delay-slot instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DelaySlot {
     pub branch_pc: VirtualAddress,
     pub resume_pc: VirtualAddress,
@@ -83,7 +94,7 @@ pub struct ExceptionRegisters {
 }
 
 /// Explicit CPU fields at an instruction boundary. `pc` is the next instruction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CpuObservation {
     pub pc: VirtualAddress,
     pub time: GuestTime,
@@ -103,7 +114,7 @@ impl CpuObservation {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HiLo {
     pub(crate) hi: u64,
     pub(crate) lo: u64,

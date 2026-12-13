@@ -35,6 +35,9 @@ unsafe extern "C" {
     fn retro_unload_game();
     fn retro_run();
     fn retro_reset();
+    fn retro_serialize_size() -> usize;
+    fn retro_serialize(data: *mut c_void, size: usize) -> bool;
+    fn retro_unserialize(data: *const c_void, size: usize) -> bool;
     // pinch64-rdp's stand-in for a frontend's instance (native/shim.h).
     fn p64_rdp_test_instance_create(
         out: *mut *mut c_void,
@@ -1460,4 +1463,65 @@ mod v2 {
         assert_eq!(core.run(2), [Frame::Dupe; 2]);
         assert!(frontend().images.is_empty());
     }
+}
+
+/// Save a state into a buffer of the reported size.
+fn serialize() -> Vec<u8> {
+    // SAFETY: content is loaded; the buffer is writable for its size.
+    unsafe {
+        let mut state = vec![0; retro_serialize_size()];
+        assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+        state
+    }
+}
+
+fn unserialize(state: &[u8]) -> bool {
+    // SAFETY: content is loaded; the buffer is readable for its size.
+    unsafe { retro_unserialize(state.as_ptr().cast(), state.len()) }
+}
+
+#[test]
+fn a_state_rebuilds_the_renderer_on_the_frontend_device() {
+    let mut instance = Instance::new();
+    let core = Core::load(Some(1), true);
+    instance.negotiate();
+    context_reset();
+    core.run(4);
+    let state = serialize();
+    let expected = core.run(4);
+    assert!(
+        expected.contains(&Frame::Hardware(640, 240)),
+        "{expected:?}"
+    );
+    frontend().images.clear();
+
+    assert!(unserialize(&state));
+    assert_eq!(core.run(4), expected);
+    assert!(
+        !frontend().images.is_empty(),
+        "the rebuilt renderer presents"
+    );
+
+    // Without a context there is no device to rebuild on: the state is
+    // refused. A state saved meanwhile keeps the detached renderer's
+    // continuation, and the next context continues the session.
+    instance.destroy_context();
+    assert!(!unserialize(&state));
+    let detached = serialize();
+    instance.negotiate();
+    context_reset();
+    frontend().images.clear();
+    let continued = core.run(4);
+    assert!(
+        continued.contains(&Frame::Hardware(640, 240)),
+        "{continued:?}"
+    );
+    assert!(!frontend().images.is_empty());
+    assert!(unserialize(&detached));
+    assert_eq!(core.run(4), continued);
+    assert!(unserialize(&state));
+    assert_eq!(core.run(4), expected);
+
+    instance.destroy_context();
+    drop(core);
 }

@@ -35,7 +35,7 @@ impl Cop0Move {
 }
 
 /// COP0 register subset for the 32-bit kernel test profile.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Cop0 {
     pub(crate) bad_vaddr: VirtualAddress,
     pub(crate) status: u32,

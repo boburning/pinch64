@@ -489,6 +489,7 @@ unsafe extern "C" {
     fn retro_run();
     fn retro_reset();
     fn retro_serialize_size() -> usize;
+    fn retro_serialize(data: *mut c_void, size: usize) -> bool;
     fn retro_unserialize(data: *const c_void, size: usize) -> bool;
     fn retro_get_memory_data(id: c_uint) -> *mut c_void;
     fn retro_get_memory_size(id: c_uint) -> usize;
@@ -1722,7 +1723,7 @@ fn filling_counter() -> Vec<u8> {
 
 #[cfg(not(feature = "rdp"))]
 #[test]
-fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
+fn a_drawing_guest_halts_until_reset_even_after_a_state() {
     let mut core = Core::load(&filling_counter()).unwrap();
     // The guest counts, then submits RDP work; with no renderer it halts.
     core.run(RUNS);
@@ -1738,12 +1739,11 @@ fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
             .iter()
             .all(|&(w, h, black, _)| (w, h, black) == (320, 240, true))
     );
-    // SAFETY: content is loaded; the buffer is readable for its size.
-    unsafe {
-        assert_eq!(retro_serialize_size(), 0);
-        let state = [0u8; 64];
-        assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
-    }
+    // A state of the halted machine halts again where it stopped.
+    let state = serialize();
+    assert!(unserialize(&state));
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0, "a halted guest runs no further");
     core.reset();
     core.run(RUNS);
     assert_eq!(
@@ -1770,13 +1770,6 @@ fn a_drawing_guest_is_rendered_into_the_software_frame() {
     assert_eq!((width, height, black), (640, 240, false));
     let [b, g, r, _] = centre.to_le_bytes();
     assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0], "{centre:#010x}");
-    // States stay unavailable for cartridges.
-    // SAFETY: content is loaded; the buffer is readable for its size.
-    unsafe {
-        assert_eq!(retro_serialize_size(), 0);
-        let state = [0u8; 64];
-        assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
-    }
     // After a reset the guest counts again. The new boot repeats the
     // original presentation sequence, including any initial blank fields.
     FRAMES.lock().unwrap().clear();
@@ -1823,6 +1816,107 @@ fn declined_video_keeps_drawing_and_restores_the_rendered_frame() {
     assert_eq!((width, height, black), (640, 240, false));
     let [b, g, r, _] = centre.to_le_bytes();
     assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0], "{centre:#010x}");
+}
+
+/// Save a state into a buffer of the reported size.
+fn serialize() -> Vec<u8> {
+    // SAFETY: content is loaded; the buffer is writable for its size.
+    unsafe {
+        let mut state = vec![0xaa; retro_serialize_size()];
+        assert!(retro_serialize(state.as_mut_ptr().cast(), state.len()));
+        state
+    }
+}
+
+fn unserialize(state: &[u8]) -> bool {
+    // SAFETY: content is loaded; the buffer is readable for its size.
+    unsafe { retro_unserialize(state.as_ptr().cast(), state.len()) }
+}
+
+/// Each passed frame as `FRAMES` records it.
+type Frame = (c_uint, c_uint, bool, u32);
+
+/// The frames and audio of `runs` runs.
+fn record(core: &Core, runs: usize) -> (Vec<Frame>, Vec<[i16; 2]>) {
+    FRAMES.lock().unwrap().clear();
+    AUDIO.lock().unwrap().clear();
+    core.run(runs);
+    (
+        FRAMES.lock().unwrap().clone(),
+        AUDIO.lock().unwrap().clone(),
+    )
+}
+
+/// A cartridge state (#13) restores the machine, its save and, with `rdp`,
+/// the renderer: every restore of the same state plays and shows the same
+/// fields, also in a newly loaded core before its first run.
+#[test]
+fn a_cartridge_state_replays_the_same_fields_and_save() {
+    let rom = build(Parts {
+        count: true,
+        fill: cfg!(feature = "rdp"),
+        pak: false,
+        rumble: false,
+        ports: false,
+        audio: true,
+        replay: true,
+    });
+    let mut core = Core::load(&rom).unwrap();
+    // SAFETY: content is loaded.
+    let size = unsafe { retro_serialize_size() };
+    assert!(size > 4 << 20, "RDRAM alone is 4 MiB: {size}");
+    core.run(RUNS);
+    // Erased SRAM reads all ones, so the first boot counts to zero.
+    assert_eq!(core.first_word(), 0);
+    let state = serialize();
+    // libretro.h: the size stays fixed while the content is loaded, and the
+    // buffer is zero-padded past the state.
+    assert_eq!(unsafe { retro_serialize_size() }, size);
+    assert_eq!(*state.last().unwrap(), 0);
+    // SAFETY: as above; the buffer is one byte short.
+    assert!(!unsafe { retro_serialize(vec![0u8; size - 1].as_mut_ptr().cast(), size - 1) });
+
+    assert!(unserialize(&state));
+    let expected = record(&core, RUNS);
+    assert!(!expected.1.is_empty(), "the guest plays audio");
+    #[cfg(feature = "rdp")]
+    {
+        let &(width, height, black, centre) = expected.0.last().unwrap();
+        assert_eq!((width, height, black), (640, 240, false));
+        let [b, g, r, _] = centre.to_le_bytes();
+        assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0], "{centre:#010x}");
+    }
+
+    // A reset boots again and counts; the state brings the old save back.
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 1);
+    let mut damaged = state.clone();
+    damaged[size / 2] ^= 1;
+    assert!(!unserialize(&damaged));
+    assert!(!unserialize(&state[..size / 2]));
+    assert_eq!(core.first_word(), 1, "a refused state changes nothing");
+    assert!(unserialize(&state));
+    // Save memory is written only by runs, which frontends do not overlap
+    // with their reads.
+    assert_eq!(core.first_word(), 1);
+    assert_eq!(record(&core, RUNS), expected);
+    assert_eq!(core.first_word(), 0, "save memory follows the state");
+    assert_eq!(serialize().len(), size);
+
+    // Before the first run of a new load, the frontend's save file must not
+    // replace the restored machine.
+    drop(core);
+    let mut fresh = Core::load(&rom).unwrap();
+    fresh.set_first_word(41);
+    assert!(unserialize(&state));
+    assert_eq!(record(&fresh, RUNS), expected);
+    assert_eq!(fresh.first_word(), 0);
+
+    // Another cartridge refuses it.
+    drop(fresh);
+    let _other = Core::load(&counter()).unwrap();
+    assert!(!unserialize(&state));
 }
 
 #[test]

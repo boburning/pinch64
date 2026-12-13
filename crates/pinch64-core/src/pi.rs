@@ -173,7 +173,7 @@ fn next_buffer_capacity(dram: u32) -> u32 {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct DmaBuffer {
     fetched: u32,
     published: u32,
@@ -233,7 +233,7 @@ impl DmaBuffer {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum DmaKind {
     RomToRdram,
     SramToRdram,
@@ -260,7 +260,7 @@ impl DmaKind {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Dma {
     kind: DmaKind,
     remaining: u32,
@@ -280,7 +280,7 @@ impl Dma {
 }
 
 /// The device that receives a pending PI bus word store.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum PioTarget {
     /// Read-only ROM, or an unpopulated part of its aperture.
     Rom,
@@ -290,7 +290,7 @@ enum PioTarget {
     IsViewer(PhysicalAddress),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct PioWrite {
     target: PioTarget,
     word: u32,
@@ -307,7 +307,7 @@ pub(crate) struct CartridgeBus<'a> {
 }
 
 /// Cartridge PI registers and pending transfers.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Pi {
     domains: [u8; 8],
     dram: u32,

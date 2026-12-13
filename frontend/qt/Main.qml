@@ -1134,7 +1134,8 @@ ApplicationWindow {
 
     footer: Label {
         objectName: "playStatus"
-        visible: !window.home && !window.paused && (!window.fullscreen || window.primaryMissing || window.player.expansionConflict)
+        visible: !window.home && !window.paused
+                 && (!window.fullscreen || saveWarning.length > 0 || window.primaryMissing || window.player.expansionConflict)
         topPadding: 5
         bottomPadding: 5
         leftPadding: window.inset
