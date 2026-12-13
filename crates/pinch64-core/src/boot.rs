@@ -378,7 +378,7 @@ mod tests {
     use super::*;
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
 
-    const BOOT_JOYBUS_EXCHANGE: [u32; 17] = [
+    const BOOT_JOYBUS_EXCHANGE: [u32; 21] = [
         0x3c08_a480, // lui t0, $a480, SI
         0x3c09_bfc0, // lui t1, $bfc0, PIF
         0x340a_0200, // ori t2, zero, $200
@@ -395,6 +395,10 @@ mod tests {
         0x340a_0280, // ori t2, zero, $280
         0xad0a_0000, // sw t2, SI_DRAM_ADDR
         0xad0b_0004, // sw t3, RD64B
+        0,
+        0x8d0c_0018, // poll RD64B before examining the response
+        0x318c_0001,
+        0x1580_fffd,
         0,
     ];
 
@@ -1526,7 +1530,7 @@ mod tests {
     fn finish_polling_probe(machine: &mut Machine, words: usize) {
         let report = machine.run(RunRequest {
             stop_at: Some(VirtualAddress(IPL3_ENTRY.0 + words as u64 * 4)),
-            instruction_budget: 8_192,
+            instruction_budget: 65_536,
             event_at: None,
         });
         assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
