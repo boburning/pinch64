@@ -4,6 +4,8 @@ use super::tests::{complete_reply, issue_reply};
 use super::{ControllerState, GuestTime, RdramMap, Si};
 
 const TIMED_UPLOAD_DONE: u64 = 6_098;
+const BURST_TICKS: u64 = 384;
+const FIRST_BURST_TO_IRQ: u64 = 7 * BURST_TICKS;
 const PAD_SLOT: [u8; 8] = [0xff, 1, 4, 1, 0x31, 0x3a, 0x43, 0x4c];
 const UNUSED_SLOT: [u8; 8] = [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
 
@@ -43,16 +45,58 @@ fn padded_poll(ports: usize, connected: u8) -> ([u8; 33], [u8; 33]) {
     (request, reply)
 }
 
+fn complete_poll(si: &mut Si, ram: &mut [u8; 128], irq: u64, reply: &[u8]) -> u64 {
+    let at = GuestTime::from_ticks;
+    let layout = RdramMap::Linear(ram.len());
+    let first = si.next_due().unwrap();
+    assert_eq!(first, irq - FIRST_BURST_TO_IRQ);
+    let original_pif = si.pif;
+    let mut frame = [0; 64];
+    frame[..reply.len()].copy_from_slice(reply);
+    let mut expected_ram = *ram;
+    let mut cursor = 64;
+
+    for (index, bytes) in frame.as_chunks::<8>().0.iter().enumerate() {
+        let tick = first + index as u64 * BURST_TICKS;
+        let mut fingerprint = Vec::new();
+        si.encode_cartridge(&mut fingerprint);
+        assert!(fingerprint.ends_with(&[b'J', b'P', b'B', b'T', 0, index as u8]));
+        assert_eq!(si.next_due(), Some(tick));
+        assert!(!si.due(at(tick - 1)));
+        si.advance(at(tick - 1), ram, None, layout);
+        assert_eq!(si.read(0), Some(cursor));
+        assert_eq!(si.read(0x18), Some(1));
+        assert!(!si.interrupt_pending());
+        assert_eq!(*ram, expected_ram);
+        assert_eq!(si.pif, original_pif);
+
+        let offset = 64 + 8 * index;
+        let finished = tick == irq;
+        assert!(si.due(at(tick)));
+        si.advance(at(tick), ram, None, layout);
+        expected_ram[offset..offset + 8].copy_from_slice(bytes);
+        cursor = (offset + 8).min(120) as u32;
+        assert_eq!(si.read(0), Some(cursor));
+        assert_eq!(si.read(0x18), Some(if finished { 0x1000 } else { 1 }));
+        assert_eq!(si.interrupt_pending(), finished);
+        assert_eq!(*ram, expected_ram);
+        assert_eq!(si.pif, if finished { Some(frame) } else { original_pif });
+    }
+
+    assert_eq!(si.next_due(), None);
+    first
+}
+
 #[test]
-fn standard_poll_prefixes_complete_within_the_hardware_irq_brackets() {
+fn standard_poll_prefixes_publish_within_the_hardware_brackets() {
     // Accu64 #553–556 staged fresh padded polls after WR64B ACK. The model
     // uses an 800-tick gap for this comparison. Hardware brackets are Count.
     let read_at = TIMED_UPLOAD_DONE + 800;
-    for (index, (ticks, count_bounds)) in [
-        (86_600, 42_979..=43_554),
-        (111_000, 55_315..=55_728),
-        (135_200, 67_218..=67_869),
-        (159_600, 79_411..=80_023),
+    for (index, (ticks, first_bounds, irq_bounds, first_to_irq_bounds)) in [
+        (86_600, 41_817..=42_148, 42_979..=43_554, 1_052..=1_623),
+        (111_000, 53_957..=54_262, 55_315..=55_728, 1_079..=1_659),
+        (135_200, 66_061..=66_417, 67_218..=67_869, 1_044..=1_627),
+        (159_600, 78_251..=78_575, 79_411..=80_023, 1_069..=1_636),
     ]
     .into_iter()
     .enumerate()
@@ -60,10 +104,15 @@ fn standard_poll_prefixes_complete_within_the_hardware_irq_brackets() {
         let mut si = neutral_pads(0xf);
         let (request, reply) = padded_poll(index + 1, 0xf);
         let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
-        let due = si.next_due().unwrap();
-        assert!(count_bounds.contains(&((due - read_at) / 2)));
-        complete_reply(&mut si, &mut ram, read_at + ticks, &reply);
-        assert_eq!(si.next_due(), None);
+        let first = complete_poll(&mut si, &mut ram, read_at + ticks, &reply);
+        let irq = first + FIRST_BURST_TO_IRQ;
+        assert!(first_bounds.contains(&((first - read_at) / 2)));
+        assert!(irq_bounds.contains(&((irq - read_at) / 2)));
+        assert!(first_to_irq_bounds.contains(&((irq - first) / 2)));
+        if index == 0 {
+            // The original #553 endpoint run also brackets first data to MI.SI.
+            assert!((1_063..=1_628).contains(&((irq - first) / 2)));
+        }
     }
 }
 
@@ -87,12 +136,12 @@ fn near_immediate_polls_use_the_number_of_addressed_responders() {
             let mut si = neutral_pads(connected);
             let (request, reply) = padded_poll(ports, connected);
             let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
-            let due = si.next_due().unwrap();
+            let first = complete_poll(&mut si, &mut ram, read_at + ticks, &reply);
+            let irq = first + FIRST_BURST_TO_IRQ;
             assert!(
-                count_bounds.contains(&((due - read_at) / 2)),
+                count_bounds.contains(&((irq - read_at) / 2)),
                 "addressed ports {ports}, connected mask {connected:#06b}"
             );
-            complete_reply(&mut si, &mut ram, read_at + ticks, &reply);
         }
     }
 }
@@ -105,10 +154,9 @@ fn settled_four_port_poll_uses_only_the_service_interval() {
     let mut si = neutral_pads(0xf);
     let (request, reply) = padded_poll(4, 0xf);
     let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
-    let due = si.next_due().unwrap();
-    assert!((55_958..=56_086).contains(&((due - read_at) / 2)));
-    complete_reply(&mut si, &mut ram, read_at + 112_000, &reply);
-    assert_eq!(si.next_due(), None);
+    let first = complete_poll(&mut si, &mut ram, read_at + 112_000, &reply);
+    let irq = first + FIRST_BURST_TO_IRQ;
+    assert!((55_958..=56_086).contains(&((irq - read_at) / 2)));
 }
 
 #[test]
@@ -134,31 +182,29 @@ fn repeat_poll_samples_again_without_restarting_preparation() {
     assert_eq!(si.last_sample(), Some(at(read_at)));
     assert!(si.set_cartridge_controller(0, Some(later)));
     assert_eq!(&si.pif.unwrap()[..request.len()], &request);
-    complete_reply(
+    complete_poll(
         &mut si,
         &mut ram,
         first_due,
         &[1, 4, 1, 0x80, 0x40, 0xfb, 6, 0xfe],
     );
-    assert_eq!(&si.pif.unwrap()[..], &ram[64..]);
-
     let layout = RdramMap::Linear(ram.len());
     assert!(si.write(0x18, 0, at(first_due + 1), &ram, layout, true));
     assert_eq!(si.read(0x18), Some(0));
     assert!(!si.interrupt_pending());
+    assert_eq!(si.read(0), Some(120));
     ram[64..].fill(0xa5);
     let read_again_at = first_due + 2;
     assert!(si.write(0, 64, at(read_again_at), &ram, layout, true));
     assert!(si.write(4, 0x7c0, at(read_again_at), &ram, layout, true));
     assert_eq!(si.last_sample(), Some(at(read_again_at)));
     assert!(si.set_cartridge_controller(0, Some(input)));
-    complete_reply(
+    complete_poll(
         &mut si,
         &mut ram,
         read_again_at + 39_000,
         &[1, 4, 1, 0, 0x20, 7, 0xf8, 0xfe],
     );
-    assert_eq!(si.next_due(), None);
 }
 
 #[test]
@@ -170,7 +216,69 @@ fn skipped_second_handshake_keeps_first_port_preparation() {
     let mut ram = issue_reply(&mut si, &request, 0, 6100, true);
     let mut reply = request;
     reply[3..7].fill(0);
-    complete_reply(&mut si, &mut ram, 93_498, &reply);
+    complete_poll(&mut si, &mut ram, 93_498, &reply);
+}
+
+#[test]
+fn cloned_poll_catches_up_without_replaying_published_bursts() {
+    let at = GuestTime::from_ticks;
+    let read_at = TIMED_UPLOAD_DONE + 800;
+    let irq = read_at + 159_600;
+    let first = irq - FIRST_BURST_TO_IRQ;
+    let mut si = neutral_pads(0xf);
+    let (request, reply) = padded_poll(4, 0xf);
+    let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
+    let layout = RdramMap::Linear(ram.len());
+    let original_pif = si.pif;
+    let mut frame = [0; 64];
+    frame[..reply.len()].copy_from_slice(&reply);
+
+    si.advance(at(first), &mut ram, None, layout);
+    si.advance(at(first + BURST_TICKS), &mut ram, None, layout);
+    assert_eq!(&ram[64..80], &frame[..16]);
+    assert_eq!(&ram[80..], &[0xa5; 48]);
+    assert_eq!(si.read(0), Some(80));
+    assert_eq!(si.next_due(), Some(first + 2 * BURST_TICKS));
+
+    // CPU stores to both published bursts must survive continuation.
+    ram[64..72].fill(0x6c);
+    ram[79] = 0xd0;
+    let mut expected_ram = ram;
+    expected_ram[80..].copy_from_slice(&frame[16..]);
+    let mut jumped = si.clone();
+    let mut jumped_ram = ram;
+
+    for index in 2..8 {
+        let tick = first + index * BURST_TICKS;
+        let mut fingerprint = Vec::new();
+        si.encode_cartridge(&mut fingerprint);
+        assert!(fingerprint.ends_with(&[b'J', b'P', b'B', b'T', 0, index as u8]));
+        assert_eq!(si.next_due(), Some(tick));
+        si.advance(at(tick), &mut ram, None, layout);
+    }
+
+    jumped.advance(at(first + 4 * BURST_TICKS), &mut jumped_ram, None, layout);
+    assert_eq!(&jumped_ram[..104], &expected_ram[..104]);
+    assert_eq!(&jumped_ram[104..], &[0xa5; 24]);
+    assert_eq!(jumped.read(0), Some(104));
+    assert_eq!(jumped.read(0x18), Some(1));
+    assert!(!jumped.interrupt_pending());
+    assert_eq!(jumped.pif, original_pif);
+    assert_eq!(jumped.next_due(), Some(first + 5 * BURST_TICKS));
+    jumped.advance(at(irq + 1), &mut jumped_ram, None, layout);
+
+    for (finished, bytes) in [(&mut si, ram), (&mut jumped, jumped_ram)] {
+        assert_eq!(bytes, expected_ram);
+        assert_eq!(finished.pif, Some(frame));
+        assert_eq!(finished.read(0), Some(120));
+        assert_eq!(finished.read(0x18), Some(0x1000));
+        assert!(finished.interrupt_pending());
+        assert_eq!(finished.next_due(), None);
+        assert!(finished.write(0x18, 0, at(irq + 2), &bytes, layout, true));
+        assert_eq!(finished.read(0), Some(120));
+        assert_eq!(finished.read(0x18), Some(0));
+        assert!(!finished.interrupt_pending());
+    }
 }
 
 #[test]
