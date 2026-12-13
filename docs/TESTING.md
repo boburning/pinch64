@@ -528,7 +528,9 @@ lines are not included. The command also prints the machine state digest.
 
 To locate the first request that differs from a desktop recording, add
 `--replay-trace` to the matching headless replay. Use the same cartridge,
-starting media, input script, renderer and request count. For a 30-request
+starting media, input script, renderer, Vulkan device and request count.
+Headless stops at the first halt. If the desktop kept recording halted
+requests, compare only through that first halt. For a 30-request
 recording with no accessories and 4 MiB, for example:
 
 ```sh
