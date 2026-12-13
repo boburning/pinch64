@@ -235,9 +235,11 @@ impl Renderer {
         state: RdpStateRecord<'_>,
         continuation: Continuation,
     ) -> Result<Self, RenderError> {
+        // The session changes devices only while it has no renderer.
+        let retired = retired.filter(|previous| {
+            previous.device.same_as(device) && previous.rdram_bytes() == rdram_bytes
+        });
         let mut renderer = if let Some(previous) = retired {
-            debug_assert!(previous.device.same_as(device));
-            debug_assert_eq!(previous.rdram_bytes(), rdram_bytes);
             // A frontend may still draw the image delivered last, which the
             // rebuilt device keeps.
             let delivered = previous.delivered;

@@ -3572,8 +3572,11 @@ renderer keeps its Vulkan device, and so its compiled pipelines, after
 draining all work, destroying the processor and clearing its RDRAM
 allocation. On a frontend's device the images the frontend may still draw
 stay alive through the replacement, and the drain holds the frontend's queue
-lock; the existing image and queue lifetime rules otherwise apply. Pending
-output or a renderer halt excludes reuse. Recovery builds from scratch.
+lock; an undelivered scanout is discarded, and the next field start makes a
+new one. The existing image and queue lifetime rules otherwise apply. Pending
+output or a renderer halt excludes reuse. A failed rebuild destroys the old
+renderer, so on a frontend's device only images the adapter retained stay
+valid; recovery builds from scratch.
 Without a renderer, a guest
 submission that reaches RDRAM halts with the core's unsupported-access exit.
 `cargo test -p pinch64-host

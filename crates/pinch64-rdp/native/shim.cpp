@@ -587,6 +587,7 @@ extern "C" int p64_rdp_rebuild(p64_rdp *rdp, void *rdram, size_t rdram_size, siz
 			idle = table.vkDeviceWaitIdle(rdp->device.get_device());
 		else
 		{
+			// vkDeviceWaitIdle does not throw, so the unlock always runs.
 			rdp->frontend->lock(rdp->frontend->lock_handle);
 			idle = table.vkDeviceWaitIdle(rdp->device.get_device());
 			rdp->frontend->unlock(rdp->frontend->lock_handle);

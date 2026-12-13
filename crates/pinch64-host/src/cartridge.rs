@@ -523,7 +523,9 @@ pub struct CartridgeSession {
     render_device: Option<RdpDevice>,
     /// A replaced renderer on a frontend's device, kept until an image of
     /// its replacement is delivered: until then the frontend may draw the
-    /// replaced renderer's last image again.
+    /// replaced renderer's last image again. A healthy renderer is rebuilt
+    /// in place instead, keeping that image; if that rebuild fails, only
+    /// images taken with [`Self::retain_delivered_image`] stay valid.
     #[cfg(feature = "rdp")]
     retired_renderer: Option<Renderer>,
 }
@@ -1294,8 +1296,8 @@ impl CartridgeSession {
             cold: false,
         });
         // A healthy renderer keeps its device, and its compiled pipelines,
-        // for the rebuild. On a frontend's device the rebuild also keeps the
-        // images the frontend may still draw.
+        // for a restore's rebuild (a detach drops it). On a frontend's device
+        // the rebuild also keeps the images the frontend may still draw.
         if continuation.is_some() {
             return Ok(self.renderer.take());
         }
@@ -1443,7 +1445,9 @@ impl CartridgeSession {
     }
 
     /// Hand the latest field start's image to the frontend. It stays valid,
-    /// for the frontend to draw again, until the next delivery or a detach.
+    /// for the frontend to draw again, until the next delivery or a detach,
+    /// or until a failed restore: an adapter that may draw it after one
+    /// keeps it with [`Self::retain_delivered_image`].
     /// Delivery releases a renderer this one replaced, with its last image.
     pub fn deliver_image(&mut self) -> Option<ScanoutImage> {
         let image = self.renderer.as_mut()?.deliver_image()?;

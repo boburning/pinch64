@@ -66,8 +66,9 @@ int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_
 // compiled pipelines survive. The caller must own the handle exclusively and
 // have no active host access. On an owned device no scanout image may be
 // delivered or retained. On a frontend device, images the frontend may still
-// draw stay alive until the next delivery, and the frontend's queue lock must
-// be installed. After any error, only p64_rdp_destroy may follow.
+// draw stay alive until the next delivery (after an error, until destroy),
+// and the frontend's queue lock must be installed. After any error, only
+// p64_rdp_destroy may follow.
 int p64_rdp_rebuild(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
                     size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
                     struct p64_rdp_device_info *info);

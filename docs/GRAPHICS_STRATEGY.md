@@ -101,7 +101,8 @@ capture a stable reproducible intersection and aid measurement. The shipping
 decision depends on runtime capabilities, device/driver evidence and the
 frontend contract. Cartridge cold boot, including the interim
 libretro reset, retires the old standalone Vulkan instance. Snapshot restore
-retains a healthy renderer's device, standalone or negotiated, across command
+retains a healthy renderer's Granite device and its pipelines, standalone or
+negotiated, across command
 processor replacement as described in [Architecture](ARCHITECTURE.md).
 Standalone renderers use per-instance Vulkan dispatch. The scoped loader in
 #8 reproduced cross-instance format lookup and teardown on the old path and

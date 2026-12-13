@@ -656,8 +656,10 @@ impl Rdp {
 
     /// Replace the command processor with the initial memory and state of a
     /// fresh renderer, keeping the Vulkan device and its compiled pipelines.
-    /// On a frontend device, images already delivered (and retained) stay
-    /// valid; an undelivered scanout is discarded.
+    /// On a frontend device, images already delivered stay valid and an
+    /// undelivered scanout is discarded; an owned device refuses a rebuild
+    /// with an undelivered scanout. After an error the renderer is destroyed
+    /// and only images taken with [`Self::retain_delivered_image`] remain.
     pub fn rebuild(mut self) -> Result<Self, RdpError> {
         let owned = self.frontend.is_none();
         // Retained frontend images share the allocation, which stays put.
@@ -1385,14 +1387,20 @@ mod frontend_device_tests {
         for tag in [0x51, 0xac] {
             draw_and_show(&mut rdp);
             // A frontend may still draw the image delivered last, and a
-            // newer undelivered one is discarded.
-            let held = device.is_frontend().then(|| {
+            // newer undelivered one is discarded. The first round keeps a
+            // retained reference; the second leaves the image to the
+            // renderer alone and also has an earlier image retiring.
+            let delivered = device.is_frontend().then(|| {
+                if tag == 0xac {
+                    rdp.scanout_image().unwrap().unwrap();
+                    rdp.deliver_image().unwrap();
+                }
                 let image = rdp.scanout_image().unwrap().unwrap();
                 rdp.deliver_image().unwrap();
                 let mut held = rdp.retain_delivered_image().unwrap();
                 let texels = TestFrontend::read_retained_image(&mut held, &image);
                 rdp.scanout_image().unwrap().unwrap();
-                (held, image, texels)
+                ((tag == 0x51).then_some(held), image, texels)
             });
             assert!(!rdp.scanout().unwrap().rgba.is_empty());
             assert_ne!(rdp.continuation().unwrap().to_words(), initial);
@@ -1409,8 +1417,13 @@ mod frontend_device_tests {
             rdp.write_hidden_rdram(0, &[0; 32]).unwrap();
 
             rdp = rdp.rebuild().unwrap();
-            if let Some((mut held, image, texels)) = held {
-                assert!(TestFrontend::read_retained_image(&mut held, &image) == texels);
+            if let Some((held, image, texels)) = delivered {
+                if let Some(mut held) = held {
+                    assert!(TestFrontend::read_retained_image(&mut held, &image) == texels);
+                }
+                // The renderer itself kept the delivered image.
+                let mut again = rdp.retain_delivered_image().expect("rebuild keeps it");
+                assert!(TestFrontend::read_retained_image(&mut again, &image) == texels);
                 assert_eq!(rdp.deliver_image(), None, "the undelivered scanout is gone");
             }
             assert_eq!(rdp.continuation().unwrap().to_words(), initial);
