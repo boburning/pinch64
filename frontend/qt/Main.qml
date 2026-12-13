@@ -971,7 +971,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 visible: window.player.requestedPaks.some(pak => pak !== PlayerModel.NoPak)
-                                text: qsTr("Each port starts with its matching card when a Controller Pak is selected. Move cards from Pause. Vibration needs a compatible gamepad.")
+                                text: qsTr("Each port starts with its matching card when a Controller Pak is selected. To move cards before play, choose Open paused, then Paks. Vibration needs a compatible gamepad.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -1039,7 +1039,7 @@ ApplicationWindow {
                                     id: openPausedButton
                                     objectName: "openPausedButton"
                                     text: qsTr("Open paused…")
-                                    Accessible.description: qsTr("Copy saves before the game can change them.")
+                                    Accessible.description: qsTr("Copy saves or change Paks before the game starts.")
                                     enabled: window.canOpen
                                     onClicked: gamePicker.choose(true)
                                 }

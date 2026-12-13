@@ -392,6 +392,13 @@ profile. The player requires regular files for cartridge saves, cards and
 their locks, so a link cannot redirect a write to other progress. The progress
 panel shows when the card is attached.
 
+To start a game with a recovered card on a different port, choose
+**Game setup → Open paused…**, then **Paks…**. For example, if an import
+created card 2 and the game checks controller 1 at startup, remove card 2
+from its current port if mounted. Remove any Pak from controller 1 and
+insert card 2 there. Check the card number before you resume. The game
+has yet to run, so you can make all these changes in one pause.
+
 To change a Pak during play, open **Paks…** in Pause. Remove the current
 Pak, resume so the game can see the empty slot, then pause again to insert
 the next one. Choose any free card by number. For example, removing card 1
