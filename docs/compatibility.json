@@ -160,6 +160,25 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7655731259"
           ]
+        },
+        {
+          "id": "jam-recovery-choice",
+          "origin": "project",
+          "build": "4dde1095ef03ae1115a1bcd6c88c1f00daa0d60c",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. The 1889-request 64Beats replay from erased EEPROM produced the same 512 bytes as jam-64beats. Each choice started from a fresh copy.",
+          "scenario": "Try both recovery choices on separate cold launches and restart again with the save exported after choosing No.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The default Yes choice led to a guest invalid read in the minigame restore path. The exception screen appeared at request 990. No reached the title screen, but the prompt returned on the next launch by request 970. Neither choice changed the save.",
+          "limits": "Pinch64 continued running through the guest exception. No physical EEPROM comparison or recovery of an actual interrupted match.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7670787430"
+          ],
+          "compared_with": "jam-restart"
         }
       ]
     },
