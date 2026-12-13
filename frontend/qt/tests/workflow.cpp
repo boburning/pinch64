@@ -148,6 +148,7 @@ private slots:
     void openPausedAndCopySaves();
     void restartGame();
     void endDuringCartridgeSave();
+    void rejectedEepromWrite();
     void closeWithExternallyEditedProgress_data();
     void closeWithExternallyEditedProgress();
     void copyAndEndAfterFailedReturn();
@@ -2309,6 +2310,140 @@ void Workflow::endDuringCartridgeSave()
     QTRY_VERIFY(window->isVisible() && visibleFocus(open));
     QVERIFY(save.open(QIODevice::ReadOnly));
     QCOMPARE(save.readAll(), committed);
+}
+
+void Workflow::rejectedEepromWrite()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("playback.raw"))));
+
+    // The compatibility IPL3 loads the payload at RDRAM 0x400. As in the
+    // headless contention test, exchange two writes and a read before the
+    // first write finishes programming, then idle while it commits.
+    constexpr qsizetype headerBytes = 0x1000;
+    constexpr quint32 segment = 0x400;
+    constexpr quint32 firstWrite = 0xb00;
+    constexpr quint32 secondWrite = firstWrite + 64;
+    constexpr quint32 read = secondWrite + 64;
+    constexpr quint32 reply = read + 64;
+    constexpr quint32 payloadBytes = reply + 64 - segment;
+    QList<quint32> program{
+        0x3c08a480, // t0 = SI registers
+        0x3c0a1fc0,
+        0x354a07c0, // t2 = PIF RAM
+    };
+    const QList<quint32> waitForSi{
+        0x8d090018, // poll SI busy bits
+        0x31290003,
+        0x1520fffd,
+        0,
+        0xad000018, // acknowledge SI
+    };
+    for (const auto frame : {firstWrite, secondWrite, read}) {
+        program.append({0x34090000 | frame, 0xad090000, 0xad0a0010}); // WR64B
+        program.append(waitForSi);
+        program.append({0x34090000 | reply, 0xad090000, 0xad0a0004}); // RD64B
+        program.append(waitForSi);
+    }
+    program.append({0x1000ffff, 0}); // beq zero, zero, self
+
+    QFile fixture(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    QByteArray rom = fixture.read(headerBytes);
+    QCOMPARE(rom.size(), headerBytes);
+    QCOMPARE(rom.mid(0x3c, 4), QByteArray("EDE\x30"));
+    rom[0x3f] = '\x10'; // libdragon's header for 4 Kbit EEPROM
+    rom.append(QByteArray(payloadBytes, '\0'));
+    qToBigEndian<quint32>(payloadBytes, rom.data() + 0x10);
+    qToBigEndian<quint32>(program.constData(), program.size(), rom.data() + headerBytes);
+
+    // Each frame skips the four controller channels before the EEPROM.
+    const auto data = QByteArray::fromHex("8129a346ace07b12");
+    QByteArray writeFrame(64, '\0');
+    writeFrame.replace(4, 3, "\x0a\x01\x05"); // ten transmit bytes, one receive byte, write
+    writeFrame.replace(8, data.size(), data);
+    writeFrame[17] = '\xfe';
+    writeFrame[63] = 1;
+    rom.replace(headerBytes + firstWrite - segment, 64, writeFrame);
+    writeFrame[7] = 1; // The second write targets a different block.
+    rom.replace(headerBytes + secondWrite - segment, 64, writeFrame);
+    QByteArray readFrame(64, '\0');
+    readFrame.replace(4, 3, "\x02\x08\x04"); // two transmit bytes, eight receive bytes, read
+    readFrame[16] = '\xfe';
+    readFrame[63] = 1;
+    rom.replace(headerBytes + read - segment, 64, readFrame);
+
+    QFile cartridge(profile.filePath(QStringLiteral("eeprom-contention.z64")));
+    QVERIFY(cartridge.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(cartridge.write(rom), rom.size());
+    cartridge.close();
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto *warning = item(window, "eepromWriteWarning");
+    QVERIFY(warning);
+
+    const auto diagnostic = [&] {
+        return QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+    };
+    const auto activity = [](const QJsonObject &report) {
+        return report.value("session").toObject().value("eeprom_activity").toObject();
+    };
+    player.openPaused(QUrl::fromLocalFile(cartridge.fileName()));
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+    QVERIFY(!player.eepromWriteRejected() && !warning->isVisible());
+    const auto initial = activity(diagnostic());
+    QCOMPARE(initial.value("writes_accepted").toInteger(-1), 0);
+    QCOMPARE(initial.value("writes_busy").toInteger(-1), 0);
+    QCOMPARE(initial.value("reads_busy").toInteger(-1), 0);
+
+    player.resume();
+    QTRY_VERIFY_WITH_TIMEOUT(player.eepromWriteRejected(), 15000);
+    // A blank VI can complete requests without delivering a video field.
+    // Allow over 6 ms of guest time for the accepted block to commit.
+    const auto rejectedAt = player.guestTicks();
+    QTRY_VERIFY_WITH_TIMEOUT(player.guestTicks() >= rejectedAt + 1000000, 15000);
+    QVERIFY(!warning->isVisible());
+    player.pause();
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QTRY_VERIFY(warning->isVisible());
+    QVERIFY(player.eepromWriteRejected());
+    QVERIFY(!player.saveProgramming() && !player.saveBlocked() && !player.saveConflict());
+    QVERIFY(!player.returnFailed() && player.problem().isEmpty());
+    const auto report = diagnostic();
+    QCOMPARE(report.value("outcome").toString(), QStringLiteral("observed"));
+    QVERIFY(!report.value("session").toObject().contains("save_failures"));
+    const auto counts = activity(report);
+    QCOMPARE(counts.value("writes_accepted").toInteger(-1), 1);
+    QCOMPARE(counts.value("writes_busy").toInteger(-1), 1);
+    QCOMPARE(counts.value("reads_busy").toInteger(-1), 1);
+
+    press(item(window, "returnButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!player.eepromWriteRejected() && !warning->isVisible());
+    QVERIFY(!diagnostic().value("session").toObject().contains("eeprom_activity"));
+    const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256).toHex();
+    QFile save(profile.filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest))));
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    QCOMPARE(save.readAll(), data + QByteArray(512 - data.size(), '\xff'));
+
+    player.openPaused(QUrl::fromLocalFile(fixture.fileName()));
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+    QVERIFY(!player.eepromWriteRejected() && !warning->isVisible());
+    QVERIFY(!diagnostic().value("session").toObject().contains("eeprom_activity"));
+    player.endSession();
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
 }
 
 void Workflow::closeWithExternallyEditedProgress_data()
