@@ -2726,6 +2726,7 @@ impl Machine {
         Ok(bytes)
     }
 
+    #[inline(always)]
     fn read_ram_bytes(
         &mut self,
         address: VirtualAddress,
@@ -2837,6 +2838,7 @@ impl Machine {
         }
     }
 
+    #[inline(always)]
     fn write_ram_bytes(
         &mut self,
         address: VirtualAddress,
