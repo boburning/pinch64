@@ -458,15 +458,20 @@ impl Si {
         true
     }
 
+    pub(crate) fn pak_bus_idle(&self) -> bool {
+        matches!(&self.joybus, Joybus::Cartridge(_)) && !self.bus_busy()
+    }
+
     pub(crate) fn change_pak(
         &mut self,
         port: usize,
         change: PakChange<'_>,
     ) -> Result<Option<Box<[u8; CONTROLLER_PAK_BYTES]>>, PakChangeError> {
+        let busy = self.bus_busy();
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             return Err(PakChangeError::Unavailable);
         };
-        if self.pending.is_some() || cartridge.word_write.is_some() {
+        if busy {
             return Err(PakChangeError::Busy);
         }
         let slot = match port {
@@ -752,6 +757,10 @@ impl Si {
 
     fn word_write_pending(&self) -> bool {
         matches!(&self.joybus, Joybus::Cartridge(cartridge) if cartridge.word_write.is_some())
+    }
+
+    fn bus_busy(&self) -> bool {
+        self.pending.is_some() || self.word_write_pending()
     }
 
     pub(crate) fn read(&self, register: u32) -> Option<u32> {
@@ -1619,6 +1628,7 @@ mod tests {
         use super::{PIF_RAM_ADDRESS, PakChange, PakChangeError};
         use crate::PhysicalAddress;
         let mut si = Si::cartridge(None);
+        assert!(si.pak_bus_idle());
         si.change_pak(0, PakChange::InsertRumble).unwrap();
         let mut ram = vec![0; 128];
         let layout = RdramMap::Linear(ram.len());
@@ -1633,6 +1643,7 @@ mod tests {
                 state
             };
             let before = encode(si);
+            assert!(!si.pak_bus_idle());
             assert_eq!(
                 si.change_pak(0, PakChange::Remove),
                 Err(PakChangeError::Busy)
@@ -1641,19 +1652,26 @@ mod tests {
                 si.change_pak(3, PakChange::InsertRumble),
                 Err(PakChangeError::Busy)
             );
+            assert_eq!(
+                si.change_pak(4, PakChange::Remove),
+                Err(PakChangeError::Busy)
+            );
             assert_eq!(encode(si), before);
         };
         assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, false));
         busy(&mut si);
         si.advance(at(2), &mut ram, None, layout);
+        assert!(si.pak_bus_idle());
         assert!(si.write(0, 64, at(3), &ram, layout, false));
         assert!(si.write(4, 0x7c0, at(4), &ram, layout, false));
         busy(&mut si);
         si.advance(at(6), &mut ram, None, layout);
+        assert!(si.pak_bus_idle());
         assert_eq!(&ram[67..70], &[5, 0, 3]);
         assert!(si.write_pif_word(PhysicalAddress(PIF_RAM_ADDRESS), 0, at(7), false));
         busy(&mut si);
         si.advance(at(9), &mut ram, None, layout);
+        assert!(si.pak_bus_idle());
         assert_eq!(si.change_pak(0, PakChange::Remove), Ok(None));
         assert_eq!(si.rumble_motor(), None);
     }
@@ -1661,6 +1679,13 @@ mod tests {
     #[test]
     fn standard_changes_never_replace_an_occupied_slot_or_a_transfer_pak() {
         use super::{Accessory, CONTROLLER_PAK_BYTES, PakChange, PakChangeError};
+        let mut diagnostic = Si::default();
+        assert!(!diagnostic.pak_bus_idle());
+        assert_eq!(
+            diagnostic.change_pak(4, PakChange::Remove),
+            Err(PakChangeError::Unavailable)
+        );
+
         let mut si = Si::cartridge(None);
         assert_eq!(
             si.change_pak(4, PakChange::Remove),
