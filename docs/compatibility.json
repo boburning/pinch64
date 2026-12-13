@@ -179,6 +179,44 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7670787430"
           ],
           "compared_with": "jam-restart"
+        },
+        {
+          "id": "jam-restart-timed",
+          "origin": "project",
+          "build": "bb3954da855b8641edbe5864ddf2013f0ba2f818",
+          "host": "WSL2 Ubuntu 24.04.5 x86-64, Rust 1.100.1 release, Ryzen 7 5700X, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased 4 Kibit EEPROM, default timed writes. Port 1 connected, other ports empty, no Paks. Restart from a copy of the exported save.",
+          "scenario": "Use the 64Beats save in a fresh process. Press A during the recovery window and check for a normal restart by request 1280.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The 1889-request playthrough reached P1 score 163. One write was accepted and two were busy. The cold launch showed a guest invalid read at PC 800201C0 during minigame restoration. Opening the same file with buffering reproduced the exception.",
+          "limits": "The test used the default Yes recovery choice. Pinch64 kept running. No physical EEPROM comparison.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680745913"
+          ],
+          "compared_with": "jam-recovery-choice"
+        },
+        {
+          "id": "jam-restart-buffered",
+          "origin": "project",
+          "build": "bb3954da855b8641edbe5864ddf2013f0ba2f818",
+          "host": "WSL2 Ubuntu 24.04.5 x86-64, Rust 1.100.1 release, Ryzen 7 5700X, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased 4 Kibit EEPROM, opt-in buffered writes. Port 1 connected, other ports empty, no Paks. Restart from a copy of the exported save.",
+          "scenario": "Repeat the same 64Beats and cold-start inputs. On another cold launch, use Start and A to reach player selection.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "All three writes completed. The first run matched timed video and audio. The cold launch played the intro, including when the file was read with timed writes. The separate launch reached the join screen at request 1189 and matched every field of the fresh boot through that point. Neither restart changed the file.",
+          "limits": "Requires explicit buffering when writing the save. No recovery of a real interrupted match or qualification of flashcart timing.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680745913"
+          ],
+          "compared_with": "jam-restart-timed"
         }
       ]
     },
@@ -359,6 +397,44 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7673791438"
           ],
           "compared_with": "strikers-highpri-timeout"
+        },
+        {
+          "id": "strikers-restart-timed",
+          "origin": "project",
+          "build": "bb3954da855b8641edbe5864ddf2013f0ba2f818",
+          "host": "WSL2 Ubuntu 24.04.5 x86-64, Rust 1.100.1 release, Ryzen 7 5700X, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased 4 Kibit EEPROM, default timed writes. Port 1 connected, other ports empty, no Paks. Restart from a copy of the exported save.",
+          "scenario": "Set Duration to three minutes, save and exit at request 1207. Reopen Options in a fresh process at request 1049.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "Of 76 writes, 12 were accepted and 64 were busy. Options showed two minutes after restart. Reopening the same save with buffering still showed two minutes. Neither restart changed the file.",
+          "limits": "This tests the Duration setting only. No physical cartridge comparison.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680745913"
+          ],
+          "compared_with": "strikers-restart-prepared"
+        },
+        {
+          "id": "strikers-restart-buffered",
+          "origin": "project",
+          "build": "bb3954da855b8641edbe5864ddf2013f0ba2f818",
+          "host": "WSL2 Ubuntu 24.04.5 x86-64, Rust 1.100.1 release, Ryzen 7 5700X, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased 4 Kibit EEPROM, opt-in buffered writes. Port 1 connected, other ports empty, no Paks. Restart from a copy of the exported save.",
+          "scenario": "Repeat the Duration change, Save and cold Options check with the same inputs.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "All 76 writes completed. The first run matched timed video and audio. Options showed three minutes after restart, including when the exported save was read with timed writes. Both restarts left the 512 bytes unchanged.",
+          "limits": "Requires explicit buffering when writing the save. Other options and physical flashcart timing remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680745913"
+          ],
+          "compared_with": "strikers-restart-timed"
         }
       ]
     },
@@ -779,6 +855,43 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7670031519"
           ],
           "compared_with": "juicin-ntsc-ranked"
+        },
+        {
+          "id": "juicin-ntsc-qt-ranked-timed",
+          "origin": "project",
+          "build": "1eb89377a4ff29b870965206f18fe5e86ea89346",
+          "host": "Debian 13 Linux x86-64, Xeon 8573C, Rust 1.100.1 release, Mesa 25.0.7 llvmpipe Vulkan, XCB under Xvfb, PulseAudio null sink",
+          "adapter": "Qt 6.12.1 PlayerModel",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Erased EEPROM, port 1 connected, no Paks. Open paused with default timed programming.",
+          "scenario": "Try to rank the first score with paced keyboard input. Compare the Huge Gains table at field 6181 with Copy saves and the active file. Reopen in a fresh process for 401 fields and copy again.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game showed 300 below ten ranked entries of 4294967295. The score did not rank. Both verified copies and the reopened save contained the same ten entries with a valid checksum of 0xAF. The cartridge rejected 58 writes while busy.",
+          "limits": "Synthetic input and frame readback. No physical controller, display or cartridge timing qualification. Keep a separate backup before playing.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680649474"
+          ]
+        },
+        {
+          "id": "juicin-ntsc-qt-ranked-buffered",
+          "origin": "project",
+          "build": "1eb89377a4ff29b870965206f18fe5e86ea89346",
+          "host": "Debian 13 Linux x86-64, Xeon 8573C, Rust 1.100.1 release, Mesa 25.0.7 llvmpipe Vulkan, XCB under Xvfb, PulseAudio null sink",
+          "adapter": "Qt 6.12.1 PlayerModel",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Erased EEPROM, port 1 connected, no Paks. Choose Open buffered for each session.",
+          "scenario": "Try to rank the first score with paced keyboard input. Compare the Huge Gains table at field 6181 with Copy saves and the active file. Reopen in a fresh process for 401 fields and copy again.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game displayed 300 at rank 1 and nine zeros. The active file and both verified copies matched all ten scores with guest checksum 0xD2. All 70 writes succeeded. Reopening produced no writes.",
+          "limits": "Synthetic input and frame readback. No physical controller, display or cartridge timing qualification. The option shares the same save file. Back up before resuming. The game reset a separate damaged score table on buffered startup.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680649474"
+          ],
+          "compared_with": "juicin-ntsc-qt-ranked-timed"
         }
       ]
     },
@@ -930,6 +1043,88 @@
           "limits": "Separate input route. Callback evidence only, without physical haptics or a mounted card.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7674595388"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Free64Doom",
+      "revision": "v0.23 (FREEDOOM.z64)",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/RetroGamer02/free64doom/releases/tag/v0.23",
+      "sha256": "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe",
+      "save_board": null,
+      "observations": [
+        {
+          "id": "free64doom-save-without-card",
+          "origin": "project",
+          "build": "35edc8d92cc69ef97d31f60a325ca279bed11947",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto expansion, four pads with no Paks and fresh save memory.",
+          "scenario": "Start the first level, move, choose Save Game and confirm. Check for refusal without a card.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "At call 860 the game reported a bad or absent Pak. All 296,960 bytes stayed unchanged.",
+          "limits": "Negative control. Passing means the refusal was observed.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7679100676"
+          ]
+        },
+        {
+          "id": "free64doom-manual-card",
+          "origin": "project",
+          "build": "35edc8d92cc69ef97d31f60a325ca279bed11947",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto expansion, four pads, formatted Controller Pak on port 1 and other slots empty.",
+          "scenario": "Start the first level, move and save. Supply just the resulting save memory to a fresh process. Select Load Game and confirm the slot.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game confirmed the save at call 860 and the load over the level at call 661 of the next run. All 13,325 changed bytes were in the port 1 region. Reload preserved every byte.",
+          "limits": "Explicit accessory. The guest can format a damaged card at boot and replace a note starting with FREEDOOM on save. No frontend disk persistence check in this harness.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7679100676"
+          ]
+        },
+        {
+          "id": "free64doom-qt-card",
+          "origin": "project",
+          "build": "8bc081539ffa3bbac60d8f915d2f63c39a8f3180",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "Qt 6.12.1 player, XCB, software Quick, SDL dummy audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto expansion. Connected ports 1, 2 and 4 with formatted profile card 1, Rumble Pak and no Pak respectively. Port 3 empty.",
+          "scenario": "Use the keyboard to start the first level, move, save, close the player and load the slot on a cold launch.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game confirmed both save and load over the level. The 32 KiB card remained byte-identical on reload.",
+          "limits": "Explicit shared card. The guest can format a damaged card at boot and replace a note starting with FREEDOOM on save. A faster input sequence missed a menu choice. No listening test or physical controller.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/35#issuecomment-7679254369"
+          ]
+        },
+        {
+          "id": "free64doom-retroarch-auto",
+          "origin": "project",
+          "build": "8c3f75854d9ed2bf7bcdf064c10d70c8eef71797",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, RetroArch 1.20.0, frontend Vulkan, PulseAudio null sink",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Fresh profile. Auto expansion and all four Pak options on Auto selected the port 1 Controller Pak and three empty slots.",
+          "scenario": "Start the first level, move, save and exit. Reopen the game, choose Load Game and confirm the slot.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game confirmed the save. One cold run stopped at the slot menu. Confirming the slot on another cold run restored the level and displayed the load confirmation. All three resulting SRAM files matched.",
+          "limits": "First level only. The guest can format a damaged card at boot and replace a note starting with FREEDOOM on save. No cross-build state or audio quality claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/pull/943#issuecomment-7679207914"
           ]
         }
       ]

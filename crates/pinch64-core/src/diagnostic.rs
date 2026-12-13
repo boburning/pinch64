@@ -160,7 +160,8 @@ impl Snapshot {
 
     /// Decode bytes from [`Snapshot::to_bytes`] for `machine`, which must hold
     /// the same cartridge image, PIF ROM, Transfer Pak Game Boy ROMs, RDRAM
-    /// size and SummerCart64 board, with the same SD card image. Bytes from another build of the core's sources are
+    /// size, EEPROM mode and SummerCart64 board, with the same SD card image.
+    /// Bytes from another build of the core's sources are
     /// [`SnapshotError::Incompatible`]. Restore the result with
     /// [`Machine::restore`]; a failed decode changes nothing.
     ///
@@ -190,7 +191,7 @@ impl Snapshot {
             return Err(SnapshotError::InvalidState);
         }
         if let (Some(saved), Some(live)) = (&mut snapshot.cartridge_si, &machine.cartridge_si)
-            && !saved.adopt_game_boy_roms(live)
+            && (saved.eeprom_mode() != live.eeprom_mode() || !saved.adopt_game_boy_roms(live))
         {
             return Err(SnapshotError::Incompatible);
         }

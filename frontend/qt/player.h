@@ -33,6 +33,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QStringList archiveGames READ archiveGames NOTIFY pendingChanged)
     Q_PROPERTY(bool returnFailed READ returnFailed NOTIFY statusChanged)
     Q_PROPERTY(bool saveConflict READ saveConflict NOTIFY statusChanged)
+    Q_PROPERTY(bool bufferedEeprom READ bufferedEeprom NOTIFY statusChanged)
     Q_PROPERTY(bool eepromWriteRejected READ eepromWriteRejected NOTIFY statusChanged)
     Q_PROPERTY(bool saveProgramming READ saveProgramming NOTIFY statusChanged)
     Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
@@ -44,6 +45,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QString saveBoard READ saveBoard NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePorts READ gamePorts NOTIFY statusChanged)
+    Q_PROPERTY(int missingSaveCard READ missingSaveCard NOTIFY statusChanged)
     Q_PROPERTY(QList<int> autoPaks READ autoPaks NOTIFY statusChanged)
     Q_PROPERTY(QString nextCardConflict READ nextCardConflict NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePaks READ gamePaks NOTIFY statusChanged)
@@ -64,6 +66,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool selectingSave READ selectingSave NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryFeedback READ recoveryFeedback NOTIFY statusChanged)
     Q_PROPERTY(QString copyFeedback READ copyFeedback NOTIFY statusChanged)
+    Q_PROPERTY(bool pakBusy READ pakBusy NOTIFY statusChanged)
     Q_PROPERTY(QString pakFeedback READ pakFeedback NOTIFY statusChanged)
     Q_PROPERTY(StateResult stateResult READ stateResult NOTIFY statusChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
@@ -119,6 +122,7 @@ public:
     // Cartridge or Controller Pak files changed outside Pinch64. A clock
     // file conflict alone (ClockBit) never blocks and is reported apart.
     bool saveConflict() const { return (m_view.conflicts & ~ClockBit) != 0; }
+    bool bufferedEeprom() const { return m_view.bufferedEeprom; }
     bool eepromWriteRejected() const { return m_view.eepromWritesBusy != 0; }
     bool saveProgramming() const { return m_view.saveProgramming; }
     bool saveBlocked() const { return m_view.saveBlocked; }
@@ -131,6 +135,7 @@ public:
     QList<int> gamePorts() const;
     QString nextCardConflict() const;
     QList<int> gamePaks() const;
+    int missingSaveCard() const { return int(m_view.missingSaveCard); }
     QList<int> autoPaks() const;
     quint32 sessionPaks() const { return m_view.sessionPaks; }
     quint32 sessionPorts() const { return m_view.sessionPorts; }
@@ -146,6 +151,7 @@ public:
     QString recoveryFeedback() const;
     QString copyFeedback() const;
     Q_INVOKABLE bool copySaves(const QUrl &folder, bool endAfterCopy);
+    bool pakBusy() const;
     QString pakFeedback() const;
     Q_INVOKABLE void changePak(int port, PakChoice choice, int card);
     Q_INVOKABLE void setRequestedPak(int port, PakChoice requested);
@@ -168,12 +174,14 @@ public:
     QUrl mascot() const;
 
     Q_INVOKABLE void openGame(const QUrl &file);
+    Q_INVOKABLE void openBuffered(const QUrl &file);
     Q_INVOKABLE void openPaused(const QUrl &file);
     Q_INVOKABLE bool recoverSave(const QUrl &game, const QUrl &source);
     Q_INVOKABLE void selectGame(int row);
     Q_INVOKABLE void cancelOpen();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void resume();
+    Q_INVOKABLE void resumeForPaks();
     Q_INVOKABLE void endSession();
     Q_INVOKABLE void endDuringSave();
     Q_INVOKABLE void captureState();
@@ -208,7 +216,7 @@ private:
     static constexpr std::uint32_t ClockBit = 1u << 5;
     QString sessionProblem() const;
     enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse };
-    bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused);
+    bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused, bool buffered = false);
     void poll(bool serviceIo);
     static void scheduleFrame(void *context) noexcept;
     void request(bool accepted);

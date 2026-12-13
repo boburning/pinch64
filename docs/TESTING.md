@@ -506,8 +506,11 @@ guest time; a script's `clock` part replaces it before the first request. A
 with a clock for a cartridge without. It also refuses one that ends before the last
 request. A legacy `start boot` selects 4 MiB. For an 8 MiB recording,
 use `--expansion-pak` on both the SDL recording and the headless replay.
-Its start line begins with `start boot expansion-pak`, before any save
-identity. A mismatch in either direction refuses replay. A declared start
+Its start line begins with `start boot expansion-pak`. For buffered EEPROM,
+use `--buffered-eeprom` on both runs. Its `buffered-eeprom` marker follows
+`boot` or `expansion-pak` and precedes the save identity. Without that marker a
+boot declaration requires timed writes. A hardware mismatch in either
+direction refuses replay before the first request. A declared start
 still excludes `--is-viewer` and `--sd-card`. Scripts without a start line use the requested
 launch hardware.
 
@@ -746,6 +749,14 @@ them applied) with `--sd-card`. Opt-in native runs include the
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
+
+For homebrew that declares 4 or 16 Kbit EEPROM and assumes back-to-back
+writes, `pinch64 cartridge run --buffered-eeprom` commits an accepted block
+when the SI read reply completes. Other boards refuse this launch. The text
+report identifies buffering and JSON adds `"buffered_eeprom": true` only
+when selected. Omitting the flag keeps the normal programming interval.
+Keep a backup of the original save and use a separate export. Changing the
+timing cannot repair missing data.
 
 The EEPROM counters cover cartridge Joybus commands at the time of each
 exchange. `writes_accepted` counts commands that started programming.
@@ -1010,11 +1021,21 @@ restart. Only the writeback form should change RDRAM.
 
 For a forward byte copy with an unsigned byte load, advancing source,
 byte store, register update and ordinary backedge advancing the destination
-in its slot, check both live cache hits. Stop each run at the first line
+in its slot, check both live cache hits. Also check the register update
+before the store, including a transformation of the loaded byte. Neither
+pointer may be the target of this update. Stop each run at the first line
 boundary on either pointer. Check overlapping copies in issue order, including
 a load that consumes an earlier store, and verify misses or watchpoints
 return to ordinary execution before the load. Headless reports generated
 accesses in `byte_reads` and `byte_writes`.
+
+For a cached unsigned byte indexing a signed word table, check both hits
+against the live cache. A miss or an intervening write to the index or
+table base must leave the loop to ordinary execution. Each admitted entry
+retires seven instructions through the ordinary branch and records one
+`byte_reads` and one `word_reads` access. Check the pending delay slot on
+both branch outcomes. The store executes outside generated code, including
+its cache stalls or a fault attributed to the branch.
 
 For a signed halfword copy, check aligned cached KSEG0 lines on both
 pointers. After LH and two scalar updates, both pointers advance by two.

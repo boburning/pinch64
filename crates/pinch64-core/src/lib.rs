@@ -44,7 +44,7 @@ mod vi;
 pub use boot::{CartridgeCic, Ipl3BootError};
 pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeHeader, CartridgeImage,
-    CartridgeImageError, SaveBoard, SaveDevice, SaveSource,
+    CartridgeImageError, EepromMode, SaveBoard, SaveDevice, SaveSource,
 };
 pub use diagnostic::{EepromActivity, Snapshot, TestLoadError, TestWrite, TestWriteError};
 #[cfg(feature = "rdp-output-window")]

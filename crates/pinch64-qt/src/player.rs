@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use pinch64_core::{
-    CartridgeImage, ControllerState, EepromActivity, SaveBoard, SaveDevice, SaveSource,
+    CartridgeImage, ControllerState, EepromActivity, EepromMode, SaveBoard, SaveDevice, SaveSource,
 };
 pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
@@ -103,6 +103,7 @@ pub(crate) enum PakResult {
     SavePending,
     Locked,
     Unreadable,
+    BusIdle,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,6 +132,7 @@ pub(crate) enum Problem {
     MissingCard,
     CardConflict,
     UnreadableCardBinding,
+    BufferedEepromUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -210,6 +212,7 @@ pub(crate) struct View {
     eeprom_writes_accepted: u64,
     eeprom_writes_busy: u64,
     eeprom_reads_busy: u64,
+    buffered_eeprom: bool,
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
@@ -228,6 +231,7 @@ pub(crate) struct View {
     presence: [u32; gamepad::PORTS],
     game_ports: [u32; gamepad::PORTS],
     game_paks: [u32; gamepad::PORTS],
+    missing_save_card: u32,
     auto_paks: [u32; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
@@ -296,13 +300,13 @@ pub(crate) enum GameChoice {
 }
 
 impl PakChoice {
-    fn automatic(digest: [u8; 32]) -> [Self; gamepad::PORTS] {
-        pinch64_host::AutoPak::for_cartridge(digest).map(|recommendation| match recommendation {
+    fn automatic(recommendation: pinch64_host::AutoPak) -> Self {
+        match recommendation {
             // Profile cards are shared across titles. Only an explicit
             // selection authorizes mounting one for a recommended save.
             pinch64_host::AutoPak::Empty | pinch64_host::AutoPak::ControllerSave => Self::NoPak,
             pinch64_host::AutoPak::OptionalRumble => Self::Rumble,
-        })
+        }
     }
 
     fn installed(session: &CartridgeSession) -> [Self; gamepad::PORTS] {
@@ -332,6 +336,7 @@ pub(crate) enum Action {
     CancelChoice,
     Pause,
     Resume,
+    ResumeForPaks,
     Restart,
     Return {
         discard_programming: bool,
@@ -347,6 +352,7 @@ pub(crate) enum Action {
 
 pub(crate) struct OpenGame {
     start_paused: bool,
+    eeprom_mode: EepromMode,
     recovery: Option<PathBuf>,
     game: PathBuf,
     profile: PathBuf,
@@ -467,6 +473,7 @@ struct Output {
     save_blocked: bool,
     save_programming: bool,
     eeprom_activity: EepromActivity,
+    buffered_eeprom: bool,
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
@@ -493,6 +500,41 @@ struct Output {
 }
 
 impl Output {
+    // One-based port for a missing recommended save card. Blank cards are
+    // identifiable while paused. Unknown space may be a guest update.
+    fn missing_save_card(&self, recommendations: [pinch64_host::AutoPak; gamepad::PORTS]) -> u32 {
+        if !matches!(self.phase, Phase::Playing | Phase::Paused) {
+            return 0;
+        }
+        recommendations
+            .iter()
+            .enumerate()
+            .find_map(|(port, recommendation)| {
+                let missing = self.installed_paks[port] != PakChoice::Controller
+                    || (self.phase == Phase::Paused
+                        && matches!(self.space[port], Some(PakSpace::Blank)));
+                (*recommendation == pinch64_host::AutoPak::ControllerSave && missing)
+                    .then_some(port as u32 + 1)
+            })
+            .unwrap_or(0)
+    }
+
+    fn finish_state_action(&mut self, result: StateResult, halted: bool) {
+        self.state_result = result;
+        if matches!(result, StateResult::Loaded | StateResult::Recovered) {
+            self.phase = Phase::Paused;
+            self.problem = Problem::None;
+        } else if halted {
+            self.phase = Phase::Interrupted;
+            self.problem = Problem::GameStopped;
+        }
+        if result == StateResult::Loaded {
+            // The restored SI may be at a different point in a transfer.
+            self.pak_result = PakResult::Idle;
+            self.save_copy = None;
+        }
+    }
+
     fn retire_frame(&mut self, session: &CartridgeSession) {
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
@@ -706,9 +748,18 @@ impl Player {
         profile: PathBuf,
         recovery: Option<PathBuf>,
         start_paused: bool,
+        buffered: bool,
     ) -> bool {
+        if buffered && (recovery.is_some() || !start_paused) {
+            return false;
+        }
         self.request(Action::Open(OpenGame {
             start_paused,
+            eeprom_mode: if buffered {
+                EepromMode::Buffered
+            } else {
+                EepromMode::Timed
+            },
             recovery,
             game,
             profile,
@@ -916,6 +967,11 @@ impl Player {
             }
             (Action::Pause, Phase::Playing, Pending::None) => Pending::Pausing,
             (Action::Resume, Phase::Paused, Pending::None) => Pending::Resuming,
+            (Action::ResumeForPaks, Phase::Paused, Pending::None)
+                if output.pak_result == PakResult::Busy && !output.save_blocked =>
+            {
+                Pending::Resuming
+            }
             (
                 Action::Return {
                     discard_programming: false,
@@ -970,7 +1026,11 @@ impl Player {
         }
         let prepare_input = matches!(&action, Action::Open(_) | Action::Select(_));
         let importing = output.recovery == Recovery::Selecting;
-        let entering_game = !importing && matches!(&action, Action::Resume | Action::Select(_));
+        let entering_game = !importing
+            && matches!(
+                &action,
+                Action::Resume | Action::ResumeForPaks | Action::Select(_)
+            );
         if self.requests.as_ref().unwrap().send(action).is_err() {
             output.problem = Problem::Worker;
             return false;
@@ -1074,7 +1134,8 @@ impl Player {
             } else {
                 output.active_presence
             };
-            let automatic = PakChoice::automatic(output.save_digest);
+            let recommendations = pinch64_host::AutoPak::for_cartridge(output.save_digest);
+            let automatic = recommendations.map(PakChoice::automatic);
             let next_card_conflict = if output.phase == Phase::Paused && output.game_ports.is_some()
             {
                 let next = LaunchPorts::resolve(
@@ -1104,6 +1165,7 @@ impl Player {
                     eeprom_writes_accepted: output.eeprom_activity.writes_accepted,
                     eeprom_writes_busy: output.eeprom_activity.writes_busy,
                     eeprom_reads_busy: output.eeprom_activity.reads_busy,
+                    buffered_eeprom: output.buffered_eeprom,
                     conflicts: output.conflicts,
                     writes: output.writes,
                     save_digest: output.save_digest,
@@ -1137,6 +1199,7 @@ impl Player {
                             .map(|mode| mode.map_or(3, |mode| mode as u32))
                     }),
                     next_card_conflict: next_card_conflict.unwrap_or_default(),
+                    missing_save_card: output.missing_save_card(recommendations),
                     auto_paks: automatic.map(|choice| choice as u32),
                     game_paks: output.game_ports.map_or([5; gamepad::PORTS], |ports| {
                         ports.paks.map(|pak| pak.map_or(3, u32::from))
@@ -1645,9 +1708,13 @@ impl Active {
     ) -> Result<(Self, Option<GamePorts>, ExpansionPakUse), Problem> {
         // Resolve the selected, normalized image before opening progress.
         // Restart and restore retain the concrete machine.
+        if request.eeprom_mode == EepromMode::Buffered && !image.supports_buffered_eeprom() {
+            return Err(Problem::BufferedEepromUnavailable);
+        }
         let usage = ExpansionPakUse::for_image(&image);
         let hardware = LaunchHardware {
             expansion_pak: usage.resolve(request.expansion),
+            eeprom_mode: request.eeprom_mode,
             ..LaunchHardware::default()
         };
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
@@ -1661,7 +1728,7 @@ impl Active {
             request.requested_paks,
             request.session_paks,
             game_ports,
-            PakChoice::automatic(image.sha256()),
+            pinch64_host::AutoPak::for_cartridge(image.sha256()).map(PakChoice::automatic),
         );
         // A damaged title file can hide a binding to a different card.
         // Never expose the profile card to guest writes by fallback alone.
@@ -1883,8 +1950,32 @@ impl Active {
     }
 }
 
+// Roughly one second of NTSC play. Count steps even when no field arrives.
+const PAK_WAIT_STEPS: u8 = 60;
+
+fn pause_for_paks(output: &mut Output, remaining: &mut u8, idle: bool) -> bool {
+    // Never consume an explicit pause or return queued during the field.
+    if output.phase != Phase::Playing || output.pending != Pending::None {
+        return false;
+    }
+    *remaining -= 1;
+    if !idle && *remaining != 0 && !output.save_blocked {
+        return false;
+    }
+    output.pak_result = if output.save_blocked {
+        PakResult::SavePending
+    } else if idle {
+        PakResult::BusIdle
+    } else {
+        PakResult::Busy
+    };
+    output.pending = Pending::Pausing;
+    true
+}
+
 fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameReady) {
     let mut active: Option<Active> = None;
+    let mut pak_wait = 0;
     let mut choice: Option<(OpenGame, ArchiveChoices)> = None;
     let mut deadline = Instant::now();
     loop {
@@ -1914,12 +2005,23 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 Err(_) => break,
             }
         };
-        let Some(action) = action else {
-            if let Some(active) = &mut active {
-                deadline = active.step(exchange, frame_ready);
+        let action = if let Some(action) = action {
+            action
+        } else {
+            let Some(game) = &mut active else { continue };
+            deadline = game.step(exchange, frame_ready);
+            if pak_wait == 0
+                || !pause_for_paks(
+                    &mut exchange.output.lock().unwrap(),
+                    &mut pak_wait,
+                    game.session.machine().pak_bus_idle(),
+                )
+            {
+                continue;
             }
-            continue;
+            Action::Pause
         };
+        pak_wait = 0;
         match action {
             action @ (Action::Open(_) | Action::Select(_) | Action::CancelChoice) => {
                 let prepared = match action {
@@ -2008,6 +2110,8 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
                         output.expansion_active = session.session.hardware().expansion_pak;
+                        output.buffered_eeprom =
+                            session.session.hardware().eeprom_mode == EepromMode::Buffered;
                         output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
@@ -2050,7 +2154,10 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.rumble_motors.fill(false);
                 output.pending = Pending::None;
             }
-            Action::Resume => {
+            Action::Resume | Action::ResumeForPaks => {
+                if matches!(action, Action::ResumeForPaks) {
+                    pak_wait = PAK_WAIT_STEPS;
+                }
                 if let Some(active) = &mut active {
                     active.pacer = Pacer::new(60.0);
                 }
@@ -2151,16 +2258,8 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     let mut output = exchange.output.lock().unwrap();
                     output.vulkan = VulkanDevice::attached(&active.session);
                     output.has_state = active.state.is_some();
-                    output.state_result = result;
-                    if matches!(result, StateResult::Loaded | StateResult::Recovered) {
-                        output.phase = Phase::Paused;
-                        output.problem = Problem::None;
-                    } else if active.session.halted().is_some() {
-                        output.phase = Phase::Interrupted;
-                        output.problem = Problem::GameStopped;
-                    }
+                    output.finish_state_action(result, active.session.halted().is_some());
                     if result == StateResult::Loaded {
-                        output.save_copy = None;
                         output.retire_frame(&active.session);
                     }
                     output.pending = Pending::None;
@@ -2239,7 +2338,34 @@ mod tests {
             pinch64_host::AutoPak::for_cartridge(sha256)[0],
             pinch64_host::AutoPak::ControllerSave
         );
-        assert!(PakChoice::automatic(sha256) == [PakChoice::NoPak; gamepad::PORTS]);
+        let recommendations = pinch64_host::AutoPak::for_cartridge(sha256);
+        assert!(recommendations.map(PakChoice::automatic) == [PakChoice::NoPak; gamepad::PORTS]);
+        let mut output = Output::default();
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.phase = Phase::Playing;
+        assert_eq!(
+            output.missing_save_card([pinch64_host::AutoPak::Empty; gamepad::PORTS]),
+            0
+        );
+        assert_eq!(output.missing_save_card(recommendations), 1);
+        output.installed_paks[0] = PakChoice::Rumble;
+        assert_eq!(output.missing_save_card(recommendations), 1);
+        output.installed_paks[0] = PakChoice::Controller;
+        output.space[0] = Some(PakSpace::Blank);
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.phase = Phase::Paused;
+        assert_eq!(output.missing_save_card(recommendations), 1);
+        output.space[0] = Some(PakSpace::Unknown);
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.space[0] = None;
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.space[0] = Some(PakSpace::Formatted {
+            free_pages: 123,
+            free_notes: 16,
+        });
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.installed_paks[0] = PakChoice::NoPak;
+        assert_eq!(output.missing_save_card(recommendations), 1);
     }
 
     #[test]
@@ -2914,6 +3040,54 @@ mod tests {
             assert!(!player.request(Action::Restart));
             assert!(player.exchange.output.lock().unwrap().pending == pending);
         }
+    }
+
+    #[test]
+    fn restoring_a_timeline_retires_both_busy_and_idle_pak_feedback() {
+        for prior in [PakResult::Busy, PakResult::BusIdle] {
+            let mut output = Output {
+                phase: Phase::Paused,
+                pak_result: prior,
+                ..Output::default()
+            };
+            for unchanged in [
+                StateResult::Captured,
+                StateResult::LoadFailed,
+                StateResult::Recovered,
+            ] {
+                output.finish_state_action(unchanged, false);
+                assert_eq!(output.pak_result, prior);
+            }
+            output.finish_state_action(StateResult::Loaded, false);
+            assert_eq!(output.pak_result, PakResult::Idle);
+        }
+    }
+
+    #[test]
+    fn pak_wait_stops_at_idle_or_limit_and_yields_to_controls() {
+        let mut output = Output {
+            phase: Phase::Playing,
+            ..Output::default()
+        };
+        let mut remaining = PAK_WAIT_STEPS;
+        for _ in 1..PAK_WAIT_STEPS {
+            assert!(!pause_for_paks(&mut output, &mut remaining, false));
+        }
+        assert!(pause_for_paks(&mut output, &mut remaining, false));
+        assert_eq!(remaining, 0);
+        assert_eq!(output.pak_result, PakResult::Busy);
+        assert!(output.pending == Pending::Pausing);
+        remaining = PAK_WAIT_STEPS;
+        output.pending = Pending::Returning;
+        assert!(!pause_for_paks(&mut output, &mut remaining, true));
+        assert!(output.pending == Pending::Returning);
+        output.pending = Pending::None;
+        assert!(pause_for_paks(&mut output, &mut remaining, true));
+        assert_eq!(output.pak_result, PakResult::BusIdle);
+        output.pending = Pending::None;
+        output.save_blocked = true;
+        assert!(pause_for_paks(&mut output, &mut remaining, false));
+        assert_eq!(output.pak_result, PakResult::SavePending);
     }
 
     #[test]

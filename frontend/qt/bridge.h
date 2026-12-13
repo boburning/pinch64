@@ -97,6 +97,7 @@ struct PinchView {
     std::uint64_t eepromWritesAccepted;
     std::uint64_t eepromWritesBusy;
     std::uint64_t eepromReadsBusy;
+    bool bufferedEeprom;
     std::uint32_t conflicts;
     PinchWriteStatus writes;
     std::uint8_t saveDigest[32];
@@ -115,6 +116,7 @@ struct PinchView {
     std::uint32_t presence[4];
     std::uint32_t gamePorts[4];
     std::uint32_t gamePaks[4];
+    std::uint32_t missingSaveCard; // One-based controller number, or zero.
     std::uint32_t autoPaks[4];
     std::uint32_t sessionPorts;
     std::uint32_t sessionPaks;
@@ -143,7 +145,7 @@ struct PinchView {
 };
 PinchPlayer *pinch_player_create(void *context, void (*frameReady)(void *));
 void pinch_player_destroy(PinchPlayer *);
-bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile, PinchText recovery, bool startPaused);
+bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile, PinchText recovery, bool startPaused, bool buffered);
 bool pinch_player_select_game(PinchPlayer *, std::size_t row);
 bool pinch_player_cancel_open(PinchPlayer *);
 void pinch_player_archive_labels(const PinchPlayer *, void *context, void (*receive)(void *, PinchText));
@@ -158,6 +160,7 @@ bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t se
 bool pinch_player_reconnect_gamepad(PinchPlayer *, std::int32_t port, std::uint32_t revision);
 bool pinch_player_pause(PinchPlayer *);
 bool pinch_player_resume(PinchPlayer *);
+bool pinch_player_resume_for_paks(PinchPlayer *);
 bool pinch_player_return(PinchPlayer *, bool discardProgramming);
 bool pinch_player_capture_state(PinchPlayer *);
 bool pinch_player_load_state(PinchPlayer *);

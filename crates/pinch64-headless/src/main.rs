@@ -142,6 +142,9 @@ enum CartridgeAction {
         /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
         #[arg(long)]
         expansion_pak: bool,
+        /// Commit EEPROM writes with each SI reply (declared homebrew EEPROM only).
+        #[arg(long)]
+        buffered_eeprom: bool,
         /// Attach an IS-Viewer 64 board and report the text the guest sends.
         #[arg(long)]
         is_viewer: bool,
@@ -316,6 +319,7 @@ fn main() -> ExitCode {
                     save_out,
                     paks,
                     expansion_pak,
+                    buffered_eeprom,
                     is_viewer,
                     until_output,
                     input,
@@ -341,6 +345,11 @@ fn main() -> ExitCode {
                     hardware: pinch64_host::LaunchHardware {
                         expansion_pak,
                         is_viewer,
+                        eeprom_mode: if buffered_eeprom {
+                            pinch64_core::EepromMode::Buffered
+                        } else {
+                            pinch64_core::EepromMode::Timed
+                        },
                     },
                     until_output: until_output.as_deref(),
                     input: input.as_deref(),

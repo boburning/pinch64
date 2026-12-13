@@ -350,16 +350,26 @@ impl Si {
         cartridge.x105_challenge = true;
     }
 
-    pub(crate) fn enter_cold_handoff(&mut self) {
+    pub(crate) fn enter_cold_handoff(&mut self, eeprom_mode: crate::EepromMode) {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             unreachable!("cold IPL3 uses cartridge SI")
         };
+        if let Some(eeprom) = &mut cartridge.eeprom {
+            eeprom.mode = eeprom_mode;
+        }
         // The external RAM starts at zero, and IPL2 and SM5 use the
         // earlier OSInfo and checksum bytes. The final command word is
         // cleared by the time application code can terminate cold boot.
         self.pif = Some([0; PIF_BYTES]);
         cartridge.written_words = 1 << (PIF_BYTES / 4 - 1);
         cartridge.awaiting_boot_termination = true;
+    }
+
+    pub(crate) fn eeprom_mode(&self) -> Option<crate::EepromMode> {
+        match &self.joybus {
+            Joybus::Cartridge(cartridge) => cartridge.eeprom.as_ref().map(|eeprom| eeprom.mode),
+            Joybus::Diagnostic => None,
+        }
     }
 
     pub(crate) fn eeprom_contents(&self) -> Option<&[u8]> {
@@ -458,15 +468,20 @@ impl Si {
         true
     }
 
+    pub(crate) fn pak_bus_idle(&self) -> bool {
+        matches!(&self.joybus, Joybus::Cartridge(_)) && !self.bus_busy()
+    }
+
     pub(crate) fn change_pak(
         &mut self,
         port: usize,
         change: PakChange<'_>,
     ) -> Result<Option<Box<[u8; CONTROLLER_PAK_BYTES]>>, PakChangeError> {
+        let busy = self.bus_busy();
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             return Err(PakChangeError::Unavailable);
         };
-        if self.pending.is_some() || cartridge.word_write.is_some() {
+        if busy {
             return Err(PakChangeError::Busy);
         }
         let slot = match port {
@@ -752,6 +767,10 @@ impl Si {
 
     fn word_write_pending(&self) -> bool {
         matches!(&self.joybus, Joybus::Cartridge(cartridge) if cartridge.word_write.is_some())
+    }
+
+    fn bus_busy(&self) -> bool {
+        self.pending.is_some() || self.word_write_pending()
     }
 
     pub(crate) fn read(&self, register: u32) -> Option<u32> {
@@ -1314,7 +1333,9 @@ impl Si {
                             return None;
                         }
                     } else if let Some(eeprom) = &mut cartridge.eeprom {
-                        if !eeprom.exchange(packet, time, activity) {
+                        // A controller poll with separate beats cannot include
+                        // an EEPROM packet. This is the whole reply deadline.
+                        if !eeprom.exchange(packet, time, transfer.due, activity) {
                             return None;
                         }
                     } else {
@@ -1619,6 +1640,7 @@ mod tests {
         use super::{PIF_RAM_ADDRESS, PakChange, PakChangeError};
         use crate::PhysicalAddress;
         let mut si = Si::cartridge(None);
+        assert!(si.pak_bus_idle());
         si.change_pak(0, PakChange::InsertRumble).unwrap();
         let mut ram = vec![0; 128];
         let layout = RdramMap::Linear(ram.len());
@@ -1633,6 +1655,7 @@ mod tests {
                 state
             };
             let before = encode(si);
+            assert!(!si.pak_bus_idle());
             assert_eq!(
                 si.change_pak(0, PakChange::Remove),
                 Err(PakChangeError::Busy)
@@ -1641,19 +1664,26 @@ mod tests {
                 si.change_pak(3, PakChange::InsertRumble),
                 Err(PakChangeError::Busy)
             );
+            assert_eq!(
+                si.change_pak(4, PakChange::Remove),
+                Err(PakChangeError::Busy)
+            );
             assert_eq!(encode(si), before);
         };
         assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, false));
         busy(&mut si);
         si.advance(at(2), &mut ram, None, layout);
+        assert!(si.pak_bus_idle());
         assert!(si.write(0, 64, at(3), &ram, layout, false));
         assert!(si.write(4, 0x7c0, at(4), &ram, layout, false));
         busy(&mut si);
         si.advance(at(6), &mut ram, None, layout);
+        assert!(si.pak_bus_idle());
         assert_eq!(&ram[67..70], &[5, 0, 3]);
         assert!(si.write_pif_word(PhysicalAddress(PIF_RAM_ADDRESS), 0, at(7), false));
         busy(&mut si);
         si.advance(at(9), &mut ram, None, layout);
+        assert!(si.pak_bus_idle());
         assert_eq!(si.change_pak(0, PakChange::Remove), Ok(None));
         assert_eq!(si.rumble_motor(), None);
     }
@@ -1661,6 +1691,13 @@ mod tests {
     #[test]
     fn standard_changes_never_replace_an_occupied_slot_or_a_transfer_pak() {
         use super::{Accessory, CONTROLLER_PAK_BYTES, PakChange, PakChangeError};
+        let mut diagnostic = Si::default();
+        assert!(!diagnostic.pak_bus_idle());
+        assert_eq!(
+            diagnostic.change_pak(4, PakChange::Remove),
+            Err(PakChangeError::Unavailable)
+        );
+
         let mut si = Si::cartridge(None);
         assert_eq!(
             si.change_pak(4, PakChange::Remove),
@@ -1727,7 +1764,7 @@ mod tests {
     #[test]
     fn the_x105_challenge_appends_its_digest_tag() {
         let mut plain = Si::cartridge(None);
-        plain.enter_cold_handoff();
+        plain.enter_cold_handoff(crate::EepromMode::Timed);
         let mut x105 = plain.clone();
         x105.attach_x105_challenge();
         let mut without = Vec::new();
@@ -2016,6 +2053,42 @@ mod tests {
                     &[1, 2, 3, 4, 5, 6, 7, 8]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn buffered_eeprom_publishes_one_complete_block_with_the_si_reply() {
+        // Block 0xff aliases the final block on either device. An isolated
+        // WRITE waits for preparation and service. A combined controller
+        // ID and WRITE uses the ordinary two-tick reply.
+        let write = [10, 1, 5, 0xff, 1, 2, 3, 4, 5, 6, 7, 8, 0xaa, 0xfe];
+        let read_at = 10_000;
+        for (capacity, prefix, reply_due) in [
+            (512, &[0; 4][..], 6_098 + 25_050 + 57_100),
+            (2048, &[1, 3, 0, 0xaa, 0xaa, 0xaa, 0, 0, 0][..], read_at + 2),
+        ] {
+            let initial = vec![0x52; capacity];
+            let mut si = Si::cartridge(Some(initial.clone().into_boxed_slice()));
+            si.enter_cold_handoff(crate::EepromMode::Buffered);
+            let request = [prefix, &write].concat();
+            let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
+            let layout = RdramMap::Linear(ram.len());
+            si.advance(GuestTime::from_ticks(reply_due - 1), &mut ram, None, layout);
+            assert!(si.eeprom_programming());
+            assert_eq!(si.eeprom_contents(), Some(initial.as_slice()));
+            assert_eq!(&ram[64..], &[0xa5; 64]);
+
+            let mut reply = request;
+            reply[prefix.len() + 12] = 0;
+            if prefix[0] == 1 {
+                reply[3..6].copy_from_slice(&[5, 0, 2]);
+            }
+            complete_reply(&mut si, &mut ram, reply_due, &reply);
+            assert!(!si.eeprom_programming());
+            let mut expected = initial;
+            expected[capacity - 8..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+            assert_eq!(si.eeprom_contents(), Some(expected.as_slice()));
+            assert_eq!(si.next_due(), None);
         }
     }
 

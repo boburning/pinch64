@@ -386,7 +386,7 @@ impl Progress {
         let mut cartridge = save_paths
             .zip(capacity)
             .map(|(paths, capacity)| {
-                let file = SaveFile::open(paths, capacity)
+                let file = SaveFile::open_media(paths, capacity)
                     .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
                 if file
                     .committed
@@ -423,8 +423,7 @@ impl Progress {
         let mut accessories: [_; PORTS] = Default::default();
         for (port, (pak, paths)) in paks.into_iter().zip(pak_paths).enumerate() {
             if let Some(paths) = paths {
-                let file = SaveFile::open(paths, CONTROLLER_PAK_BYTES)
-                    .map_err(controller_pak_open_problem)?;
+                let file = SaveFile::open_card(paths).map_err(controller_pak_open_problem)?;
                 let bytes = match file.committed.clone() {
                     Some(bytes) => bytes.try_into().map_err(|_| Problem::ReadControllerPak)?,
                     None if assigned[port].is_some() => return Err(Problem::MissingCard),
@@ -595,14 +594,13 @@ impl Progress {
                 {
                     return PakResult::Unreadable;
                 }
-                let mut file =
-                    match SaveFile::open(paths[port].take().unwrap(), CONTROLLER_PAK_BYTES) {
-                        Ok(file) => file,
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            return PakResult::Locked;
-                        }
-                        Err(_) => return PakResult::Unreadable,
-                    };
+                let mut file = match SaveFile::open_card(paths[port].take().unwrap()) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        return PakResult::Locked;
+                    }
+                    Err(_) => return PakResult::Unreadable,
+                };
                 if file.committed.is_none() {
                     file.committed = Some(Box::new([0; CONTROLLER_PAK_BYTES]));
                 }
@@ -873,6 +871,18 @@ fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
 }
 
 impl SaveFile {
+    fn open_card(paths: SavePaths) -> io::Result<Self> {
+        Self::open_media(paths, CONTROLLER_PAK_BYTES)
+    }
+
+    fn open_media(paths: SavePaths, capacity: usize) -> io::Result<Self> {
+        let mut file = Self::open(paths, capacity)?;
+        if let Some(bytes) = &file.committed {
+            file.history = SaveHistory::for_mounted_media(&file.path, bytes);
+        }
+        Ok(file)
+    }
+
     fn open(paths: SavePaths, capacity: usize) -> io::Result<Self> {
         let lock = paths.open_lock()?;
         // Keep one byte of overflow so callers can distinguish a length

@@ -182,6 +182,30 @@ and a clean close. This uses software Qt Quick on Windows Server 2025.
 Gameplay with Vulkan, native file pickers, physical devices and release
 packaging require separate verification.
 
+### Diagnosing stalled frames on Windows
+
+If focus moves but newly opened controls keep their old size or position,
+run the native workflow normally first. Check that the window was exposed
+and active before comparing layout. Keep the failing geometry check.
+A resize or a forced screenshot can finish the pending layout and hide the
+problem. For a [Qt 6.12.1 comparison](https://github.com/boburning/pinch64/issues/370#issuecomment-7680227644),
+keep the same display and D3D11 backend and run the following from the
+repository root with the Qt SDK's `bin` on `PATH`.
+
+```powershell
+cmake -E env QT_D3D_NO_VBLANK_THREAD=1 QT_LOGGING_RULES=qt.qpa.screen.updates.debug=true ctest --test-dir target/qt -C Release --verbose
+```
+
+This disables Qt's [DXGI vertical blank thread](https://github.com/qt/qtbase/blob/v6.12.1/src/gui/rhi/qdxgivsyncservice.cpp)
+for that command. CTest can omit Qt's debug messages even with verbose
+output. To confirm the setting in a scratch directory, repeat both
+`cmake -E env` assignments above, add both fixture assignments from verbose
+CTest and run the workflow executable it lists with `-o workflow.xml,xml`.
+Look for `QDxgiVSyncService disabled by environment` in the XML.
+Record both outcomes
+with the Qt version, display state and driver. A pass under this setting
+leaves normal frame delivery and pacing unverified.
+
 ## Edit and check QML
 
 Use the tools from the same SDK as the configured player. Qt's CMake module
@@ -296,12 +320,25 @@ retry, so this does not establish that progress was lost. It is separate
 from a failure to write a profile file and does not block ending the
 session. A write still in progress has its own exit protection.
 
+For homebrew that expects back-to-back writes, choose **Game setup →
+Open buffered…** and select a game or a ZIP member. The game
+must declare 4 or 16 Kbit EEPROM in its homebrew header. The player starts
+paused before the first field. Use **Copy saves…** before resuming to keep
+the original progress. Both modes use the same save file. Switching modes
+cannot repair an incomplete save.
+
+Buffered mode completes accepted writes at the SI read reply without the
+usual programming delay. It stays active through Restart game until you end
+the session. Ordinary opens, including **Open paused…**, keep the cartridge
+programming delay.
+
 For a running, paused or interrupted EEPROM game, the diagnostic report
 includes `session.eeprom_activity`. It counts writes that started
 programming (`writes_accepted`), writes rejected during programming
 (`writes_busy`) and reads answered with erased bytes during programming
 (`reads_busy`). Counts start at zero on open or Restart game. Loading a
-temporary state does not rewind them.
+temporary state does not rewind them. The report adds `"buffered": true`
+only for a buffered session.
 
 The current graphics path starts the existing Vulkan renderer on the session
 worker. The synchronized CPU scanout moves into a latest-frame handoff. Qt
@@ -452,10 +489,28 @@ its motor and the gamepad supports vibration. Pause, focus loss and End
 session stop vibration. The virtual Controller Pak is shared across games within the
 profile and has one writer at a time.
 
+Free64Doom v0.23 saves to a Controller Pak on controller 1. Auto leaves the
+slot empty. Use a card dedicated to this game. At startup, the game can
+format cards it considers invalid, including cards that already contain
+data. Saving can also replace the first note whose name begins with
+`FREEDOOM`, including longer names.
+[Startup code](https://github.com/RetroGamer02/free64doom/blob/v0.23/src/i_main.c#L64-L79) · [Save observations](../../docs/HARDWARE_RESEARCH.md#free64doom-v023)
+
+On Home, use **Game setup → Create card** for a new formatted card. If
+controller 1 is Empty, set it to Connected in Game setup. Choose
+**Open paused…**, then **Paks…**. Remove any Pak from controller 1 and insert
+the dedicated card before resuming. If you insert a blank card after startup
+and saving fails, follow the swap steps in Paks to use a dedicated formatted
+card. The status line points out a missing card during play. Pause shows
+setup steps for a missing or blank card.
+
 For a game that expects an initialized card, choose **Game setup → Create card**
-before opening it. The player shows the number of the new, formatted card.
-Choose Controller Pak on that port or insert the card from Pause. Creation
-uses the first unused, unlocked slot and never replaces an existing file,
+and select Controller Pak on the matching port before opening the game.
+If a game is already open, choose **Pause → Paks → Create card**.
+The player shows the number of the new, formatted card. Use **Insert card**
+with that number on an empty Pak slot. Some games check only at boot.
+In that case, save the assignment for the next launch and reopen the game.
+Creation uses the first unused, unlocked slot and never replaces an existing file,
 even a blank or damaged one. It requires the same storage support as import.
 It does not change controller assignments. A new one-bank card has 123 free
 blocks, 16 free notes and a random 64-bit serial stored in its ID copies.
@@ -479,7 +534,10 @@ Pak, resume so the game can see the empty slot, then pause again to insert
 the next one. Choose any free card by number. For example, removing card 1
 from controller 1 lets you insert it on controller 4. Saves and copies still
 use `controller-1.mpk`. If the game is communicating with the controller,
-resume briefly before trying again. Resolve save errors before changing Paks.
+choose **Resume until idle** to play until the next idle controller boundary
+or for up to 60 field steps (about one second of normal NTSC play). You can
+still pause sooner. Open **Paks** again to retry. The player never queues
+a swap. Resolve save errors before changing Paks.
 
 Swaps last for this session. To keep a different numbered card on this
 port for this game, choose **Use card N next launch** after inserting it.
@@ -573,14 +631,24 @@ folders for the player. After two different replacements you normally have two
 `pinch64-<sha256>.raw` files, each named for the SHA-256 of its contents.
 The second copy can help if a game writes damaged progress and changes
 it again on the next launch. Within a session the player keeps the two
-most recent distinct outgoing files. After reopening, it keeps the outgoing
-file and prefers the most recently modified verified copy it finds.
+most recent distinct outgoing files.
+
+For an existing cartridge save or Controller Pak, the player also keeps
+the version it read when you opened the game or inserted the card. A game
+can rewrite a score table in several blocks or delete a note before writing
+its replacement. The two most recent copies could both be from the middle
+of that operation. The extra copy uses the same digest naming and appears
+only when the file changes. Opening the game again or reinserting a card
+starts a new rotation from the file then on disk.
+
+After reopening, the first replacement keeps the outgoing file and prefers
+the most recently modified verified copy it finds.
 Reused copies keep their original modification times. Times can be tied or misleading. A matching digest does
 not mean the game can load the data. Make a separate copy before play
 if you need to keep a particular version.
 
 Rotation can temporarily need space for the active file, its replacement
-and three recovery copies.
+and four recovery copies for each cartridge save or Controller Pak.
 After an interrupted save or failed cleanup, you may see extra copies.
 Only complete files matching their digest are recovery candidates. A copy
 identical to the active file may come from an interrupted replacement.

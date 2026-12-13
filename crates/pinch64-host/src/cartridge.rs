@@ -16,9 +16,9 @@ use sha2::{Digest, Sha256};
 
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage, CartridgeImageError,
-    ControllerState, ExceptionRegisters, ExecutionExit, ExpansionPakError, GameBoyCartridge,
-    Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Sc64AttachError, SdCardImage,
-    Snapshot, SnapshotError,
+    ControllerState, EepromMode, ExceptionRegisters, ExecutionExit, ExpansionPakError,
+    GameBoyCartridge, Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Sc64AttachError,
+    SdCardImage, Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -101,6 +101,31 @@ pub struct LaunchHardware {
     pub expansion_pak: bool,
     /// An IS-Viewer 64 development board whose text the host drains.
     pub is_viewer: bool,
+    /// Programming behavior for a declared cartridge EEPROM.
+    pub eeprom_mode: EepromMode,
+}
+
+impl LaunchHardware {
+    /// Resolve player preferences before opening writable media. The
+    /// homebrew setting applies only to an explicitly declared EEPROM.
+    /// Return the memory evidence too, for reporting choices and conflicts.
+    pub fn for_play(
+        image: &CartridgeImage,
+        expansion_pak: Option<bool>,
+        buffer_homebrew_eeprom: bool,
+    ) -> (Self, ExpansionPakUse) {
+        let usage = ExpansionPakUse::for_image(image);
+        let hardware = Self {
+            expansion_pak: usage.resolve(expansion_pak),
+            eeprom_mode: if buffer_homebrew_eeprom && image.supports_buffered_eeprom() {
+                EepromMode::Buffered
+            } else {
+                EepromMode::Timed
+            },
+            ..Self::default()
+        };
+        (hardware, usage)
+    }
 }
 
 // Offline memory requirements v1. Each key is the full normalized
@@ -276,12 +301,12 @@ struct SnapshotHeader {
 }
 
 /// Tag of [`CartridgeSnapshot::to_bytes`]: then a hardware byte (bit 0
-/// Expansion Pak, bit 1 IS-Viewer), a renderer byte (0 none, 1 three
+/// Expansion Pak, bit 1 IS-Viewer, bit 2 buffered EEPROM), a renderer byte (0 none, 1 three
 /// little-endian continuation words follow), the length of the core's
 /// snapshot bytes as a little-endian u64, SHA-256 of this header and the
 /// core snapshot's 4-byte CRC-32 trailer, then the core bytes including that
 /// trailer.
-const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v3\0";
+const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v4\0";
 
 // Bind the continuation to the same checkpoint without hashing RDRAM
 // twice. The core validates the trailer against its own body on decode.
@@ -299,7 +324,11 @@ fn header_digest(header: &[u8], machine: &[u8]) -> Option<[u8; 32]> {
 impl SnapshotHeader {
     fn encode(&self, machine: &[u8]) -> Vec<u8> {
         let mut bytes = SNAPSHOT_TAG.to_vec();
-        bytes.push(u8::from(self.hardware.expansion_pak) | u8::from(self.hardware.is_viewer) << 1);
+        bytes.push(
+            u8::from(self.hardware.expansion_pak)
+                | u8::from(self.hardware.is_viewer) << 1
+                | u8::from(self.hardware.eeprom_mode == EepromMode::Buffered) << 2,
+        );
         #[cfg(feature = "rdp")]
         let renderer = self.renderer.map(Continuation::to_words);
         #[cfg(not(feature = "rdp"))]
@@ -340,12 +369,17 @@ impl CartridgeSnapshot {
         let (&[hardware, rendered], rest) = rest
             .split_first_chunk::<2>()
             .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
-        if hardware > 0b11 {
+        if hardware > 0b111 {
             return Err(RestoreError::State(SnapshotError::InvalidState));
         }
         let hardware = LaunchHardware {
             expansion_pak: hardware & 1 != 0,
             is_viewer: hardware & 2 != 0,
+            eeprom_mode: if hardware & 4 != 0 {
+                EepromMode::Buffered
+            } else {
+                EepromMode::Timed
+            },
         };
         // Before the core's bytes, whose RDRAM size would also differ.
         if hardware != session.hardware {
@@ -680,9 +714,13 @@ impl CartridgeSession {
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Machine, CartridgeLoadError> {
-        let mut machine =
-            Machine::start_shared_cartridge_ipl3(cartridge, save, accessory.map(Into::into))
-                .map_err(CartridgeLoadError::Boot)?;
+        let mut machine = Machine::start_shared_cartridge_ipl3(
+            cartridge,
+            save,
+            accessory.map(Into::into),
+            hardware.eeprom_mode,
+        )
+        .map_err(CartridgeLoadError::Boot)?;
         if hardware.expansion_pak {
             machine
                 .install_expansion_pak()
@@ -1680,6 +1718,29 @@ impl CartridgeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn homebrew_buffering_and_memory_choices_are_independent_across_dump_orders() {
+        let mut raw =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        // 4 Kbit EEPROM, Expansion Pak unused.
+        raw[0x3c..0x40].copy_from_slice(b"EDE\x14");
+        for unit in [1, 2, 4] {
+            let mut bytes = raw.clone();
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            let (buffered, usage) = LaunchHardware::for_play(&image, None, true);
+            assert_eq!(usage, ExpansionPakUse::Unused);
+            assert!(!buffered.expansion_pak);
+            assert_eq!(buffered.eeprom_mode, EepromMode::Buffered);
+            let (timed, usage) = LaunchHardware::for_play(&image, Some(true), false);
+            assert_eq!(usage, ExpansionPakUse::Unused);
+            assert!(timed.expansion_pak);
+            assert_eq!(timed.eeprom_mode, EepromMode::Timed);
+        }
+    }
 
     #[test]
     fn auto_installs_the_expansion_pak_unless_declared_unused() {

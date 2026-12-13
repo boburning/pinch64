@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    Accessory, CartridgeImage, Machine, PhysicalAddress, VirtualAddress, m1::CONTROLLER_PAK_BYTES,
+    Accessory, CartridgeImage, EepromMode, Machine, PhysicalAddress, VirtualAddress,
+    m1::CONTROLLER_PAK_BYTES,
 };
 use std::{fmt, sync::Arc};
 
@@ -128,6 +129,7 @@ pub enum Ipl3BootError {
         actual: [u8; 6],
     },
     SaveNotDeclared,
+    BufferedEepromUnavailable,
     SaveSizeMismatch {
         expected: usize,
         actual: usize,
@@ -149,6 +151,9 @@ impl fmt::Display for Ipl3BootError {
             Self::SaveNotDeclared => {
                 formatter.write_str("cartridge has no supported save configuration")
             }
+            Self::BufferedEepromUnavailable => formatter.write_str(
+                "buffered EEPROM requires a homebrew image declaring 4 or 16 Kbit EEPROM",
+            ),
             Self::SaveSizeMismatch { expected, actual } => {
                 write!(
                     formatter,
@@ -173,7 +178,7 @@ impl Machine {
     /// Recognized PAL destinations select the PAL handoff. The default is NTSC,
     /// including homebrew images that explicitly permit any region.
     pub fn start_cartridge_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
-        Self::start_shared_cartridge_ipl3(Arc::new(cartridge), None, None)
+        Self::start_shared_cartridge_ipl3(Arc::new(cartridge), None, None, EepromMode::Timed)
     }
 
     /// Authenticate a cold IPL3 launch with caller-owned committed save bytes.
@@ -185,7 +190,12 @@ impl Machine {
         cartridge: CartridgeImage,
         contents: Box<[u8]>,
     ) -> Result<Self, Ipl3BootError> {
-        Self::start_shared_cartridge_ipl3(Arc::new(cartridge), Some(contents), None)
+        Self::start_shared_cartridge_ipl3(
+            Arc::new(cartridge),
+            Some(contents),
+            None,
+            EepromMode::Timed,
+        )
     }
 
     /// Authenticate a cold IPL3 launch with a Controller Pak in port 1.
@@ -201,6 +211,7 @@ impl Machine {
             Arc::new(cartridge),
             save_contents,
             Some(Accessory::ControllerPak(controller_pak)),
+            EepromMode::Timed,
         )
     }
 
@@ -217,6 +228,7 @@ impl Machine {
             Arc::new(cartridge),
             save_contents,
             Some(Accessory::RumblePak),
+            EepromMode::Timed,
         )
     }
 
@@ -235,16 +247,19 @@ impl Machine {
             Arc::new(cartridge),
             save_contents,
             Some(Accessory::TransferPak(game_boy)),
+            EepromMode::Timed,
         )
     }
 
     /// Authenticate and cold-boot a shared, normalized cartridge image.
     /// Each machine starts with fresh devices. Optional committed save bytes
     /// must match the declared save board, and the accessory goes in port 1.
+    /// Buffered writes require a homebrew EEPROM declaration.
     pub fn start_shared_cartridge_ipl3(
         cartridge: Arc<CartridgeImage>,
         save_contents: Option<Box<[u8]>>,
         accessory: Option<Accessory>,
+        eeprom_mode: EepromMode,
     ) -> Result<Self, Ipl3BootError> {
         let header = cartridge.header();
         let region_free = header.game_code[1..3] == *b"ED" && header.version & 2 != 0;
@@ -256,8 +271,13 @@ impl Machine {
         let cic = CartridgeCic::identify(&cartridge).ok_or(Ipl3BootError::ChecksumMismatch {
             actual: cartridge.ipl2_checksum(CIC_6102_7101_SEED),
         })?;
-        let mut machine =
-            Self::start_authenticated_ipl3(cartridge, cic, television_type, save_contents)?;
+        let mut machine = Self::start_authenticated_ipl3(
+            cartridge,
+            cic,
+            television_type,
+            save_contents,
+            eeprom_mode,
+        )?;
         let time = machine.cpu.time;
         let si = machine.cartridge_si.as_mut().expect("cartridge SI");
         match accessory {
@@ -299,6 +319,7 @@ impl Machine {
             CartridgeCic::Nus6102,
             television_type,
             save_contents,
+            EepromMode::Timed,
         )
     }
 
@@ -308,7 +329,11 @@ impl Machine {
         cic: CartridgeCic,
         television_type: u64,
         save_contents: Option<Box<[u8]>>,
+        eeprom_mode: EepromMode,
     ) -> Result<Self, Ipl3BootError> {
+        if eeprom_mode == EepromMode::Buffered && !cartridge.supports_buffered_eeprom() {
+            return Err(Ipl3BootError::BufferedEepromUnavailable);
+        }
         if let Some(contents) = &save_contents {
             let save = cartridge
                 .configured_save()
@@ -323,7 +348,7 @@ impl Machine {
         let mut machine =
             Self::cartridge_profile(cartridge, IPL3_ENTRY, television_type == 0, save_contents);
         let si = machine.cartridge_si.as_mut().expect("cartridge SI");
-        si.enter_cold_handoff();
+        si.enter_cold_handoff(eeprom_mode);
         if cic == CartridgeCic::Nus6105 {
             si.attach_x105_challenge();
         }
@@ -1998,6 +2023,27 @@ mod tests {
     }
 
     #[test]
+    fn buffering_requires_homebrew_eeprom_even_when_a_header_hint_selects_the_same_chip() {
+        for rom in [
+            us_sm64_save_header(),
+            save_fixture(0),
+            save_fixture(3),
+            save_fixture(5),
+        ] {
+            let image = CartridgeImage::from_bytes(rom).unwrap();
+            assert!(matches!(
+                Machine::start_shared_cartridge_ipl3(
+                    Arc::new(image),
+                    None,
+                    None,
+                    EepromMode::Buffered
+                ),
+                Err(Ipl3BootError::BufferedEepromUnavailable)
+            ));
+        }
+    }
+
+    #[test]
     fn us_sm64_header_selects_eeprom_for_an_authenticated_guest_block_read() {
         let mut rom = us_sm64_save_header();
         for chunk in rom.as_chunks_mut::<2>().0 {
@@ -2334,6 +2380,7 @@ mod tests {
                     cic,
                     television,
                     None,
+                    EepromMode::Timed,
                 )
                 .unwrap();
                 let cpu = machine.observe_cpu();
@@ -2427,6 +2474,7 @@ mod tests {
             cic,
             1,
             None,
+            EepromMode::Timed,
         )
         .unwrap();
         install_probe(&mut machine, program);
@@ -2481,6 +2529,7 @@ mod tests {
                 cic,
                 1,
                 None,
+                EepromMode::Timed,
             )
             .unwrap()
             .state_digest()
@@ -2532,6 +2581,7 @@ mod tests {
             CartridgeCic::Nus6105,
             1,
             None,
+            EepromMode::Timed,
         )
         .unwrap();
         install_probe(&mut machine, &program);

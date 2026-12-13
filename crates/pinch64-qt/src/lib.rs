@@ -89,6 +89,7 @@ unsafe extern "C" fn pinch_player_open(
     profile: Text,
     recovery: Text,
     start_paused: bool,
+    buffered: bool,
 ) -> bool {
     let (Some(path), Some(profile)) = (unsafe { path.path() }, unsafe { profile.path() }) else {
         return false;
@@ -100,7 +101,7 @@ unsafe extern "C" fn pinch_player_open(
     } else {
         return false;
     };
-    player.open(path, profile, source, start_paused)
+    player.open(path, profile, source, start_paused, buffered)
 }
 
 #[unsafe(no_mangle)]
@@ -230,6 +231,11 @@ extern "C" fn pinch_player_pause(player: &mut Player) -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn pinch_player_resume(player: &mut Player) -> bool {
     player.request(Action::Resume)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_resume_for_paks(player: &mut Player) -> bool {
+    player.request(Action::ResumeForPaks)
 }
 
 #[unsafe(no_mangle)]

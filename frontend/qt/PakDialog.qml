@@ -26,6 +26,9 @@ Dialog {
             if (port)
                 buttons.push(...port.buttons)
         }
+        buttons.push(createButton)
+        if (waitButton.visible)
+            buttons.push(waitButton)
         buttons.push(closeButton)
         return buttons
     }
@@ -262,16 +265,48 @@ Dialog {
             textFormat: Text.PlainText
             color: Theme.text
             wrapMode: Text.Wrap
-            onTextChanged: if (text.length > 0 && pakDialog.opened) Accessible.announce(text, Accessible.Polite)
+            onTextChanged: function() {
+                if (text.length > 0 && pakDialog.opened)
+                    Accessible.announce(text, Accessible.Polite)
+            }
         }
-        PlayerButton {
-            id: closeButton
-            objectName: "closePakDialog"
-            Layout.alignment: Qt.AlignRight
+        Flow {
+            Layout.fillWidth: true
+            Layout.leftMargin: pakDialog.leftPadding
             Layout.rightMargin: pakDialog.rightPadding
             Layout.bottomMargin: pakDialog.bottomPadding
-            text: qsTr("Close")
-            onClicked: pakDialog.close()
+            Layout.alignment: Qt.AlignRight
+            Layout.maximumWidth: createButton.implicitWidth + closeButton.implicitWidth + spacing
+                + (waitButton.visible ? waitButton.implicitWidth + spacing : 0)
+            spacing: Theme.space
+
+            PlayerButton {
+                id: createButton
+                objectName: "createPausedCard"
+                enabled: pakDialog.canChange
+                text: qsTr("Create card")
+                onClicked: {
+                    closeButton.forceActiveFocus(Qt.TabFocusReason)
+                    pakDialog.assignmentFeedback = pakDialog.player.createCard()
+                }
+            }
+            PlayerButton {
+                id: waitButton
+                objectName: "resumeForPaks"
+                visible: pakDialog.player.pakBusy
+                enabled: pakDialog.canChange
+                text: qsTr("Resume until idle")
+                onClicked: {
+                    pakDialog.close()
+                    pakDialog.player.resumeForPaks()
+                }
+            }
+            PlayerButton {
+                id: closeButton
+                objectName: "closePakDialog"
+                text: qsTr("Close")
+                onClicked: pakDialog.close()
+            }
         }
     }
 }

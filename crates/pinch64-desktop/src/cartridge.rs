@@ -15,8 +15,9 @@
 //! field per request, except that scripts and recordings cover all four
 //! controllers. With `--control`, an agent drives virtual gamepads and steps
 //! the session ([`crate::control`]). A recording names the cartridge by its canonical
-//! SHA-256, so it replays on any dump byte order, and its start by the save
-//! and Controller Pak files read at boot: `start boot`, then `save SHA256` and
+//! SHA-256, so it replays on any dump byte order. After `start boot` it lists
+//! the selected hardware (`expansion-pak` and/or `buffered-eeprom`), then
+//! `save SHA256` for a save file read at boot, the clock when present and
 //! `pak SHA256` for each that was read (a new all-zero Pak included), or
 //! `rumble` for a Rumble Pak, or `transfer SHA256 [gbsave SHA256]` for a
 //! Transfer Pak's Game Boy ROM and save, then the same after `port P` for
@@ -734,6 +735,11 @@ impl<'a> Launch<'a> {
             existing.clone().map(Vec::into_boxed_slice),
             LaunchHardware {
                 expansion_pak: options.expansion_pak,
+                eeprom_mode: if options.buffered_eeprom {
+                    pinch64_core::EepromMode::Buffered
+                } else {
+                    pinch64_core::EepromMode::Timed
+                },
                 ..LaunchHardware::default()
             },
             accessory,
@@ -802,6 +808,7 @@ impl<'a> Launch<'a> {
         // does not add a save-file identity to a recording.
         let start = script::Start::Boot {
             expansion_pak: session.hardware().expansion_pak,
+            eeprom_mode: session.hardware().eeprom_mode,
             save: existing.as_deref().map(host::sha256_hex),
             clock: session
                 .cartridge_clock()
@@ -1007,6 +1014,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     let mut stop = "quit";
     let mut quit = None;
     let mut reported_no_pad_rumble = [false; gamepad::PORTS];
+    let mut reported_eeprom_contention = false;
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(60.0);
     let mut paused = control.is_some();
@@ -1213,6 +1221,15 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             };
             #[cfg(not(feature = "native-cpu"))]
             let outcome = session.run_field_with_ports(ports);
+            let eeprom_activity = session.machine().eeprom_activity();
+            if !reported_eeprom_contention
+                && eeprom_activity.is_some_and(|a| a.writes_busy != 0 || a.reads_busy != 0)
+            {
+                reported_eeprom_contention = true;
+                diagnostic!(
+                    "EEPROM contention: the game accessed a busy save chip. Progress may be incomplete unless the game retries."
+                );
+            }
             let started = matches!(outcome, CartridgeField::Field);
             for (port, reported) in reported_no_pad_rumble.iter_mut().enumerate() {
                 let rumble = match port {
@@ -1364,6 +1381,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                             .map(|image| image.serial),
                         audio: guest_audio.clone(),
                         cartridge_save_busy: session.machine().cartridge_save_busy(),
+                        eeprom_activity,
                         files: files.status(),
                     },
                     readings,
@@ -1432,7 +1450,12 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     }
     if let Some(request) = quit {
         drop(control);
-        request.complete(files.status(), cartridge_save_busy, &failures);
+        request.complete(
+            files.status(),
+            cartridge_save_busy,
+            session.machine().eeprom_activity(),
+            &failures,
+        );
     }
     if !failures.is_empty() {
         return Err(last_failure(failures));
