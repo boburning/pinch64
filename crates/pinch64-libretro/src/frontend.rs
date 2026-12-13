@@ -577,14 +577,12 @@ impl Cartridge {
         let state = self
             .session
             .snapshot()
-            .ok_or("the renderer stopped or still has unfinished work")?
-            .to_bytes();
-        if state.len() > self.state_size {
-            return Err("the state outgrew the size reported at load");
-        }
-        let (used, padding) = out.split_at_mut(state.len());
-        used.copy_from_slice(&state);
-        padding.fill(0);
+            .ok_or("the renderer stopped or still has unfinished work")?;
+        // The reported size stays binding even if the frontend supplies more.
+        let used = state
+            .write_bytes(&mut out[..self.state_size])
+            .ok_or("the state outgrew the size reported at load")?;
+        out[used..].fill(0);
         Ok(())
     }
 
