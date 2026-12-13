@@ -4010,6 +4010,8 @@ fn an_early_reset_mounts_the_loaded_clock_file() {
     let file = pinch64_host::cartridge_clock::file(&saved, before - 3_600);
     core.clock_memory().copy_from_slice(&file);
     // A reset before the first run cold-boots and still takes the file.
+    // The first run mounts it again, so this pins the result, not the
+    // reset's own mount, which nothing outside the core can observe.
     core.reset();
     core.run(RUNS);
     let after = unix_now();
@@ -4033,6 +4035,8 @@ fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
     let mut source = Core::load(&clock_cartridge()).unwrap();
     let file = pinch64_host::cartridge_clock::file(&stopped, unix_now());
     source.clock_memory().copy_from_slice(&file);
+    // At the boot tick, before any run.
+    let boot_state = serialize();
     source.run(1);
     let state = serialize();
     drop(source);
@@ -4055,7 +4059,27 @@ fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
     })
     .unwrap();
     protected.clock_memory().copy_from_slice(&other_file);
-    assert!(!unserialize(&state), "a different clock is refused");
+    assert!(
+        !unserialize(&boot_state),
+        "a different clock at the same tick"
+    );
+    drop(protected);
+    let mut protected = Core::load_with(&clock_cartridge(), || {
+        *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+    })
+    .unwrap();
+    protected.clock_memory().copy_from_slice(&file);
+    assert!(
+        !unserialize(&state),
+        "the same stopped clock at another tick"
+    );
+    assert!(unserialize(&boot_state), "the same clock at the same tick");
+    drop(protected);
+    let mut protected = Core::load_with(&clock_cartridge(), || {
+        *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
+    })
+    .unwrap();
+    protected.clock_memory().copy_from_slice(&other_file);
     protected.run(1);
     assert_eq!(published_clock(protected.clock_memory()).0, other);
     // The same clock at the same tick is accepted.

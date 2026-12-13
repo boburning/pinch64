@@ -94,7 +94,8 @@ change committed save bytes, an accepted programming or erase operation,
 or the contents of a mounted Controller Pak on any port. A Transfer Pak
 requires matching Game Boy battery RAM. For Game Boy cartridges with a
 timer, and for an N64 cartridge clock (its `.rtc` file), the full emulated
-clock must also match at the same guest tick. Two clocks
+clock must also match at the same guest tick, so for a running clock
+protection refuses a state saved at any other moment. Two clocks
 can differ by a fraction of a second even with identical save files. The
 default (`disabled`) restores the complete checkpoint, including progress.
 
