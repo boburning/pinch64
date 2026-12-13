@@ -2445,9 +2445,9 @@ A rendered reference session can instead defer publication
 (`Machine::set_rdp_deferral`, on unless `PINCH64_RDP_DEFER=0`). A submission
 that would stop with `RdpOutputPending` retires and completes its tick, and
 the DPC keeps a conservative 4 KiB page footprint of the pending output
-(`rdp_footprint.rs`). Draws write the color and depth images for the lines
-up to the scissor's lower bound, the bound the renderer reads back. Texture
-and TLUT loads read their texels plus 16 bytes, since paraLLEl-RDP reads
+(`rdp_footprint.rs`). For draws it covers both color and depth through
+the scissor's lower row, including tile initialization and any narrower
+readback. Texture and TLUT loads read their texels plus 16 bytes, since paraLLEl-RDP reads
 each line in doublewords from its unaligned start. Further
 submissions join the same deferred batch and extend its footprint. An
 incoming transfer that would overflow the capture first publishes the old

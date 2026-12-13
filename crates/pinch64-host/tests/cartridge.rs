@@ -1771,7 +1771,9 @@ mod rendered {
             .extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
         guest.data.push((RDP_LIST, list));
         let mut session = guest.idle().boot();
-        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
         assert_eq!(
             session.run_field(ControllerState::default()),
             CartridgeField::Field
