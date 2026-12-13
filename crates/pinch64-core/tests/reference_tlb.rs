@@ -661,6 +661,37 @@ fn out_of_range_wired_uses_the_six_bit_counter_and_random_is_read_only() {
 }
 
 #[test]
+fn doubleword_random_and_wired_reads_preserve_the_countdown_and_write_latch() {
+    // Use the same countdown and read-only Random as the word probes
+    // above. The wide source to Random must still reach the COP0 latch.
+    let program = [
+        0x3408_003f, // ori t0, zero, 63
+        0x4088_3000, // mtc0 t0, Wired
+        0x4029_0800, // dmfc0 t1, Random (before the reset)
+        0x402a_3000, // dmfc0 t2, Wired
+        0x0008_583c, // dsll32 t3, t0, 0
+        0x40ab_0800, // dmtc0 t3, Random
+        0x402c_0800, // dmfc0 t4, Random
+        0x402d_3800, // dmfc0 t5, $7
+    ];
+    let mut machine = load(&program, &[]);
+    let count = program.len() as u64;
+    assert_eq!(
+        run(&mut machine, None, count),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: count,
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time.ticks(), count);
+    assert_eq!(cpu.register(9), Some(29));
+    assert_eq!(cpu.register(10), Some(63));
+    assert_eq!(cpu.register(12), Some(28));
+    assert_eq!(cpu.register(13), Some(63 << 32));
+}
+
+#[test]
 fn random_write_uses_the_slot_above_wired_entries_and_the_indexed_install_masks() {
     // The pre-instruction Random position for TLBWR is 30 on the nominal
     // reference clock. The pre-existing slot 0 is wired and stays mapped.

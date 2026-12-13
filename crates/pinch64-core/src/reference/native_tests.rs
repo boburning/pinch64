@@ -164,17 +164,24 @@ fn native_store_runs_charge_each_word_and_leave_partial_iterations_to_reference(
         0x3484_2f60,
         0x2487_0180, // a0 = KSEG1 pointer, a3 = end
         0x3c05_89ab,
-        0x34a5_4566,
+        0x34a5_4566, // a1 = fill pattern
         0,
-        0,
-        0, // a1 = fill pattern
+        0x14c0_ffff, // wait: bne a2, zero, wait
+        0x24c6_ffff, // addiu a2, a2, -1
     ];
     program.extend((0..16).map(|i| 0xac85_0000 + 4 * i)); // sw a1, 4*i(a0)
     program.extend([0x2484_0040, 0x1487_ffee, 0, 0]); // addiu a0,64; bne a0,a3; nop
-    // Move the first generated store run clear of the blank VI line
-    // deadline by extending the IPL3 transfer with unused padding.
-    program.resize(128, 0);
-    let mut machine = boot_payload(&program);
+    // Start the fill just after a blank VI line, independent of IPL3
+    // timing. Each warm countdown iteration takes two clocks, including
+    // the final untaken branch. All six fills then fit before the next line.
+    let mut machine = boot_payload_at(&program, VirtualAddress(LOOP_PC.0 - 8));
+    let wait = machine.vi.as_ref().unwrap().next_line_tick() - machine.cpu.time.ticks();
+    machine.cpu.gpr[6] = wait / 2;
+    assert_eq!(
+        machine.run(budget(2 * (wait / 2 + 1))).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    assert_eq!(machine.cpu.pc, LOOP_PC);
     // Let the native request see the first completed backedge.
     assert_eq!(machine.run(budget(18)).retired, 18);
     let mut reference = copy(&machine);

@@ -1378,7 +1378,8 @@ impl Machine {
         }
         if transfer.write {
             let source = self.cpu.gpr[gpr];
-            let accepted = if transfer.register == 9 && self.cpu_stall.is_some() {
+            let cartridge_count = transfer.register == 9 && self.cpu_stall.is_some();
+            let accepted = if cartridge_count {
                 cop0.write_cartridge_count(source as u32, time);
                 true
             } else if transfer.doubleword {
@@ -1390,6 +1391,9 @@ impl Machine {
                 return Err(unsupported);
             }
             cop0.write_latch = source;
+            if !cartridge_count {
+                self.charge_stall(cpu_stall::COP0_WRITE);
+            }
         } else {
             let value = if transfer.doubleword {
                 cop0.read_doubleword(transfer.register, time, rcp_interrupt)
