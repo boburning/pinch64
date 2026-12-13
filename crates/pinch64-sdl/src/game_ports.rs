@@ -9,9 +9,13 @@ const HEADER_V1: [u8; 7] = *b"P64PRT\x01";
 const HEADER_V2: [u8; 7] = *b"P64PRT\x02";
 // V3 keeps the V2 layout and adds an explicit Auto Pak code.
 const HEADER_V3: [u8; 7] = *b"P64PRT\x03";
+// V4 keeps the layout and adds codes for explicit profile Controller Pak cards.
+const HEADER_V4: [u8; 7] = *b"P64PRT\x04";
 const PAYLOAD_V1_LEN: usize = 36;
 const PAYLOAD_WITH_PAKS_LEN: usize = 40;
 const INHERIT: u8 = 3;
+// Code 5 is reserved.
+const CARD_CODES: [u8; 4] = [6, 7, 8, 9];
 
 /// Per-port presence and Pak choices for the next launch of an exact cartridge SHA-256.
 /// `None` inherits the profile choice in either array.
@@ -20,12 +24,23 @@ pub struct GamePorts {
     pub presence: [Option<PortPresence>; 4],
     /// No Pak (0), Controller Pak (1), or Rumble Pak (2), including Empty ports.
     /// [`GamePorts::AUTO_PAK`] explicitly selects automatic Pak resolution.
+    /// [`GamePorts::card_code`] selects a specific profile Controller Pak card.
     pub paks: [Option<u8>; 4],
 }
 
 impl GamePorts {
     /// Pak code for an explicit Auto choice in this title's settings.
     pub const AUTO_PAK: u8 = 4;
+
+    /// Pak code for explicitly assigning the zero-based profile card index.
+    pub fn card_code(index: usize) -> Option<u8> {
+        CARD_CODES.get(index).copied()
+    }
+
+    /// Zero-based profile card index for an explicit card assignment.
+    pub fn card_index(code: u8) -> Option<usize> {
+        CARD_CODES.iter().position(|&card_code| card_code == code)
+    }
 
     pub fn load(profile: &Path, digest: [u8; 32]) -> io::Result<Self> {
         let name = name(digest);
@@ -43,18 +58,22 @@ impl GamePorts {
         let name = name(digest);
         let (header, payload_len) = if self.paks == [None; 4] {
             (HEADER_V1, PAYLOAD_V1_LEN)
+        } else if self
+            .paks
+            .iter()
+            .flatten()
+            .any(|code| CARD_CODES.contains(code))
+        {
+            (HEADER_V4, PAYLOAD_WITH_PAKS_LEN)
         } else if self.paks.contains(&Some(Self::AUTO_PAK)) {
             (HEADER_V3, PAYLOAD_WITH_PAKS_LEN)
         } else {
             (HEADER_V2, PAYLOAD_WITH_PAKS_LEN)
         };
         let settings = settings(&name, header);
-        if self
-            .paks
-            .iter()
-            .flatten()
-            .any(|&code| !matches!(code, 0..=2 | Self::AUTO_PAK))
-        {
+        if self.paks.iter().flatten().any(|&code| {
+            !matches!(code, 0..=2 | Self::AUTO_PAK) && Self::card_index(code).is_none()
+        }) {
             return Err(settings.invalid().into());
         }
         let mut payload = [0; PAYLOAD_WITH_PAKS_LEN];
@@ -80,7 +99,7 @@ impl GamePorts {
         file.read_exact(&mut header)?;
         let payload_len = match header {
             HEADER_V1 => PAYLOAD_V1_LEN,
-            HEADER_V2 | HEADER_V3 => PAYLOAD_WITH_PAKS_LEN,
+            HEADER_V2 | HEADER_V3 | HEADER_V4 => PAYLOAD_WITH_PAKS_LEN,
             _ => return Err(settings.invalid()),
         };
         let mut payload = [INHERIT; PAYLOAD_WITH_PAKS_LEN];
@@ -107,7 +126,8 @@ impl GamePorts {
             *choice = match code {
                 0..=2 => Some(code),
                 INHERIT => None,
-                Self::AUTO_PAK if header == HEADER_V3 => Some(code),
+                Self::AUTO_PAK if matches!(header, HEADER_V3 | HEADER_V4) => Some(code),
+                _ if header == HEADER_V4 && Self::card_index(code).is_some() => Some(code),
                 _ => return Err(settings.invalid()),
             };
         }
@@ -265,6 +285,79 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_explicit_profile_cards_by_index() {
+        let TestProfile(profile) = &TestProfile::new();
+        let path = profile.join(FILE);
+        let defaults = GamePorts::default();
+        for (index, code) in [6, 7, 8, 9].into_iter().enumerate() {
+            assert_eq!(GamePorts::card_code(index), Some(code));
+            assert_eq!(GamePorts::card_index(code), Some(index));
+        }
+        assert_eq!(GamePorts::card_code(4), None);
+        assert_eq!(GamePorts::card_code(usize::MAX), None);
+        for code in [0, 1, 2, 3, 4, 5, 10, u8::MAX] {
+            assert_eq!(GamePorts::card_index(code), None);
+        }
+
+        let choices = GamePorts {
+            presence: [
+                Some(PortPresence::Auto),
+                Some(PortPresence::Connected),
+                Some(PortPresence::Empty),
+                None,
+            ],
+            paks: [Some(9), Some(6), Some(7), Some(8)],
+        };
+        choices.save(profile, DIGEST, defaults).unwrap();
+        let mut expected = b"P64PRT\x04".to_vec();
+        expected.extend([0xaf; 32]);
+        expected.extend([0, 1, 2, 3, 9, 6, 7, 8]);
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(GamePorts::load(profile, DIGEST).unwrap(), choices);
+        assert_eq!(GamePorts::load(profile, OTHER_DIGEST).unwrap(), defaults);
+
+        let mixed = GamePorts {
+            paks: [Some(9), None, Some(GamePorts::AUTO_PAK), Some(9)],
+            ..choices
+        };
+        mixed.save(profile, DIGEST, choices).unwrap();
+        expected[43..].copy_from_slice(&[9, 3, 4, 9]);
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(GamePorts::load(profile, DIGEST).unwrap(), mixed);
+    }
+
+    #[test]
+    fn clearing_explicit_profile_cards_emits_the_appropriate_legacy_version() {
+        let TestProfile(profile) = &TestProfile::new();
+        let path = profile.join(FILE);
+        let explicit = GamePorts {
+            presence: [None, None, Some(PortPresence::Connected), None],
+            paks: [Some(8), Some(GamePorts::AUTO_PAK), Some(1), Some(2)],
+        };
+        let mut before = GamePorts::default();
+        let cases = [
+            (3, [None, Some(GamePorts::AUTO_PAK), Some(1), Some(2)]),
+            (2, [Some(0), None, Some(1), Some(2)]),
+            (1, [None; 4]),
+        ];
+        for (version, paks) in cases {
+            explicit.save(profile, DIGEST, before).unwrap();
+            let legacy = GamePorts { paks, ..explicit };
+            legacy.save(profile, DIGEST, explicit).unwrap();
+            let mut expected = b"P64PRT".to_vec();
+            expected.push(version);
+            expected.extend([0xaf; 32]);
+            expected.extend([3, 3, 1, 3]);
+            if version != 1 {
+                expected.extend(paks.map(|code| code.unwrap_or(3)));
+            }
+            assert_eq!(fs::read(&path).unwrap(), expected);
+            assert_eq!(GamePorts::load(profile, DIGEST).unwrap(), legacy);
+            before = legacy;
+        }
+    }
+
+    #[test]
     fn refuses_unknown_versions_mismatched_identity_and_damaged_records() {
         let TestProfile(profile) = &TestProfile::new();
         let path = profile.join(FILE);
@@ -275,7 +368,7 @@ mod tests {
         let mut magic = valid.clone();
         magic[0] = b'X';
         let mut version = valid.clone();
-        version[6] = 4;
+        version[6] = 5;
         let mut identity = valid.clone();
         identity[7] = 0x03;
         let mut port = valid.clone();
@@ -296,18 +389,26 @@ mod tests {
     }
 
     #[test]
-    fn refuses_invalid_v2_and_v3_records() {
+    fn refuses_invalid_v2_through_v4_records() {
         let TestProfile(profile) = &TestProfile::new();
         let path = profile.join(FILE);
         let defaults = GamePorts::default();
-        for (version, valid_pak, invalid_pak) in [(2, 3, 4), (3, 4, 5)] {
+        let cases: [(u8, u8, &[u8]); 3] = [
+            (2, 3, &[4, 5, 6, 7, 8, 9]),
+            (3, 4, &[5, 6, 7, 8, 9]),
+            (4, 6, &[5, 10, u8::MAX]),
+        ];
+        for (version, valid_pak, invalid_paks) in cases {
             let mut valid = b"P64PRT".to_vec();
             valid.push(version);
             valid.extend([0xaf; 32]);
             valid.extend([3, 3, 3, 3, valid_pak, 2, 1, 0]);
 
-            let mut pak = valid.clone();
-            pak[46] = invalid_pak;
+            let invalid_pak_records = invalid_paks.iter().map(|&code| {
+                let mut pak = valid.clone();
+                pak[46] = code;
+                pak
+            });
             let mut presence = valid.clone();
             presence[42] = 4;
             let mut identity = valid.clone();
@@ -315,7 +416,7 @@ mod tests {
             let mut trailing = valid.clone();
             trailing.push(0);
             let truncated = valid[..46].to_vec();
-            for invalid in [pak, presence, identity, trailing, truncated] {
+            for invalid in invalid_pak_records.chain([presence, identity, trailing, truncated]) {
                 fs::write(&path, &invalid).unwrap();
                 assert!(GamePorts::load(profile, DIGEST).is_err());
                 assert!(matches!(
@@ -338,7 +439,7 @@ mod tests {
         };
         before.save(profile, DIGEST, defaults).unwrap();
         let valid = fs::read(&path).unwrap();
-        for code in [3, 5, u8::MAX] {
+        for code in [3, 5, 10, u8::MAX] {
             let invalid = GamePorts {
                 paks: [Some(GamePorts::AUTO_PAK), Some(code), None, None],
                 ..before
@@ -418,5 +519,31 @@ mod tests {
                 if error.kind() == io::ErrorKind::AlreadyExists
         ));
         assert_eq!(GamePorts::load(profile, DIGEST).unwrap(), changed_both);
+    }
+
+    #[test]
+    fn refuses_a_stale_edit_after_the_explicit_card_changes() {
+        let TestProfile(profile) = &TestProfile::new();
+        let path = profile.join(FILE);
+        let defaults = GamePorts::default();
+        let original = GamePorts {
+            paks: [Some(6), None, None, None],
+            ..defaults
+        };
+        original.save(profile, DIGEST, defaults).unwrap();
+        let changed = GamePorts {
+            paks: [Some(7), None, None, None],
+            ..original
+        };
+        changed.save(profile, DIGEST, original).unwrap();
+        let current = fs::read(&path).unwrap();
+
+        assert!(matches!(
+            defaults.save(profile, DIGEST, original),
+            Err(WriteStateError::BeforeReplacement(error))
+                if error.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(fs::read(&path).unwrap(), current);
+        assert_eq!(GamePorts::load(profile, DIGEST).unwrap(), changed);
     }
 }
