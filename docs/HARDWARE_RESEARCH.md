@@ -5,6 +5,33 @@ and [qualification plan](TESTING.md#automatic-hardware-qualification). Sources
 below establish observations or research leads at the stated boundaries. The
 audit did not run retail images or measure original hardware.
 
+## Expansion Pak requirements
+
+The shared host resolver embeds [memory requirements v1](../crates/pinch64-host/src/cartridge.rs).
+Each entry means that normal boot requires 8 MiB. Auto already installs the
+Pak for unspecified images, so an entry makes a manual 4 MiB choice report
+the requirement. Keys are strictly ordered
+unique SHA-256 values of complete normalized images. There are no aliases,
+revision groups or save assignments. Add a key only with a reproducible
+boot comparison, an unspecified memory declaration and a cleared source
+record here. Keep disputed facts out of the table.
+
+### VoidStrider64 v0.6a
+
+- **Identity.** [Author release](https://github.com/Cyd0n1a/VoidStrider64/releases/tag/v0.6a),
+  asset `VoidStrider64-v0.6a-alpha.z64`, 42,467,328 bytes,
+  SHA-256 `1be35dc8d27ebd803cfecb78e05f17c4d8ecb27542931070acb6917f035ead9b`.
+  The locally computed digest matches the published asset digest. The
+  `ED` header version 0x10 specifies EEPROM and leaves memory unspecified.
+- **Boot requirement.** [Pinch64 observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7663103286)
+  on dbc57c4. Run `pinch64 cartridge run --render --fields 150 --scanout base.ppm IMAGE`,
+  then repeat with `--expansion-pak` and another output path. Inspect the
+  frames. The 4 MiB guest asserts that expanded memory is required. The
+  8 MiB guest passes the assertion and displays the SDK logo. The release
+  notes independently identify the requirement. This fact covers boot only.
+- **Rights.** The table uses Pinch64's own measurement and computed identity.
+  No game bytes, graphics, software or third-party database entries are bundled.
+
 ## Pinch64 audit
 
 Reviewed [main at `32dcc22`](https://github.com/boburning/pinch64/tree/32dcc2211930db871b21c77cedb23844b9aa6b4d)

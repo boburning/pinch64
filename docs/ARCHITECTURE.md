@@ -1510,7 +1510,7 @@ per-title memory exception yet, so Standard memory is the manual choice
 there. The `ED` declaration describes the supplied bytes and confers no
 known-revision identity or save assignment. A manual choice wins.
 Libretro logs the selection, declaration and effective memory when possible
-and warns on a disabled required Pak. Reset keeps the resolved hardware.
+and warns on a disabled required Pak, declared or recorded. Reset keeps the resolved hardware.
 Qt resolves the selected raw or ZIP image before opening progress and
 reports a conflict during play and pause. Diagnostic CLI launches retain
 their existing explicit policies.
@@ -3729,6 +3729,13 @@ filename inference is required for play. Distribute only cleared data. Review
 community corrections as ordinary source changes with a scoped evidence record
 and regression, without requiring a separate service. See the
 [source audit](HARDWARE_RESEARCH.md#data-sources-and-adoption).
+
+For Qt and libretro, Auto uses 8 MiB unless the normalized `ED` header
+declares the Pak unused. If memory use is unspecified, an exact match in
+[Expansion Pak requirements](HARDWARE_RESEARCH.md#expansion-pak-requirements)
+records a requirement. A manual 4 MiB selection still boots and reports a
+conflict for a declared or recorded requirement. This
+table supplies no cartridge board, port or save identity.
 
 M2-02's existing ares-derived header board lookup and `ED` declaration are
 separate evidence mechanisms inside the current boot path. Inventory their
