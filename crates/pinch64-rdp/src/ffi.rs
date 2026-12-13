@@ -108,6 +108,12 @@ unsafe extern "C" {
         device: *mut FrontendDevice,
     ) -> i32;
     pub(crate) fn p64_rdp_frontend_context_destroy(frontend: *mut FrontendContext);
+    pub(crate) fn p64_rdp_frontend_context_set_queue_lock(
+        frontend: *mut FrontendContext,
+        lock: QueueLockFn,
+        unlock: QueueLockFn,
+        lock_handle: *mut c_void,
+    );
     pub(crate) fn p64_rdp_test_instance_create(
         out: *mut *mut TestInstance,
         instance: *mut *mut c_void,

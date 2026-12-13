@@ -410,6 +410,17 @@ extern "C" void p64_rdp_test_instance_destroy(p64_rdp_test_instance *owner)
 	}
 }
 
+extern "C" void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context *frontend,
+                                                       p64_rdp_queue_lock_fn lock, p64_rdp_queue_lock_fn unlock,
+                                                       void *lock_handle)
+{
+	if (!frontend || !lock || !unlock)
+		return;
+	frontend->lock = lock;
+	frontend->unlock = unlock;
+	frontend->lock_handle = lock_handle;
+}
+
 extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
                                           p64_rdp_queue_lock_fn unlock, void *lock_handle, void *rdram,
                                           size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,

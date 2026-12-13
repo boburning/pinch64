@@ -307,6 +307,21 @@ impl FrontendContext {
         let raw = NonNull::new(raw).ok_or(RdpError::Internal)?;
         Ok((Self { raw }, device))
     }
+
+    /// Hold `lock` while dropping this context, which waits for the device
+    /// idle. A renderer created on the context sets its own lock too.
+    pub fn set_queue_lock(&self, lock: QueueLock) {
+        // SAFETY: `raw` is live; `QueueLock::new`'s caller guaranteed the
+        // functions for the context's lifetime.
+        unsafe {
+            ffi::p64_rdp_frontend_context_set_queue_lock(
+                self.raw.as_ptr(),
+                lock.lock,
+                lock.unlock,
+                lock.handle,
+            )
+        }
+    }
 }
 
 impl Drop for FrontendContext {

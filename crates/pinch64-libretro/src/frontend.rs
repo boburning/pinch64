@@ -929,6 +929,24 @@ pub(crate) fn with_cartridge<R>(f: impl FnOnce(&mut Cartridge) -> R) -> Option<R
     }
 }
 
+/// [`Cartridge::gain_renderer`] at the frontend's context reset. A halt it
+/// lifts, such as a failed rebuild that now succeeded, may be reported again.
+#[cfg(feature = "rdp")]
+pub(crate) fn gain_renderer(
+    device: Option<(host::RdpDevice, crate::vulkan::Presentation)>,
+) -> Option<Result<String, String>> {
+    let mut state = frontend();
+    let Some(Content::Cartridge(cartridge)) = state.content.as_mut() else {
+        return None;
+    };
+    let was_halted = cartridge.session.halted().is_some();
+    let report = cartridge.gain_renderer(device);
+    if was_halted && cartridge.session.halted().is_none() {
+        state.reported_halt = false;
+    }
+    Some(report)
+}
+
 fn frontend() -> std::sync::MutexGuard<'static, Frontend> {
     FRONTEND
         .lock()

@@ -163,8 +163,9 @@ pub(crate) struct Shown {
 
 /// Pass `shown` to the frontend as this run's frame.
 pub(crate) fn show(video: sys::retro_video_refresh_t, shown: &Shown) {
-    // SAFETY: the interface is the frontend's, valid until context_destroy,
-    // which cannot run during retro_run. The image description lives in the
+    // SAFETY: the interface is the frontend's, valid until context_destroy;
+    // no frontend callback, and so no context_destroy, runs between
+    // `hardware_frame` copying this out and this call. The image description lives in the
     // presentation, which keeps it unmoved until the next set_image or
     // context_destroy; the image itself lives until another is delivered.
     unsafe {
@@ -341,6 +342,18 @@ unsafe extern "C" fn context_reset() {
                 && interface.unlock_queue.is_some()
         };
     let negotiated = negotiated().0.clone();
+    if usable && let Some((context, _)) = &negotiated {
+        // SAFETY: checked above; the functions lock the frontend's queue until
+        // context_destroy, which drops the context.
+        context.set_queue_lock(unsafe {
+            let interface = &*interface;
+            QueueLock::new(
+                interface.lock_queue.expect("checked"),
+                interface.unlock_queue.expect("checked"),
+                interface.handle,
+            )
+        });
+    }
     let device = match (usable, negotiated) {
         // SAFETY: as above. An interface for another device cannot show the
         // negotiated device's images.
@@ -361,18 +374,16 @@ unsafe extern "C" fn context_reset() {
         }
         _ => None,
     };
-    let report = crate::frontend::with_cartridge(|cartridge| {
-        cartridge.gain_renderer(device.map(|device| {
-            (
-                device,
-                Presentation {
-                    interface,
-                    image: Box::new(blank_image()),
-                    shown: None,
-                },
-            )
-        }))
-    });
+    let report = crate::frontend::gain_renderer(device.map(|device| {
+        (
+            device,
+            Presentation {
+                interface,
+                image: Box::new(blank_image()),
+                shown: None,
+            },
+        )
+    }));
     match report {
         Some(Ok(line)) => crate::frontend::info_text(&line),
         Some(Err(warning)) => crate::frontend::warn_text(&warning),

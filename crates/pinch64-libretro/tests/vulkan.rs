@@ -206,6 +206,8 @@ struct Frontend {
     images: Vec<(u64, u64, u32)>,
     locked: i32,
     locks: usize,
+    /// Stereo frames passed to the audio callback.
+    audio_frames: usize,
 }
 
 // SAFETY: the tests run one core at a time under `TURN`.
@@ -222,6 +224,7 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     images: Vec::new(),
     locked: 0,
     locks: 0,
+    audio_frames: 0,
 });
 
 fn frontend() -> std::sync::MutexGuard<'static, Frontend> {
@@ -319,6 +322,7 @@ unsafe extern "C" fn unlock_queue(_: *mut c_void) {
 }
 
 unsafe extern "C" fn audio(_: *const i16, frames: usize) -> usize {
+    frontend().audio_frames += frames;
     frames
 }
 
@@ -329,11 +333,13 @@ unsafe extern "C" fn input(_: c_uint, _: c_uint, _: c_uint, _: c_uint) -> i16 {
 }
 
 /// A guest that fills its 640-pixel RGBA16 framebuffer red with one RDP
-/// list, shows it with an NTSC VI, then idles (formats as in pinch64-host's
-/// restore tests).
+/// list, shows it with an NTSC VI (formats as in pinch64-host's restore
+/// tests), then keeps the AI queue fed with two stereo samples, so a field
+/// the guest runs passes audio.
 fn image() -> Vec<u8> {
     const SEGMENT: u32 = 0x400;
     const LIST: u32 = 0x900;
+    const PCM: u32 = 0xa00;
     const FRAMEBUFFER: u32 = 0x0010_0000;
     fn store(code: &mut Vec<u32>, register: u32, value: u32) {
         code.extend([
@@ -362,7 +368,18 @@ fn image() -> Vec<u8> {
     ] {
         store(&mut code, register, value);
     }
-    code.extend([0x1000_ffff, 0]); // b .
+    code.push(0x3c08_a450); // t0 = AI
+    for (register, value) in [(0x10, 1520), (0x14, 15), (0x08, 1)] {
+        store(&mut code, register, value); // DACRATE, BITRATE, CONTROL
+    }
+    code.extend([
+        0x8d09_000c, // loop: lw t1, AI_STATUS
+        0x0520_fffe, // bltz t1, loop (FULL)
+        0,
+    ]);
+    store(&mut code, 0x00, PCM);
+    store(&mut code, 0x04, 8);
+    code.extend([0x1000_fff6, 0]); // b loop
     code.resize(((LIST - SEGMENT) / 4) as usize, 0);
     code.extend([
         0x3f10_027f,
@@ -378,6 +395,8 @@ fn image() -> Vec<u8> {
         0x2900_0000,
         0,
     ]);
+    code.resize(((PCM - SEGMENT) / 4) as usize, 0);
+    code.extend([0x0064_ff9c, 0x0065_ff9b]);
     let mut rom =
         include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
     rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
@@ -407,6 +426,7 @@ impl Core {
                 images: Vec::new(),
                 locked: 0,
                 locks: 0,
+                audio_frames: 0,
             };
         }
         let rom = image();
@@ -631,6 +651,7 @@ fn negotiated_device_images_reach_the_frontend_across_context_loss() {
     };
     let first = core.run(4);
     shown(&first);
+    assert!(frontend().audio_frames > 0, "the guest passes audio");
     {
         let frontend = frontend();
         assert!(frontend.locks > 0 && frontend.locked == 0);
@@ -646,7 +667,9 @@ fn negotiated_device_images_reach_the_frontend_across_context_loss() {
     // SAFETY: content is loaded.
     unsafe { retro_reset() };
     instance.destroy_context();
+    frontend().audio_frames = 0;
     assert_eq!(core.run(2), [Frame::Dupe; 2], "no new video while detached");
+    assert_eq!(frontend().audio_frames, 0, "the guest waits for a context");
     instance.negotiate();
     context_reset();
     shown(&core.run(4));
@@ -656,14 +679,21 @@ fn negotiated_device_images_reach_the_frontend_across_context_loss() {
     instance.destroy_context();
     instance.negotiate_for(Some(std::ptr::dangling_mut()));
     context_reset();
+    frontend().audio_frames = 0;
     assert_eq!(core.run(2), [Frame::Dupe; 2]);
     assert!(frontend().images.is_empty());
+    assert!(frontend().audio_frames > 0, "the guest runs");
     // A frontend that then fails to negotiate keeps that renderer; the next
-    // usable context gets images again.
+    // usable context gets images again. Destroying a context no renderer
+    // used still waits for its device under the frontend's queue lock.
+    let locks = frontend().locks;
     instance.destroy_context();
+    assert!(frontend().locks > locks);
     frontend().interface = None;
     context_reset();
+    frontend().audio_frames = 0;
     assert_eq!(core.run(2), [Frame::Dupe; 2]);
+    assert!(frontend().audio_frames > 0, "the guest runs");
     instance.negotiate();
     context_reset();
     shown(&core.run(4));

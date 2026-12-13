@@ -95,6 +95,10 @@ void p64_rdp_test_instance_destroy(p64_rdp_test_instance *owner);
 // packed) to `out`.
 int p64_rdp_test_read_delivered_image(p64_rdp *rdp, uint8_t *out, size_t capacity);
 
+// Sets the frontend's queue lock for destroying the context, as a renderer
+// created on it does.
+void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
+                                             p64_rdp_queue_lock_fn unlock, void *lock_handle);
 // As p64_rdp_create, on a frontend context. Every queue submission holds the
 // frontend's queue lock through `lock` and `unlock`, called with `lock_handle`.
 int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
@@ -174,7 +178,10 @@ int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out);
 // Marks the latest scanout image as delivered and describes it. It stays valid
 // until another is delivered or the renderer is destroyed, so a frontend can
 // draw it again; a replaced image lives until work submitted after the next
-// visible field completes. Fails without a latest image.
+// visible field completes. That covers a frontend that submits each use of an
+// image on the shared queue before the core's next field, as RetroArch does,
+// but not one that defers submissions past that (libretro's wait_sync_index
+// rule; #33). Fails without a latest image.
 int p64_rdp_deliver_image(p64_rdp *rdp, struct p64_rdp_image *out);
 
 #ifdef __cplusplus
