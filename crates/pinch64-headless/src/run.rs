@@ -527,6 +527,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
 
     let pcm_sha256 = lower_hex(&pcm.finalize());
+    let eeprom_activity = session.machine().eeprom_activity();
     let save = initial_save.map(|initial_sha256| {
         let (kind, bytes) = save_board(&session).expect("a save at boot stays attached");
         SaveReport {
@@ -658,6 +659,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 }
                 None => println!("Save none"),
             }
+            if let Some(activity) = eeprom_activity
+                && (activity.writes_busy != 0 || activity.reads_busy != 0)
+            {
+                println!(
+                    "EEPROM contention recorded (writes accepted {}, writes busy {}, reads busy {}). Guests can retry busy commands.",
+                    activity.writes_accepted, activity.writes_busy, activity.reads_busy
+                );
+            }
             if options.hardware.expansion_pak {
                 println!("Expansion Pak installed");
             }
@@ -708,6 +717,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "final_sha256": save.final_sha256,
                     "changed": save.initial_sha256 != save.final_sha256,
                     "busy": save.busy,
+                })),
+                "eeprom_activity": eeprom_activity.map(|activity| serde_json::json!({
+                    "writes_accepted": activity.writes_accepted,
+                    "writes_busy": activity.writes_busy,
+                    "reads_busy": activity.reads_busy,
                 })),
                 "save_written": save_written,
                 "state_digest": state_digest,

@@ -636,12 +636,21 @@ halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
 `state_digest`, `expansion_pak`, `save` (`null` for an image without a
 recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
 changed, busy}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover
-the board's committed bytes at boot and after the last request), `save_written`,
-and with `--is-viewer`, `is_viewer`. Opt-in native runs include the
+the board's committed bytes at boot and after the last request), `eeprom_activity`
+(`null` without EEPROM, otherwise `{writes_accepted, writes_busy, reads_busy}`),
+`save_written`, and with `--is-viewer`, `is_viewer`. Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
+
+The EEPROM counters cover cartridge Joybus commands at the time of each
+exchange. `writes_accepted` counts commands that started programming.
+`writes_busy` and `reads_busy` count commands that encountered ongoing
+programming. These are run totals, so contention can appear even when
+`save.busy` is false at the end. Text reports flag contention when either busy
+count is nonzero. Guests can retry busy commands. Verify persistence with the
+committed bytes and a cold restart.
 
 `--save FILE` boots with the file as the board's committed bytes (exact board
 size, at most 128 KiB; an image without a board refuses it) and only reads it.

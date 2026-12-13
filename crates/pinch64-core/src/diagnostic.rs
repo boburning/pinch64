@@ -15,6 +15,18 @@ use std::sync::Arc;
 
 const BOOTSTRAP_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_bfc0_0000);
 
+/// EEPROM commands observed at Joybus exchange, before SI reply publication.
+/// Counts saturate and include retries. They do not establish save integrity.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct EepromActivity {
+    /// Writes that started programming, including any still pending.
+    pub writes_accepted: u64,
+    /// Writes rejected because a previous write was still programming.
+    pub writes_busy: u64,
+    /// Reads answered with erased bytes during programming.
+    pub reads_busy: u64,
+}
+
 /// Why a direct-load test program was not loaded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestLoadError {
@@ -330,6 +342,15 @@ impl Machine {
     /// The current ordinary cartridge save bytes without advancing the guest.
     pub fn cartridge_save_bytes(&self) -> Option<&[u8]> {
         cartridge_save_bytes(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())
+    }
+
+    /// Host counters for this machine, or None without EEPROM. Restoring a
+    /// snapshot neither rewinds these counts nor imports the source's counts.
+    pub fn eeprom_activity(&self) -> Option<EepromActivity> {
+        self.cartridge_si
+            .as_ref()?
+            .eeprom_contents()
+            .map(|_| self.eeprom_activity)
     }
 
     /// Whether an accepted EEPROM write or FlashRAM program or erase is still

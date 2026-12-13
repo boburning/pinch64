@@ -1148,6 +1148,7 @@ fn the_save_board_is_reported_and_carried_through_files() {
     assert!(output.status.success(), "{json}");
     let save = &json["save"];
     assert_eq!(save["kind"], "sram");
+    assert_eq!(json.get("eeprom_activity"), Some(&Value::Null));
     assert_eq!(save["busy"], false);
     assert_eq!(save["bytes"], SRAM_BYTES);
     assert_eq!(save["initial_sha256"], sha256_hex(&sram_with(!0)).as_str());
@@ -1217,6 +1218,7 @@ fn save_files_need_a_matching_save_board() {
     );
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["save"], Value::Null);
+    assert_eq!(json.get("eeprom_activity"), Some(&Value::Null));
     assert_eq!(json["save_written"], false);
     assert!(!out.exists());
     assert!(String::from_utf8_lossy(&output.stderr).contains("no recognized save board"));
@@ -1315,14 +1317,18 @@ fn an_eeprom_board_the_guest_leaves_alone_is_reported_unchanged() {
     assert_eq!(json["save"]["final_sha256"], sha256_hex(&eeprom).as_str());
     assert_eq!(json["save"]["changed"], false);
     assert_eq!(json["save_written"], false);
+    assert_eq!(
+        json["eeprom_activity"],
+        serde_json::json!({"writes_accepted": 0, "writes_busy": 0, "reads_busy": 0})
+    );
+    let output = pinch64(&["cartridge", "run", "--fields", "1", rom.to_str().unwrap()]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("EEPROM contention"), "{text}");
 }
 
-/// Where the four-port poll frame sits and where its reply lands.
-const POLL_FRAME: u32 = RDP_LIST;
-const REPLY: u32 = 0xb40;
-
-/// Exchange the four-port poll frame once, leaving the reply at `REPLY`.
-fn poll_four_ports() -> Vec<u32> {
+/// Exchange the Joybus frame at `frame`, leaving the reply at `reply`.
+fn joybus_exchange(frame: u32, reply: u32) -> Vec<u32> {
     let mut code = vec![
         0x3c08_a480, // t0 = SI
         0x3c0a_1fc0,
@@ -1335,11 +1341,79 @@ fn poll_four_ports() -> Vec<u32> {
         0,
         0xad00_0018, // acknowledge SI
     ];
-    code.extend([0x3409_0000 | POLL_FRAME, 0xad09_0000, 0xad0a_0010]); // WR64B
+    code.extend([0x3409_0000 | frame, 0xad09_0000, 0xad0a_0010]); // WR64B
     code.extend(wait);
-    code.extend([0x3409_0000 | REPLY, 0xad09_0000, 0xad0a_0004]); // RD64B
+    code.extend([0x3409_0000 | reply, 0xad09_0000, 0xad0a_0004]); // RD64B
     code.extend(wait);
     code
+}
+
+#[test]
+fn eeprom_contention_is_reported_after_programming_finishes() {
+    let scratch = Scratch::new("eeprom-contention");
+    const WRITE_FIRST: u32 = RDP_LIST;
+    const WRITE_SECOND: u32 = WRITE_FIRST + 64;
+    const READ_FIRST: u32 = WRITE_SECOND + 64;
+    const REPLY: u32 = READ_FIRST + 64;
+    const DATA: [u8; 8] = [0x81, 0x29, 0xa3, 0x46, 0xac, 0xe0, 0x7b, 0x12];
+
+    // Four empty channels precede each EEPROM command. Each frame ends with
+    // the PIF configure bit at byte 63. Only the first write can program.
+    let mut frames = [0; 3 * 64];
+    for (frame, block) in frames.as_chunks_mut::<64>().0[..2].iter_mut().zip([0, 1]) {
+        frame[4..8].copy_from_slice(&[10, 1, 5, block]);
+        frame[8..16].copy_from_slice(&DATA);
+        frame[17] = 0xfe;
+        frame[63] = 1;
+    }
+    frames[2 * 64 + 4..2 * 64 + 8].copy_from_slice(&[2, 8, 4, 0]);
+    frames[2 * 64 + 16] = 0xfe;
+    frames[2 * 64 + 63] = 1;
+    let frames: Vec<u32> = frames
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect();
+
+    let mut code = joybus_exchange(WRITE_FIRST, REPLY);
+    code.extend(joybus_exchange(WRITE_SECOND, REPLY));
+    code.extend(joybus_exchange(READ_FIRST, REPLY));
+    code.extend(video());
+    code.extend(IDLE);
+    let mut rom = image(&code, &frames);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x10");
+    let rom = scratch.file("contended.z64", &rom);
+
+    // Two fields leave time for the first write to commit after the guest idles.
+    let (output, json) = run_json(&rom, &["--fields", "2"]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(
+        json["eeprom_activity"],
+        serde_json::json!({"writes_accepted": 1, "writes_busy": 1, "reads_busy": 1})
+    );
+    assert_eq!(json["save"]["busy"], false);
+    let mut expected = [0xff; 512];
+    expected[..8].copy_from_slice(&DATA);
+    assert_eq!(json["save"]["final_sha256"], sha256_hex(&expected).as_str());
+
+    let output = pinch64(&["cartridge", "run", "--fields", "2", rom.to_str().unwrap()]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains(
+            "EEPROM contention recorded (writes accepted 1, writes busy 1, reads busy 1)"
+        )
+    );
+}
+
+/// Where the four-port poll frame sits and where its reply lands.
+const POLL_FRAME: u32 = RDP_LIST;
+const REPLY: u32 = 0xb40;
+
+fn poll_four_ports() -> Vec<u32> {
+    joybus_exchange(POLL_FRAME, REPLY)
 }
 
 /// Ports 1–4 each send one byte and receive four, command 0x01 (read
