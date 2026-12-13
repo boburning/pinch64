@@ -1199,9 +1199,9 @@ impl CartridgeSession {
         self.prepare_restore_with(
             snapshot,
             #[cfg(feature = "rdp")]
-            |bytes, state, continuation| {
+            |retired, bytes, state, continuation| {
                 let device = device.as_ref().ok_or(RenderError::Detached)?;
-                Renderer::rebuild(device, bytes, state, continuation)
+                Renderer::rebuild_after(retired, device, bytes, state, continuation)
             },
         )
     }
@@ -1210,6 +1210,7 @@ impl CartridgeSession {
         &mut self,
         snapshot: &CartridgeSnapshot,
         #[cfg(feature = "rdp")] mut rebuild: impl FnMut(
+            Option<Renderer>,
             usize,
             RdpStateRecord<'_>,
             Continuation,
@@ -1233,14 +1234,18 @@ impl CartridgeSession {
                 .machine
                 .rdp_state()
                 .ok_or(RestoreError::State(SnapshotError::InvalidState))?;
-            self.retire_renderer()?;
-            match rebuild(self.renderer_rdram_bytes(), state, continuation) {
+            let retired = self.retire_renderer()?;
+            match rebuild(retired, self.renderer_rdram_bytes(), state, continuation) {
                 Ok(renderer) => {
                     self.renderer = Some(renderer);
                     self.renderer_recovery = None;
                 }
                 Err(error) => {
-                    let recovery_error = self.recover_renderer_with(&mut rebuild).err();
+                    let recovery_error = self
+                        .recover_renderer_with(|bytes, state, continuation| {
+                            rebuild(None, bytes, state, continuation)
+                        })
+                        .err();
                     if self.renderer.is_none() {
                         self.halted = Some(Halt::Render(
                             recovery_error.as_ref().unwrap_or(&error).clone(),
@@ -1268,9 +1273,9 @@ impl CartridgeSession {
         }
     }
 
-    fn retire_renderer(&mut self) -> Result<(), RestoreError> {
+    fn retire_renderer(&mut self) -> Result<Option<Renderer>, RestoreError> {
         let Some(renderer) = self.renderer.as_ref() else {
-            return Ok(());
+            return Ok(None);
         };
         let continuation =
             if self.machine.rdp_output_pending() || matches!(self.halted, Some(Halt::Render(_))) {
@@ -1281,6 +1286,7 @@ impl CartridgeSession {
                     RestoreError::RendererContinuation(RenderError::Renderer(error))
                 })?)
             };
+        let standalone = !renderer.device().is_frontend();
         let frame = self.renderer.as_mut().and_then(Renderer::take_frame);
         self.renderer_recovery = Some(RendererRecovery {
             continuation,
@@ -1288,8 +1294,13 @@ impl CartridgeSession {
             halt: self.halted.take(),
             cold: false,
         });
+        // Only a healthy standalone renderer can relinquish its device.
+        // Negotiated images and queue callbacks retain frontend ownership.
+        if continuation.is_some() && standalone {
+            return Ok(self.renderer.take());
+        }
         self.discard_renderer();
-        Ok(())
+        Ok(None)
     }
 
     /// Retire every old command and destroy the instance before a new
@@ -1391,6 +1402,9 @@ impl CartridgeSession {
             Option<(RdpStateRecord<'_>, Continuation)>,
         ) -> Result<Renderer, RenderError>,
     ) -> Result<bool, RenderError> {
+        if self.renderer.is_some() {
+            return Ok(false);
+        }
         self.render_device = Some(device);
         let result = if self
             .renderer_recovery

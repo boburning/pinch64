@@ -58,6 +58,9 @@ struct p64_rdp
 	// submission, whose completion Granite waits for before destroying them.
 	std::vector<Vulkan::ImageHandle> retiring_images;
 	std::unique_ptr<RDP::CommandProcessor> processor;
+	void *rdram = nullptr;
+	size_t rdram_size = 0;
+	size_t rdram_alignment = 0;
 	size_t hidden_rdram_size = 0;
 	bool host_access = false;
 	bool processor_work_pending = false;
@@ -178,9 +181,9 @@ bool valid_rdram(void *rdram, size_t rdram_size, size_t rdram_alignment)
 }
 
 // Builds the processor on `rdp->device`, whose context is already set.
-int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
-                  size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out,
-                  p64_rdp_device_info *info)
+int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
+                         size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
+                         p64_rdp_device_info *info)
 {
 	describe(rdp->device, *info);
 
@@ -225,9 +228,51 @@ int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, 
 			return P64_RDP_INTERNAL_ERROR;
 	}
 	rdp->processor->set_host_block_imported(info->rdram_imported != 0);
+	rdp->rdram = rdram;
+	rdp->rdram_size = rdram_size;
+	rdp->rdram_alignment = rdram_alignment;
 	rdp->hidden_rdram_size = hidden_rdram_size;
-	*out = rdp.release();
+	rdp->processor_work_pending = false;
 	return P64_RDP_OK;
+}
+
+int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
+                  size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out,
+                  p64_rdp_device_info *info)
+{
+	const int status = initialize_processor(rdp.get(), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
+	                                        host_block_mode, host_tile_mode, info);
+	if (status == P64_RDP_OK)
+		*out = rdp.release();
+	return status;
+}
+
+bool retire_processor(p64_rdp *rdp)
+{
+	// Retire all GPU and coherency work before the caller may reuse or free RDRAM.
+	bool ok = true;
+	if (rdp->processor)
+	{
+		rdp->processor->invalidate_host_block_retirement();
+		rdp->processor->idle();
+		ok = !rdp->processor->mirror_read_failed();
+		if (rdp->count_host_blocks)
+			std::fprintf(stderr, "p64-host-block capable=%u copied=%" PRIu64 "\n",
+			             unsigned(rdp->processor->host_block_probe_capable()),
+			             rdp->processor->copied_host_blocks());
+		if (rdp->count_host_tiles)
+			std::fprintf(stderr, "p64-host-tile capable=%u copied=%" PRIu64 "\n",
+			             unsigned(rdp->processor->host_tile_probe_capable()),
+			             rdp->processor->copied_host_tiles());
+	}
+	rdp->latest_image.reset();
+	rdp->delivered_image.reset();
+	rdp->retiring_images.clear();
+	// The processor's members join the command, coherency and compiler workers.
+	rdp->processor.reset();
+	// Drain Granite's deferred resource destruction, including the RDRAM import.
+	rdp->device.wait_idle();
+	return ok;
 }
 }
 
@@ -509,31 +554,45 @@ extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, vo
 	}
 }
 
+extern "C" int p64_rdp_rebuild_owned(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
+                                     size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
+                                     struct p64_rdp_device_info *info)
+{
+	if (!rdp || !info || !rdp->owned_context || !rdp->processor || rdp->host_access || rdp->delivered_image ||
+	    !rdp->retiring_images.empty() || rdp->device_owner.use_count() != 1 || rdp->rdram != rdram ||
+	    rdp->rdram_size != rdram_size || rdp->rdram_alignment != rdram_alignment ||
+	    rdp->hidden_rdram_size != hidden_rdram_size || host_block_mode > P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT ||
+	    host_tile_mode > P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		if (!retire_processor(rdp))
+			return P64_RDP_INTERNAL_ERROR;
+		// Granite's wait reports errors only to its log. Check the Vulkan result
+		// before using this device again. The owning thread now has the queues.
+		if (rdp->device.get_device_table().vkDeviceWaitIdle(rdp->device.get_device()) != VK_SUCCESS)
+			return P64_RDP_INTERNAL_ERROR;
+		std::memset(rdram, 0, rdram_size);
+		return initialize_processor(rdp, rdram, rdram_size, rdram_alignment, hidden_rdram_size,
+		                            host_block_mode, host_tile_mode, info);
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
 extern "C" void p64_rdp_destroy(p64_rdp *rdp)
 {
 	if (!rdp)
 		return;
 	try
 	{
-		// Retire all GPU and coherency work before the caller may free RDRAM.
-		if (rdp->processor)
-		{
-			rdp->processor->invalidate_host_block_retirement();
-			rdp->processor->idle();
-			if (rdp->count_host_blocks)
-				std::fprintf(stderr, "p64-host-block capable=%u copied=%" PRIu64 "\n",
-				             unsigned(rdp->processor->host_block_probe_capable()),
-				             rdp->processor->copied_host_blocks());
-			if (rdp->count_host_tiles)
-				std::fprintf(stderr, "p64-host-tile capable=%u copied=%" PRIu64 "\n",
-				             unsigned(rdp->processor->host_tile_probe_capable()),
-				             rdp->processor->copied_host_tiles());
-		}
-		rdp->latest_image.reset();
-		rdp->delivered_image.reset();
-		rdp->retiring_images.clear();
-		rdp->processor.reset();
-		rdp->device.wait_idle();
+		retire_processor(rdp);
 	}
 	catch (...)
 	{

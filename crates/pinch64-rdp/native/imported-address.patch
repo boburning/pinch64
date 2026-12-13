@@ -1,19 +1,43 @@
 --- a/vulkan/device.cpp
 +++ b/vulkan/device.cpp
-@@ -4379,6 +4379,16 @@
- 		return BufferHandle{};
+@@ -4369,8 +4369,27 @@
  	}
  
+ 	auto allocation = DeviceAllocation::make_imported_allocation(memory, info.size, memory_type);
++	// This raw import bypasses internal_allocate. Balance free_immediate on
++	// every exit, including a failed map or bind and deferred retirement.
++	{
++		LOCK_MEMORY();
++		managers.memory.track_host_import(allocation.get_size(), memory_type);
++	}
+ 	if (table->vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void **>(&allocation.host_base)) != VK_SUCCESS)
+ 	{
++		{
++			LOCK_MEMORY();
++			allocation.free_immediate(managers.memory);
++		}
++		table->vkDestroyBuffer(device, buffer, nullptr);
++		return BufferHandle{};
++	}
++
 +	// VK_EXT_external_memory_host permits a mapping at another address.
 +	// Pinch64 accesses the original pages directly, so use the mirror instead.
 +	if (allocation.host_base != host_buffer)
 +	{
 +		table->vkUnmapMemory(device, memory);
-+		table->vkFreeMemory(device, memory, nullptr);
-+		table->vkDestroyBuffer(device, buffer, nullptr);
-+		return BufferHandle{};
-+	}
-+
- 	if (table->vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS)
- 	{
  		{
+ 			LOCK_MEMORY();
+ 			allocation.free_immediate(managers.memory);
+--- a/vulkan/memory_allocator.hpp
++++ b/vulkan/memory_allocator.hpp
+@@ -269,6 +269,10 @@
+ 	                       VkDeviceMemory *memory, uint8_t **host_memory,
+ 	                       VkObjectType object_type, uint64_t dedicated_object, ExternalHandle *external);
+ 	void internal_free(uint32_t size, uint32_t memory_type, AllocationMode mode, VkDeviceMemory memory, bool is_mapped);
++	void track_host_import(uint32_t size, uint32_t memory_type)
++	{
++		heaps[mem_props.memoryTypes[memory_type].heapIndex].size += size;
++	}
+ 	void internal_free_no_recycle(uint32_t size, uint32_t memory_type, VkDeviceMemory memory);
+ 
+ private:

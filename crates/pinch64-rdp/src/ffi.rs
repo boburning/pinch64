@@ -100,6 +100,16 @@ unsafe extern "C" {
         out: *mut *mut Rdp,
         info: *mut DeviceInfo,
     ) -> i32;
+    pub(crate) fn p64_rdp_rebuild_owned(
+        rdp: *mut Rdp,
+        rdram: *mut std::ffi::c_void,
+        rdram_size: usize,
+        rdram_alignment: usize,
+        hidden_rdram_size: usize,
+        host_block_mode: u32,
+        host_tile_mode: u32,
+        info: *mut DeviceInfo,
+    ) -> i32;
     pub(crate) fn p64_rdp_destroy(rdp: *mut Rdp);
     pub(crate) fn p64_rdp_frontend_context_create(
         instance: *mut c_void,

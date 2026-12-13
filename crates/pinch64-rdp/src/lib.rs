@@ -654,6 +654,34 @@ impl Rdp {
         })
     }
 
+    /// Replace the command processor on its own device, with the initial
+    /// memory and state of a fresh renderer. Never reset a frontend device.
+    pub fn rebuild_owned(mut self) -> Result<Self, RdpError> {
+        if self.frontend.is_some() || self.undelivered || Rc::strong_count(&self.rdram) != 1 {
+            return Err(RdpError::InvalidArgument);
+        }
+        let mode = |name| HostUploadMode::from_override(std::env::var(name).as_deref());
+        let mut info = ffi::DeviceInfo::zeroed();
+        let size = self.rdram.layout.size();
+        // SAFETY: consuming self excludes live mappings. The original allocation
+        // stays live through retirement and reuse. Failure drops the renderer
+        // without exposing a partially reconstructed command processor.
+        check(unsafe {
+            ffi::p64_rdp_rebuild_owned(
+                self.raw.as_ptr(),
+                self.rdram.ptr.as_ptr().cast(),
+                size,
+                self.rdram.layout.align(),
+                size / HIDDEN_DIVISOR,
+                mode("PINCH64_RDP_HOST_BLOCK") as u32,
+                mode("PINCH64_RDP_HOST_TILE") as u32,
+                &mut info,
+            )
+        })?;
+        self.device = info.into();
+        Ok(self)
+    }
+
     /// The Vulkan device that executes this renderer.
     pub fn device(&self) -> &DeviceInfo {
         &self.device
@@ -1334,6 +1362,37 @@ mod frontend_device_tests {
             (ViRegister::YScale, 0x400),
         ] {
             rdp.set_vi_register(register, value).unwrap();
+        }
+    }
+
+    #[test]
+    fn rebuilding_an_owned_processor_starts_with_fresh_memory_and_vi() {
+        let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+        let initial = rdp.continuation().unwrap().to_words();
+        // A second replacement also exercises the reused device's pools.
+        for tag in [0x51, 0xac] {
+            draw_and_show(&mut rdp);
+            assert!(!rdp.scanout().unwrap().rgba.is_empty());
+            assert_ne!(rdp.continuation().unwrap().to_words(), initial);
+            {
+                let mut access = rdp.rdram().unwrap();
+                access.write(0, &[tag; 4096]).unwrap();
+                access.write(RDRAM_BASE_BYTES - 1, &[tag]).unwrap();
+                access.finish().unwrap();
+            }
+            // The same RGBA16 Load Block used for TMEM restore.
+            rdp.command(&[0x3d10_0000, 0]).unwrap();
+            rdp.command(&[0x3300_0000, 0x007f_f000]).unwrap();
+            assert!(rdp.tmem().unwrap().iter().all(|&v| v == tag));
+            rdp.write_hidden_rdram(0, &[0; 32]).unwrap();
+
+            rdp = rdp.rebuild_owned().unwrap();
+            assert_eq!(rdp.continuation().unwrap().to_words(), initial);
+            assert!(rdp.tmem().unwrap().iter().all(|&v| v == 0));
+            assert!(rdp.hidden_rdram().unwrap().iter().all(|&v| v == 3));
+            let mut ram = vec![0xff; RDRAM_BASE_BYTES];
+            rdp.rdram().unwrap().read(0, &mut ram).unwrap();
+            assert!(ram.iter().all(|&v| v == 0));
         }
     }
 
