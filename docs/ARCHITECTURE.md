@@ -1503,7 +1503,9 @@ declaration and every image without the marker gets 8 MiB, because the Pak is
 backward compatible and many images, ROM hacks included, need it without
 declaring it. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/desktop-ui/settings/settings.hpp#L117)
 and [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/main/main.c#L427)
-also install it by default. This declaration describes the supplied bytes and
+also install it by default. Mupen64Plus's ROM database disables it for one
+title family, Iggy's Reckin' Balls; Pinch64 has no per-title memory exception
+yet, so Standard memory is the manual choice there. This declaration describes the supplied bytes and
 confers no known-revision identity or save assignment. A manual choice wins.
 Libretro logs the selection, declaration and effective memory when possible
 and warns on a disabled required Pak. Reset keeps the resolved hardware.
@@ -3681,9 +3683,11 @@ For each unresolved Auto choice, use this order within the feasible candidates.
    choice occupies the slot. Host vibration is a separate output route. A pad
    without haptics can still drive the same emulated Rumble Pak and guest state.
 4. Use a stable generic baseline for unknown, conflicting or missing evidence.
-   Preserve safe, explicitly assigned media and controls. Default to the base
-   machine, ordinary controller and empty unassigned slots where no verified
-   need applies. Allow manual selection and documented software-declared
+   Preserve safe, explicitly assigned media and controls. Default to the
+   backward-compatible Expansion Pak machine (the base machine where software
+   declares the Pak unused, as the owner decided on December 13, 2026), the
+   ordinary controller and empty unassigned slots where no verified need
+   applies. Allow manual selection and documented software-declared
    homebrew configuration within its validated scope. Rejecting a malformed
    image or unsupported boot path remains a loader or machine decision.
 

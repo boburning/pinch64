@@ -1235,7 +1235,7 @@ fn expansion_pak_is_selected_at_load_and_kept_at_reset() {
     drop(core);
 
     // Missing and unknown values select Auto, which installs the Pak for an
-    // unspecified declaration.
+    // unspecified declaration. Disabled is the control.
     for (value, expanded) in [
         (Some(c"disabled"), false),
         (Some(c"unknown"), true),
