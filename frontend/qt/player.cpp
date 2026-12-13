@@ -395,7 +395,12 @@ QString PlayerModel::sessionProblem() const
 
 void PlayerModel::openGame(const QUrl &file)
 {
-    requestGame(file, {});
+    requestGame(file, {}, false);
+}
+
+void PlayerModel::openPaused(const QUrl &file)
+{
+    requestGame(file, {}, true);
 }
 
 bool PlayerModel::recoverSave(const QUrl &game, const QUrl &source)
@@ -404,16 +409,16 @@ bool PlayerModel::recoverSave(const QUrl &game, const QUrl &source)
         || !game.isLocalFile() || !game.host().isEmpty())
         return false;
     const auto path = source.toLocalFile().toUtf8();
-    return !path.isEmpty() && requestGame(game, path);
+    return !path.isEmpty() && requestGame(game, path, false);
 }
 
-bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source)
+bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source, bool startPaused)
 {
     if (!m_player || !file.isLocalFile())
         return false;
     const auto path = file.toLocalFile().toUtf8();
     const auto profile = m_profile.toUtf8();
-    if (!pinch_player_open(m_player.get(), borrowed(path), borrowed(profile), borrowed(source)))
+    if (!pinch_player_open(m_player.get(), borrowed(path), borrowed(profile), borrowed(source), startPaused))
         return false;
     m_gameName = file.fileName();
     emit openRequested();

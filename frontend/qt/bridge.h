@@ -136,7 +136,7 @@ struct PinchView {
 };
 PinchPlayer *pinch_player_create(void *context, void (*frameReady)(void *));
 void pinch_player_destroy(PinchPlayer *);
-bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile, PinchText recovery);
+bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile, PinchText recovery, bool startPaused);
 bool pinch_player_select_game(PinchPlayer *, std::size_t row);
 bool pinch_player_cancel_open(PinchPlayer *);
 void pinch_player_archive_labels(const PinchPlayer *, void *context, void (*receive)(void *, PinchText));

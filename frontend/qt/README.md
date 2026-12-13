@@ -427,6 +427,14 @@ Select it from Pause or choose Controller Pak on its matching port.
 Import needs hard link support in the profile directory. On Unix the
 player also checks directory synchronization after publishing the card.
 
+To back up progress before a game can change it, choose **Game setup →
+Open paused…** on Home. Select the game or a game inside a ZIP. The
+player mounts the usual cartridge save and configured cards and opens
+Pause before the first field. Choose **Copy saves…**, verify the copy,
+then choose **Resume game** to start play. This choice applies only to
+that open. A game can update progress during startup, before a manual
+pause takes effect.
+
 In Pause, **Copy saves…** writes a separate copy of the current cartridge
 save and all installed Controller Paks to a local folder you choose. Cards
 can contain saves from other games. It also works when a profile write is
