@@ -81,8 +81,7 @@ const PROTECT_SAVES: &CStr = c"pinch64_protect_saves";
 
 /// The core options for controller Paks, console memory and save protection, with
 /// their descriptions and values, the first being the default, in the
-/// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Controller 1 has a Controller Pak
-/// by default and the others none, as in Mupen64Plus-Next.
+/// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
 const OPTIONS: [(&CStr, &CStr); PORTS + 2] = [
     (
         c"pinch64_pak1",

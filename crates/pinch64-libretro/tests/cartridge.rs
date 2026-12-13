@@ -2982,8 +2982,8 @@ fn a_halted_guest_does_not_keep_controller_2_vibrating() {
 }
 
 #[test]
-fn an_unknown_pak_option_value_is_that_controllers_default() {
-    // Controller 1's default is a Controller Pak, which the guest counts in.
+fn an_unknown_pak_option_value_uses_the_legacy_fallback() {
+    // Controller 1's fallback is a Controller Pak, which the guest counts in.
     let mut core = load_with_paks([Some(c"transfer"), None, None, None], &pak_counter());
     core.0.run(RUNS);
     assert_eq!(core.0.save_ram()[PAK_COUNTER], 1);
