@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use pinch64_core::{CartridgeImage, ControllerState, SaveBoard, SaveDevice, SaveSource};
+use pinch64_core::{
+    CartridgeImage, ControllerState, EepromActivity, SaveBoard, SaveDevice, SaveSource,
+};
 pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
@@ -204,6 +206,9 @@ pub(crate) struct View {
     controller_pause_available: bool,
     save_blocked: bool,
     save_programming: bool,
+    eeprom_writes_accepted: u64,
+    eeprom_writes_busy: u64,
+    eeprom_reads_busy: u64,
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
@@ -400,6 +405,7 @@ struct Output {
     problem: Problem,
     save_blocked: bool,
     save_programming: bool,
+    eeprom_activity: EepromActivity,
     conflicts: u32,
     writes: WriteStatus,
     save_digest: [u8; 32],
@@ -428,6 +434,7 @@ struct Output {
 impl Output {
     fn retire_frame(&mut self, session: &CartridgeSession) {
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
+        self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.frame = None;
         self.frame_changed = true;
     }
@@ -1018,6 +1025,9 @@ impl Player {
                     controller_pause_available: self.controller_pause_available,
                     save_blocked: output.save_blocked,
                     save_programming: output.save_programming,
+                    eeprom_writes_accepted: output.eeprom_activity.writes_accepted,
+                    eeprom_writes_busy: output.eeprom_activity.writes_busy,
+                    eeprom_reads_busy: output.eeprom_activity.reads_busy,
                     conflicts: output.conflicts,
                     writes: output.writes,
                     save_digest: output.save_digest,
@@ -1742,6 +1752,7 @@ impl Active {
         };
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
+        output.eeprom_activity = self.session.machine().eeprom_activity().unwrap_or_default();
         output.audio_health = self.mixer.health;
         output.rumble_motors = std::array::from_fn(|port| {
             !matches!(outcome, CartridgeField::Halted(_))

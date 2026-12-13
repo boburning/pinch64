@@ -1305,6 +1305,16 @@ ApplicationWindow {
                     Accessible.role: Accessible.Paragraph
                     onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
                 }
+                Basic.Label {
+                    Layout.fillWidth: true
+                    objectName: "eepromWriteWarning"
+                    visible: window.player.eepromWriteRejected
+                    text: qsTr("The cartridge was busy and rejected some save writes. The game may have retried. Keep an earlier backup until you’ve checked your progress after reopening.")
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
+                    onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                }
                 PlayerButton {
                     id: resumeButton
                     objectName: "resumeButton"
