@@ -26,7 +26,7 @@ Dialog {
             if (port)
                 buttons.push(...port.buttons)
         }
-        buttons.push(closeButton)
+        buttons.push(createButton, closeButton)
         return buttons
     }
 
@@ -262,16 +262,35 @@ Dialog {
             textFormat: Text.PlainText
             color: Theme.text
             wrapMode: Text.Wrap
-            onTextChanged: if (text.length > 0 && pakDialog.opened) Accessible.announce(text, Accessible.Polite)
+            onTextChanged: function() {
+                if (text.length > 0 && pakDialog.opened)
+                    Accessible.announce(text, Accessible.Polite)
+            }
         }
-        PlayerButton {
-            id: closeButton
-            objectName: "closePakDialog"
-            Layout.alignment: Qt.AlignRight
+        Flow {
+            Layout.fillWidth: true
+            Layout.leftMargin: pakDialog.leftPadding
             Layout.rightMargin: pakDialog.rightPadding
             Layout.bottomMargin: pakDialog.bottomPadding
-            text: qsTr("Close")
-            onClicked: pakDialog.close()
+            layoutDirection: Qt.RightToLeft
+            spacing: Theme.space
+
+            PlayerButton {
+                id: closeButton
+                objectName: "closePakDialog"
+                text: qsTr("Close")
+                onClicked: pakDialog.close()
+            }
+            PlayerButton {
+                id: createButton
+                objectName: "createPausedCard"
+                enabled: pakDialog.canChange
+                text: qsTr("Create card")
+                onClicked: {
+                    closeButton.forceActiveFocus(Qt.TabFocusReason)
+                    pakDialog.assignmentFeedback = pakDialog.player.createCard()
+                }
+            }
         }
     }
 }
