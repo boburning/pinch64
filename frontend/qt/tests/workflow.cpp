@@ -745,6 +745,13 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
 
     QTest::keyClick(window, Qt::Key_F11);
     QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+    // This profile blocks replacement of the cartridge save. The player
+    // needs the recovery prompt even when normal fullscreen hints are hidden.
+    QTRY_VERIFY(player.saveBlocked());
+    auto *playStatus = item(window, "playStatus");
+    QVERIFY(playStatus);
+    QTRY_VERIFY(playStatus->isVisible());
+    QVERIFY(playStatus->property("text").toString().contains(QStringLiteral("Pause for recovery")));
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
     QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_VERIFY(view->hasActiveFocus());
