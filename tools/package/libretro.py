@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build a reproducible Linux libretro core package from a committed revision.
+"""Build a reproducible Linux or Windows libretro core package from a committed revision.
 
 The build runs in a temporary worktree of the revision with the pinned
 toolchain. Path prefixes are mapped so the bytes do not depend on where the
@@ -25,8 +25,11 @@ import zipfile
 import zlib
 from pathlib import Path
 
-TARGET = "x86_64-unknown-linux-gnu"
+WINDOWS = sys.platform == "win32"
+TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
+PLATFORM = "windows-x86_64" if WINDOWS else "linux-x86_64"
 CORE = "pinch64_libretro"
+CORE_FILE = CORE + (".dll" if WINDOWS else ".so")
 SUBMODULE = "third_party/parallel-rdp-standalone"
 REPOSITORY = "https://github.com/boburning/pinch64"
 EXPORT_REPOSITORY = "https://github.com/Themaister/parallel-rdp-standalone"
@@ -124,7 +127,7 @@ def checkout(repo, commit, dest):
     target = dest / SUBMODULE
     target.mkdir(parents=True, exist_ok=True)
     try:
-        subprocess.run(["tar", "-x", "-C", str(target)], input=exported, check=True)
+        subprocess.run(["tar", "-xf", "-", "-C", str(target)], input=exported, check=True)
     except (OSError, subprocess.CalledProcessError):
         raise Failure(f"could not unpack the submodule into {target}") from None
     return pinned
@@ -161,6 +164,19 @@ def build_env(source, target, epoch, environ=os.environ):
         f"-ffile-prefix-map={source}=/pinch64",
         f"-ffile-prefix-map={target}=/target",
     ]
+    if WINDOWS:
+        # Build the native dependencies with the MSVC ABI. Select the
+        # compiler explicitly so the prefix maps cannot be ignored by cl.
+        for key in list(env):
+            if re.fullmatch(
+                r"CL|_CL_|LINK|_LINK_|(?:HOST_|TARGET_)?(?:CC|CXX|AR)(?:_[\w.-]+)?",
+                key,
+                re.I,
+            ):
+                del env[key]
+        env.update(CC="clang-cl", CXX="clang-cl")
+        c_maps = ["/clang:" + flag for flag in c_maps]
+        rust_maps.extend(["-Clinker=lld-link", "-Clink-arg=/Brepro"])
     env.update(
         LC_ALL="C",
         CARGO_HOME=str(cargo_home),
@@ -181,7 +197,8 @@ def build(source, target, epoch):
         raise Failure("cargo is not installed") from None
     except subprocess.CalledProcessError as error:
         raise Failure(f"cargo build exited with {error.returncode}") from None
-    return target / TARGET / "release" / f"lib{CORE}.so", env
+    library = CORE_FILE if WINDOWS else f"lib{CORE}.so"
+    return target / TARGET / "release" / library, env
 
 
 def parse_tree(tree, packages):
@@ -250,7 +267,13 @@ def parse_floor(dynamic, symbols):
 
 
 def runtime_floor(library):
-    """The oldest system that can load the core."""
+    """Direct runtime imports, plus ELF symbol version requirements on Linux."""
+    if WINDOWS:
+        imports = run(["llvm-readobj", "--coff-imports", str(library)])
+        names = re.findall(r"^\s*Name: (\S+\.dll)\s*$", imports, re.I | re.M)
+        if not names:
+            raise Failure("could not identify the DLL imports")
+        return {"needed": sorted(set(names))}
     return parse_floor(
         run(["objdump", "-p", str(library)]), run(["objdump", "-T", str(library)])
     )
@@ -265,7 +288,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         path.write_bytes(data)
         files[name] = hashlib.sha256(data).hexdigest()
 
-    put(f"{CORE}.so", library.read_bytes())
+    put(CORE_FILE, library.read_bytes())
     put(
         f"{CORE}.info",
         (source / "crates/pinch64-libretro" / f"{CORE}.info").read_bytes(),
@@ -355,7 +378,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         "cargo": version("cargo", "--version"),
         "cc": version(env.get("CC", "cc"), "--version"),
         "cxx": version(env.get("CXX", "c++"), "--version"),
-        "ld": version("ld", "--version"),
+        "ld": version("lld-link" if WINDOWS else "ld", "--version"),
         "python": sys.version.split()[0],
         "zlib": zlib.ZLIB_RUNTIME_VERSION,
         "rustflags": "path prefixes mapped to /pinch64, /target and /cargo",
@@ -364,7 +387,9 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         "missing_license_texts": missing,
         "files": dict(sorted(files.items())),
     }
-    (stage_dir / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    if WINDOWS:
+        manifest["rustflags"] += ", lld-link /Brepro"
+    (stage_dir / "MANIFEST.json").write_bytes((json.dumps(manifest, indent=2) + "\n").encode())
     return manifest
 
 
@@ -393,15 +418,18 @@ def package(repo, commit, epoch, work, out_dir):
         manifest = stage(source, library, env, commit, pinned, epoch, stage_dir)
     finally:
         remove_checkout(repo, source)
-    out = out_dir / f"{CORE}-{commit[:12]}-linux-x86_64.zip"
+    out = out_dir / f"{CORE}-{commit[:12]}-{PLATFORM}.zip"
     return out, archive(stage_dir, out, epoch), manifest
 
 
 def report(out, digest, manifest):
     print(f"{out}  sha256 {digest}")
-    print(f"core sha256 {manifest['files'][f'{CORE}.so']}")
+    print(f"core sha256 {manifest['files'][CORE_FILE]}")
     floor = manifest["runtime_floor"]
-    print("needs " + ", ".join(f"{k} {v}" for k, v in floor.items() if k != "needed"))
+    if WINDOWS:
+        print("imports " + ", ".join(floor["needed"]))
+    else:
+        print("needs " + ", ".join(f"{k} {v}" for k, v in floor.items() if k != "needed"))
     if manifest["missing_license_texts"]:
         print(
             "no license text found for: " + ", ".join(manifest["missing_license_texts"])

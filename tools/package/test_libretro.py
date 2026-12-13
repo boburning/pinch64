@@ -8,6 +8,8 @@ import unittest
 import zipfile
 from pathlib import Path
 
+from unittest.mock import patch
+
 import libretro
 
 
@@ -107,13 +109,39 @@ class BuildEnv(unittest.TestCase):
         ):
             self.assertNotIn(name, env)
         self.assertEqual(env["PATH"], "/bin")
-        self.assertEqual(env["CARGO_TARGET_DIR"], "/t")
+        self.assertEqual(env["CARGO_TARGET_DIR"], str(Path("/t")))
         self.assertEqual(env["SOURCE_DATE_EPOCH"], "7")
         self.assertEqual(env["LC_ALL"], "C")
         self.assertNotIn("native", env["RUSTFLAGS"])
-        self.assertIn("--remap-path-prefix=/s=/pinch64", env["RUSTFLAGS"])
-        self.assertIn("--remap-path-prefix=/home/u/.cargo=/cargo", env["RUSTFLAGS"])
-        self.assertEqual(env["CARGO_HOME"], "/home/u/.cargo")
+        self.assertIn(f"--remap-path-prefix={Path('/s')}=/pinch64", env["RUSTFLAGS"])
+        home = str(Path("/home/u/.cargo").resolve())
+        self.assertIn(f"--remap-path-prefix={home}=/cargo", env["RUSTFLAGS"])
+        self.assertEqual(env["CARGO_HOME"], home)
+
+    @patch.object(libretro, "WINDOWS", True)
+    def test_windows_build_uses_mapped_clang_and_reproducible_link(self):
+        env = libretro.build_env(
+            Path("source"), Path("target"), 7,
+            {"CL": "/Zi", "LINK": "/DEBUG", "CC_X86_64_PC_WINDOWS_MSVC": "cl"},
+        )
+        for name in ("CL", "LINK", "CC_X86_64_PC_WINDOWS_MSVC"):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["CC"], "clang-cl")
+        self.assertEqual(env["CXX"], "clang-cl")
+        self.assertIn("/clang:-ffile-prefix-map=source=/pinch64", env["CXXFLAGS"])
+        self.assertIn("-Clinker=lld-link", env["RUSTFLAGS"])
+        self.assertIn("-Clink-arg=/Brepro", env["RUSTFLAGS"])
+
+    @patch.object(libretro, "WINDOWS", True)
+    def test_windows_import_list_requires_recognized_output(self):
+        with patch.object(libretro, "run", return_value="  Name: VCRUNTIME140.dll\n  Name: KERNEL32.DLL\n"):
+            self.assertEqual(
+                libretro.runtime_floor(Path("core.dll")),
+                {"needed": ["KERNEL32.DLL", "VCRUNTIME140.dll"]},
+            )
+        with patch.object(libretro, "run", return_value="File: core.dll"):
+            with self.assertRaises(libretro.Failure):
+                libretro.runtime_floor(Path("core.dll"))
 
     def test_refuses_whitespace_in_paths(self):
         with self.assertRaises(libretro.Failure):
