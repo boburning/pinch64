@@ -97,8 +97,9 @@ route.
   `FREEDOOM.z64` (27,557,888 bytes) from the [author release](https://github.com/RetroGamer02/free64doom/releases/tag/v0.23).
   SHA-256 `0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe`.
   Include only the measured identity and observations. No game or save data.
-- **Port 1, single-player save.** The [port searches for a matching WAD name](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/g_game.c#L1246-L1309)
-  and [can delete the old note before writing](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/g_game.c#L1545-L1598).
+- **Port 1, single-player save.** The [port matches the WAD stem as a prefix](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/src/g_game.c#L1246-L1309)
+  and [can delete the first matching note before writing](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/src/g_game.c#L1516-L1598).
+  A longer name sharing that prefix can also match.
   Libretro uses the frontend's existing per-content port 1 region. Qt requires
   explicit selection because its numbered cards are shared across games.
   No claim about cartridge boards, later levels, other releases or other WADs.
