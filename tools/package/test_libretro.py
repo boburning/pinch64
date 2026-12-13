@@ -133,6 +133,7 @@ class BuildEnv(unittest.TestCase):
         self.assertNotIn("/EHsc", env["CFLAGS"])
         self.assertIn("-Clinker=lld-link", env["RUSTFLAGS"])
         self.assertIn("-Clink-arg=/Brepro", env["RUSTFLAGS"])
+        self.assertIn("-Clink-arg=/DEBUG:NONE", env["RUSTFLAGS"])
 
     @patch.object(libretro, "WINDOWS", True)
     def test_windows_import_list_requires_recognized_output(self):

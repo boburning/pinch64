@@ -50,7 +50,8 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    repository's configuration is not changed.
 2. Builds with `cargo build --locked --release --target x86_64-unknown-linux-gnu`
    on Linux or target `x86_64-pc-windows-msvc` on Windows. The Windows build
-   uses clang-cl with C++ exceptions and prefix maps and lld-link with `/Brepro`.
+   uses clang-cl with C++ exceptions and prefix maps and lld-link with `/Brepro`
+   and `/DEBUG:NONE` to avoid embedding a per-build PDB path in the DLL.
    Rust panic locations and the native sources' `__FILE__` strings would embed
    the build's absolute paths, so `--remap-path-prefix` and
    `-ffile-prefix-map` map the checkout to `/pinch64`, the target directory
