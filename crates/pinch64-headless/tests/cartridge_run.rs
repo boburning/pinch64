@@ -1367,6 +1367,32 @@ fn an_input_script_drives_controllers_per_field() {
 }
 
 #[test]
+fn expanded_recording_replays_on_the_matching_console() {
+    let scratch = Scratch::new("expanded-script");
+    let image = controller_image();
+    let rom = scratch.file("expanded.z64", &image);
+    let text = format!(
+        "program {}\nstart boot expansion-pak\n0 0x8000 0 0\nend 2\n",
+        sha256_hex(&image)
+    );
+    let input = scratch.file("expanded.script", text.as_bytes());
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--expansion-pak",
+            "--fields",
+            "2",
+            "--input",
+            input.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["expansion_pak"], true);
+    assert_eq!(report["fields"].as_array().unwrap().len(), 2);
+    assert!(report["halt"].is_null());
+}
+
+#[test]
 fn an_input_script_for_another_run_is_refused() {
     let scratch = Scratch::new("input-refused");
     let rom = scratch.file("poll.z64", &controller_image());
@@ -1381,18 +1407,24 @@ fn an_input_script_for_another_run_is_refused() {
         ),
         ("0 0x1000 0 0\nend 2\n", "3", None, "ends before field 2"),
         ("0 nonsense\n", "1", None, "expected `FIELD 0xBUTTONS X Y`"),
-        // A desktop recording's start assumes no launch hardware.
+        // Legacy boots select 4 MiB. Check the reverse mismatch too.
         (
             "start boot\n0 0x1000 0 0\n",
             "1",
             Some("--expansion-pak"),
-            "drop its `start` line",
+            "declares `start boot`",
+        ),
+        (
+            "start boot expansion-pak\n0 0x1000 0 0\n",
+            "1",
+            None,
+            "declares `start boot expansion-pak`",
         ),
         (
             "start boot\n0 0x1000 0 0\n",
             "1",
             Some("--is-viewer"),
-            "drop its `start` line",
+            "without IS-Viewer",
         ),
     ] {
         let input = scratch.file("poll.script", script.as_bytes());

@@ -279,6 +279,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     };
     // A cartridge run cold-boots with no accessory in any controller.
     let start = Start::Boot {
+        expansion_pak: options.hardware.expansion_pak,
         save: save.as_deref().map(sha256_hex),
         pak: None,
         ports: Default::default(),
@@ -758,12 +759,10 @@ fn load_script(
     script
         .check(cartridge, start)
         .map_err(|error| format!("{}: {error}", path.display()))?;
-    // `start boot` does not record launch hardware. Recordings come from the
-    // desktop, which boots without an Expansion Pak or IS-Viewer, so such a
-    // script could not replay the same machine here.
-    if script.start().is_some() && hardware != LaunchHardware::default() {
+    // A declared cartridge start always represents a console without IS-Viewer.
+    if script.start().is_some() && hardware.is_viewer {
         return Err(format!(
-            "{}: the input script declares its start, which assumes no Expansion Pak or IS-Viewer; drop its `start` line to replay it with this hardware",
+            "{}: the input script declares a start without IS-Viewer; omit --is-viewer to replay it",
             path.display()
         ));
     }

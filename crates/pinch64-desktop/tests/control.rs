@@ -454,6 +454,42 @@ fn read(buttons: u16, x: i8, y: i8) -> Option<[u8; 4]> {
 }
 
 #[test]
+fn expanded_boot_records_its_memory_and_reaches_the_upper_bank() {
+    let dir = out_dir("desktop-control-expanded");
+    let recording = dir.join("expanded.script");
+    let image = probe_with_prefix(
+        vec![
+            0x3c08_a060, // t0 = uncached RDRAM at 6 MiB
+            0x3409_1234,
+            0xad09_0000, // sw t1, 0(t0)
+        ],
+        cfg!(feature = "rdp"),
+        false,
+        0,
+    );
+    let desktop = Desktop::launch(
+        &dir,
+        "expanded",
+        &image,
+        &["--expansion-pak", "--record", recording.to_str().unwrap()],
+    );
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["start"], "start boot expansion-pak");
+    client.step(3);
+    let memory = client.ok(json!({"op":"read_memory","address":0x600000,"length":4}));
+    assert_eq!(memory["bytes"], "00001234");
+    if cfg!(feature = "rdp") {
+        assert_eq!(hello["renderer"]["status"], "attached");
+        let color = client.ok(json!({"op":"read_memory","address":FB,"length":2}));
+        assert_eq!(color["bytes"], "f801");
+    }
+    desktop.quit(&mut client);
+    let text = std::fs::read_to_string(recording).unwrap();
+    assert_eq!(text.lines().nth(1), Some("start boot expansion-pak"));
+    assert_eq!(text.lines().last(), Some("end 3"));
+}
+
+#[test]
 fn four_virtual_pads_play_four_controllers_through_sdl() {
     let dir = out_dir("desktop-control-four");
     // Four replies take longer than the first partial VI field. This case

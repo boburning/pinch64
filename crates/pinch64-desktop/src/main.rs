@@ -43,6 +43,9 @@ struct Options {
     /// Boot a raw or ZIP-compressed cartridge image through its own IPL3.
     #[arg(long, conflicts_with_all = ["state", "save_state_at", "restore"])]
     cartridge: bool,
+    /// Install an Expansion Pak (8 MiB RDRAM). Cartridge diagnostics default to 4 MiB.
+    #[arg(long, requires = "cartridge")]
+    expansion_pak: bool,
     /// Choose a game by its number in the ZIP listing, starting at 1.
     #[arg(long, value_name = "NUMBER", requires = "cartridge", value_parser = clap::value_parser!(u64).range(1..))]
     archive_entry: Option<u64>,
