@@ -54,7 +54,7 @@ jobs:
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
           if not defined VSROOT exit /b 1
           call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 -vcvars_ver=14.44 || exit /b 1
-          set "QT_SDK=%RUNNER_TEMP%\sdk\6.12.1\msvc2022_64"
+          set "QT_SDK=%RUNNER_TEMP%\sdk"
           set "PATH=%QT_SDK%\bin;%PATH%"
           rustc -vV || exit /b 1
           cmake -S frontend/qt -B target/qt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT_SDK%" -DPINCH64_QT_TESTS=ON || exit /b 1
@@ -62,7 +62,7 @@ jobs:
           cmake --install target/qt --prefix "%RUNNER_TEMP%\Pinch64 stage"
       - name: Exercise keyboard, setup and card recovery without a guest GPU
         run: |
-          $env:PATH = "$env:RUNNER_TEMP\sdk\6.12.1\msvc2022_64\bin;$env:PATH"
+          $env:PATH = "$env:RUNNER_TEMP\sdk\bin;$env:PATH"
           .\target\qt\pinch64-workflow.exe keyboardProfile unsupportedSetupPaks createControllerCards refuseCartridgeSaveAsCard
       - name: Open and close Home outside the SDK and build tree
         run: |
