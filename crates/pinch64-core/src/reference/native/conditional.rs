@@ -184,6 +184,11 @@ impl Lookup {
                 _ => return None,
             });
         }
+        // A slot store can leave an interlock pending at exit. Keep
+        // that form on the ordinary path.
+        if matches!(operations.last(), Some(Operation::StoreWord { .. })) {
+            return None;
+        }
         Some(DecodedLoop {
             operations,
             condition,
@@ -200,6 +205,15 @@ impl Lookup {
             }),
             side_exits: Vec::new(),
         })
+    }
+
+    pub(super) fn store_stall(&self, machine: &Machine) -> u64 {
+        let dst = VirtualAddress(machine.cpu.gpr[self.destination]);
+        if machine.cpu_stall.is_some() && dst.kseg1_physical().is_some() {
+            u64::from(crate::cpu_stall::UNCACHED_ACCESS)
+        } else {
+            0
+        }
     }
 
     pub(super) fn run(
@@ -242,16 +256,34 @@ impl Lookup {
             data[4..8].copy_from_slice(&row.to_be_bytes());
             None
         };
-        // No access can fault past here. Reads precede the one store even
-        // on a line alias. Revalidate from scratch on the next iteration.
+        // Reads precede the one store even on a line alias. Revalidate
+        // from scratch on the next iteration. KSEG1 bypasses dirty lines.
+        enum Output<'a> {
+            Cached(&'a mut dcache::DataLine, crate::PhysicalAddress),
+            Direct(std::ops::Range<usize>),
+        }
         let dst = VirtualAddress(r[self.destination]);
-        let p = translate(dst, Access::Store)?;
-        let output = machine.dcache.as_mut()?.hit_mut(dst, p)?;
+        let output = if let Some(p) = dst.kseg1_physical() {
+            if !p.0.is_multiple_of(2) {
+                return None;
+            }
+            Output::Direct(layout.range(p, 2)?)
+        } else {
+            let p = translate(dst, Access::Store)?;
+            Output::Cached(machine.dcache.as_mut()?.hit_mut(dst, p)?, p)
+        };
+        // Every guest access has now been checked.
         if let Some(pair) = product {
             [machine.hi_lo.hi, machine.hi_lo.lo] = pair;
         }
         let progress = code.run(&mut machine.cpu.gpr, &mut data, 0, NonZeroU32::MIN);
-        output.write(p, &data[14..16]);
+        match output {
+            Output::Cached(line, p) => line.write(p, &data[14..16]),
+            Output::Direct(range) => {
+                machine.ram[range.clone()].copy_from_slice(&data[14..16]);
+                crate::hidden_rdram::transfer(machine.hidden_rdram.as_mut(), &machine.ram, range);
+            }
+        }
         Some((progress, product.is_some()))
     }
 }

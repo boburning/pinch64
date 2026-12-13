@@ -348,7 +348,8 @@ impl Machine {
                     0
                 };
                 // Reserve the longer path even if the lookup may be skipped.
-                if with_stalls(cost).is_none() {
+                stalls = lookup.store_stall(self);
+                if with_stalls(cost + stalls).is_none() {
                     engine.stats.observation_boundary += 1;
                     return None;
                 }
@@ -357,7 +358,7 @@ impl Machine {
                     return None;
                 };
                 if loaded {
-                    stalls = cost;
+                    stalls += cost;
                 } else {
                     skipped = conditional::SKIPPED;
                 }
@@ -655,7 +656,11 @@ fn decode_loop(
             DataWidth::Byte => {
                 return stream::Stream::decode(operations, condition, take_when_true);
             }
-            DataWidth::Halfword if operations.len() > 10 => {
+            DataWidth::Halfword
+                if operations
+                    .iter()
+                    .any(|op| matches!(op.0, Action::Branch { .. })) =>
+            {
                 return conditional::Lookup::decode(operations, condition, take_when_true);
             }
             DataWidth::Halfword => {

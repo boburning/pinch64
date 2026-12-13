@@ -1040,7 +1040,9 @@ guard computes the row, product and selected address from live inputs.
 Generated code commits the register results, common updates, store value
 and branch decision. Count one halfword write on either path. Check that
 a needed miss, fault or intervening deadline leaves the entire iteration
-to ordinary execution.
+to ordinary execution. For a KSEG1 destination add 38 cartridge clocks
+on either path. Verify the halfword and hidden bits in RDRAM and check
+that a dirty cached alias retains its original bytes.
 
 For a cached unsigned byte indexing a signed word table, check each hit
 against the live cache. A miss or an intervening write to the index or

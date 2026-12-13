@@ -82,6 +82,7 @@ fn check_generated_iteration(machine: &mut Machine, retired: u64, ticks: u64, re
     let mut reference = copy(machine);
     let mut native = NativeCpu::default();
     let start = machine.observe_cpu().time.ticks();
+    let destination = machine.cpu.gpr[11];
     assert_eq!(
         machine.try_native_loop(&budget(100), 0, BACKEDGE, &mut native),
         Some(retired)
@@ -103,7 +104,7 @@ fn check_generated_iteration(machine: &mut Machine, retired: u64, ticks: u64, re
     assert_eq!(cpu.delay_slot, None);
     assert_eq!(cpu.register(8), Some(33));
     assert_eq!(cpu.register(10), Some(cached_address(SOURCE + 4).0));
-    assert_eq!(cpu.register(11), Some(cached_address(DESTINATION + 4).0));
+    assert_eq!(cpu.register(11), Some(destination + 2));
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
@@ -211,4 +212,43 @@ fn native_conditional_lookup_reserves_the_multiply_before_entry() {
         reference.run(request)
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_conditional_lookup_bypasses_a_dirty_alias_and_sets_hidden_bits() {
+    let mut machine = boot_conditional_lookup();
+    machine.cpu.gpr[11] |= 0x2000_0000; // KSEG1
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let request = super::RunRequest {
+        event_at: Some(super::GuestTime::from_ticks(machine.cpu.time.ticks() + 25)),
+        ..budget(100)
+    };
+    assert_eq!(
+        machine.try_native_loop(&request, 0, BACKEDGE, &mut native),
+        None
+    );
+    assert_eq!(native.stats().observation_boundary, 1);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let mut partial = copy(&machine);
+    assert_eq!(
+        partial.run_native(request, &mut native),
+        reference.run(request)
+    );
+    // SH retires at tick 18 after the multiply interlock. Seven of
+    // the 38 store ticks have elapsed when the event arrives.
+    assert_eq!(partial.cpu_stall.unwrap().pending, 31);
+    assert_eq!(partial.state_digest(), reference.state_digest());
+
+    check_generated_iteration(&mut machine, 17, 59, 2);
+    let dst = DESTINATION + 2;
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(dst), 2),
+        Some(&[0x91, 0xef][..])
+    );
+    let mut hidden = [0];
+    assert!(machine.read_hidden_rdram_for_rdp(dst, &mut hidden));
+    assert_eq!(hidden, [3]);
+    check_dirty_cache_bytes(&mut machine, dst, &[0x55, 0x55]);
 }
