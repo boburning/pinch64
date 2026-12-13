@@ -2966,7 +2966,7 @@ A direct read returns PIF RAM bytes without running Joybus, sampling input
 or raising a new SI interrupt. If a direct write is pending, RD4B sees the
 completed word as the existing two-tick WR4B reaches its retirement boundary.
 That WR4B still commits and raises SI through the normal device tick.
-A pending WR64B or RD64B remains outside this read path. See the
+See the
 [Serial Interface ordering](https://n64brew.dev/wiki/Serial_Interface?oldid=5663#Mapped_PIF-ROM_and_PIF-RAM)
 and [pinned PIF RAM probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/pif_memory/mod.rs).
 Uncached SB and SH to the cartridge PIF window also issue WR4B. The low
@@ -3019,7 +3019,22 @@ and the pinned
 Both keep the parsed offsets. For a `00 00` header, ares passes an unset
 command byte to the device, so it gives no independent expectation for
 that header.
-Reads during a pending WR64B or RD64B, DMA overlap, other control commands,
+A direct PIF RAM load behind a timed eight-beat RD64B waits for the serial
+bus. The [Nintendo PIF description](https://patents.justia.com/patent/6383079)
+(figures 5A–5B and 7–8) puts controller results in PIF RAM before the
+64-byte reply. The [SM5 read handler](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/pif.sm5.asm#L385-L400)
+distinguishes direct reads from Joybus transfers and
+[releases the reply after processing the channels](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/pif.sm5.asm#L840-L896).
+We model the blocking direct read as following that reply on the same
+channel. Under the CPU stall convention the load retires with the latched
+word and owes the remaining time through the last beat in addition to its
+normal access cost. The eight RDRAM writes and IRQ retain their deadlines.
+This is a provisional ordering model. The RCP arbitration and exact wait
+have not been measured on a console. The pinned
+[ares comparison](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/si/io.cpp#L1-L9)
+checks IO busy on direct reads without waiting for DMA busy.
+
+Reads during a pending WR64B or other RD64B, DMA overlap, other control commands,
 locked ROM readback, and physical serial timing remain uncovered. See
 [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 [N64brew SI rev. 5663](https://n64brew.dev/wiki/Serial_Interface?oldid=5663).

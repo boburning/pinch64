@@ -698,14 +698,16 @@ impl Si {
         Some(PIF_ROM_ADDRESS | (physical.0 & 0x7ff))
     }
 
-    pub(crate) fn read_pif_word(&self, physical: PhysicalAddress, time: GuestTime) -> Option<u32> {
+    /// The word and any additional CPU wait for the serial bus.
+    pub(crate) fn read_pif_word(
+        &self,
+        physical: PhysicalAddress,
+        time: GuestTime,
+    ) -> Option<(u32, u32)> {
         let Joybus::Cartridge(cartridge) = &self.joybus else {
             return None;
         };
         let offset = Self::pif_word_address(physical)?.checked_sub(PIF_RAM_ADDRESS)? as usize;
-        if self.pending.is_some() {
-            return None;
-        }
         if let Some(write) = &cartridge.word_write {
             // RD4B waits behind WR4B. The queued write is due by this load's
             // nominal retirement, where the usual SI advance commits it and IRQ.
@@ -718,16 +720,27 @@ impl Si {
                 if offset == PIF_BYTES - 4 {
                     bytes[3] = cartridge.completed_command(bytes[3]);
                 }
-                return Some(u32::from_be_bytes(bytes));
+                return Some((u32::from_be_bytes(bytes), 0));
             }
         }
         if cartridge.written_words & (1 << (offset / 4)) == 0 {
             return None;
         }
-        let word = self.pif.as_ref()?[offset..offset + 4]
+        let (frame, wait) = if let Some(transfer) = &self.pending {
+            // A timed RD64B owns the serial bus through the last beat.
+            // The PIF has already sampled the reply for that transfer.
+            // Forward it to this load without advancing the DMA or its IRQ.
+            let next = usize::from(transfer.poll_beat?);
+            let end = transfer.due.ticks() + (LAST_BEAT - next) as u64 * POLL_BEAT_TICKS;
+            let wait = u32::try_from(end.checked_sub(time.ticks())?).ok()?;
+            (&transfer.bytes, wait)
+        } else {
+            (self.pif.as_ref()?, 0)
+        };
+        let word = frame[offset..offset + 4]
             .try_into()
             .expect("aligned PIF RAM word");
-        Some(u32::from_be_bytes(word))
+        Some((u32::from_be_bytes(word), wait))
     }
 
     pub(crate) fn write_pif_word(
