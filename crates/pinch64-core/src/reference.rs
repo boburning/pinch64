@@ -30,6 +30,8 @@ mod active_idle_tests;
 #[cfg(test)]
 mod count_wait_tests;
 #[cfg(test)]
+mod count_write_tests;
+#[cfg(test)]
 mod interrupt_cache_tests;
 #[cfg(feature = "native-cpu")]
 pub(crate) mod native;
@@ -820,9 +822,9 @@ impl Machine {
         if bound > i32::MAX as u64 || elapsed >= bound {
             return None;
         }
-        // Count changes on even ticks. Finish by the first failing value,
+        // Finish by the first failing value on the current Count phase,
         // with r still one and PC back at MFC0.
-        let until = (bound - elapsed) * 2 - (now.ticks() & 1);
+        let until = cop0.ticks_until_count(now, bound - elapsed);
         let span = available.min(until);
         Some(span - span % 5)
     }
@@ -1371,7 +1373,10 @@ impl Machine {
         }
         if transfer.write {
             let source = self.cpu.gpr[gpr];
-            let accepted = if transfer.doubleword {
+            let accepted = if transfer.register == 9 && self.cpu_stall.is_some() {
+                cop0.write_cartridge_count(source as u32, time);
+                true
+            } else if transfer.doubleword {
                 cop0.write_doubleword(transfer.register, source, time)
             } else {
                 cop0.write_word(transfer.register, source, time)

@@ -209,6 +209,15 @@ impl SnapshotState<Box<[u8]>> {
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
+        // A Count write retires one tick before the new divider origin.
+        // Only the cold cartridge clock can be in that hold.
+        if let Some(cop0) = &self.cop0
+            && cop0.count_origin != 0
+            && (self.cpu_stall.is_none()
+                || cop0.count_origin > self.cpu.time.ticks().saturating_add(1))
+        {
+            return false;
+        }
         let parts = [
             (self.devices.is_some(), machine.devices.is_some()),
             (self.cop0.is_some(), machine.cop0.is_some()),
@@ -911,7 +920,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v53\0"
+            b"pinch64/cartridge-test-state/v54\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -946,6 +955,9 @@ impl Machine {
             hash.update(cop0.epc.0.to_be_bytes());
             hash.update(cop0.error_epc.0.to_be_bytes());
             hash.update(cop0.count_offset.to_be_bytes());
+            if self.cartridge.is_some() {
+                hash.update(cop0.count_origin.to_be_bytes());
+            }
             hash.update(cop0.compare.to_be_bytes());
             hash.update(cop0.watch_lo.to_be_bytes());
             hash.update([cop0.watch_hi]);

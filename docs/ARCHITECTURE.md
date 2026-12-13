@@ -742,12 +742,22 @@ The test profile leaves multi-cycle division and HI/LO hazards outside its
 retirement model.
 
 The test coordinate gives each retired CPU instruction one nominal PClock.
-Count ticks on every second guest tick boundary, wraps at 32 bits, and
-can be written without changing the clock phase. MFC0 reads Count and
+Count wraps at 32 bits and initially increments on even guest ticks.
+In direct diagnostics, writing Count preserves that phase. On a cold
+cartridge, a Count write issued at tick T sets the low word immediately
+and restarts the divider. The first increment is at T+4, then every two
+ticks. With one tick per instruction, the next four reads see offsets
+0, 0, 0, 1. This models the pinned [MTC0 readback probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs#L1391-L1451)
+and [half-cycle calibration](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L162-L227).
+The model applies the same rule to DMTC0 and advances the divider
+through stalls. The probes do not separately establish DMTC0 timing,
+pipeline overlap or the precise hardware interrupt edge at a write.
+
+MFC0 reads Count and
 Compare with sign extension and DMFC0 zero-extends each 32-bit value.
 MTC0 and DMTC0 write the low word. Count is sampled before the instruction
-retires. A tick to Compare latches Cause.IP7, and
-a Compare write clears the latch. This gives ordered timer observation
+retires. An increment to Compare latches Cause.IP7. A Count write
+neither raises nor clears the latch. A Compare write clears it. This gives ordered timer observation
 for the test clock. MTC0 Status accepts IE, EXL, ERL and the eight mask
 bits for interrupt controls in this profile. Between instructions, after
 caller event/PC/budget stops are evaluated, IE with both EXL and ERL clear
@@ -2703,7 +2713,13 @@ cursor, progress and queued state, the DPC registers, partial command,
 host command capture, RDP output mode and submission stage, RDP state record
 and TMEM, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
-or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v53` plus a zero byte. It appends
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v54`
+plus a zero byte. After the Count offset, insert the divider origin
+(BE u64, initially zero). The offset now names Count at that origin.
+A cold cartridge Count write sets it to the written value and the origin
+to the issue tick plus two, saturating at the end of guest time. Until
+the origin, the value stays fixed. Snapshots carry both fields. The
+build schema rejects earlier serialized states. The fingerprint appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a

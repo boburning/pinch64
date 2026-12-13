@@ -43,6 +43,9 @@ pub(crate) struct Cop0 {
     pub(crate) epc: VirtualAddress,
     pub(crate) error_epc: VirtualAddress,
     pub(crate) count_offset: u32,
+    /// Tick from which Count advances every two clocks. Zero until a
+    /// cartridge Count write, including throughout direct diagnostics.
+    pub(crate) count_origin: u64,
     pub(crate) compare: u32,
     pub(crate) config: u32,
     pub(crate) ll_addr: u32,
@@ -66,6 +69,7 @@ impl Default for Cop0 {
             epc: VirtualAddress(0),
             error_epc: VirtualAddress(0),
             count_offset: 0,
+            count_origin: 0,
             compare: 0,
             config: Self::CONFIG_FIXED | 2,
             ll_addr: 0,
@@ -126,13 +130,25 @@ impl Cop0 {
         matches!(word & 0xffe0_07ff, 0x4040_0000 | 0x40c0_0000) || word & 0xfffc_0000 == 0x4100_0000
     }
 
-    fn count_ticks(time: GuestTime) -> u32 {
-        // Count runs at half the nominal PClock that guest ticks measure.
-        (time.ticks() / 2) as u32
+    pub(crate) fn write_cartridge_count(&mut self, value: u32, time: GuestTime) {
+        // The four successive reads after MTC0 observe +0, +0, +0, +1.
+        // Count then continues on that phase, independent of the old one.
+        self.count_origin = time.ticks().saturating_add(2);
+        self.count_offset = value;
     }
 
     fn count(&self, time: GuestTime) -> u32 {
-        Self::count_ticks(time).wrapping_add(self.count_offset)
+        let elapsed = time.ticks().saturating_sub(self.count_origin);
+        self.count_offset.wrapping_add((elapsed / 2) as u32)
+    }
+
+    /// Time to a strictly future Count transition, including the hold
+    /// following a write. Callers bound the distance to 2^32 increments.
+    pub(crate) fn ticks_until_count(&self, now: GuestTime, increments: u64) -> u64 {
+        let elapsed = now.ticks().saturating_sub(self.count_origin);
+        self.count_origin
+            .saturating_sub(now.ticks())
+            .saturating_add(2 * increments - (elapsed & 1))
     }
 
     pub(crate) fn read_word(
@@ -328,7 +344,7 @@ impl Cop0 {
                 self.context =
                     (self.context & !Self::CONTEXT_PTE_BASE) | (source & Self::CONTEXT_PTE_BASE);
             }
-            9 => self.count_offset = (source as u32).wrapping_sub(Self::count_ticks(time)),
+            9 => self.count_offset = word.wrapping_sub((time.ticks() / 2) as u32),
             // DMTC0 keeps only the 30 EntryLo bits, as MTC0 does.
             2 | 3 | 10 => return self.tlb.write_word(register, source),
             11 => {
@@ -384,11 +400,14 @@ impl Cop0 {
     /// The first tick after `now` at which [`Self::advance`] finds Count
     /// equal to Compare and raises the timer interrupt.
     pub(crate) fn next_timer_tick(&self, now: GuestTime) -> u64 {
-        // Count is (tick / 2) + count_offset, sampled at even ticks.
-        let first = now.ticks() / 2 + 1;
-        let target = self.compare.wrapping_sub(self.count_offset);
-        let half = first + u64::from(target.wrapping_sub(first as u32));
-        half.saturating_mul(2)
+        let delta = self.compare.wrapping_sub(self.count(now));
+        let increments = if delta == 0 {
+            1 << 32
+        } else {
+            u64::from(delta)
+        };
+        now.ticks()
+            .saturating_add(self.ticks_until_count(now, increments))
     }
 
     /// Equivalent to calling [`Self::advance`] at each of the `ticks` ticks
@@ -404,7 +423,8 @@ impl Cop0 {
         if retirement {
             self.tlb.advance();
         }
-        if time.ticks().is_multiple_of(2) && self.count(time) == self.compare {
+        let elapsed = time.ticks().saturating_sub(self.count_origin);
+        if elapsed != 0 && elapsed.is_multiple_of(2) && self.count(time) == self.compare {
             self.cause |= Self::TIMER_PENDING;
         }
     }
@@ -511,6 +531,30 @@ mod timer_tests {
             cop0.advance(GuestTime::from_ticks(tick), true);
             cop0.cause & Cop0::TIMER_PENDING != 0
         })
+    }
+
+    #[test]
+    fn count_write_rebases_the_next_match_even_when_the_value_wraps() {
+        for issue in [20, 21] {
+            let mut cop0 = Cop0::default();
+            cop0.write_cartridge_count(u32::MAX, GuestTime::from_ticks(issue));
+            // Writing the matching value is not an increment. With no
+            // intervening Compare write it takes a full wrap to match.
+            cop0.compare = u32::MAX;
+            assert_eq!(
+                cop0.next_timer_tick(GuestTime::from_ticks(issue + 1)),
+                issue + 2 + (1 << 33)
+            );
+            assert_eq!(stepped_timer_tick(&cop0, issue, 8), None);
+            cop0.compare = 0;
+            for now in issue..issue + 4 {
+                assert_eq!(cop0.next_timer_tick(GuestTime::from_ticks(now)), issue + 4);
+                assert_eq!(stepped_timer_tick(&cop0, now, 4), Some(issue + 4));
+            }
+            // A new write during the hold discards the previous phase.
+            cop0.write_cartridge_count(u32::MAX, GuestTime::from_ticks(issue + 1));
+            assert_eq!(stepped_timer_tick(&cop0, issue + 1, 6), Some(issue + 5));
+        }
     }
 
     #[test]

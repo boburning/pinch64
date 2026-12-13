@@ -2336,41 +2336,46 @@ fn native_loop_falls_back_before_an_overflow_in_a_replaced_instruction() {
 
 #[test]
 fn native_loop_delivers_timer_interrupt_at_the_first_eligible_instruction_boundary() {
-    let mut machine = boot_loop();
-    let now = machine.observe_cpu().time.ticks();
-    // Count advances every two PClocks. The first even tick at or after the
-    // tenth iteration's branch lies either before or after its delay slot.
-    let at = (now + 53).next_multiple_of(2);
-    let in_slot = at == now + 53;
-    let cop0 = machine.cop0.as_mut().unwrap();
-    cop0.status = 0x8001; // IE and IM7
-    cop0.cause &= !0x8000;
-    cop0.count_offset = 0;
-    cop0.compare = (at / 2) as u32;
-    let mut reference = copy(&machine);
-    let mut native = NativeCpu::default();
-    let expected = RunReport {
-        exit: ExecutionExit::InterruptDelivered,
-        retired: at - now,
-    };
-    assert_eq!(machine.run_native(budget(200), &mut native), expected);
-    assert_eq!(reference.run(budget(200)), expected);
-    assert!(native.stats().retired > 0, "{:?}", native.stats());
-    check_prefix(
-        &machine,
-        VirtualAddress(0xffff_ffff_8000_0180),
-        if in_slot { 28 } else { 27 },
-        0x8000_0016,
-    );
-    assert_eq!(machine.observe_cpu().time.ticks(), at);
-    assert_eq!(machine.observe_cpu().delay_slot, None);
-    let cop0 = machine.cop0.as_ref().unwrap();
-    assert_eq!(cop0.epc, if in_slot { BRANCH_PC } else { LOOP_PC });
-    assert_eq!(
-        cop0.cause & 0x8000_807c,
-        if in_slot { 0x8000_8000 } else { 0x8000 }
-    );
-    assert_eq!(machine.state_digest(), reference.state_digest());
+    // Replace the IPL3 Count setup with both the initial clock and a
+    // divider restarted by a write at tick 1.
+    for origin in [0, 3] {
+        let mut machine = boot_loop();
+        let now = machine.observe_cpu().time.ticks();
+        // The first Count transition at or after the tenth iteration's
+        // branch falls either before or after its delay slot.
+        let at = origin + (now + 53 - origin).next_multiple_of(2);
+        let in_slot = at == now + 53;
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.status = 0x8001; // IE and IM7
+        cop0.cause &= !0x8000;
+        cop0.count_origin = origin;
+        cop0.count_offset = 0;
+        cop0.compare = ((at - origin) / 2) as u32;
+        let mut reference = copy(&machine);
+        let mut native = NativeCpu::default();
+        let expected = RunReport {
+            exit: ExecutionExit::InterruptDelivered,
+            retired: at - now,
+        };
+        assert_eq!(machine.run_native(budget(200), &mut native), expected);
+        assert_eq!(reference.run(budget(200)), expected);
+        assert!(native.stats().retired > 0, "{:?}", native.stats());
+        check_prefix(
+            &machine,
+            VirtualAddress(0xffff_ffff_8000_0180),
+            if in_slot { 28 } else { 27 },
+            0x8000_0016,
+        );
+        assert_eq!(machine.observe_cpu().time.ticks(), at);
+        assert_eq!(machine.observe_cpu().delay_slot, None);
+        let cop0 = machine.cop0.as_ref().unwrap();
+        assert_eq!(cop0.epc, if in_slot { BRANCH_PC } else { LOOP_PC });
+        assert_eq!(
+            cop0.cause & 0x8000_807c,
+            if in_slot { 0x8000_8000 } else { 0x8000 }
+        );
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
 }
 
 #[test]

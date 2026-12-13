@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::{CartridgeImage, GuestTime, Snapshot};
+
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0400);
+const LOAD_AT: usize = 0x400;
+
+fn warm_cartridge(count_write: u32, start: u64) -> Machine {
+    let words = [
+        0x4080_5800, // mtc0 zero, Compare
+        count_write,
+        0x4004_4800, // mfc0 a0, Count
+        0x4005_4800, // mfc0 a1, Count
+        0x4006_4800, // mfc0 a2, Count
+        0x4007_4800, // mfc0 a3, Count
+        0x4008_4800, // mfc0 t0, Count
+        0x4009_4800, // mfc0 t1, Count
+        0x4083_4800, // mtc0 v1, Count
+        0x4080_5800, // mtc0 zero, Compare
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    let rom = include_bytes!("../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+    let image = CartridgeImage::from_bytes(rom).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    machine.cpu.pc = ENTRY;
+    machine.cpu.time = GuestTime::from_ticks(start);
+    machine.cpu.gpr[2] = 0x1234_5678_ffff_ffff;
+    machine.cpu.gpr[3] = 123;
+    machine.ram[LOAD_AT..LOAD_AT + program.len()].copy_from_slice(&program);
+
+    // Seed the warm fetch state before the first instruction so both write
+    // phases have the same spacing and every read is one PClock apart.
+    let cache = machine.icache.get_or_insert_with(Box::default);
+    for (index, line) in program.as_chunks::<LINE_BYTES>().0.iter().enumerate() {
+        let offset = (index * LINE_BYTES) as u32;
+        cache.fill(
+            VirtualAddress(ENTRY.0 + u64::from(offset)),
+            PhysicalAddress(LOAD_AT as u32 + offset),
+            *line,
+        );
+    }
+    machine
+}
+
+fn run_warm(machine: &mut Machine, ticks: u64) {
+    let before = machine.cpu.time.ticks();
+    assert_eq!(
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: ticks,
+            event_at: None,
+        }),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: ticks,
+        }
+    );
+    assert_eq!(machine.cpu.time.ticks(), before + ticks);
+}
+
+fn timer_pending(machine: &Machine) -> bool {
+    machine.cop0.as_ref().unwrap().cause & 0x8000 != 0
+}
+
+fn check_reads_and_timer(machine: &mut Machine, write_at: u64) {
+    assert!(!timer_pending(machine));
+    // MFC0 samples Count at the start of its tick. The third read still
+    // sees FFFFFFFF, then the timer fires at the end of that same tick.
+    let reads = [
+        (u64::MAX, false),
+        (u64::MAX, false),
+        (u64::MAX, true),
+        (0, true),
+        (0, true),
+        (1, true),
+    ];
+    for (index, (value, pending)) in reads.into_iter().enumerate() {
+        run_warm(machine, 1);
+        let read = index + 1;
+        assert_eq!(
+            machine.cpu.register(index as u8 + 4),
+            Some(value),
+            "read {read} after write at {write_at}"
+        );
+        assert_eq!(
+            timer_pending(machine),
+            pending,
+            "timer after read {read} and write at {write_at}"
+        );
+    }
+
+    run_warm(machine, 1); // Change Count, leaving IP7 pending.
+    assert!(timer_pending(machine));
+    run_warm(machine, 1); // A write to Compare clears IP7.
+    assert!(!timer_pending(machine));
+}
+
+#[test]
+fn cartridge_count_writes_hold_reads_and_rebase_the_timer_at_both_phases() {
+    for count_write in [0x4082_4800, 0x40a2_4800] {
+        // mtc0 / dmtc0 v0, Count
+        for start in [20, 21] {
+            let mut machine = warm_cartridge(count_write, start);
+            run_warm(&mut machine, 2); // Compare, then Count.
+            let write_at = start + 2;
+            assert_eq!(machine.cpu.time.ticks(), write_at);
+
+            let checkpoint = Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+            check_reads_and_timer(&mut machine, write_at);
+            let uninterrupted = machine.state_digest();
+
+            machine.restore_owned(checkpoint);
+            check_reads_and_timer(&mut machine, write_at);
+            assert_eq!(machine.state_digest(), uninterrupted);
+        }
+    }
+}
+
+#[test]
+fn snapshot_cannot_extend_the_count_hold() {
+    let mut machine = warm_cartridge(0x4082_4800, 20);
+    run_warm(&mut machine, 2);
+    let digest = machine.state_digest();
+    machine.cop0.as_mut().unwrap().count_origin += 1;
+    assert_ne!(machine.state_digest(), digest);
+    assert!(matches!(
+        Snapshot::from_bytes(&machine.snapshot_bytes(), &machine),
+        Err(crate::SnapshotError::InvalidState)
+    ));
+}
