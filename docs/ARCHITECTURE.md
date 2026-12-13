@@ -2679,10 +2679,12 @@ for short upload-to-read gaps. These approximations do not qualify
 retail chip timing. Programming and busy sampling still start at
 RD64B issue.
 
-On the same timed path, a standard controller poll (one TX byte,
-opcode 01, four RX bytes) has separate preparation and service times.
-The packet list must address consecutive ports from P1 with no other
-active channel. For two and three ports every addressed pad must respond.
+On the same timed path, standard controller polls have separate
+preparation and service times. Each packet sends one byte and all
+packets use the same opcode. READ (01) receives four bytes per port.
+INFO (00) and reset/identify (FF) receive three. The list must address
+consecutive ports from P1 with no other active channel. For two or
+three ports only READ with every addressed pad responding is timed.
 A zero-port transaction uses the same schedule when every live channel
 is skipped and the packet begins with an explicit end marker (FE),
 optionally preceded by NOPs (FF) and up to four channel skips (00).
@@ -2691,21 +2693,32 @@ upload completion. RD64B latches the inputs and responding ports at issue.
 Service starts at the later of issue and the end of preparation. The
 following nominal intervals end at the last reply beat and MI.SI.
 
-| Ports addressed | Responders in those ports | Service in CPU ticks |
-| --- | --- | --- |
-| 0 | 0 | 14,600 |
-| 1 | 0 / 1 | 34,200 / 39,000 |
-| 2 | 2 | 63,400 |
-| 3 | 3 | 87,600 |
-| 4 | 0 / 1 / 2 / 3 / 4 | 93,600 / 98,000 / 102,800 / 107,200 / 112,000 |
+| Ports | Responders | READ | INFO | Reset/identify |
+| --- | --- | --- | --- | --- |
+| 1 | 0 | 34,200 | 36,200 | 35,800 |
+| 1 | 1 | 39,000 | 38,000 | 37,400 |
+| 2 | 2 | 63,400 | — | — |
+| 3 | 3 | 87,600 | — | — |
+| 4 | 0 | 93,600 | 100,800 | 100,800 |
+| 4 | 1 | 98,000 | 102,200 | 101,800 |
+| 4 | 2 | 102,800 | 103,600 | 103,000 |
+| 4 | 3 | 107,200 | 105,400 | 103,800 |
+| 4 | 4 | 112,000 | 106,800 | 105,000 |
 
-The settled four-pad interval uses [Accu64 #1033](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L620-L641),
+All entries are CPU ticks. The zero-port service takes 14,600 ticks.
+INFO and reset/identify use nominal fresh times inside the
+[NTSC detection bounds](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L141-L177).
+The model uses one time per responder count, including where the
+fixture saw an earlier INFO reply on port 2.
+
+The settled four-pad READ interval uses [Accu64 #1033](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L620-L641),
 55,958–56,086 Count on NTSC. The difference between 56,000 and a
 fresh four-pad 80,200 Count gives the preparation estimate. Other
 service times subtract that same estimate from nominal fresh timings.
 The tests check [presence cohorts](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L122-L160)
 at a two-tick gap after upload and [one to four responding pads](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L682-L732)
-at an 800-tick gap representing the second fixture's sentinel stores.
+and reset/identify with one or four pads at an 800-tick gap representing
+the second fixture’s sentinel stores.
 These gaps are model inputs. The console observations bound raw interrupt
 timing, leaving the exact preparation curve, packed versus padded lists,
 other settled intervals and repeated reads approximate.

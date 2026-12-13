@@ -45,6 +45,32 @@ fn padded_poll(ports: usize, connected: u8) -> ([u8; 33], [u8; 33]) {
     (request, reply)
 }
 
+fn padded_status(commands: &[u8], connected: u8) -> ([u8; 33], [u8; 33]) {
+    let mut request = [0; 33];
+    let slots = request[..32].as_chunks_mut::<8>().0;
+    slots.fill(UNUSED_SLOT);
+    for (port, (slot, &command)) in slots.iter_mut().zip(commands).enumerate() {
+        let guard = 0x31 + 0x17 * port as u8;
+        *slot = [0xff, 1, 3, command, guard, guard + 9, guard + 18, 0xff];
+    }
+    request[32] = 0xfe;
+
+    let mut reply = request;
+    for (port, slot) in reply[..commands.len() * 8]
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        if connected & (1 << port) == 0 {
+            slot[2] = 0x83;
+        } else {
+            slot[4..7].copy_from_slice(&[5, 0, 2]);
+        }
+    }
+    (request, reply)
+}
+
 fn complete_poll(si: &mut Si, ram: &mut [u8; 128], irq: u64, reply: &[u8]) -> u64 {
     let at = GuestTime::from_ticks;
     let layout = RdramMap::Linear(ram.len());
@@ -143,6 +169,79 @@ fn near_immediate_polls_use_the_number_of_addressed_responders() {
                 "addressed ports {ports}, connected mask {connected:#06b}"
             );
         }
+    }
+}
+
+#[test]
+fn identify_and_reset_use_the_number_of_addressed_responders() {
+    // Accu64 #535–544 bracket RD64B to MI.SI by the number of responding
+    // pads. Fresh nominal targets are measured from upload completion.
+    let read_at = TIMED_UPLOAD_DONE + 2;
+    for (command, one_port, four_ports) in [
+        (
+            0x00,
+            [(42_300, 41_812..=42_720), (43_200, 42_748..=43_521)],
+            [
+                (74_600, 74_494..=74_755),
+                (75_300, 75_021..=75_487),
+                (76_000, 75_789..=76_279),
+                (76_900, 76_559..=77_258),
+                (77_600, 77_330..=77_826),
+            ],
+        ),
+        (
+            0xff,
+            [(42_100, 41_560..=42_693), (42_900, 42_436..=43_201)],
+            [
+                (74_600, 74_498..=74_754),
+                (75_100, 75_021..=75_247),
+                (75_700, 75_256..=76_095),
+                (76_100, 75_928..=76_384),
+                (76_700, 76_610..=76_821),
+            ],
+        ),
+    ] {
+        for (ports, timing) in [(1, &one_port[..]), (4, &four_ports[..])] {
+            for connected in 0_u8..16 {
+                let responders = (connected & ((1 << ports) - 1)).count_ones() as usize;
+                let (fresh_count, count_bounds) = &timing[responders];
+                let irq = TIMED_UPLOAD_DONE + 2 * fresh_count;
+                let mut si = neutral_pads(connected);
+                let commands = [command; 4];
+                let (mut request, reply) = padded_status(&commands[..ports], connected);
+                for slot in request[..ports * 8].as_chunks_mut::<8>().0 {
+                    // Both stale RX flags are cleared before the exchange.
+                    slot[2] |= 0xc0;
+                }
+                let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
+                let first = complete_poll(&mut si, &mut ram, irq, &reply);
+                assert_eq!(si.last_sample(), None);
+                assert!(
+                    count_bounds.contains(&((first + FIRST_BURST_TO_IRQ - read_at) / 2)),
+                    "command {command:#04x}, addressed ports {ports}, connected mask {connected:#06b}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn padded_resets_publish_within_the_hardware_brackets() {
+    // Accu64 #557–558 stage a fresh padded Reset after WR64B ACK. The
+    // model uses an 800-tick gap for this comparison. Brackets are Count.
+    let read_at = TIMED_UPLOAD_DONE + 800;
+    for (ports, fresh_count, first_bounds, irq_bounds, first_to_irq_bounds) in [
+        (1, 42_900, 40_940..=41_301, 42_101..=42_645, 1_046..=1_459),
+        (4, 76_700, 74_778..=75_094, 76_130..=76_596, 1_055..=1_645),
+    ] {
+        let mut si = neutral_pads(0xf);
+        let (request, reply) = padded_status(&[0xff; 4][..ports], 0xf);
+        let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
+        let irq = TIMED_UPLOAD_DONE + 2 * fresh_count;
+        let first = complete_poll(&mut si, &mut ram, irq, &reply);
+        assert!(first_bounds.contains(&((first - read_at) / 2)));
+        assert!(irq_bounds.contains(&((irq - read_at) / 2)));
+        assert!(first_to_irq_bounds.contains(&((irq - first) / 2)));
     }
 }
 
@@ -506,6 +605,24 @@ fn polls_outside_the_timed_shapes_keep_the_two_tick_interval() {
     let mut diagnostic = Si::default();
     let mut ram = issue_reply(&mut diagnostic, &request, 0, read_at, true);
     complete_reply(&mut diagnostic, &mut ram, read_at + 2, &reply);
+}
+
+#[test]
+fn identify_and_reset_outside_the_timed_shapes_keep_the_two_tick_interval() {
+    let read_at = TIMED_UPLOAD_DONE + 2;
+    for commands in [
+        &[0; 2][..],
+        &[0; 3],
+        &[0xff; 2],
+        &[0xff; 3],
+        &[0, 0, 0, 0xff],
+    ] {
+        let mut si = neutral_pads(0x5);
+        let (request, reply) = padded_status(commands, 0x5);
+        let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
+        complete_reply(&mut si, &mut ram, read_at + 2, &reply);
+        assert_eq!(si.last_sample(), None);
+    }
 }
 
 #[test]
