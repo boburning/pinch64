@@ -58,7 +58,7 @@ function(add_player_ui target output_path)
         OUTPUT_DIRECTORY "${output_path}/Pinch64/Player"
         QML_FILES Main.qml KeyboardDialog.qml GamepadDialog.qml ControllerDialog.qml PakDialog.qml
                   PlayerButton.qml ProgressDialog.qml Theme.qml
-        SOURCES keyboard.cpp keyboard.h bridge.h player.cpp player.h
+        SOURCES keyboard.cpp keyboard.h bridge.h player.cpp player.h confirmation_timer.h
     )
 endfunction()
 
