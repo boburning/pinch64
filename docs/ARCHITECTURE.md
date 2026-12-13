@@ -1839,6 +1839,32 @@ MTLO add no stall of their own. The nominal model sums the instruction's
 fetch cost and execution stall. It does not resolve overlapping pipeline
 stages or model hazards between HI/LO reads and later writes.
 
+For COP1 arithmetic that retires on cartridge, the source operands
+select the execution time. These totals include the retirement clock.
+See [NEC §7.5 and Table 7-14](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf)
+and the pinned [single](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L2395-L3280)
+and [double](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L5423-L6296)
+instruction timing cases.
+
+| Operation | Single PClocks | Double PClocks |
+| --- | ---: | ---: |
+| ADD, SUB | 3 | 3 |
+| MUL | 5 | 8 |
+| DIV, SQRT | 29 | 58 |
+
+A zero, infinity or NaN input shortens these operations to two clocks
+when they retire. MUL also takes two for either normal operand with a
+zero fraction, regardless of sign. SQRT of a negative finite input with
+Invalid masked takes two. Cancellation to zero and overflow from ordinary
+inputs do not select a shorter path. The original register values determine
+the cost even if the destination aliases a source.
+
+The result and FCSR commit at retirement. Remaining ticks stall issue
+under the same model as integer multiplication. Direct diagnostics retain
+their retirement clock. This model leaves trapping instructions on the
+existing precise exception path and omits exception latency, conversion
+timing and the extra clock for an immediately dependent consumer.
+
 Cold cartridge execution also charges the VR4300 memory stalls of
 [#497](https://github.com/boburning/pinch64/issues/497). An instruction that
 retires owes stall ticks for its accesses:

@@ -3,7 +3,8 @@
 use crate::cartridge::ParallelSave;
 use crate::cop0::{Cop0, Cop0Move, OperatingMode};
 use crate::cop1::{
-    Cop1, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind, Cop1Unary,
+    Computation, Cop1, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind,
+    Cop1Unary,
 };
 use crate::cpu_stall;
 use crate::dcache::{self, DataLine};
@@ -31,6 +32,8 @@ mod active_idle_tests;
 mod count_wait_tests;
 #[cfg(test)]
 mod count_write_tests;
+#[cfg(test)]
+mod fp_tests;
 #[cfg(test)]
 mod interrupt_cache_tests;
 #[cfg(test)]
@@ -1507,18 +1510,22 @@ impl Machine {
     }
 
     fn execute_cop1_binary(&mut self, operation: Cop1Binary, full: bool) -> InstructionFlow {
-        if operation.execute(&mut self.cop1, full) {
-            Self::floating_point_exception()
-        } else {
-            InstructionFlow::Sequential
-        }
+        let result = operation.execute(&mut self.cop1, full);
+        self.finish_computation(result)
     }
 
     fn execute_cop1_unary(&mut self, operation: Cop1Unary, full: bool) -> InstructionFlow {
-        if operation.execute(&mut self.cop1, full) {
-            Self::floating_point_exception()
-        } else {
-            InstructionFlow::Sequential
+        let result = operation.execute(&mut self.cop1, full);
+        self.finish_computation(result)
+    }
+
+    fn finish_computation(&mut self, result: Computation) -> InstructionFlow {
+        match result {
+            Computation::Exception => Self::floating_point_exception(),
+            Computation::Complete { clocks } => {
+                self.charge_stall(clocks - 1);
+                InstructionFlow::Sequential
+            }
         }
     }
 

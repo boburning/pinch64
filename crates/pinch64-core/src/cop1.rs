@@ -13,6 +13,14 @@ pub(crate) struct Cop1 {
     fcsr: u32,
 }
 
+/// Successful latency includes the retirement clock. Traps keep the
+/// existing precise exception boundary without a retirement.
+#[must_use]
+pub(crate) enum Computation {
+    Complete { clocks: u32 },
+    Exception,
+}
+
 pub(crate) struct Cop1Binary {
     destination: usize,
     left: usize,
@@ -43,7 +51,7 @@ impl Cop1Binary {
         })
     }
 
-    pub(crate) fn execute(self, cop1: &mut Cop1, full: bool) -> bool {
+    pub(crate) fn execute(self, cop1: &mut Cop1, full: bool) -> Computation {
         cop1.binary_operation(
             self.destination,
             self.left,
@@ -117,16 +125,16 @@ impl Cop1Unary {
         })
     }
 
-    pub(crate) fn execute(self, cop1: &mut Cop1, full: bool) -> bool {
+    pub(crate) fn execute(self, cop1: &mut Cop1, full: bool) -> Computation {
         let destination = self.destination;
         let source = self.source;
-        match self.operation {
+        let exception = match self.operation {
             UnaryOperation::Move => {
                 cop1.move_register(destination, source, full);
                 false
             }
             UnaryOperation::SquareRoot { single } => {
-                cop1.square_root(destination, source, full, single)
+                return cop1.square_root(destination, source, full, single);
             }
             UnaryOperation::Sign { single, negate } => {
                 cop1.sign_operation(destination, source, full, single, negate)
@@ -143,6 +151,11 @@ impl Cop1Unary {
             } => {
                 cop1.convert_precision(destination, source, full, source_single, destination_single)
             }
+        };
+        if exception {
+            Computation::Exception
+        } else {
+            Computation::Complete { clocks: 1 }
         }
     }
 }
@@ -519,26 +532,25 @@ impl Cop1 {
     }
 
     /// Compute the guest square root and report an enabled FPE.
-    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
-    pub(crate) fn square_root(
+    fn square_root(
         &mut self,
         destination: usize,
         source: usize,
         full: bool,
         single: bool,
-    ) -> bool {
+    ) -> Computation {
         let format = FloatFormat::for_width(single);
         let bits = format.bits(self.read_doubleword(source, full));
         self.fcsr &= !Self::CAUSES;
         if format.unimplemented_input(bits) {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
-            return true;
+            return Computation::Exception;
         }
         let magnitude = bits & !format.sign;
-        let (result, flags) = if format.is_nan(bits) || bits > format.sign {
-            (format.default_nan(), Self::INVALID)
+        let (result, flags, clocks) = if format.is_nan(bits) || bits > format.sign {
+            (format.default_nan(), Self::INVALID, 2)
         } else if magnitude == 0 || magnitude == format.infinity {
-            (bits, 0)
+            (bits, 0, 2)
         } else {
             let (fraction, bias) = if single { (23, 127) } else { (52, 1023) };
             let implicit_bit = 1u64 << fraction;
@@ -560,13 +572,17 @@ impl Cop1 {
             // Adding the fraction also carries a rounded significand of 2.0
             // into the next exponent. Roots of positive normals stay normal.
             let result = exponent_bits + (root as u64 - implicit_bit) + u64::from(round_up);
-            (result, u32::from(remainder != 0) * Self::INEXACT)
+            (
+                result,
+                u32::from(remainder != 0) * Self::INEXACT,
+                if single { 29 } else { 58 },
+            )
         };
         if self.signal_flags(flags) {
-            return true;
+            return Computation::Exception;
         }
         self.registers[destination] = result;
-        false
+        Computation::Complete { clocks }
     }
 
     /// Convert a floating-point operand to a signed word or long.
@@ -706,7 +722,6 @@ impl Cop1 {
     }
 
     /// Execute an arithmetic operation with guest rounding and exceptions.
-    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     fn binary_operation(
         &mut self,
         destination: usize,
@@ -715,14 +730,14 @@ impl Cop1 {
         full: bool,
         single: bool,
         operation: BinaryOperation,
-    ) -> bool {
+    ) -> Computation {
         let format = FloatFormat::for_width(single);
         let left = format.bits(self.read_doubleword(fs, full));
         let right = format.bits(self.read_doubleword(ft, true));
         self.fcsr &= !Self::CAUSES;
         if format.unimplemented_input(left) || format.unimplemented_input(right) {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
-            return true;
+            return Computation::Exception;
         }
         let round = self.rounding_mode();
         let result = if format.is_nan(left) || format.is_nan(right) {
@@ -735,7 +750,31 @@ impl Cop1 {
                 .rounded_binary::<Double, IeeeFloat<ExtendedDouble>>(left, right, round, operation)
         };
 
-        self.write_computation_result(destination, &format, round, result)
+        if self.write_computation_result(destination, &format, round, result) {
+            return Computation::Exception;
+        }
+
+        // Classify the original operands, even if fd overwrote one of them.
+        // For MUL a normal power of two needs only exponent adjustment.
+        let short = |bits: u64| {
+            let magnitude = bits & !format.sign;
+            magnitude == 0
+                || magnitude >= format.infinity
+                || (matches!(operation, BinaryOperation::Multiply)
+                    && magnitude & (format.min_normal - 1) == 0)
+        };
+        let clocks = if short(left) || short(right) {
+            2
+        } else {
+            match operation {
+                BinaryOperation::Add | BinaryOperation::Subtract => 3,
+                BinaryOperation::Multiply if single => 5,
+                BinaryOperation::Multiply => 8,
+                BinaryOperation::Divide if single => 29,
+                BinaryOperation::Divide => 58,
+            }
+        };
+        Computation::Complete { clocks }
     }
 
     fn write_computation_result(
