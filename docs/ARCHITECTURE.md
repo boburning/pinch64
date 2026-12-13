@@ -2674,6 +2674,9 @@ On the same timed path, a standard controller poll (one TX byte,
 opcode 01, four RX bytes) has separate preparation and service times.
 The packet list must address consecutive ports from P1 with no other
 active channel. For two and three ports every addressed pad must respond.
+A zero-port transaction uses the same schedule when every live channel
+is skipped and the packet begins with an explicit end marker (FE),
+optionally preceded by NOPs (FF) and up to four channel skips (00).
 A configuring WR64B reserves preparation through 48,400 CPU ticks after
 upload completion. RD64B latches the inputs and responding ports at issue.
 Service starts at the later of issue and the end of preparation. The
@@ -2681,6 +2684,7 @@ following nominal intervals end at the last reply beat and MI.SI.
 
 | Ports addressed | Responders in those ports | Service in CPU ticks |
 | --- | --- | --- |
+| 0 | 0 | 14,600 |
 | 1 | 0 / 1 | 34,200 / 39,000 |
 | 2 | 2 | 63,400 |
 | 3 | 3 | 87,600 |
@@ -2697,10 +2701,15 @@ These gaps are model inputs. The console observations bound raw interrupt
 timing, leaving the exact preparation curve, packed versus padded lists,
 other settled intervals and repeated reads approximate.
 
+At the same 800-tick gap the no-wire model gives first data at 29,756
+Count and raw IRQ at 31,100. Both fit the padded #552 observations
+above and the [#545 visibility ranges](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1150-L1195).
+The immediate terminator and settled service time use that extrapolation.
+
 For these timed polls, RD64B publishes eight ascending eight-byte beats
 to RDRAM. The first lands 2,688 CPU ticks (1,344 Count) before MI.SI,
-inside all four first-data to IRQ brackets above. The
-[uncached observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L783-L800)
+inside all five first-data to IRQ brackets above. The
+[uncached observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L783-L803)
 show new first data alongside old last data, intermediate busy cursors
 and a retained offset of +56 after ACK. The model advances the cursor
 to the next beat after each publication, capped at +56. It interpolates
@@ -2721,6 +2730,16 @@ appends `JPRD`, a zero byte and the big-endian u64 deadline before any
 a committed direct PIF RAM write clears it, and an accepted read consumes
 it. Repeated reads use only service time. Other RD64B transfers, including
 mixed command lists and untimed diagnostics, retain two ticks.
+
+During one of these eight-beat reads, writing SI_DRAM_ADDR or repeating
+a supported RD64B start sets SI_STATUS.DMA_ERROR (bit 3). The active
+read continues to its original destination. The rejected request reserves
+no memory and produces no interrupt. After completion an unaddressed
+read starts at the retained +56 cursor and overlaps the last eight bytes.
+See [Accu64 #500–507](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L5-L39).
+The error survives ACK and snapshots until reset. Its presence appends
+`SDME` and a zero byte before any `JCFR` in the cartridge fingerprint.
+This rule does not cover writes during WR64B or direct PIF transactions.
 
 Each DMA asserts MI's SI source on completion. Writing SI_STATUS
 acknowledges it. A prepared frame can be read again. The supported

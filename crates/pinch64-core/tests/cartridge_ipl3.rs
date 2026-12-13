@@ -2306,3 +2306,90 @@ fn an_rdp_host_resyncs_everything_until_the_ipl3_maps_rdram_in_order() {
     assert!(identity_after.is_some(), "IPL3 maps RDRAM in order");
     assert!(machine.take_rdram_writes_for_rdp().is_some());
 }
+
+#[test]
+fn production_ipl3_keeps_the_first_si_read_on_busy_retarget_and_retrigger() {
+    // Accu64 #503 and #506. A fresh no-wire packet, two rejected writes
+    // and then another read using the retained last-burst address.
+    let wait = [
+        0x8d0b_0018, // lw t3, SI_STATUS
+        0x316b_0001, // andi t3, t3, DMA_BUSY
+        0x1560_fffd,
+        0,
+    ];
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_1fc0,
+        0x3529_07c0, // PIF RAM
+        0x340a_2500, // packet
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+    ];
+    words.extend(wait);
+    words.extend([
+        0xad00_0018, // ACK
+        0x340a_2600, // destination A
+        0xad0a_0000,
+        0xad09_0004, // RD64B
+        0x340a_2700, // destination B
+        0xad0a_0000, // attempt retarget
+        0xad09_0004, // attempt duplicate
+        0x8d10_0018, // s0: busy and error
+    ]);
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    let pending = pc(words.len());
+    words.extend(wait);
+    words.extend([
+        0x8d11_0000, // s1: retained cursor
+        0x8d12_0018, // s2: interrupt and error
+        0xad00_0018,
+        0x8d13_0018, // s3: error survives ACK
+        0xad09_0004, // RD64B without another SI_DRAM_ADDR
+    ]);
+    words.extend(wait);
+    words.extend([0x8d14_0000, 0x8d15_0018]);
+    let end = pc(words.len());
+    words.resize(0x100 / 4, 0);
+    words.push(0xfe00_0000);
+    words.extend([0x1234_5678; 14]);
+    words.push(1);
+    words.resize(0x340 / 4, 0xa5a5_a5a5);
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let run_to = |machine: &mut Machine, pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+    run_to(&mut machine, pending);
+    assert_eq!(machine.observe_cpu().register(16), Some(9));
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for current in [&mut machine, &mut replay] {
+        run_to(current, end);
+        for (r, expected) in [
+            (17, 0x2638),
+            (18, 0x1008),
+            (19, 8),
+            (20, 0x2670),
+            (21, 0x1008),
+        ] {
+            assert_eq!(current.observe_cpu().register(r), Some(expected));
+        }
+        let mut expected = [0xa5; 0x140];
+        for start in [0, 56] {
+            expected[start..start + 60]
+                .copy_from_slice(current.observe_bytes(PhysicalAddress(0x2500), 60).unwrap());
+            expected[start + 60..start + 64].fill(0);
+        }
+        assert_eq!(
+            current.observe_bytes(PhysicalAddress(0x2600), expected.len()),
+            Some(&expected[..])
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}

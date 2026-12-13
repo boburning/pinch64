@@ -207,7 +207,7 @@ pub(super) fn eeprom_reply_ticks(frame: &[u8; PIF_BYTES], layout: &PacketLayout)
     Some(2 * count)
 }
 
-/// Standard READ on a consecutive prefix of ports, no other transaction.
+/// Standard READ on consecutive ports, or a terminated no-wire packet.
 /// Use the live layout for RD64B as direct PIF writes can edit a packet.
 pub(super) fn poll_ports(frame: &[u8; PIF_BYTES], layout: &PacketLayout) -> Option<usize> {
     let mut ports = 0;
@@ -223,7 +223,23 @@ pub(super) fn poll_ports(frame: &[u8; PIF_BYTES], layout: &PacketLayout) -> Opti
         }
         ports += 1;
     }
-    (ports > 0 && layout[ports..].iter().all(|c| matches!(c, Channel::Skip))).then_some(ports)
+    if !layout[ports..].iter().all(|c| matches!(c, Channel::Skip)) {
+        return None;
+    }
+    if ports == 0 {
+        // Distinguish an explicit empty list from discarded windows,
+        // skipped TX handshakes and all-padding buffers.
+        let terminator = frame[..PIF_BYTES - 1]
+            .iter()
+            .copied()
+            .filter(|&b| b != 0xff)
+            .take(CHANNELS)
+            .find(|&b| b != 0);
+        if terminator != Some(0xfe) {
+            return None;
+        }
+    }
+    Some(ports)
 }
 
 /// Nominal service after preparation. See the Accu64 timing cohorts
@@ -234,6 +250,7 @@ pub(super) fn poll_ticks(ports: usize, connected: [bool; PORTS]) -> Option<u64> 
         .filter(|&&present| present)
         .count();
     let count = match (ports, responders) {
+        (0, 0) => 7_300,
         (1, 0) => 17_100,
         (1, 1) => 19_500,
         (2, 2) => 31_700,
