@@ -2461,6 +2461,119 @@ fn production_ipl3_keeps_the_first_si_read_on_busy_retarget_and_retrigger() {
 }
 
 #[test]
+fn production_ipl3_rejects_wr64b_during_timed_si_read() {
+    assert_busy_si_upload_is_rejected(0x04);
+}
+
+#[test]
+fn production_ipl3_rejects_wr64b_during_timed_si_upload() {
+    assert_busy_si_upload_is_rejected(0x10);
+}
+
+fn assert_busy_si_upload_is_rejected(active_strobe: u32) {
+    // Configure a no-wire frame, then issue a supported WR64B while only the
+    // first strobe owns SI. There is no busy address write to set DMA_ERROR.
+    let wait = [
+        0x8d0b_0018, // lw t3, SI_STATUS
+        0x316b_0001, // andi t3, t3, DMA_BUSY
+        0x1560_fffd,
+        0,
+    ];
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_1fc0,
+        0x3529_07c0, // PIF RAM
+        0x3c0c_a000, // uncached RDRAM
+        0x340a_2500, // initial frame
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+    ];
+    words.extend(wait);
+    words.extend([
+        0xad00_0018, // ACK setup upload
+        0x340a_2600, // active DMA's RDRAM frame
+        0xad0a_0000,
+        0xad09_0000 | active_strobe,
+        0x8d10_0018, // s0: busy before contention
+        0xad80_2604, // edit the RDRAM marker while the first DMA is busy
+        0xad09_0010, // attempt WR64B
+        0x8d11_0018, // s1: busy and error
+        0x8d12_0000, // s2: active address
+    ]);
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    let pending = pc(words.len());
+    words.extend(wait);
+    words.extend([
+        0x8d13_0000, // s3: completed cursor
+        0x8d14_0018, // s4: interrupt and error
+        0xad00_0018, // ACK first transfer
+        0x8d15_0018, // s5: error survives ACK
+        0x340a_2700, // continuation readback destination
+        0xad0a_0000,
+        0xad09_0004, // RD64B
+    ]);
+    words.extend(wait);
+    words.push(0x8d16_0018); // s6: continuation interrupt and error
+    let end = pc(words.len());
+
+    let mut original = [0x1234_5678u32; 16];
+    original[0] = 0xfe00_0000; // End-of-frame before any channel request.
+    original[15] = 1; // Configure Joybus.
+    let mut upload = original;
+    upload[1] = 0x8765_4321;
+    words.resize(0x100 / 4, 0);
+    words.extend(original);
+    words.resize(0x200 / 4, 0xa5a5_a5a5);
+    words.extend(upload);
+    words.resize(0x340 / 4, 0xa5a5_a5a5);
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let run_to = |machine: &mut Machine, pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+    run_to(&mut machine, pending);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(16), Some(1));
+    assert_eq!(cpu.register(17), Some(9));
+    assert_eq!(cpu.register(18), Some(0x2600));
+    assert_eq!(machine.observe_word(PhysicalAddress(0x2604)), Some(0));
+
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    run_to(&mut replay, end);
+    run_to(&mut machine, end);
+    assert_eq!(machine.state_digest(), replay.state_digest());
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(19), Some(0x2638));
+    assert_eq!(cpu.register(20), Some(0x1008));
+    assert_eq!(cpu.register(21), Some(8));
+    assert_eq!(cpu.register(22), Some(0x1008));
+
+    let reading = active_strobe == 0x04;
+    let mut reply = if reading { original } else { upload };
+    reply[15] = 0; // The PIF clears the configure flag.
+    let reply = reply.map(u32::to_be_bytes).concat();
+    let mut edited = upload;
+    edited[1] = 0;
+    let edited = edited.map(u32::to_be_bytes).concat();
+    let active_buffer = if reading { &reply } else { &edited };
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x2600), 64),
+        Some(active_buffer.as_slice())
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x2700), 64),
+        Some(reply.as_slice())
+    );
+}
+
+#[test]
 fn production_ipl3_keeps_the_first_eeprom_read_on_busy_retarget_and_retrigger() {
     const FRAME: u32 = 0x2500;
     const FIRST: u32 = 0x2600;

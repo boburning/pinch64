@@ -572,14 +572,14 @@ impl Si {
         Some((start as u32, PIF_BYTES as u64, Access::Write))
     }
 
-    // Accu64 #501–503 and #506 cover read contention. On the timed
-    // cartridge path the bus belongs to the active DMA regardless of
-    // whether the reply publishes in beats or all at once. Reject the
-    // duplicate before it can request another RDRAM span.
+    fn starts_pif_dma(register: u32, value: u32) -> bool {
+        matches!(register, 0x04 | 0x10) && value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc
+    }
+
+    // Accu64 #501–503 and #506 cover read contention. Extend the
+    // active transfer's ownership to both strobes before reserving RAM.
     fn blocked_by_dma(&self, register: u32, value: u32, timed: bool) -> bool {
-        timed
-            && self.pending.is_some()
-            && (register == 0 || (register == 4 && value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc))
+        timed && self.pending.is_some() && (register == 0 || Self::starts_pif_dma(register, value))
     }
 
     /// RDRAM a write of `value` to `register` would transfer: an RDRAM-to-PIF
@@ -861,7 +861,7 @@ impl Si {
         }
         match register {
             0 if self.pending.is_none() => self.dram = value & 0x00ff_ffff,
-            0x04 | 0x10 if value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc => {
+            _ if Self::starts_pif_dma(register, value) => {
                 let start = self.dram as usize;
                 if self.pending.is_some()
                     || !start.is_multiple_of(RDRAM_BEAT_BYTES)
@@ -1361,16 +1361,21 @@ mod tests {
         assert_eq!(si.read(0x18), Some(1));
         assert_eq!(si.pif.unwrap()[0], 0);
         assert_eq!(si.read(0), Some(0));
-        // A read strobe on the final busy tick retires with DMA_ERROR.
-        // Leave the original as a clean no-overlap control.
-        let mut overlap = si.clone();
-        assert!(overlap.write(4, 0x7c0, at(12197), &ram, layout, true));
-        assert_eq!(overlap.read(0x18), Some(9));
-        overlap.advance(at(12198), &mut ram, None, layout);
-        assert_eq!(overlap.read(0x18), Some(0x1008));
-        assert_eq!(overlap.pif.unwrap()[0], 0x42);
-        assert_eq!(overlap.read(0), Some(56));
-        assert_eq!(overlap.next_due(), None);
+        // Unsupported PIF targets still fail without latching an error.
+        assert!(!si.write(0x10, 0x1fc0_0000, at(12197), &ram, layout, true));
+        assert_eq!(si.read(0x18), Some(1));
+        // Neither strobe on the last busy tick can sample RAM again.
+        for register in [4, 0x10] {
+            let mut overlap = si.clone();
+            assert!(overlap.requested_span(register, 0x7c0, true).is_none());
+            assert!(overlap.write(register, 0x7c0, at(12197), &ram, layout, true));
+            assert_eq!(overlap.read(0x18), Some(9));
+            overlap.advance(at(12198), &mut ram, None, layout);
+            assert_eq!(overlap.read(0x18), Some(0x1008));
+            assert_eq!(overlap.pif.unwrap()[0], 0x42);
+            assert_eq!(overlap.read(0), Some(56));
+            assert_eq!(overlap.next_due(), None);
+        }
         let mut restored = si.clone();
         for pending in [&mut si, &mut restored] {
             pending.advance(at(12198), &mut ram, None, layout);
@@ -1629,7 +1634,7 @@ mod tests {
     #[test]
     fn a_rejected_eeprom_retrigger_never_requests_a_second_dma_span() {
         let frame = [0, 0, 0, 0, 1, 3, 0, 0xaa, 0xaa, 0xaa, 0xfe];
-        for timed in [false, true] {
+        for (timed, register) in [(false, 4), (false, 0x10), (true, 4), (true, 0x10)] {
             let mut si = Si::cartridge(Some(Box::new([0xff; 512])));
             let mut ram = issue_reply(&mut si, &frame, 0, 6_100, timed);
             let layout = RdramMap::Linear(ram.len());
@@ -1640,8 +1645,11 @@ mod tests {
                 6_102
             };
             let span = si.rdram_span().unwrap();
-            assert_eq!(si.requested_span(4, 0x7c0, timed).is_none(), timed);
-            assert_eq!(si.write(4, 0x7c0, at(due - 1), &ram, layout, timed), timed);
+            assert_eq!(si.requested_span(register, 0x7c0, timed).is_none(), timed);
+            assert_eq!(
+                si.write(register, 0x7c0, at(due - 1), &ram, layout, timed),
+                timed
+            );
             assert_eq!(si.rdram_span(), Some(span));
             assert_eq!(si.next_due(), Some(due));
             assert!(!si.interrupt_pending());
@@ -1649,7 +1657,7 @@ mod tests {
             si.advance(at(due), &mut ram, None, layout);
             assert_eq!(&ram[71..74], &[0, 0x80, 0]);
             assert!(si.interrupt_pending());
-            assert!(si.requested_span(4, 0x7c0, timed).is_some());
+            assert!(si.requested_span(register, 0x7c0, timed).is_some());
         }
     }
 
