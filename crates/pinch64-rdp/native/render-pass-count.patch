@@ -1,0 +1,48 @@
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -27,6 +27,7 @@
+ #include "rdp_common.hpp"
+ #include "worker_thread.hpp"
+ #include <unordered_set>
++#include <atomic>
+ 
+ namespace RDP
+ {
+@@ -138,6 +139,8 @@
+ 	void set_enable_primitive_depth(bool enable);
+ 	void set_convert(uint16_t k0, uint16_t k1, uint16_t k2, uint16_t k3, uint16_t k4, uint16_t k5);
+ 	void seal_render_pass() { flush_queues(); }
++	// Render passes submitted so far; any thread may read it.
++	uint64_t get_render_pass_count() const { return render_pass_count.load(std::memory_order_relaxed); }
+ 	void set_color_key(unsigned component, uint32_t width, uint32_t center, uint32_t scale);
+ 
+ 	// Called when the command thread has not seen any activity in a given period of time.
+@@ -173,6 +176,7 @@
+ 	void unlock_command_processing();
+ 
+ private:
++	std::atomic<uint64_t> render_pass_count{0};
+ 	friend class CommandProcessor;
+ 
+ 	CommandProcessor &processor;
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -3176,6 +3176,8 @@
+ 		return;
+ 	}
+ 
++	render_pass_count.fetch_add(1, std::memory_order_relaxed);
++
+ 	if (host_uploads_enabled() && host_block_armed.exchange(false, std::memory_order_acquire) &&
+ 	    try_host_upload())
+ 	{
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -130,6 +130,7 @@
+ 	// Synchronization.
+ 	void flush();
+ 	void seal_render_pass();
++	uint64_t get_render_pass_count() const { return renderer.get_render_pass_count(); }
+ 	uint64_t signal_timeline();
+ 	void wait_for_timeline(uint64_t index);
+ 	void idle();

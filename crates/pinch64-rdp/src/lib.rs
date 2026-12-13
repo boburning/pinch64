@@ -737,6 +737,26 @@ impl Rdp {
         Ok((capable != 0, copied))
     }
 
+    /// Set how many render passes may be submitted before an enqueue first
+    /// rotates the native frame context (512 by default). For tests.
+    #[doc(hidden)]
+    pub fn set_render_pass_budget(&mut self, passes: u64) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live and the mutable borrow excludes other calls.
+        check(unsafe { ffi::p64_rdp_set_pass_budget(self.raw.as_ptr(), passes) })
+    }
+
+    /// Report submitted render passes and the rotations the pass budget
+    /// forced.
+    #[doc(hidden)]
+    pub fn render_pass_stats(&self) -> Result<(u64, u64), RdpError> {
+        let (mut passes, mut rotations) = (0, 0);
+        // SAFETY: raw and both output pointers remain live throughout the call.
+        check(unsafe {
+            ffi::p64_rdp_pass_budget_stats(self.raw.as_ptr(), &mut passes, &mut rotations)
+        })?;
+        Ok((passes, rotations))
+    }
+
     /// Enqueues a render-pass flush and GPU submission before the next
     /// commands. The usual host memory access waits for enqueued work.
     pub fn flush_commands(&mut self) -> Result<(), RdpError> {

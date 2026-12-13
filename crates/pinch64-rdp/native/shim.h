@@ -134,6 +134,8 @@ int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size);
 
 // Scratch diagnostics from completed work. Does not drain queued commands.
 int p64_rdp_host_block_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied);
+int p64_rdp_set_pass_budget(p64_rdp *rdp, uint64_t passes);
+int p64_rdp_pass_budget_stats(const p64_rdp *rdp, uint64_t *passes, uint64_t *rotations);
 int p64_rdp_host_tile_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied);
 
 // Scalar continuation for the current scanout options. No Vulkan resources.
