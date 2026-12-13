@@ -7,6 +7,9 @@ use crate::{
     RunReport, RunRequest, SoftwareException, TlbFault, VirtualAddress,
 };
 
+#[path = "receive_service_tests.rs"]
+mod receive_service_tests;
+
 const LOOP_PC: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0420);
 const BRANCH_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
 const SLOT_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 20);
