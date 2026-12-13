@@ -3814,9 +3814,8 @@ on each of ports 2–4. `run_field_with_ports` accepts explicit occupancy for
 all four ports. `set_extra_accessory` sets the slots for ports 2–4 between
 requests, and a reset keeps every port's accessory, a Rumble Pak's motor
 stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
-software and coprocessor exceptions) continue inside the request. Only
-COP1 computation and comparison faults delay handler issue as described
-above. A delivery with no retirement
+software and coprocessor exceptions) continue inside the request. The
+coprocessor faults described above delay handler issue. A delivery with no retirement
 since request start or the previous delivery spends one budget slot, so
 exception-only execution can exhaust the request. Renderer publications
 spend no guest budget. Consecutive deliveries that retire nothing,

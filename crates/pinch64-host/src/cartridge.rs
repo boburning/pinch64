@@ -275,8 +275,8 @@ pub enum Halt {
     /// unsupported instruction or device access.
     Machine(ExecutionExit),
     /// The guest took this exception again without retiring an instruction,
-    /// leaving the machine state unchanged. The core charges no time for
-    /// exception entry, so it can never progress.
+    /// leaving guest time and machine state unchanged. Repeating the
+    /// same delivery cannot make progress.
     Stalled(ExecutionExit),
     /// The renderer could not produce a submission's effects or a field's image.
     #[cfg(feature = "rdp")]
