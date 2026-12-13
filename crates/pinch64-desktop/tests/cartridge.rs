@@ -1978,6 +1978,8 @@ fn a_recording_names_its_boot_clock_and_a_replay_starts_from_it() {
     std::fs::write(&rom, &z64).unwrap();
     let clock = dir.join("clock.rtc");
     let mut old = vec![0; 32];
+    // Block 1 holds game data, which the replay's clock carries too.
+    old[8..16].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
     old[16..24].copy_from_slice(&utc_time(1_797_174_245));
     old[24..].copy_from_slice(&((now() - 60) as u64).to_be_bytes());
     std::fs::write(&clock, &old).unwrap();
@@ -2004,7 +2006,10 @@ fn a_recording_names_its_boot_clock_and_a_replay_starts_from_it() {
         .strip_prefix("start boot clock ")
         .expect("the start names the clock");
     assert_eq!(blocks.len(), 48);
-    assert!(blocks.starts_with(&"00".repeat(16)), "{start}");
+    assert!(
+        blocks.starts_with(&format!("{}0102030405060708", "00".repeat(8))),
+        "{start}"
+    );
     let time: Vec<u8> = (0..8)
         .map(|i| u8::from_str_radix(&blocks[32 + 2 * i..34 + 2 * i], 16).unwrap())
         .collect();
@@ -2013,8 +2018,8 @@ fn a_recording_names_its_boot_clock_and_a_replay_starts_from_it() {
         "{start}"
     );
     // Later, with or without the clock file, the replay boots that clock:
-    // the start matches although the file now says another time, and the
-    // file then holds the replayed clock.
+    // the start matches although the file now says another time, and with
+    // the file it then holds the replayed clock.
     let replayed = dir.join("replayed.script");
     let mut other = vec![0; 32];
     other[16..24].copy_from_slice(&utc_time(2_000_000_000));
@@ -2032,8 +2037,14 @@ fn a_recording_names_its_boot_clock_and_a_replay_starts_from_it() {
             args.extend(["--clock".as_ref(), clock.as_os_str()]);
         }
         args.push(rom.as_os_str());
-        utc_desktop(&dir, &args, true);
+        let stderr = utc_desktop(&dir, &args, true);
         assert_eq!(std::fs::read_to_string(&replayed).unwrap(), script);
-        assert_eq!(std::fs::read(&clock).unwrap()[16..24], time, "{start}");
+        if with_file {
+            assert_eq!(std::fs::read(&clock).unwrap()[16..24], time, "{start}");
+        } else {
+            // The recorded block 1 is the baseline, not the local-time clock's
+            // zeros: the guest wrote nothing, so nothing is reported.
+            assert!(!stderr.contains("cartridge clock"), "{stderr}");
+        }
     }
 }

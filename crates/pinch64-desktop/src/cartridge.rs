@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `--cartridge`: boot a cartridge image through `pinch64-host`'s cartridge
-//! session and own its save, Controller Pak and Game Boy save files.
+//! session and own its save, cartridge clock, Controller Pak and Game Boy
+//! save files.
 //!
 //! The session runs the guest's own IPL3 and one VI field per request. This
 //! module only supplies input, pacing by guest time, audio, the window and

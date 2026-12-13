@@ -153,7 +153,7 @@ state. Recording and tracing end before the first request after a renderer
 rebuild attempt retires the live renderer. This preserves a replayable prefix
 while the current game can continue after recovery.
 
-If an ordinary cartridge, Controller Pak or Game Boy write failed, F7
+If an ordinary cartridge, clock, Controller Pak or Game Boy write failed, F7
 keeps the current session and saved state intact. Resolve the file error
 and let the session retry on a field request before pressing F7 again.
 Recovering a stopped renderer is still possible. A successful state load

@@ -476,8 +476,9 @@ parsed by the shared `pinch64_host::script`. Field `N` of the script is request
 `N`, counted from 0. A run refuses a script whose `program` line names another
 cartridge or whose `start` line is not `start boot` with this run's `--save`
 contents and no accessory. A cartridge clock starts at 2000-01-01 00:00:00 in
-guest time; a script's `clock` part replaces it before the first request, and
-a script without one is refused for a cartridge with a clock. It also refuses one that ends before the last
+guest time; a script's `clock` part replaces it before the first request. A
+`start boot` line without one is refused for a cartridge with a clock, and one
+with a clock for a cartridge without. It also refuses one that ends before the last
 request. A legacy `start boot` selects 4 MiB. For an 8 MiB recording,
 use `--expansion-pak` on both the SDL recording and the headless replay.
 Its start line begins with `start boot expansion-pak`, before any save

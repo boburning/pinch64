@@ -847,9 +847,9 @@ fn scanout(_: &CartridgeSession) -> Option<Scanout> {
 const INPUT_READ_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// Read `--input` and refuse a script for another cartridge or start, or one
-/// whose declared end comes before the last requested field.
-/// The script at `path` and, when it declares a boot clock for a run with
-/// a clock, that clock, which `start` then names.
+/// whose declared end comes before the last requested field. When it
+/// declares a boot clock for a run with a clock, `start` takes that clock and
+/// it is returned for the session to boot with.
 fn load_script(
     path: &Path,
     cartridge: &str,

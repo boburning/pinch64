@@ -1740,12 +1740,13 @@ fn a_replay_boots_the_clock_its_recording_names() {
             args.extend(["--input", input.to_str().unwrap()]);
         }
         let (output, json) = run_json(&rom, &args);
-        (output.status.success(), json)
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), json, stderr)
     };
     let reply = |json: &Value| json["memory"][0]["sha256"].as_str().unwrap().to_owned();
 
     // Without a script the clock starts at 2000-01-01 00:00:00 Saturday.
-    let (ok, json) = read(None);
+    let (ok, json, _) = read(None);
     assert!(ok, "{json}");
     assert_eq!(
         reply(&json),
@@ -1753,7 +1754,7 @@ fn a_replay_boots_the_clock_its_recording_names() {
     );
     // A recorded clock of 2026-12-13 15:04:05 Sunday is what the guest reads.
     let blocks = format!("{}{}", "00".repeat(16), "0504951300122601");
-    let (ok, json) = read(Some(&format!(
+    let (ok, json, _) = read(Some(&format!(
         "program {program}\nstart boot clock {blocks}\n0 0x0000 0 0\n"
     )));
     assert!(ok, "{json}");
@@ -1762,6 +1763,10 @@ fn a_replay_boots_the_clock_its_recording_names() {
         sha256_hex(&[0x05, 0x04, 0x95, 0x13, 0x00, 0x12, 0x26, 0x01, 0x00])
     );
     // A recording without a clock does not replay on a cartridge with one.
-    let (ok, json) = read(Some(&format!("program {program}\nstart boot\n")));
+    let (ok, json, stderr) = read(Some(&format!("program {program}\nstart boot\n")));
     assert!(!ok, "{json}");
+    assert!(
+        stderr.contains("but this run is `start boot clock "),
+        "{stderr}"
+    );
 }
