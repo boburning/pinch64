@@ -2340,13 +2340,15 @@ mod rendered {
 
     /// A guest that never sets tile 0 but samples it must draw the same after
     /// a restore. The restore uploads TMEM through tile 0 and leaves that
-    /// tile's settings (paraLLEl-RDP's power-on tile: 16-bit, TMEM 0, no
-    /// clamp flags, mask 0) and its size (power-on zeros) as they were. The
+    /// tile's settings (paraLLEl-RDP's power-on tile: RGBA 16-bit, TMEM 0,
+    /// no clamp flags, mask 0) and its size (power-on zeros) as they were. The
     /// first submission loads four texels through tile 3. The second draws a
-    /// 1-cycle TEXEL0 texture rectangle from tile 0 over S 0 to 7, so the
-    /// clamp flags and mask decide which texels appear. A Set Tile 0 in the
-    /// restore makes every pixel red. The size is not checked: an unclamped
-    /// tile uses only its upper-left corner, which is 0 in both cases.
+    /// 1-cycle TEXEL0 texture rectangle from tile 0 over S 0 to 7. That
+    /// separates the power-on tile from a mask-0 Set Tile, which clamps: an
+    /// RGBA 16-bit Set Tile 0 with mask 0 in the restore makes every pixel
+    /// red. It does not separate masks of 3 or more without clamping. The
+    /// size is not checked: an unclamped tile uses only its upper-left
+    /// corner, which is 0 with or without the restore's Set Tile Size.
     #[test]
     fn a_restore_samples_a_never_set_tile_0_as_before() {
         const TEX: u32 = 0x0020_0000;
@@ -2431,8 +2433,8 @@ mod rendered {
         }
         // The four texels, then zero TMEM: the power-on tile neither clamps
         // to its zero size nor wraps. A Set Tile with mask 0 would clamp
-        // (angrylion and paraLLEl-RDP), repeating red. Zero texels have
-        // alpha 0, and the pixel keeps only its coverage bit.
+        // (angrylion and paraLLEl-RDP), repeating red. Bit 0 of every pixel
+        // is its coverage bit, set at full coverage.
         let drawn = pixels(&session);
         let mut expected = vec![0xf8, 0x01, 0x07, 0xc1, 0x00, 0x3f, 0xff, 0xff];
         expected.extend([0x00, 0x01].repeat(4));
