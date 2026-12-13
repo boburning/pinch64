@@ -14,6 +14,7 @@
 
 mod support;
 
+use pinch64_host::sha256_hex;
 use serde_json::{Value, json};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpStream;
@@ -1905,6 +1906,11 @@ fn first_save_word(save: &Path) -> u32 {
 fn a_restore_leaves_pending_save_progress_available_for_retry() {
     let dir = out_dir("desktop-control-restore-pending");
     let save = blocked_save(&dir);
+    let blank = vec![0xff; 32 * 1024];
+    let mut saved = blank.clone();
+    saved[..4].copy_from_slice(&SAVED.to_be_bytes());
+    let blank_digest = sha256_hex(&blank);
+    let saved_digest = sha256_hex(&saved);
     let desktop = Desktop::launch(
         &dir,
         "saving",
@@ -1912,19 +1918,21 @@ fn a_restore_leaves_pending_save_progress_available_for_retry() {
         &["--save", save.to_str().unwrap()],
     );
     let (mut client, _) = desktop.client();
-    let observe = json!({ "op": "observe" });
+    let observe = json!({ "op": "observe", "save_digests": true });
     let initial = client.ok(observe.clone());
+    assert_eq!(initial["save_digests"]["cartridge"], blank_digest);
     let checkpoint = client.ok(slot_request("checkpoint", &initial, 0, 50));
     let step = client.step(1);
     assert!(step["files"][0]["error"].is_string(), "{step}");
 
     let before = client.ok(observe.clone());
+    assert_eq!(before["save_digests"]["cartridge"], saved_digest);
     let error = client.error(slot_request("restore", &before, 1, 51));
     assert!(error.contains("pending"), "{error}");
     let refused = client.ok(observe.clone());
     assert_eq!(refused["last_restore"], Value::Null);
     assert_eq!(refused["checkpoint"], checkpoint["checkpoint"]);
-    for key in ["field", "timeline", "guest_ticks", "files"] {
+    for key in ["field", "timeline", "guest_ticks", "files", "save_digests"] {
         assert_eq!(refused[key], before[key], "{key}: {refused}");
     }
     assert_eq!(first_save_word(&save), 0xffff_ffff);
@@ -1934,15 +1942,19 @@ fn a_restore_leaves_pending_save_progress_available_for_retry() {
     let step = client.step(1);
     assert_eq!(step["files"][0]["error"], Value::Null, "{step}");
     assert_eq!(first_save_word(&save), SAVED);
-    let current = client.ok(observe);
+    let current = client.ok(observe.clone());
     let restored = client.ok(slot_request("restore", &current, 1, 52));
     assert_eq!(restored["restore"]["timeline"], 1);
     assert_eq!(restored["restore"]["field"], 2);
     assert_eq!(restored["restore"]["guest_ticks"], 0);
     // As for F7, the restored bytes are committed on the next field or exit.
     assert_eq!(first_save_word(&save), SAVED);
+    assert_eq!(
+        client.ok(observe)["save_digests"]["cartridge"],
+        blank_digest
+    );
     desktop.quit(&mut client);
-    assert_eq!(std::fs::read(save).unwrap(), vec![0xff; 32 * 1024]);
+    assert_eq!(std::fs::read(save).unwrap(), blank);
 }
 
 #[cfg(target_os = "linux")]
@@ -2118,23 +2130,28 @@ fn control_reports_flash_erase_progress_through_quit() {
     let dir = out_dir("desktop-control-flash-erase");
     let save = dir.join("flash.sav");
     let seed = vec![0x31; 128 * 1024];
+    let erased = vec![0xff; seed.len()];
     std::fs::write(&save, &seed).unwrap();
     let image = flash_erase_probe();
     let options = ["--save", save.to_str().unwrap()];
     let files = json!([{ "file": "save", "path": save, "error": null, "conflict": null }]);
+    let observe = json!({ "op": "observe", "save_digests": true });
+    let seed_digest = sha256_hex(&seed);
 
     let mut desktop = Desktop::launch(&dir, "unfinished", &image, &options);
     let (mut client, _) = desktop.client();
-    let initial = client.ok(json!({ "op": "observe" }));
+    let initial = client.ok(observe.clone());
     assert_eq!(initial["cartridge_save_busy"], false, "{initial}");
+    assert_eq!(initial["save_digests"]["cartridge"], seed_digest);
 
     let step = client.step(1);
     let field = &step["fields"][0];
     assert_eq!(field["cartridge_save_busy"], true, "{field}");
     assert_eq!(field["files"], files);
-    let observe = client.ok(json!({ "op": "observe" }));
-    assert_eq!(observe["cartridge_save_busy"], true, "{observe}");
-    assert_eq!(observe["files"], files);
+    let pending = client.ok(observe.clone());
+    assert_eq!(pending["cartridge_save_busy"], true, "{pending}");
+    assert_eq!(pending["files"], files);
+    assert_eq!(pending["save_digests"]["cartridge"], seed_digest);
     assert_eq!(std::fs::read(&save).unwrap(), seed);
 
     let quit = client.ok(json!({ "op": "quit" }));
@@ -2179,9 +2196,10 @@ fn control_reports_flash_erase_progress_through_quit() {
     let field = &step["fields"][29];
     assert_eq!(field["cartridge_save_busy"], false, "{field}");
     assert_eq!(field["files"], files);
-    let observe = client.ok(json!({ "op": "observe" }));
-    assert_eq!(observe["cartridge_save_busy"], false, "{observe}");
-    assert_eq!(std::fs::read(&save).unwrap(), vec![0xff; seed.len()]);
+    let completed = client.ok(observe);
+    assert_eq!(completed["cartridge_save_busy"], false, "{completed}");
+    assert_eq!(completed["save_digests"]["cartridge"], sha256_hex(&erased));
+    assert_eq!(std::fs::read(&save).unwrap(), erased);
 
     let quit = client.ok(json!({ "op": "quit" }));
     assert_eq!(quit["cartridge_save_busy"], false, "{quit}");
@@ -2422,6 +2440,10 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
     let dir = out_dir("desktop-control-files");
     let save = dir.join("game.sav");
     let paks = ["one", "two", "four"].map(|name| dir.join(format!("{name}.pak")));
+    let pak_1 = vec![0x11; 32 * 1024];
+    let pak_4 = vec![0x44; 32 * 1024];
+    std::fs::write(&paks[0], &pak_1).unwrap();
+    std::fs::write(&paks[2], &pak_4).unwrap();
     // Given out of order: the save comes first, then the Paks by controller.
     let desktop = Desktop::launch(
         &dir,
@@ -2438,9 +2460,12 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
             &format!("2={}", paks[1].display()),
         ],
     );
-    let (mut client, _) = desktop.client();
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["save_digests"], true);
+    let omitted = client.ok(json!({ "op": "observe" }));
+    assert!(omitted.get("save_digests").is_none());
     assert_eq!(
-        client.ok(json!({ "op": "observe" }))["files"],
+        omitted["files"],
         json!([
             { "file": "save", "path": save, "error": null, "conflict": null },
             { "file": "controller_pak_1", "path": paks[0], "error": null, "conflict": null },
@@ -2448,6 +2473,22 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
             { "file": "controller_pak_4", "path": paks[2], "error": null, "conflict": null },
         ])
     );
+    let disabled = client.ok(json!({ "op": "observe", "save_digests": false }));
+    assert!(disabled.get("save_digests").is_none());
+    let observe = json!({ "op": "observe", "save_digests": true });
+    let mounted = client.ok(observe.clone());
+    assert_eq!(mounted["ports"][3]["device"], Value::Null);
+    let blank_pak = sha256_hex(&[0; 32 * 1024]);
+    let blank_save = sha256_hex(&[0xff; 32 * 1024]);
+    assert_eq!(
+        mounted["save_digests"],
+        json!({
+            "cartridge": blank_save,
+            "controller_paks": [sha256_hex(&pak_1), blank_pak, null, sha256_hex(&pak_4)],
+        })
+    );
+    assert!(!save.exists());
+    assert!(!paks[1].exists());
     desktop.quit(&mut client);
 
     // Without --save, the save is not listed.
@@ -2459,9 +2500,14 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
         &["--port-controller-pak", &format!("3={}", pak_3.display())],
     );
     let (mut client, _) = desktop.client();
+    let mounted = client.ok(observe.clone());
     assert_eq!(
-        client.ok(json!({ "op": "observe" }))["files"],
+        mounted["files"],
         json!([{ "file": "controller_pak_3", "path": pak_3, "error": null, "conflict": null }])
+    );
+    assert_eq!(
+        mounted["save_digests"],
+        json!({ "cartridge": blank_save, "controller_paks": [null, null, blank_pak, null] })
     );
     desktop.quit(&mut client);
 
@@ -2476,7 +2522,12 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
         &["--save", unused.to_str().unwrap()],
     );
     let (mut client, _) = desktop.client();
-    assert_eq!(client.ok(json!({ "op": "observe" }))["files"], json!([]));
+    let empty = client.ok(observe);
+    assert_eq!(empty["files"], json!([]));
+    assert_eq!(
+        empty["save_digests"],
+        json!({ "cartridge": null, "controller_paks": [null, null, null, null] })
+    );
     let log = desktop.quit(&mut client);
     assert!(log.contains("has no recognized save board"), "{log}");
     assert!(!unused.exists());
