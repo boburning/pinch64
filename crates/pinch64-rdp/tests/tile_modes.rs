@@ -24,8 +24,7 @@
 //!   performed at the boundary of the texture tile"; with mask n "the
 //!   low-order n bits of the s,t texel coordinates are used", and mask 0 is
 //!   "set to 0 to perform clamping"; shifts 0–10 shift right and 11–15 shift
-//!   left, 11 by 5 down to 15 by 1. Wrapping keeps low bits, so for a
-//!   negative coordinate it keeps the low bits of its two's complement.
+//!   left, 11 by 5 down to 15 by 1.
 //! - What mirroring does, and the order of the steps, is not on that page, so
 //!   they come from angrylion-rdp-plus
 //!   `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc` (MIT),
@@ -45,8 +44,9 @@
 //!   past the tile's lower-right to lower-right minus upper-left (`tex.c`
 //!   `calculate_clamp_diffs`, lines 102–106); the shifts, the clamp and the
 //!   mask act on two's complement values, so a negative coordinate shifts
-//!   with sign, and its mirror bit above the mask is set for -1 down to
-//!   -(2^mask) (-1 mirrors to 0).
+//!   with sign, wrapping keeps the low bits of its two's complement, and its
+//!   mirror bit above the mask is set for -1 down to -(2^mask) (-1 mirrors
+//!   to 0).
 //!
 //! Point sampling, no perspective and no LOD, so each pixel samples the texel
 //! its whole coordinate selects. Masks above 10, tile coordinates with
@@ -58,7 +58,7 @@ use common::*;
 
 const FB: u32 = 0x0010_0000;
 const FB_WIDTH: u32 = 48;
-const FB_ROWS: u32 = 32;
+const FB_ROWS: u32 = 40;
 const TEX: u32 = 0x0012_0000;
 const TEX_SIDE: u32 = 8;
 /// Texels the stepped axis covers per rectangle.
@@ -115,9 +115,10 @@ struct Case {
 /// `start` across `SPAN` texels, and checks every pixel and a ring of probes
 /// around each rectangle.
 fn check(axis: Axis, start: i32, cases: &[Case]) {
-    // Eight tiles (the tile index is 3 bits; tile 7 is reused after the
-    // load) and eight bands or columns fill the image.
-    assert!(cases.len() <= 8);
+    // Nine bands or columns fill the image. The tile index is 3 bits, so the
+    // ninth case reuses tile 0 (and tile 7 is reused after the load); each
+    // rectangle follows its own Set Tile and Set Tile Size.
+    assert!(cases.len() <= 9);
     let (width, height) = match axis {
         Axis::S => (SPAN, ACROSS),
         Axis::T => (ACROSS, SPAN),
@@ -155,9 +156,9 @@ fn check(axis: Axis, start: i32, cases: &[Case]) {
     .map(|command| command.to_vec())
     .collect();
     // s10.5, so one texel is 32.
-    let start = (start * 32) as i16 as u16;
+    let start_s10_5 = (start * 32) as i16 as u16;
     for (i, case) in cases.iter().enumerate() {
-        let tile = i as u32;
+        let tile = i as u32 % 8;
         let mut set = set_tile(FORMAT_RGBA, SIZE_16, line, 0, tile);
         set[1] |= case.mode;
         commands.push(set.to_vec());
@@ -172,8 +173,8 @@ fn check(axis: Axis, start: i32, cases: &[Case]) {
         );
         let (x, y) = origin(i);
         let (s, t) = match axis {
-            Axis::S => (start, 0),
-            Axis::T => (0, start),
+            Axis::S => (start_s10_5, 0),
+            Axis::T => (0, start_s10_5),
         };
         commands.push(
             texture_rectangle(
@@ -188,7 +189,6 @@ fn check(axis: Axis, start: i32, cases: &[Case]) {
     let commands: Vec<&[u32]> = commands.iter().map(Vec::as_slice).collect();
     submit_words(&mut rdp, &commands);
 
-    let start = i32::from(start as i16) / 32;
     let mut mismatches = Vec::new();
     for (i, case) in cases.iter().enumerate() {
         let (x0, y0) = origin(i);
@@ -327,6 +327,12 @@ fn tile_t_fields_map_t_from_a_negative_start() {
                 expected: |t| ((t >> 1) & 7) as u32,
             },
             Case {
+                name: "shift T right 1, then clamp",
+                mode: t_mode(true, false, 0, 1),
+                bounds: (0, 5),
+                expected: |t| (t >> 1).clamp(0, 5) as u32,
+            },
+            Case {
                 name: "upper-left T 2, clamp",
                 mode: t_mode(true, false, 0, 0),
                 bounds: (2, 7),
@@ -395,6 +401,12 @@ fn negative_and_offset_s_clamp_wrap_and_mirror() {
                 mode: s_mode(false, true, 2, 0),
                 bounds: (2, 7),
                 expected: |s| mirror(s - 2, 2),
+            },
+            Case {
+                name: "upper-left S 2, shift right 1, then clamp",
+                mode: s_mode(true, false, 0, 1),
+                bounds: (2, 7),
+                expected: |s| ((s >> 1) - 2).clamp(0, 5) as u32,
             },
         ],
     );
