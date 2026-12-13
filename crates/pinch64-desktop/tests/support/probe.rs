@@ -43,9 +43,6 @@ pub fn probe_on(fill: bool, rumble: bool, channel: usize) -> Vec<u8> {
 }
 
 pub fn probe_with_prefix(mut code: Vec<u32>, fill: bool, rumble: bool, channel: usize) -> Vec<u8> {
-    // Four replies take longer than the first partial VI field.
-    // Prime the reply buffer before enabling video.
-    code.extend(pif_exchange(FRAMES, REPLY));
     code.extend(vi_ntsc(FB));
     if fill {
         code.push(0x3c08_a410); // lui t0, DPC

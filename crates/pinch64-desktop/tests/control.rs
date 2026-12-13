@@ -456,7 +456,10 @@ fn read(buttons: u16, x: i8, y: i8) -> Option<[u8; 4]> {
 #[test]
 fn four_virtual_pads_play_four_controllers_through_sdl() {
     let dir = out_dir("desktop-control-four");
-    let desktop = Desktop::launch(&dir, "four", &probe(false, false), &[]);
+    // Four replies take longer than the first partial VI field. This case
+    // checks published guest bytes as well as the poll receipts at issue.
+    let image = probe_with_prefix(pif_exchange(FRAMES, REPLY), false, false, 0);
+    let desktop = Desktop::launch(&dir, "four", &image, &[]);
     let (mut client, hello) = desktop.client();
     assert_eq!(hello["field"], 0);
     assert_eq!(hello["start"], "start boot");
