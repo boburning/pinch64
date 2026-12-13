@@ -629,7 +629,11 @@ output are told apart:
   when the desktop releases a lost service. SDL lists each device
   present at startup, and a driver without enumeration lists one default.
   Underruns are checked per delivery to SDL, one per AI rate a request
-  used, so a request that changed rate can count twice.
+  used, so a request that changed rate can count twice. `resume_underruns`
+  counts the subset on the first delivery after waiting for control input.
+  This includes unpaced steps. Subtract it to exclude those transitions.
+  A dry queue on resume may have drained before or during the pause, or
+  while running the first request. The counter does not assign a cause.
 
 These are the desktop's own counters, read without waiting on the device.
 They show delivery to SDL, not what reached the speakers: under SDL's `dummy`

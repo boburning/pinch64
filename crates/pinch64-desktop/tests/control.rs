@@ -1757,12 +1757,27 @@ fn paced_steps_report_pressure_at_the_first_delivery() {
     }
     // As in the pacing test, a synchronous observe exhausts the server's
     // input batch before the next step. The previous field produced PCM.
-    let observed = client.ok(json!({ "op": "observe" }));
-    assert_eq!(observed["audio"]["host"]["output"], "open", "{observed}");
+    // Let the disk driver drain during the intentional pause. Check the
+    // actual depth instead of assuming a particular playback rate.
+    let start = Instant::now();
+    let before = loop {
+        let observed = client.ok(json!({ "op": "observe" }));
+        let host = &observed["audio"]["host"];
+        assert_eq!(host["output"], "open", "{host}");
+        if host["queued_frames"] == 0 {
+            break host["underruns"].as_u64().unwrap();
+        }
+        assert!(start.elapsed() < TIMEOUT, "queue did not drain: {host}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
     let step = client.step(1);
     let resumed = &step["fields"][0];
     assert_eq!(resumed["pacing"]["resumed"], true, "{resumed}");
     assert_eq!(resumed.get("audio_pressure"), Some(&Value::Null));
+    let observed = client.ok(json!({ "op": "observe" }));
+    let host = &observed["audio"]["host"];
+    assert_eq!(host["underruns"], before + 1, "{host}");
+    assert_eq!(host["resume_underruns"], 1, "{host}");
     desktop.quit(&mut client);
 
     let blank_vi = audio_probe_program(

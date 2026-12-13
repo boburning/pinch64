@@ -30,6 +30,8 @@ pub struct HostAudio {
     /// Silence queued to bring a starting or restarting queue to its target.
     pub silence_frames: u64,
     pub underruns: u64,
+    /// Subset on the first delivery after a control pause.
+    pub resume_underruns: u64,
     pub dropped_frames: u64,
     /// Writes that SDL refused; their output was lost.
     pub failed_writes: u64,
@@ -161,6 +163,8 @@ struct SoundStats {
     /// Deliveries (one per AI rate in a field) at which the queue had run dry
     /// although the guest had produced PCM in the previous field.
     underruns: u64,
+    resume_underruns: u64,
+    after_pause: bool,
     /// Output frames discarded because the queue was already at its bound.
     dropped_frames: u64,
     /// Output frames queued, including `silence_frames`.
@@ -177,6 +181,19 @@ struct SoundStats {
     devices_removed: u64,
     /// Open streams discarded on device or service loss.
     outputs_lost: u64,
+}
+
+impl SoundStats {
+    fn delivery(&mut self, plan: &QueuePlan) {
+        if plan.underrun {
+            self.underruns += 1;
+            if self.after_pause {
+                self.resume_underruns += 1;
+            }
+        }
+        // Even a healthy or unmeasurable first delivery ends the pause.
+        self.after_pause = false;
+    }
 }
 
 /// Whether an SDL audio device id names a physical device rather than a
@@ -249,6 +266,12 @@ impl Sound {
     /// A queue below this many frames has run dry: SDL's resampler holds up
     /// to 7 padding frames that never play until the stream is flushed.
     const DRY_QUEUE: u32 = 16;
+
+    /// Mark the next delivery after a host pause without discarding queued
+    /// audio or changing how a dry queue is refilled.
+    pub fn resumed(&mut self) {
+        self.stats.after_pause = self.started;
+    }
 
     /// The guest produced no PCM this field. A queue that drains during a
     /// guest gap is a producer stall, not a host underrun, so the next output
@@ -356,9 +379,7 @@ impl Sound {
         } else {
             None
         };
-        if plan.underrun {
-            self.stats.underruns += 1;
-        }
+        self.stats.delivery(&plan);
         self.output.clear();
         self.output.resize(plan.silence as usize, [0, 0]);
         self.resampler.process(batch, plan.ratio, &mut self.output);
@@ -515,6 +536,7 @@ impl Sound {
             written_frames: self.stats.written_frames,
             silence_frames: self.stats.silence_frames,
             underruns: self.stats.underruns,
+            resume_underruns: self.stats.resume_underruns,
             dropped_frames: self.stats.dropped_frames,
             failed_writes: self.stats.failed_writes,
             playback_devices: if self.audio.is_some() {
@@ -542,6 +564,12 @@ impl Sound {
         if underruns > 0 || dropped_frames > 0 {
             diagnostic!(
                 "audio output: {underruns} underruns, {dropped_frames} frames dropped at the queue bound"
+            );
+        }
+        if self.stats.resume_underruns > 0 {
+            diagnostic!(
+                "audio output: {} of those underruns were on resume",
+                self.stats.resume_underruns
             );
         }
         if !play_out {
@@ -696,6 +724,28 @@ mod tests {
         assert!(plan.underrun);
         assert_eq!(plan.silence, Sound::TARGET_QUEUE - 7);
         assert!(plan.ratio > 1.0);
+    }
+
+    #[test]
+    fn only_the_first_delivery_after_idle_can_be_a_resume_underrun() {
+        let mut sound = Sound {
+            started: true,
+            ..Sound::default()
+        };
+        let dry = QueuePlan::new(Some(7), true, steering());
+        sound.resumed();
+        sound.stats.delivery(&dry);
+        sound.stats.delivery(&dry);
+        for depth in [None, Some(Sound::TARGET_QUEUE)] {
+            sound.resumed();
+            sound
+                .stats
+                .delivery(&QueuePlan::new(depth, true, steering()));
+            sound.stats.delivery(&dry);
+        }
+        let stats = sound.host_audio();
+        assert_eq!(stats.underruns, 4);
+        assert_eq!(stats.resume_underruns, 1);
     }
 
     #[test]
