@@ -862,6 +862,13 @@ and reports them by width in `halfword_writes`, `word_writes` and `doubleword_wr
 Stall ticks advance guest time without adding retirements. Check a
 boundary inside a store stall against ordinary execution.
 
+For a D-cache Hit Invalidate or Hit Writeback Invalidate loop with a
+four-byte ADDIU pointer step, ordinary backedge and NOP slot, check
+that native execution retires four instructions per miss. It stops at
+the first matching line or the end of the aligned cached KSEG0 page.
+Compare a dirty hit against ordinary execution through the stall and
+restart. Only the writeback form should change RDRAM.
+
 For a forward byte copy with an unsigned byte load, advancing source,
 byte store, register update and ordinary backedge advancing the destination
 in its slot, check both live cache hits. Stop each run at the first line
