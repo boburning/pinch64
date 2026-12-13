@@ -171,6 +171,9 @@ fn native_store_runs_charge_each_word_and_leave_partial_iterations_to_reference(
     ];
     program.extend((0..16).map(|i| 0xac85_0000 + 4 * i)); // sw a1, 4*i(a0)
     program.extend([0x2484_0040, 0x1487_ffee, 0, 0]); // addiu a0,64; bne a0,a3; nop
+    // Move the first generated store run clear of the blank VI line
+    // deadline by extending the IPL3 transfer with unused padding.
+    program.resize(128, 0);
     let mut machine = boot_payload(&program);
     // Let the native request see the first completed backedge.
     assert_eq!(machine.run(budget(18)).retired, 18);
@@ -359,7 +362,7 @@ fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
     assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3006));
     assert_eq!(cpu.delay_slot, None);
     assert_eq!(cpu.time.ticks(), start + 48 + 14 + 4 * 38);
-    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1); // annulled store
     assert_eq!(native.stats().halfword_writes, 2);
     assert_eq!(native.stats().retired, 8);
     check_halfword_fill(
@@ -1403,6 +1406,10 @@ fn native_terminal_likely_loop_counts_annulled_and_forward_exit_prefixes() {
         let cpu = generated.observe_cpu();
         assert_eq!(cpu.pc, stop);
         assert_eq!(cpu.time.ticks(), now.ticks() + retired);
+        assert_eq!(
+            generated.cpu_stall.unwrap().pending,
+            u32::from(forward == 8)
+        );
         assert_eq!(cpu.register(2), Some(4));
         assert_eq!(cpu.register(8), Some(t0));
         assert_eq!(cpu.register(10), Some(t2));
@@ -1593,7 +1600,19 @@ fn native_annulled_loop_counts_terminal_and_guard_prefixes() {
         assert_eq!(stats.side_exits, entries, "{label}: {stats:?}");
         let cpu = generated.observe_cpu();
         assert_eq!(cpu.pc, stop, "{label}");
-        assert_eq!(cpu.time.ticks(), now + retired, "{label}");
+        // Two nine-clock iterations, then either four clocks through the
+        // forward slot or eight through BNEL with its annul still owed.
+        let terminal = stop == ANNULLED_FINISH;
+        assert_eq!(
+            cpu.time.ticks(),
+            now + if terminal { 26 } else { 22 },
+            "{label}"
+        );
+        assert_eq!(
+            generated.cpu_stall.unwrap().pending,
+            u32::from(terminal),
+            "{label}"
+        );
         assert_eq!(cpu.register(7), Some(final_leading), "{label}");
         assert_eq!(cpu.register(8), Some(4), "{label}");
         assert_eq!(cpu.register(10), Some(35), "{label}");
@@ -1636,7 +1655,7 @@ fn native_likely_replay_delivers_a_store_fault_in_the_live_slot() {
     assert_eq!(stats.reads, 1);
     assert_eq!(stats.writes, 0);
     let cpu = machine.observe_cpu();
-    assert_eq!(cpu.time.ticks(), time + 17);
+    assert_eq!(cpu.time.ticks(), time + 19);
     assert_eq!(cpu.pc, VirtualAddress(0xffff_ffff_8000_0180));
     assert_eq!(cpu.delay_slot, None);
     assert_eq!(cpu.register(10), Some(28)); // four ordinary BEQ slots, no fifth
@@ -1658,7 +1677,7 @@ fn native_likely_replay_delivers_a_store_fault_in_the_live_slot() {
     assert_eq!(native.stats().retired - stats.retired, 8);
     drop(native);
     let cpu = split.observe_cpu();
-    assert_eq!(cpu.time.ticks(), time + 17);
+    assert_eq!(cpu.time.ticks(), time + 19);
     assert_eq!(cpu.pc, VirtualAddress(LOOP_PC.0 + 4));
     assert_eq!(
         cpu.delay_slot,
@@ -1679,10 +1698,39 @@ fn native_likely_replay_delivers_a_store_fault_in_the_live_slot() {
 }
 
 #[test]
+fn native_annulled_head_reserves_a_clock_even_without_a_rejoining_slot() {
+    let mut generated = boot_annulled_loop(10, ANNULLED_REGISTER_SLOT);
+    generated.cpu.gpr[8] = 0; // shifts 0, 1 and 2 all take the backedge
+    let mut reference = copy(&generated);
+    let mut native = NativeCpu::default();
+    // Each iteration retires eight instructions in nine clocks. After
+    // the observed first backedge, only one more complete iteration fits
+    // before this event on the third BNEL, just before its live slot.
+    let at = GuestTime::from_ticks(generated.cpu.time.ticks() + 26);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(200)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 23,
+    };
+    assert_eq!(generated.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(native.stats().iterations, 1);
+    assert_eq!(native.stats().retired, 8);
+    assert_eq!(generated.cpu.time, at);
+    assert_eq!(generated.cpu.pc, VirtualAddress(LOOP_PC.0 + 32));
+    assert_eq!(generated.cpu.gpr[8], 2);
+    assert_eq!(generated.cpu.delay_slot.unwrap().resume_pc, LOOP_PC);
+    assert_eq!(generated.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_rejoining_likely_slot_respects_the_observation_boundary() {
     let mut machine = boot_annulled_loop(1, ANNULLED_TRACKING_SLOT);
     machine.cpu.gpr[7] = 3;
-    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 24);
+    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 25);
     for (request, exit) in [
         (budget(24), ExecutionExit::BudgetExhausted),
         (
@@ -1745,7 +1793,7 @@ fn native_likely_slot_that_changes_the_cached_load_base_exits() {
     assert_eq!(stats.retired, 2);
     assert_eq!(stats.reads, 0);
     let cpu = generated.observe_cpu();
-    assert_eq!(cpu.time.ticks(), now + 12);
+    assert_eq!(cpu.time.ticks(), now + 13);
     assert_eq!(cpu.register(9), Some(0xffff_ffff_8000_2001));
     assert_eq!(
         generated.cop0.as_ref().unwrap().epc,
@@ -1781,7 +1829,7 @@ fn native_annulled_loop_resumes_at_the_taken_likely_target() {
     assert_eq!(stats.reads, 0);
     let cpu = generated.observe_cpu();
     assert_eq!(cpu.pc, ANNULLED_FORWARD_EXIT);
-    assert_eq!(cpu.time.ticks(), now + 10);
+    assert_eq!(cpu.time.ticks(), now + 11);
     assert_eq!(cpu.register(7), Some(19));
     assert_eq!(cpu.register(8), Some(3));
     assert_eq!(cpu.register(10), Some(21));

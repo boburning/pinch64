@@ -33,6 +33,8 @@ mod count_wait_tests;
 mod count_write_tests;
 #[cfg(test)]
 mod interrupt_cache_tests;
+#[cfg(test)]
+mod likely_tests;
 #[cfg(feature = "native-cpu")]
 pub(crate) mod native;
 #[cfg(test)]
@@ -1838,7 +1840,7 @@ impl Machine {
     }
 
     fn conditional_branch(
-        &self,
+        &mut self,
         taken: bool,
         likely: bool,
         offset: i64,
@@ -1853,6 +1855,8 @@ impl Machine {
         };
         let slot = self.delay_slot(resume_pc, !likely, unsupported)?;
         if likely && !taken {
+            // The discarded slot costs a clock without fetching or retiring.
+            self.charge_stall(1);
             Ok(InstructionFlow::Redirect(VirtualAddress(fall_through)))
         } else {
             Ok(InstructionFlow::Delayed(slot))

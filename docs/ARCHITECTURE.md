@@ -1810,6 +1810,16 @@ retry before another CPU instruction or interrupt. Request stops are checked
 before retry. The direct cartridge test driver continues to use an independent
 budget.
 
+An untaken branch-likely on cold cartridge redirects to PC + 8 and owes
+one tick for the annulled slot. The slot has no fetch, effects or retirement.
+A stop at fallthrough can observe the tick still pending. The
+[pinned branch-likely probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L12593-L12662)
+expects four clocks for three retired instructions including BEQL, BNEL,
+BGTZL or BLEZL. The shared branch path applies that cost to other likely
+forms too. The probe measures elapsed clocks only. The exact interrupt
+edge and speculative fetch behavior remain unqualified. Direct diagnostics
+keep their retirement clock.
+
 For cold cartridge execution, integer multiplication and division stall
 the whole pipeline. [NEC Table 3-12](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=76)
 gives the required PClocks. The [pinned nemu64-test interlock probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L661-L761)
