@@ -296,7 +296,7 @@ fn card_history_rotates_after_reusing_earlier_bytes() {
     let third = [0x37; CONTROLLER_PAK_BYTES];
     let fourth = [0x48; CONTROLLER_PAK_BYTES];
     let fifth = [0x59; CONTROLLER_PAK_BYTES];
-    for bytes in [&first, &second, &third, &first] {
+    for bytes in [&first, &second, &first, &third, &first] {
         card.sync(Some(bytes)).unwrap();
     }
     assert_eq!(fs::read(&path).unwrap(), first);

@@ -293,19 +293,34 @@ impl SaveHistory {
         };
         let previous = previous.filter(|old| *old != bytes && permissions.is_some());
         let mut retained = None;
-        publish_state_file(path, bytes, permissions, |stage| {
+        let result = publish_state_file(path, bytes, permissions, |stage| {
             // Stage first. A full disk or failed flush must leave both the active
             // save and the last recovery copy alone.
             if let Some(old) = previous {
                 retained = Some(retain_previous(path, old)?);
             }
             fs::rename(stage, path)
-        })?;
+        });
         if let Some(copy) = retained {
-            self.older = prune_previous(&copy, bytes.len(), self.last.take(), self.older.take());
-            self.last = Some(copy);
+            self.finish_replacement(copy, bytes.len(), &result);
         }
-        Ok(())
+        result
+    }
+
+    fn finish_replacement(
+        &mut self,
+        copy: PathBuf,
+        size: usize,
+        result: &Result<(), WriteStateError>,
+    ) {
+        self.older = match result {
+            Ok(()) => prune_previous(&copy, size, self.last.take(), self.older.take()),
+            // Rename succeeded. Remember the new order even if the caller
+            // retries with identical bytes, but never prune on a failed sync.
+            Err(WriteStateError::DirectorySync(_)) => self.last.take(),
+            Err(WriteStateError::BeforeReplacement(_)) => return,
+        };
+        self.last = Some(copy);
     }
 }
 
@@ -487,6 +502,40 @@ fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_failed_directory_sync_advances_history_without_pruning() {
+        let dir = std::env::temp_dir().join(format!("pinch64-history-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("save");
+        let raw = |bytes| {
+            path.with_added_extension("previous")
+                .join(previous_save_name(bytes))
+        };
+        let mut history = SaveHistory::default();
+        fs::write(&path, b"0").unwrap();
+        history.write(&path, b"A", Some(b"0")).unwrap();
+        history.write(&path, b"B", Some(b"A")).unwrap();
+
+        // The rename is visible even though its durability is uncertain.
+        let copy = retain_previous(&path, b"B").unwrap();
+        fs::write(&path, b"C").unwrap();
+        history.finish_replacement(
+            copy,
+            1,
+            &Err(WriteStateError::DirectorySync(io::Error::other("test"))),
+        );
+        assert_eq!(fs::read(raw(b"0")).unwrap(), b"0");
+        assert_eq!(fs::read(raw(b"A")).unwrap(), b"A");
+        assert_eq!(fs::read(raw(b"B")).unwrap(), b"B");
+        history.write(&path, b"C", Some(b"C")).unwrap();
+        history.write(&path, b"D", Some(b"C")).unwrap();
+        assert_eq!(fs::read(raw(b"B")).unwrap(), b"B");
+        assert_eq!(fs::read(raw(b"C")).unwrap(), b"C");
+        assert!(!raw(b"A").exists());
+        assert!(!raw(b"0").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

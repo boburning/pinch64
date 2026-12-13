@@ -471,7 +471,7 @@ The second copy can help if a game writes damaged progress and changes
 it again on the next launch. Within a session the player keeps the two
 most recent distinct outgoing files. After reopening, it keeps the outgoing
 file and prefers the most recently modified verified copy it finds.
-Modification times can be tied or misleading. A matching digest does
+Reused copies keep their original modification times. Times can be tied or misleading. A matching digest does
 not mean the game can load the data. Make a separate copy before play
 if you need to keep a particular version.
 
