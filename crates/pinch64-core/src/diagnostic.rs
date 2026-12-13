@@ -117,6 +117,7 @@ struct SnapshotState<Ram> {
     cartridge_save: Option<ParallelSave>,
     #[serde(with = "crate::snapshot::option_bytes")]
     is_viewer_ram: Option<Box<[u8]>>,
+    sc64: Option<crate::sc64::Sc64>,
     #[serde(skip)]
     pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
     rsp: Option<Rsp>,
@@ -158,8 +159,8 @@ impl Snapshot {
     }
 
     /// Decode bytes from [`Snapshot::to_bytes`] for `machine`, which must hold
-    /// the same cartridge image, PIF ROM, Transfer Pak Game Boy ROMs and RDRAM
-    /// size. Bytes from another build of the core's sources are
+    /// the same cartridge image, PIF ROM, Transfer Pak Game Boy ROMs, RDRAM
+    /// size and SummerCart64 board, with the same SD card image. Bytes from another build of the core's sources are
     /// [`SnapshotError::Incompatible`]. Restore the result with
     /// [`Machine::restore`]; a failed decode changes nothing.
     ///
@@ -193,6 +194,9 @@ impl Snapshot {
         {
             return Err(SnapshotError::Incompatible);
         }
+        if let (Some(saved), Some(live)) = (&mut snapshot.sc64, &machine.sc64) {
+            saved.adopt_image(live);
+        }
         snapshot.cartridge = machine.cartridge.clone();
         snapshot.pif_rom = machine.pif_rom.clone();
         Ok(Self { state: snapshot })
@@ -216,6 +220,7 @@ impl SnapshotState<Box<[u8]>> {
             (self.dp.is_some(), machine.dp.is_some()),
             (self.hidden_rdram.is_some(), machine.hidden_rdram.is_some()),
             (self.is_viewer_ram.is_some(), machine.is_viewer.is_some()),
+            (self.sc64.is_some(), machine.sc64.is_some()),
             (self.ri.is_some(), machine.ri.is_some()),
             (self.cpu_stall.is_some(), machine.cpu_stall.is_some()),
         ];
@@ -248,6 +253,11 @@ impl SnapshotState<Box<[u8]>> {
                 .is_viewer_ram
                 .as_ref()
                 .is_none_or(|ram| ram.len() == crate::is_viewer::WINDOW_BYTES)
+            // The restoring machine supplies the same SD card image.
+            && match (&self.sc64, &machine.sc64) {
+                (Some(saved), Some(live)) => live.same_media(saved),
+                _ => true,
+            }
     }
 }
 
@@ -814,6 +824,7 @@ impl Machine {
             cartridge: self.cartridge.clone(),
             cartridge_save: self.cartridge_save.clone(),
             is_viewer_ram: self.is_viewer.as_ref().map(|viewer| viewer.ram().into()),
+            sc64: self.sc64.clone(),
             pif_rom: self.pif_rom.clone(),
             rsp: self.rsp.clone(),
             pi: self.pi,
@@ -871,6 +882,9 @@ impl Machine {
                 .get_or_insert_with(crate::is_viewer::IsViewer::new)
                 .restore_ram(ram),
         }
+        // Snapshots carry the whole board, card image included, like the
+        // cartridge image above.
+        self.sc64.clone_from(&snapshot.sc64);
         self.pif_rom.clone_from(&snapshot.pif_rom);
         self.rsp.clone_from(&snapshot.rsp);
         self.pi = snapshot.pi;
@@ -1005,6 +1019,9 @@ impl Machine {
             }
             if let Some(viewer) = &self.is_viewer {
                 viewer.hash_state(&mut hash);
+            }
+            if let Some(board) = &self.sc64 {
+                board.hash_state(&mut hash);
             }
         }
         if let Some(stall) = &self.cpu_stall {

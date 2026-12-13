@@ -1409,6 +1409,73 @@ ROM space.
 Retail games probe the window for a development board and must see the
 open bus rather than a stop.
 
+A launch may also attach a SummerCart64 board, with a raw SD card image or
+an empty SD slot, before the first retired instruction. The model follows
+the pinned firmware 2.20.2 sources: the
+[register file](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_cfg.sv),
+the [PI decoder](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L266-L286)
+and the controller's
+[command](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/sw/controller/src/cfg.c)
+and [SD](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/sw/controller/src/sd.c)
+handlers. At launch the board is locked. Its windows read as unpopulated
+Domain 1 space, and only the register file at `0x1FFF0000` sees stores,
+where KEY halfwords `5F55 4E4C 4F43 4B5F` in sequence unlock it. A wrong
+halfword restarts the sequence. Unlocked, `0x1FFC0000–0x1FFFFFFF` is
+decoded: the register file answers halfword by halfword (SCR, DATA0/1,
+IDENTIFIER `SCv2`, KEY, IRQ, AUX, zeros past them), and the 8 KiB data
+buffer at `0x1FFE0000` answers PIO and PI DMA in both directions. Two
+`FFFF` KEY halfwords lock it again. Stores use the ROM store's PIO latch
+and deadline, and each completed bus word is two halfword writes. DATA
+writes are the command arguments; reads return the last results. The
+command halfword runs the command; DATA writes later in the same bus word
+are ignored, as by a busy board.
+
+The firmware's microcontroller finishes a command after a delay that
+depends on the command and the card. The model finishes it at the command
+halfword, so `CMD_BUSY` never reads as set; this is a comparator choice,
+not a timing claim. Modeled commands are IDENTIFIER_GET, VERSION_GET
+(2.20.2), CONFIG_GET for options 0–3 and 6, CONFIG_SET of ROM write enable,
+SD_CARD_OP init, deinit, status and byte swap, SD_SECTOR_SET, and SD_READ and
+SD_WRITE to the data buffer. Results and error codes follow `cfg.c` and
+`sd.c` in their check order, including the SD lock that init takes and
+deinit releases, and the sector advance after each transfer. A transfer's
+success reply returns the address that `cfg_translate_address` rewrote:
+the buffer's internal address, `0x05000000` plus the offset. SAVE_TYPE
+reports the cartridge's save board. CONFIG_GET returns ROM write enable as
+the unshifted SCR bit (4). An initialized card reports a high-capacity card
+in 50 MHz mode.
+
+The model refuses, before any effect, a command or window it does not
+represent: other configuration options, GET_INFO, time, settings, USB, AUX,
+64DD, writeback, flash and diagnostics commands, a command-finished
+interrupt request, SD transfers that would reach SDRAM, flash or the
+board's EEPROM buffer, a transfer whose length passes the firmware's
+32-bit range check only by wrapping, sectors past the card's end, the ROM
+shadow and save buffers in the unlocked windows, DMA that leaves the data
+buffer, open-bus DMA that would reach a window the board decodes, and ROM
+stores while ROM write is enabled. Unknown command IDs and the invalid
+arguments of the modeled commands return the firmware's error codes
+instead; CONFIG_SET of another option is refused. ROM beyond the mounted
+image keeps the retail open-bus model rather than the board's SDRAM, a
+qualified choice. The board starts with zero results and buffer, an
+uninitialized card and a free SD lock; leftovers from the board's
+bootloader or menu are not modeled.
+
+Two common libdragon paths therefore stop. `debug_init(DEBUG_FEATURE_ALL)`
+starts USB logging first, and its SC64 heartbeat issues a USB command.
+libcart's `sc_init` turns ROM write on and leaves it on, so a later ROM
+store, such as libdragon's IS-Viewer probe at `0x13FF0000` without an
+attached IS-Viewer board, stops. `debug_init_isviewer()` followed by
+`debug_init_sdfs()` runs.
+
+The card image is read-only media. The machine keeps each sector the guest
+writes that differs from the image, and snapshots carry those sectors and
+name the image by its SHA-256; decoding a snapshot requires the same
+image, and an in-memory snapshot carries the image like the cartridge. A host
+exports the image with the written sectors applied as a new file. Only
+headless `cartridge boot` attaches the board so far, and no host keeps it
+across a reset.
+
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
 latches a new address at each page boundary in the selected domain,
@@ -2641,7 +2708,8 @@ appends its direction (one byte, ROM to RDRAM = 0, SRAM to RDRAM = 1,
 RDRAM to SRAM = 2, linear FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
 unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6,
 large-page byte-indexed FlashRAM array read crossing a 32 KiB boundary = 7,
-halfword-indexed FlashRAM array read = 8),
+halfword-indexed FlashRAM array read = 8, SummerCart64 data buffer to
+RDRAM = 9, RDRAM to the SummerCart64 data buffer = 10),
 remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 guest tick and the cumulative deadline in half CPU ticks
@@ -2653,7 +2721,8 @@ A pending ROM write appends `PIPW` and a zero. A pending ignored save
 write (empty window, beyond linear SRAM or beyond the Matsushita array)
 appends `PIEW` and a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
-IS-Viewer write appends `PIIW`, a zero and the same address. Each
+IS-Viewer write appends `PIIW`, a zero and the same address, and a
+pending SummerCart64 write `PI6W`, a zero and the same address. Each
 appends the latched word (BE u32), its start retirement and its duration
 in half CPU ticks (BE u64 each).
 The MI mask
@@ -2708,6 +2777,15 @@ appends the deadline (BE u64) and an operation byte. Operation 0 appends
 the same erase encoding. Operation 1 appends the page number (BE u16).
 An attached IS-Viewer board then appends `ISVW`, a zero and its 64 KiB
 of RAM in guest byte order. Emitted text is host output and is excluded.
+An attached SummerCart64 board then appends `SC64` and a zero, then one
+byte each for the unlocked flag, unlock step, armed lock flag, last command,
+error flag, USB and AUX interrupt masks, ROM write enable and save type.
+The two arguments, the two results and the next SD sector follow (BE u32
+each), then the 8 KiB data buffer. A board without a card ends with a zero
+byte. With a card it appends a one, its initialized, locked and byte-swap
+flags (one byte each), the image's SHA-256, the number of written sectors
+(BE u64) and each written sector's number (BE u32) and 512 bytes in
+ascending order.
 The CPU stall model then appends `CPST`, a zero and the owed stall ticks
 (BE u32), including zero.
 

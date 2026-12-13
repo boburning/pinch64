@@ -576,7 +576,10 @@ impl Machine {
                 },
                 cartridge,
                 self.cartridge_save.as_mut(),
-                self.is_viewer.as_mut(),
+                crate::pi::DevelopmentBoards {
+                    is_viewer: self.is_viewer.as_mut(),
+                    sc64: self.sc64.as_mut(),
+                },
                 layout(),
             );
         }
@@ -2568,6 +2571,7 @@ impl Machine {
                     rom: cartridge,
                     save: self.cartridge_save.as_ref(),
                     has_is_viewer: self.is_viewer.is_some(),
+                    sc64: self.sc64.as_ref(),
                 },
             )
         {
@@ -2737,6 +2741,15 @@ impl Machine {
     }
 
     fn read_pi_open_bus_unscheduled(&mut self, physical: PhysicalAddress) -> Option<u32> {
+        // An unlocked SummerCart64 decodes its windows; where the model has no
+        // answer the load stops instead of reading the open-bus pattern.
+        if self
+            .sc64
+            .as_ref()
+            .is_some_and(|board| board.decodes_read(physical))
+        {
+            return None;
+        }
         let pi = self.pi.as_mut().filter(|pi| pi.dma_idle())?;
         let existing_window = Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some());
         if existing_window.is_none()
@@ -2774,7 +2787,10 @@ impl Machine {
             pi.take_pio_write_latch(
                 address,
                 self.cartridge_save.as_mut(),
-                self.is_viewer.as_mut(),
+                crate::pi::DevelopmentBoards {
+                    is_viewer: self.is_viewer.as_mut(),
+                    sc64: self.sc64.as_mut(),
+                },
             )
         }) {
             return Some(word);
@@ -2796,6 +2812,15 @@ impl Machine {
                 .is_viewer
                 .as_ref()
                 .and_then(|viewer| viewer.read_word(address))
+        {
+            pi.latch_pio(address, word);
+            return Some(word);
+        }
+        if pi.dma_idle()
+            && let Some(word) = self
+                .sc64
+                .as_ref()
+                .and_then(|board| board.read_word(address))
         {
             pi.latch_pio(address, word);
             return Some(word);

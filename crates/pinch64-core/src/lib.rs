@@ -34,6 +34,7 @@ mod rsp_divider;
 mod rsp_pipeline;
 mod rsp_vector;
 mod save_boards;
+mod sc64;
 mod snapshot;
 mod sp_dma;
 mod sp_memory;
@@ -70,6 +71,7 @@ pub use reference::RdpDrawProgress;
 
 pub use ri::ExpansionPakError;
 pub use rsp::{RspExit, RspRunReport};
+pub use sc64::{Sc64AttachError, SdCardImage, SdCardImageError};
 
 #[cfg(feature = "native-cpu")]
 pub use reference::native::{NativeCpu, NativeCpuStats};
