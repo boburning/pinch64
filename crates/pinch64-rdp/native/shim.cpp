@@ -208,6 +208,11 @@ int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, 
 	                                               enabled(host_tile_mode), rdp->count_host_tiles));
 	if (!rdp->processor->device_is_supported() || (!rdp->owned_context && rdp->processor->has_workers()))
 		return P64_RDP_DEVICE_UNSUPPORTED;
+	// Each pass allocates descriptor sets in the current frame context, which
+	// only rotation recycles, and a guest can submit thousands of short passes
+	// between scanouts. The renderer rotates after this many passes since the
+	// last rotation, between passes, so no pass boundary moves.
+	rdp->processor->set_render_pass_budget(512);
 	// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and
 	// import success. Only an imported buffer maps to the caller's own pages.
 	rdp->processor->idle();
@@ -705,6 +710,23 @@ extern "C" int p64_rdp_host_block_stats(const p64_rdp *rdp, unsigned *capable, u
 		return P64_RDP_INVALID_ARGUMENT;
 	*capable = rdp->processor->host_block_probe_capable();
 	*copied = rdp->processor->copied_host_blocks();
+	return P64_RDP_OK;
+}
+
+extern "C" int p64_rdp_set_pass_budget(p64_rdp *rdp, uint64_t passes)
+{
+	if (!rdp || passes == 0)
+		return P64_RDP_INVALID_ARGUMENT;
+	rdp->processor->set_render_pass_budget(passes);
+	return P64_RDP_OK;
+}
+
+extern "C" int p64_rdp_pass_budget_stats(const p64_rdp *rdp, uint64_t *passes, uint64_t *rotations)
+{
+	if (!rdp || !passes || !rotations)
+		return P64_RDP_INVALID_ARGUMENT;
+	*passes = rdp->processor->get_render_pass_count();
+	*rotations = rdp->processor->get_budget_rotations();
 	return P64_RDP_OK;
 }
 
