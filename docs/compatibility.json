@@ -246,6 +246,43 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7662323271",
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7662414346"
           ]
+        },
+        {
+          "id": "strikers-quick-match",
+          "origin": "project",
+          "build": "20064efcbb62f34e610532771ed2039d63911cbe",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold process with a copy of the 512-byte EEPROM from strikers-options. SDL agent pad on port 1, other ports empty, no Paks.",
+          "scenario": "Quick Match as Frozen Thunder against Flaming Wheels, with random stadium selection yielding Blue Sky Beach. Start the match, drive to the ball, then pause and resume.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "After kickoff at 1:59, forward plus Z brought the player car to the ball. The ball moved toward goal as the car steered right. Start opened the pause menu and A resumed play at 1:57. Quit normally at 1:56, 0–0, after 2,507 requests with 2,506 fields and 2,000,277 guest stereo frames. No halt or incomplete guest audio. The EEPROM copy was unchanged.",
+          "limits": "Short route only. Options still showed two minutes from the copied save. Dummy audio had underruns. Full match, audible quality, speed, physical devices and title-wide playability unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663259049"
+          ]
+        },
+        {
+          "id": "strikers-restart-after-si-reply-timing",
+          "origin": "project",
+          "build": "dbc57c4db250c18bac187b4b66e814dd66475103",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305, imported RDRAM",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased 4 Kibit EEPROM for the Options run. Fresh process with a copy of the flushed 512-byte save for the restart. SDL agent pad on port 1, other ports empty, no Paks.",
+          "scenario": "Repeat the Options route to set and save a three-minute Duration. Reopen Options after clean exit and check that Duration remains three minutes.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "The 1,207-request run changed Duration from two to three minutes and Save returned to Mode Select. The fresh process showed two minutes at request 1,049 and left the save copy unchanged. Eight additional EEPROM blocks held zeros instead of erased bytes compared with the build after #791.",
+          "limits": "This run used the SI reply service interval introduced in #793. Physical cartridge behavior and retail timing remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7663062591"
+          ],
+          "compared_with": "strikers-restart"
         }
       ]
     },
