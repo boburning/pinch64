@@ -3301,9 +3301,18 @@ writes a 32-byte clock file in the pinned ares `save.rtc` layout: the
 three blocks, then the big-endian Unix time of the write, all ones if never
 written. Its wall-clock policy applies once, before the guest runs: a new
 clock, or one never written, starts at the host's local time, and a written
-clock counts on by the whole seconds of wall time since its write unless it
-is stopped, as in ares. Without a wall clock, for repeatable runs, a new
-clock starts at the default and a file's clock does not count on.
+clock counts on by the whole seconds of wall time since its write, as in
+ares. Unlike ares, which counts and restarts every loaded clock at power, a
+clock whose stored control word stops it neither counts nor runs, and its
+locks stay. An all-ones control block, as ares leaves one the guest never
+wrote, mounts as zero. Without a wall clock, for repeatable runs, a new
+clock starts at the default and a file's clock does not count on. Unlike the
+Game Boy MBC3 file above, which deliberately keeps guest time between
+sessions, this clock counts powered-off time, because keeping real time
+across power cycles is its purpose (#404). The correction is a one-time
+input to the initial state, never to device ordering, so a recording or
+replay must start from the mounted state or mount without a wall clock. The
+ares layout has no version field; the format is that fixed layout.
 `CartridgeSession::cartridge_clock_file` gives the file at the current guest
 time. Applications do not keep the file yet. Command timing is not
 classified, so these frames keep the generic two-tick SI completion.

@@ -20,8 +20,21 @@
 //!   host's local date and time, as in ares.
 //! - A file written earlier counts on by the whole seconds of wall time
 //!   since its write, as a battery-powered clock would, again as in ares.
-//!   A stopped clock does not count, and wall time that went backwards
-//!   adds nothing.
+//!   Wall time that went backwards adds nothing.
+//! - Unlike ares, which counts and restarts every loaded clock at power,
+//!   a clock whose stored control word stops it neither counts nor runs,
+//!   and its locks stay, as the core keeps them. A control word of all
+//!   ones, which is how ares leaves a block 0 the guest never wrote (it
+//!   fills new save memory with `ff`), mounts as zero: running and
+//!   unlocked.
+//!
+//! The Game Boy MBC3 timer's file keeps guest time only between sessions.
+//! This clock counts powered-off time because its purpose, and #404's
+//! acceptance, is a battery clock that keeps real time across power
+//! cycles. The correction is a one-time input to the initial state, so a
+//! recording or replay starts from the mounted state, or mounts with
+//! `None`. The ares layout has no version field, so this format is the
+//! fixed ares layout rather than a versioned Pinch64 one.
 //! - Without a wall clock (`None`), as for repeatable runs, a new clock
 //!   starts at the core's 2000-01-01 00:00:00 and a file's clock does not
 //!   count on.
@@ -49,7 +62,8 @@ pub struct WallClock {
 }
 
 impl WallClock {
-    /// The written-time field for this instant. Times before 1970 write 0.
+    /// The written-time field for this instant. Times before 1970 write 0,
+    /// so a later mount on a correct host clock counts from 1970.
     pub fn written_at(self) -> u64 {
         u64::try_from(self.unix_seconds).unwrap_or(0)
     }
@@ -57,8 +71,13 @@ impl WallClock {
     /// A running, unlocked clock's time block at this local time. Times
     /// before 2000-01-01 keep the core's default time.
     fn local_time(self) -> [u8; 8] {
-        let local = self.unix_seconds + i64::from(self.utc_offset_seconds);
-        let since = u64::try_from(local - DEFAULT_CLOCK_UNIX).unwrap_or(0);
+        let local = self
+            .unix_seconds
+            .saturating_add(i64::from(self.utc_offset_seconds));
+        let since = local
+            .checked_sub(DEFAULT_CLOCK_UNIX)
+            .and_then(|since| u64::try_from(since).ok())
+            .unwrap_or(0);
         CartridgeClock::default().advanced(since).time
     }
 }
@@ -98,8 +117,12 @@ pub fn mount(
             .try_into()
             .expect("an eight-byte block")
     };
+    let mut control = block(0);
+    if control == [0xff; 8] {
+        control = [0; 8];
+    }
     let mut clock = CartridgeClock {
-        control: block(0),
+        control,
         block1: block(1),
         time: block(2),
         subsecond_ticks: 0,
@@ -213,6 +236,65 @@ mod tests {
         assert_eq!(clock.time, TIME);
         assert_eq!(clock.control[..2], [0x03, 0x00]);
         assert_eq!(mount(Some(&bytes), None).unwrap().time, [0; 8]);
+    }
+
+    #[test]
+    fn local_time_crosses_dates_both_ways_and_2000_bounds_it() {
+        // Five hours west at 2026-12-13T03:00:00Z: 12-12 22:00, a Saturday.
+        let west = WallClock {
+            unix_seconds: NOW - 12 * 3600 - 4 * 60 - 5,
+            utc_offset_seconds: -5 * 3600,
+        };
+        assert_eq!(
+            mount(None, Some(west)).unwrap().time,
+            [0x00, 0x00, 0xa2, 0x12, 0x06, 0x12, 0x26, 0x01]
+        );
+        let default = CartridgeClock::default().time;
+        assert_eq!(
+            mount(None, utc(DEFAULT_CLOCK_UNIX - 1)).unwrap().time,
+            default
+        );
+        assert_eq!(mount(None, utc(DEFAULT_CLOCK_UNIX)).unwrap().time, default);
+        assert_eq!(
+            mount(None, utc(DEFAULT_CLOCK_UNIX + 1)).unwrap().time,
+            [0x01, 0x00, 0x80, 0x01, 0x06, 0x01, 0x00, 0x01]
+        );
+        for extreme in [i64::MIN, i64::MAX] {
+            let wall = WallClock {
+                unix_seconds: extreme,
+                utc_offset_seconds: if extreme < 0 { -50_400 } else { 50_400 },
+            };
+            assert!(mount(None, Some(wall)).is_ok());
+        }
+    }
+
+    #[test]
+    fn write_times_of_0_and_past_i64_count_from_1970_or_not_at_all() {
+        let mut bytes = file(&CartridgeClock::default(), 0);
+        let from_1970 = mount(Some(&bytes), utc(DEFAULT_CLOCK_UNIX)).unwrap();
+        // 2000-01-01 plus the 30 years since 1970: 2029-12-31 00:00:00 Monday.
+        assert_eq!(
+            from_1970.time,
+            [0x00, 0x00, 0x80, 0x31, 0x01, 0x12, 0x29, 0x01]
+        );
+        bytes[24..].copy_from_slice(&(i64::MAX as u64 + 1).to_be_bytes());
+        assert_eq!(
+            mount(Some(&bytes), utc(NOW)).unwrap(),
+            CartridgeClock::default()
+        );
+    }
+
+    #[test]
+    fn an_ares_control_block_never_written_mounts_running_and_unlocked() {
+        let mut bytes = file(&CartridgeClock::default(), NOW as u64);
+        bytes[..16].fill(0xff);
+        let clock = mount(Some(&bytes), utc(NOW + 1)).unwrap();
+        assert_eq!(clock.control, [0; 8]);
+        assert_eq!(
+            clock.block1, [0xff; 8],
+            "only the control block is read as zero"
+        );
+        assert_eq!(clock.time[0], 0x01, "it counted the second since the write");
     }
 
     #[test]

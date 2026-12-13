@@ -338,7 +338,8 @@ the boundary expands enough that generated bindings would remove manual code.
   `99a40a48677075c4b6b120ef69c656fe48fbed98`
   (SHA-256 `78dd779ccf6d7adcfc3fdcbf7dbf6016093b20b5390ce18c573f6773e8b73d4d`).
   It keeps the ares ISC notice, save types and eight explicit MX29L1100
-  assignments. It drops Pak, RTC and 64DD flags; `CartridgeImage::has_joybus_clock` cites the one RTC board, `NAF`, from the same file. Boards marked Unknown
+  assignments. It drops Pak, RTC and 64DD flags.
+  `CartridgeImage::has_joybus_clock` cites the one RTC board, `NAF`, from the same file. Boards marked Unknown
   for FlashRAM use the Matsushita model. An `ED` declaration takes
   precedence and selects Matsushita for FlashRAM.
   The paraLLEl-RDP submodule and its build-time patch are outside cargo-deny's
