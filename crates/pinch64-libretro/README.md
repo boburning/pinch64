@@ -74,7 +74,11 @@ This crate only translates between the core and libretro callbacks:
 A frontend can announce a successful file read before Pinch64 checks the
 state. On refusal Pinch64 returns false and logs the reason. For normal
 loads and frontends without a state context query, it requests one on-screen
-warning on the next video-enabled run. The frontend controls visibility.
+warning on the next video-enabled run. If several loads fail before that
+run, the warning describes the last ordinary refusal. Save protection
+identifies cartridge or Controller Pak progress, Game Boy progress, or
+the cartridge clock. Other refusals keep a generic warning. The frontend
+controls visibility.
 Reported runahead, rollback and managed loads do not request this warning.
 
 Back up important states before upgrading. RetroArch with automatic state
