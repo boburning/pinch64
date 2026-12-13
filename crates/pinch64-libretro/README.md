@@ -75,6 +75,24 @@ Back up important states before upgrading. RetroArch with automatic state
 saving enabled can replace the auto-state on exit even after a failed load.
 Cartridge saves and Controller Pak data are separate from that file.
 
+### Protect saves from state loads
+
+Enable **Protect saves from state loads** (`pinch64_protect_saves = "enabled"`)
+and reload the game before loading an older state. RetroArch 1.20.0's
+**Block SRAM Overwrite** alone cannot protect these saves. It puts its
+backup back after the load, before Pinch64 publishes the restored progress
+on the next run.
+
+With protection enabled, the core refuses a cartridge state if it would
+change committed save bytes, an accepted programming or erase operation,
+or the contents of a mounted Controller Pak on any port. A Transfer Pak
+with persistent Game Boy data blocks all state loads in this mode because
+the file alone cannot establish that the emulated clock matches. The
+default (`disabled`) restores the complete checkpoint, including progress.
+
+This check covers the restore itself. The running guest can still write
+its saves, and the frontend still manages save files and auto-states.
+
 ### Changing a Pak during play
 
 Wait until the game has finished saving. Frontends that signal option
@@ -173,7 +191,7 @@ texels with a host scanout and rechecks them after later deliveries and
 renderer destruction.
 
 Not provided: cartridge video without `--features rdp`, memory maps other
-than save memory, cheats, special content, core options other than the controller and Expansion Pak choices, rendering on a
+than save memory, cheats, special content, core options other than the controller, Expansion Pak and save protection choices, rendering on a
 frontend-created Vulkan device without negotiation, and frontend-independent pacing. The
 frontend owns pacing, presentation, audio buffering and state files.
 

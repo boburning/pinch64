@@ -1468,12 +1468,6 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
     pad.buttons &= !*held;
 }
 
-pub(crate) fn changed_paks(session: &CartridgeSession, state: &CartridgeSnapshot) -> bool {
-    session.controller_pak() != state.controller_pak()
-        || (1..gamepad::PORTS)
-            .any(|port| session.extra_controller_pak(port) != state.extra_controller_pak(port))
-}
-
 struct Active {
     presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
@@ -1599,7 +1593,7 @@ impl Active {
         if *paks != PakChoice::installed(&self.session) || *cards != self.progress.cards() {
             return StateResult::DifferentPaks;
         }
-        if changed_paks(&self.session, state) {
+        if !state.matches_controller_paks(&self.session) {
             return StateResult::ProtectControllerPak;
         }
         match self.session.restore(state) {

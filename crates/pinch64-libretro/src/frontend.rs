@@ -76,11 +76,13 @@ const NO_CALLBACKS: Callbacks = Callbacks {
 
 const EXPANSION_PAK: &CStr = c"pinch64_expansion_pak";
 
-/// The core options for controller Paks and console memory, with
+const PROTECT_SAVES: &CStr = c"pinch64_protect_saves";
+
+/// The core options for controller Paks, console memory and save protection, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Controller 1 has a Controller Pak
 /// by default and the others none, as in Mupen64Plus-Next.
-const OPTIONS: [(&CStr, &CStr); PORTS + 1] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 2] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (remove via none); memory|rumble|none",
@@ -100,6 +102,10 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 1] = [
     (
         EXPANSION_PAK,
         c"Expansion Pak (reload game); auto|disabled|enabled",
+    ),
+    (
+        PROTECT_SAVES,
+        c"Protect saves from state loads (reload game); disabled|enabled",
     ),
 ];
 
@@ -455,6 +461,7 @@ pub(crate) struct Cartridge {
     /// file it loaded into it after `retro_load_game`, and it holds the
     /// committed save after every run and reset.
     save_memory: SaveMemory,
+    protect_saves: bool,
     /// The first run, reset or successful restore has settled the initial media.
     started: bool,
     /// Effective slots, independent of requested options during a swap.
@@ -506,6 +513,7 @@ impl Cartridge {
         session: CartridgeSession,
         pak: [PakChoice; PORTS],
         game_boy: Option<GameBoyMemory>,
+        protect_saves: bool,
     ) -> Self {
         let mut save_memory = SaveMemory::new(save::Layout::of(session.machine()));
         // Erased boards read all ones, as `SaveMemory::new` starts; publishing
@@ -528,6 +536,7 @@ impl Cartridge {
             #[cfg(feature = "rdp")]
             presentation: None,
             save_memory,
+            protect_saves,
             started: false,
             pak,
             pending_paks: [None; PORTS],
@@ -591,6 +600,24 @@ impl Cartridge {
         }
         let state = host::CartridgeSnapshot::from_bytes(input, &self.session)
             .map_err(|error| error.to_string())?;
+        if self.protect_saves {
+            // The frontend may copy its SRAM backup back immediately after
+            // unserialize. We publish at retro_run, so refuse conflicts here.
+            if !state.matches_save(&self.session) || !state.matches_controller_paks(&self.session) {
+                return Err(
+                    "save protection blocked a change to cartridge or Controller Pak progress"
+                        .into(),
+                );
+            }
+            // A file comparison cannot establish equal emulated clock state.
+            if self
+                .game_boy
+                .as_ref()
+                .is_some_and(|gb| !gb.memory.is_empty())
+            {
+                return Err("save protection is enabled for a Game Boy save".into());
+            }
+        }
         self.session
             .restore(&state)
             .map_err(|error| error.to_string())?;
@@ -2389,7 +2416,10 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         missing_expansion = conflict;
         CartridgeSession::boot_image(image, None, hardware, accessory)
             .map(|session| {
-                let mut cartridge = Box::new(Cartridge::new(session, choice, game_boy));
+                let protect_saves =
+                    option(Some(environment), PROTECT_SAVES, |v| v == b"enabled").unwrap_or(false);
+                let mut cartridge =
+                    Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
                 // With the frontend's Vulkan context, the renderer arrives
                 // at its context reset.
                 if !request_hardware_context(&mut cartridge, environment)

@@ -788,7 +788,6 @@ mod tests {
     mod write_status;
     use super::*;
     use crate::guest;
-    use crate::player::changed_paks;
     use pinch64_host::content::{self, Content};
     use std::sync::atomic::AtomicBool;
 
@@ -1745,7 +1744,7 @@ mod tests {
         assert!(!profile.join("paks/controller-3.mpk").exists());
 
         let snapshot = fourth.snapshot().unwrap();
-        assert!(!changed_paks(&fourth, &snapshot));
+        assert!(snapshot.matches_controller_paks(&fourth));
         let mut updated = [0; CONTROLLER_PAK_BYTES];
         updated[0x7fe0] = 1;
         for _ in 0..4 {
@@ -1755,11 +1754,11 @@ mod tests {
                 !matches!(field, pinch64_host::CartridgeField::Halted(_)),
                 "{field:?}"
             );
-            if changed_paks(&fourth, &snapshot) {
+            if !snapshot.matches_controller_paks(&fourth) {
                 break;
             }
         }
-        assert!(changed_paks(&fourth, &snapshot));
+        assert!(!snapshot.matches_controller_paks(&fourth));
         fourth_owner.sync(&fourth).unwrap();
         assert_eq!(
             fs::read(profile.join("paks/controller-4.mpk")).unwrap(),

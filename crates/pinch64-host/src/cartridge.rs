@@ -348,6 +348,14 @@ impl CartridgeSnapshot {
         self.machine.matches_cartridge_save(&session.machine)
     }
 
+    /// Whether the mounted Controller Pak bytes match on all four ports.
+    /// Other accessories and cartridge saves are checked separately.
+    pub fn matches_controller_paks(&self, session: &CartridgeSession) -> bool {
+        self.controller_pak() == session.controller_pak()
+            && (1..4)
+                .all(|port| self.extra_controller_pak(port) == session.extra_controller_pak(port))
+    }
+
     /// Controller 1's memory Pak contents included in the checkpoint.
     pub fn controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         self.machine.cartridge_controller_pak()
