@@ -282,9 +282,192 @@ fn cloned_poll_catches_up_without_replaying_published_bursts() {
 }
 
 #[test]
+fn no_wire_bursts_match_fresh_hardware_brackets_and_the_settled_budget() {
+    let mut padded = [0; 33];
+    for slot in padded[..32].as_chunks_mut::<8>().0 {
+        *slot = UNUSED_SLOT;
+    }
+    padded[32] = 0xfe;
+
+    for request in [&[0xfe][..], &padded[..]] {
+        for gap in [800, 60_000] {
+            let read_at = TIMED_UPLOAD_DONE + gap;
+            let irq = read_at.max(TIMED_UPLOAD_DONE + 48_400) + 14_600;
+            let mut si = neutral_pads(0xf);
+            let mut ram = issue_reply(&mut si, request, 0, read_at, true);
+            let first = complete_poll(&mut si, &mut ram, irq, request);
+            if gap == 800 {
+                let first_data = (first - read_at) / 2;
+                let raw_irq = (irq - read_at) / 2;
+                let first_to_irq = (irq - first) / 2;
+                // Accu64 #552 multi-port and original endpoint runs.
+                assert!((29_657..=29_977).contains(&first_data));
+                assert!((30_859..=31_365).contains(&raw_irq));
+                assert!((1_070..=1_648).contains(&first_to_irq));
+                assert!((1_068..=1_682).contains(&first_to_irq));
+                // The independent #545 destination-visibility capture.
+                assert!((29_644..=29_820).contains(&first_data));
+                assert!((31_023..=31_160).contains(&raw_irq));
+                assert!((1_256..=1_439).contains(&first_to_irq));
+            }
+        }
+    }
+}
+
+fn finish_guarded_read(
+    si: &mut Si,
+    ram: &mut [u8],
+    expected: &mut [u8],
+    destination: u32,
+    irq: u64,
+    error: u32,
+    frame: &[u8; 64],
+) -> u64 {
+    let at = GuestTime::from_ticks;
+    let layout = RdramMap::Linear(ram.len());
+    let start = destination as usize;
+    si.advance(at(irq - 1), ram, None, layout);
+    assert_eq!(si.next_due(), Some(irq));
+    assert_eq!(si.read(0), Some(destination + 56));
+    assert_eq!(si.read(0x18), Some(1 | error));
+    assert!(!si.interrupt_pending());
+    expected[start..start + 56].copy_from_slice(&frame[..56]);
+    assert_eq!(ram, expected);
+
+    si.advance(at(irq), ram, None, layout);
+    assert_eq!(si.read(0x18), Some(0x1000 | error));
+    assert!(si.interrupt_pending());
+    assert_eq!(si.read(0), Some(destination + 56));
+    assert_eq!(si.pif, Some(*frame));
+    expected[start + 56..start + 64].copy_from_slice(&frame[56..]);
+    assert_eq!(ram, expected);
+    assert!(si.write(0x18, 0, at(irq + 1), ram, layout, true));
+
+    // Observe a full additional transfer window after ACK.
+    let quiet = irq + 100_000;
+    assert_eq!(si.next_due(), None);
+    si.advance(at(quiet), ram, None, layout);
+    assert_eq!(si.read(0x18), Some(error));
+    assert_eq!(si.read(0), Some(destination + 56));
+    assert!(!si.interrupt_pending());
+    assert_eq!(ram, expected);
+    quiet + 1
+}
+
+#[test]
+fn busy_reads_preserve_destinations_and_the_implicit_cursor() {
+    const A: u32 = 80;
+    const B: u32 = 240;
+    let at = GuestTime::from_ticks;
+    let read_at = TIMED_UPLOAD_DONE + 800;
+    let irq = TIMED_UPLOAD_DONE + 48_400 + 14_600;
+    let first = irq - FIRST_BURST_TO_IRQ;
+    // Different words make an overlap at the last burst observable.
+    let mut frame: [u8; 64] = std::array::from_fn(|index| (index as u8).wrapping_mul(5));
+    frame[..4].copy_from_slice(&[0xfe, 0, 0, 0]);
+    frame[60..].fill(0);
+
+    for case in 500..=507 {
+        let retarget = matches!(case, 501 | 503 | 506);
+        let retrigger = matches!(case, 502 | 503);
+        let separated = matches!(case, 504 | 507);
+        let implicit = matches!(case, 505..=507);
+        let error = if retarget || retrigger { 8 } else { 0 };
+        for published in [0_u32, 16] {
+            let mut ram: [u8; 384] = std::array::from_fn(|index| (index as u8).wrapping_mul(3));
+            ram[..64].copy_from_slice(&frame);
+            ram[63] = 1;
+            let mut expected = ram;
+            let layout = RdramMap::Linear(ram.len());
+            let mut si = Si::cartridge(None);
+            assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, true));
+            si.advance(at(TIMED_UPLOAD_DONE), &mut ram, None, layout);
+            assert!(si.write(0x18, 0, at(TIMED_UPLOAD_DONE + 1), &ram, layout, true));
+            assert!(si.write(0, A, at(read_at), &ram, layout, true));
+            assert!(si.requested_span(4, 0x7c0).is_some());
+            assert!(si.write(4, 0x7c0, at(read_at), &ram, layout, true));
+            assert_eq!(si.next_due(), Some(first));
+
+            let attempt = if published == 0 {
+                read_at + 1_024
+            } else {
+                first + BURST_TICKS
+            };
+            si.advance(at(attempt), &mut ram, None, layout);
+            assert_eq!(si.read(0), Some(A + published));
+            assert_eq!(si.read(0x18), Some(1));
+            assert_eq!(si.requested_span(4, 0x7c0), None);
+            let next = si.next_due();
+            let before = ram;
+            if retarget {
+                assert!(si.write(0, B, at(attempt), &ram, layout, true));
+                assert_eq!(si.read(0), Some(A + published));
+            }
+            if retrigger {
+                assert!(si.write(4, 0x7c0, at(attempt), &ram, layout, true));
+            }
+            assert_eq!(si.read(0x18), Some(1 | error), "Accu64 #{case}");
+            assert!(!si.interrupt_pending());
+            assert_eq!(si.next_due(), next);
+            assert_eq!(ram, before);
+
+            if case == 503 && published != 0 {
+                let mut restored = si.clone();
+                let mut restored_ram = ram;
+                let mut restored_expected = expected;
+                finish_guarded_read(
+                    &mut restored,
+                    &mut restored_ram,
+                    &mut restored_expected,
+                    A,
+                    irq,
+                    error,
+                    &frame,
+                );
+            }
+
+            let mut next_read =
+                finish_guarded_read(&mut si, &mut ram, &mut expected, A, irq, error, &frame);
+            if separated {
+                assert!(si.write(0, B, at(next_read), &ram, layout, true));
+                assert!(si.write(4, 0x7c0, at(next_read), &ram, layout, true));
+                assert_eq!(si.next_due(), Some(next_read + 14_600 - FIRST_BURST_TO_IRQ));
+                next_read = finish_guarded_read(
+                    &mut si,
+                    &mut ram,
+                    &mut expected,
+                    B,
+                    next_read + 14_600,
+                    error,
+                    &frame,
+                );
+            }
+            if implicit {
+                let destination = if separated { B + 56 } else { A + 56 };
+                assert!(si.write(4, 0x7c0, at(next_read), &ram, layout, true));
+                assert_eq!(si.next_due(), Some(next_read + 14_600 - FIRST_BURST_TO_IRQ));
+                finish_guarded_read(
+                    &mut si,
+                    &mut ram,
+                    &mut expected,
+                    destination,
+                    next_read + 14_600,
+                    error,
+                    &frame,
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn polls_outside_the_timed_shapes_keep_the_two_tick_interval() {
     let read_at = TIMED_UPLOAD_DONE + 2;
     let cases: &[(&[u8], &[u8])] = &[
+        // Padding, a discarded packet, and a skipped TX are not explicit empty lists.
+        (&[0; 5], &[0; 5]),
+        (&[1, 0xfe], &[1, 0xfe]),
+        (&[0x81, 1, 1, 0, 0xfe], &[0x81, 1, 1, 0, 0xfe]),
         // P2 alone, a short receive, and a READ mixed with INFO.
         (
             &[0, 1, 4, 1, 0xff, 0xff, 0xff, 0xff, 0xfe],
@@ -323,4 +506,30 @@ fn polls_outside_the_timed_shapes_keep_the_two_tick_interval() {
     let mut diagnostic = Si::default();
     let mut ram = issue_reply(&mut diagnostic, &request, 0, read_at, true);
     complete_reply(&mut diagnostic, &mut ram, read_at + 2, &reply);
+}
+
+#[test]
+fn blocked_controller_read_only_adds_the_sticky_error_to_the_fingerprint() {
+    let mut si = neutral_pads(1);
+    let (request, _) = padded_poll(1, 1);
+    let ram = issue_reply(&mut si, &request, 0, 6100, true);
+    let encode = |si: &Si| {
+        let mut bytes = Vec::new();
+        si.encode_cartridge(&mut bytes);
+        bytes
+    };
+    let mut expected = encode(&si);
+    let beat = expected.split_off(expected.len() - 6);
+    expected.extend(b"SDME\0");
+    expected.extend(beat);
+    assert!(si.write(
+        4,
+        0x7c0,
+        GuestTime::from_ticks(7100),
+        &ram,
+        RdramMap::Linear(ram.len()),
+        true
+    ));
+    assert_eq!(encode(&si), expected);
+    assert_eq!(si.read(0x18), Some(9));
 }

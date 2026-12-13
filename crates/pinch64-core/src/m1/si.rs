@@ -116,6 +116,8 @@ struct CartridgeJoybus {
     paks: [Option<ControllerPak>; joybus::PORTS - 1],
     // The last configure no longer parsed when it committed.
     configure_refused: bool,
+    // A busy read rejects retargets and retriggers. ACK leaves this set.
+    dma_error: bool,
     // Timed WR64B can finish before the PIF finishes preparing a poll.
     poll_ready: Option<u64>,
     written_words: u16,
@@ -538,9 +540,22 @@ impl Si {
         Some((start as u32, PIF_BYTES as u64, Access::Write))
     }
 
+    // Accu64 #501–503 and #506. A blocked RD64B never requests a new
+    // RDRAM span, even when the active read has moved its visible cursor.
+    fn blocked_by_read(&self, register: u32, value: u32) -> bool {
+        (register == 0 || (register == 4 && value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc))
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|transfer| transfer.poll_beat.is_some())
+    }
+
     /// RDRAM a write of `value` to `register` would transfer: an RDRAM-to-PIF
     /// write reads it at once, a PIF-to-RDRAM read writes it later.
-    pub(crate) fn requested_span(&self, register: u32, _value: u32) -> Option<DmaSpan> {
+    pub(crate) fn requested_span(&self, register: u32, value: u32) -> Option<DmaSpan> {
+        if self.blocked_by_read(register, value) {
+            return None;
+        }
         let access = match register {
             0x04 => Access::Write,
             0x10 => Access::Read,
@@ -619,6 +634,9 @@ impl Si {
             output.extend(controller.origin.map(|axis| axis as u8));
             output.push(u8::from(controller.address_error));
         }
+        if cartridge.dma_error {
+            output.extend(b"SDME\0");
+        }
         if cartridge.configure_refused {
             output.extend(b"JCFR\0");
         }
@@ -656,8 +674,10 @@ impl Si {
             0 => Some(self.dram),
             0x18 => {
                 let direct = self.word_write_pending();
+                let error = matches!(&self.joybus, Joybus::Cartridge(c) if c.dma_error);
                 Some(
                     (u32::from(self.interrupt) << 12)
+                        | (u32::from(error) << 3)
                         | (u32::from(direct) << 1)
                         | u32::from(direct || self.pending.is_some()),
                 )
@@ -765,6 +785,12 @@ impl Si {
         layout: RdramMap,
         timed: bool,
     ) -> bool {
+        if self.blocked_by_read(register, value)
+            && let Joybus::Cartridge(cartridge) = &mut self.joybus
+        {
+            cartridge.dma_error = true;
+            return true;
+        }
         if register != 0x18 && self.word_write_pending() {
             return false;
         }
