@@ -293,6 +293,13 @@ impl Snapshot {
             (Some(saved), Some(live)) if saved.same_cartridge_paks(live))
     }
 
+    /// Whether both machines agree on an attached SummerCart64 board and
+    /// the SD card image in it, by digest. Written sectors are guest state.
+    pub fn matches_sd_card(&self, machine: &Machine) -> bool {
+        let card = |board: Option<&crate::sc64::Sc64>| board.map(crate::sc64::Sc64::card_sha256);
+        card(self.state.sc64.as_ref()) == card(machine.sc64.as_ref())
+    }
+
     /// Compare Transfer Pak battery RAM and timers on all ports, including
     /// disconnected controllers. Hardware and ROM identity are separate checks.
     pub fn matches_transfer_pak_saves(&self, machine: &Machine) -> bool {

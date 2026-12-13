@@ -1147,9 +1147,11 @@ impl CartridgeSession {
     }
 
     /// Attach a SummerCart64 board with `card`, or an empty SD slot, before
-    /// the first field. The board and the card's written sectors stay across
-    /// resets. Snapshots name the card by its image digest, so they restore
-    /// only into a session with the same card image.
+    /// the first field; a session takes one board. The board and the card's
+    /// written sectors stay across resets. Snapshots name the card by its
+    /// image digest, so they restore only into a session with a board and the
+    /// same card image ([`RestoreError::OtherHardware`] otherwise; an encoded
+    /// state with another card does not decode).
     pub fn attach_sd_card(&mut self, card: Option<SdCardImage>) -> Result<(), Sc64AttachError> {
         self.machine.attach_sc64(card)
     }
@@ -1335,7 +1337,10 @@ impl CartridgeSession {
         if snapshot.cartridge_sha256 != self.cartridge_sha256() {
             return Err(RestoreError::OtherCartridge);
         }
-        if snapshot.header.hardware != self.hardware {
+        // The SummerCart64 board and its card image are launch media too.
+        if snapshot.header.hardware != self.hardware
+            || !snapshot.machine.matches_sd_card(&self.machine)
+        {
             return Err(RestoreError::OtherHardware);
         }
         if !snapshot.machine.matches_cartridge_paks(&self.machine) {

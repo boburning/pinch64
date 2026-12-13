@@ -3384,6 +3384,26 @@ fn the_sd_card_keeps_guest_writes_across_a_reset() {
     );
     assert!(CartridgeSnapshot::from_bytes(&bytes, &guest.boot()).is_err());
 
-    // Attaching is a launch choice.
+    // In memory too, a state needs the same board and card image.
+    let other_card =
+        pinch64_host::SdCardImage::new(std::sync::Arc::from(vec![1; 4 * 512])).unwrap();
+    let mut other = guest.boot();
+    other.attach_sd_card(Some(other_card)).unwrap();
+    let mut empty_slot = guest.boot();
+    empty_slot.attach_sd_card(None).unwrap();
+    for mut target in [other, empty_slot, guest.boot()] {
+        let before = target.machine().state_digest();
+        assert_eq!(target.restore(&snapshot), Err(RestoreError::OtherHardware));
+        assert_eq!(target.machine().state_digest(), before);
+    }
+
+    // Attaching is a launch choice, and a session takes one board, also
+    // after a reset carried it.
     assert!(session.attach_sd_card(None).is_err());
+    session.reset();
+    assert_eq!(
+        session.attach_sd_card(Some(card())),
+        Err(pinch64_host::Sc64AttachError::AlreadyAttached)
+    );
+    assert_eq!(sector_count(&session), Some(1));
 }

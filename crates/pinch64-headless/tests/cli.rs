@@ -482,6 +482,12 @@ fn cartridge_boot_writes_the_guest_sd_card_sectors_to_a_new_image() {
         run_out.as_os_str(),
     ]);
     assert_eq!(again.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("already exists"),
+        "{again:?}"
+    );
+    assert_eq!(std::fs::read(&run_out).unwrap(), expected);
+    assert_eq!(std::fs::read(&card).unwrap(), vec![0xa5; 4 * 512]);
     // A script that declares a start describes a console without the board.
     let script = dir.join("start.script");
     let sha = report["cartridge_sha256"].as_str().unwrap();

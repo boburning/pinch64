@@ -508,7 +508,7 @@ request. A legacy `start boot` selects 4 MiB. For an 8 MiB recording,
 use `--expansion-pak` on both the SDL recording and the headless replay.
 Its start line begins with `start boot expansion-pak`, before any save
 identity. A mismatch in either direction refuses replay. A declared start
-still excludes `--is-viewer`. Scripts without a start line use the requested
+still excludes `--is-viewer` and `--sd-card`. Scripts without a start line use the requested
 launch hardware.
 
 For a recording with controller accessories, supply the same starting media.
@@ -698,7 +698,8 @@ For example, when the build lacks the requested renderer, the result is
 ```
 
 Check `format` before interpreting a report. Startup stages are
-`output_paths` (destination checks), `read_image`, `read_save`,
+`output_paths` (destination checks, including an existing
+`--sd-card-out`), `read_image` (also the `--sd-card` image), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
 (including image or save rejection), `input` (script loading or validation)
 and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
@@ -707,8 +708,8 @@ Other startup failures, including Vulkan initialization failures, give
 request still produces the ordinary run report. Usage errors exit 2 before
 either report is available.
 
-`--expansion-pak` and `--is-viewer` choose the session's launch hardware, as
-for `cartridge boot`. The Expansion Pak raises the renderer's guest RDRAM
+`--expansion-pak`, `--is-viewer` and `--sd-card` (with `--sd-card-out`)
+choose the session's launch hardware, as for `cartridge boot`. The Expansion Pak raises the renderer's guest RDRAM
 extent to 8 MiB. Actual upload and readback ranges depend on the
 [renderer integration](ARCHITECTURE.md#cartridge-host-session).
 With `--is-viewer` the report ends with the guest's text (`is_viewer` in
@@ -738,8 +739,9 @@ recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
 changed, busy}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover
 the board's committed bytes at boot and after the last request), `eeprom_activity`
 (`null` without EEPROM, otherwise `{writes_accepted, writes_busy, reads_busy}`),
-`save_written`, `paks` when accessories are mounted and `is_viewer` with
-`--is-viewer`. Opt-in native runs include the
+`save_written`, `paks` when accessories are mounted, `is_viewer` with
+`--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
+them applied) with `--sd-card`. Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from

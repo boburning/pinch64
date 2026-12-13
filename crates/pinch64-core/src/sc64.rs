@@ -149,6 +149,8 @@ pub enum Sc64AttachError {
     NoCartridge,
     /// Guest execution already started; the board is a launch choice.
     NotCold,
+    /// The machine already has a board.
+    AlreadyAttached,
 }
 
 impl fmt::Display for Sc64AttachError {
@@ -156,6 +158,7 @@ impl fmt::Display for Sc64AttachError {
         formatter.write_str(match self {
             Self::NoCartridge => "the machine has no cartridge",
             Self::NotCold => "guest execution has already started",
+            Self::AlreadyAttached => "a SummerCart64 board is already attached",
         })
     }
 }
@@ -787,6 +790,11 @@ impl Sc64 {
         })
     }
 
+    /// The digest of the card image, or `None` for an empty slot.
+    pub(crate) fn card_sha256(&self) -> Option<[u8; 32]> {
+        self.card.as_ref().map(|card| card.sha256)
+    }
+
     pub(crate) fn card_image(&self) -> Option<&SdCardImage> {
         self.card.as_ref().and_then(|card| card.image.as_ref())
     }
@@ -884,6 +892,9 @@ impl crate::Machine {
         }
         if self.cpu.time.ticks() != 0 {
             return Err(Sc64AttachError::NotCold);
+        }
+        if self.sc64.is_some() {
+            return Err(Sc64AttachError::AlreadyAttached);
         }
         let eeprom = self
             .cartridge_si
