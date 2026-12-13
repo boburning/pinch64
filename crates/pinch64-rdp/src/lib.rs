@@ -256,10 +256,24 @@ pub struct Continuation {
 }
 
 /// A Granite context describing a Vulkan device this crate created for a
-/// libretro frontend during context negotiation (v1 `create_device`). The
+/// libretro frontend during context negotiation (v1 or v2). The
 /// frontend owns the device; dropping the context waits for it to idle.
 pub struct FrontendContext {
     raw: NonNull<ffi::FrontendContext>,
+}
+
+/// The frontend either states its own device requirements (v1) or adds
+/// them to the renderer's VkDeviceCreateInfo during creation (v2).
+pub enum FrontendNegotiation {
+    Requirements {
+        extensions: *const *const c_char,
+        extension_count: u32,
+        features: *const c_void,
+    },
+    Wrapper {
+        create: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void) -> *mut c_void,
+        opaque: *mut c_void,
+    },
 }
 
 impl FrontendContext {
@@ -272,17 +286,34 @@ impl FrontendContext {
     /// receives them: a live `instance` created through `get_instance_proc_addr`
     /// (a `PFN_vkGetInstanceProcAddr`), a physical device of it or null, a
     /// surface of it or 0, `extension_count` extension names and optional
-    /// `VkPhysicalDeviceFeatures`. The returned context must be dropped before
+    /// `VkPhysicalDeviceFeatures`. Alternatively the wrapper must accept
+    /// a physical device, its opaque pointer and a borrowed VkDeviceCreateInfo
+    /// for this call, returning a compatible device or null without retaining
+    /// the create info. The returned context must be dropped before
     /// the frontend destroys the device or instance.
     pub unsafe fn create(
         instance: *mut c_void,
         gpu: *mut c_void,
         surface: u64,
         get_instance_proc_addr: *const c_void,
-        extensions: *const *const c_char,
-        extension_count: u32,
-        features: *const c_void,
+        negotiation: FrontendNegotiation,
     ) -> Result<(Self, FrontendDevice), RdpError> {
+        let (extensions, extension_count, features, wrapper, opaque) = match negotiation {
+            FrontendNegotiation::Requirements {
+                extensions,
+                extension_count,
+                features,
+            } => (
+                extensions,
+                extension_count,
+                features,
+                None,
+                std::ptr::null_mut(),
+            ),
+            FrontendNegotiation::Wrapper { create, opaque } => {
+                (std::ptr::null(), 0, std::ptr::null(), Some(create), opaque)
+            }
+        };
         let mut raw = std::ptr::null_mut();
         let mut device = FrontendDevice {
             gpu: std::ptr::null_mut(),
@@ -300,6 +331,8 @@ impl FrontendContext {
                 extensions,
                 extension_count,
                 features,
+                wrapper,
+                opaque,
                 &mut raw,
                 &mut device,
             )
@@ -1048,9 +1081,11 @@ pub mod test_support {
                     std::ptr::null_mut(),
                     0,
                     lookup,
-                    std::ptr::null(),
-                    0,
-                    std::ptr::null(),
+                    super::FrontendNegotiation::Requirements {
+                        extensions: std::ptr::null(),
+                        extension_count: 0,
+                        features: std::ptr::null(),
+                    },
                 )
             };
             match created {

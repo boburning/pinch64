@@ -256,10 +256,25 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 	}
 }
 
+// The v2 wrapper augments Granite's queue, extension and feature requests.
+// The frontend owns the resulting device. Neither callback nor opaque state
+// may be used after negotiation returns.
+struct FrontendDeviceFactory final : Vulkan::DeviceFactory
+{
+	p64_rdp_create_device_fn wrapper;
+	void *opaque;
+
+	VkDevice create_device(VkPhysicalDevice gpu, const VkDeviceCreateInfo *info) override
+	{
+		return static_cast<VkDevice>(wrapper(gpu, opaque, info));
+	}
+};
+
 extern "C" int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64_t surface,
                                                void *get_instance_proc_addr,
                                                const char *const *device_extensions,
                                                unsigned device_extension_count, const void *required_features,
+                                               p64_rdp_create_device_fn wrapper, void *opaque,
                                                p64_rdp_frontend_context **out,
                                                struct p64_rdp_frontend_device *device)
 {
@@ -272,7 +287,12 @@ extern "C" int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64
 		std::lock_guard<std::mutex> hold(creation_lock);
 		if (!Vulkan::Context::init_loader(reinterpret_cast<PFN_vkGetInstanceProcAddr>(get_instance_proc_addr)))
 			return P64_RDP_LOADER_UNAVAILABLE;
+		FrontendDeviceFactory factory;
+		factory.wrapper = wrapper;
+		factory.opaque = opaque;
 		std::unique_ptr<p64_rdp_frontend_context> frontend(new p64_rdp_frontend_context);
+		if (wrapper)
+			frontend->context.set_device_factory(&factory);
 		// Granite reads the features unconditionally; none means none required.
 		const VkPhysicalDeviceFeatures no_features = {};
 		auto *features = required_features ? static_cast<const VkPhysicalDeviceFeatures *>(required_features)
@@ -283,6 +303,7 @@ extern "C" int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64
 		        reinterpret_cast<VkSurfaceKHR>(surface), const_cast<const char **>(device_extensions),
 		        device_extension_count, features))
 			return P64_RDP_NO_DEVICE;
+		frontend->context.set_device_factory(nullptr);
 		const auto &queues = frontend->context.get_queue_info();
 		device->gpu = frontend->context.get_gpu();
 		device->device = frontend->context.get_device();

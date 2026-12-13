@@ -5,8 +5,8 @@
 //! Commands, structures and their order follow `libretro.h` and
 //! `libretro_vulkan.h` at libretro-common `ae22debd`: the core sets
 //! `RETRO_HW_CONTEXT_VULKAN` and its negotiation interface at load; the
-//! frontend calls `create_device` on its instance, then `context_reset`, where
-//! the core reads `GET_HW_RENDER_INTERFACE`; each frame is `set_image` and
+//! frontend negotiates a device, then calls `context_reset`, where the core
+//! reads `GET_HW_RENDER_INTERFACE`; each frame is `set_image` and
 //! `RETRO_HW_FRAME_BUFFER_VALID`, or a NULL dupe; `context_destroy` comes
 //! before the frontend destroys the device. CI runs this on lavapipe.
 #![cfg(feature = "rdp")]
@@ -185,6 +185,36 @@ struct HwRenderInterface {
     lock_queue: Option<QueueLock>,
     unlock_queue: Option<QueueLock>,
     set_signal_semaphore: *const c_void,
+}
+
+impl HwRenderInterface {
+    fn new(
+        instance: *mut c_void,
+        lookup: *mut c_void,
+        context: &VulkanContext,
+        device: Option<*mut c_void>,
+    ) -> Self {
+        Self {
+            interface_type: HW_RENDER_INTERFACE_VULKAN,
+            interface_version: 5,
+            handle: std::ptr::null_mut(),
+            instance,
+            gpu: context.gpu,
+            device: device.unwrap_or(context.device),
+            get_device_proc_addr: std::ptr::null(),
+            get_instance_proc_addr: lookup,
+            queue: context.queue,
+            queue_index: context.queue_family_index,
+            set_image: Some(set_image),
+            get_sync_index: Some(get_sync_index),
+            get_sync_index_mask: Some(get_sync_index_mask),
+            set_command_buffers: std::ptr::null(),
+            wait_sync_index: Some(wait_sync_index),
+            lock_queue: Some(lock_queue),
+            unlock_queue: Some(unlock_queue),
+            set_signal_semaphore: std::ptr::null(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -651,26 +681,7 @@ impl Instance {
         assert!(created);
         assert!(!context.gpu.is_null() && !context.device.is_null() && !context.queue.is_null());
         assert_eq!(context.presentation_queue, context.queue);
-        let interface = HwRenderInterface {
-            interface_type: HW_RENDER_INTERFACE_VULKAN,
-            interface_version: 5,
-            handle: std::ptr::null_mut(),
-            instance: self.instance,
-            gpu: context.gpu,
-            device: device.unwrap_or(context.device),
-            get_device_proc_addr: std::ptr::null(),
-            get_instance_proc_addr: self.lookup,
-            queue: context.queue,
-            queue_index: context.queue_family_index,
-            set_image: Some(set_image),
-            get_sync_index: Some(get_sync_index),
-            get_sync_index_mask: Some(get_sync_index_mask),
-            set_command_buffers: std::ptr::null(),
-            wait_sync_index: Some(wait_sync_index),
-            lock_queue: Some(lock_queue),
-            unlock_queue: Some(unlock_queue),
-            set_signal_semaphore: std::ptr::null(),
-        };
+        let interface = HwRenderInterface::new(self.instance, self.lookup, &context, device);
         frontend().interface = Some(Box::new(interface));
         self.device = Some(context);
     }
@@ -794,6 +805,20 @@ fn a_refused_hardware_context_keeps_software_video() {
     assert!(frontend().callback.is_some());
     let frames = core.run(4);
     assert!(frames.iter().all(|&frame| frame == Frame::Software));
+}
+
+#[test]
+fn an_older_frontend_is_offered_version_one_negotiation() {
+    let _core = Core::load(None, true);
+    let negotiation = frontend().negotiation;
+    assert!(!negotiation.is_null());
+    // SAFETY: the core returns the static negotiation interface.
+    let negotiation = unsafe { &*negotiation };
+    assert_eq!(
+        (negotiation.interface_type, negotiation.interface_version),
+        (NEGOTIATION_INTERFACE_VULKAN, 1)
+    );
+    assert!(negotiation.create_device.is_some());
 }
 
 #[test]
@@ -1057,4 +1082,378 @@ fn presentations_wait_for_the_current_sparse_sync_index() {
         .expect("the reset guest presents again on the negotiated device");
     assert_ne!(run(CHANGED_MASK, 31).unwrap(), after_reset);
     instance.destroy_context();
+}
+
+mod v2 {
+    use super::*;
+    use std::ffi::CStr;
+    use std::ptr::{null, null_mut};
+
+    type VulkanFunction = unsafe extern "system" fn();
+    type GetInstanceProcAddr =
+        unsafe extern "system" fn(*mut c_void, *const c_char) -> Option<VulkanFunction>;
+    type InstanceWrapper = unsafe extern "C" fn(*mut c_void, *const InstanceInfo) -> *mut c_void;
+    type DeviceWrapper =
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *const DeviceInfo) -> *mut c_void;
+    type CreateInstance = unsafe extern "C" fn(
+        GetInstanceProcAddr,
+        *const ApplicationInfo,
+        InstanceWrapper,
+        *mut c_void,
+    ) -> *mut c_void;
+    type CreateDevice2 = unsafe extern "C" fn(
+        *mut VulkanContext,
+        *mut c_void,
+        *mut c_void,
+        u64,
+        GetInstanceProcAddr,
+        DeviceWrapper,
+        *mut c_void,
+    ) -> bool;
+
+    #[repr(C)]
+    struct NegotiationV2 {
+        v1: Negotiation,
+        create_instance: Option<CreateInstance>,
+        create_device2: Option<CreateDevice2>,
+    }
+
+    /// Prefix of `VkInstanceCreateInfo`, through `pApplicationInfo`.
+    #[repr(C)]
+    struct InstanceInfo {
+        s_type: u32,
+        next: *const c_void,
+        flags: u32,
+        app: *const ApplicationInfo,
+    }
+
+    /// Prefix of `VkDeviceCreateInfo`, through `pQueueCreateInfos`.
+    #[repr(C)]
+    struct DeviceInfo {
+        s_type: u32,
+        next: *const c_void,
+        flags: u32,
+        queue_info_count: u32,
+        queue_infos: *const QueueInfo,
+    }
+
+    /// `VkDeviceQueueCreateInfo`.
+    #[repr(C)]
+    struct QueueInfo {
+        s_type: u32,
+        next: *const c_void,
+        flags: u32,
+        family: u32,
+        count: u32,
+        priorities: *const f32,
+    }
+
+    #[derive(Debug)]
+    struct InstanceCall {
+        s_type: u32,
+        application_version: u32,
+        api_version: u32,
+        result: i32,
+        handle: *mut c_void,
+    }
+
+    #[derive(Debug)]
+    struct DeviceCall {
+        s_type: u32,
+        features_s_type: Option<u32>,
+        gpu: *mut c_void,
+        queues: Vec<(u32, u32)>,
+        result: i32,
+        handle: *mut c_void,
+    }
+
+    /// Frontend-owned Vulkan objects and a record of the synchronous wrappers.
+    struct WrappedVulkan {
+        lookup: GetInstanceProcAddr,
+        instance: *mut c_void,
+        device: *mut c_void,
+        instance_calls: Vec<InstanceCall>,
+        device_calls: Vec<DeviceCall>,
+    }
+
+    impl WrappedVulkan {
+        fn symbol(&self, name: &CStr) -> VulkanFunction {
+            // SAFETY: the name is NUL-terminated and the instance is live, or
+            // null for a global command before instance creation.
+            unsafe { (self.lookup)(self.instance, name.as_ptr()) }.expect("Vulkan entry point")
+        }
+
+        fn physical_device(&self) -> *mut c_void {
+            // SAFETY: the Vulkan command has this signature.
+            let enumerate: unsafe extern "system" fn(
+                *mut c_void,
+                *mut u32,
+                *mut *mut c_void,
+            ) -> i32 = unsafe { std::mem::transmute(self.symbol(c"vkEnumeratePhysicalDevices")) };
+            let mut count = 0;
+            // SAFETY: the live instance and writable count are valid.
+            assert_eq!(
+                unsafe { enumerate(self.instance, &mut count, null_mut()) },
+                0
+            );
+            assert!(count > 0);
+            let mut devices = vec![null_mut(); count as usize];
+            // SAFETY: the array fits the count that was just queried.
+            assert_eq!(
+                unsafe { enumerate(self.instance, &mut count, devices.as_mut_ptr()) },
+                0
+            );
+            assert!(!devices[0].is_null());
+            devices[0]
+        }
+
+        fn destroy_context(&mut self) {
+            let destroy = frontend().callback.unwrap().context_destroy.unwrap();
+            // SAFETY: the frontend calls context_destroy before destroying its device.
+            unsafe { destroy() };
+            frontend().interface = None;
+            // SAFETY: the command has this signature and the device was created
+            // on this instance and released by the core at context_destroy.
+            let destroy_device: unsafe extern "system" fn(*mut c_void, *const c_void) =
+                unsafe { std::mem::transmute(self.symbol(c"vkDestroyDevice")) };
+            unsafe { destroy_device(self.device, null()) };
+            self.device = null_mut();
+        }
+    }
+
+    impl Drop for WrappedVulkan {
+        fn drop(&mut self) {
+            if !self.device.is_null() {
+                self.destroy_context();
+            }
+            if !self.instance.is_null() {
+                // SAFETY: the command has this signature and the live instance
+                // has no remaining devices.
+                let destroy_instance: unsafe extern "system" fn(*mut c_void, *const c_void) =
+                    unsafe { std::mem::transmute(self.symbol(c"vkDestroyInstance")) };
+                unsafe { destroy_instance(self.instance, null()) };
+            }
+        }
+    }
+
+    unsafe extern "C" fn wrap_instance(
+        opaque: *mut c_void,
+        info: *const InstanceInfo,
+    ) -> *mut c_void {
+        // SAFETY: negotiation passes the frontend's state and a complete
+        // VkInstanceCreateInfo valid for the call.
+        let (frontend, prefix) = unsafe { (&mut *opaque.cast::<WrappedVulkan>(), &*info) };
+        // SAFETY: vkCreateInstance has this signature. Keep the complete Vulkan
+        // structure intact when forwarding its original pointer to the driver.
+        let create: unsafe extern "system" fn(
+            *const InstanceInfo,
+            *const c_void,
+            *mut *mut c_void,
+        ) -> i32 = unsafe { std::mem::transmute(frontend.symbol(c"vkCreateInstance")) };
+        let mut handle = null_mut();
+        let result = unsafe { create(info, null(), &mut handle) };
+        let (application_version, api_version) =
+            unsafe { prefix.app.as_ref() }.map_or((0, 0), |app| (app.version, app.api_version));
+        frontend.instance_calls.push(InstanceCall {
+            s_type: prefix.s_type,
+            application_version,
+            api_version,
+            result,
+            handle,
+        });
+        if result == 0 { handle } else { null_mut() }
+    }
+
+    unsafe extern "C" fn wrap_device(
+        gpu: *mut c_void,
+        opaque: *mut c_void,
+        info: *const DeviceInfo,
+    ) -> *mut c_void {
+        // SAFETY: negotiation passes the frontend's state and a complete
+        // VkDeviceCreateInfo valid for the call.
+        let (frontend, prefix) = unsafe { (&mut *opaque.cast::<WrappedVulkan>(), &*info) };
+        let queues = if prefix.queue_infos.is_null() {
+            &[]
+        } else {
+            // SAFETY: Vulkan supplies this array of queue descriptions.
+            unsafe {
+                std::slice::from_raw_parts(prefix.queue_infos, prefix.queue_info_count as usize)
+            }
+        };
+        let queues = queues
+            .iter()
+            .map(|queue| (queue.family, queue.count))
+            .collect();
+        // SAFETY: each Vulkan feature structure begins with its structure type.
+        let features_s_type = unsafe { prefix.next.cast::<u32>().as_ref() }.copied();
+        // SAFETY: vkCreateDevice has this signature. The incoming pointer
+        // still addresses the complete Vulkan structure on the chosen GPU.
+        let create: unsafe extern "system" fn(
+            *mut c_void,
+            *const DeviceInfo,
+            *const c_void,
+            *mut *mut c_void,
+        ) -> i32 = unsafe { std::mem::transmute(frontend.symbol(c"vkCreateDevice")) };
+        let mut handle = null_mut();
+        let result = unsafe { create(gpu, info, null(), &mut handle) };
+        frontend.device_calls.push(DeviceCall {
+            s_type: prefix.s_type,
+            features_s_type,
+            gpu,
+            queues,
+            result,
+            handle,
+        });
+        if result == 0 { handle } else { null_mut() }
+    }
+
+    #[test]
+    fn frontend_wrappers_create_v2_context_and_present_images() {
+        const APP_VERSION: u32 = 7;
+        const VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO: u32 = 1;
+        const VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO: u32 = 3;
+        const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: u32 = 1_000_059_000;
+
+        let core = Core::load(Some(2), true);
+        let base = frontend().negotiation;
+        assert!(!base.is_null());
+        // SAFETY: the core advertises a static negotiation interface. Read
+        // only the common prefix until its version has been checked.
+        let v1 = unsafe { &*base };
+        assert_eq!(
+            (v1.interface_type, v1.interface_version),
+            (NEGOTIATION_INTERFACE_VULKAN, 2)
+        );
+        assert!(v1.create_device.is_some(), "the v1 prefix remains usable");
+        let negotiation = unsafe { &*base.cast::<NegotiationV2>() };
+        let app = unsafe { (v1.get_application_info.unwrap())() };
+        assert!(!app.is_null());
+        // SAFETY: the application info is static. Like a frontend, copy it and
+        // supply its own data to create_instance.
+        let app = unsafe {
+            ApplicationInfo {
+                version: APP_VERSION,
+                ..*app
+            }
+        };
+        assert!(app.api_version >= (1 << 22 | 1 << 12), "Vulkan 1.1");
+
+        // Use the existing test shim to keep the Vulkan loader available.
+        // Neither test wrapper creates its objects on that bootstrap instance.
+        let bootstrap = Instance::new();
+        let mut vulkan = WrappedVulkan {
+            lookup: unsafe {
+                std::mem::transmute::<*mut c_void, GetInstanceProcAddr>(bootstrap.lookup)
+            },
+            instance: null_mut(),
+            device: null_mut(),
+            instance_calls: Vec::new(),
+            device_calls: Vec::new(),
+        };
+        let opaque = (&raw mut vulkan).cast();
+        // SAFETY: these are the frontend's Vulkan loader, application info and
+        // synchronous wrapper with its state alive for both negotiation calls.
+        vulkan.instance = unsafe {
+            (negotiation.create_instance.unwrap())(vulkan.lookup, &app, wrap_instance, opaque)
+        };
+        let [call] = vulkan.instance_calls.as_slice() else {
+            panic!(
+                "expected one instance wrapper call: {:?}",
+                vulkan.instance_calls
+            );
+        };
+        assert_eq!(call.result, 0, "{call:?}");
+        assert_eq!(call.s_type, VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
+        assert_eq!(call.application_version, APP_VERSION);
+        assert_eq!(call.api_version, app.api_version);
+        assert_eq!(call.handle, vulkan.instance);
+        assert!(!vulkan.instance.is_null());
+
+        let gpu = vulkan.physical_device();
+        let mut context = VulkanContext {
+            gpu: null_mut(),
+            device: null_mut(),
+            queue: null_mut(),
+            queue_family_index: 0,
+            presentation_queue: null_mut(),
+            presentation_queue_family_index: 0,
+        };
+        // The frontend can refuse a creation. The core must neither bypass
+        // the wrapper nor hand back a partial device. Allow a subsequent retry.
+        unsafe extern "C" fn refuse(
+            _: *mut c_void,
+            opaque: *mut c_void,
+            _: *const DeviceInfo,
+        ) -> *mut c_void {
+            // SAFETY: the caller supplies a writable flag for this call.
+            unsafe { *opaque.cast::<bool>() = true };
+            null_mut()
+        }
+        let mut refused = false;
+        // SAFETY: live instance, its selected GPU and a synchronous wrapper.
+        assert!(!unsafe {
+            (negotiation.create_device2.unwrap())(
+                &mut context,
+                vulkan.instance,
+                gpu,
+                0,
+                vulkan.lookup,
+                refuse,
+                (&raw mut refused).cast(),
+            )
+        });
+        assert!(refused && context.device.is_null() && context.queue.is_null());
+        // SAFETY: this is the live wrapped instance and the frontend's
+        // selected physical device, with no window-system surface.
+        let created = unsafe {
+            (negotiation.create_device2.unwrap())(
+                &mut context,
+                vulkan.instance,
+                gpu,
+                0,
+                vulkan.lookup,
+                wrap_device,
+                opaque,
+            )
+        };
+        assert!(created, "device wrapper calls: {:?}", vulkan.device_calls);
+        vulkan.device = context.device;
+        let [call] = vulkan.device_calls.as_slice() else {
+            panic!(
+                "expected one device wrapper call: {:?}",
+                vulkan.device_calls
+            );
+        };
+        assert_eq!(call.result, 0, "{call:?}");
+        assert_eq!(call.s_type, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
+        assert_eq!(
+            call.features_s_type,
+            Some(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
+        );
+        assert_eq!((call.gpu, context.gpu), (gpu, gpu));
+        assert_eq!(call.handle, context.device);
+        assert!(!context.device.is_null() && !context.queue.is_null());
+        assert!(
+            call.queues
+                .iter()
+                .any(|&(family, count)| family == context.queue_family_index && count > 0)
+        );
+        assert_eq!(context.presentation_queue, context.queue);
+        assert_eq!(
+            context.presentation_queue_family_index,
+            context.queue_family_index
+        );
+
+        frontend().interface = Some(Box::new(HwRenderInterface::new(
+            vulkan.instance,
+            bootstrap.lookup,
+            &context,
+            None,
+        )));
+        context_reset();
+        assert!(!hardware_images(&core.run(4)).is_empty());
+        vulkan.destroy_context();
+        assert_eq!(core.run(2), [Frame::Dupe; 2]);
+        assert!(frontend().images.is_empty());
+    }
 }
