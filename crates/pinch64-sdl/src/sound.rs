@@ -262,9 +262,20 @@ impl Sound {
 
     /// Deliver one guest PCM batch to SDL and to any diagnostic dump.
     pub fn play(&mut self, sdl: &Sdl, batch: &AudioBatch) -> Result<(), String> {
+        self.play_with_pressure(sdl, batch, None).map(|_| ())
+    }
+
+    /// Return the running queue's margin immediately before this delivery.
+    /// Reuse the steering sample, adding no SDL query or callback work.
+    pub fn play_with_pressure(
+        &mut self,
+        sdl: &Sdl,
+        batch: &AudioBatch,
+        period: Option<Duration>,
+    ) -> Result<Option<AudioPressure>, String> {
         if batch.samples.is_empty() {
             self.guest_silent();
-            return Ok(());
+            return Ok(None);
         }
         if let Some(dump) = &mut self.dump {
             let bytes: Vec<u8> = batch
@@ -292,7 +303,7 @@ impl Sound {
         if self.audio.is_none() {
             if Instant::now() < self.retry_at {
                 self.stream = Some(None);
-                return Ok(());
+                return Ok(None);
             }
             self.stats.playback_devices = 0;
             self.audio = sdl.audio().ok();
@@ -334,10 +345,17 @@ impl Sound {
             self.stream = Some(stream);
         }
         let Some(Some(stream)) = &self.stream else {
-            return Ok(());
+            return Ok(None);
         };
         let queued = queued_frames(stream);
         let plan = QueuePlan::new(queued, self.started, self.steering);
+        let pressure = if self.started {
+            queued
+                .zip(period)
+                .map(|(frames, period)| AudioPressure::new(frames, period))
+        } else {
+            None
+        };
         if plan.underrun {
             self.stats.underruns += 1;
         }
@@ -351,7 +369,7 @@ impl Sound {
             self.output.truncate(room);
         }
         if self.output.is_empty() {
-            return Ok(());
+            return Ok(pressure);
         }
         // Like a device that does not open, a failed write costs only sound; the
         // requested audio dump above stays a hard error.
@@ -368,7 +386,7 @@ impl Sound {
                 }
             }
         }
-        Ok(())
+        Ok(pressure)
     }
 
     /// Note a playback device appearing or disappearing. An output that could
@@ -479,16 +497,6 @@ impl Sound {
         }
         self.resampler.reset();
         self.started = false;
-    }
-
-    /// Sample on the producer thread before starting another paced field.
-    /// Startup, intentional silence and lost streams have no running queue.
-    pub fn pressure(&self, period: Duration) -> Option<AudioPressure> {
-        if !self.started {
-            return None;
-        }
-        let stream = self.stream.as_ref()?.as_ref()?;
-        Some(AudioPressure::new(queued_frames(stream)?, period))
     }
 
     /// Observe host delivery and query the current SDL queue depth.
@@ -671,7 +679,6 @@ mod tests {
         assert!(AudioPressure::new(975, pal).imminent);
         assert!(AudioPressure::new(976, pal + Duration::from_nanos(1)).imminent);
         assert!(AudioPressure::new(0, pal).imminent);
-        assert!(Sound::default().pressure(pal).is_none());
     }
 
     #[test]

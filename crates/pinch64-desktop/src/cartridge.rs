@@ -907,7 +907,6 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(60.0);
     let mut paused = control.is_some();
-    let mut previous_period = None;
     let mut slot = None;
     let mut reported = Reported::default();
     let mut run = 0u64;
@@ -1094,11 +1093,6 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             if replayable {
                 recorder.record(run, ports);
             }
-            let audio_pressure = if control.is_some() && !resumed {
-                previous_period.and_then(|period| sound.pressure(period))
-            } else {
-                None
-            };
             let before = session.machine().observe_cpu().time.ticks();
             #[cfg(feature = "native-cpu")]
             let outcome = if let Some(engine) = native.as_mut() {
@@ -1147,12 +1141,18 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             files.sync_field(&session);
             // One batch per AI rate the guest used this request, in order.
             let batches = session.take_audio();
-            for batch in &batches {
+            let mut audio_pressure = None;
+            for (index, batch) in batches.iter().enumerate() {
                 if batch.incomplete && !reported.audio_gap {
                     reported.audio_gap = true;
                     diagnostic!("guest audio capture was incomplete: delivering what was captured");
                 }
-                sound.play(&sdl, batch)?;
+                if index == 0 && control.is_some() && started && !resumed && !options.no_pacing {
+                    audio_pressure =
+                        sound.play_with_pressure(&sdl, batch, Some(pace_for(elapsed)))?;
+                } else {
+                    sound.play(&sdl, batch)?;
+                }
             }
             if batches.is_empty() {
                 sound.guest_silent();
@@ -1225,7 +1225,6 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 let now = Instant::now();
                 (now, period, pacer.advance_at(period, now))
             });
-            previous_period = schedule.filter(|_| started).map(|(_, period, _)| period);
             if let (Some(control), Some(readings)) = (control.as_mut(), readings) {
                 let polls =
                     output

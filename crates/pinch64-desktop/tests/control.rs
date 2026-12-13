@@ -1208,23 +1208,23 @@ fn audio_probe() -> Vec<u8> {
 }
 
 fn audio_probe_with(sample: impl Fn(u32) -> u32) -> Vec<u8> {
-    audio_probe_program(vi_ntsc(FB), sample)
+    audio_probe_program(vi_ntsc(FB), AUDIO_FRAMES, sample)
 }
 
-fn audio_probe_program(mut code: Vec<u32>, sample: impl Fn(u32) -> u32) -> Vec<u8> {
+fn audio_probe_program(mut code: Vec<u32>, frames: u32, sample: impl Fn(u32) -> u32) -> Vec<u8> {
     code.push(0x3c08_a450); // lui t0, AI
     for (offset, value) in [
         (0x10, DACRATE),
         (0x14, 15), // AI_BITRATE
         (0x08, 1),  // AI_CONTROL: DMA enable
         (0x00, PCM),
-        (0x04, 4 * AUDIO_FRAMES), // AI_LEN starts the buffer
+        (0x04, 4 * frames), // AI_LEN starts the buffer
     ] {
         code.extend(store(offset, value));
     }
     code.extend([0x1000_ffff, 0]); // b .
     code.resize(((PCM - 0x400) / 4) as usize, 0);
-    code.extend((0..AUDIO_FRAMES).map(sample));
+    code.extend((0..frames).map(sample));
     rom(code)
 }
 
@@ -1706,12 +1706,12 @@ fn steps_and_observations_report_guest_and_host_audio() {
 }
 
 #[test]
-fn paced_steps_report_pressure_from_the_previous_audible_field() {
+fn paced_steps_report_pressure_at_the_first_delivery() {
     let dir = out_dir("desktop-control-audio-pressure");
-    let image = audio_probe();
+    let image = audio_probe_program(vi_ntsc(FB), 4096, |_| 0x1000_2000);
     let desktop = Desktop::launch_paced(&dir, "paced", &image, &[]);
     let (mut client, hello) = desktop.client();
-    let step = client.step(4);
+    let step = client.step(14);
     let fields = step["fields"].as_array().unwrap();
     assert_eq!(fields[0].get("audio_pressure"), Some(&Value::Null));
     let mut audible = false;
@@ -1722,15 +1722,15 @@ fn paced_steps_report_pressure_from_the_previous_audible_field() {
         assert_eq!(previous["outcome"], "field", "{previous}");
         assert_eq!(current["pacing"]["resumed"], false, "{current}");
         let pressure = current.get("audio_pressure").unwrap();
-        if previous["audio"]["frames"] == 0 {
+        if previous["audio"]["frames"] == 0 || current["audio"]["frames"] == 0 {
             silent = true;
             assert_eq!(pressure, &Value::Null, "{current}");
         } else {
             audible = true;
             let queued = pressure["queued_frames"].as_u64().unwrap();
-            let previous_ns = previous["pacing"]["period_ns"].as_u64().unwrap();
-            let period_frames = (previous_ns * 48_000).div_ceil(1_000_000_000);
-            // The dummy device drains independently of the test. Use the
+            let period_ns = current["pacing"]["period_ns"].as_u64().unwrap();
+            let period_frames = (period_ns * 48_000).div_ceil(1_000_000_000);
+            // The SDL disk driver drains independently of the test. Use the
             // sampled depth to check the exact decision without timing it.
             assert_eq!(
                 pressure,
@@ -1770,6 +1770,7 @@ fn paced_steps_report_pressure_from_the_previous_audible_field() {
             0x3c08_a440, // lui t0, VI
             0xad00_0000, // sw zero, VI_CONTROL
         ],
+        4096,
         |_| 0x1000_2000,
     );
     let desktop = Desktop::launch_paced(&dir, "blank", &blank_vi, &[]);
