@@ -34,7 +34,8 @@ namespace {
 enum Problem : std::uint32_t {
     NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
     ReadControllerPak, ControllerPakInUse, ReadArchive, UnsupportedArchive, ArchiveLimit,
-    ArchiveNoGame, ArchiveChanged, OptionalExpansionRenderer, UnmatchedSave, SaveSize
+    ArchiveNoGame, ArchiveChanged, OptionalExpansionRenderer, UnmatchedSave, SaveSize,
+    MissingCard, CardConflict
 };
 
 PinchText borrowed(const QByteArray &text)
@@ -99,7 +100,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         "none", "read_game", "boot", "renderer", "game_stopped",
         "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use",
         "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed", "renderer",
-        "unmatched_save", "save_size"
+        "unmatched_save", "save_size", "missing_card", "card_conflict"
     };
 
     QFile executable(QCoreApplication::applicationFilePath());
@@ -386,6 +387,10 @@ QString PlayerModel::sessionProblem() const
     case WriteSave: return {}; // Detailed storage or conflict guidance in problem().
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
+    case MissingCard:
+        return tr("This game’s saved card is missing. Restore the original card or choose No accessory in Game setup, then change the game’s choice in Pause → Controllers.");
+    case CardConflict:
+        return tr("Two controllers request the same card. Choose No accessory on one port in Game setup, then change the game’s choice in Pause → Controllers.");
     case ReadControllerPak:
         return tr("Pinch64 couldn’t read the Controller Pak. Check the profile folder or turn off the Pak in Game setup.");
     case ControllerPakInUse:
@@ -565,7 +570,7 @@ QList<int> PlayerModel::autoPaks() const
 
 QString PlayerModel::saveGamePort(int port, int mode, bool pak)
 {
-    if (!m_player || port < 0 || port >= 4 || mode < 0 || mode > (pak ? 4 : 3))
+    if (!m_player || port < 0 || port >= 4 || mode < 0 || mode == 5 || mode > (pak ? 9 : 3))
         return tr("Choose a valid controller and mode.");
     const auto result = pinch_game_port(m_player.get(), borrowed(m_profile.toUtf8()),
         std::size_t(port), std::uint32_t(mode), pak);
@@ -574,7 +579,10 @@ QString PlayerModel::saveGamePort(int port, int mode, bool pak)
     case PinchKeyChange::Saved: return {};
     case PinchKeyChange::Invalid: return tr("Pause the game before changing controllers.");
     case PinchKeyChange::Unsynced: return tr("Setting changed. Saving couldn’t be confirmed.");
-    case PinchKeyChange::Failed: return tr("Setting unchanged. Check your profile and reopen the game.");
+    case PinchKeyChange::Failed:
+        if (pak && mode >= 6)
+            return tr("Setting unchanged. Check that this card has a saved file in your profile and reopen the game.");
+        return tr("Setting unchanged. Check your profile and reopen the game.");
     }
     return tr("Couldn’t save this setting.");
 }
