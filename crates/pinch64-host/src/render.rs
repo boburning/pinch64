@@ -35,6 +35,10 @@ use pinch64_rdp::{
 // Reuse the two native contexts well before the reported allocation limit,
 // without splitting a capture or making ordinary fields rotate per submission.
 const PUBLICATIONS_PER_CONTEXT: usize = 256;
+// One deferred capture can hold thousands of short passes, each allocating
+// descriptor sets in the current context, so also recycle inside a capture
+// once this many passes may have started since the last recycle.
+const PASSES_PER_CONTEXT: usize = 512;
 
 /// VI registers in address order, as `Machine::video_registers` reports them.
 const VI_REGISTERS: [ViRegister; 14] = [
@@ -109,6 +113,9 @@ pub struct Renderer {
     frame: Option<Scanout>,
     /// Host resource lifetime only. Independent of optional draw diagnostics.
     publications_in_context: usize,
+    /// Renderer passes that may have started since the last recycle: each
+    /// change of the pass images and each sealed boundary.
+    passes_in_context: usize,
     /// Let submissions stay unpublished until the guest could observe them
     /// ([`Machine::set_rdp_deferral`]). `PINCH64_RDP_DEFER=0` publishes each
     /// submission at once, for comparison.
@@ -139,6 +146,7 @@ impl Renderer {
             draws: None,
             frame: None,
             publications_in_context: 0,
+            passes_in_context: 0,
             defer: std::env::var_os("PINCH64_RDP_DEFER").is_none_or(|value| value != "0"),
         })
     }
@@ -423,8 +431,19 @@ impl Renderer {
             }
             if flush {
                 self.rdp.seal_render_pass().map_err(RenderError::Renderer)?;
+                self.passes_in_context += 1;
             }
+            let images = self.targets.images;
             self.targets.observe(command);
+            if self.targets.images != images {
+                self.passes_in_context += 1;
+            }
+            if self.passes_in_context >= PASSES_PER_CONTEXT {
+                // Rotating drains the queued commands; no host mapping is
+                // live while a capture is enqueued. A failure here reports a
+                // renderer error for a capture that is only partly enqueued.
+                self.rotate_frame_context()?;
+            }
             self.rdp.command(command).map_err(RenderError::Command)?;
             if let Some(draws) = &mut self.draws {
                 draws.observe((command[0] >> 24) & 0x3f, self.targets.color);
@@ -603,6 +622,7 @@ impl Renderer {
             .rotate_frame_context()
             .map_err(RenderError::Renderer)?;
         self.publications_in_context = 0;
+        self.passes_in_context = 0;
         Ok(())
     }
 
@@ -619,6 +639,7 @@ impl Renderer {
         }
         self.frame = Some(self.rdp.scanout().map_err(RenderError::Renderer)?);
         self.publications_in_context = 0;
+        self.passes_in_context = 0;
         Ok(())
     }
 }
@@ -1205,6 +1226,60 @@ mod tests {
                 Some(0xf801_f801)
             );
         }
+    }
+
+    #[test]
+    fn recycling_within_a_capture_keeps_draw_state() {
+        use pinch64_core::{CartridgeImage, ExecutionExit, PhysicalAddress, RdpOutput, RunRequest};
+
+        // One list. Changing the depth image between the fills starts
+        // another pass, which reaches the recycle boundary mid-capture.
+        let mut words = vec![0x3c08_a410u32]; // DPC
+        words.extend([0x3409_0500, 0xad09_0000, 0x3409_0540, 0xad09_0004]);
+        words.resize((0x500 - 0x400) / 4, 0);
+        words.extend(
+            [
+                RGBA16,
+                SCISSOR,
+                [0x2f30_0000, 0],
+                [0x3700_0000, 0xf801_f801], // red
+                WHOLE,
+                [0x3e00_0000, 0x0012_0000], // depth image
+                [0x3700_0000, 0x07c1_07c1], // green
+                INTERIOR,
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        let mut rom =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        rom[0x10..0x14].copy_from_slice(&(4 * words.len() as u32).to_be_bytes());
+        rom.extend(words.into_iter().flat_map(u32::to_be_bytes));
+        let mut machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+
+        let mut renderer = Renderer::new().unwrap();
+        // The color image is one pass short of the boundary and the depth
+        // image reaches it, without a long GPU stress run in CI.
+        renderer.passes_in_context = PASSES_PER_CONTEXT - 2;
+        let report = machine.run(RunRequest {
+            stop_at: None,
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+        let progress = renderer.complete(&mut machine, None).unwrap();
+        assert_eq!(progress.retired, 0);
+        assert_eq!(renderer.passes_in_context, 0);
+        assert_eq!(renderer.publications_in_context, 1);
+        assert!(renderer.frame.is_none());
+        let interior = PhysicalAddress(0x0010_0000 + 2 * (10 * 32 + 10));
+        assert_eq!(machine.observe_word(interior), Some(0x07c1_07c1));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x0010_0000)),
+            Some(0xf801_f801)
+        );
     }
 
     #[test]
