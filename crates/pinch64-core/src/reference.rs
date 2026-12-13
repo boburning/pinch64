@@ -2667,8 +2667,13 @@ impl Machine {
             return Some(word);
         }
         if let Some(word) = self.cartridge.as_ref()?.read_word(address) {
-            if let Some(pi) = self.pi.as_mut() {
-                pi.latch_pio(address, word);
+            if let Some(pi) = self.pi.as_mut()
+                && pi.latch_pio(address, word)
+            {
+                // Translation already charged the uncached interlock. The
+                // idle PI transfer sets a floor on that access alone.
+                let ticks = pi.rom_read_ticks(address);
+                self.charge_stall(ticks.saturating_sub(cpu_stall::UNCACHED_ACCESS));
             }
             return Some(word);
         }

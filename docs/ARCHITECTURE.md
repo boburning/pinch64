@@ -1735,11 +1735,27 @@ retires owes stall ticks for its accesses:
 
 | Access | Stall ticks |
 | --- | ---: |
-| Uncached fetch, load or store of any width, at any physical address | 38 |
+| Base uncached fetch, load or store of any width | 38 |
 | Instruction-cache line fill on a fetch miss | 48 |
 | Data-cache line fill on a load or store miss | 44 |
 | Writing back the dirty line that a data-cache fill replaces | 44 |
 | Dirty D-cache hit write-back (CACHE 0x15 or 0x19) | 44 |
+
+For an uncached CPU data read served by the ROM image on an idle PI,
+use the longer of the base 38 ticks and the programmed PI word transfer.
+Even a byte or halfword load reads two halfwords starting at the
+halfword-aligned bus address. Use the same page setup and pulse/release
+clocks as the PI write latch and round the total up to whole PClocks.
+There is no DMA buffer service charge. A concurrent instruction fetch
+keeps its own cost. Fetches, forwarded writes, reads during DMA and
+other PI devices retain their previous timing. The read still takes
+effect on issue. This models CPU waiting without adding bus arbitration.
+
+The [pinned ares PI read](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp#L55-L68)
+also separates the busy latch from a two-halfword read but uses a fixed
+delay. The [libdragon timing comparison](https://github.com/boburning/pinch64/issues/497#issuecomment-7667709835)
+supports the nominal domain cost for misaligned reads. Filesystem timing
+remains outside the tested tolerances.
 
 The first three rows are the interlock constants (`cycles_to_stall`) of the
 pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.h#L15-L17)

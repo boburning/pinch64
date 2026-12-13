@@ -1138,6 +1138,7 @@ mod tests {
 
     const UNCACHED_CODE: u64 = 0xffff_ffff_a000_0000;
     const CACHED_CODE: u64 = 0xffff_ffff_8000_0000;
+    const UNCACHED_ROM: u64 = 0xffff_ffff_b000_0000;
 
     #[test]
     fn an_uncached_fetch_stalls_after_its_instruction_retires() {
@@ -1305,6 +1306,121 @@ mod tests {
             assert_eq!(pending_stall(&machine), stall, "word {index}");
         }
         assert_eq!(machine.cpu.register(11), Some(0));
+    }
+
+    #[test]
+    fn uncached_rom_data_reads_use_the_live_pi_domain_timing() {
+        let program = [
+            0x9d02_0000, // lwu v0, 0(t0)
+            0x9503_0022, // lhu v1, $22(t0)
+            0xad20_0014, // sw zero, DOM1_LAT
+            0xad20_0018, // sw zero, DOM1_PWD
+            0xad20_001c, // sw zero, DOM1_PGS
+            0xad20_0020, // sw zero, DOM1_RLS
+            0x9d04_0000, // lwu a0, 0(t0)
+            0x9105_0021, // lbu a1, $21(t0)
+            0x9506_0022, // lhu a2, $22(t0)
+            0x2407_0001, // addiu a3, zero, 1
+        ];
+        let mut machine = stall_probe(UNCACHED_CODE, &program);
+        machine.cpu.gpr[8] = UNCACHED_ROM;
+        machine.cpu.gpr[9] = 0xffff_ffff_a460_0000;
+
+        // The fixture's header gives 512-byte pages and 125 RCP clocks
+        // for two halfwords in one page, rounding 187.5 PClocks up to 188.
+        let start = machine.cpu.time.ticks();
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.time.ticks(), start + 1);
+        assert_eq!(machine.cpu.register(2), Some(0x8037_1240));
+        assert_eq!(pending_stall(&machine), 38 + 188);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.register(3), Some(0x7261));
+        assert_eq!(pending_stall(&machine), 38 + 188);
+
+        assert_eq!(run_probe(&mut machine, 4).retired, 4);
+        // With all four fields cleared, a single page costs 29 PClocks
+        // before the 38-clock floor. The odd byte aligns down to $20.
+        // The halfword at $22 reads across two four-byte pages in 51 clocks.
+        for (register, value, stall) in [(4, 0x8037_1240, 38), (5, 0x69, 38), (6, 0x7261, 51)] {
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(machine.cpu.register(register), Some(value));
+            assert_eq!(pending_stall(&machine), 38 + stall);
+        }
+
+        let retired_at = machine.cpu.time.ticks();
+        let at = crate::GuestTime::from_ticks(retired_at + 88);
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: Some(at),
+            }),
+            RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired: 0,
+            }
+        );
+        assert_eq!(pending_stall(&machine), 1);
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            assert_eq!(run_probe(candidate, 1).retired, 1);
+            assert_eq!(candidate.cpu.time.ticks(), retired_at + 90);
+            assert_eq!(candidate.cpu.register(7), Some(1));
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+
+    #[test]
+    fn uncached_rom_fetch_and_forwarded_write_keep_fixed_stalls() {
+        // The fixture has a NOP in the second header word.
+        let mut fetch = stall_probe(UNCACHED_ROM + 4, &[]);
+        assert_eq!(run_probe(&mut fetch, 1).retired, 1);
+        assert_eq!(pending_stall(&fetch), 38);
+
+        let program = [
+            0xad0a_0004, // sw t2, 4(t0)
+            0x9d02_0000, // lwu v0, 0(t0): pending write latch
+            0x9d03_0000, // lwu v1, 0(t0): immutable ROM
+        ];
+        let mut machine = stall_probe(UNCACHED_CODE, &program);
+        machine.cpu.gpr[8] = UNCACHED_ROM;
+        machine.cpu.gpr[10] = 0x1234_5678;
+        let status = PhysicalAddress(0x0460_0010);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(pending_stall(&machine), 76);
+        assert_eq!(machine.pi.as_ref().unwrap().read_word(status), Some(2));
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.register(2), Some(0x1234_5678));
+        assert_eq!(pending_stall(&machine), 76);
+        assert_eq!(machine.pi.as_ref().unwrap().read_word(status), Some(0));
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.register(3), Some(0x8037_1240));
+        assert_eq!(pending_stall(&machine), 38 + 188);
+    }
+
+    #[test]
+    fn uncached_rom_data_reads_during_pi_dma_keep_the_fixed_stall() {
+        let program = [
+            0xad2c_0000, // sw t4, PI_DRAM_ADDR
+            0xad2a_0004, // sw t2, PI_CART_ADDR
+            0xad2b_000c, // sw t3, PI_WR_LEN
+            0x9d02_0000, // lwu v0, 0(t0): read ROM during the DMA
+        ];
+        let mut machine = stall_probe(UNCACHED_CODE, &program);
+        machine.cpu.gpr[8] = UNCACHED_ROM;
+        machine.cpu.gpr[9] = 0xffff_ffff_a460_0000;
+        machine.cpu.gpr[10] = 0x1000_0040;
+        machine.cpu.gpr[11] = 0x7f; // 128 bytes from inside the fixture.
+        machine.cpu.gpr[12] = 0x200;
+        assert_eq!(run_probe(&mut machine, 3).retired, 3);
+        assert!(!machine.pi.as_ref().unwrap().dma_idle());
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.register(2), Some(0x8037_1240));
+        assert_eq!(pending_stall(&machine), 76);
+        let pi = machine.pi.as_ref().unwrap();
+        assert!(!pi.dma_idle());
+        assert_eq!(pi.read_word(PhysicalAddress(0x0460_0034)), Some(0));
     }
 
     #[test]
