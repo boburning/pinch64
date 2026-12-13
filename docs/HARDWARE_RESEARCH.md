@@ -32,6 +32,23 @@ source record here. Keep disputed facts out of the table.
 - **Rights.** The table uses Pinch64's own measurement and computed identity.
   No game bytes, graphics, software or third-party database entries are bundled.
 
+### Legend of Blob 64 v0.0.1a
+
+- **Identity.** [Author release](https://github.com/Cyd0n1a/LegendOfBlob64/releases/tag/v0.0.1a),
+  asset `legend-of-blob-64-v0.0.1a.z64`, 212,992 bytes,
+  SHA-256 `e5b75eaefae05c4f9c9e5159615cc590916a46265358caf40209e131570e4500`.
+  The computed digest matches the published asset digest. The `ED` header
+  version 0x20 specifies EEPROM and leaves memory unspecified.
+- **Boot requirement.** [Pinch64 observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7665365798)
+  on 311f37a. Run `pinch64 cartridge run --render --fields 40 --scanout base.ppm IMAGE`,
+  then repeat with `--expansion-pak --fields 100` in place of `--fields 40`
+  and another output path. The 4 MiB guest shows its memory assertion.
+  The 8 MiB guest reaches the arena. The release notes and
+  [startup check](https://github.com/Cyd0n1a/LegendOfBlob64/blob/v0.0.1a/src/main.c#L8-L11)
+  independently identify this boot requirement.
+- **Rights.** Only Pinch64's measurement and computed identity are included.
+  No game data or third-party database entries are bundled.
+
 ## Pinch64 audit
 
 Reviewed [main at `32dcc22`](https://github.com/boburning/pinch64/tree/32dcc2211930db871b21c77cedb23844b9aa6b4d)
