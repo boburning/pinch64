@@ -50,9 +50,9 @@ const TEXTURE_WORDS: u32 = SIZE * SIZE * 2 / 8;
 /// A distinct opaque texel for every (`s`, `t`) of texture `which` (0 or 1).
 /// Opaque matters: the first cycle always blends (angrylion-rdp-plus
 /// `blender_2cycle_cycle0`, line 317, in `blender.c`), weighting P by the
-/// combined alpha with B zero and M (the same color) carrying the rest, so
-/// an opaque texel passes through exactly and an alpha of 0 would turn the
-/// pixel black.
+/// combined alpha with B zero and M (the same color) weighted by B + 1, that
+/// is 1/32, so an opaque texel (31/32 + 1/32) passes through exactly and an
+/// alpha of 0 gives P/32, black in 5 bits.
 fn texel(which: u32, s: u32, t: u32) -> u16 {
     if which == 0 {
         rgb5((s * 4 + 1) as u16, (t * 4 + 2) as u16, 3) | 1
