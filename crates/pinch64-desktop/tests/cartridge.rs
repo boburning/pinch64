@@ -1884,7 +1884,7 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
-/// The time block of a clock that ran from `start` (UTC) for `seconds`.
+/// The time block of a new clock started at Unix time `start` in UTC.
 fn utc_time(start: i64) -> [u8; 8] {
     pinch64_host::cartridge_clock::mount(
         None,
@@ -1915,7 +1915,7 @@ fn the_clock_file_starts_at_local_time_and_counts_the_time_between_launches() {
         rom.as_os_str(),
     ];
 
-    // A new clock starts at local time and is written at exit.
+    // A new clock starts at local time and is written after the first field.
     let before = now();
     utc_desktop(&dir, &args, true);
     let after = now();
@@ -2013,8 +2013,13 @@ fn a_recording_names_its_boot_clock_and_a_replay_starts_from_it() {
         "{start}"
     );
     // Later, with or without the clock file, the replay boots that clock:
-    // the start matches although the file now says another time.
+    // the start matches although the file now says another time, and the
+    // file then holds the replayed clock.
     let replayed = dir.join("replayed.script");
+    let mut other = vec![0; 32];
+    other[16..24].copy_from_slice(&utc_time(2_000_000_000));
+    other[24..].copy_from_slice(&(now() as u64).to_be_bytes());
+    std::fs::write(&clock, &other).unwrap();
     for with_file in [true, false] {
         let mut args: Vec<&std::ffi::OsStr> = vec![
             "--cartridge".as_ref(),
@@ -2029,5 +2034,6 @@ fn a_recording_names_its_boot_clock_and_a_replay_starts_from_it() {
         args.push(rom.as_os_str());
         utc_desktop(&dir, &args, true);
         assert_eq!(std::fs::read_to_string(&replayed).unwrap(), script);
+        assert_eq!(std::fs::read(&clock).unwrap()[16..24], time, "{start}");
     }
 }

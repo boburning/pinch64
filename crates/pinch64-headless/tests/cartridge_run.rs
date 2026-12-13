@@ -1699,3 +1699,69 @@ fn export_refuses_a_hard_link_to_the_input_save() {
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--save and --save-out both name"));
 }
+
+/// A guest that reads the cartridge clock's time block through the PIF and
+/// leaves the reply at `CLOCK_REPLY`, with an ED header that declares the
+/// clock and no save.
+fn clock_image() -> Vec<u8> {
+    let mut frame = [0; 64];
+    frame[4..8].copy_from_slice(&[2, 9, 7, 2]); // read block 2
+    frame[17] = 0xfe;
+    frame[63] = 1;
+    let frame: Vec<u32> = frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect();
+    let mut code = joybus_exchange(RDP_LIST, CLOCK_REPLY);
+    code.extend(video());
+    code.extend(IDLE);
+    let mut rom = image(&code, &frame);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x01");
+    rom
+}
+
+const CLOCK_REPLY: u32 = RDP_LIST + 64;
+
+#[test]
+fn a_replay_boots_the_clock_its_recording_names() {
+    let scratch = Scratch::new("clock-replay");
+    let rom_bytes = clock_image();
+    let rom = scratch.file("clock.z64", &rom_bytes);
+    let program = sha256_hex(&rom_bytes);
+    // The guest's read reply: the time block, then the running status.
+    let read = |script: Option<&str>| {
+        let range = format!("{:#x}:9", CLOCK_REPLY + 8);
+        let mut args = vec!["--fields", "1", "--memory", &range];
+        let input = script.map(|text| scratch.file("clock.script", text.as_bytes()));
+        if let Some(input) = &input {
+            args.extend(["--input", input.to_str().unwrap()]);
+        }
+        let (output, json) = run_json(&rom, &args);
+        (output.status.success(), json)
+    };
+    let reply = |json: &Value| json["memory"][0]["sha256"].as_str().unwrap().to_owned();
+
+    // Without a script the clock starts at 2000-01-01 00:00:00 Saturday.
+    let (ok, json) = read(None);
+    assert!(ok, "{json}");
+    assert_eq!(
+        reply(&json),
+        sha256_hex(&[0x00, 0x00, 0x80, 0x01, 0x06, 0x01, 0x00, 0x01, 0x00])
+    );
+    // A recorded clock of 2026-12-13 15:04:05 Sunday is what the guest reads.
+    let blocks = format!("{}{}", "00".repeat(16), "0504951300122601");
+    let (ok, json) = read(Some(&format!(
+        "program {program}\nstart boot clock {blocks}\n0 0x0000 0 0\n"
+    )));
+    assert!(ok, "{json}");
+    assert_eq!(
+        reply(&json),
+        sha256_hex(&[0x05, 0x04, 0x95, 0x13, 0x00, 0x12, 0x26, 0x01, 0x00])
+    );
+    // A recording without a clock does not replay on a cartridge with one.
+    let (ok, json) = read(Some(&format!("program {program}\nstart boot\n")));
+    assert!(!ok, "{json}");
+}

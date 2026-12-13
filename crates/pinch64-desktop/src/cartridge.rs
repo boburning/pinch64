@@ -215,9 +215,9 @@ impl<'a> SaveFile<'a> {
     }
 }
 
-/// The write time that ends a Game Boy clock footer, and a cartridge clock
+/// The write time that ends a Game Boy clock footer and a cartridge clock
 /// file.
-const GAME_BOY_WRITE_TIME_BYTES: usize = 8;
+const WRITE_TIME_BYTES: usize = 8;
 /// A cartridge clock file's blocks 0 and 1, which only the guest changes.
 /// Its time block and write time change as time passes.
 const CLOCK_STEADY_BYTES: usize = 16;
@@ -234,7 +234,7 @@ impl SaveFile<'_> {
         let compared = match self.steady {
             Some(steady) if !at_exit => steady,
             // The footer ends with its write time, which alone is no change.
-            Some(_) => current.len().saturating_sub(GAME_BOY_WRITE_TIME_BYTES),
+            Some(_) => current.len().saturating_sub(WRITE_TIME_BYTES),
             None => current.len(),
         };
         let persisted = self
@@ -707,6 +707,12 @@ impl<'a> Launch<'a> {
         // The host API still separates the always-connected first port from
         // ports 2–4. Keep that distinction at launch, not in file ownership.
         let [accessory, extras @ ..] = accessories;
+        let clock_existing = options
+            .clock
+            .as_deref()
+            .map(read_existing)
+            .transpose()?
+            .flatten();
         startup.stage = "boot";
         let mut session = CartridgeSession::boot_image(
             image,
@@ -728,12 +734,6 @@ impl<'a> Launch<'a> {
         }
         // A clock counts from its file, or from local time, corrected for
         // the time now. A replay later swaps in its recorded clock.
-        let clock_existing = options
-            .clock
-            .as_deref()
-            .map(read_existing)
-            .transpose()?
-            .flatten();
         let clock_file = if session.cartridge_clock().is_some() {
             let clock = host::cartridge_clock::mount(
                 clock_existing.as_deref(),
@@ -890,7 +890,9 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
         .as_deref()
         .map(|path| load_script(path, &cartridge_id, &mut start))
         .transpose()?;
-    // A replay boots with the clock its recording started from.
+    // A replay boots with the clock its recording started from. Without a
+    // clock file that clock is the baseline a guest block write is told
+    // apart from.
     if let Some(clock) = start.boot_clock()
         && session.cartridge_clock() != Some(clock)
     {
@@ -898,6 +900,9 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             session.set_cartridge_clock(clock),
             "a booted session that has not run accepts a whole-second clock"
         );
+        if let Some(file) = files.clock.as_mut().filter(|file| file.path.is_none()) {
+            file.persisted = Some(host::cartridge_clock::file(&clock, 0).to_vec());
+        }
     }
     let script_end = script.as_ref().and_then(script::Script::end);
     let mut recorder = script::Recorder::new(&cartridge_id, &start);
@@ -1736,7 +1741,7 @@ mod tests {
         let file = |ram: u8, clock: u8, time: u8| {
             let mut bytes = vec![ram; 4];
             bytes.extend([clock; 40]);
-            bytes.extend([time; GAME_BOY_WRITE_TIME_BYTES]);
+            bytes.extend([time; WRITE_TIME_BYTES]);
             bytes
         };
         let mut save = SaveFile {

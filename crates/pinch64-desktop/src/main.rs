@@ -515,9 +515,9 @@ fn run(options: &Options) -> Result<(), String> {
 }
 
 /// Read `--input` and refuse a script for another program or start, or one
-/// that ends before the run's first field.
-/// The script at `path`. For a boot with a cartridge clock, `start` takes
-/// the clock the script records, and the caller boots with it.
+/// that ends before the run's first field. For a boot with a cartridge
+/// clock, `start` first takes the clock the script records, and the caller
+/// boots with it.
 fn load_script(
     path: &Path,
     program_id: &str,

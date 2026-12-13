@@ -201,10 +201,15 @@ the boundary expands enough that generated bindings would remove manual code.
   the zoneinfo database on Unix, the concatenated database on Android, and on
   Windows the system zone name mapped through its bundled IANA database
   (`jiff-tzdb`, `jiff-tzdb-platform`, Unlicense OR MIT). It also brings
-  `jiff-core`, and on targets without native 64-bit atomics `portable-atomic`
-  and `portable-atomic-util` (Apache-2.0 OR MIT); on Windows it uses the
-  already locked `windows-link`. `Cargo.lock` also records `jiff-static`, a
-  proc macro behind a never-true target condition that no build compiles.
+  `jiff-core`, and on targets without pointer-width atomics
+  (`cfg(not(target_has_atomic = "ptr"))`, none of the adopted targets)
+  `portable-atomic` and `portable-atomic-util` (Apache-2.0 OR MIT), which
+  have build scripts. On Windows it uses the already locked `windows-link`;
+  on Android it loads libc dynamically to read `persist.sys.timezone`.
+  `Cargo.lock` also records `jiff-static`, a proc macro behind a never-true
+  target condition, and jiff's optional `log` and `serde_core` edges, none
+  of which a build compiles. CI builds Linux only, so the Windows and
+  Android paths are compiled by those platforms' own builds.
   A zone that cannot be read
   counts as UTC. The core does not depend on it: wall time enters only as a
   host correction before the guest runs.
