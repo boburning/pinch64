@@ -8,11 +8,12 @@
 
 use pinch64_core::{
     Access, AudioBatch, CartridgeImageError, ControllerState, ExecutionExit, GuestTime,
-    Ipl3BootError, Machine, PhysicalAddress, RunRequest, SoftwareException, VirtualAddress,
+    Ipl3BootError, Machine, PhysicalAddress, RunRequest, SnapshotError, SoftwareException,
+    VirtualAddress,
 };
 use pinch64_host::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeLoadError,
-    CartridgeSession, GameBoyCartridge, Halt, LaunchHardware, RestoreError,
+    CartridgeSession, CartridgeSnapshot, GameBoyCartridge, Halt, LaunchHardware, RestoreError,
 };
 
 #[path = "cartridge/pak_change.rs"]
@@ -665,10 +666,44 @@ fn restoring_a_snapshot_replays_the_same_fields() {
         })
         .collect();
     session.restore(&snapshot).unwrap();
-    for digest in digests {
+    for &digest in &digests {
         assert_eq!(session.run_field(input), CartridgeField::Field);
         assert_eq!(session.machine().state_digest(), digest);
     }
+
+    // Persistent bytes continue the same way in another session.
+    let bytes = snapshot.to_bytes();
+    let mut other = Guest::default().video().poll_controller().boot();
+    let decoded = CartridgeSnapshot::from_bytes(&bytes, &other).unwrap();
+    assert_eq!(decoded.to_bytes(), bytes);
+    other.restore(&decoded).unwrap();
+    for digest in digests {
+        assert_eq!(other.run_field(input), CartridgeField::Field);
+        assert_eq!(other.machine().state_digest(), digest);
+    }
+    let mut padded = bytes.clone();
+    padded.resize(bytes.len() + 100, 0);
+    assert!(CartridgeSnapshot::from_bytes(&padded, &other).is_ok());
+    *padded.last_mut().unwrap() = 1;
+    assert_eq!(
+        CartridgeSnapshot::from_bytes(&padded, &other).err(),
+        Some(RestoreError::State(SnapshotError::InvalidState))
+    );
+    let mut changed = bytes.clone();
+    changed[30] = 1; // the Expansion Pak bit after the 30-byte tag
+    assert_eq!(
+        CartridgeSnapshot::from_bytes(&changed, &other).err(),
+        Some(RestoreError::OtherHardware)
+    );
+    let mut other_image = Guest::default().video().boot();
+    assert_eq!(
+        CartridgeSnapshot::from_bytes(&bytes, &other_image).err(),
+        Some(RestoreError::State(SnapshotError::Incompatible))
+    );
+    assert_eq!(
+        other_image.restore(&snapshot),
+        Err(RestoreError::OtherCartridge)
+    );
 }
 
 /// The PCM `take_audio` returns after each of `fields` fields.
@@ -1267,7 +1302,8 @@ mod rendered {
             guest.data.push((address, words.to_vec()));
         }
 
-        let mut session = guest.idle().boot();
+        let guest = guest.idle();
+        let mut session = guest.boot();
         let renderer = Renderer::new().unwrap();
         eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
         assert!(session.attach_renderer(renderer));
@@ -1852,7 +1888,8 @@ mod rendered {
         let mut guest = Guest::default().video().fill(0x7bdf_7bdf);
         guest.code.push(0x3c08_a440); // t0 = VI
         guest.code.extend(store(0x00, 0x3306));
-        let mut session = guest.idle().boot();
+        let guest = guest.idle();
+        let mut session = guest.boot();
         let renderer = Renderer::new().unwrap();
         eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
         assert!(session.attach_renderer(renderer));
@@ -1889,18 +1926,27 @@ mod rendered {
         }
         assert!(changed, "VI gamma dither varies across fields");
 
+        // In place, and through persistent bytes in a fresh session.
+        let bytes = snapshot.to_bytes();
+        let mut fresh = guest.boot();
+        assert!(fresh.attach_renderer(Renderer::new().unwrap()));
+        fresh
+            .restore(&CartridgeSnapshot::from_bytes(&bytes, &fresh).unwrap())
+            .unwrap();
         session.restore(&snapshot).unwrap();
-        field(&mut session);
-        assert_eq!(session.machine().state_digest(), digest);
-        let actual = session.frame().unwrap();
-        assert_eq!(
-            (actual.width, actual.height),
-            (expected.width, expected.height)
-        );
-        assert!(
-            actual.rgba == expected.rgba,
-            "restored VI gamma dither differs"
-        );
+        for session in [&mut session, &mut fresh] {
+            field(session);
+            assert_eq!(session.machine().state_digest(), digest);
+            let actual = session.frame().unwrap();
+            assert_eq!(
+                (actual.width, actual.height),
+                (expected.width, expected.height)
+            );
+            assert!(
+                actual.rgba == expected.rgba,
+                "restored VI gamma dither differs"
+            );
+        }
     }
 
     #[test]

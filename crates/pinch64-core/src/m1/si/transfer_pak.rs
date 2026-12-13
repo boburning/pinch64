@@ -51,8 +51,9 @@ const POWER_ON: u8 = 0x84;
 const POWER_OFF: u8 = 0xfe;
 const BANK_BYTES: u16 = 0x4000;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct TransferPak {
+    #[serde(with = "super::game_boy::persisted")]
     cartridge: Option<GameBoyCartridge>,
     powered: bool,
     access: bool,
@@ -76,6 +77,16 @@ impl TransferPak {
 
     pub(super) fn cartridge(&self) -> Option<&GameBoyCartridge> {
         self.cartridge.as_ref()
+    }
+
+    /// Supply decoded state's Game Boy ROM from `live`, the restoring
+    /// machine's Pak (see [`GameBoyCartridge::adopt_rom`]).
+    pub(super) fn adopt_rom(&mut self, live: Option<&Self>) -> bool {
+        match (&mut self.cartridge, live.and_then(Self::cartridge)) {
+            (None, _) => true,
+            (Some(saved), Some(live)) => saved.adopt_rom(live),
+            (Some(_), None) => false,
+        }
     }
 
     /// The controller lost or gained power, and with it the Pak.

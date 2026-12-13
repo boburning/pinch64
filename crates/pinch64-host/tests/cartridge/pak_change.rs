@@ -134,15 +134,20 @@ fn a_running_guest_sees_controller_pak_removal_and_rumble_insertion() {
     }
 }
 
+/// A cartridge whose ROM differs from game_boy()'s only in its second bank.
+fn other_rom() -> GameBoyCartridge {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0x1b;
+    rom[0x149] = 2;
+    rom[0x4000] = 1;
+    GameBoyCartridge::new(rom.into(), Some(vec![0x88; 0x2000].into())).unwrap()
+}
+
 #[test]
 fn restore_refuses_another_game_boy_rom_before_replacing_its_save() {
     let guest = Guest::default().video().idle();
     let mut session = guest.boot();
-    let mut rom = vec![0; 0x8000];
-    rom[0x147] = 0x1b;
-    rom[0x149] = 2;
-    rom[0x4000] = 1; // Only the second bank differs from game_boy().
-    let other = GameBoyCartridge::new(rom.into(), Some(vec![0x88; 0x2000].into())).unwrap();
+    let other = other_rom();
     let mount = |cart| Some(Accessory::TransferPak(Some(cart)));
     assert!(session.set_extra_accessory(3, mount(game_boy(0x11))));
     let state = session.snapshot().unwrap();
@@ -160,11 +165,27 @@ fn restore_refuses_another_game_boy_rom_before_replacing_its_save() {
     assert_eq!(session.restore(&state), Err(RestoreError::OtherAccessories));
     assert!(matches!(session.extra_transfer_pak(3), Some(None)));
 
+    // State bytes name the Game Boy ROM by digest and need it mounted.
+    let bytes = state.to_bytes();
+    assert_eq!(
+        CartridgeSnapshot::from_bytes(&bytes, &session).err(),
+        Some(RestoreError::State(SnapshotError::Incompatible))
+    );
+    assert!(session.set_extra_accessory(3, mount(other_rom())));
+    assert_eq!(
+        CartridgeSnapshot::from_bytes(&bytes, &session).err(),
+        Some(RestoreError::State(SnapshotError::Incompatible))
+    );
+
     // The same ROM with changed RAM remains compatible.
     assert!(session.set_extra_accessory(3, mount(game_boy(0x77))));
-    session.restore(&state).unwrap();
+    let decoded = CartridgeSnapshot::from_bytes(&bytes, &session).unwrap();
+    session.restore(&decoded).unwrap();
     assert_eq!(
         game_boy_fill(session.extra_transfer_pak(3)),
         Some(Some(0x11))
     );
+    let digest = session.machine().state_digest();
+    session.restore(&state).unwrap();
+    assert_eq!(session.machine().state_digest(), digest);
 }

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 pub(crate) const LINE_BYTES: usize = 32;
 const LINE_COUNT: usize = 16 * 1024 / LINE_BYTES;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct InstructionLine {
     valid: bool,
     tag: u32,
@@ -14,8 +14,9 @@ pub(crate) struct InstructionLine {
 }
 
 /// VR4300 instruction cache with virtual indices and physical tags.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct InstructionCache {
+    #[serde(with = "crate::snapshot::array")]
     lines: [InstructionLine; LINE_COUNT],
 }
 

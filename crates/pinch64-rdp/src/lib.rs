@@ -245,7 +245,8 @@ impl Drop for Rdram {
     }
 }
 
-/// Scalar rendering state carried across an in-memory rebuild of this backend.
+/// Scalar rendering state carried across a rebuild of this backend, in memory
+/// or through persistent state bytes ([`Self::to_words`]).
 /// RDRAM, hidden RDRAM, TMEM and rendering registers are restored separately.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -253,6 +254,29 @@ pub struct Continuation {
     primitive_index: u32,
     vi_frame_count: u32,
     vi_previous_frame_blank: u32,
+}
+
+impl Continuation {
+    /// The state as words, for persistent snapshots: primitive index, VI
+    /// frame count and whether the previous VI frame was blank.
+    pub fn to_words(self) -> [u32; 3] {
+        [
+            self.primitive_index,
+            self.vi_frame_count,
+            self.vi_previous_frame_blank,
+        ]
+    }
+
+    /// The state from [`Self::to_words`].
+    pub fn from_words(
+        [primitive_index, vi_frame_count, vi_previous_frame_blank]: [u32; 3],
+    ) -> Self {
+        Self {
+            primitive_index,
+            vi_frame_count,
+            vi_previous_frame_blank,
+        }
+    }
 }
 
 /// A Granite context describing a Vulkan device this crate created for a

@@ -39,7 +39,7 @@ const HALT: u8 = 0x40;
 const DAY_CARRY: u8 = 0x80;
 
 /// The running counters of an MBC3 clock.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GameBoyClock {
     /// 0–59 when valid; the register holds six bits.
     pub seconds: u8,
@@ -143,7 +143,7 @@ impl GameBoyClock {
 }
 
 /// The clock inside an MBC3 cartridge with the timer.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Rtc {
     live: GameBoyClock,
     /// The counters as of this guest time.

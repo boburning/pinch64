@@ -19,7 +19,7 @@ const RESET_V_INTR: u16 = 0x100;
 /// Readback VI registers in address order, `VI_CTRL` through `VI_Y_SCALE`.
 pub(crate) const REGISTER_COUNT: usize = 14;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Vi {
     clock_hz: u32,
     control: u32,
@@ -50,7 +50,7 @@ pub(crate) struct Vi {
     field_start: Option<FieldStart>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct FieldStart {
     tick: u64,
     /// A field request stopped for RDP output before reporting this line.
