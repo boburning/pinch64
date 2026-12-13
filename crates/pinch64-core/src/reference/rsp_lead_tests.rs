@@ -114,3 +114,60 @@ fn cpu_reads_of_sp_status_and_pc_see_the_lockstep_rsp() {
         }
     }
 }
+
+/// The CPU idles in a cached `b .` while the RSP starts a DMA into DMEM and
+/// keeps counting. A lead can start when the DMA completes inside the active
+/// idle window; the window must not project those ticks again.
+#[test]
+fn a_lead_started_inside_an_active_idle_window_is_not_projected_again() {
+    for length in [0x1ff, 0x1f7, 0x1ef, 0x1e7, 0x1df, 0xff, 0xf7, 0xef] {
+        let mut microcode = vec![
+            0x340a_0000 | length, // ori t2, zero, length
+            0x4080_0000,          // mtc0 zero, SP_MEM_ADDR
+            0x4080_0800,          // mtc0 zero, SP_DRAM_ADDR
+            0x408a_1000,          // mtc0 t2, SP_RD_LEN
+        ];
+        microcode.extend([0x2508_0001; 24]); // addiu t0, t0, 1
+        let lp = microcode.len() as u32;
+        microcode.extend([
+            0x256b_0001,      // addiu t3, t3, 1
+            0xac0b_0100,      // sw t3, 0x100(zero)
+            0x0800_0000 | lp, // j loop
+            0,
+        ]);
+        let program: Vec<u8> = [IDLE_BRANCH, 0]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &program).unwrap();
+        machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+        let mut rsp = Rsp::default();
+        rsp.enable_cpu_clock();
+        for (index, word) in microcode.into_iter().enumerate() {
+            assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+        }
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 5));
+        machine.rsp = Some(rsp);
+        let start = machine.snapshot();
+        for budget in [50, 400, 3000, 5000] {
+            let mut candidate = Machine::new(ENTRY);
+            candidate.restore(&start);
+            let mut control = Machine::new(ENTRY);
+            control.restore(&start);
+            for _ in 0..2 {
+                let request = RunRequest {
+                    stop_at: None,
+                    instruction_budget: budget,
+                    event_at: None,
+                };
+                let expected = control.run_integer_ir(request).run;
+                assert_eq!(candidate.run(request), expected, "length {length:#x}");
+                assert_eq!(
+                    candidate.state_digest(),
+                    control.state_digest(),
+                    "length {length:#x} budget {budget}"
+                );
+            }
+        }
+    }
+}

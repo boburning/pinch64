@@ -5,10 +5,21 @@ use crate::PhysicalAddress;
 const BANK_BYTES: usize = 0x1000;
 
 /// The two SP local-memory banks in guest byte order, with DMEM first.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct SpLocalMemory(
     #[serde(with = "crate::snapshot::bytes")] Box<[u8; 2 * BANK_BYTES]>,
 );
+
+impl Clone for SpLocalMemory {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    // Copy into the existing banks instead of allocating new ones.
+    fn clone_from(&mut self, source: &Self) {
+        self.0.copy_from_slice(source.0.as_slice());
+    }
+}
 
 impl Default for SpLocalMemory {
     fn default() -> Self {

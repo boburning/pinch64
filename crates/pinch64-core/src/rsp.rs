@@ -88,7 +88,7 @@ struct UnsupportedInstruction {
     word: u32,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Rsp {
     memory: SpLocalMemory,
     dma: SpDma,
@@ -112,6 +112,55 @@ pub(crate) struct Rsp {
     /// the next run, which retries the move first, and no request ends with
     /// it set except at that stop.
     publication_owed: bool,
+}
+
+// `clone_from` reuses the local memory allocation, so the reference
+// engine can save an RSP at the start of every lead without allocating.
+impl Clone for Rsp {
+    fn clone(&self) -> Self {
+        let mut clone = Self::default();
+        clone.clone_from(self);
+        clone
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            memory,
+            dma,
+            clock,
+            pc,
+            resume_pc,
+            taken_slot,
+            pipeline,
+            registers,
+            vector,
+            halted,
+            broke,
+            interrupt_on_break,
+            single_step,
+            interrupt_pending,
+            signals,
+            semaphore,
+            publication_owed,
+        } = source;
+        self.memory.clone_from(memory);
+        self.vector.clone_from(vector);
+        self.dma = *dma;
+        self.clock = *clock;
+        self.pc = *pc;
+        self.resume_pc = *resume_pc;
+        self.taken_slot = *taken_slot;
+        self.pipeline.clone_from(pipeline);
+        self.registers = *registers;
+        self.halted = *halted;
+        self.broke = *broke;
+        self.interrupt_on_break = *interrupt_on_break;
+        self.single_step = *single_step;
+        self.interrupt_pending = *interrupt_pending;
+        self.signals = *signals;
+        self.semaphore = *semaphore;
+        self.publication_owed = *publication_owed;
+    }
 }
 
 impl Default for Rsp {

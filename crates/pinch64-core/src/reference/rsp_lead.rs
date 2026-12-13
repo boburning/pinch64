@@ -9,11 +9,15 @@
 //! external RSP operation, those ticks change only SP local memory and RSP
 //! state, so nothing else in the machine depends on them.
 //!
-//! The CPU can observe that state only through SP memory, the SP and DPC
-//! registers, or the end of the request. Before each, the RSP returns to its
-//! state at the lead's start and replays exactly to the CPU's time, so every
-//! observation matches clocking one tick at a time. Paths that pass several
-//! CPU ticks at once leave covered ticks unclocked.
+//! The CPU can observe or change that state only through SP memory, the SP
+//! registers, DPC register writes (an XBUS fetch reads DMEM), or the end of
+//! the request. Before each, the RSP returns to its state at the lead's start
+//! and replays exactly to the CPU's time, so every observation matches
+//! clocking one tick at a time. Paths that pass several CPU ticks at once
+//! (stall skips, active idle windows) must not clock ticks a lead covers.
+//!
+//! The lead's length and back-off are host scheduling state. They change how
+//! much work is replayed, never a guest result.
 
 use crate::{GuestTime, PhysicalAddress, machine::Machine, rsp::Rsp};
 
@@ -24,6 +28,11 @@ const MIN_TICKS: u64 = 24;
 /// A lead shorter than this waits as long again before the next attempt,
 /// so frequent COP0 issues do not copy the RSP for a few ticks each.
 const SHORT_TICKS: u64 = 16;
+/// A CPU observation this soon after a lead started backs leads off, from
+/// the first to the last of these ticks, doubling while the CPU keeps
+/// polling. Lockstep costs no more than before leads existed.
+const POLL_TICKS: u64 = 48;
+const BACKOFF_TICKS: [u64; 2] = [64, 4096];
 
 #[derive(Default)]
 pub(crate) struct RspLead {
@@ -41,6 +50,8 @@ pub(crate) struct RspLead {
     observed: bool,
     /// No lead starts before this tick.
     retry_at: u64,
+    /// The current back-off after polling observations, or zero.
+    backoff: u64,
 }
 
 impl RspLead {
@@ -101,10 +112,12 @@ impl Machine {
         // A lead that ended unobserved lets the next one grow.
         if !lead.observed {
             lead.window = (2 * lead.window).min(MAX_TICKS);
+            lead.backoff = 0;
         }
         lead.observed = false;
         // The due tick is the first of the lead.
         let origin_time = now - 1;
+        debug_assert!(now != 0, "the first RSP tick follows a CPU tick");
         let window = lead.window.min(lead.limit.saturating_sub(origin_time));
         match &mut lead.origin {
             Some(origin) => (**origin).clone_from(rsp),
@@ -126,17 +139,20 @@ impl Machine {
     }
 
     /// Before the CPU accesses `physical`, bring a leading RSP back to the
-    /// CPU's time if the access can observe or change it.
+    /// CPU's time if the access can observe or change it: SP local memory,
+    /// the SP registers and SP_PC/IBIST, and DPC register writes.
     #[inline]
-    pub(super) fn catch_up_rsp_lead_before(&mut self, physical: PhysicalAddress) {
-        // SP local memory, SP registers, SP_PC/IBIST and DPC registers.
-        if (0x0400_0000..0x0420_0000).contains(&physical.0) {
-            self.catch_up_rsp_lead();
+    pub(super) fn catch_up_rsp_lead_before(&mut self, physical: PhysicalAddress, write: bool) {
+        let end = if write { 0x0420_0000 } else { 0x0410_0000 };
+        if (0x0400_0000..end).contains(&physical.0) && self.rsp_lead.through.is_some() {
+            self.catch_up_rsp_lead(true);
         }
     }
 
     /// Return a leading RSP to the state it has after the CPU's current tick.
-    pub(super) fn catch_up_rsp_lead(&mut self) {
+    /// `polled` marks an observation by a CPU access rather than the end of
+    /// the request.
+    pub(super) fn catch_up_rsp_lead(&mut self, polled: bool) {
         let now = self.cpu.time.ticks();
         let lead = &mut self.rsp_lead;
         let Some(through) = lead.through.take() else {
@@ -151,14 +167,17 @@ impl Machine {
         // Keep later leads near the distance the CPU allowed this one, so a
         // polling CPU replays little.
         lead.window = (2 * span).clamp(MIN_TICKS, MAX_TICKS);
+        if polled && span < POLL_TICKS {
+            lead.backoff = (2 * lead.backoff).clamp(BACKOFF_TICKS[0], BACKOFF_TICKS[1]);
+            lead.retry_at = now + lead.backoff;
+        }
         let rsp = self.rsp.as_mut().expect("a leading RSP");
         rsp.clone_from(origin);
-        if span != 0 {
-            let (ticks, exit) = rsp.run_local_clocks(GuestTime::from_ticks(lead.origin_time), span);
-            debug_assert!(
-                ticks == span && exit.is_none(),
-                "a replayed lead stops where the original passed"
-            );
-        }
+        // The lead clocked at least the tick after its origin.
+        let (ticks, exit) = rsp.run_local_clocks(GuestTime::from_ticks(lead.origin_time), span);
+        debug_assert!(
+            ticks == span && exit.is_none(),
+            "a replayed lead stops where the original passed"
+        );
     }
 }

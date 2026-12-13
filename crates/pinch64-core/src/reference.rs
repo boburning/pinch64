@@ -273,7 +273,7 @@ impl Machine {
                 break exit;
             }
         };
-        self.catch_up_rsp_lead();
+        self.catch_up_rsp_lead(false);
         self.rsp_lead.close();
         // Other entry points do not check deferred output.
         self.rdp_defer_active = false;
@@ -774,6 +774,7 @@ impl Machine {
             // The RSP already clocked these ticks.
             ticks = ticks.min(self.rsp_lead.through() - now.ticks());
         } else if local_rsp {
+            debug_assert!(!self.rsp_lead.ahead_of(now));
             let rsp = self.rsp.as_mut().expect("checked a local RSP");
             (ticks, exit) = rsp.run_local_clocks(now, ticks);
             if ticks == 0 {
@@ -1004,7 +1005,8 @@ impl Machine {
         self.idle_hint = true;
         self.stall_accrued = 0;
         // A leading RSP has clocked part of the window already; its ticks
-        // pass one CPU tick at a time below.
+        // pass one CPU tick at a time below. A lead can also start inside
+        // the window, which `project_idle_rsp_clocks` checks.
         let project_local = !self.rsp_lead.ahead_of(now)
             && self
                 .rsp
@@ -1057,6 +1059,10 @@ impl Machine {
         elapsed: u64,
         delay_slot: DelaySlot,
     ) -> (u64, Option<ExecutionExit>) {
+        // A lead that started inside this window already clocked its ticks.
+        if self.rsp_lead.ahead_of(self.cpu.time) {
+            return (0, None);
+        }
         let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.local_clock_ready()) else {
             return (0, None);
         };
@@ -2410,7 +2416,7 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Result<u32, ExecutionExit> {
-        self.catch_up_rsp_lead_before(physical);
+        self.catch_up_rsp_lead_before(physical, false);
         let layout = self.rdram_map();
         if let Some(range) = layout.range(physical, 4) {
             if self.mi_repeat_active() || self.mi_upper_active() {
@@ -2567,7 +2573,7 @@ impl Machine {
         physical: PhysicalAddress,
         value: u32,
     ) -> Result<(), ExecutionExit> {
-        self.catch_up_rsp_lead_before(physical);
+        self.catch_up_rsp_lead_before(physical, true);
         let access = Access::Store;
         if self.rdp_output_deferred() {
             self.publish_before_register_write(physical, value)?;
