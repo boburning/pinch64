@@ -1856,9 +1856,8 @@ fn native_field_start_survives_a_same_tick_rsp_submission() {
     check_field_submission(|machine, budget| machine.run_native_to_vi_field(budget, &mut engine));
 }
 
-fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunReport>) {
+fn boot_field_submission(horizontal: u32, countdown: u16) -> Machine {
     const SEGMENT: u64 = 0xffff_ffff_8000_2400;
-    const RUN_BUDGET: u64 = 2_000_000;
     // The CPU-clocked RSP submits after the VI has advanced for that tick.
     let rsp = [
         0x3401_0002, // ori r1, zero, SET_XBUS
@@ -1894,7 +1893,7 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
         0xad60_0000, // SP_PC = 0
         0x340c_020d,
         0xad0c_0018, // VI_V_SYNC
-        0x340c_0c11,
+        0x340c_0000 | horizontal,
         0xad0c_001c, // VI_H_SYNC
         0xad0c_0020, // VI_H_SYNC_LEAP, low selected lane
         0x3c0c_0025,
@@ -1904,18 +1903,14 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
         0xad0c_0000, // VI_CTRL
     ]);
     let after_activation = VirtualAddress(SEGMENT + 4 * payload.len() as u64);
-    // With IPL3 annul clocks, a 3094-clock leap lands the field on a
-    // tick without RSP issue. A 3089-clock leap puts it at 4,037,249.
-    // Each countdown step costs two clocks. Adding 105 steps moves
-    // DPC_END from 4,037,039 to that tick without shifting RSP phase.
     payload.extend([
-        0x340d_c831, // ori t5, zero, 51,249
-        0,           // one extra tick between two-tick countdown lengths
-        0x15a0_ffff, // delay: bne t5, zero, delay
-        0x25ad_ffff, // addiu t5, t5, -1 (delay slot)
-        0x340c_0005, // CLR_HALT | CLR_BROKE
-        0xad4c_0010, // release the RSP
-        0x1000_ffff, // idle: beq zero, zero, idle
+        0x340d_0000 | u32::from(countdown), // ori t5, zero, countdown
+        0,                                  // one extra tick between two-tick countdown lengths
+        0x15a0_ffff,                        // delay: bne t5, zero, delay
+        0x25ad_ffff,                        // addiu t5, t5, -1 (delay slot)
+        0x340c_0005,                        // CLR_HALT | CLR_BROKE
+        0xad4c_0010,                        // release the RSP
+        0x1000_ffff,                        // idle: beq zero, zero, idle
         0,
     ]);
     let mut rom = production_ipl3_rom(&payload);
@@ -1927,28 +1922,53 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
         machine
             .run(RunRequest {
                 stop_at: Some(after_activation),
-                instruction_budget: RUN_BUDGET,
+                instruction_budget: 2_000_000,
                 event_at: None,
             })
             .exit,
         ExecutionExit::ReachedPc
     );
-    // The blank VI checks every 0x800 video clocks. Line 1 uses the
-    // 3089-clock leap. All other lines last 3090 clocks.
+    machine
+}
+
+fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunReport>) {
+    const RUN_BUDGET: u64 = 2_000_000;
+    // Sample only the boot phase. The payload length and instruction
+    // addresses stay fixed, so changing two immediates must leave the
+    // VI activation time unchanged. No RSP result enters the calculation.
+    let activated = boot_field_submission(3093, 0).observe_cpu().time.ticks();
     let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
-    let activated = machine.observe_cpu().time.ticks();
     let first_line = (1..)
         .map(|step| step * 0x800)
         .find(|&clocks| ticks(clocks) >= activated)
         .unwrap();
-    let field_clocks = first_line + 3089 + 16 * 3090;
+
+    // VI_CTRL owes 38 clocks. Six instructions through CLR_HALT,
+    // including the final branch and slot, and one 48-clock I-cache
+    // fill put release at activation + 92 + twice the countdown.
+    // Starting at phase 0, six RSP issues and two interlocks finish at
+    // +11 (issue offsets 0, 2, 3, 5, 6, 8, 9, 11).
+    let earliest_release = activated + 38 + 6 + 48;
+    // Line 1 takes the leap value, other lines take H_SYNC + 1.
+    let field = |h: u64| first_line + h + 16 * (h + 1);
+    let horizontal = (3060..=3120)
+        .find(|&h| {
+            let release = ticks(field(h)) - 11;
+            release.is_multiple_of(3) && (release - earliest_release).is_multiple_of(2)
+        })
+        .expect("a line length aligning VI and RSP issue");
+    let field_clocks = field(horizontal);
     let first_field = GuestTime::from_ticks(ticks(field_clocks));
+    let countdown = (first_field.ticks() - 11 - earliest_release) / 2;
+    let mut machine = boot_field_submission(horizontal as u32, u16::try_from(countdown).unwrap());
+    assert_eq!(machine.observe_cpu().time.ticks(), activated);
     assert_ne!(
         first_field.ticks() % 3,
         1,
         "RSP must issue at the field tick"
     );
-    let second_field = GuestTime::from_ticks(ticks(field_clocks + 3089 + 262 * 3090));
+    let second_field =
+        GuestTime::from_ticks(ticks(field_clocks + horizontal + 262 * (horizontal + 1)));
 
     let held = run(&mut machine, RUN_BUDGET).unwrap();
     assert_eq!(held.exit, ExecutionExit::RdpOutputPending);
