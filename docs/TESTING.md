@@ -1006,7 +1006,9 @@ restart. Only the writeback form should change RDRAM.
 
 For a forward byte copy with an unsigned byte load, advancing source,
 byte store, register update and ordinary backedge advancing the destination
-in its slot, check both live cache hits. Stop each run at the first line
+in its slot, check both live cache hits. Also check the register update
+before the store, including a transformation of the loaded byte. Neither
+pointer may be the target of this update. Stop each run at the first line
 boundary on either pointer. Check overlapping copies in issue order, including
 a load that consumes an earlier store, and verify misses or watchpoints
 return to ordinary execution before the load. Headless reports generated
