@@ -179,6 +179,8 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("low_after_pull"), qint64(audio.pulls.lowAfterPull)},
             {QStringLiteral("short_pulls"), qint64(audio.pulls.shortPulls)},
             {QStringLiteral("missing_frames"), qint64(audio.pulls.missingFrames)},
+            {QStringLiteral("failed_writes"), qint64(audio.pulls.failedWrites)},
+            {QStringLiteral("failed_write_frames"), qint64(audio.pulls.failedWriteFrames)},
             {QStringLiteral("low_at_step_start"), qint64(audio.lowAtStepStart)},
         });
         const auto &pacing = m_view.pacingHealth;

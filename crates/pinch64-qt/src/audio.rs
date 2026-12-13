@@ -94,7 +94,7 @@ impl AudioBuffer {
     }
 }
 
-/// Positive SDL requests while the producer is feeding a continuous interval.
+/// Active-interval demand and session-wide SDL submission failures.
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct PullHealth {
@@ -102,6 +102,8 @@ struct PullHealth {
     low_after_pull: u64,
     short_pulls: u64,
     missing_frames: u64,
+    failed_writes: u64,
+    failed_write_frames: u64,
 }
 
 /// Session totals measured by the producer, before SDL device conversion.
@@ -220,6 +222,9 @@ impl AudioCallback<i16> for Playback {
             .pull(&mut queue, requested_frames, &mut self.output);
         // SDL fills the remainder with silence if the producer is late.
         if !self.output.is_empty() && stream.put_data_i16(self.output.as_flattened()).is_err() {
+            // A final pull can drain queued PCM after the guest goes silent.
+            queue.pulls.failed_writes += 1;
+            queue.pulls.failed_write_frames += self.output.len() as u64;
             self.buffer.available.store(false, Ordering::Relaxed);
         }
     }
