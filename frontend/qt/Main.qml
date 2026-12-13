@@ -1161,9 +1161,18 @@ ApplicationWindow {
     readonly property string cardSetup: {
         const port = player.missingSaveCard
         if (!port) return ""
-        if (player.presence[port - 1] === PlayerModel.Empty)
-            return qsTr("To save, connect controller %1 for the next launch in Controllers and give it a formatted Controller Pak.").arg(port)
-        return qsTr("To save, use Paks to insert a separate formatted card on controller %1. To make a new card, end the session and choose Game setup → Create card.").arg(port)
+        const index = port - 1
+        if (player.presence[index] === PlayerModel.Empty) {
+            if (controllerDialog.unavailable || (player.sessionPorts & (1 << index)))
+                return qsTr("End the session and set controller %1 to Connected in Game setup on Home. Reopen with a dedicated card.").arg(port)
+            return qsTr("Set controller %1 to Connected in Controllers for the next launch. Reopen with a dedicated card.").arg(port)
+        }
+        const pak = player.installedPaks[index]
+        if (pak === PlayerModel.ControllerPak)
+            return qsTr("Controller %1 has a blank card. Use a dedicated card. If saving fails, see Paks to swap in a formatted card.").arg(port)
+        if (pak === PlayerModel.RumblePak)
+            return qsTr("Follow the swap steps in Paks to use a dedicated card on controller %1.").arg(port)
+        return qsTr("Use Paks to insert a dedicated card on controller %1. To make one, choose Game setup → Create card on Home.").arg(port)
     }
 
     readonly property string memoryWarning: player.expansionConflict
@@ -1172,14 +1181,23 @@ ApplicationWindow {
     footer: Label {
         objectName: "playStatus"
         visible: !window.home && !window.paused
-                 && (!window.fullscreen || saveWarning.length > 0 || window.primaryMissing || window.player.expansionConflict || window.player.missingSaveCard > 0)
+                 && (!window.fullscreen || status.length > 0)
         topPadding: 5
         bottomPadding: 5
         leftPadding: window.inset
         rightPadding: window.inset
-        readonly property string saveWarning: player.saveConflict
+        readonly property string saveWarning: window.player.saveConflict
             ? qsTr("Progress changed outside Pinch64. Pause for recovery steps.")
-            : player.saveBlocked ? qsTr("Saving needs attention. Pause for recovery steps.") : ""
+            : window.player.saveBlocked ? qsTr("Saving needs attention. Pause for recovery steps.") : ""
+        readonly property string status: window.primaryMissing
+            ? (saveWarning ? saveWarning + " " : "") + window.reconnectHint + " " + qsTr("Press Esc for Controllers.")
+            : saveWarning ? saveWarning
+            : window.memoryWarning ? window.memoryWarning
+            : !window.fullscreen && window.player.audioUnavailable ? qsTr("Audio output is unavailable.")
+            : !window.fullscreen && window.player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
+            : window.player.missingSaveCard
+                ? qsTr("Saving needs a Controller Pak on controller %1. Pause for setup.").arg(window.player.missingSaveCard)
+            : ""
         // Fullscreen visibility and the warning can change in the same update.
         // Let the bindings settle and leave paused recovery to the dialog.
         onSaveWarningChanged: if (saveWarning) Qt.callLater(announceSaveWarning)
@@ -1187,17 +1205,10 @@ ApplicationWindow {
             if (visible && window.player.phase === PlayerModel.Playing && saveWarning)
                 Accessible.announce(saveWarning, Accessible.Polite)
         }
-        text: window.primaryMissing
-            ? (saveWarning ? saveWarning + " " : "") + window.reconnectHint + " " + qsTr("Press Esc for Controllers.")
-            : saveWarning ? saveWarning
-            : window.memoryWarning ? window.memoryWarning
-            : player.audioUnavailable ? qsTr("Audio output is unavailable.")
-            : player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
-            : player.missingSaveCard ? qsTr("Saving needs a Controller Pak on controller %1. Pause for setup.").arg(player.missingSaveCard)
-            : player.controllerPauseAvailable
-                ? qsTr("Esc or controller Back to pause · F11 for fullscreen")
-                : qsTr("Esc to pause · F11 for fullscreen")
-        color: player.saveBlocked ? Theme.error : Theme.secondary
+        text: status || (window.player.controllerPauseAvailable
+            ? qsTr("Esc or controller Back to pause · F11 for fullscreen")
+            : qsTr("Esc to pause · F11 for fullscreen"))
+        color: window.player.saveBlocked ? Theme.error : Theme.secondary
         wrapMode: Text.WordWrap
         background: Rectangle { color: Theme.header }
     }

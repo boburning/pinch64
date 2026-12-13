@@ -494,8 +494,8 @@ struct Output {
 }
 
 impl Output {
-    // One-based port for the first unmet save recommendation. Card format
-    // is only current while paused. Never infer it from a past inspection.
+    // One-based port for a missing recommended save card. Blank cards are
+    // identifiable while paused. Unknown space may be a guest update.
     fn missing_save_card(&self, recommendations: [pinch64_host::AutoPak; gamepad::PORTS]) -> u32 {
         if !matches!(self.phase, Phase::Playing | Phase::Paused) {
             return 0;
@@ -506,7 +506,7 @@ impl Output {
             .find_map(|(port, recommendation)| {
                 let missing = self.installed_paks[port] != PakChoice::Controller
                     || (self.phase == Phase::Paused
-                        && !matches!(self.space[port], Some(PakSpace::Formatted { .. })));
+                        && matches!(self.space[port], Some(PakSpace::Blank)));
                 (*recommendation == pinch64_host::AutoPak::ControllerSave && missing)
                     .then_some(port as u32 + 1)
             })
@@ -2278,6 +2278,10 @@ mod tests {
         assert_eq!(output.missing_save_card(recommendations), 0);
         output.phase = Phase::Paused;
         assert_eq!(output.missing_save_card(recommendations), 1);
+        output.space[0] = Some(PakSpace::Unknown);
+        assert_eq!(output.missing_save_card(recommendations), 0);
+        output.space[0] = None;
+        assert_eq!(output.missing_save_card(recommendations), 0);
         output.space[0] = Some(PakSpace::Formatted {
             free_pages: 123,
             free_notes: 16,

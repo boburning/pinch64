@@ -452,14 +452,20 @@ its motor and the gamepad supports vibration. Pause, focus loss and End
 session stop vibration. The virtual Controller Pak is shared across games within the
 profile and has one writer at a time.
 
-For [Free64Doom v0.23](../../docs/HARDWARE_RESEARCH.md#free64doom-v023),
-saving needs a formatted Controller Pak on controller 1. Auto leaves the
-slot empty because profile cards can hold another game's progress. During
-play, the status line points out a missing card. Pause also checks the
-inserted card's format and shows setup steps when needed. Use a separate
-card. Saving can replace the first note whose name begins with `FREEDOOM`,
-including longer names. A recognized format does not guarantee free space
-or a valid save.
+Free64Doom v0.23 saves to a Controller Pak on controller 1. Auto leaves the
+slot empty. Use a card dedicated to this game. At startup, the game can
+format cards it considers invalid, including cards that already contain
+data. Saving can also replace the first note whose name begins with
+`FREEDOOM`, including longer names.
+[Startup code](https://github.com/RetroGamer02/free64doom/blob/v0.23/src/i_main.c#L64-L79) · [Save observations](../../docs/HARDWARE_RESEARCH.md#free64doom-v023)
+
+On Home, use **Game setup → Create card** for a new formatted card. If
+controller 1 is Empty, set it to Connected in Game setup. Choose
+**Open paused…**, then **Paks…**. Remove any Pak from controller 1 and insert
+the dedicated card before resuming. If you insert a blank card after startup
+and saving fails, follow the swap steps in Paks to use a dedicated formatted
+card. The status line points out a missing card during play. Pause shows
+setup steps for a missing or blank card.
 
 For a game that expects an initialized card, choose **Game setup → Create card**
 before opening it. The player shows the number of the new, formatted card.
