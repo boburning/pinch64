@@ -72,7 +72,17 @@ fn main() {
     code.push(0x0000_8025); // or s0, zero, zero. The initial fill was already submitted.
     code.push(0x0000_8825); // or s1, zero, zero. No previous B press.
     code.push(0x0000_9025); // or s2, zero, zero. No previous Z press.
+    // Poll at VI line 32 each field, leaving SI idle at the presentation
+    // boundary where the paused workflow needs to change Controller Paks.
+    // Even the poll alone takes longer than one scanline.
     let read = code.len();
+    code.extend([
+        0x3c08_a440, // lui t0, VI
+        0x8d09_0010, // lw t1, VI_CURRENT(t0)
+        0x3929_0040, // xori t1, t1, 64 (half-lines)
+        0x1520_fffd, // bnez t1, wait for line 32
+        0,
+    ]);
     code.extend(pif_exchange(POLL, REPLY));
     code.push(0x3c0c_a000); // lui t4, uncached RDRAM
     code.push(0x918d_0000 | (REPLY + 3)); // lbu t5, PIF controller reply
