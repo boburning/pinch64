@@ -3361,6 +3361,69 @@ fn the_core_offers_a_controller_and_none_in_each_port() {
 }
 
 #[test]
+fn input_handoff_takes_effect_during_poll_and_between_reads() {
+    static FIRST_READS: Mutex<usize> = Mutex::new(0);
+    unsafe extern "C" fn start_poll() {
+        // SAFETY: replace the reader on every poll, including the first.
+        unsafe {
+            poll();
+            retro_set_input_state(Some(first_read));
+        }
+    }
+    unsafe extern "C" fn first_read(
+        port: c_uint,
+        device: c_uint,
+        index: c_uint,
+        id: c_uint,
+    ) -> i16 {
+        *FIRST_READS.lock().unwrap() += 1;
+        // SAFETY: delegate this query and leave all subsequent reads to the new driver.
+        unsafe {
+            retro_set_input_state(Some(input));
+            input(port, device, index, id)
+        }
+    }
+
+    let mut core = Core::load(&port_poller()).unwrap();
+    *HELD.lock().unwrap() = [1 << JOYPAD_START; 4];
+    // SAFETY: the frontend initially supplies its reader only from the poll.
+    unsafe {
+        retro_set_input_state(None);
+        retro_set_input_poll(Some(start_poll));
+    }
+    core.run(RUNS);
+    let polls = *INPUT_POLLS.lock().unwrap();
+    let first_reads = *FIRST_READS.lock().unwrap();
+    assert_eq!(polls, RUNS);
+    assert_eq!(first_reads, polls);
+    // The guest recorded Start on all four controllers.
+    for port in polled(&mut core).as_chunks::<8>().0 {
+        assert_eq!(&port[4..], [0x10, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn input_handoff_to_no_reader_leaves_connected_pads_neutral() {
+    static READS: Mutex<usize> = Mutex::new(0);
+    unsafe extern "C" fn withdraw(_: c_uint, _: c_uint, _: c_uint, _: c_uint) -> i16 {
+        *READS.lock().unwrap() += 1;
+        // SAFETY: the reader retires itself during the very first query.
+        unsafe { retro_set_input_state(None) };
+        0
+    }
+    let mut core = Core::load(&port_poller()).unwrap();
+    // SAFETY: content is loaded and the frontend owns this registration.
+    unsafe { retro_set_input_state(Some(withdraw)) };
+    core.run(RUNS);
+    let reads = *READS.lock().unwrap();
+    assert_eq!(reads, 1);
+    for port in polled(&mut core).as_chunks::<8>().0 {
+        // No missing-device bit and no button or stick activity.
+        assert_eq!(&port[2..], [4, 1, 0, 0, 0, 0]);
+    }
+}
+
+#[test]
 fn each_connected_port_reads_its_own_frontend_pad() {
     let mut core = Core::load_with(&port_poller(), || {
         *HELD.lock().unwrap() = [
@@ -3583,6 +3646,77 @@ fn cartridge_vi_cadence_refusal_restores_timing_without_retrying() {
     core.run(10);
     assert!(take_av_announcements().is_empty());
     assert_eq!(core.av_info(), nominal);
+}
+
+#[test]
+fn environment_handoff_during_poll_precedes_the_audio_rate_proposal() {
+    unsafe extern "C" fn withdraw() {
+        // SAFETY: the frontend retires its environment before the guest runs.
+        unsafe { retro_set_environment(None) };
+    }
+    let program = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
+    let core = Core::load(program).unwrap();
+    // SAFETY: content is loaded and the callback has the poll signature.
+    unsafe { retro_set_input_poll(Some(withdraw)) };
+    core.run(1);
+    assert!(!AUDIO.lock().unwrap().is_empty());
+    assert!(take_av_announcements().is_empty());
+    assert_eq!(FRAMES.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn partial_audio_handoff_delivers_the_remaining_pcm_and_video_to_the_new_drivers() {
+    static OFFERED: Mutex<usize> = Mutex::new(0);
+    unsafe extern "C" fn prefix(data: *const i16, frames: usize) -> usize {
+        *OFFERED.lock().unwrap() = frames;
+        // SAFETY: consume up to the first polarity change, then replace both drivers.
+        unsafe {
+            let taken = audio(data, frames.min(32));
+            retro_set_audio_sample_batch(Some(audio));
+            retro_set_video_refresh(Some(video));
+            taken
+        }
+    }
+    let program = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
+    let core = Core::load(program).unwrap();
+    *RESTARTED_FRAMES.lock().unwrap() = 0;
+    // SAFETY: the first rate announcement installs restarted_video, then
+    // the audio callback replaces it again before the first frame.
+    unsafe { retro_set_audio_sample_batch(Some(prefix)) };
+    core.run(1);
+    assert_eq!(take_av_announcements().len(), 1);
+    let batches = AUDIO_BATCHES.lock().unwrap().clone();
+    let pcm = AUDIO.lock().unwrap().clone();
+    let offered = *OFFERED.lock().unwrap();
+    assert!(offered > 64);
+    assert_eq!(batches, [32, offered - 32]);
+    assert_eq!(pcm.len(), offered);
+    // See the M1 diagnostic's square wave and channel order.
+    for (i, pair) in pcm.iter().enumerate() {
+        let sign = if i % 64 < 32 { 1 } else { -1 };
+        assert_eq!(*pair, [sign * 4096, sign * 2048]);
+    }
+    let retired = *RESTARTED_FRAMES.lock().unwrap();
+    assert_eq!(retired, 0);
+    assert_eq!(FRAMES.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn partial_audio_handoff_can_withdraw_delivery_immediately() {
+    unsafe extern "C" fn withdraw(data: *const i16, frames: usize) -> usize {
+        // SAFETY: take one stereo pair, then withdraw without another batch.
+        unsafe {
+            retro_set_audio_sample_batch(None);
+            audio(data, frames.min(1))
+        }
+    }
+    let program = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
+    let core = Core::load(program).unwrap();
+    // SAFETY: the frontend supplies a valid batch callback.
+    unsafe { retro_set_audio_sample_batch(Some(withdraw)) };
+    core.run(2);
+    let frames = AUDIO.lock().unwrap().len();
+    assert_eq!(frames, 1);
 }
 
 #[test]

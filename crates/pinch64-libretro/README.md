@@ -169,6 +169,14 @@ Frontends call back into the core from inside callbacks. RetroArch 1.18 calls
 callback runs. A test drives the fixture through a fake frontend that re-enters
 the core this way, and it times out if a lock is held.
 
+During a run, each input read, environment command, audio submission and
+video refresh uses the callback registered at that point. A poll can
+install a new input reader. If a driver accepts only part of a stereo
+batch and replaces itself, its successor receives the remaining pairs
+in order. Withdrawing the audio callback or returning zero ends delivery
+for that field. Even Vulkan's `set_image` can replace the video callback
+before the core signals the frame.
+
 Each `retro_set_environment` call supersedes pending option, controller and
 subsystem registrations, even when it installs the same function again.
 If the callback changes during the Vulkan support query, the core keeps

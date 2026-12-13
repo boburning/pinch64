@@ -35,7 +35,7 @@ use pinch64_host::{
     FrontendContext, FrontendNegotiation, QueueLock, RdpDevice, RetainedImage, ScanoutImage,
 };
 
-use crate::frontend::EnvironmentRegistration;
+use crate::frontend::{EnvironmentRegistration, video_refresh};
 use crate::sys;
 use crate::sys_vulkan as vk;
 
@@ -229,7 +229,7 @@ pub(crate) struct Shown {
 }
 
 /// Pass `shown` to the frontend as this run's frame.
-pub(crate) fn show(video: sys::retro_video_refresh_t, shown: &Shown) {
+pub(crate) fn show(shown: &Shown) {
     // SAFETY: the interface is the frontend's, valid until context_destroy;
     // no frontend callback, and so no context_destroy, runs between
     // `hardware_frame` copying this out and this call. The image description lives in the
@@ -245,7 +245,8 @@ pub(crate) fn show(video: sys::retro_video_refresh_t, shown: &Shown) {
                 QUEUE_FAMILY_IGNORED,
             );
         }
-        if let Some(video) = video {
+        // set_image itself can change the frontend's refresh function.
+        if let Some(video) = video_refresh() {
             video(
                 HW_FRAME_BUFFER_VALID,
                 c_uint::from(shown.width),
@@ -339,8 +340,8 @@ pub(crate) fn request() -> bool {
 }
 
 /// Pass no new frame: before the first image, or without a device to show one.
-pub(crate) fn show_nothing(video: sys::retro_video_refresh_t, (width, height): (u16, u16)) {
-    if let Some(video) = video {
+pub(crate) fn show_nothing((width, height): (u16, u16)) {
+    if let Some(video) = video_refresh() {
         // SAFETY: a null frame is a dupe; with a hardware context the frontend
         // shows its last hardware frame, if any, and no memory is read.
         unsafe {

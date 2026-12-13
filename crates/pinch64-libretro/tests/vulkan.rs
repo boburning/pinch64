@@ -932,6 +932,38 @@ fn a_hardware_context_without_a_device_sends_only_dupes() {
 }
 
 #[test]
+fn video_handoff_inside_set_image_retires_the_refresh_callback() {
+    static BEFORE_WITHDRAWAL: Mutex<Option<usize>> = Mutex::new(None);
+    unsafe extern "C" fn withdraw(
+        handle: *mut c_void,
+        image: *const VulkanImage,
+        count: u32,
+        semaphores: *const u64,
+        family: u32,
+    ) {
+        BEFORE_WITHDRAWAL
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| frontend().frames.len());
+        // SAFETY: forward the live image, then withdraw video before returning.
+        unsafe {
+            set_image(handle, image, count, semaphores, family);
+            retro_set_video_refresh(None);
+        }
+    }
+    let core = Core::load(Some(1), true);
+    let mut instance = Instance::new();
+    instance.negotiate();
+    frontend().interface.as_mut().unwrap().set_image = Some(withdraw);
+    context_reset();
+    let frames = core.run(4);
+    instance.destroy_context();
+    let before = BEFORE_WITHDRAWAL.lock().unwrap().take().expect("set_image");
+    // Dupes may precede the first image. No callback at all is valid after withdrawal.
+    assert_eq!(frames, vec![Frame::Dupe; before]);
+}
+
+#[test]
 fn negotiated_device_images_reach_the_frontend_across_context_loss() {
     let core = Core::load(Some(1), true);
     let mut instance = Instance::new();

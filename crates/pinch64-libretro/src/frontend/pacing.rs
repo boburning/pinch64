@@ -98,8 +98,10 @@ fn report(environment: Environment, audio: Audio) -> String {
 
 pub(super) fn observe() {
     let Some(audio) = stop() else { return };
-    let cb = *callbacks();
-    if let (Some(log), Some(environment)) = (cb.log, cb.environment) {
+    let super::Callbacks {
+        log, environment, ..
+    } = *callbacks();
+    if let (Some(log), Some(environment)) = (log, environment) {
         let message =
             CString::new(report(environment, audio)).expect("numeric fields and literals");
         // SAFETY: frontend logger with one NUL-terminated string argument.
