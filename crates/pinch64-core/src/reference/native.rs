@@ -85,6 +85,7 @@ struct Region {
 enum RegionData {
     None,
     Line(CacheLine),
+    CacheMiss { base: usize },
     ByteStream(bytes::ByteStream),
     Fill(fill::Fill),
     ReadOnly(Box<[ReadWord]>),
@@ -365,6 +366,15 @@ impl Machine {
                 engine.stats.writes += u64::from(data.writes) * u64::from(progress.iterations);
                 progress
             }
+            RegionData::CacheMiss { base } => {
+                let Some(limit) = self.cache_miss_prefix(self.cpu.gpr[*base], limit) else {
+                    engine.stats.data_guard += 1;
+                    return None;
+                };
+                region
+                    .code
+                    .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
+            }
             RegionData::None => {
                 region
                     .code
@@ -405,6 +415,37 @@ impl Machine {
         engine.stats.iterations += iterations;
         engine.stats.retired += count;
         Some(count)
+    }
+
+    // Neither hit operation changes state on a miss. No other instruction
+    // in this loop touches the D-cache. Leave the first hit (including any
+    // publication, writeback and stalls) to the ordinary instruction path.
+    fn cache_miss_prefix(&mut self, start: u64, limit: NonZeroU32) -> Option<NonZeroU32> {
+        if !start.is_multiple_of(4)
+            || !self.cached_kseg0(VirtualAddress(start))
+            || self.mi_repeat_active()
+        {
+            return None;
+        }
+        // Stay on one direct-mapped page so ADDIU remains linear.
+        let bound = limit.get().min((4096 - (start as u32 & 4095)) / 4);
+        let mut count = 0;
+        while count < bound {
+            let address = VirtualAddress(start + u64::from(count) * 4);
+            let physical = address.direct_physical(true)?;
+            if self
+                .dcache
+                .as_mut()
+                .and_then(|cache| cache.hit_mut(address, physical))
+                .is_some()
+            {
+                break;
+            }
+            let remaining =
+                dcache::LINE_BYTES as u32 - address.0 as u32 % dcache::LINE_BYTES as u32;
+            count = bound.min(count + remaining / 4);
+        }
+        NonZeroU32::new(count)
     }
 }
 
@@ -476,6 +517,29 @@ fn decode_loop(
         .chain([slot])
         .map(|word| IntegerOp::lower(*word, Some(cop0)))
         .collect::<Option<Vec<_>>>()?;
+    // Compile only the pointer update and control flow. The entry guard
+    // proves that each omitted CACHE is a miss. All four words retire.
+    let cache_miss = if !likely
+        && *slot == 0
+        && let [cache, increment, _] = operations.as_slice()
+        && let Action::Cache {
+            base: Operand::Register(base),
+            displacement: 0,
+            operation: 0x11 | 0x15,
+        } = cache.0
+        && let Action::Write {
+            output,
+            expression:
+                Expression::Binary(Binary::WordAdd, Operand::Register(input), Operand::Constant(4)),
+        } = increment.0
+        && input == base
+        && output == base
+    {
+        operations.remove(0);
+        Some(base)
+    } else {
+        None
+    };
     let mut side_exits = Vec::new();
     if !likely
         && matches!(
@@ -646,7 +710,9 @@ fn decode_loop(
     {
         side_exits[0].0.slot = ExitSlot::Rejoin;
     }
-    let data = if let Some(fill) = fill {
+    let data = if let Some(base) = cache_miss {
+        RegionData::CacheMiss { base }
+    } else if let Some(fill) = fill {
         RegionData::Fill(fill)
     } else if let Some(base) = base_register {
         let width = i32::from(max_displacement) - i32::from(min_displacement) + 4;

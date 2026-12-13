@@ -621,6 +621,154 @@ fn check_dirty_cache_bytes(machine: &mut Machine, start: u32, expected: &[u8]) {
 }
 
 #[test]
+fn native_cache_misses_require_a_linear_cached_page() {
+    let mut machine = boot_loop();
+    let limit = std::num::NonZeroU32::new(12).unwrap();
+    assert_eq!(
+        machine
+            .cache_miss_prefix(0xffff_ffff_9fff_fff4, limit)
+            .map(std::num::NonZeroU32::get),
+        Some(3)
+    );
+    for start in [0xffff_ffff_a000_0000, 0xffff_ffff_8000_3002, 0x8000_3000] {
+        assert_eq!(machine.cache_miss_prefix(start, limit), None);
+    }
+    let cop0 = machine.cop0.as_ref().unwrap();
+    for words in [
+        [0xbc90_0000, 0x2484_0004, 0x1485_fffd, 0], // I-cache
+        [0xbc95_0004, 0x2484_0004, 0x1485_fffd, 0], // displaced hit
+        [0xbc91_0000, 0x2484_0008, 0x1485_fffd, 0], // different stride
+        [0xbc91_0000, 0x2484_0004, 0x1485_fffd, 0x2484_0004], // second step
+    ] {
+        assert!(super::decode_loop(&words, LOOP_PC, BRANCH_PC, cop0).is_none());
+    }
+}
+
+const CACHE_PROBE_ORIGINAL: [u8; 16] = [
+    0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+];
+const CACHE_PROBE_DIRTY: [u8; 16] = [
+    0x89, 0xab, 0xcd, 0xef, 0x98, 0xba, 0xdc, 0xfe, 0x11, 0x22, 0x33, 0x44, 0x80, 0x00, 0x24, 0x18,
+];
+
+fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall: u32) {
+    const HIT: PhysicalAddress = PhysicalAddress(0x2430);
+    const ALIAS: PhysicalAddress = PhysicalAddress(0x441c);
+    let mut machine = boot_payload_at(
+        &[
+            0x3c08_8000, // lui t0, 0x8000
+            0x3508_2418, // ori t0, t0, 0x2418
+            0x2509_0030, // addiu t1, t0, 48 (exclusive end at 0x2448)
+            0x3c0a_89ab, // lui t2, 0x89ab
+            0x354a_cdef, // ori t2, t2, 0xcdef
+            0xad0a_0018, // sw t2, 24(t0) (matching line at 0x2430)
+            0xad08_0024, // sw t0, 36(t0) (last word of that line)
+            0xad0a_2004, // sw t2, 0x2004(t0) (aliases 0x241c by index)
+            operation,   // loop: cache operation, 0(t0)
+            0x2508_0004, // addiu t0, t0, 4
+            0x1509_fffd, // bne t0, t1, loop
+            0,           // nop
+            0,
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    for (start, bytes) in [
+        (HIT, &CACHE_PROBE_ORIGINAL[..]),
+        (ALIAS, &[0x12, 0x34, 0x56, 0x78]),
+    ] {
+        for (offset, &byte) in bytes.iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(start.0 + offset as u32), byte)
+                .unwrap();
+        }
+    }
+    assert_eq!(machine.run(budget(12)).retired, 12); // setup and the first backedge
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let start = machine.observe_cpu().time.ticks();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+
+    // Five miss iterations (0x241c through 0x242c) fit before the dirty hit.
+    // The first miss shares a dirty index with a different physical tag.
+    assert_eq!(
+        machine.try_native_loop(&budget(100), 0, edge, &mut native),
+        Some(20)
+    );
+    let stats = native.stats();
+    assert_eq!((stats.entries, stats.iterations, stats.retired), (1, 5, 20));
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, LOOP_PC);
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.time.ticks(), start + 20);
+    assert_eq!(cpu.register(8), Some(0xffff_ffff_8000_2430));
+    assert_eq!(cpu.register(9), Some(0xffff_ffff_8000_2448));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(
+        machine.observe_bytes(HIT, 16),
+        Some(CACHE_PROBE_ORIGINAL.as_slice())
+    );
+    check_dirty_cache_bytes(&mut machine, HIT.0, &CACHE_PROBE_DIRTY);
+    check_dirty_cache_bytes(&mut machine, ALIAS.0, &[0x89, 0xab, 0xcd, 0xef]);
+    assert_eq!(reference.run(budget(20)).retired, 20);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let hit = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 1,
+    };
+    assert_eq!(machine.run_native(budget(1), &mut native), hit);
+    assert_eq!(reference.run(budget(1)), hit);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, VirtualAddress(LOOP_PC.0 + 4));
+    assert_eq!(cpu.time.ticks(), start + 21);
+    assert_eq!(cpu.register(8), Some(0xffff_ffff_8000_2430));
+    assert_eq!(machine.cpu_stall.unwrap().pending, stall);
+    assert_eq!(machine.observe_bytes(HIT, 16), Some(published.as_slice()));
+    assert!(
+        machine
+            .dcache
+            .as_mut()
+            .unwrap()
+            .hit_mut(cached_address(HIT.0), HIT)
+            .is_none()
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let finish = RunRequest {
+        stop_at: Some(VirtualAddress(LOOP_PC.0 + 16)),
+        ..budget(100)
+    };
+    let completed = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 23,
+    };
+    assert_eq!(machine.run_native(finish, &mut native), completed);
+    assert_eq!(reference.run(finish), completed);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time.ticks(), start + 44 + u64::from(stall));
+    assert_eq!(cpu.register(8), Some(0xffff_ffff_8000_2448));
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(machine.observe_word(ALIAS), Some(0x1234_5678));
+    check_dirty_cache_bytes(&mut machine, ALIAS.0, &[0x89, 0xab, 0xcd, 0xef]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_cache_miss_prefix_leaves_dirty_writeback_to_reference() {
+    // The modeled VR4300 dirty D-cache writeback owes 44 ticks after retirement.
+    check_native_cache_dirty_boundary(0xbd15_0000, &CACHE_PROBE_DIRTY, 44);
+}
+
+#[test]
+fn native_cache_miss_prefix_leaves_dirty_discard_to_reference() {
+    check_native_cache_dirty_boundary(0xbd11_0000, &CACHE_PROBE_ORIGINAL, 0);
+}
+
+#[test]
 fn native_byte_copy_observes_forward_overlap_across_a_cache_line() {
     let mut machine = boot_byte_copy(BYTE_COPY_OVERLAP);
     let mut reference = copy(&machine);
