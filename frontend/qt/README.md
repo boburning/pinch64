@@ -198,10 +198,11 @@ cmake -E env QT_D3D_NO_VBLANK_THREAD=1 QT_LOGGING_RULES=qt.qpa.screen.updates.de
 
 This disables Qt's [DXGI vertical blank thread](https://github.com/qt/qtbase/blob/v6.12.1/src/gui/rhi/qdxgivsyncservice.cpp)
 for that command. CTest can omit Qt's debug messages even with verbose
-output. To confirm the setting, run the workflow executable directly with
-the same environment and fixture paths shown by CTest, adding
-`-o workflow.xml,xml` in a scratch directory. Look for
-`QDxgiVSyncService disabled by environment` in the XML. Record both outcomes
+output. To confirm the setting in a scratch directory, repeat both
+`cmake -E env` assignments above, add both fixture assignments from verbose
+CTest and run the workflow executable it lists with `-o workflow.xml,xml`.
+Look for `QDxgiVSyncService disabled by environment` in the XML.
+Record both outcomes
 with the Qt version, display state and driver. A pass under this setting
 leaves normal frame delivery and pacing unverified.
 
