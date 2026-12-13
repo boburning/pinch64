@@ -3155,8 +3155,13 @@ uses 1,014 clocks per NTSC sample and 15 per half bit. The serial clock
 shifts the same two 16-bit words. As in the
 [ares sample path](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp#L35-L48),
 it changes neither the captured PCM nor the DMA schedule. The check is
-at write time only. No serial clock state is retained for later DAC rate
-changes. Writing zero to stop the bit clock remains unsupported.
+at write time only, and only while a buffer plays. With no buffer playing,
+settings 1–14 are accepted because the guest may write the rate that
+will apply afterwards. The
+[public-domain PeterLemon PCM examples](https://github.com/PeterLemon/N64/blob/7085543e4a19d8c539fc9e0a4d2869e788b4ed4b/Sound/PCM/SingleShot/MONO/8BIT/SingleShotMONO8BIT.asm#L22-L26)
+write `AI_BITRATE` = 7 before `AI_DACRATE`. No serial clock state is
+retained for later DAC rate changes. Writing zero to stop the bit clock
+remains unsupported.
 
 A new `AI_DACRATE` while DMA runs keeps the sample deadline in progress where the
 old rate put it, and the new period applies from that deadline on, as with

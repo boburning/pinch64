@@ -186,9 +186,16 @@ impl Ai {
             0x14 if self.cartridge.is_some() => {
                 // AI_BITRATE sets the serial half-period, not the PCM width.
                 // Keep the existing 15 setting independent of write order.
-                // Shorter periods must fit the DAC framing at the current rate.
+                // Zero stops the bit clock. While a buffer plays, a shorter
+                // period must fit the DAC framing at the current rate. With
+                // no buffer playing, the rate that will apply may still be
+                // written after this register, so the framing is not
+                // checked yet.
                 let period = (value & 0x0f) + 1;
-                return period == 16 || (period > 1 && 66 * period <= u32::from(self.dac_rate) + 1);
+                return period == 16
+                    || (period > 1
+                        && (self.transfer.is_none()
+                            || 66 * period <= u32::from(self.dac_rate) + 1));
             }
             0x14 if value == 15 => (),
             _ => return false,

@@ -256,6 +256,40 @@ fn cartridge_bitrate_refuses_stopped_or_too_slow_clocks_without_retiring() {
 }
 
 #[test]
+fn cartridge_bitrate_before_the_dac_rate_waits_for_playback_to_check_framing() {
+    // PeterLemon's public-domain PCM examples write AI_BITRATE = 7 before
+    // AI_DACRATE. At that point the cartridge DAC rate is still the reset
+    // value, which leaves no room for 66 half periods of 8 clocks. The rate
+    // written next (1103 here) fits them: 66 * 8 = 528 <= 1104.
+    let mut words = program(0x200, 0x300);
+    words[3] = 0x340a_0007; // ori t2, zero, 7
+    words[4] = 0xad0a_0014; // sw t2, AI_BITRATE -- no buffer playing yet
+    words[5] = 0x340a_044f; // ori t2, zero, 1103
+    words[6] = 0xad0a_0010; // sw t2, AI_DACRATE
+    let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+    tick(&mut machine, SETUP_WORDS as u64);
+    assert_queued(&machine);
+    finish(&mut machine, SAMPLE_TICKS, 1104);
+
+    // Zero still stops the bit clock and is refused with no buffer playing.
+    words[3] = 0x340a_0000; // ori t2, zero, 0
+    let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+    tick(&mut machine, 4);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a450_0014),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
 fn portable_diagnostic_bitrate_keeps_its_precise_value_guard() {
     for value in [0xf00f, 14] {
         let words = [
