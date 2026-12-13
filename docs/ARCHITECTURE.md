@@ -1922,6 +1922,17 @@ next issue under this model. See NEC §7.5.6, Figure 7-9 and the
 This does not model physical pipeline visibility, extra FR=0 alias
 dependencies, load hazards, condition forwarding or faulting consumers.
 
+On cartridge, integer overflow, taken trap instructions, misaligned loads
+and load TLB misses deliver synchronously without retiring. The first
+handler instruction waits five clocks. The pinned [JustFire cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L922-L1307)
+report six, including one clock from the harness as detailed below.
+The aligned loads at virtual address zero exercise translation with an
+empty TLB here. Count alone cannot distinguish a miss from an invalid
+entry on hardware. Apply the miss timing across addresses, including
+linked, merge and COP1 loads. This does not time invalid entries,
+protection faults, CACHE, stores, fetch or watchpoints. Warm probes
+do not establish a separate cold-fetch cost on faults.
+
 On cartridge an unusable COP1 or COP2 delivers CpU without retiring.
 The first handler instruction waits four clocks. In the pinned JustFire
 harness, the opening Count read and call with its slot consume three
@@ -3815,7 +3826,8 @@ all four ports. `set_extra_accessory` sets the slots for ports 2–4 between
 requests, and a reset keeps every port's accessory, a Rumble Pak's motor
 stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
 software and coprocessor exceptions) continue inside the request. The
-coprocessor faults described above delay handler issue. A delivery with no retirement
+integer, load and coprocessor faults described above delay handler issue.
+A delivery with no retirement
 since request start or the previous delivery spends one budget slot, so
 exception-only execution can exhaust the request. Renderer publications
 spend no guest budget. Consecutive deliveries that retire nothing,

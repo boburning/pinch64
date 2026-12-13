@@ -22,7 +22,7 @@ use crate::ri;
 use crate::tlb::{TlbOperation, TranslatedAddress, Translation};
 use crate::{
     Access, DelaySlot, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport,
-    RunRequest, SoftwareException, VirtualAddress,
+    RunRequest, SoftwareException, TlbFault, VirtualAddress,
 };
 use std::ops::Range;
 
@@ -469,12 +469,19 @@ impl Machine {
                 cop0.enter_general_exception(&self.cpu, code);
                 self.cpu.pc = cop0.general_vector();
                 self.flush_cpu_pipeline();
-                if matches!(
-                    exit,
-                    ExecutionExit::Cop1UnusableDelivered | ExecutionExit::Cop2UnusableDelivered
-                ) && let Some(stall) = self.cpu_stall.as_mut()
-                {
-                    stall.pending = cpu_stall::COP_UNUSABLE;
+                if let Some(stall) = self.cpu_stall.as_mut() {
+                    match exit {
+                        ExecutionExit::Cop1UnusableDelivered
+                        | ExecutionExit::Cop2UnusableDelivered => {
+                            stall.pending = cpu_stall::COP_UNUSABLE;
+                        }
+                        ExecutionExit::ArithmeticOverflowDelivered
+                        | ExecutionExit::SoftwareExceptionDelivered {
+                            exception: SoftwareException::Trap,
+                        } => stall.pending = cpu_stall::INTEGER_FAULT,
+                        // Preserve any latency set by the faulting computation.
+                        _ => {}
+                    }
                 }
                 return Err(exit);
             }
@@ -3149,6 +3156,35 @@ impl Machine {
         Ok(InstructionFlow::Sequential)
     }
 
+    // CACHE uses load translation too, but the load timing probes cover
+    // only actual data transfers. Keep fetch and CACHE on access_address.
+    fn transfer_address(
+        &mut self,
+        address: VirtualAddress,
+        width: usize,
+        access: Access,
+    ) -> Result<TranslatedAddress, ExecutionExit> {
+        self.access_address(address, width, access)
+            .inspect_err(|exit| {
+                let timed = match exit {
+                    ExecutionExit::AddressError { .. } => {
+                        self.cop0.is_some() && !address.0.is_multiple_of(width as u64)
+                    }
+                    ExecutionExit::TlbFaultDelivered {
+                        fault: TlbFault::Miss,
+                        ..
+                    } => true,
+                    _ => false,
+                };
+                if timed
+                    && access == Access::Load
+                    && let Some(stall) = self.cpu_stall.as_mut()
+                {
+                    stall.pending = cpu_stall::INTEGER_FAULT;
+                }
+            })
+    }
+
     fn linked_address(
         &mut self,
         address: VirtualAddress,
@@ -3157,7 +3193,7 @@ impl Machine {
     ) -> Result<TranslatedAddress, ExecutionExit> {
         // Translation and alignment precede checking LLBit, even for a
         // conditional store that will fail without accessing memory.
-        let mapped = self.access_address(address, width, access)?;
+        let mapped = self.transfer_address(address, width, access)?;
         let accesses = access == Access::Load || self.cop0.as_ref().is_some_and(|cop0| cop0.ll_bit);
         if accesses {
             self.check_data_watch(address, mapped.physical, access)?;
@@ -3317,7 +3353,7 @@ impl Machine {
         width: usize,
         access: Access,
     ) -> Result<TranslatedAddress, ExecutionExit> {
-        let mapped = self.access_address(address, width, access)?;
+        let mapped = self.transfer_address(address, width, access)?;
         self.check_data_watch(address, mapped.physical, access)?;
         let mapped = self.memory_lane(address, mapped, width, access)?;
         if !mapped.cached {
