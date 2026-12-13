@@ -786,12 +786,29 @@ impl Machine {
     }
 
     pub fn restore(&mut self, snapshot: &Snapshot) {
+        self.restore_except_rdram(snapshot);
+        self.ram.clone_from(&snapshot.state.ram);
+        self.replace_hidden_rdram(snapshot.state.hidden_rdram.clone());
+    }
+
+    /// Restore a one-use checkpoint, taking over both RDRAM buffers.
+    pub fn restore_owned(&mut self, snapshot: Snapshot) {
+        self.restore_except_rdram(&snapshot);
+        self.ram = snapshot.state.ram;
+        self.replace_hidden_rdram(snapshot.state.hidden_rdram);
+    }
+
+    fn replace_hidden_rdram(&mut self, bytes: Option<Box<[u8]>>) {
+        // All pages need publication to the RDP host after either restore.
+        self.hidden_rdram = bytes.map(crate::hidden_rdram::HiddenRdram::new);
+    }
+
+    fn restore_except_rdram(&mut self, snapshot: &Snapshot) {
         let snapshot = &snapshot.state;
         self.cpu = snapshot.cpu;
         self.hi_lo = snapshot.hi_lo;
         self.cop1 = snapshot.cop1;
         self.cop2_latch = snapshot.cop2_latch;
-        self.ram.clone_from(&snapshot.ram);
         self.devices.clone_from(&snapshot.devices);
         self.cop0 = snapshot.cop0;
         self.icache.clone_from(&snapshot.icache);
@@ -816,11 +833,6 @@ impl Machine {
         self.vi.clone_from(&snapshot.vi);
         self.mi = snapshot.mi;
         self.dp.clone_from(&snapshot.dp);
-        // A restore replaces every page, so the RDP host resends all of RDRAM.
-        self.hidden_rdram = snapshot
-            .hidden_rdram
-            .clone()
-            .map(crate::hidden_rdram::HiddenRdram::new);
         self.ri = snapshot.ri;
         self.cpu_stall = snapshot.cpu_stall;
     }

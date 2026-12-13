@@ -623,7 +623,7 @@ impl Cartridge {
             }
         }
         self.session
-            .restore(&state)
+            .restore_owned(state)
             .map_err(|error| error.to_string())?;
         // Only a completed restore supersedes later pre-run memory writes.
         self.started = true;
