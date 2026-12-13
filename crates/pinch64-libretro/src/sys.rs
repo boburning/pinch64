@@ -31,6 +31,7 @@ pub const RETRO_MEMORY_SAVE_RAM: u32 = 0;
 pub const RETRO_ENVIRONMENT_SET_MESSAGE: u32 = 6;
 pub const RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: u32 = 10;
 pub const RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: u32 = 11;
+pub const RETRO_ENVIRONMENT_SET_HW_RENDER: u32 = 14;
 pub const RETRO_ENVIRONMENT_GET_VARIABLE: u32 = 15;
 pub const RETRO_ENVIRONMENT_SET_VARIABLES: u32 = 16;
 pub const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: u32 = 17;
@@ -39,17 +40,66 @@ pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 pub const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: u32 = 32;
 pub const RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO: u32 = 34;
 pub const RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: u32 = 35;
+pub const RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE: u32 = 65577;
+pub const RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE: u32 = 65579;
 pub const RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: u32 = 65583;
 pub const RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION: u32 = 59;
 pub const RETRO_ENVIRONMENT_SET_MESSAGE_EXT: u32 = 60;
 pub const RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK: u32 = 62;
 pub const RETRO_ENVIRONMENT_GET_THROTTLE_STATE: u32 = 65607;
+pub const RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: u32 = 65609;
+pub const retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_VULKAN:
+    retro_hw_render_interface_type = 0;
+pub const retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_D3D9:
+    retro_hw_render_interface_type = 1;
+pub const retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_D3D10:
+    retro_hw_render_interface_type = 2;
+pub const retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_D3D11:
+    retro_hw_render_interface_type = 3;
+pub const retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_D3D12:
+    retro_hw_render_interface_type = 4;
+pub const retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_GSKIT_PS2:
+    retro_hw_render_interface_type = 5;
+pub const retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_RSX:
+    retro_hw_render_interface_type = 6;
+pub const retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_DEKO3D:
+    retro_hw_render_interface_type = 7;
+pub const retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_DUMMY:
+    retro_hw_render_interface_type = 2147483647;
+pub type retro_hw_render_interface_type = core::ffi::c_uint;
 pub const retro_av_enable_flags_RETRO_AV_ENABLE_VIDEO: retro_av_enable_flags = 1;
 pub const retro_av_enable_flags_RETRO_AV_ENABLE_AUDIO: retro_av_enable_flags = 2;
 pub const retro_av_enable_flags_RETRO_AV_ENABLE_FAST_SAVESTATES: retro_av_enable_flags = 4;
 pub const retro_av_enable_flags_RETRO_AV_ENABLE_HARD_DISABLE_AUDIO: retro_av_enable_flags = 8;
 pub const retro_av_enable_flags_RETRO_AV_ENABLE_DUMMY: retro_av_enable_flags = 2147483647;
 pub type retro_av_enable_flags = core::ffi::c_uint;
+pub const retro_hw_render_context_negotiation_interface_type_RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN : retro_hw_render_context_negotiation_interface_type = 0 ;
+pub const retro_hw_render_context_negotiation_interface_type_RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_D3D12 : retro_hw_render_context_negotiation_interface_type = 1 ;
+pub const retro_hw_render_context_negotiation_interface_type_RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_D3D11 : retro_hw_render_context_negotiation_interface_type = 2 ;
+pub const retro_hw_render_context_negotiation_interface_type_RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_DUMMY : retro_hw_render_context_negotiation_interface_type = 2147483647 ;
+pub type retro_hw_render_context_negotiation_interface_type = core::ffi::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_hw_render_context_negotiation_interface {
+    pub interface_type: retro_hw_render_context_negotiation_interface_type,
+    pub interface_version: core::ffi::c_uint,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_hw_render_context_negotiation_interface"]
+        [::core::mem::size_of::<retro_hw_render_context_negotiation_interface>() - 8usize];
+    ["Alignment of retro_hw_render_context_negotiation_interface"]
+        [::core::mem::align_of::<retro_hw_render_context_negotiation_interface>() - 4usize];
+    ["Offset of field: retro_hw_render_context_negotiation_interface::interface_type"][::core::mem::offset_of!(
+        retro_hw_render_context_negotiation_interface,
+        interface_type
+    ) - 0usize];
+    ["Offset of field: retro_hw_render_context_negotiation_interface::interface_version"][::core::mem::offset_of!(
+        retro_hw_render_context_negotiation_interface,
+        interface_version
+    )
+        - 4usize];
+};
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct retro_controller_description {
@@ -156,6 +206,7 @@ const _: () = {
     ["Offset of field: retro_subsystem_info::id"]
         [::core::mem::offset_of!(retro_subsystem_info, id) - 28usize];
 };
+pub type retro_proc_address_t = ::core::option::Option<unsafe extern "C" fn()>;
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub enum retro_log_level {
@@ -223,6 +274,74 @@ const _: () = {
         [::core::mem::align_of::<retro_audio_buffer_status_callback>() - 8usize];
     ["Offset of field: retro_audio_buffer_status_callback::callback"]
         [::core::mem::offset_of!(retro_audio_buffer_status_callback, callback) - 0usize];
+};
+pub type retro_hw_context_reset_t = ::core::option::Option<unsafe extern "C" fn()>;
+pub type retro_hw_get_current_framebuffer_t =
+    ::core::option::Option<unsafe extern "C" fn() -> usize>;
+pub type retro_hw_get_proc_address_t = ::core::option::Option<
+    unsafe extern "C" fn(sym: *const core::ffi::c_char) -> retro_proc_address_t,
+>;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_NONE: retro_hw_context_type = 0;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_OPENGL: retro_hw_context_type = 1;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_OPENGLES2: retro_hw_context_type = 2;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_OPENGL_CORE: retro_hw_context_type = 3;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_OPENGLES3: retro_hw_context_type = 4;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_OPENGLES_VERSION: retro_hw_context_type = 5;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_VULKAN: retro_hw_context_type = 6;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_D3D11: retro_hw_context_type = 7;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_D3D10: retro_hw_context_type = 8;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_D3D12: retro_hw_context_type = 9;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_D3D9: retro_hw_context_type = 10;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_RSX: retro_hw_context_type = 11;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_DEKO3D: retro_hw_context_type = 12;
+pub const retro_hw_context_type_RETRO_HW_CONTEXT_DUMMY: retro_hw_context_type = 2147483647;
+pub type retro_hw_context_type = core::ffi::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_hw_render_callback {
+    pub context_type: retro_hw_context_type,
+    pub context_reset: retro_hw_context_reset_t,
+    pub get_current_framebuffer: retro_hw_get_current_framebuffer_t,
+    pub get_proc_address: retro_hw_get_proc_address_t,
+    pub depth: bool,
+    pub stencil: bool,
+    pub bottom_left_origin: bool,
+    pub version_major: core::ffi::c_uint,
+    pub version_minor: core::ffi::c_uint,
+    pub cache_context: bool,
+    pub context_destroy: retro_hw_context_reset_t,
+    pub debug_context: bool,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_hw_render_callback"]
+        [::core::mem::size_of::<retro_hw_render_callback>() - 64usize];
+    ["Alignment of retro_hw_render_callback"]
+        [::core::mem::align_of::<retro_hw_render_callback>() - 8usize];
+    ["Offset of field: retro_hw_render_callback::context_type"]
+        [::core::mem::offset_of!(retro_hw_render_callback, context_type) - 0usize];
+    ["Offset of field: retro_hw_render_callback::context_reset"]
+        [::core::mem::offset_of!(retro_hw_render_callback, context_reset) - 8usize];
+    ["Offset of field: retro_hw_render_callback::get_current_framebuffer"]
+        [::core::mem::offset_of!(retro_hw_render_callback, get_current_framebuffer) - 16usize];
+    ["Offset of field: retro_hw_render_callback::get_proc_address"]
+        [::core::mem::offset_of!(retro_hw_render_callback, get_proc_address) - 24usize];
+    ["Offset of field: retro_hw_render_callback::depth"]
+        [::core::mem::offset_of!(retro_hw_render_callback, depth) - 32usize];
+    ["Offset of field: retro_hw_render_callback::stencil"]
+        [::core::mem::offset_of!(retro_hw_render_callback, stencil) - 33usize];
+    ["Offset of field: retro_hw_render_callback::bottom_left_origin"]
+        [::core::mem::offset_of!(retro_hw_render_callback, bottom_left_origin) - 34usize];
+    ["Offset of field: retro_hw_render_callback::version_major"]
+        [::core::mem::offset_of!(retro_hw_render_callback, version_major) - 36usize];
+    ["Offset of field: retro_hw_render_callback::version_minor"]
+        [::core::mem::offset_of!(retro_hw_render_callback, version_minor) - 40usize];
+    ["Offset of field: retro_hw_render_callback::cache_context"]
+        [::core::mem::offset_of!(retro_hw_render_callback, cache_context) - 44usize];
+    ["Offset of field: retro_hw_render_callback::context_destroy"]
+        [::core::mem::offset_of!(retro_hw_render_callback, context_destroy) - 48usize];
+    ["Offset of field: retro_hw_render_callback::debug_context"]
+        [::core::mem::offset_of!(retro_hw_render_callback, debug_context) - 56usize];
 };
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]

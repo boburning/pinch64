@@ -318,8 +318,9 @@ the boundary expands enough that generated bindings would remove manual code.
   git source exists. Three files are derived.
   `crates/pinch64-core/src/ipl2_checksum.rs` is described under
   [IPL2 bootcode checksum](#ipl2-bootcode-checksum).
-  `crates/pinch64-libretro/src/sys.rs` holds bindgen declarations generated from the
-  MIT `libretro.h`, with its pinned commit, hash and command in the
+  `crates/pinch64-libretro/src/sys.rs` and `sys_vulkan.rs` hold bindgen declarations
+  generated from the MIT `libretro.h` and `libretro_vulkan.h`, with their pinned commit,
+  hashes and commands in the
   [libretro crate README](../crates/pinch64-libretro/README.md#pinned-libretro-interface).
   `crates/pinch64-core/src/save_boards.rs` holds the retail save-board facts
   from [ares `mia/medium/nintendo-64.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749) at commit
@@ -625,8 +626,20 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   its steady execution and teardown dispatch. The dispatch fixture resolves
   distinct instance functions through actual lavapipe, checks scanout from
   separate rendering threads, and exercises early retirement. Reassess the
-  native input and migration patch together on an export update. Frontend-owned
-  Vulkan loader, context, and queue negotiation are tracked under #33.
+  native input and migration patch together on an export update. The libretro core
+  negotiates a frontend's device by creating it with Granite's
+  `init_device_from_instance` on the frontend's instance and loader, then
+  releasing it to the frontend; renderers on it share the frontend's queue
+  through `Device::set_queue_lock`. The pinned Granite cannot adopt a device
+  the frontend created itself.
+- **Legacy host query reset.** Granite treats an instance it did not create
+  as Vulkan 1.1. On that path it enables `hostQueryReset` but not
+  `VK_EXT_host_query_reset`, so `vkResetQueryPool` is not loaded and the
+  first query pool crashes. The build applies
+  [`legacy-host-query-reset.patch`](../crates/pinch64-rdp/native/legacy-host-query-reset.patch)
+  to enable the extension there. Instances Granite creates use up to
+  Vulkan 1.3 and the core 1.2 feature, and are unaffected. Remove the patch when the selected Granite enables
+  the extension itself.
 - **Shader bank.** The export's bank (SHA-256
   `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`) came from
   an unrecorded `slangmosh`: the export history alternates between two header

@@ -13,6 +13,8 @@ extern "C" {
 #endif
 
 typedef struct p64_rdp p64_rdp;
+typedef struct p64_rdp_frontend_context p64_rdp_frontend_context;
+typedef void (*p64_rdp_queue_lock_fn)(void *handle);
 
 enum p64_rdp_status
 {
@@ -58,6 +60,51 @@ struct p64_rdp_device_info
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                    unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out, struct p64_rdp_device_info *info);
 void p64_rdp_destroy(p64_rdp *rdp);
+
+// The handles a libretro frontend receives from Vulkan context negotiation
+// (v1 `create_device`). The queue supports graphics, compute and, when a
+// surface was given, presentation to it.
+struct p64_rdp_frontend_device
+{
+	void *gpu;
+	void *device;
+	void *queue;
+	uint32_t queue_family_index;
+};
+
+// Creates a device on the frontend's `instance` for paraLLEl-RDP and hands it
+// to the frontend, keeping a Granite context that describes it. Arguments are
+// those of libretro's `retro_vulkan_create_device_t`; `gpu` and `surface` may
+// be null. The context must outlive every renderer created on it and be
+// destroyed before the frontend destroys the device.
+int p64_rdp_frontend_context_create(void *instance, void *gpu, uint64_t surface, void *get_instance_proc_addr,
+                                    const char *const *device_extensions, unsigned device_extension_count,
+                                    const void *required_features, p64_rdp_frontend_context **out,
+                                    struct p64_rdp_frontend_device *device);
+// Waits for the device to idle, holding the queue lock of the latest renderer
+// created on it, if any, and leaves the device to the frontend.
+void p64_rdp_frontend_context_destroy(p64_rdp_frontend_context *frontend);
+
+// Test support: a Vulkan instance for p64_rdp_frontend_context_create, as a
+// frontend would create it, and destruction of a device created on it.
+typedef struct p64_rdp_test_instance p64_rdp_test_instance;
+int p64_rdp_test_instance_create(p64_rdp_test_instance **out, void **instance, void **get_instance_proc_addr);
+void p64_rdp_test_instance_destroy_device(p64_rdp_test_instance *owner, void *device);
+void p64_rdp_test_instance_destroy(p64_rdp_test_instance *owner);
+// Test support: copies the delivered image's texels (4 bytes each, rows
+// packed) to `out`.
+int p64_rdp_test_read_delivered_image(p64_rdp *rdp, uint8_t *out, size_t capacity);
+
+// Sets the frontend's queue lock for destroying the context, as a renderer
+// created on it does.
+void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
+                                             p64_rdp_queue_lock_fn unlock, void *lock_handle);
+// As p64_rdp_create, on a frontend context. Every queue submission holds the
+// frontend's queue lock through `lock` and `unlock`, called with `lock_handle`.
+int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, p64_rdp_queue_lock_fn lock,
+                               p64_rdp_queue_lock_fn unlock, void *lock_handle, void *rdram, size_t rdram_size,
+                               size_t rdram_alignment, size_t hidden_rdram_size, unsigned host_block_mode,
+                               unsigned host_tile_mode, p64_rdp **out, struct p64_rdp_device_info *info);
 
 // Enqueues one complete RDP command: an even count of 2 to 44 words (two per 64-bit
 // command doubleword). Opcodes 0x00-0x07 are rejected: the command worker uses 0x01-0x05 for
@@ -111,6 +158,31 @@ int p64_rdp_rotate_frame_context(p64_rdp *rdp);
 // Synchronously scans out with upstream default options; `out_rgba` receives
 // width * height RGBA8 pixels when `capacity` bytes suffice.
 int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height);
+
+// A scanout image the renderer owns, in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+// on the renderer's queue family. Handles are Vulkan non-dispatchable handles.
+struct p64_rdp_image
+{
+	uint64_t image;
+	uint64_t view;
+	uint32_t format;
+	uint32_t layout;
+	uint32_t width;
+	uint32_t height;
+};
+
+// Scans out with the options of p64_rdp_scanout into an image instead of host
+// memory and submits the work. `out` is zero when VI shows nothing. The image
+// replaces the previous undelivered one.
+int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out);
+// Marks the latest scanout image as delivered and describes it. It stays valid
+// until another is delivered or the renderer is destroyed, so a frontend can
+// draw it again; a replaced image lives until work submitted after the next
+// visible field completes. That covers a frontend that submits each use of an
+// image on the shared queue before the core's next field, as RetroArch does,
+// but not one that defers submissions past that (libretro's wait_sync_index
+// rule; #33). Fails without a latest image.
+int p64_rdp_deliver_image(p64_rdp *rdp, struct p64_rdp_image *out);
 
 #ifdef __cplusplus
 }

@@ -11,8 +11,8 @@ name = "pinch64_libretro"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# Interim cartridge video (#33): paraLLEl-RDP on a headless Vulkan device of
-# this core's own, presented through the software video callback.
+# Cartridge video (#33): paraLLEl-RDP on the frontend's negotiated Vulkan
+# device, or on a headless device of this core's own with software frames.
 rdp = ["pinch64-host/rdp"]
 
 [dependencies]
