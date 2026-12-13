@@ -2072,6 +2072,13 @@ void Workflow::copyAndEndAfterFailedReturn()
     auto *view = item(window, "gameView");
     QVERIFY(open && picker && copyPicker && copyAndEnd && notice && view);
     QVERIFY(!notice->isVisible());
+    // XCB can activate a separate dialog window after visible becomes
+    // true. Dismissing it too early can leave that window holding focus.
+    const auto pickerReady = [window](QObject *dialog) {
+        auto *focused = QGuiApplication::focusWindow();
+        return dialog->property("visible").toBool()
+            && (QGuiApplication::platformName() != QStringLiteral("xcb") || (focused && focused != window));
+    };
     const auto reactivateOffscreen = [&] {
         if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
             window->requestActivate();
@@ -2079,9 +2086,10 @@ void Workflow::copyAndEndAfterFailedReturn()
 
     QVERIFY(picker->setProperty("selectedFile", fixture));
     press(open);
-    QTRY_VERIFY(picker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     reactivateOffscreen();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     QTRY_VERIFY(view->hasActiveFocus());
     QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
@@ -2148,9 +2156,10 @@ void Workflow::copyAndEndAfterFailedReturn()
 
     QVERIFY(copyPicker->setProperty("currentFolder", destination));
     press(copyAndEnd);
-    QTRY_VERIFY(copyPicker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(copyPicker));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "reject"));
     reactivateOffscreen();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_VERIFY(!copyPicker->property("visible").toBool());
     QTRY_VERIFY(visibleFocus(copyAndEnd));
     QVERIFY(player.copyFeedback().isEmpty());
@@ -2165,11 +2174,12 @@ void Workflow::copyAndEndAfterFailedReturn()
     const auto unavailable = QUrl::fromLocalFile(recovery.filePath(QStringLiteral("unavailable")));
     QVERIFY(recoveryDir.mkdir(QStringLiteral("unavailable")));
     press(copyAndEnd);
-    QTRY_VERIFY(copyPicker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(copyPicker));
     QVERIFY(copyPicker->setProperty("selectedFolder", unavailable));
     QVERIFY(recoveryDir.rmdir(QStringLiteral("unavailable")));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
     reactivateOffscreen();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_VERIFY(!copyPicker->property("visible").toBool());
     QTRY_VERIFY(!player.copyFeedback().isEmpty());
     QVERIFY(!player.copyFeedback().contains(QStringLiteral("Pinch64-copy-")));
@@ -2183,10 +2193,11 @@ void Workflow::copyAndEndAfterFailedReturn()
     QVERIFY(recoveryDir.isEmpty());
 
     press(copyAndEnd);
-    QTRY_VERIFY(copyPicker->property("visible").toBool());
+    QTRY_VERIFY(pickerReady(copyPicker));
     QVERIFY(copyPicker->setProperty("selectedFolder", destination));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
     reactivateOffscreen();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QCOMPARE(player.pending(), PlayerModel::None);
     QVERIFY(!player.returnFailed() && !player.saveBlocked());
