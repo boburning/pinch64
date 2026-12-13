@@ -1879,9 +1879,6 @@ fn states_before_first_run_capture_frontend_sram_without_consuming_it() {
     assert_eq!(fresh.first_word(), 24);
 }
 
-/// A cartridge state (#13) restores the machine, its save and, with `rdp`,
-/// the renderer: every restore of the same state plays and shows the same
-/// fields, also in a newly loaded core before its first run.
 #[test]
 fn only_a_successful_pre_run_restore_supersedes_frontend_memory() {
     let rom = counter();
@@ -1906,6 +1903,9 @@ fn only_a_successful_pre_run_restore_supersedes_frontend_memory() {
     }
 }
 
+/// A cartridge state (#13) restores the machine, its save and, with `rdp`,
+/// the renderer: every restore of the same state plays and shows the same
+/// fields, also in a newly loaded core before its first run.
 #[test]
 fn a_cartridge_state_replays_the_same_fields_and_save() {
     let rom = build(Parts {
