@@ -182,29 +182,35 @@ and a clean close. This uses software Qt Quick on Windows Server 2025.
 Gameplay with Vulkan, native file pickers, physical devices and release
 packaging require separate verification.
 
-### Diagnosing stalled frames on Windows
+### Window updates on Windows
 
-If focus moves but newly opened controls keep their old size or position,
-run the native workflow normally first. Check that the window was exposed
-and active before comparing layout. Keep the failing geometry check.
-A resize or a forced screenshot can finish the pending layout and hide the
-problem. For a [Qt 6.12.1 comparison](https://github.com/boburning/pinch64/issues/370#issuecomment-7680227644),
-keep the same display and D3D11 backend and run the following from the
-repository root with the Qt SDK's `bin` on `PATH`.
+The player and native workflow use [Qt's window update timer](https://github.com/qt/qtbase/blob/v6.12.1/src/gui/kernel/qplatformwindow.cpp#L784-L804)
+by default on Windows. With Qt 6.12.1, [DXGI waits that repeatedly return
+within one millisecond](https://github.com/qt/qtbase/blob/v6.12.1/src/gui/rhi/qdxgivsyncservice.cpp#L53-L70)
+can leave a [window update pending](https://github.com/qt/qtbase/blob/v6.12.1/src/plugins/platforms/windows/qwindowswindow.cpp#L4109-L4152)
+while the guest continues to play and save. Pinch64 sets
+`QT_D3D_NO_VBLANK_THREAD=1` in its process before Qt starts if the variable
+is unset. This leaves Qt's [D3D11 presentation interval](https://github.com/qt/qtbase/blob/v6.12.1/src/gui/rhi/qrhid3d11.cpp#L5417)
+and guest timing unchanged.
+
+If focus moves but controls or game pixels freeze, check that the window
+is active and exposed. A resize or forced screenshot can conceal the stall.
+Run the workflow with the variable unset first. To compare with Qt's DXGI
+thread on the same display and D3D11 backend, run this from the repository
+root with the Qt SDK's `bin` on `PATH`.
 
 ```powershell
-cmake -E env QT_D3D_NO_VBLANK_THREAD=1 QT_LOGGING_RULES=qt.qpa.screen.updates.debug=true ctest --test-dir target/qt -C Release --verbose
+cmake -E env QT_D3D_NO_VBLANK_THREAD=0 QT_LOGGING_RULES=qt.qpa.screen.updates.debug=true ctest --test-dir target/qt -C Release --verbose
 ```
 
-This disables Qt's [DXGI vertical blank thread](https://github.com/qt/qtbase/blob/v6.12.1/src/gui/rhi/qdxgivsyncservice.cpp)
-for that command. CTest can omit Qt's debug messages even with verbose
-output. To confirm the setting in a scratch directory, repeat both
-`cmake -E env` assignments above, add both fixture assignments from verbose
-CTest and run the workflow executable it lists with `-o workflow.xml,xml`.
-Look for `QDxgiVSyncService disabled by environment` in the XML.
-Record both outcomes
-with the Qt version, display state and driver. A pass under this setting
-leaves normal frame delivery and pacing unverified.
+CTest can omit Qt's debug messages. To check the default, set only the
+logging rule and the two fixture variables printed by verbose CTest, then
+run its workflow executable with `-o workflow.xml,xml` in a scratch directory.
+Look for `QDxgiVSyncService disabled by environment` in the XML. Record
+both outcomes with Qt version, display state and driver. Recheck the
+[original failure](https://github.com/boburning/pinch64/issues/370#issuecomment-7680227644)
+and visible gameplay when qualifying a new Qt patch. These checks alone
+cannot establish sustained frame pacing.
 
 ## Edit and check QML
 

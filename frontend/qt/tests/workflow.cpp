@@ -137,6 +137,7 @@ class Workflow : public QObject {
 public:
     static void initMain()
     {
+        configurePlayerWindowUpdates();
         // QTest sends synthetic accept/reject to the in-process Qt Quick
         // picker. Exercise the packaged platform picker through native UI.
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);

@@ -15,6 +15,7 @@
 
 int main(int argc, char **argv)
 {
+    configurePlayerWindowUpdates();
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("Pinch64"));
     app.setOrganizationDomain(QStringLiteral("io.github.boburning.pinch64"));

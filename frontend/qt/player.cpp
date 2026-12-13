@@ -22,6 +22,7 @@
 #include <QSGRendererInterface>
 #include <QSysInfo>
 #include <QTemporaryFile>
+#include <QtEnvironmentVariables>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -29,6 +30,18 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+
+void configurePlayerWindowUpdates()
+{
+#ifdef Q_OS_WIN
+    // Qt 6.12.1 can stop delivering window updates when DXGI's
+    // WaitForVBlank keeps returning immediately. Use Qt's update timer
+    // while leaving the swap interval and explicit overrides alone.
+    constexpr auto setting = "QT_D3D_NO_VBLANK_THREAD";
+    if (!qEnvironmentVariableIsSet(setting) && !qputenv(setting, "1"))
+        qWarning("Could not select timer-based Qt window updates");
+#endif
+}
 
 namespace {
 enum Problem : std::uint32_t {
