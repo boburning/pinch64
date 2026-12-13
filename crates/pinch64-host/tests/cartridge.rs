@@ -2254,8 +2254,8 @@ mod rendered {
     /// Set Tile produces (`TileMeta` in `rdp_common.hpp`). A guest whose
     /// second submission loads 16-bit texels through tile 0, never set, must
     /// still be able to after a restore, which uploads TMEM through tile 0.
-    /// The test does not sample the tile, so it does not check its clamp
-    /// flags or size.
+    /// The test does not sample the tile;
+    /// `a_restore_samples_a_never_set_tile_0_as_before` does.
     #[test]
     fn a_restore_leaves_tiles_the_guest_never_set_at_power_on() {
         const TEX: u32 = 0x0020_0000;
@@ -2332,6 +2332,121 @@ mod rendered {
         for _ in 0..after {
             field(&mut restored);
         }
+        assert_eq!(
+            restored.machine().state_digest(),
+            session.machine().state_digest()
+        );
+    }
+
+    /// A guest that never sets tile 0 but samples it must draw the same after
+    /// a restore. The restore uploads TMEM through tile 0 and leaves that
+    /// tile's settings (paraLLEl-RDP's power-on tile: RGBA 16-bit, TMEM 0,
+    /// no clamp flags, mask 0) and its size (power-on zeros) as they were. The
+    /// first submission loads four texels through tile 3. The second draws a
+    /// 1-cycle TEXEL0 texture rectangle from tile 0 over S 0 to 7. That
+    /// separates the power-on tile from a mask-0 Set Tile, which clamps: an
+    /// RGBA 16-bit Set Tile 0 with mask 0 in the restore makes every pixel
+    /// red. It does not separate masks of 3 or more without clamping. The
+    /// size is not checked: an unclamped tile uses only its upper-left
+    /// corner, which is 0 with or without the restore's Set Tile Size.
+    #[test]
+    fn a_restore_samples_a_never_set_tile_0_as_before() {
+        const TEX: u32 = 0x0020_0000;
+        const LIST_2: u32 = RDP_LIST + 0x60;
+        const LINE: u32 = 10;
+        let first = vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640
+            FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
+            0x009f_c3c0,
+            0x3d10_0003, // SET_TEXTURE_IMAGE RGBA 16-bit, width 4
+            TEX,
+            0x3510_0200, // SET_TILE RGBA 16-bit, line 1, TMEM 0, tile 3
+            0x0300_0000,
+            0x3400_0000, // LOAD_TILE tile 3, (0, 0) to (3, 0)
+            0x0300_c000,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let second = vec![
+            0x2f00_0cf0, // SET_OTHER_MODES 1-cycle, RGB texel conversion bypass, no dither
+            0,
+            0x3cff_ffff, // SET_COMBINE_MODE: TEXEL0 in RGB and alpha
+            0xfffc_f279,
+            0x2400_0000 | (8 * 4) << 12 | ((LINE + 1) * 4), // TEXTURE_RECTANGLE to (8, LINE + 1)
+            LINE * 4,                                       // tile 0 from (0, LINE)
+            0,                                              // s = t = 0
+            0x0400_0400,                                    // dsdx = dtdy = 1.0
+            0x2900_0000,                                    // SYNC_FULL
+            0,
+        ];
+        let submit = |code: &mut Vec<u32>, list: u32, words: usize| {
+            code.push(0x3c08_a410); // lui t0, DPC
+            code.extend(store(0x00, list));
+            code.extend(store(0x04, list + 4 * words as u32));
+        };
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a020); // lui t0, uncached TEX
+        guest.code.extend(store(0, 0xf801_07c1)); // red, green
+        guest.code.extend(store(4, 0x003f_ffff)); // blue, white
+        submit(&mut guest.code, RDP_LIST, first.len());
+        guest.code.extend([
+            0x3c0a_000f, // t2 = 1,000,000: about 2.5 fields of delay
+            0x354a_4240,
+            0x254a_ffff, // loop: addiu t2, t2, -1
+            0x1540_fffe, // bne t2, zero, loop
+            0,
+        ]);
+        submit(&mut guest.code, LIST_2, second.len());
+        guest.data.push((RDP_LIST, first));
+        guest.data.push((LIST_2, second));
+        let guest = guest.idle();
+
+        let pixels = |session: &CartridgeSession| {
+            session
+                .machine()
+                .observe_bytes(PhysicalAddress(FB + 2 * 640 * LINE), 16)
+                .map(<[u8]>::to_vec)
+                .unwrap()
+        };
+        let field = |session: &mut CartridgeSession| {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+        };
+        let mut session = guest.boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let mut fields = 0;
+        while session.machine().rdp_state().unwrap().tmem[..8] == [0; 8] {
+            field(&mut session);
+            fields += 1;
+            assert!(fields < 4, "the load ran");
+        }
+        assert_eq!(pixels(&session), [0; 16], "before the second");
+        let snapshot = session.snapshot().unwrap();
+        let mut after = 0;
+        while pixels(&session) == [0; 16] {
+            field(&mut session);
+            after += 1;
+            assert!(after < 6, "the second submission ran");
+        }
+        // The four texels, then zero TMEM: the power-on tile neither clamps
+        // to its zero size nor wraps. A Set Tile with mask 0 would clamp
+        // (angrylion and paraLLEl-RDP), repeating red. Bit 0 of every pixel
+        // is its coverage bit, set at full coverage.
+        let drawn = pixels(&session);
+        let mut expected = vec![0xf8, 0x01, 0x07, 0xc1, 0x00, 0x3f, 0xff, 0xff];
+        expected.extend([0x00, 0x01].repeat(4));
+        assert_eq!(drawn, expected);
+
+        let mut restored = guest.boot();
+        assert!(restored.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(restored.restore(&snapshot), Ok(()));
+        for _ in 0..after {
+            field(&mut restored);
+        }
+        assert_eq!(pixels(&restored), drawn);
         assert_eq!(
             restored.machine().state_digest(),
             session.machine().state_digest()
