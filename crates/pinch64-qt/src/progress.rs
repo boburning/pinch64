@@ -205,6 +205,8 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
             Err(_) => return Err(ImportError::Storage),
         };
+        #[cfg(unix)]
+        sync_media_directory_entry(&paths.data).map_err(|_| ImportError::Storage)?;
         match create_owned_state(&paths.data, bytes) {
             Ok(()) => return Ok((card + 1) as u8),
             Err(WriteStateError::BeforeReplacement(error))
@@ -292,6 +294,8 @@ pub(crate) fn recover_cartridge(
             RecoveryError::Storage
         }
     })?;
+    #[cfg(unix)]
+    sync_media_directory_entry(&paths.data).map_err(|_| RecoveryError::Storage)?;
     match create_owned_state(&paths.data, &bytes) {
         Ok(()) => Ok(()),
         Err(WriteStateError::DirectorySync(_)) => Err(RecoveryError::Unconfirmed),
@@ -856,6 +860,18 @@ impl SavePaths {
     }
 }
 
+// The host writer syncs the file and its directory. Before first publication,
+// also persist the saves/ or paks/ entry in the profile. Checking only at
+// mkdir would miss retries and directories left behind by an interrupted open.
+#[cfg(unix)]
+fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
+    let profile = path
+        .parent()
+        .and_then(Path::parent)
+        .expect("profile media lives under saves or paks");
+    File::open(profile)?.sync_all()
+}
+
 impl SaveFile {
     fn open(paths: SavePaths, capacity: usize) -> io::Result<Self> {
         let lock = paths.open_lock()?;
@@ -914,13 +930,18 @@ impl SaveFile {
             pinch64_host::lock_save_target(&self.path)?
         };
         // The destination may have changed before we acquired the lock.
-        if let Some(metadata) = self.destination()?
+        let destination = self.destination()?;
+        if let Some(metadata) = &destination
             && (!self.published
                 || metadata.len() != bytes.len() as u64
                 || Some(read_file(&self.path, bytes.len())?.as_slice())
                     != self.committed.as_deref())
         {
             return Err(FileFailure::Conflict);
+        }
+        #[cfg(unix)]
+        if destination.is_none() {
+            sync_media_directory_entry(&self.path)?;
         }
         let result = self
             .history
@@ -982,6 +1003,8 @@ mod tests {
     mod conflicts;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     mod interruption;
+    #[cfg(unix)]
+    mod profile_sync;
     mod write_status;
     use super::*;
     use crate::guest;
