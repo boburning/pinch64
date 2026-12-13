@@ -169,6 +169,15 @@ Frontends call back into the core from inside callbacks. RetroArch 1.18 calls
 callback runs. A test drives the fixture through a fake frontend that re-enters
 the core this way, and it times out if a lock is held.
 
+Each `retro_set_environment` call supersedes pending option, controller and
+subsystem registrations, even when it installs the same function again.
+If the callback changes during the Vulkan support query, the core keeps
+software video. Once the frontend accepts `SET_HW_RENDER`, the core must
+use hardware video. A callback installed during that command gets its own
+version query before the core offers a negotiation interface. If the
+callback disappears or changes again during the query, the core skips
+the offer. Without a device it can only repeat the previous frame.
+
 `pinch64-desktop`'s `tests/replay.rs` drives this core through its C entry
 points with a recorded input sequence and compares per-field canonical
 observations with the desktop adapter (M1-05). It covers a fresh replay, a state

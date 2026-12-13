@@ -1635,6 +1635,41 @@ fn homebrew_eeprom_buffering_is_a_load_choice_and_preserves_inactive_save_bytes(
 }
 
 #[test]
+fn replacing_the_environment_supersedes_unfinished_registrations() {
+    static CALLS: Mutex<Vec<(&str, c_uint)>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn first(command: c_uint, _: *mut c_void) -> bool {
+        CALLS.lock().unwrap().push(("first", command));
+        if command == ENVIRONMENT_SET_VARIABLES {
+            // SAFETY: the new callback has the same ABI and can re-enter.
+            unsafe { retro_set_environment(Some(second)) };
+        }
+        true
+    }
+    unsafe extern "C" fn second(command: c_uint, _: *mut c_void) -> bool {
+        CALLS.lock().unwrap().push(("second", command));
+        if command == ENVIRONMENT_SET_CONTROLLER_INFO {
+            // SAFETY: withdraw this callback before the last registration.
+            unsafe { retro_set_environment(None) };
+        }
+        true
+    }
+
+    let _turn = INSTANCE.lock().unwrap_or_else(|err| err.into_inner());
+    // SAFETY: this test owns the instance. Both callbacks have static lifetime.
+    unsafe { retro_set_environment(Some(first)) };
+    let calls = std::mem::take(&mut *CALLS.lock().unwrap());
+    assert_eq!(
+        calls,
+        [
+            ("first", ENVIRONMENT_SET_VARIABLES),
+            ("second", ENVIRONMENT_SET_VARIABLES),
+            ("second", ENVIRONMENT_SET_CONTROLLER_INFO),
+        ]
+    );
+}
+
+#[test]
 fn load_uses_the_replacement_environment_for_eeprom_and_save_protection() {
     // Only the second callback supplies buffering. Only the final one
     // supplies protection. Neither option can come from a retired callback.

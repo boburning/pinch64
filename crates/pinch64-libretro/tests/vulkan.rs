@@ -553,6 +553,15 @@ impl Core {
     }
 
     fn load_rom(support: Option<c_uint>, accept_hw_render: bool, rom: &[u8]) -> Self {
+        Self::load_with_environment(support, accept_hw_render, rom, environment)
+    }
+
+    fn load_with_environment(
+        support: Option<c_uint>,
+        accept_hw_render: bool,
+        rom: &[u8],
+        initial: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+    ) -> Self {
         let turn = TURN
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -582,7 +591,7 @@ impl Core {
         };
         // SAFETY: the callbacks keep libretro's signatures; `game` outlives the load.
         unsafe {
-            retro_set_environment(Some(environment));
+            retro_set_environment(Some(initial));
             retro_set_video_refresh(Some(video));
             retro_set_audio_sample_batch(Some(audio));
             retro_set_input_poll(Some(poll));
@@ -790,6 +799,64 @@ fn assert_only_replacement_queue_calls() {
         "expected only the replacement lock and unlock: {calls:?}"
     );
     assert_eq!(locked, 0, "the replacement queue is unlocked");
+}
+
+unsafe extern "C" fn withdraw_after<const COMMAND: c_uint>(
+    command: c_uint,
+    data: *mut c_void,
+) -> bool {
+    // SAFETY: forward the core's command, then retire this callback.
+    let result = unsafe { environment(command, data) };
+    if command == COMMAND {
+        // SAFETY: no frontend lock is held during re-entry.
+        unsafe { retro_set_environment(None) };
+    }
+    result
+}
+
+#[test]
+fn withdrawing_the_environment_during_the_support_query_keeps_software_video() {
+    let core = Core::load_with_environment(
+        Some(2),
+        true,
+        &image(None),
+        withdraw_after::<GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT>,
+    );
+    assert!(frontend().callback.is_none());
+    assert!(frontend().negotiation.is_null());
+    assert_eq!(core.run(4), [Frame::Software; 4]);
+}
+
+#[test]
+fn withdrawing_the_environment_after_acceptance_keeps_hardware_video() {
+    let core =
+        Core::load_with_environment(Some(2), true, &image(None), withdraw_after::<SET_HW_RENDER>);
+    assert!(frontend().callback.is_some());
+    assert!(frontend().negotiation.is_null());
+    // After SET_HW_RENDER the only valid output without a device is a dupe.
+    assert_eq!(core.run(4), [Frame::Dupe; 4]);
+}
+
+#[test]
+fn replacement_environment_negotiates_its_own_version_after_acceptance() {
+    unsafe extern "C" fn replace(command: c_uint, data: *mut c_void) -> bool {
+        // SAFETY: forward the core's command, then install a v1 driver.
+        let result = unsafe { environment(command, data) };
+        if command == SET_HW_RENDER {
+            frontend().support = Some(1);
+            // Reusing the function address does not keep the old driver's capabilities.
+            // SAFETY: no frontend lock is held during re-entry.
+            unsafe { retro_set_environment(Some(replace)) };
+        }
+        result
+    }
+    let core = Core::load_with_environment(Some(2), true, &image(None), replace);
+    // Instance::negotiate checks for the v1 offer and uses its entry points.
+    let mut instance = Instance::new();
+    instance.negotiate();
+    context_reset();
+    assert!(!hardware_images(&core.run(4)).is_empty());
+    instance.destroy_context();
 }
 
 #[test]

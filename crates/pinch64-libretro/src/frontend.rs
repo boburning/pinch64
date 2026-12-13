@@ -58,6 +58,7 @@ use pinch64_host::{
 struct Callbacks {
     pacing: Option<pacing::Audio>,
     environment: sys::retro_environment_t,
+    registration: EnvironmentRegistration,
     video: sys::retro_video_refresh_t,
     audio_batch: sys::retro_audio_sample_batch_t,
     input_poll: sys::retro_input_poll_t,
@@ -71,6 +72,7 @@ struct Callbacks {
 const NO_CALLBACKS: Callbacks = Callbacks {
     pacing: None,
     environment: None,
+    registration: EnvironmentRegistration(0),
     video: None,
     audio_batch: None,
     input_poll: None,
@@ -1290,6 +1292,35 @@ pub(crate) fn environment() -> sys::retro_environment_t {
     callbacks().environment
 }
 
+/// A multi-command exchange belongs to one registration. A frontend can
+/// replace it during a command, even with the same function address.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EnvironmentRegistration(u64);
+
+impl EnvironmentRegistration {
+    fn install(callback: sys::retro_environment_t) -> Self {
+        let mut current = callbacks();
+        current.environment = callback;
+        // Only registrations made during a synchronous call need to differ.
+        current.registration = Self(current.registration.0.wrapping_add(1));
+        current.registration
+    }
+
+    #[cfg(feature = "rdp")]
+    pub(crate) fn current() -> Self {
+        callbacks().registration
+    }
+
+    pub(crate) fn callback(self) -> sys::retro_environment_t {
+        let current = callbacks();
+        if current.registration == self {
+            current.environment
+        } else {
+            None
+        }
+    }
+}
+
 /// Run `f` on the loaded cartridge under the frontend lock; `f` must not
 /// call the frontend.
 #[cfg(feature = "rdp")]
@@ -1448,7 +1479,7 @@ const _: () = {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_t) {
-    callbacks().environment = callback;
+    let registration = EnvironmentRegistration::install(callback);
     let Some(environment) = callback else {
         return;
     };
@@ -1474,10 +1505,17 @@ pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_
             sys::RETRO_ENVIRONMENT_SET_VARIABLES,
             variables.as_mut_ptr().cast(),
         );
+        // A nested setter handles its own registrations from the beginning.
+        let Some(environment) = registration.callback() else {
+            return;
+        };
         environment(
             sys::RETRO_ENVIRONMENT_SET_CONTROLLER_INFO,
             CONTROLLER_INFO.0.as_ptr().cast_mut().cast(),
         );
+        let Some(environment) = registration.callback() else {
+            return;
+        };
         environment(
             sys::RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO,
             SUBSYSTEMS.0.as_ptr().cast_mut().cast(),
@@ -2191,19 +2229,13 @@ fn prepare_renderer(cartridge: &mut Cartridge) -> Option<String> {
 }
 
 #[cfg(feature = "rdp")]
-fn request_hardware_context(
-    cartridge: &mut Cartridge,
-    environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
-) -> bool {
-    cartridge.hardware_context = crate::vulkan::request(environment);
+fn request_hardware_context(cartridge: &mut Cartridge) -> bool {
+    cartridge.hardware_context = crate::vulkan::request();
     cartridge.hardware_context
 }
 
 #[cfg(not(feature = "rdp"))]
-fn request_hardware_context(
-    _: &mut Cartridge,
-    _: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
-) -> bool {
+fn request_hardware_context(_: &mut Cartridge) -> bool {
     false
 }
 
@@ -2766,8 +2798,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 cartridge.select_auto_cards(requests, choice);
                 // With the frontend's Vulkan context, the renderer arrives
                 // at its context reset.
-                if !environment()
-                    .is_some_and(|current| request_hardware_context(&mut cartridge, current))
+                if !request_hardware_context(&mut cartridge)
                     && let Some(report) = prepare_renderer(&mut cartridge)
                 {
                     warn_text(&report);
