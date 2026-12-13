@@ -537,6 +537,14 @@ versions, and whether RDRAM is imported or mirrored. This is independent of
 Qt’s window graphics API. The player omits this object at Home and while
 waiting for renderer recovery. It never exports device or driver name strings.
 
+When several saves need attention, the report keeps one primary
+`failure_category`. During a game, `session.save_failures` lists each
+affected file by role (`cartridge` or `card_1` through `card_4` by profile
+card number). A `conflict` means the file changed externally. A
+`storage_full` or `write_failed` result means replacement failed, while
+`replacement_unconfirmed` means the file was replaced but storage did not
+confirm it. The report omits this object when no save failures are pending.
+
 The diagnostic report’s `worker_pacing` section counts guest execution
 requests, including requests that produce no field. `late_requests` counts
 finishes past the cumulative guest-time deadline. `max_late_ns` includes

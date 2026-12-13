@@ -1090,6 +1090,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QVERIFY(!player.saveConflict());
     const auto homeReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+    QVERIFY(!homeReport.value("session").toObject().contains("save_failures"));
     QVERIFY(!homeReport.value("session").toObject().contains("worker_pacing"));
     const auto homeBackend = homeReport.value("backend");
     QVERIFY(homeBackend.isObject());
@@ -2124,6 +2125,27 @@ void Workflow::copyAndEndAfterFailedReturn()
     QTRY_VERIFY(player.returnFailed());
     QCOMPARE(player.phase(), PlayerModel::Paused);
     const auto pausedTicks = player.guestTicks();
+
+    // Move one external file aside but block its replacement. A single
+    // conflict category cannot describe both recovery decisions.
+    const QString moved = profile.filePath(QStringLiteral("external.mpk"));
+    const QString blocked = cardPath + QStringLiteral(".partial");
+    QVERIFY(QFile::rename(cardPath, moved));
+    QVERIFY(QDir().mkpath(blocked));
+    press(item(window, "returnButton"));
+    QTRY_VERIFY(player.problem().contains(QStringLiteral("Card 1 — Save failed")));
+    QVERIFY(player.saveConflict());
+    const auto mixed = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+    QCOMPARE(mixed.value("failure_category").toString(), QStringLiteral("save_conflict"));
+    const QJsonObject failures{{QStringLiteral("cartridge"), QStringLiteral("conflict")},
+                               {QStringLiteral("card_1"), QStringLiteral("write_failed")}};
+    QCOMPARE(mixed.value("session").toObject().value("save_failures").toObject(), failures);
+    QVERIFY(QDir().rmdir(blocked));
+    QVERIFY(QFile::rename(moved, cardPath));
+    press(item(window, "returnButton"));
+    QTRY_VERIFY(player.problem().contains(QDir::toNativeSeparators(cardPath)));
+    QCOMPARE(player.guestTicks(), pausedTicks);
+
     QVERIFY(copyPicker->setProperty("currentFolder", destination));
     press(copyAndEnd);
     QTRY_VERIFY(copyPicker->property("visible").toBool());
