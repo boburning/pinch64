@@ -516,7 +516,7 @@ mod tests {
     #[test]
     fn host_advances_count_running_clocks_only() {
         let running = CartridgeClock::default();
-        // 2000-01-01T00:00:00 plus 2026-12-13T15:04:05 since then.
+        // 850,489,445 s after 2000-01-01 reaches 2026-12-13T15:04:05.
         let later = running.advanced(850_489_445);
         assert_eq!(later.time, [0x05, 0x04, 0x95, 0x13, 0x00, 0x12, 0x26, 0x01]);
         assert_eq!(running.advanced(0), running);

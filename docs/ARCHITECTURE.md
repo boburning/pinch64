@@ -3305,7 +3305,9 @@ clock counts on by the whole seconds of wall time since its write, as in
 ares. Unlike ares, which counts and restarts every loaded clock at power, a
 clock whose stored control word stops it neither counts nor runs, and its
 locks stay. An all-ones control block, as ares leaves one the guest never
-wrote, mounts as zero. Without a wall clock, for repeatable runs, a new
+wrote, mounts as zero; a guest-written all-ones block cannot be told apart
+and mounts the same way, its calibration bytes reading back as zero.
+Without a wall clock, for repeatable runs, a new
 clock starts at the default and a file's clock does not count on. Unlike the
 Game Boy MBC3 file above, which deliberately keeps guest time between
 sessions, this clock counts powered-off time, because keeping real time

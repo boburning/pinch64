@@ -26,18 +26,19 @@
 //!   and its locks stay, as the core keeps them. A control word of all
 //!   ones, which is how ares leaves a block 0 the guest never wrote (it
 //!   fills new save memory with `ff`), mounts as zero: running and
-//!   unlocked.
-//!
-//! The Game Boy MBC3 timer's file keeps guest time only between sessions.
-//! This clock counts powered-off time because its purpose, and #404's
-//! acceptance, is a battery clock that keeps real time across power
-//! cycles. The correction is a one-time input to the initial state, so a
-//! recording or replay starts from the mounted state, or mounts with
-//! `None`. The ares layout has no version field, so this format is the
-//! fixed ares layout rather than a versioned Pinch64 one.
+//!   unlocked. A guest-written all-ones block cannot be told apart and
+//!   mounts the same way, its calibration bytes reading back as zero.
 //! - Without a wall clock (`None`), as for repeatable runs, a new clock
 //!   starts at the core's 2000-01-01 00:00:00 and a file's clock does not
 //!   count on.
+//!
+//! The Game Boy MBC3 timer's file keeps guest time only between sessions.
+//! This clock counts powered-off time, the chosen way to meet #404's
+//! acceptance of battery clock progression across power cycles. The
+//! correction is a one-time input to the initial state, so a recording or
+//! replay starts from the mounted state, or mounts with `None`. The ares
+//! layout has no version field, so this format is the fixed ares layout
+//! rather than a versioned Pinch64 one.
 //!
 //! The file has no subsecond, so a mounted clock starts on a whole second.
 
