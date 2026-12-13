@@ -866,6 +866,12 @@ a load that consumes an earlier store, and verify misses or watchpoints
 return to ordinary execution before the load. Headless reports generated
 accesses in `byte_reads` and `byte_writes`.
 
+For a single cached byte store with register-only work and an ordinary
+backedge, require exactly one pointer increment after the store. Recheck
+the destination hit at each line boundary. Exercise a changing low byte,
+a deadline between branch and slot, and a store watchpoint. Check that
+generated stores contribute no byte reads.
+
 A loop that calls one bounded read-only leaf
 can consume up to four live cached words at invariant addresses, with call and
 return slots accounted for. The signed word divide and HI read preserve HI and

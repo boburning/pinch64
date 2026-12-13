@@ -421,7 +421,7 @@ const BYTE_COPY_INPUT: [u8; 12] = [
 const BYTE_COPY_END: VirtualAddress = VirtualAddress(LOOP_PC.0 + 24);
 const BYTE_COPY_STORE: VirtualAddress = VirtualAddress(LOOP_PC.0 + 8);
 
-fn byte_copy_address(physical: u32) -> VirtualAddress {
+fn cached_address(physical: u32) -> VirtualAddress {
     VirtualAddress(0xffff_ffff_8000_0000 | u64::from(physical))
 }
 
@@ -461,12 +461,12 @@ fn boot_byte_copy(destination: u32) -> Machine {
     machine
 }
 
-fn check_byte_copy_cache(machine: &mut Machine, start: u32, expected: &[u8]) {
+fn check_dirty_cache_bytes(machine: &mut Machine, start: u32, expected: &[u8]) {
     let cache = machine.dcache.as_mut().unwrap();
     for (offset, &byte) in expected.iter().enumerate() {
         let address = start + offset as u32;
         let physical = PhysicalAddress(address);
-        let virtual_address = byte_copy_address(address);
+        let virtual_address = cached_address(address);
         assert_eq!(
             cache.dirty_hit(virtual_address, physical),
             Some(PhysicalAddress(address & !15))
@@ -481,8 +481,8 @@ fn native_byte_copy_observes_forward_overlap_across_a_cache_line() {
     let mut machine = boot_byte_copy(BYTE_COPY_OVERLAP);
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
-    let source = byte_copy_address(BYTE_COPY_SOURCE).0;
-    let destination = byte_copy_address(BYTE_COPY_OVERLAP).0;
+    let source = cached_address(BYTE_COPY_SOURCE).0;
+    let destination = cached_address(BYTE_COPY_OVERLAP).0;
     let prefix = RunReport {
         exit: ExecutionExit::BudgetExhausted,
         retired: 12,
@@ -492,7 +492,7 @@ fn native_byte_copy_observes_forward_overlap_across_a_cache_line() {
     let stats = native.stats();
     assert!(stats.byte_reads > 0 && stats.byte_writes > 0, "{stats:?}");
     assert_eq!(machine.observe_cpu().register(8), Some(0xf1));
-    check_byte_copy_cache(&mut machine, BYTE_COPY_OVERLAP, &[0x80, 0xf1, 0x54]);
+    check_dirty_cache_bytes(&mut machine, BYTE_COPY_OVERLAP, &[0x80, 0xf1, 0x54]);
     assert_eq!(machine.state_digest(), reference.state_digest());
 
     // Two more iterations complete, then the next BGTZ retires before its slot.
@@ -523,7 +523,7 @@ fn native_byte_copy_observes_forward_overlap_across_a_cache_line() {
     );
     assert_eq!(cpu.register(2), Some(source + 5));
     assert_eq!(cpu.register(6), Some(destination + 4));
-    check_byte_copy_cache(
+    check_dirty_cache_bytes(
         &mut machine,
         BYTE_COPY_OVERLAP,
         &[0x80, 0xf1, 0x80, 0xf1, 0x80, 0x87],
@@ -546,7 +546,7 @@ fn native_byte_copy_observes_forward_overlap_across_a_cache_line() {
     assert_eq!(cpu.register(8), Some(0xf1));
     assert_eq!(cpu.register(14), Some(0));
     assert_eq!(cpu.delay_slot, None);
-    check_byte_copy_cache(&mut machine, BYTE_COPY_SOURCE, &[0x80, 0xf1].repeat(6));
+    check_dirty_cache_bytes(&mut machine, BYTE_COPY_SOURCE, &[0x80, 0xf1].repeat(6));
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(BYTE_COPY_SOURCE), 12),
         Some(&BYTE_COPY_INPUT[..])
@@ -572,7 +572,7 @@ fn native_byte_copy_writes_a_distinct_cache_line() {
     let stats = native.stats();
     assert!(stats.byte_reads > 0 && stats.byte_writes > 0, "{stats:?}");
     assert_eq!(machine.observe_cpu().register(8), Some(0xab));
-    check_byte_copy_cache(&mut machine, BYTE_COPY_DESTINATION, &BYTE_COPY_INPUT[..10]);
+    check_dirty_cache_bytes(&mut machine, BYTE_COPY_DESTINATION, &BYTE_COPY_INPUT[..10]);
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(BYTE_COPY_DESTINATION), 10),
         Some(&[0x55; 10][..])
@@ -591,7 +591,7 @@ fn native_byte_copy_falls_back_before_a_watched_store() {
     let mut native = NativeCpu::default();
     let expected = RunReport {
         exit: ExecutionExit::WatchpointDelivered {
-            address: byte_copy_address(watched),
+            address: cached_address(watched),
             access: Access::Store,
         },
         retired: 26, // four iterations, then LBU and ADDIU before SB faults
@@ -603,11 +603,160 @@ fn native_byte_copy_falls_back_before_a_watched_store() {
     assert!(stats.data_guard > 0, "{stats:?}");
     assert_eq!(machine.cop0.as_ref().unwrap().epc, BYTE_COPY_STORE);
     assert_eq!(machine.observe_cpu().register(8), Some(0x54));
-    check_byte_copy_cache(
+    check_dirty_cache_bytes(
         &mut machine,
         BYTE_COPY_DESTINATION,
         &[0x80, 0xf1, 0x32, 0x43, 0x55],
     );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+const BYTE_FILL_START: u32 = 0x245c;
+const BYTE_FILL_BRANCH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 12);
+const BYTE_FILL_END: VirtualAddress = VirtualAddress(LOOP_PC.0 + 20);
+
+fn boot_byte_fill() -> Machine {
+    let mut machine = boot_payload_at(
+        &[
+            0x3c06_8000,                   // lui a2, 0x8000
+            0x34c6_0000 | BYTE_FILL_START, // ori a2, a2, destination
+            0x2408_00f4,                   // addiu t0, zero, 0xf4
+            0x240e_0008,                   // addiu t6, zero, 8
+            0x90c0_0000,                   // lbu zero, 0(a2) (warm the first line)
+            0x90c0_0004,                   // lbu zero, 4(a2) (warm the second line)
+            0,
+            0,
+            0x2508_0003, // loop: addiu t0, t0, 3
+            0xa0c8_0000, // sb t0, 0(a2)
+            0x25ce_ffff, // addiu t6, t6, -1
+            0x1dc0_fffc, // bgtz t6, loop
+            0x24c6_0001, // addiu a2, a2, 1 (also on fallthrough)
+            0,
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    for address in BYTE_FILL_START - 1..=BYTE_FILL_START + 8 {
+        machine
+            .record_test_write(PhysicalAddress(address), 0x55)
+            .unwrap();
+    }
+    assert_eq!(machine.run(budget(8)).retired, 8);
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    machine
+}
+
+#[test]
+fn native_byte_fill_crosses_a_cache_line_and_resumes_a_live_slot() {
+    let mut machine = boot_byte_fill();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let destination = cached_address(BYTE_FILL_START).0;
+
+    // Pay the cold instruction fetch and finish the first line.
+    let prefix = machine.run_native(budget(20), &mut native);
+    assert_eq!(prefix.retired, 20);
+    assert_eq!(reference.run(budget(20)), prefix);
+    let first = native.stats();
+    assert!(first.byte_writes > 0, "{first:?}");
+    assert_eq!(machine.observe_cpu().register(6), Some(destination + 4));
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    // Two further iterations, then the seventh branch before its slot.
+    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 14);
+    let event = RunRequest {
+        event_at: Some(at),
+        ..budget(100)
+    };
+    let stopped = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 14,
+    };
+    assert_eq!(machine.run_native(event, &mut native), stopped);
+    assert_eq!(reference.run(event), stopped);
+    let stats = native.stats();
+    assert_eq!(stats.byte_reads, 0, "{stats:?}");
+    assert!(stats.byte_writes > first.byte_writes, "{stats:?}");
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, VirtualAddress(BYTE_FILL_BRANCH.0 + 4));
+    assert_eq!(
+        cpu.delay_slot,
+        Some(DelaySlot {
+            branch_pc: BYTE_FILL_BRANCH,
+            resume_pc: LOOP_PC,
+        })
+    );
+    assert_eq!(cpu.register(6), Some(destination + 6));
+    assert_eq!(cpu.register(8), Some(0x109));
+    assert_eq!(cpu.register(14), Some(1));
+    check_dirty_cache_bytes(
+        &mut machine,
+        BYTE_FILL_START - 1,
+        &[0x55, 0xf7, 0xfa, 0xfd, 0x00, 0x03, 0x06, 0x09, 0x55, 0x55],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let finish = RunRequest {
+        stop_at: Some(BYTE_FILL_END),
+        ..budget(100)
+    };
+    let complete = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 6,
+    };
+    assert_eq!(machine.run_native(finish, &mut native), complete);
+    assert_eq!(reference.run(finish), complete);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, BYTE_FILL_END);
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.register(6), Some(destination + 8));
+    assert_eq!(cpu.register(8), Some(0x10c));
+    assert_eq!(cpu.register(14), Some(0));
+    let finished = native.stats();
+    assert_eq!(finished.byte_reads, 0, "{finished:?}");
+
+    check_dirty_cache_bytes(
+        &mut machine,
+        BYTE_FILL_START - 1,
+        &[0x55, 0xf7, 0xfa, 0xfd, 0x00, 0x03, 0x06, 0x09, 0x0c, 0x55],
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(BYTE_FILL_START - 1), 10),
+        Some(&[0x55; 10][..])
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_byte_fill_falls_back_before_a_watched_store() {
+    let mut machine = boot_byte_fill();
+    let watched = BYTE_FILL_START + 4;
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status &= !7;
+    cop0.watch_lo = watched | 1;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::WatchpointDelivered {
+            address: cached_address(watched),
+            access: Access::Store,
+        },
+        retired: 21, // four complete iterations and the next ADDIU before SB faults
+    };
+    assert_eq!(machine.run_native(budget(100), &mut native), expected);
+    assert_eq!(reference.run(budget(100)), expected);
+    let stats = native.stats();
+    assert_eq!((stats.byte_reads, stats.byte_writes), (0, 0), "{stats:?}");
+    assert!(stats.data_guard > 0, "{stats:?}");
+    assert_eq!(
+        machine.cop0.as_ref().unwrap().epc,
+        VirtualAddress(LOOP_PC.0 + 4)
+    );
+    assert_eq!(
+        machine.observe_cpu().register(6),
+        Some(cached_address(watched).0)
+    );
+    assert_eq!(machine.observe_cpu().register(8), Some(0x103));
+    check_dirty_cache_bytes(&mut machine, BYTE_FILL_START, &[0xf7, 0xfa, 0xfd, 0x00]);
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
 

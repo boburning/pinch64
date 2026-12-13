@@ -1,16 +1,80 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Ordered byte copies within two live cache lines.
+//! Ordered byte stores and copies within live cache lines.
 
 use super::*;
 use pinch64_native::LoopProgress;
 
-pub(super) struct ByteCopy {
-    source: usize,
+pub(super) struct ByteStream {
+    pub(super) source: Option<usize>,
     destination: usize,
 }
 
-impl ByteCopy {
+fn increment(op: IntegerOp, pointer: usize) -> Option<Operation> {
+    let Action::Write {
+        output,
+        expression:
+            expr @ Expression::Binary(Binary::WordAdd, Operand::Register(base), Operand::Constant(1)),
+    } = op.0
+    else {
+        return None;
+    };
+    (output == pointer && base == pointer).then(|| Operation::Write {
+        output,
+        expression: lower_expression(expr),
+    })
+}
+
+impl ByteStream {
+    // Exactly one store and one subsequent pointer increment. Keep all
+    // other register writes in order, including changes to the stored value.
+    pub(super) fn store(
+        operations: Vec<IntegerOp>,
+        destination: usize,
+        condition: Expression,
+        take_when_true: bool,
+    ) -> Option<DecodedLoop> {
+        let mut stored = false;
+        let mut advanced = false;
+        let mut lowered = Vec::with_capacity(operations.len());
+        for op in operations {
+            lowered.push(match op.0 {
+                Action::Store {
+                    source,
+                    base: Operand::Register(base),
+                    displacement: 0,
+                    width: DataWidth::Byte,
+                } if !stored && base == destination => {
+                    stored = true;
+                    Operation::StoreByte {
+                        source: lower_operand(source),
+                        index: destination,
+                    }
+                }
+                Action::Write { output, expression } if output != destination => Operation::Write {
+                    output,
+                    expression: lower_expression(expression),
+                },
+                Action::Write { .. } if stored && !advanced => {
+                    advanced = true;
+                    increment(op, destination)?
+                }
+                _ => return None,
+            });
+        }
+        advanced.then_some(DecodedLoop {
+            annul_head_slot: false,
+            operations: lowered,
+            condition,
+            take_when_true,
+            data: RegionData::ByteStream(Self {
+                source: None,
+                destination,
+            }),
+            side_exits: Vec::new(),
+        })
+    }
+
     /// Both pointers advance once after their respective memory access.
     /// No other operation can change either pointer before the next iteration.
     pub(super) fn decode(
@@ -53,24 +117,6 @@ impl ByteCopy {
         {
             return None;
         }
-        let increment = |op: IntegerOp, pointer| {
-            let Action::Write {
-                output,
-                expression:
-                    expr @ Expression::Binary(
-                        Binary::WordAdd,
-                        Operand::Register(base),
-                        Operand::Constant(1),
-                    ),
-            } = op.0
-            else {
-                return None;
-            };
-            (output == pointer && base == pointer).then(|| Operation::Write {
-                output,
-                expression: lower_expression(expr),
-            })
-        };
         Some(DecodedLoop {
             annul_head_slot: false,
             operations: vec![
@@ -91,8 +137,8 @@ impl ByteCopy {
             ],
             condition,
             take_when_true,
-            data: RegionData::ByteCopy(Self {
-                source,
+            data: RegionData::ByteStream(Self {
+                source: Some(source),
                 destination,
             }),
             side_exits: Vec::new(),
@@ -117,8 +163,17 @@ impl ByteCopy {
             layout.range(physical, left)?;
             Some((address, physical, left))
         };
-        let (src, read, available) = span(self.source, Access::Load)?;
         let (dst, write, room) = span(self.destination, Access::Store)?;
+        let Some(source) = self.source else {
+            let limit = limit.min(NonZeroU32::new(room as u32)?);
+            let output = machine
+                .dcache
+                .as_mut()?
+                .hit_mut(dst, write)?
+                .native_bytes(true);
+            return Some(code.run(&mut machine.cpu.gpr, output, 0, limit));
+        };
+        let (src, read, available) = span(source, Access::Load)?;
         // The final pointer updates may leave these lines. Revalidate both
         // translations and hits before allowing any further guest accesses.
         let count = limit.get().min(available.min(room) as u32);
