@@ -868,6 +868,71 @@
           "compared_with": "juicin-pal-ranked"
         }
       ]
+    },
+    {
+      "title": "Superbounce64",
+      "revision": "v0.9a alpha",
+      "region": "Unspecified (00), NTSC default",
+      "image": "https://github.com/Cyd0n1a/Superbounce64/releases/tag/v0.9a",
+      "sha256": "68902cf476926ae483827148e7502fdd3033331a44f6f173f796d2cac89fba22",
+      "save_board": null,
+      "observations": [
+        {
+          "id": "superbounce-pak-write",
+          "origin": "project",
+          "build": "328535b33cd775244de5d93364480376fb506880",
+          "host": "Linux x86-64, release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with Auto expansion and a fresh formatted Controller Pak on port 1. Other ports neutral without Paks.",
+          "scenario": "Reach Game Over with a nonzero score. In retro_run calls wait 80, Start 5, left stick Y -32767 for 43, wait 4, A 4, wait 30. Repeat (A 3, wait 4, A 4, wait 5) 42 times.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "At call 838 the score and best were 530. The first card contained a SUPERBOUNCE note with zero game code and company bytes 4535. Both allocation tables referenced page 5 and the SB64 payload stored 530 with a matching XOR checksum.",
+          "limits": "Verified the write only. The same bytes failed the cold lookup below.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7674595388"
+          ]
+        },
+        {
+          "id": "superbounce-pak-reload",
+          "origin": "project",
+          "build": "328535b33cd775244de5d93364480376fb506880",
+          "host": "Linux x86-64, release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold process with the complete 296960-byte frontend save from the score write and the same port 1 Controller Pak selection.",
+          "scenario": "Supply the save before the first run. Wait 120 calls, press Start for 6, wait 36 and check BEST during play.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "BEST was 0 instead of 530. The full save stayed byte-identical. Changing only the company bytes from E5 to SB in a scratch copy gave an identical frame at call 162.",
+          "limits": "The game and its pinned SDK disagree on note identification in source. No verified rebuild, root cause or hardware verdict.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7674595388"
+          ],
+          "compared_with": "superbounce-pak-write"
+        },
+        {
+          "id": "superbounce-rumble",
+          "origin": "project",
+          "build": "328535b33cd775244de5d93364480376fb506880",
+          "host": "Linux x86-64, release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with a Rumble Pak instead of a Controller Pak on port 1. Other ports neutral without Paks.",
+          "scenario": "Wait 80 calls, Start 5, wait 19. Repeat (A 3, wait 4, A 4, wait 5) 60 times and wait 60.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The frontend received 30 strong motor starts on port 1. The combined save stayed unchanged.",
+          "limits": "Separate input route. Callback evidence only, without physical haptics or a mounted card.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7674595388"
+          ]
+        }
+      ]
     }
   ]
 }
