@@ -664,6 +664,25 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
             "https://github.com/boburning/pinch64/issues/13#issuecomment-7668631943"
           ]
+        },
+        {
+          "id": "juicin-ntsc-ranked",
+          "origin": "project",
+          "build": "87ab47a61918bc478675089cbb5d88ffddf7eae4",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100.",
+          "scenario": "Reach the score table after game over by request 5500 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game displayed 200 at ranks 9 and 10 but saved 100 at rank 10. The game issued four writes while the EEPROM was busy, then computed a checksum using four busy reads. Only the checksum changed, from 0x73 to 0xF3 and then 0xFF on restart. Both values were invalid.",
+          "limits": "Keep a separate known-good save before play. The modeled programming interval has not been verified on physical hardware. Tested the integration tree before squash and matched the executable code on main.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669141183",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669227756"
+          ]
         }
       ]
     },
@@ -711,6 +730,25 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
             "https://github.com/boburning/pinch64/issues/13#issuecomment-7668631943"
+          ]
+        },
+        {
+          "id": "juicin-pal-ranked",
+          "origin": "project",
+          "build": "87ab47a61918bc478675089cbb5d88ffddf7eae4",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100.",
+          "scenario": "Reach the score table after game over by request 4800 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game highlighted 100 at rank 10, equal to the old score. The game issued four writes while the EEPROM was busy, then computed a checksum using four busy reads. Only the checksum changed, from 0x73 to 0xF3 and then 0xFF on restart. Both values were invalid.",
+          "limits": "Keep a separate known-good save before play. The modeled programming interval has not been verified on physical hardware. Tested the integration tree before squash and matched the executable code on main.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669141183",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669227756"
           ]
         }
       ]
