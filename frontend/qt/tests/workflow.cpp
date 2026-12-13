@@ -154,6 +154,7 @@ private slots:
     void createControllerCards();
     void refuseCartridgeSaveAsCard();
     void importRecoverySave();
+    void endWithExternallyEditedClock();
 
 private:
     void exercise(const QTemporaryDir &profile, const QString &pcm);
@@ -2994,6 +2995,62 @@ void Workflow::importRecoverySave()
     QCOMPARE(readBytes(source.fileName()), original);
     QCOMPARE(legacyMarker.size(), 0);
     QCOMPARE(readBytes(fixture.toLocalFile()), rom);
+}
+
+void Workflow::endWithExternallyEditedClock()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("playback.raw"))));
+    const auto readBytes = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto writeBytes = [](const QString &path, const QByteArray &bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+    };
+    // The fixture's header extension, with the Joybus clock bit added.
+    auto rom = readBytes(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    QCOMPARE(rom.mid(0x3c, 3), QByteArray("EDE"));
+    rom[0x3f] = char(rom[0x3f] | 1);
+    const auto game = profile.filePath(QStringLiteral("clock.z64"));
+    QVERIFY(writeBytes(game, rom));
+    const auto digest = QCryptographicHash::hash(rom, QCryptographicHash::Sha256).toHex();
+    const auto clockPath = profile.filePath(QStringLiteral("saves/%1.rtc").arg(QString::fromLatin1(digest)));
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    player.openGame(QUrl::fromLocalFile(game));
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    // A new clock file is written after the first field.
+    QTRY_COMPARE(readBytes(clockPath).size(), 32);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+
+    // A clock file changed outside Pinch64 is kept, and ending still works.
+    const QByteArray external(32, char(0x11));
+    QVERIFY(writeBytes(clockPath, external));
+    auto *end = item(window, "returnButton");
+    QVERIFY(end);
+    QCOMPARE(end->property("text").toString(), QStringLiteral("End session"));
+    press(end);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!player.saveBlocked() && !player.saveConflict() && !player.returnFailed());
+    QCOMPARE(readBytes(clockPath), external);
 }
 
 QTEST_MAIN(Workflow)

@@ -174,6 +174,8 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
                 if (mask & (1u << card))
                     failures.insert(QStringLiteral("card_%1").arg(card), reason);
             }
+            if (mask & ClockBit)
+                failures.insert(QStringLiteral("cartridge_clock"), reason);
         };
         record(m_view.conflicts, QStringLiteral("conflict"));
         record(m_view.writes.full, QStringLiteral("storage_full"));
@@ -294,6 +296,8 @@ QString PlayerModel::problem() const
             if (mask & (1u << card))
                 names << tr("Card %1").arg(card);
         }
+        if (mask & ClockBit)
+            names << tr("Cartridge clock");
         return names.join(tr(", "));
     };
     QStringList lines;
@@ -306,7 +310,9 @@ QString PlayerModel::problem() const
         lines << tr("%1 — Save failed. Check the profile folder and drive.").arg(media(writes.other));
     if (!session.isEmpty())
         lines << session;
-    if (!saveConflict()) {
+    if (clockOnly())
+        lines << clockNote();
+    else if (!saveConflict()) {
         lines << (returnFailed()
             ? tr("Retry or choose Copy saves and end to keep progress elsewhere.")
             : tr("Use Copy saves to keep progress elsewhere."));
@@ -340,6 +346,25 @@ QString PlayerModel::savePath() const
     return QDir(m_profile).filePath(QStringLiteral("saves/%1.sav").arg(QString::fromLatin1(digest.toHex())));
 }
 
+QString PlayerModel::clockPath() const
+{
+    const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
+    return QDir(m_profile).filePath(QStringLiteral("saves/%1.rtc").arg(QString::fromLatin1(digest.toHex())));
+}
+
+bool PlayerModel::clockOnly() const
+{
+    const auto &writes = m_view.writes;
+    const auto all = m_view.conflicts | writes.full | writes.unconfirmed | writes.other;
+    return all == ClockBit;
+}
+
+QString PlayerModel::clockNote() const
+{
+    return tr("You can keep playing or end the session. Only the clock’s time since its last save is at risk; "
+              "Pinch64 tries again when the clock changes and when the session ends.");
+}
+
 QString PlayerModel::sessionProblem() const
 {
     if (saveConflict()) {
@@ -351,6 +376,12 @@ QString PlayerModel::sessionProblem() const
             if (m_view.conflicts & (1u << card))
                 files << profile.filePath(QStringLiteral("paks/controller-%1.mpk").arg(card));
         }
+        if (m_view.conflicts & ClockBit)
+            files << clockPath();
+        if (clockOnly())
+            return tr("The cartridge clock file changed outside Pinch64, so Pinch64 kept it. To save the clock "
+                      "here, move this file to a safe place.\n%1")
+                .arg(QDir::toNativeSeparators(files.join(QLatin1Char('\n'))));
         if (returnFailed())
             return tr("Progress changed outside Pinch64. Choose Copy saves and end to keep this game’s progress "
                       "separately. To retry saving here, move these files to a safe place first.\n%1")

@@ -195,6 +195,10 @@ signals:
 
 private:
     QString savePath() const;
+    QString clockPath() const;
+    bool clockOnly() const;
+    QString clockNote() const;
+    static constexpr std::uint32_t ClockBit = 1u << 5;
     QString sessionProblem() const;
     enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse };
     bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused);

@@ -1718,7 +1718,9 @@ impl Active {
     }
 
     fn record_sync(&mut self, result: Result<(), SyncFailure>) -> bool {
+        let blocked = result.as_ref().err().is_some_and(SyncFailure::blocks);
         if let Err(error) = &result
+            && blocked
             && !self.save_blocked
         {
             report_error!("write game progress: {error:?}");
@@ -1728,7 +1730,7 @@ impl Active {
             .as_ref()
             .err()
             .map_or(WriteStatus::default(), |failure| failure.status);
-        self.save_blocked = result.is_err();
+        self.save_blocked = blocked;
         !self.save_blocked
     }
 

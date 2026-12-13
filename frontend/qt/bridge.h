@@ -77,7 +77,8 @@ struct PinchPakNote {
     std::uint8_t extension[4];
     std::uint8_t blocks; // Zero for unused or unavailable slots.
 };
-// Bit 0 identifies cartridge progress, bits 1–4 identify profile cards.
+// Bit 0 identifies cartridge progress, bits 1–4 identify profile cards and
+// bit 5 the cartridge clock's file, whose failures never block the session.
 struct PinchWriteStatus {
     std::uint32_t full;
     std::uint32_t unconfirmed;

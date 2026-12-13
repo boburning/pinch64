@@ -237,10 +237,12 @@ session ends, so its time is current for the next launch; earlier
 versions go to `saves/<canonical-image-sha256>.rtc.previous/` like other
 saves. A time the game sets without changing those blocks is kept only at
 the session end. If the file changed outside Pinch64 or cannot be written,
-the player keeps it, reports the problem on standard error and tries
-again at the next change and when the session ends, without blocking the
-session: only the clock's state since the last successful write is at
-risk. A file of another length is left untouched; the clock starts at
+the player keeps it and tries again at the next change and when the
+session ends. Pause names the clock file (as "Cartridge clock" for a
+failed write) until a write succeeds, and diagnostics list it as
+`cartridge_clock` under `save_failures`. A clock problem never blocks
+playing, ending or changing Paks: only the clock's state since the last
+successful write is at risk. A file of another length is left untouched; the clock starts at
 local time and is not saved. An unreadable clock path refuses to open the
 game, as for the save. Explicit copies do not include it yet.
 
