@@ -416,11 +416,12 @@ execution.
 | Rust, Cargo, rustfmt, Clippy | `rust-toolchain.toml` (1.100.1, minimal profile) | Rustup, `static.rust-lang.org` | All builds and checks |
 | C linker driver, binutils, C library headers | Host packages (`build-essential` on Debian 13) | OS distribution | Native Linux GNU linking |
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
-| GitHub-hosted `ubuntu-24.04` runner, `actions/checkout`, `actions/setup-node`, `Swatinem/rust-cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3) | GitHub Actions | `Required` CI; the dependency cache is saved only by `main` |
-| Git, ShellCheck | Runner packages | Runner image | Checkout; shell checks inside actionlint |
+| GitHub-hosted `ubuntu-24.04` runner, `actions/checkout`, `actions/setup-node`, `Swatinem/rust-cache`, `actions/cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3, cache v5.1.0) | GitHub Actions | `Required` CI and the optional Qt player workflow; caches are saved only by `main`, and the Qt archives are checked by SHA-256 on every run |
+| Git, ShellCheck, 7-Zip | Runner packages | Runner image | Checkout; shell checks inside actionlint; Qt archive extraction in the Qt player workflow |
 | actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in `Required`; [`actionlint.yaml`](../.github/actionlint.yaml) declares hosted runner labels it does not know yet; when updating actionlint, drop the labels it now knows |
 | Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` monthly to a release at least three days old. Its transitive npm dependencies are not locked (the package has no shrinkwrap), so it runs with install scripts disabled and only in PR runs, which cannot save the cache | npm registry | `renovate-config-validator --strict --no-global` in `Required` when a PR changes `renovate.json` or `ci.yml` |
-| CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `ci.yml` | OS distribution | Building SDL for `pinch64-desktop` |
+| Qt SDK for CI | Qt 6.12.1 online-repository build `6.12.1-0-202611180427` for Linux x86-64: Qt Base, Qt Declarative, Qt SVG and ICU archives, each SHA-256 in [`qt-player.yml`](../.github/workflows/qt-player.yml), extracted with the runner's 7-Zip. The version and archive names come from the repository's `Updates.xml`, the checksums from Qt's `<archive>.sha256` files, confirmed against a fresh download | `download.qt.io` | The optional native Qt player workflow. Update the build id and all checksums together by hand when qualifying a new Qt patch; a 404 usually means Qt republished the build under a new id |
+| CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `ci.yml`, copied in `qt-player.yml` | OS distribution | Building SDL for `pinch64-desktop` |
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
 | Python, GNU tar, binutils (`objdump`, `ld`) | Python 3.9 or later; host packages | OS distribution | [`tools/package`](../tools/package/README.md) libretro package build and its CI unit tests |
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
@@ -1451,8 +1452,10 @@ tracks the CI Renovate validator. A narrowly scoped regex manager uses Renovate'
 GitHub release attachments datasource to propose the actionlint tag and matching
 Linux x86-64 archive SHA-256. Update cargo-deny's version and checksum together
 by hand while Renovate cannot associate its filename-free checksum with the
-release archive. CI verifies both archives before executing them. Confirm coverage
-and artifact updates in the live dashboard and actual diffs when coverage changes.
+release archive. CI verifies both archives before executing them. Renovate does not
+track the Qt archives that the Qt player workflow checks; update them by hand.
+Confirm coverage and artifact updates in the live dashboard and actual diffs when
+coverage changes.
 
 Group SDL's Rust wrapper and native binding, the exact Cranelift pins, and the
 AndroidX Lifecycle modules. On a Cranelift update, verify the resolved compiler

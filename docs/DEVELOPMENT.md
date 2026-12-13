@@ -687,7 +687,13 @@ build, tests, and dependency policy. Dedicated runs cover opt-in native CPU
 execution and Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. It also lints and tests the opt-in Qt Rust
 adapter without the Qt SDK. The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
-uses CMake and the Qt SDK. CI also reports the effective SDL configuration.
+uses CMake and the Qt SDK. The separate, optional
+[Qt player workflow](../.github/workflows/qt-player.yml) builds the player with
+CMake and runs its offscreen workflow test when the player or the crates it links
+change. It is not part of `Required`. Treat its failure as a defect in the change
+unless it is diagnosed as an infrastructure fault, such as a Qt mirror outage,
+and record that diagnosis in the PR. It does not replace native Qt evidence.
+CI also reports the effective SDL configuration.
 The headless renderer lint checks the host-only
 feature combination because Cargo unifies features. Vulkan fixtures run with
 default selection and forced mirroring. Use the reported RDRAM mode to
