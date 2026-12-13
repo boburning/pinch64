@@ -2247,8 +2247,9 @@ fn early_reset_checks_protection_against_the_completed_frontend_load() {
     // Only the last card changed since the reset.
     let offset = PAK_COUNTER + 3 * PAK.len();
     core.0.save_ram()[offset] ^= 1;
-    assert!(!unserialize(&before));
     let loaded = core.0.save_ram()[offset];
+    assert!(!unserialize(&before));
+    assert_eq!(core.0.save_ram()[offset], loaded);
     core.0.set_first_word(70);
     core.0.run(RUNS);
     assert_eq!(core.0.first_word(), 71);
