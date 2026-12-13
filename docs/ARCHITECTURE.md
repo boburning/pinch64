@@ -3259,7 +3259,8 @@ An ED homebrew header with bit 0 of byte `0x3F` set declares a cartridge
 clock, as libdragon's
 [`ed64romconfig --rtc`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/ed64romconfig.c#L303-L308)
 writes it. The clock shares channel 4 with any declared EEPROM and answers
-only the three commands above, with those lengths. With no EEPROM, other
+only the three commands above, with those lengths. A clock command with
+other lengths stops precisely before any effect. With no EEPROM, other
 channel 4 commands get no response, as for an absent device. Replies
 follow the [pinned ares clock](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/rtc.cpp)
 and the [libdragon RTC driver](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/rtc.c):
@@ -3279,16 +3280,20 @@ and the [libdragon RTC driver](https://github.com/DragonMinded/libdragon/blob/e3
   that block onto its own host timestamp.
 
 The clock counts guest time while running, one second per 93,750,000
-ticks, so replays read the same times. Writing block 2 restarts the
-current second, and counting sets hour bit 7. A block 2 that is not a
+ticks, so replays read the same times. As in ares, every block 0 write
+starts a new second, so stopping drops the partial second, while a block 2
+write keeps it. The locks come from the stored control word. Counting sets
+hour bit 7, but only when a whole second passes. A block 2 that is not a
 valid Gregorian date and time holds until a valid one is written. ares
 instead applies the leap rule to the years since 1900, which makes 2000 a
 common year. After 11899 the years wrap to 1900. These choices have no
 hardware source. A new machine starts at the running, unlocked
 2000-01-01 00:00:00 Saturday. `Machine::set_cartridge_clock` and
 `Machine::cartridge_clock` let the host seed, observe and correct the
-battery-backed state. Wall-clock seeding and keeping the clock across
-launches are host policy, not yet adopted. Command timing is not
+battery-backed state; like other host input, a set is refused inside a
+tick whose host-rendered RDP submission has not finished. A host session
+reset keeps the counted state. Wall-clock seeding and keeping the clock
+across launches are host policy, not yet adopted. Command timing is not
 classified, so these frames keep the generic two-tick SI completion.
 
 An accepted write latches its block and data. It commits 562,500 nominal
@@ -3309,9 +3314,9 @@ it has no RAM destination. An EEPROM presence byte follows.
 An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),
 the complete EEPROM bytes, a pending-write flag, and, when pending, the
 deadline (BE u64), block index (one byte) and eight bytes of latched data.
-A clock presence byte follows. A clock appends its three blocks (24 bytes),
+A clock then appends `JRTC` and a zero byte, its three blocks (24 bytes),
 the guest ticks toward its next second and the guest time its state was
-last brought to (BE u64 each).
+last brought to (BE u64 each). Without a clock nothing is appended.
 A byte records a controller address checksum error, followed by the
 Controller Pak presence byte. When present, an insertion-latch byte precedes
 all 32 KiB of raw SRAM in address order.

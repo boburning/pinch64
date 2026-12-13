@@ -678,8 +678,8 @@ impl Si {
         if let Some(eeprom) = &cartridge.eeprom {
             eeprom.encode(output);
         }
-        output.push(u8::from(cartridge.clock.is_some()));
         if let Some(clock) = &cartridge.clock {
+            output.extend(b"JRTC\0");
             clock.encode(output);
         }
         output.push(u8::from(cartridge.controller_address_error));
@@ -1257,7 +1257,8 @@ impl Si {
             }
         }
         // Refusals come before any device effect: the axis check above, then
-        // EEPROM (channel 4), the only channel that can refuse, which runs first.
+        // the cartridge channel (4), the only channel that can refuse (EEPROM
+        // or clock), which runs first.
         for (channel, prepared) in layout.iter().cloned().enumerate().rev() {
             // A line reset has no packet data or receive buffer. The
             // reference models the PIF frame, leaving wire effects uncovered.
@@ -1307,10 +1308,7 @@ impl Si {
                 }
                 joybus::EEPROM_CHANNEL => {
                     if let Some(clock) = &mut cartridge.clock
-                        && matches!(
-                            packet[2],
-                            joybus::RTC_STATUS | joybus::RTC_READ | joybus::RTC_WRITE
-                        )
+                        && joybus::clock_command(packet[0], packet[1], packet[2])
                     {
                         if !clock.exchange(packet, time) {
                             return None;

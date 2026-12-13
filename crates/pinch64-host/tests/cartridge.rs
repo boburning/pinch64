@@ -2958,6 +2958,24 @@ fn a_reset_keeps_the_time_a_game_boy_timer_counted() {
     assert_eq!(clock(&session), counted);
 }
 
+#[test]
+fn a_reset_keeps_the_time_a_cartridge_clock_counted() {
+    let mut guest = Guest::default().video().idle();
+    guest.save_code = Some(0x01); // ED header: no save, Joybus clock
+    let mut session = guest.boot();
+    assert_eq!(Guest::default().boot().machine().cartridge_clock(), None);
+    for _ in 0..3 {
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+    }
+    let counted = session.machine().cartridge_clock().unwrap();
+    assert!(counted.subsecond_ticks > 0);
+    session.reset();
+    assert_eq!(session.machine().cartridge_clock(), Some(counted));
+}
+
 /// Timer and VI interrupt counts the idle-loop handler keeps.
 const TIMER_COUNT: u32 = 0xa94;
 const VI_COUNT: u32 = 0xa98;

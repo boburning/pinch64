@@ -529,11 +529,14 @@ impl Machine {
     /// Replace the cartridge clock's state at the current guest time, for
     /// example with a host's saved clock corrected for time that passed
     /// outside the guest. It counts on from there. Returns `false`, changing
-    /// nothing, without a clock or for a subsecond count of one second or
-    /// more.
+    /// nothing, without a clock, for a subsecond count of one second or
+    /// more, or inside a tick whose host-rendered RDP submission has not
+    /// finished: like other host input, it is accepted only at finished
+    /// tick boundaries.
     pub fn set_cartridge_clock(&mut self, state: crate::CartridgeClock) -> bool {
         let time = self.cpu.time;
-        state.is_representable()
+        !self.input_closed()
+            && state.is_representable()
             && self
                 .cartridge_si
                 .as_mut()

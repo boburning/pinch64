@@ -27,9 +27,12 @@
 //! counting sets hour bit 7, as ares does; a time block that is not a
 //! valid Gregorian date and time in BCD holds until software writes a valid
 //! one (ares instead applies the leap rule to the years since 1900, which
-//! makes 2000 a common year); after 11899 the years wrap to 1900; writing
-//! the time block restarts the current second; and block 3 is refused,
-//! since ares maps it onto its own persistence timestamp.
+//! makes 2000 a common year); after 11899 the years wrap to 1900; and
+//! block 3 is refused, since ares maps it onto its own persistence
+//! timestamp. As in ares, every block 0 write starts a new second, so
+//! stopping drops the partial second, and a time write keeps it. The
+//! locks come from the stored control word, which only block 0 writes and
+//! host corrections change, matching ares's lock latch.
 
 use crate::GuestTime;
 
@@ -236,7 +239,11 @@ impl JoybusClock {
         {
             let ticks = clock.subsecond_ticks.saturating_add(elapsed);
             clock.subsecond_ticks = ticks % GUEST_TICKS_PER_SECOND;
-            clock.count(ticks / GUEST_TICKS_PER_SECOND);
+            let seconds = ticks / GUEST_TICKS_PER_SECOND;
+            // Only a whole second counts, so an hour without the flag keeps it clear.
+            if seconds != 0 {
+                clock.count(seconds);
+            }
         }
         clock
     }
@@ -282,12 +289,13 @@ impl JoybusClock {
                 let bytes: [u8; 8] = packet[4..12].try_into().expect("RTC write block");
                 let control = self.live.control_word();
                 match index {
-                    0 => self.live.control = bytes,
-                    1 if control & CONTROL_LOCK_BLOCK_1 == 0 => self.live.block1 = bytes,
-                    2 if control & CONTROL_LOCK_BLOCK_2 == 0 => {
-                        self.live.time = bytes;
+                    // As in ares, every control write starts a new second.
+                    0 => {
+                        self.live.control = bytes;
                         self.live.subsecond_ticks = 0;
                     }
+                    1 if control & CONTROL_LOCK_BLOCK_1 == 0 => self.live.block1 = bytes,
+                    2 if control & CONTROL_LOCK_BLOCK_2 == 0 => self.live.time = bytes,
                     _ => {}
                 }
                 super::joybus::receive(packet, &[self.live.status()]);
@@ -379,6 +387,9 @@ mod tests {
     #[test]
     fn counting_sets_the_hour_flag_and_invalid_times_hold() {
         let rtc = clock([0x58, 0x00, 0x05, 0x01, 0x00, 0x01, 0x00, 0x01]);
+        let early = rtc.at(GuestTime::from_ticks(SECOND - 1));
+        assert_eq!(early.time[..3], [0x58, 0x00, 0x05], "no whole second yet");
+        assert_eq!(early.subsecond_ticks, SECOND - 1);
         assert_eq!(rtc.at(at(1)).time[..3], [0x59, 0x00, 0x85]);
         for invalid in [
             [0x60, 0x00, 0x80, 0x01, 0x00, 0x01, 0x00, 0x01], // second 60
@@ -413,7 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_seconds_accumulate_and_stop_freezes_the_count() {
+    fn partial_seconds_accumulate_and_a_control_write_starts_a_second() {
         let mut rtc = clock(CartridgeClock::default().time);
         assert_eq!(rtc.at(GuestTime::from_ticks(SECOND - 1)).time[0], 0x00);
         assert_eq!(rtc.at(GuestTime::from_ticks(SECOND)).time[0], 0x01);
@@ -424,16 +435,15 @@ mod tests {
         write[4..6].copy_from_slice(&[0x03, 0x00]);
         assert!(rtc.exchange(&mut write, at(100)));
         assert_eq!(write[12], 0x00);
-        // 1.5 s before the stop and 0.5 s after the restart.
-        assert_eq!(
-            rtc.at(GuestTime::from_ticks(100 * SECOND + SECOND / 2))
-                .time[0],
-            0x02
-        );
+        // The stop dropped the half second, as in ares, so a whole second
+        // has to pass after the restart.
+        let half = GuestTime::from_ticks(100 * SECOND + SECOND / 2);
+        assert_eq!(rtc.at(half).time[0], 0x01);
+        assert_eq!(rtc.at(at(101)).time[0], 0x02);
     }
 
     #[test]
-    fn control_bits_lock_blocks_and_a_time_write_restarts_the_second() {
+    fn control_bits_lock_blocks_and_a_time_write_keeps_the_second() {
         let mut rtc = clock(CartridgeClock::default().time);
         let lock = |rtc: &mut JoybusClock, control: [u8; 2], time| {
             let mut packet = [
@@ -456,10 +466,12 @@ mod tests {
             [0x00, 0x00],
             GuestTime::from_ticks(3 * SECOND + SECOND / 2),
         );
-        assert!(rtc.exchange(&mut write, GuestTime::from_ticks(3 * SECOND + SECOND / 2)));
-        assert!(rtc.exchange(&mut block1, GuestTime::from_ticks(3 * SECOND + SECOND / 2)));
+        // The unlock at 3.5 s started a second; the time write keeps it.
+        let after = GuestTime::from_ticks(3 * SECOND + 3 * SECOND / 4);
+        assert!(rtc.exchange(&mut write, after));
+        assert!(rtc.exchange(&mut block1, after));
         let now = rtc.at(GuestTime::from_ticks(4 * SECOND + SECOND / 4));
-        assert_eq!(now.time, new_time, "the second restarted at the write");
+        assert_eq!(now.time, new_time, "the second started at the unlock");
         assert_eq!(now.block1, [1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(
             rtc.at(GuestTime::from_ticks(4 * SECOND + SECOND / 2)).time[0],

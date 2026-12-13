@@ -766,8 +766,13 @@ impl CartridgeSession {
     ) -> Result<(), CartridgeLoadError> {
         let save = save.or_else(|| self.save().map(Box::from));
         let extras = self.extra_copies();
+        // The battery-backed clock keeps counting across a reset.
+        let clock = self.machine.cartridge_clock();
         let image = Arc::clone(self.image());
         self.machine = Self::start(image, save, self.hardware, accessory)?;
+        if let Some(clock) = clock {
+            assert!(self.machine.set_cartridge_clock(clock));
+        }
         // Ports 2–4 keep their accessories, freshly inserted as at power-on.
         for (port, accessory) in (1..).zip(extras) {
             if accessory.is_some() {

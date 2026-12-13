@@ -115,17 +115,21 @@ fn supported(
                     (1, 1.., 0 | RESET_INFO) | (2, 1.., 4) | (10, 1.., 5)
                 )
         }
-        // Nothing else on a clock-only channel answers, as with no device.
-        EEPROM_CHANNEL if cartridge.clock => clock_command(tx, rx, command) || rx != 0,
+        // Other commands get no answer on a clock-only channel, as with no
+        // device. Clock commands with other lengths stay unqualified.
+        EEPROM_CHANNEL if cartridge.clock => {
+            clock_command(tx, rx, command)
+                || !matches!(command, RTC_STATUS | RTC_READ | RTC_WRITE) && rx != 0
+        }
         _ => rx != 0, // An absent device cannot supply any requested reply.
     }
 }
 
 /// The clock commands with the lengths the comparators answer. Other
-/// lengths stay unqualified.
-fn clock_command(tx: u8, rx: u8, command: u8) -> bool {
+/// lengths stay unqualified. `tx` and `rx` may carry the header flags.
+pub(super) fn clock_command(tx: u8, rx: u8, command: u8) -> bool {
     matches!(
-        (tx, rx, command),
+        (tx & LENGTH, rx & LENGTH, command),
         (1, 3, RTC_STATUS) | (2, 9, RTC_READ) | (10, 1, RTC_WRITE)
     )
 }

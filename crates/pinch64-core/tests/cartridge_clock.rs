@@ -220,3 +220,40 @@ fn block_3_stops_before_the_read_commits() {
     );
     assert_eq!(machine.state_digest(), digest);
 }
+
+#[test]
+fn clock_commands_with_other_lengths_stop_before_any_effect() {
+    let malformed: [&[u8]; 3] = [
+        &[2, 1, 0x08, 0x00, 0xaa], // a write without its block
+        &[
+            1, 9, 0x07, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa,
+        ], // no block
+        &[1, 2, 0x06, 0xaa, 0xaa], // a short status reply
+    ];
+    for config in [0x01, 0x11] {
+        for packet in malformed {
+            let mut machine = machine(config);
+            write_frame(&mut machine, packet);
+            let stop = (0..TRANSFER.len()).find_map(|_| {
+                let digest = machine.state_digest();
+                let report = run(&mut machine, 1);
+                (report.exit != ExecutionExit::BudgetExhausted).then_some((report, digest))
+            });
+            let (report, digest) = stop.expect("the frame is refused");
+            assert!(
+                matches!(
+                    report,
+                    RunReport {
+                        exit: ExecutionExit::UnsupportedAddress {
+                            access: Access::Store,
+                            ..
+                        },
+                        retired: 0,
+                    }
+                ),
+                "{config:#x} {packet:x?}: {report:?}"
+            );
+            assert_eq!(machine.state_digest(), digest);
+        }
+    }
+}

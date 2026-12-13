@@ -235,7 +235,7 @@ impl Machine {
     }
 
     /// Host input is accepted only at finished tick boundaries.
-    fn input_closed(&self) -> bool {
+    pub(crate) fn input_closed(&self) -> bool {
         self.dp
             .as_ref()
             .is_some_and(crate::dp::Dpc::tick_unfinished)
