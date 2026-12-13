@@ -453,6 +453,7 @@ fn host_audio_json(audio: HostAudio) -> Value {
         "written_frames": audio.written_frames,
         "silence_frames": audio.silence_frames,
         "underruns": audio.underruns,
+        "resume_underruns": audio.resume_underruns,
         "dropped_frames": audio.dropped_frames,
         "failed_writes": audio.failed_writes,
         "playback_devices": audio.playback_devices,

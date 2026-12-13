@@ -1075,6 +1075,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             // Keep the running schedule across back-to-back queued requests.
             let resumed = std::mem::take(&mut paused);
             if resumed {
+                sound.resumed();
                 pacer = Pacer::new(60.0);
             }
             let readings = control
