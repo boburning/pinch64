@@ -1400,8 +1400,8 @@ pub unsafe extern "C" fn retro_reset() {
             }
             Some(Content::Cartridge(cartridge)) => {
                 // A console reset keeps the cartridge's committed save.
-                // Save memory already holds the committed save that reset keeps,
-                // so it is not written: a frontend's autosave may read it now.
+                // Autosave may read frontend memory here. Any restored
+                // progress still awaiting publication must wait for retro_run.
                 // A new Pak choice applies here, as with the console off.
                 cartridge.reset(choice);
                 cartridge.rumble_change(false)

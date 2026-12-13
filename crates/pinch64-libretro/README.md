@@ -108,7 +108,7 @@ selected option directly, including on frontends without update support.
 Controller 1 stays a Transfer Pak throughout a Transfer Pak session.
 
 After loading a state, let the game run before closing it. Pinch64 publishes
-restored progress to frontend save memory on the next run. If a reset
+restored progress to frontend save memory on the next run that executes the guest. If a reset
 removes a Controller Pak before then, the core keeps the restored card
 until that run or until the same port takes it back.
 
@@ -247,7 +247,7 @@ programs and closed copies.
 | Offset | Bytes | Contents |
 | --- | --- | --- |
 | `0x00000` | `0x800` | EEPROM (4 Kbit boards use the first `0x200`), cartridge byte order |
-| `0x00800` | `4 × 0x8000` | Controller Paks 1–4, bytewise: Pak *n* is controller *n*'s; a region whose controller holds no Controller Pak is kept as loaded |
+| `0x00800` | `4 × 0x8000` | Controller Paks 1–4, bytewise. Each port retains its last loaded or published card when empty. |
 | `0x20800` | `0x8000` | 32 KiB SRAM, each 32-bit word's bytes reversed |
 | `0x28800` | `0x20000` | FlashRAM, each 32-bit word's bytes reversed |
 
