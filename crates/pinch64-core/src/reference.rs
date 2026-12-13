@@ -1053,6 +1053,11 @@ impl Machine {
         let now = self.cpu.time;
         let (projected, exit) = rsp.run_local_clocks(now, limit);
         if projected != 0 {
+            // Pending draws can enter this branch/NOP window straight
+            // after a COP1 producer, without retiring an idle hint first.
+            if let Some(stall) = self.cpu_stall.as_mut() {
+                stall.cop1_result = None;
+            }
             self.cop0
                 .as_mut()
                 .expect("cached idle requires COP0")
