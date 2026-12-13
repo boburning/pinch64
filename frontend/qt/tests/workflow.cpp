@@ -10,6 +10,7 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -803,7 +804,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(window->activeFocusItem()->objectName(), QStringLiteral("gamePak1"));
     QTRY_VERIFY(visibleFocus(window->activeFocusItem()));
     QTest::keyClick(window, Qt::Key_Space);
-    QCOMPARE(player.gamePaks().first(), PlayerModel::NoPak);
+    QTRY_COMPARE(player.gamePaks().first(), PlayerModel::NoPak);
     player.controllerCommand(PlayerModel::ActivateControl);
     QCOMPARE(player.gamePaks().first(), PlayerModel::ControllerPak);
     QCOMPARE(player.installedPaks().first(), PlayerModel::NoPak);
@@ -906,10 +907,16 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         player.controllerCommand(PlayerModel::NextControl);
         QVERIFY(window->activeFocusItem() && !visited.contains(window->activeFocusItem()));
     } while (window->activeFocusItem()->objectName() != QStringLiteral("keyboardBinding8"));
-    press(window->activeFocusItem());
+    auto *binding = window->activeFocusItem();
+    press(binding);
+    QTRY_VERIFY(binding->property("primary").toBool());
     QTest::keyClick(window, Qt::Key_Escape);
-    QVERIFY(visibleFocus(window->activeFocusItem()));
-    press(window->activeFocusItem());
+    // With AT-SPI the key may still be in flight when keyClick returns.
+    // Focus stays on the binding even while capture is active.
+    QTRY_VERIFY(!binding->property("primary").toBool());
+    QVERIFY(visibleFocus(binding));
+    press(binding);
+    QTRY_VERIFY(binding->property("primary").toBool());
     QTest::keyClick(window, Qt::Key_C);
     QTRY_COMPARE(player.keyBit(Qt::Key_C), 8);
     QCOMPARE(player.keyBit(Qt::Key_X), 9);
@@ -1113,7 +1120,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(item(window, "gameSetupButton")));
     QTest::keyClick(window, Qt::Key_Space);
     auto *expansion = item(window, "expansionPak");
-    QVERIFY(expansion && expansion->isVisible() && expansion->isEnabled());
+    QTRY_VERIFY(expansion && expansion->isVisible() && expansion->isEnabled());
     QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(expansion->hasActiveFocus());
     QTest::keyClick(window, Qt::Key_Down);
@@ -1322,7 +1329,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         if (player.stateResult() == PlayerModel::ProtectControllerPak && player.pending() == PlayerModel::None) {
             press(captureState);
             QVERIFY(visibleFocus(cancelProgress));
-            QTest::keyClick(window, Qt::Key_Escape);
+            // Deliver Escape in this poll even when the platform input
+            // filter would defer a synthetic key until the next event loop.
+            QKeyEvent down(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QKeyEvent up(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &down);
+            QCoreApplication::sendEvent(window, &up);
             QVERIFY(visibleFocus(captureState));
         }
     });
@@ -1474,8 +1486,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const QString destination = profile.filePath(QStringLiteral("recovery"));
     QVERIFY(QDir().mkpath(destination));
     QVERIFY(copyPicker->setProperty("currentFolder", QUrl::fromLocalFile(profile.path())));
+    // As with the game picker, let XCB activate the separate picker
+    // window before closing it or its late activation can steal focus.
     press(copyButton);
     QTRY_VERIFY(copyPicker->property("visible").toBool());
+    if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+        QTRY_VERIFY(QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window);
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "reject"));
     QTRY_VERIFY(!copyPicker->property("visible").toBool());
     if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
@@ -1484,6 +1500,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(QDir(destination).isEmpty());
     press(copyButton);
     QTRY_VERIFY(copyPicker->property("visible").toBool());
+    if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+        QTRY_VERIFY(QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window);
     QVERIFY(copyPicker->setProperty("selectedFolder", QUrl::fromLocalFile(destination)));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
     if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
@@ -1581,6 +1599,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(closeProgress);
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QTRY_VERIFY(visibleFocus(open));
 
     QVERIFY(pakChoice->isVisible() && pakChoice->isEnabled());
     pakChoice->forceActiveFocus(Qt::TabFocusReason);
@@ -1594,6 +1613,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QTRY_VERIFY(visibleFocus(open));
     QCOMPARE(readPak(), expectedPak);
 
     auto *fourth = item(window, "controllerPresence4");
@@ -1629,6 +1649,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     window->resize(640, 440);
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QTRY_VERIFY(visibleFocus(open));
     fourth->forceActiveFocus(Qt::TabFocusReason);
     QTest::keyClick(window, Qt::Key_Up);
     QTRY_VERIFY(accessory->isEnabled());
