@@ -115,6 +115,7 @@ struct PinchView {
     std::uint32_t presence[4];
     std::uint32_t gamePorts[4];
     std::uint32_t gamePaks[4];
+    std::uint32_t missingSaveCard; // One-based controller number, or zero.
     std::uint32_t autoPaks[4];
     std::uint32_t sessionPorts;
     std::uint32_t sessionPaks;
