@@ -53,8 +53,9 @@ source record here. Keep disputed facts out of the table.
 
 The shared host resolver embeds [controller accessory recommendations
 v1](../crates/pinch64-host/src/cartridge.rs). Each key is the SHA-256 of a
-complete normalized image, with one recommendation per guest port. Apply an
-optional Rumble Pak to a present standard controller with an unassigned Auto
+complete normalized image, with one recommendation per guest port. Use a verified
+save card only on a safely bound storage path. Apply an optional Rumble Pak
+to a present standard controller with an unassigned Auto
 slot. Honor explicit choices and existing media assignments first. Unknown
 digests leave unassigned Auto slots empty. Host vibration is a separate output
 route.
@@ -89,6 +90,33 @@ route.
 - **Rights.** The table includes Pinch64's measured identity and observations
   only. Obtain the game asset from the author's release, whose notes record
   the original developers' distribution approval. [Release notes](https://github.com/SpookyIluha/Driving-Strikers-64/releases/tag/release_103)
+
+### Free64Doom v0.23
+
+- **Identity and rights.** Pinch64 measured the complete normalized
+  `FREEDOOM.z64` (27,557,888 bytes) from the [author release](https://github.com/RetroGamer02/free64doom/releases/tag/v0.23).
+  SHA-256 `0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe`.
+  Include only the measured identity and observations. No game or save data.
+- **Port 1, single-player save.** The [port searches for a matching WAD name](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/g_game.c#L1246-L1309)
+  and [can delete the old note before writing](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/g_game.c#L1545-L1598).
+  Libretro uses the frontend's existing per-content port 1 region. Qt requires
+  explicit selection because its numbered cards are shared across games.
+  No claim about cartridge boards, later levels, other releases or other WADs.
+- **Reproduce** the [Linux observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7679100676)
+  on `35edc8d`, reference CPU, libretro RDP, Mesa llvmpipe, 8 MiB, fresh
+  save memory and four joypads. Set port 1 to memory and other slots to none.
+  In `retro_run` calls, keep ports 2–4 neutral. On port 1 send neutral 390,
+  Start 10, neutral 24, twice (C-Down 10, neutral 24), C-Down 10, neutral 95,
+  D-Up 16, neutral 15, Start 10, neutral 24, three times (D-Down 9, neutral 18),
+  then C-Down for 9 three times with neutral intervals of 25, 30 and 35
+  respectively after each press. C-Down uses maximum positive right-stick Y.
+  Expect “Saved game to mempak” at call 860. With no Pak expect a missing
+  or bad Pak and unchanged save memory. After another 180 neutral calls,
+  carry just the successful frontend save memory to a fresh process.
+  Send neutral 390, Start 10, neutral 24, twice (D-Down 9, neutral 18),
+  C-Down 9, neutral 25, C-Down 9 and neutral 140. Expect “Loaded game from
+  mempak” over the level at call 661. Repeat with all four slots on Auto
+  on builds containing the recommendation.
 
 ## Pinch64 audit
 
