@@ -471,7 +471,8 @@ pub(crate) struct Cartridge {
 
 /// Room above the state measured at load for what can grow later in the
 /// same session: Controller Paks chosen at run time (32 KiB each), an attached
-/// renderer's continuation, queued audio and other run-time lists.
+/// renderer's continuation, captured RDP commands and growing counters. It is
+/// a best effort, not a proven bound: a state that outgrows it is refused.
 const STATE_MARGIN: usize = 1 << 20;
 
 // SAFETY: with `rdp`, the paraLLEl-RDP renderer is held first by Cartridge
@@ -538,13 +539,12 @@ impl Cartridge {
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
         }
-        let measured = cartridge
+        // A booted machine that has not run offers a state; without one the
+        // content offers none.
+        cartridge.state_size = cartridge
             .session
             .snapshot()
-            .expect("a booted machine that has not run offers a state")
-            .to_bytes()
-            .len();
-        cartridge.state_size = measured + STATE_MARGIN;
+            .map_or(0, |state| state.to_bytes().len() + STATE_MARGIN);
         cartridge
     }
 
@@ -569,9 +569,10 @@ impl Cartridge {
     }
 
     /// Restore [`Self::save_state`] bytes. Restoring before the first field
-    /// first does what that field would: adopt what the frontend loaded into
-    /// save memory, so the start does not replace the restored machine, and
-    /// attach the prepared renderer, which a rendered state needs.
+    /// first does what that field would, whether or not the bytes are then
+    /// accepted: adopt what the frontend loaded into save memory, so the
+    /// start does not replace the restored machine, and attach the prepared
+    /// renderer, which a rendered state needs.
     fn load_state(&mut self, input: &[u8]) -> Result<(), String> {
         if !self.started {
             self.start(None);
@@ -595,9 +596,8 @@ impl Cartridge {
         if let Some(presentation) = self.presentation.as_mut() {
             presentation.invalidate();
         }
-        // The restored save is the committed one now; the next field would
-        // publish it anyway.
-        self.publish_save();
+        // Save memory keeps the old save until the next run publishes the
+        // restored one: frontends read it between runs (module contract).
         Ok(())
     }
 

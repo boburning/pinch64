@@ -950,15 +950,24 @@ fn a_state_rebuilds_the_renderer_on_the_frontend_device() {
     );
 
     // Without a context there is no device to rebuild on: the state is
-    // refused, and the next context continues the session.
+    // refused. A state saved meanwhile keeps the detached renderer's
+    // continuation, and the next context continues the session.
     instance.destroy_context();
     assert!(!unserialize(&state));
+    let detached = serialize();
     instance.negotiate();
     context_reset();
     frontend().images.clear();
+    let continued = core.run(4);
+    assert!(
+        continued.contains(&Frame::Hardware(640, 240)),
+        "{continued:?}"
+    );
+    assert!(!frontend().images.is_empty());
+    assert!(unserialize(&detached));
+    assert_eq!(core.run(4), continued);
     assert!(unserialize(&state));
     assert_eq!(core.run(4), expected);
-    assert!(!frontend().images.is_empty());
 
     instance.destroy_context();
     drop(core);

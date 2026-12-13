@@ -65,7 +65,7 @@ struct KeptPhase {
 
 /// The last computed sample deadline, keyed by every input it depends on.
 /// It is derived state, so it is neither encoded nor compared.
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 struct SampleDeadline {
     frame: u128,
     clocks_per_sample: u16,
@@ -85,6 +85,7 @@ pub(crate) struct Ai {
     /// rate change there marks that batch incomplete instead.
     output: Vec<AudioBatch>,
     cartridge: Option<CartridgeFifo>,
+    #[serde(skip)]
     deadline: Option<SampleDeadline>,
 }
 

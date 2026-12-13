@@ -74,8 +74,42 @@ impl fmt::Display for TestWriteError {
 impl std::error::Error for TestWriteError {}
 
 /// In-memory subset snapshot, valid for this core build's test environment.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone)]
 pub struct Snapshot {
+    cpu: CpuObservation,
+    hi_lo: HiLo,
+    cop1: crate::cop1::Cop1,
+    cop2_latch: u64,
+    ram: Box<[u8]>,
+    devices: Option<crate::m1::Devices>,
+    cop0: Option<crate::cop0::Cop0>,
+    icache: Option<Box<crate::icache::InstructionCache>>,
+    dcache: Option<Box<crate::dcache::DataCache>>,
+    // Content, not machine state: persisted by its identity and supplied
+    // again by the restoring machine (see `Persisted`).
+    cartridge: Option<Arc<CartridgeImage>>,
+    cartridge_save: Option<ParallelSave>,
+    is_viewer_ram: Option<Box<[u8]>>,
+    pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
+    rsp: Option<Rsp>,
+    pi: Option<Pi>,
+    cartridge_si: Option<Si>,
+    cartridge_ai: Option<Ai>,
+    vi: Option<crate::vi::Vi>,
+    mi: Option<MipsInterface>,
+    dp: Option<crate::dp::Dpc>,
+    hidden_rdram: Option<Box<[u8]>>,
+    ri: Option<RdramInterface>,
+    cpu_stall: Option<crate::cpu_stall::CpuStall>,
+}
+
+/// The persisted form of [`Snapshot`]. Serde's remote derive keeps the
+/// encoding crate-private, so bytes reach a snapshot only through
+/// [`Snapshot::from_bytes`], and it names every field: a new snapshot field
+/// does not compile until it is persisted or skipped here.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Snapshot")]
+struct Persisted {
     cpu: CpuObservation,
     hi_lo: HiLo,
     cop1: crate::cop1::Cop1,
@@ -86,14 +120,13 @@ pub struct Snapshot {
     cop0: Option<crate::cop0::Cop0>,
     icache: Option<Box<crate::icache::InstructionCache>>,
     dcache: Option<Box<crate::dcache::DataCache>>,
-    // Content, not machine state: encoded by its identity (see the snapshot
-    // codec) and supplied again by the restoring machine.
+    // Content and firmware are named by digest in the header and supplied
+    // again by the restoring machine.
     #[serde(skip)]
     cartridge: Option<Arc<CartridgeImage>>,
     cartridge_save: Option<ParallelSave>,
     #[serde(with = "crate::snapshot::option_bytes")]
     is_viewer_ram: Option<Box<[u8]>>,
-    // Firmware, supplied again by the restoring machine like the cartridge.
     #[serde(skip)]
     pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
     rsp: Option<Rsp>,
@@ -109,6 +142,22 @@ pub struct Snapshot {
     cpu_stall: Option<crate::cpu_stall::CpuStall>,
 }
 
+struct Encoded<'a>(&'a Snapshot);
+
+impl serde::Serialize for Encoded<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Persisted::serialize(self.0, serializer)
+    }
+}
+
+struct Decoded(Snapshot);
+
+impl<'de> serde::Deserialize<'de> for Decoded {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Persisted::deserialize(deserializer).map(Self)
+    }
+}
+
 impl Snapshot {
     /// Persistent bytes for this checkpoint (see `crate::snapshot` for the format).
     ///
@@ -122,15 +171,20 @@ impl Snapshot {
                 .as_ref()
                 .map(|rom| Sha256::digest(&rom[..]).into()),
         };
-        crate::snapshot::encode(&identity, self)
+        crate::snapshot::encode(&identity, &Encoded(self))
     }
 
     /// Decode bytes from [`Snapshot::to_bytes`] for `machine`, which must hold
-    /// the same cartridge image and PIF ROM and the same RDRAM size. Bytes from
-    /// another Pinch64 core build are [`SnapshotError::Incompatible`]. Restore
-    /// the result with [`Machine::restore`]; a failed decode changes nothing.
+    /// the same cartridge image, PIF ROM, Transfer Pak Game Boy ROMs and RDRAM
+    /// size. Bytes from another build of the core's sources are
+    /// [`SnapshotError::Incompatible`]. Restore the result with
+    /// [`Machine::restore`]; a failed decode changes nothing.
+    ///
+    /// The machine's parts, buffer sizes and save board are checked against
+    /// `machine`. Values inside them are trusted to come from this build's
+    /// encoder: the trailer digest detects damage, not crafted bytes.
     pub fn from_bytes(bytes: &[u8], machine: &Machine) -> Result<Self, SnapshotError> {
-        let (identity, mut snapshot) = crate::snapshot::decode::<Self>(bytes)?;
+        let (identity, Decoded(mut snapshot)) = crate::snapshot::decode(bytes)?;
         let current = crate::snapshot::Identity {
             cartridge: machine.cartridge.as_ref().map(|image| image.sha256()),
             pif_rom: machine
@@ -141,20 +195,60 @@ impl Snapshot {
         if identity != current || snapshot.ram.len() != machine.ram.len() {
             return Err(SnapshotError::Incompatible);
         }
-        let shaped = snapshot
-            .hidden_rdram
-            .as_ref()
-            .is_none_or(|hidden| hidden.len() == snapshot.ram.len() / 2)
-            && snapshot
-                .is_viewer_ram
-                .as_ref()
-                .is_none_or(|ram| ram.len() == crate::is_viewer::WINDOW_BYTES);
-        if !shaped {
+        if !snapshot.shaped_like(machine) {
             return Err(SnapshotError::InvalidState);
+        }
+        if let (Some(saved), Some(live)) = (&mut snapshot.cartridge_si, &machine.cartridge_si)
+            && !saved.adopt_game_boy_roms(live)
+        {
+            return Err(SnapshotError::Incompatible);
         }
         snapshot.cartridge = machine.cartridge.clone();
         snapshot.pif_rom = machine.pif_rom.clone();
         Ok(snapshot)
+    }
+
+    /// Whether decoded state has the parts, buffer sizes and save board of
+    /// `machine`, which the rest of the core assumes of restored state. The
+    /// caches, created at their first use, may differ.
+    fn shaped_like(&self, machine: &Machine) -> bool {
+        let parts = [
+            (self.devices.is_some(), machine.devices.is_some()),
+            (self.cop0.is_some(), machine.cop0.is_some()),
+            (self.rsp.is_some(), machine.rsp.is_some()),
+            (self.pi.is_some(), machine.pi.is_some()),
+            (self.cartridge_si.is_some(), machine.cartridge_si.is_some()),
+            (self.cartridge_ai.is_some(), machine.cartridge_ai.is_some()),
+            (self.vi.is_some(), machine.vi.is_some()),
+            (self.mi.is_some(), machine.mi.is_some()),
+            (self.dp.is_some(), machine.dp.is_some()),
+            (self.hidden_rdram.is_some(), machine.hidden_rdram.is_some()),
+            (self.ri.is_some(), machine.ri.is_some()),
+            (self.cpu_stall.is_some(), machine.cpu_stall.is_some()),
+        ];
+        let save = |si: Option<&Si>, parallel: Option<&ParallelSave>| {
+            (
+                parallel.map(|save| match save {
+                    ParallelSave::Sram(bytes) => Ok(bytes.len()),
+                    ParallelSave::Flash(flash) => Err(flash.model()),
+                }),
+                si.and_then(Si::eeprom_contents).map(<[u8]>::len),
+            )
+        };
+        parts.iter().all(|(saved, live)| saved == live)
+            && save(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())
+                == save(
+                    machine.cartridge_si.as_ref(),
+                    machine.cartridge_save.as_ref(),
+                )
+            && self
+                .hidden_rdram
+                .as_ref()
+                .is_none_or(|hidden| hidden.len() == self.ram.len() / 2)
+            && self
+                .is_viewer_ram
+                .as_ref()
+                .is_none_or(|ram| ram.len() == crate::is_viewer::WINDOW_BYTES)
     }
 
     /// The checkpoint's ordinary cartridge save bytes at this boundary.

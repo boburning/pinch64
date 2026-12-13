@@ -687,18 +687,18 @@ fn restoring_a_snapshot_replays_the_same_fields() {
     *padded.last_mut().unwrap() = 1;
     assert_eq!(
         CartridgeSnapshot::from_bytes(&padded, &other).err(),
-        Some(SnapshotError::InvalidState)
+        Some(RestoreError::State(SnapshotError::InvalidState))
     );
     let mut changed = bytes.clone();
-    changed[30] = 1; // the Expansion Pak
+    changed[30] = 1; // the Expansion Pak bit after the 30-byte tag
     assert_eq!(
-        other.restore(&CartridgeSnapshot::from_bytes(&changed, &other).unwrap()),
-        Err(RestoreError::OtherHardware)
+        CartridgeSnapshot::from_bytes(&changed, &other).err(),
+        Some(RestoreError::OtherHardware)
     );
     let mut other_image = Guest::default().video().boot();
     assert_eq!(
         CartridgeSnapshot::from_bytes(&bytes, &other_image).err(),
-        Some(SnapshotError::Incompatible)
+        Some(RestoreError::State(SnapshotError::Incompatible))
     );
     assert_eq!(
         other_image.restore(&snapshot),

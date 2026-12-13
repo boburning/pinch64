@@ -491,6 +491,27 @@ impl Si {
         })
     }
 
+    /// Supply every Game Boy ROM that decoded state names from `live`, the
+    /// restoring machine's SI. Refuses a cartridge `live` does not hold in
+    /// the same slot.
+    pub(crate) fn adopt_game_boy_roms(&mut self, live: &Self) -> bool {
+        let Joybus::Cartridge(saved) = &mut self.joybus else {
+            return true;
+        };
+        let live = match &live.joybus {
+            Joybus::Cartridge(live) => Some(live),
+            Joybus::Diagnostic => None,
+        };
+        let saved = std::iter::once(&mut saved.controller_pak).chain(&mut saved.paks);
+        saved.enumerate().all(|(slot, pak)| {
+            let live = live.and_then(|live| match slot {
+                0 => live.controller_pak.as_ref(),
+                port => live.paks.get(port - 1)?.as_ref(),
+            });
+            pak.as_mut().is_none_or(|pak| pak.adopt_game_boy_rom(live))
+        })
+    }
+
     fn extra_pak(&self, port: usize) -> Option<&ControllerPak> {
         let Joybus::Cartridge(cartridge) = &self.joybus else {
             return None;

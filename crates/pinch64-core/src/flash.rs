@@ -120,6 +120,10 @@ pub(crate) struct Flash {
 }
 
 impl Flash {
+    pub(crate) fn model(&self) -> Model {
+        self.model
+    }
+
     pub(crate) fn new(model: Model, contents: Box<[u8; FLASH_BYTES]>) -> Self {
         Self {
             model,

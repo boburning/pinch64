@@ -206,7 +206,9 @@ When snapshots, settings, replays, case/results or other data become persistent 
 externally consumed, define the relevant format identity/version, field meaning,
 and supported handling of missing, unknown and incompatible data. Use explicit
 encodings and stable semantic identities rather than native object layout or
-incidental enum order. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
+incidental enum order. The one exception is build-bound pre-release machine
+snapshots (D31): they use the derived layout because a fingerprint refuses them
+in every other build. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
 and [Cargo's compatibility guidance](https://doc.rust-lang.org/cargo/reference/semver.html)
 do not make an application's file or CLI contract automatic. Keep unpublished
 internal APIs easy to refactor; qualify only compatibility that is actually promised.
@@ -2529,17 +2531,24 @@ an EBUS bit still stop as unsupported.
 
 `Snapshot::to_bytes` and `Snapshot::from_bytes` persist a snapshot (D31). The
 bytes are tag `pinch64/snapshot/v1` plus a zero byte; the SHA-256 of the
-core crate's Rust sources, computed by its build script; the cartridge image
-and PIF ROM SHA-256s, each after a presence byte; the payload length (LE u64);
-the payload, which is every snapshot field except the shared ROM and PIF ROM
-in Serde's derived layout, encoded by Postcard; and a SHA-256 of all preceding
-bytes. The layout follows the Rust types, so bytes from any other core build
-are refused as incompatible rather than reinterpreted; they are pre-release
-states, not a compatibility promise. Decoding requires a machine with the same
-image, PIF ROM and RDRAM size, refuses truncated, extended or corrupt bytes,
-and builds the snapshot before anything is restored. `pinch64-host`'s
-`CartridgeSnapshot::to_bytes` adds its tag, launch hardware and renderer
-continuation, and accepts trailing zero padding for libretro buffers.
+core crate's Rust sources and enabled features, computed by its build script;
+the cartridge image and PIF ROM SHA-256s, each after a presence byte; the
+payload length (LE u64); the payload; and a SHA-256 of all preceding bytes.
+The payload is every snapshot field in Serde's derived layout, encoded by
+Postcard, except the shared ROM, the PIF ROM, Transfer Pak Game Boy ROMs (named
+by their digests) and the AI's memoized sample deadline. A crate-private
+remote derive keeps that encoding out of the public API. The layout follows
+the Rust types, so bytes from any other core build are refused as
+incompatible rather than reinterpreted; they are pre-release states, not a
+compatibility promise. Decoding requires a machine with the same image, PIF
+ROM, mounted Game Boy ROMs and RDRAM size and the same machine parts, buffer
+sizes and save board. It refuses truncated, extended or corrupt bytes, and
+builds the snapshot before anything is restored. Values inside the parts are
+trusted to come from this build's encoder: the trailer detects damage, not
+crafted bytes. `pinch64-host`'s `CartridgeSnapshot::to_bytes` adds its own
+tag, launch hardware and renderer continuation, and accepts trailing zero
+padding for libretro buffers. Its tag changes when that envelope or the
+continuation's meaning changes, which the core fingerprint does not cover.
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and

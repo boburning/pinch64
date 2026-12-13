@@ -14,11 +14,12 @@
 //! | n | payload: the snapshot's fields in postcard encoding |
 //! | 32 | SHA-256 of every byte before it |
 //!
-//! The schema field ties the bytes to one core build: the serde layout
-//! follows the Rust types, so a state from any other build is refused as
-//! incompatible instead of being decoded field by field. The trailer catches
-//! truncation and corruption; the payload is otherwise trusted to come from
-//! this build's encoder.
+//! The schema field ties the bytes to one build of the core's sources and
+//! features: the serde layout follows the Rust types, so a state from any
+//! other build is refused as incompatible instead of being decoded field by
+//! field. The trailer catches truncation and corruption, not crafted bytes;
+//! `Snapshot::from_bytes` checks shapes against the restoring machine and
+//! otherwise trusts the payload to come from this build's encoder.
 
 use crate::m1::SnapshotError;
 use sha2::{Digest, Sha256};
@@ -138,10 +139,29 @@ pub(crate) mod bytes {
         serializer.serialize_bytes(value.bytes())
     }
 
+    /// Accepts a byte string in one piece; Postcard hands it over borrowed.
+    struct Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a byte string")
+        }
+
+        fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Vec<u8>, E> {
+            Ok(bytes.to_vec())
+        }
+
+        fn visit_byte_buf<E: Error>(self, bytes: Vec<u8>) -> Result<Vec<u8>, E> {
+            Ok(bytes)
+        }
+    }
+
     pub(crate) fn deserialize<'de, T: TryFrom<Vec<u8>>, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<T, D::Error> {
-        let bytes: Vec<u8> = serde::Deserialize::deserialize(deserializer)?;
+        let bytes = deserializer.deserialize_byte_buf(Visitor)?;
         let length = bytes.len();
         T::try_from(bytes).map_err(|_| D::Error::invalid_length(length, &"the field's byte count"))
     }

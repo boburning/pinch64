@@ -245,7 +245,8 @@ impl Drop for Rdram {
     }
 }
 
-/// Scalar rendering state carried across an in-memory rebuild of this backend.
+/// Scalar rendering state carried across a rebuild of this backend, in memory
+/// or through persistent state bytes ([`Self::to_words`]).
 /// RDRAM, hidden RDRAM, TMEM and rendering registers are restored separately.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]

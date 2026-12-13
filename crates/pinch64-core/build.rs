@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Fingerprints the crate's sources for the snapshot schema (`src/snapshot.rs`):
-//! a snapshot is restored only by a core built from the same sources.
+//! Fingerprints the crate's sources and enabled features for the snapshot
+//! schema (`src/snapshot.rs`): a snapshot is restored only by a core built
+//! from the same sources with the same features.
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -38,6 +39,16 @@ fn main() {
         hash.update(name.as_bytes());
         hash.update((text.len() as u64).to_le_bytes());
         hash.update(text.as_bytes());
+    }
+    // A feature may change which fields exist; Postcard's wire format is
+    // stable within its major version.
+    let mut features: Vec<_> = std::env::vars()
+        .filter_map(|(name, _)| name.strip_prefix("CARGO_FEATURE_").map(str::to_owned))
+        .collect();
+    features.sort();
+    for feature in features {
+        hash.update((feature.len() as u64).to_le_bytes());
+        hash.update(feature.as_bytes());
     }
     let digest: [u8; 32] = hash.finalize().into();
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
