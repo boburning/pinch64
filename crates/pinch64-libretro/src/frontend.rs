@@ -1026,7 +1026,6 @@ fn announce_av(
 }
 
 /// The frontend's environment callback, copied out of its lock.
-#[cfg(feature = "rdp")]
 pub(crate) fn environment() -> sys::retro_environment_t {
     callbacks().environment
 }
@@ -1348,11 +1347,15 @@ pub unsafe extern "C" fn retro_set_controller_port_device(port: c_uint, device: 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_reset() {
-    let callbacks = *callbacks();
-    // Read before taking the lock: the frontend may re-enter.
-    let choice = PakChoice::all(callbacks.environment);
-    let rumble = {
+    // Option reads and motor stops can replace the environment. Copy
+    // it out of its lock afresh for each query and the later warning.
+    let choice = std::array::from_fn(|port| PakChoice::current(environment(), port));
+    let (rumble, interrupted) = {
         let mut state = frontend();
+        // A halt already warned about losing the pending operation.
+        // A running cartridge can also be reset during programming.
+        let interrupted = !state.reported_halt
+            && matches!(state.content.as_ref(), Some(Content::Cartridge(c)) if c.session.machine().cartridge_save_busy());
         let rumble = match state.content.as_mut() {
             Some(Content::Program(session)) => {
                 session.reset();
@@ -1370,9 +1373,16 @@ pub unsafe extern "C" fn retro_reset() {
         };
         state.invalidate_frames();
         state.reported_halt = false;
-        rumble
+        (rumble, interrupted)
     };
-    set_rumbles(callbacks.rumble, rumble);
+    let set_rumble = callbacks().rumble;
+    set_rumbles(set_rumble, rumble);
+    if interrupted && let Some(environment) = environment() {
+        notify_warning(
+            environment,
+            c"Reset interrupted an unfinished save. The last committed data was kept.",
+        );
+    }
 }
 
 const VIDEO: sys::retro_av_enable_flags = sys::retro_av_enable_flags_RETRO_AV_ENABLE_VIDEO;
@@ -1985,19 +1995,21 @@ fn notify_warning(
 }
 
 fn display_warning(
-    environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+    query: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
     text: &'static CStr,
     target: sys::retro_message_target,
 ) {
     let mut version: c_uint = 0;
     // SAFETY: the frontend writes an unsigned interface version during the call.
     if unsafe {
-        environment(
+        query(
             sys::RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION,
             (&raw mut version).cast(),
         )
     } && version >= 1
     {
+        // Even the version query can install a different callback.
+        let Some(send) = environment() else { return };
         let mut message = sys::retro_message_ext {
             msg: text.as_ptr(),
             duration: 8000,
@@ -2009,7 +2021,7 @@ fn display_warning(
         };
         // SAFETY: the v1 message lives through the callback and its text is static.
         if unsafe {
-            environment(
+            send(
                 sys::RETRO_ENVIRONMENT_SET_MESSAGE_EXT,
                 (&raw mut message).cast(),
             )
@@ -2017,13 +2029,14 @@ fn display_warning(
             return;
         }
     }
+    let Some(send) = environment() else { return };
     let mut message = sys::retro_message {
         msg: text.as_ptr(),
         frames: 480,
     };
     // SAFETY: the legacy message lives through the callback and its text is static.
     unsafe {
-        environment(
+        send(
             sys::RETRO_ENVIRONMENT_SET_MESSAGE,
             (&raw mut message).cast(),
         )
