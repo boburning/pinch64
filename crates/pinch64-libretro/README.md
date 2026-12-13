@@ -41,6 +41,33 @@ The file advertises cartridge extensions only. Load diagnostic `.bin`
 files explicitly. Cartridge save memory is supported independently of save
 states.
 
+### Keep ZIP games and their saves together
+
+**Back up the save directory with RetroArch closed before changing how you
+open a game.** One [`.srm` file](#save-file-layout) can hold both cartridge
+progress and Controller Paks. Keep any matching `.rtc` file with it.
+
+RetroArch extracts the game and chooses the save path. In command-line
+tests with [RetroArch 1.22.2 on Windows](https://github.com/boburning/pinch64/issues/13#issuecomment-7682028927)
+and [1.20.0 on Linux](https://github.com/boburning/pinch64/issues/13#issuecomment-7641777990),
+opening a ZIP with one game used the archive name. Selecting a member
+explicitly used the member name. These Windows examples shared one save
+directory.
+
+| Selection | Save file |
+| --- | --- |
+| `Progress.z64` | `Progress.srm` |
+| `Alias.zip` containing only one game, `Progress.v64` | `Alias.srm` |
+| `Alias.zip#Progress.v64` | `Progress.srm` |
+| `Bundle.zip#Progress.n64` (a different game) | `Progress.srm` |
+
+Use the same selection each time. Give different games distinct names
+before the extension or keep their saves in separate directories. Even
+two differently named ZIPs can share a save when you select members
+explicitly. If progress appears missing, close RetroArch and check both
+names in the configured save directory. Keep both originals and try the
+original selection with a copy of the earlier save in an isolated directory.
+
 ## Adapter behavior
 
 The guest machine, guest time and snapshot contents belong to `pinch64-core`.
