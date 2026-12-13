@@ -197,7 +197,7 @@ impl Machine {
                 cop0.set_coprocessor_error(0);
                 cop0.enter_general_exception(&self.cpu, 0);
                 self.cpu.pc = cop0.general_vector();
-                self.cpu.delay_slot = None;
+                self.flush_cpu_pipeline();
                 break ExecutionExit::InterruptDelivered;
             }
             if !INTEGER_IR && self.idle_hint && self.cpu.delay_slot.is_none() {
@@ -261,7 +261,7 @@ impl Machine {
                     };
                     cop0.enter_address_error(&self.cpu, address, access);
                     self.cpu.pc = cop0.general_vector();
-                    self.cpu.delay_slot = None;
+                    self.flush_cpu_pipeline();
                     break ExecutionExit::AddressErrorDelivered { address, access };
                 }
             }
@@ -278,6 +278,13 @@ impl Machine {
         IntegerIrReport {
             run: RunReport { exit, retired },
             ir_retired,
+        }
+    }
+
+    fn flush_cpu_pipeline(&mut self) {
+        self.cpu.delay_slot = None;
+        if let Some(stall) = self.cpu_stall.as_mut() {
+            stall.cop1_result = None;
         }
     }
 
@@ -461,7 +468,7 @@ impl Machine {
                 cop0.set_coprocessor_error(coprocessor_error);
                 cop0.enter_general_exception(&self.cpu, code);
                 self.cpu.pc = cop0.general_vector();
-                self.cpu.delay_slot = None;
+                self.flush_cpu_pipeline();
                 return Err(exit);
             }
         };
@@ -469,7 +476,7 @@ impl Machine {
         self.cpu.delay_slot = delay_slot;
         self.cpu.time = time;
         if let Some(stall) = self.cpu_stall.as_mut() {
-            stall.pending = self.stall_accrued;
+            stall.retire(instruction, self.stall_accrued);
         }
         if DRAW_PENDING || !self.rdp_output_pending() {
             self.advance_tick(time, true);
@@ -1053,6 +1060,11 @@ impl Machine {
         let now = self.cpu.time;
         let (projected, exit) = rsp.run_local_clocks(now, limit);
         if projected != 0 {
+            // Pending draws can enter this branch/NOP window straight
+            // after a COP1 producer, without retiring an idle hint first.
+            if let Some(stall) = self.cpu_stall.as_mut() {
+                stall.cop1_result = None;
+            }
             self.cop0
                 .as_mut()
                 .expect("cached idle requires COP0")
@@ -3353,7 +3365,7 @@ impl Machine {
         }
         cop0.enter_general_exception(&self.cpu, 23);
         self.cpu.pc = cop0.general_vector();
-        self.cpu.delay_slot = None;
+        self.flush_cpu_pipeline();
         Err(ExecutionExit::WatchpointDelivered { address, access })
     }
 
@@ -3431,7 +3443,7 @@ impl Machine {
             }
             Translation::Fault(fault) => {
                 self.cpu.pc = cop0.enter_tlb_fault(&self.cpu, address, access, fault);
-                self.cpu.delay_slot = None;
+                self.flush_cpu_pipeline();
                 Err(ExecutionExit::TlbFaultDelivered {
                     address,
                     access,

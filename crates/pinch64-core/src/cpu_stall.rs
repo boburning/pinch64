@@ -62,4 +62,29 @@ pub(crate) const DATA_LINE_WRITE_BACK: u32 = 44;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CpuStall {
     pub(crate) pending: u32,
+    /// Encoded fd from the immediately preceding retiring computation.
+    pub(crate) cop1_result: Option<u8>,
+}
+
+impl CpuStall {
+    pub(crate) fn retire(&mut self, word: u32, accrued: u32) {
+        self.pending = accrued;
+        let producer = self.cop1_result.take();
+        // Among successfully retired instructions, only COP1 computations
+        // and comparisons have the COP1 opcode and the high fmt bit set.
+        if word & 0xfe00_0000 != 0x4600_0000 {
+            return;
+        }
+        let fs = ((word >> 11) & 31) as u8;
+        let ft = ((word >> 16) & 31) as u8;
+        // Even unary consumers participate via encoded ft. A match on
+        // both fields still stalls once. WAW alone has no interlock.
+        if producer == Some(fs) || producer == Some(ft) {
+            self.pending += 1;
+        }
+        // Comparisons write the condition bit, not an FPR.
+        if word & 0x30 != 0x30 {
+            self.cop1_result = Some(((word >> 6) & 31) as u8);
+        }
+    }
 }

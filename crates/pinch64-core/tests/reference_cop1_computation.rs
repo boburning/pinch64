@@ -367,6 +367,25 @@ fn mixed_unary_cop1_operations_preserve_raw_results_and_fcsr_after_restore() {
             0x4000_0000_0000_0000,
             EXACT,
         ), // sqrt.d 4
+        // Nonzero ft names the old destination, which differs from fs.
+        (0x4602_0084, 0x4080_0000, 0x4000_0000, EXACT), // sqrt.s 4
+        (
+            0x4622_0085,
+            0xc000_0000_0000_0000,
+            0x4000_0000_0000_0000,
+            EXACT,
+        ), // abs.d -2
+        (0x4602_0087, 0x4000_0000, 0xc000_0000, EXACT), // neg.s 2
+        (
+            0x4622_0086,
+            0x8800_0000_0000_00ff,
+            0x8800_0000_0000_00ff,
+            UNCHANGED,
+        ), // mov.d
+        (0x4602_00a4, 0x4080_0000, 4, EXACT),           // cvt.w.s 4
+        (0x4622_00a5, 0xc000_0000_0000_0000, u64::MAX - 1, EXACT), // cvt.l.d -2
+        (0x4602_00a1, 0x4000_0000, 0x4000_0000_0000_0000, EXACT), // cvt.d.s 2
+        (0x4622_00a0, 0x4000_0000_0000_0000, 0x4000_0000, EXACT), // cvt.s.d 2
         (0x4600_008d, 0xc060_0000, 0x0000_0000_ffff_fffd, INEXACT), // trunc.w.s -3.5
         (
             0x4620_008a,

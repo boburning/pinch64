@@ -529,6 +529,13 @@ impl Machine {
             .expect("kernel profile")
             .advance_without_timer(now, count);
         self.cpu.time = GuestTime::from_ticks(now.ticks() + count + stalls);
+        // The preceding slot can produce an FPR. Generated regions
+        // contain no COP1 instructions, so a retirement breaks adjacency.
+        if count != 0
+            && let Some(stall) = self.cpu_stall.as_mut()
+        {
+            stall.cop1_result = None;
+        }
         self.stall_accrued = 0;
         engine.stats.entries += 1;
         engine.stats.zero_retirement_entries += u64::from(count == 0);

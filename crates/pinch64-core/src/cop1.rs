@@ -95,7 +95,11 @@ enum UnaryOperation {
 impl Cop1Unary {
     pub(crate) fn decode(word: u32) -> Option<Self> {
         let narrow_source = word & 0x0020_0000 == 0;
-        let operation = match word & 0xffdf_003f {
+        // SQRT, MOV, ABS, NEG and floating-source conversions use
+        // only fs for their data even with a nonzero ft. Keep requiring
+        // zero for the other forms until their encodings are qualified.
+        let canonical = word & 0x001f_0000 == 0;
+        let operation = match word & 0xffc0_003f {
             0x4600_0004 => UnaryOperation::SquareRoot {
                 single: narrow_source,
             },
@@ -104,18 +108,21 @@ impl Cop1Unary {
                 single: narrow_source,
                 negate: word & 2 != 0,
             },
+            0x4600_0008..=0x4600_000f if !canonical => return None,
             0x4600_0008..=0x4600_000f | 0x4600_0024 | 0x4600_0025 => UnaryOperation::ToFixed {
                 single: narrow_source,
                 function: word & 63,
             },
-            0x4680_0020 | 0x4680_0021 => UnaryOperation::FromFixed {
+            0x4680_0020 | 0x4680_0021 if canonical => UnaryOperation::FromFixed {
                 long: !narrow_source,
                 single: word & 1 == 0,
             },
-            0x4600_0020 | 0x4600_0021 => UnaryOperation::ConvertPrecision {
-                source_single: narrow_source,
-                destination_single: word & 1 == 0,
-            },
+            0x4600_0020 | 0x4600_0021 if canonical || narrow_source == (word & 1 != 0) => {
+                UnaryOperation::ConvertPrecision {
+                    source_single: narrow_source,
+                    destination_single: word & 1 == 0,
+                }
+            }
             _ => return None,
         };
         Some(Self {
