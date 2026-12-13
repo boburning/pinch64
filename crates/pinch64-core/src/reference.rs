@@ -2474,7 +2474,9 @@ impl Machine {
             if let Some(value) = Si::register(physical).and_then(|register| si.read(register)) {
                 return Ok(value);
             }
-            if let Some((value, wait)) = si.read_pif_word(physical, self.cpu.time) {
+            if let Some((value, wait)) =
+                si.read_pif_word(physical, self.cpu.time, self.cpu_stall.is_some())
+            {
                 self.charge_stall(wait);
                 return Ok(value);
             }

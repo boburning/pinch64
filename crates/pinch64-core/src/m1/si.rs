@@ -735,6 +735,7 @@ impl Si {
         &self,
         physical: PhysicalAddress,
         time: GuestTime,
+        timed: bool,
     ) -> Option<(u32, u32)> {
         let Joybus::Cartridge(cartridge) = &self.joybus else {
             return None;
@@ -774,8 +775,15 @@ impl Si {
             // A timed RD64B owns the serial bus through the last beat.
             // The PIF has already sampled the reply for that transfer.
             // Forward it to this load without advancing the DMA or its IRQ.
-            let next = usize::from(transfer.poll_beat?);
-            let end = transfer.due.ticks() + (LAST_BEAT - next) as u64 * POLL_BEAT_TICKS;
+            if !timed || transfer.rdram_destination.is_none() {
+                return None;
+            }
+            // Atomic replies already name the completion deadline.
+            // EEPROM programming has its own, later completion.
+            let remaining = transfer
+                .poll_beat
+                .map_or(0, |next| LAST_BEAT - usize::from(next));
+            let end = transfer.due.ticks() + remaining as u64 * POLL_BEAT_TICKS;
             let wait = u32::try_from(end.checked_sub(time.ticks())?).ok()?;
             (&transfer.bytes, wait)
         } else {
@@ -1395,9 +1403,12 @@ mod tests {
         assert_eq!(si.requested_span(4, 0x7c0), None);
         assert!(si.write(4, 0x7c0, at(100), &ram, layout, true));
         let word = PhysicalAddress(super::PIF_RAM_ADDRESS + 4);
-        assert_eq!(si.read_pif_word(word, at(150)), Some((0x1234_5678, 5948)));
+        assert_eq!(
+            si.read_pif_word(word, at(150), true),
+            Some((0x1234_5678, 5948))
+        );
         let control = PhysicalAddress(super::PIF_RAM_ADDRESS + 60);
-        assert_eq!(si.read_pif_word(control, at(6097)), Some((0, 1)));
+        assert_eq!(si.read_pif_word(control, at(6097), true), Some((0, 1)));
         assert_eq!(si.pif, None);
         assert_eq!(si.read(0x18), Some(9));
         assert_eq!(si.next_due(), Some(6098));
@@ -1405,7 +1416,10 @@ mod tests {
         si.advance(at(6098), &mut ram, None, layout);
         assert_eq!(si.read(0), Some(56));
         assert_eq!(si.read(0x18), Some(0x1008));
-        assert_eq!(si.read_pif_word(word, at(6098)), Some((0x1234_5678, 0)));
+        assert_eq!(
+            si.read_pif_word(word, at(6098), true),
+            Some((0x1234_5678, 0))
+        );
         assert!(si.write(0x18, 0, at(6099), &ram, layout, true));
         si.advance(at(200_000), &mut ram, None, layout);
         assert_eq!(si.read(0x18), Some(8));

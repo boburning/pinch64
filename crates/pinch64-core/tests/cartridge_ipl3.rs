@@ -2550,3 +2550,83 @@ fn direct_pif_load_waits_for_the_controller_reply_without_publishing_dma_early()
     }
     assert_eq!(machine.state_digest(), replay.state_digest());
 }
+
+#[test]
+fn direct_pif_load_waits_for_eeprom_reply_but_not_for_programming() {
+    // Joybus WRITE block 0. Its response byte at PIF offset 16 is
+    // initially 0xff. The first accepted write should return zero.
+    let mut words = vec![
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c09_bfc0,
+        0x3529_07c0, // uncached PIF RAM
+        0x340a_2500,
+        0xad0a_0000,
+        0xad09_0010, // WR64B
+        0x8d0b_0018,
+        0x316b_0001,
+        0x1560_fffd, // wait for upload
+        0,
+        0xad00_0018, // ACK
+        0x340a_2600,
+        0xad0a_0000,
+        0xad09_0004, // RD64B
+        0x9130_0010, // lbu s0,16(t1) without polling SI_STATUS
+    ];
+    let pc = |n: usize| VirtualAddress(0xffff_ffff_8000_2400 + 4 * n as u64);
+    let loaded = pc(words.len());
+    words.extend([0x8d11_0018, 0xad00_0018, 0x8d12_0018]); // status, ACK, status
+    let done = pc(words.len());
+    words.extend([0x1000_ffff, 0]); // wait for programming
+    words.resize(0x100 / 4, 0);
+    words.extend([0, 0x0a01_0500, 0x1234_5678, 0x9abc_def0, 0xfffe_0000]);
+    words.resize(0x13c / 4, 0);
+    words.push(1);
+    words.resize(0x240 / 4, 0xa5a5_a5a5);
+    let mut rom = production_ipl3_rom(&words);
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x10]);
+    let mut machine =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    let run = |machine: &mut Machine, stop_at, event_at| {
+        machine.run(RunRequest {
+            stop_at,
+            event_at,
+            instruction_budget: 2_000_000,
+        })
+    };
+    let report = run(&mut machine, Some(loaded), None);
+    assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    assert_eq!(machine.observe_cpu().register(16), Some(0));
+    let start = machine.observe_cpu().time.ticks();
+    let at = GuestTime::from_ticks(start + 1_000);
+    let stalled = run(&mut machine, None, Some(at));
+    assert_eq!(stalled.exit, ExecutionExit::EventDue { at });
+    assert_eq!(stalled.retired, 0);
+    let reply = PhysicalAddress(0x2610);
+    assert_eq!(machine.observe_bytes(reply, 4), Some(&[0xa5; 4][..]));
+
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&machine.snapshot());
+    for current in [&mut machine, &mut restored] {
+        assert_eq!(
+            run(current, Some(done), None).exit,
+            ExecutionExit::ReachedPc
+        );
+        assert_eq!(current.observe_cpu().register(17), Some(0x1000));
+        assert_eq!(current.observe_cpu().register(18), Some(0));
+        assert_eq!(current.observe_bytes(reply, 4), Some(&[0, 0xfe, 0, 0][..]));
+        assert!(current.cartridge_save_busy());
+        assert_eq!(current.cartridge_eeprom().unwrap()[..8], [0xff; 8]);
+        let at = GuestTime::from_ticks(start + 600_000);
+        assert_eq!(
+            run(current, None, Some(at)).exit,
+            ExecutionExit::EventDue { at }
+        );
+        assert!(!current.cartridge_save_busy());
+        assert_eq!(
+            current.cartridge_eeprom().unwrap()[..8],
+            0x1234_5678_9abc_def0u64.to_be_bytes()
+        );
+    }
+    assert_eq!(machine.state_digest(), restored.state_digest());
+}
