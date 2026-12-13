@@ -283,6 +283,25 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7663062591"
           ],
           "compared_with": "strikers-restart"
+        },
+        {
+          "id": "strikers-restart-prepared",
+          "origin": "project",
+          "build": "4dde1095ef03ae1115a1bcd6c88c1f00daa0d60c",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Erased EEPROM, port 1 connected, no Paks. Start a new process with the exported 512-byte save for the restart.",
+          "scenario": "Change Duration to three minutes, choose Save and return to Mode Select by request 1207. Reopen Options through request 1049.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "Options showed three minutes before Save and two after restart. The exported bytes differed from the same script on f0773f7 and stayed unchanged during restart.",
+          "limits": "The earlier SDL write count was not remeasured on this headless run. Physical cartridge behavior remains unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7670075379"
+          ],
+          "compared_with": "strikers-restart"
         }
       ]
     },
@@ -683,6 +702,26 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7669141183",
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7669227756"
           ]
+        },
+        {
+          "id": "juicin-ntsc-ranked-prepared",
+          "origin": "project",
+          "build": "4dde1095ef03ae1115a1bcd6c88c1f00daa0d60c",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100.",
+          "scenario": "Reach the score table after game over by request 5500 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game highlighted 300 at rank 8 and displayed 200 at rank 10. The save still held 100 at rank 10. Only the checksum changed, from 0x73 to 0xD6 and then 0xFF on restart. Both values were invalid.",
+          "limits": "Keep a separate known-good save before play. EEPROM programming time remains unverified on hardware.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669141183",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7670031519"
+          ],
+          "compared_with": "juicin-ntsc-ranked"
         }
       ]
     },
@@ -750,6 +789,26 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7669141183",
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7669227756"
           ]
+        },
+        {
+          "id": "juicin-pal-ranked-prepared",
+          "origin": "project",
+          "build": "4dde1095ef03ae1115a1bcd6c88c1f00daa0d60c",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100.",
+          "scenario": "Reach the score table after game over by request 4800 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game highlighted 200 at rank 9 and displayed 200 at rank 10. The save still held 100 at rank 10. Only the checksum changed, from 0x73 to 0xD6 and then 0xFF on restart. Both values were invalid.",
+          "limits": "Keep a separate known-good save before play. EEPROM programming time remains unverified on hardware.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7669141183",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7670031519"
+          ],
+          "compared_with": "juicin-pal-ranked"
         }
       ]
     }
