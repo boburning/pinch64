@@ -1497,7 +1497,7 @@ impl Active {
     ) -> Result<(Self, Option<GamePorts>, ExpansionPakUse), Problem> {
         // Resolve the selected, normalized image before opening progress.
         // Restart and restore retain the concrete machine.
-        let usage = ExpansionPakUse::declared_by(&image);
+        let usage = ExpansionPakUse::for_image(&image);
         let hardware = LaunchHardware {
             expansion_pak: usage.resolve(request.expansion),
             ..LaunchHardware::default()
@@ -1535,7 +1535,7 @@ impl Active {
         } else {
             Renderer::new()
         };
-        let failure = if hardware.expansion_pak && usage != ExpansionPakUse::Required {
+        let failure = if hardware.expansion_pak && !usage.required() {
             Problem::OptionalExpansionRenderer
         } else {
             Problem::Renderer
@@ -1828,8 +1828,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
                         output.expansion_active = session.session.hardware().expansion_pak;
-                        output.expansion_conflict =
-                            usage == ExpansionPakUse::Required && !output.expansion_active;
+                        output.expansion_conflict = usage.required() && !output.expansion_active;
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);

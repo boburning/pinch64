@@ -98,19 +98,49 @@ pub struct LaunchHardware {
     pub is_viewer: bool,
 }
 
-/// Expansion Pak use declared by the normalized Advanced Homebrew ROM
-/// Header. Retail revision bits have no meaning here.
+// Offline memory requirements v1. Each key is the full normalized
+// SHA-256 of one revision. No aliases or other hardware facts implied.
+// Provenance, rights and reproducer: HARDWARE_RESEARCH.md, "Expansion Pak requirements".
+const REQUIRED_MEMORY_V1: &[[u8; 32]] = &[
+    // VoidStrider64 v0.6a, normal boot.
+    [
+        0x1b, 0xe3, 0x5d, 0xc8, 0xd2, 0x7e, 0xbd, 0x80, 0x3c, 0xfe, 0xcb, 0x78, 0xe0, 0x5f, 0x17,
+        0xc4, 0xd8, 0xec, 0xb2, 0x75, 0x42, 0x93, 0x10, 0x70, 0xac, 0xb6, 0x91, 0x7f, 0x03, 0x5e,
+        0xad, 0x9b,
+    ],
+];
+
+/// Expansion Pak evidence for this normalized image. Retail revision
+/// bits have no meaning here.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExpansionPakUse {
     Unspecified,
     Unused,
     Recommended,
     Required,
+    VerifiedRequired,
 }
 
 impl ExpansionPakUse {
+    pub fn for_image(image: &CartridgeImage) -> Self {
+        Self::lookup(image, REQUIRED_MEMORY_V1)
+    }
+
+    fn lookup(image: &CartridgeImage, required: &[[u8; 32]]) -> Self {
+        let declared = Self::declared_by(image);
+        if declared == Self::Unspecified && required.contains(&image.sha256()) {
+            Self::VerifiedRequired
+        } else {
+            declared
+        }
+    }
+
+    pub fn required(self) -> bool {
+        matches!(self, Self::Required | Self::VerifiedRequired)
+    }
+
     /// N64brew ROM Header revision 5943, offset 0x3f bits 2–3.
-    pub fn declared_by(image: &CartridgeImage) -> Self {
+    fn declared_by(image: &CartridgeImage) -> Self {
         let header = image.header();
         if header.game_code[1..3] != *b"ED" {
             return Self::Unspecified;
@@ -126,7 +156,7 @@ impl ExpansionPakUse {
     /// Resolve a manual selection or Auto (None) before boot. Preserve an
     /// explicit base console even when the software declares a requirement.
     pub fn resolve(self, requested: Option<bool>) -> bool {
-        requested.unwrap_or(matches!(self, Self::Recommended | Self::Required))
+        requested.unwrap_or(self == Self::Recommended || self.required())
     }
 }
 
@@ -1062,6 +1092,52 @@ impl CartridgeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_requirements_follow_exact_normalized_images_only() {
+        let mut raw =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        raw[0x3c..0x3e].copy_from_slice(b"ED");
+        raw[0x3f] = 0x10;
+        let image = CartridgeImage::from_bytes(raw.clone()).unwrap();
+        let required = [image.sha256()];
+        assert_eq!(
+            ExpansionPakUse::for_image(&image),
+            ExpansionPakUse::Unspecified
+        );
+        for unit in [1, 2, 4] {
+            let mut bytes = raw.clone();
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            let usage = ExpansionPakUse::lookup(&image, &required);
+            assert_eq!(usage, ExpansionPakUse::VerifiedRequired);
+            assert!(usage.required());
+            assert!(usage.resolve(None));
+            assert!(!usage.resolve(Some(false)));
+        }
+
+        *raw.last_mut().unwrap() ^= 1;
+        let modified = CartridgeImage::from_bytes(raw.clone()).unwrap();
+        let usage = ExpansionPakUse::lookup(&modified, &required);
+        assert!(!usage.required());
+        assert!(!usage.resolve(None));
+        assert!(usage.resolve(Some(true)));
+
+        // Even a conflicting fact cannot override an explicit header.
+        raw[0x3f] = 0x14;
+        let unused = CartridgeImage::from_bytes(raw).unwrap();
+        assert_eq!(
+            ExpansionPakUse::lookup(&unused, &[unused.sha256()]),
+            ExpansionPakUse::Unused
+        );
+    }
+
+    #[test]
+    fn memory_catalog_has_unique_ordered_revision_keys() {
+        assert!(REQUIRED_MEMORY_V1.windows(2).all(|pair| pair[0] < pair[1]));
+    }
 
     #[test]
     fn same_image_restore_drops_old_rom_and_reset_reuses_restored_rom() {
