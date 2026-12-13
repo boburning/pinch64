@@ -2728,6 +2728,70 @@ fn production_ipl3_keeps_a_posted_pif_store_busy_and_orders_the_load() {
 }
 
 #[test]
+fn production_ipl3_pif_load_waits_after_the_posted_store_goes_idle() {
+    // Accu64's posted PIF data-read aperture puts the nominal read opening
+    // at 2,048 Count after WR4B, with a settled 1,000 Count LW after it.
+    const RETURN_TICKS: u64 = (2_048 + 1_000) * 2;
+    const TAG: u32 = 0x1234_5678;
+    let words = [
+        0x0000_000d,
+        0x3c08_a480, // SI
+        0x3c0c_a430, // MI
+        0xad00_0018, // ACK
+        0x3c09_bfc0,
+        0x3529_07c0, // PIF RAM
+        0x3c0a_0000 | (TAG >> 16),
+        0x354a_0000 | (TAG & 0xffff),
+        0x340b_06c9, // countdown of 1,738 branch and delay-slot pairs
+        0,           // finish warming the WR4B and LW instruction line
+        0xad2a_0000, // WR4B
+        0x1560_ffff, // bnez t3, countdown
+        0x256b_ffff, // addiu t3,t3,-1
+        0x8d10_0018, // s0 = SI_STATUS before LW
+        0x8d91_0008, // s1 = MI_INTR before LW
+        0x8d32_0000, // s2 = PIF word
+        0x8d13_0018, // s3 = SI_STATUS after LW
+        0x0000_000d,
+    ];
+    let image = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+    let run_to = |machine: &mut Machine, index: u64| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(0xffff_ffff_8000_2400 + 4 * index)),
+            event_at: None,
+            instruction_budget: 2_000_000,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+    };
+
+    run_to(&mut machine, 10);
+    let store_issue = machine.observe_cpu().time.ticks();
+    run_to(&mut machine, 15);
+    let before_load = machine.observe_cpu();
+    assert!((2_200..4_096).contains(&(before_load.time.ticks() - store_issue)));
+    assert_eq!(before_load.register(16), Some(0x1000)); // both busy bits clear, SI IRQ set
+    assert_eq!(before_load.register(17).unwrap() & 2, 2); // MI.SI asserted
+
+    let checkpoint =
+        pinch64_core::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&checkpoint);
+    for current in [&mut machine, &mut restored] {
+        run_to(current, 16);
+        // LW issue is one tick before retirement, at the observed
+        // +1,795..1,797 Count opening (two CPU ticks per Count).
+        assert_eq!(current.observe_cpu().time.ticks(), store_issue + 3593 + 1);
+        run_to(current, 17);
+        let cpu = current.observe_cpu();
+        assert_eq!(cpu.register(18), Some(u64::from(TAG)));
+        assert_eq!(cpu.register(19), Some(0x1000));
+        // The status instruction issues at the LW return and retires one tick later.
+        assert_eq!(cpu.time.ticks(), store_issue + RETURN_TICKS + 1);
+    }
+    assert_eq!(machine.state_digest(), restored.state_digest());
+}
+
+#[test]
 fn production_ipl3_charges_settled_pif_word_read_time() {
     // The settled LW controls in Accu64's PIF read history bracket about
     // 1,000 Count. Use 2,000 CPU ticks for the nominal warmed LW.
