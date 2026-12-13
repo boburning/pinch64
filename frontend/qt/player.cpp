@@ -467,7 +467,7 @@ QString PlayerModel::createCard()
     const auto serial = QRandomGenerator::system()->generate64();
     switch (pinch_create_card(borrowed(m_profile.toUtf8()), serial, &number)) {
     case PinchCardImport::Imported:
-        return tr("Created card %1. Choose Controller Pak on port %1.").arg(int(number));
+        return tr("Created card %1. Choose Controller Pak on port %1. For another port, choose Open paused, then Paks.").arg(int(number));
     case PinchCardImport::Full:
         return tr("No unused card is available. Close other sessions or use another profile.");
     case PinchCardImport::Unconfirmed:
@@ -490,7 +490,7 @@ QString PlayerModel::importCard(const QUrl &source)
     const auto path = source.toLocalFile().toUtf8();
     switch (pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &number)) {
     case PinchCardImport::Imported:
-        return tr("Copied to card %1. Choose Controller Pak on port %1 or insert the card from Pause.").arg(int(number));
+        return tr("Copied to card %1. Choose Controller Pak on port %1. For another port, choose Open paused, then Paks.").arg(int(number));
     case PinchCardImport::Cartridge:
         return tr("This looks like a cartridge save. Choose Import cartridge save… for a recovery copy, or select a Controller Pak file.");
     case PinchCardImport::Invalid:
@@ -768,7 +768,9 @@ QString PlayerModel::pakFeedback() const
 {
     enum Result : std::uint32_t { Idle, Removed, Inserted, Busy, Unavailable, SavePendingPak, Locked, Unreadable };
     switch (m_view.pakResult) {
-    case Removed: return tr("Pak removed. Resume so the game can detect the empty slot.");
+    case Removed:
+        return guestTicks() == 0 ? tr("Pak removed. You can insert another Pak before starting the game.")
+                                 : tr("Pak removed. Resume so the game can detect the empty slot.");
     case Inserted: return tr("Pak inserted. Resume to use it.");
     case Busy: return tr("The game is communicating with a controller. Resume briefly, then pause and try again.");
     case Unavailable: return tr("This slot can’t accept that change. Remove its current Pak first.");

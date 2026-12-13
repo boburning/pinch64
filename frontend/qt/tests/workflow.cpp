@@ -1700,8 +1700,33 @@ void Workflow::openPausedAndCopySaves()
     QCOMPARE(save.write(original), original.size());
     save.close();
 
+    const auto card1Name = QStringLiteral("controller-1.mpk");
+    const auto card2Name = QStringLiteral("controller-2.mpk");
+    const QDir paks(profile.filePath(QStringLiteral("paks")));
+    QVERIFY(QDir().mkpath(paks.path()));
+    const auto card1Path = paks.filePath(card1Name);
+    const auto card2Path = paks.filePath(card2Name);
+    QByteArray card1(32 * 1024, '\0');
+    card1[0x7fe0] = 0x15;
+    QFile firstCard(card1Path);
+    QVERIFY(firstCard.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(firstCard.write(card1), card1.size());
+    firstCard.close();
+
+    QByteArray card2(32 * 1024, '\0');
+    card2[0x500] = 0x35;
+    card2[0x7fe0] = 0x2a;
+    QFile source(recovery.filePath(QStringLiteral("backup.mpk")));
+    QVERIFY(source.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(source.write(card2), card2.size());
+    source.close();
+
     PlayerModel player(profile.path(), {});
     QVERIFY(player.ready());
+    const auto imported = player.importCard(QUrl::fromLocalFile(source.fileName()));
+    QVERIFY2(imported.startsWith(QStringLiteral("Copied to card 2.")), qPrintable(imported));
+    QCOMPARE(readBytes(card2Path), card2);
+    player.setRequestedPak(0, PlayerModel::ControllerPak);
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
     engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
@@ -1719,7 +1744,11 @@ void Workflow::openPausedAndCopySaves()
     auto *copyPicker = window->findChild<QObject *>(QStringLiteral("saveCopyPicker"));
     auto *resume = item(window, "resumeButton");
     auto *view = item(window, "gameView");
-    QVERIFY(openPaused && picker && games && copyButton && copyPicker && resume && view);
+    auto *paksButton = item(window, "paksButton");
+    auto *closePaks = item(window, "closePakDialog");
+    auto *pakFeedback = item(window, "pakFeedback");
+    QVERIFY(openPaused && picker && games && copyButton && copyPicker && resume && view
+        && paksButton && closePaks && pakFeedback);
     const bool xcb = QGuiApplication::platformName() == QStringLiteral("xcb");
     const auto pickerClosed = [window](QObject *dialog) {
         QTRY_VERIFY(!dialog->property("visible").toBool());
@@ -1750,6 +1779,21 @@ void Workflow::openPausedAndCopySaves()
     QCOMPARE(player.guestTicks(), qulonglong(0));
     QCOMPARE(player.fields(), qulonglong(0));
     QCOMPARE(readBytes(savePath), original);
+    QCOMPARE(player.cards(), (QList<int>{1, 0, 0, 0}));
+
+    press(paksButton);
+    QTRY_VERIFY(visibleFocus(closePaks));
+    press(visualItem(window->contentItem(), QStringLiteral("removePak1")));
+    QTRY_COMPARE(player.installedPaks().first(), PlayerModel::NoPak);
+    QTRY_VERIFY(pakFeedback->isVisible()
+        && pakFeedback->property("text").toString().contains(QStringLiteral("before starting")));
+    QCOMPARE(player.guestTicks(), qulonglong(0));
+    press(visualItem(window->contentItem(), QStringLiteral("insertCard2Port1")));
+    QTRY_COMPARE(player.cards(), (QList<int>{2, 0, 0, 0}));
+    QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
+    QCOMPARE(player.guestTicks(), qulonglong(0));
+    press(closePaks);
+    QTRY_VERIFY(visibleFocus(paksButton));
 
     press(copyButton);
     QTRY_VERIFY(pickerReady(window, copyPicker));
@@ -1766,8 +1810,9 @@ void Workflow::openPausedAndCopySaves()
     QCOMPARE(readBytes(savePath), original);
     const QDir copy(recovery.filePath(QStringLiteral("Pinch64-copy-1")));
     QCOMPARE(readBytes(copy.filePath(saveName)), original);
+    QCOMPARE(readBytes(copy.filePath(card2Name)), card2);
     QCOMPARE(readBytes(copy.filePath(QStringLiteral("complete.sha256"))),
-        QByteArray("Pinch64 copy 2\n") + receiptEntry(original, saveName) + "end\n");
+        QByteArray("Pinch64 copy 2\n") + receiptEntry(original, saveName) + receiptEntry(card2, card2Name) + "end\n");
 
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
@@ -1777,6 +1822,11 @@ void Workflow::openPausedAndCopySaves()
     auto advanced = original;
     advanced[3] = 0x2b; // The authored guest increments the first SRAM word at boot.
     QTRY_COMPARE_WITH_TIMEOUT(readBytes(savePath), advanced, 15000);
+    auto advancedCard = card2;
+    advancedCard[0x7fe0] = 0x2b; // The guest increments the installed card's startup counter.
+    QTRY_COMPARE_WITH_TIMEOUT(readBytes(card2Path), advancedCard, 15000);
+    QCOMPARE(readBytes(card1Path), card1);
+    QCOMPARE(readBytes(source.fileName()), card2);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     press(item(window, "returnButton"));

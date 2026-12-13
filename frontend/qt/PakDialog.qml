@@ -192,7 +192,9 @@ Dialog {
 
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Changes apply to this session only. Each card can be in one controller at a time. To swap Paks, remove the current Pak and resume so the game can detect its removal. Pause again to insert the new Pak.")
+                text: pakDialog.player.guestTicks === 0
+                    ? qsTr("The game hasn’t started. Remove a Pak and insert another before resuming. Each card can be in one controller at a time. Changes apply to this session only.")
+                    : qsTr("Changes apply to this session only. Each card can be in one controller at a time. To swap Paks, remove the current Pak and resume so the game can detect its removal. Pause again to insert the new Pak.")
                 color: Theme.secondary
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.Paragraph
