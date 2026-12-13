@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Checks of the package script's parsing and archive steps (no build)."""
+
+import hashlib
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+import libretro
+
+
+class ParseTree(unittest.TestCase):
+    PACKAGES = (
+        {
+            "name": "pinch64-libretro",
+            "version": "0.1.0",
+            "manifest_path": "/src/crates/pinch64-libretro/Cargo.toml",
+            "source": None,
+        },
+        {
+            "name": "log",
+            "version": "0.4.29",
+            "manifest_path": "/cargo/registry/src/log-0.4.29/Cargo.toml",
+            "source": "registry+https://github.com/rust-lang/crates.io-index",
+        },
+    )
+
+    def test_dedupes_marks_local_and_strips_repeat_marker(self):
+        tree = (
+            "pinch64-libretro v0.1.0 (/src/crates/pinch64-libretro)|GPL-3.0-or-later\n"
+            "log v0.4.29|MIT OR Apache-2.0\n"
+            "log v0.4.29|MIT OR Apache-2.0 (*)\n"
+            "\n"
+        )
+        self.assertEqual(
+            libretro.parse_tree(tree, self.PACKAGES),
+            [
+                (
+                    ("log", "0.4.29"),
+                    (
+                        "MIT OR Apache-2.0",
+                        Path("/cargo/registry/src/log-0.4.29"),
+                        False,
+                    ),
+                ),
+                (
+                    ("pinch64-libretro", "0.1.0"),
+                    ("GPL-3.0-or-later", Path("/src/crates/pinch64-libretro"), True),
+                ),
+            ],
+        )
+
+
+class ParseFloor(unittest.TestCase):
+    def test_takes_the_newest_version_numerically(self):
+        dynamic = (
+            "Dynamic Section:\n"
+            "  NEEDED               libstdc++.so.6\n"
+            "  NEEDED               libc.so.6\n"
+        )
+        symbols = (
+            "0 DF *UND* 0 GLIBC_2.9 memcpy\n"
+            "0 DF *UND* 0 GLIBC_2.38 __isoc23_strtol\n"
+            "0 DF *UND* 0 (GLIBCXX_3.4.30) _ZNSt\n"
+            "0 DF *UND* 0 GLIBCXX_3.4.9 _ZNSo\n"
+            "0 DF *UND* 0 CXXABI_1.3.9 _ZdlPvm\n"
+        )
+        self.assertEqual(
+            libretro.parse_floor(dynamic, symbols),
+            {
+                "needed": ["libstdc++.so.6", "libc.so.6"],
+                "GLIBC": "2.38",
+                "GLIBCXX": "3.4.30",
+                "CXXABI": "1.3.9",
+            },
+        )
+
+
+class BuildEnv(unittest.TestCase):
+    def test_drops_flags_and_profile_overrides(self):
+        environ = {
+            "PATH": "/bin",
+            "CARGO_HOME": "/home/u/.cargo",
+            "RUSTFLAGS": "-Ctarget-cpu=native",
+            "CFLAGS_x86_64_unknown_linux_gnu": "-march=native",
+            "TARGET_CXXFLAGS": "-O0",
+            "CARGO_PROFILE_RELEASE_DEBUG": "true",
+            "CARGO_INCREMENTAL": "1",
+            "RUSTUP_TOOLCHAIN": "nightly",
+        }
+        env = libretro.build_env(Path("/s"), Path("/t"), 7, environ)
+        for name in (
+            "CFLAGS_x86_64_unknown_linux_gnu",
+            "TARGET_CXXFLAGS",
+            "CARGO_PROFILE_RELEASE_DEBUG",
+            "CARGO_INCREMENTAL",
+            "RUSTUP_TOOLCHAIN",
+        ):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["PATH"], "/bin")
+        self.assertEqual(env["CARGO_TARGET_DIR"], "/t")
+        self.assertEqual(env["SOURCE_DATE_EPOCH"], "7")
+        self.assertEqual(env["LC_ALL"], "C")
+        self.assertNotIn("native", env["RUSTFLAGS"])
+        self.assertIn("--remap-path-prefix=/s=/pinch64", env["RUSTFLAGS"])
+
+
+class Archive(unittest.TestCase):
+    def test_bytes_depend_only_on_contents(self):
+        digests = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for run, order in enumerate((("b", "a.so"), ("a.so", "b"))):
+                stage = Path(tmp) / f"stage{run}"
+                (stage / "licenses").mkdir(parents=True)
+                for name in order:
+                    (stage / name).write_bytes(name.encode() * 100)
+                (stage / "licenses/x.txt").write_text("text")
+                (stage / "a.so").chmod(0o600)
+                out = Path(tmp) / f"out{run}.zip"
+                digests.append(libretro.archive(stage, out, 1_700_000_000))
+                self.assertEqual(
+                    digests[-1], hashlib.sha256(out.read_bytes()).hexdigest()
+                )
+            with zipfile.ZipFile(out) as zf:
+                self.assertEqual(zf.namelist(), ["a.so", "b", "licenses/x.txt"])
+                self.assertEqual(zf.getinfo("a.so").external_attr >> 16, 0o100755)
+                self.assertEqual(zf.getinfo("b").external_attr >> 16, 0o100644)
+        self.assertEqual(digests[0], digests[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

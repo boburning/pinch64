@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build a reproducible Linux libretro core package from a committed revision.
 
-The build runs in a fresh worktree of the revision with the pinned toolchain.
-Path prefixes are mapped so the bytes do not depend on where the checkout,
-target directory or Cargo home live. `--verify` builds a second time in other
+The build runs in a temporary worktree of the revision with the pinned
+toolchain. Path prefixes are mapped so the bytes do not depend on where the
+checkout or target directory live. `--verify` builds a second time in other
 directories and requires byte-identical archives. See README.md.
+
+Usage: libretro.py --out DIR [--revision REV] [--verify]
+Exit status: 0 on success, 1 when a step fails or `--verify` finds different
+bytes, 2 for a usage error.
 """
 
 import argparse
@@ -18,11 +22,24 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
 TARGET = "x86_64-unknown-linux-gnu"
 CORE = "pinch64_libretro"
 SUBMODULE = "third_party/parallel-rdp-standalone"
+REPOSITORY = "https://github.com/boburning/pinch64"
+EXPORT_REPOSITORY = "https://github.com/Themaister/parallel-rdp-standalone"
+CARGO_ARGS = [
+    "--locked",
+    "--release",
+    "--target",
+    TARGET,
+    "-p",
+    "pinch64-libretro",
+    "--features",
+    "rdp",
+]
 # Native sources compiled into the core, with the notices that cover them.
 NATIVE = [
     # (component, version, license, notice in the checkout, name in the package)
@@ -41,14 +58,14 @@ NATIVE = [
         "granite.txt",
     ),
     (
-        "Vulkan-Headers",
+        "Vulkan-Headers (Copyright The Khronos Group Inc.)",
         "export",
         "Apache-2.0",
         "crates/pinch64-rdp/generated/LICENSE-SPIRV-Tools",
         "apache-2.0.txt",
     ),
     (
-        "SPIRV-Tools optimizer fix in the shader bank",
+        "Shader bank built with SPIRV-Tools (build tool only, no code linked)",
         "see crates/pinch64-rdp/generated",
         "Apache-2.0",
         "crates/pinch64-rdp/generated/LICENSE-SPIRV-Tools",
@@ -65,19 +82,39 @@ NATIVE = [
 LICENSE_FILE = re.compile(
     r"^(licen[cs]e|copying|notice|unlicense|copyright)", re.IGNORECASE
 )
+# Environment that would change the build or its flags behind the script.
+DROPPED_ENV = re.compile(
+    r"^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|CARGO_INCREMENTAL"
+    r"|RUSTUP_TOOLCHAIN|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CRATE_CC_NO_DEFAULTS"
+    r"|CARGO_PROFILE_\w+|CARGO_BUILD_\w+|CARGO_TARGET_\w+"
+    r"|(HOST_|TARGET_)?(CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_\w+)?)$"
+)
+
+
+class Failure(Exception):
+    pass
 
 
 def run(cmd, cwd=None, env=None):
-    result = subprocess.run(
-        cmd, cwd=cwd, env=env, check=True, text=True, stdout=subprocess.PIPE
-    )
+    try:
+        result = subprocess.run(
+            cmd, cwd=cwd, env=env, check=True, text=True, stdout=subprocess.PIPE
+        )
+    except FileNotFoundError:
+        raise Failure(f"{cmd[0]} is not installed") from None
+    except subprocess.CalledProcessError as error:
+        raise Failure(f"{' '.join(map(str, cmd))} exited with {error.returncode}")
     return result.stdout
 
 
 def checkout(repo, commit, dest):
     """A detached worktree of `commit` with its pinned submodule, offline and
     without changing the repository's configuration."""
-    run(["git", "worktree", "add", "--detach", "--quiet", str(dest), commit], cwd=repo)
+    run(
+        ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add"]
+        + ["--detach", "--quiet", str(dest), commit],
+        cwd=repo,
+    )
     pinned = run(["git", "rev-parse", f"{commit}:{SUBMODULE}"], cwd=repo).strip()
     module = repo / SUBMODULE
     try:
@@ -88,7 +125,9 @@ def checkout(repo, commit, dest):
             stdout=subprocess.PIPE,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
-        sys.exit(f"{module}: initialize the submodule with commit {pinned} first")
+        raise Failure(
+            f"{module}: initialize the submodule with commit {pinned} first"
+        ) from None
     target = dest / SUBMODULE
     target.mkdir(parents=True, exist_ok=True)
     subprocess.run(["tar", "-x", "-C", str(target)], input=exported, check=True)
@@ -96,22 +135,21 @@ def checkout(repo, commit, dest):
 
 
 def remove_checkout(repo, dest):
-    subprocess.run(
+    removed = subprocess.run(
         ["git", "worktree", "remove", "--force", str(dest)],
         cwd=repo,
         check=False,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    if removed.returncode != 0:
+        print(f"warning: could not remove the worktree {dest}", file=sys.stderr)
+        subprocess.run(["git", "worktree", "prune"], cwd=repo, check=False)
 
 
-def build_env(source, target, epoch):
-    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CFLAGS", "CXXFLAGS")
-    }
+def build_env(source, target, epoch, environ=os.environ):
+    cargo_home = Path(environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    env = {k: v for k, v in environ.items() if not DROPPED_ENV.match(k)}
     rust_maps = [
         f"--remap-path-prefix={source}=/pinch64",
         f"--remap-path-prefix={target}=/target",
@@ -122,6 +160,8 @@ def build_env(source, target, epoch):
         f"-ffile-prefix-map={target}=/target",
     ]
     env.update(
+        LC_ALL="C",
+        CARGO_HOME=str(cargo_home),
         CARGO_TARGET_DIR=str(target),
         SOURCE_DATE_EPOCH=str(epoch),
         RUSTFLAGS=" ".join(rust_maps),
@@ -133,61 +173,18 @@ def build_env(source, target, epoch):
 
 def build(source, target, epoch):
     env = build_env(source, target, epoch)
-    subprocess.run(
-        [
-            "cargo",
-            "build",
-            "--locked",
-            "--release",
-            "--target",
-            TARGET,
-            "-p",
-            "pinch64-libretro",
-            "--features",
-            "rdp",
-        ],
-        cwd=source,
-        env=env,
-        check=True,
-    )
+    try:
+        subprocess.run(["cargo", "build", *CARGO_ARGS], cwd=source, env=env, check=True)
+    except subprocess.CalledProcessError as error:
+        raise Failure(f"cargo build exited with {error.returncode}") from None
     return target / TARGET / "release" / f"lib{CORE}.so", env
 
 
-def crates(source, env):
-    """Crates linked into the core: normal edges without proc macros."""
-    tree = run(
-        [
-            "cargo",
-            "tree",
-            "--locked",
-            "--offline",
-            "-p",
-            "pinch64-libretro",
-            "--features",
-            "rdp",
-            "-e",
-            "normal,no-proc-macro",
-            "--target",
-            TARGET,
-            "--prefix",
-            "none",
-            "-f",
-            "{p}|{l}",
-        ],
-        cwd=source,
-        env=env,
-    )
-    meta = json.loads(
-        run(
-            ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
-            cwd=source,
-            env=env,
-        )
-    )
-    dirs = {
-        (p["name"], p["version"]): Path(p["manifest_path"]).parent
-        for p in meta["packages"]
-    }
+def parse_tree(tree, packages):
+    """Crates in `cargo tree --prefix none -f '{p}|{l}'` output, with their
+    license expression, package directory and whether they are workspace
+    members. `packages` is `cargo metadata`'s package list."""
+    by_id = {(p["name"], p["version"]): p for p in packages}
     found = {}
     for line in tree.splitlines():
         if "|" not in line:
@@ -195,9 +192,30 @@ def crates(source, env):
         package, license_ = line.split("|", 1)
         name, version = package.split()[:2]
         version = version.removeprefix("v")
-        license_ = license_.removesuffix(" (*)")
-        found[(name, version)] = (license_, dirs[(name, version)], "(" in package)
+        meta = by_id[(name, version)]
+        found[(name, version)] = (
+            license_.removesuffix(" (*)").strip(),
+            Path(meta["manifest_path"]).parent,
+            meta["source"] is None,
+        )
     return sorted(found.items())
+
+
+def crates(source, env):
+    """Crates linked into the core: normal edges without proc macros."""
+    tree = run(
+        ["cargo", "tree", "--offline", *CARGO_ARGS[:1], *CARGO_ARGS[4:]]
+        + ["-e", "normal,no-proc-macro", "--target", TARGET]
+        + ["--prefix", "none", "-f", "{p}|{l}"],
+        cwd=source,
+        env=env,
+    )
+    meta = run(
+        ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
+        cwd=source,
+        env=env,
+    )
+    return parse_tree(tree, json.loads(meta)["packages"])
 
 
 def license_texts(directory):
@@ -206,21 +224,16 @@ def license_texts(directory):
     )
 
 
-def tool_version(cmd):
+def tool_version(cmd, source, env):
     try:
-        return run(cmd).splitlines()[0].strip()
-    except (OSError, subprocess.CalledProcessError):
+        return run(cmd, cwd=source, env=env).splitlines()[0].strip()
+    except (Failure, IndexError):
         return "unavailable"
 
 
-def runtime_floor(library):
-    """Shared libraries the core needs and the newest symbol version of each
-    versioned runtime: the oldest system that can load it."""
-    try:
-        dynamic = run(["objdump", "-p", str(library)])
-        symbols = run(["objdump", "-T", str(library)])
-    except (OSError, subprocess.CalledProcessError):
-        return {"unknown": "objdump unavailable"}
+def parse_floor(dynamic, symbols):
+    """The shared libraries named in `objdump -p` output and the newest symbol
+    version of each versioned runtime in `objdump -T` output."""
     floor = {"needed": re.findall(r"NEEDED\s+(\S+)", dynamic)}
     for runtime in ("GLIBC", "GLIBCXX", "CXXABI", "GCC"):
         versions = {
@@ -230,6 +243,13 @@ def runtime_floor(library):
         if versions:
             floor[runtime] = ".".join(map(str, max(versions)))
     return floor
+
+
+def runtime_floor(library):
+    """The oldest system that can load the core."""
+    return parse_floor(
+        run(["objdump", "-p", str(library)]), run(["objdump", "-T", str(library)])
+    )
 
 
 def stage(source, library, env, commit, module_commit, epoch, stage_dir):
@@ -247,12 +267,14 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         (source / "crates/pinch64-libretro" / f"{CORE}.info").read_bytes(),
     )
     put("COPYING", (source / "LICENSE").read_bytes())
+    put("COPYING.md", (source / "COPYING.md").read_bytes())
 
     notices = [
         "# Third-party software in this package",
         "",
-        "Pinch64 itself is GPL-3.0-or-later (see COPYING). The core links the",
-        "following software; its license texts are under `licenses/`.",
+        "Pinch64 itself is GPL-3.0-or-later (see COPYING.md and COPYING). The",
+        "core links the following software; its license texts are under",
+        "`licenses/`.",
         "",
         "| Component | Version | License | Texts |",
         "| --- | --- | --- | --- |",
@@ -278,7 +300,8 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         notices.append(
             f"| {component} | {version} | {license_} | `licenses/native/{name}` |"
         )
-    sysroot = Path(run(["rustc", "--print", "sysroot"], cwd=source).strip())
+    rustc = tool_version(["rustc", "--version"], source, env)
+    sysroot = Path(run(["rustc", "--print", "sysroot"], cwd=source, env=env).strip())
     rust_doc = sysroot / "share/doc/rust"
     if (rust_doc / "COPYRIGHT-library.html").exists():
         put(
@@ -292,18 +315,30 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         missing.append("Rust standard library")
         rust_texts = "not found in the toolchain"
     notices.append(
-        f"| Rust standard library | {tool_version(['rustc', '--version'])} | "
+        f"| Rust standard library | {rustc} | "
         f"MIT OR Apache-2.0, see COPYRIGHT-library.html | {rust_texts} |"
     )
     notices += [
         "",
-        (
-            "The core loads the system Vulkan loader at run time and links the "
-            "system C and C++ runtimes dynamically; they are not part of this package."
-        ),
+        "The core loads the system Vulkan loader at run time and links the",
+        "system C and C++ runtimes (glibc, libstdc++, libgcc_s) dynamically.",
+        "They are not part of this package; libstdc++ and libgcc_s are covered",
+        "by the GCC Runtime Library Exception.",
+        "",
+        "## Source",
+        "",
+        f"- Pinch64: {REPOSITORY}, commit `{commit}`. The tree includes",
+        "  `Cargo.lock`, the vendored Volk files, the committed shader bank and",
+        "  every patch applied to third-party code.",
+        f"- paraLLEl-RDP standalone export: {EXPORT_REPOSITORY}, commit",
+        f"  `{module_commit}`.",
+        "- Rust crates: crates.io, at the versions above and in `Cargo.lock`.",
         "",
     ]
     put("THIRD_PARTY.md", "\n".join(notices).encode())
+
+    def version(*cmd):
+        return tool_version(list(cmd), source, env)
 
     manifest = {
         "format": "pinch64-libretro-package/v1",
@@ -311,11 +346,14 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         "parallel_rdp_export": module_commit,
         "source_date_epoch": epoch,
         "target": TARGET,
-        "cargo_command": f"cargo build --locked --release --target {TARGET} "
-        "-p pinch64-libretro --features rdp",
-        "rustc": tool_version(["rustc", "--version"]),
-        "cc": tool_version([os.environ.get("CC", "cc"), "--version"]),
-        "cxx": tool_version([os.environ.get("CXX", "c++"), "--version"]),
+        "cargo_command": " ".join(["cargo", "build", *CARGO_ARGS]),
+        "rustc": rustc,
+        "cargo": version("cargo", "--version"),
+        "cc": version(env.get("CC", "cc"), "--version"),
+        "cxx": version(env.get("CXX", "c++"), "--version"),
+        "ld": version("ld", "--version"),
+        "python": sys.version.split()[0],
+        "zlib": zlib.ZLIB_RUNTIME_VERSION,
         "rustflags": "path prefixes mapped to /pinch64, /target and /cargo",
         "c_flags": "path prefixes mapped to /pinch64 and /target",
         "runtime_floor": runtime_floor(library),
@@ -327,7 +365,8 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
 
 
 def archive(stage_dir, out, epoch):
-    """A zip whose bytes depend only on the staged contents and the epoch."""
+    """A zip whose bytes depend only on the staged contents, the epoch and
+    the zlib version."""
     when = datetime.datetime.fromtimestamp(max(epoch, 315532800), datetime.timezone.utc)
     stamp = when.timetuple()[:6]
     with zipfile.ZipFile(out, "w") as zf:
@@ -354,6 +393,17 @@ def package(repo, commit, epoch, work, out_dir):
     return out, archive(stage_dir, out, epoch), manifest
 
 
+def report(out, digest, manifest):
+    print(f"{out}  sha256 {digest}")
+    print(f"core sha256 {manifest['files'][f'{CORE}.so']}")
+    floor = manifest["runtime_floor"]
+    print("needs " + ", ".join(f"{k} {v}" for k, v in floor.items() if k != "needed"))
+    if manifest["missing_license_texts"]:
+        print(
+            "no license text found for: " + ", ".join(manifest["missing_license_texts"])
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -369,7 +419,8 @@ def main():
     )
     args = parser.parse_args()
 
-    repo = Path(run(["git", "rev-parse", "--show-toplevel"]).strip())
+    here = Path(__file__).resolve().parent
+    repo = Path(run(["git", "rev-parse", "--show-toplevel"], cwd=here).strip())
     commit = run(
         ["git", "rev-parse", "--verify", f"{args.revision}^{{commit}}"], cwd=repo
     ).strip()
@@ -378,28 +429,23 @@ def main():
     out_dir = args.out.resolve()
 
     with tempfile.TemporaryDirectory(prefix="pinch64-package-") as tmp:
-        out, digest, manifest = package(repo, commit, epoch, Path(tmp) / "a", out_dir)
-        print(f"{out}  sha256 {digest}")
-        floor = manifest["runtime_floor"]
-        print(
-            "needs " + ", ".join(f"{k} {v}" for k, v in floor.items() if k != "needed")
-        )
-        if manifest["missing_license_texts"]:
-            print(
-                "no license text found for: "
-                + ", ".join(manifest["missing_license_texts"])
+        work = Path(tmp).resolve() / "a"
+        out, digest, manifest = package(repo, commit, epoch, work, out_dir)
+        report(out, digest, manifest)
+    if args.verify:
+        with tempfile.TemporaryDirectory(prefix="pinch64-package-verify-") as tmp:
+            other = Path(tmp).resolve()
+            (other / "out").mkdir()
+            _, second, _ = package(
+                repo, commit, epoch, other / "elsewhere/b", other / "out"
             )
-        if args.verify:
-            with tempfile.TemporaryDirectory(prefix="pinch64-package-verify-") as other:
-                again = Path(other) / "out"
-                again.mkdir()
-                _, second, _ = package(
-                    repo, commit, epoch, Path(other) / "elsewhere/b", again
-                )
-            if second != digest:
-                sys.exit(f"not reproducible: second build sha256 {second}")
-            print("verified: a second build in other directories is byte-identical")
+        if second != digest:
+            raise Failure(f"not reproducible: second build sha256 {second}")
+        print("verified: a second build in other directories is byte-identical")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Failure as error:
+        sys.exit(f"error: {error}")

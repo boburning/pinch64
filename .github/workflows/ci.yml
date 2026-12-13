@@ -49,6 +49,8 @@ jobs:
         run: |
           python3 -I tools/skills/maintain.py
           python3 -I -B -m unittest discover -s tools/skills
+      - name: Check the package script
+        run: python3 -I -B -m unittest discover -s tools/package
       - name: Lint the GitHub Actions workflows
         shell: bash
         env:
