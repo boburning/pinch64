@@ -351,7 +351,10 @@ to let the write finish. If the game stopped, or you choose to leave anyway,
 **End session…** asks before discarding the unfinished operation. Closing
 the window again cannot confirm it. Copies include only completed writes.
 Restarting during a write also warns that the operation will be lost.
-Forced termination cannot finish guest programming.
+When SDL delivers a quit request, the player asks the window to close
+with the same progress checks. On Linux this includes SIGINT and SIGTERM
+when SDL handles those signals. A blocked save can keep the player open
+for recovery. Forced termination cannot finish guest programming.
 
 Choose **Restart game…** in **Game progress…** to start over using the
 mounted game without reopening its file. Confirming discards unsaved play

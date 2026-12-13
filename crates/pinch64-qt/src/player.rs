@@ -197,6 +197,7 @@ pub(crate) struct View {
     problem: u32,
     menu_command_count: usize,
     menu_commands: *const MenuCommand,
+    quit_requested: bool,
     controller_pause_available: bool,
     save_blocked: bool,
     save_programming: bool,
@@ -964,6 +965,7 @@ impl Player {
                     problem: output.problem as u32,
                     menu_command_count: 0,
                     menu_commands: std::ptr::null(),
+                    quit_requested: false,
                     controller_pause_available: self.controller_pause_available,
                     save_blocked: output.save_blocked,
                     save_programming: output.save_programming,
@@ -1080,6 +1082,10 @@ impl Player {
             };
             self.controller_pause_available = can_pause;
             view.controller_pause_available = can_pause;
+            view.quit_requested = self
+                .sdl
+                .as_mut()
+                .is_some_and(|io| std::mem::take(&mut io.quit_requested));
             menu_commands = commands;
             view.menu_command_count = menu_commands.len();
             view.menu_commands = menu_commands.as_ptr();
@@ -1159,6 +1165,7 @@ struct DesktopIo {
     audio: Option<DeviceOutput>,
     gamepads: Option<gamepad::Gamepads>,
     events: EventPump,
+    quit_requested: bool,
     menu_buttons_held: [u16; gamepad::PORTS],
     gamepad_revision: u32,
     missing: u32,
@@ -1194,6 +1201,7 @@ impl DesktopIo {
             audio: None,
             gamepads: gamepads.map(gamepad::Gamepads::new),
             events,
+            quit_requested: false,
             menu_buttons_held: [0; gamepad::PORTS],
             gamepad_revision: 0,
             missing: 0,
@@ -1255,6 +1263,12 @@ impl DesktopIo {
         let mut menu_acted = false;
         let mut recovered_primary = false;
         for event in self.events.poll_iter() {
+            // Reassignment can drain events outside the regular GUI poll.
+            // Keep quit pending until the GUI can request a normal close.
+            if matches!(event, Event::Quit { .. }) {
+                self.quit_requested = true;
+                continue;
+            }
             if let Some(audio) = &mut self.audio {
                 audio.event(&event);
             }
@@ -2121,6 +2135,21 @@ mod tests {
         .unwrap();
         let joysticks = io.sdl.joystick().unwrap();
         player.sdl = Some(io);
+        // A non-servicing view refresh must not consume an earlier quit.
+        let events = player.sdl.as_ref().unwrap().sdl.event().unwrap();
+        events.push_event(Event::Quit { timestamp: 0 }).unwrap();
+        player.sdl.as_mut().unwrap().pump_events(None, true);
+        player.poll(false, |view| assert!(!view.quit_requested));
+        player.poll(true, |view| assert!(view.quit_requested));
+        player.poll(true, |view| assert!(!view.quit_requested));
+
+        // Multiple quit events within a single pump yield one close request.
+        for _ in 0..2 {
+            events.push_event(Event::Quit { timestamp: 0 }).unwrap();
+        }
+        player.poll(true, |view| assert!(view.quit_requested));
+        player.poll(true, |view| assert!(!view.quit_requested));
+        drop(events);
         // Inspect the exact requests at the worker boundary.
         let (send, requests) = mpsc::channel();
         let worker = player.requests.replace(send);

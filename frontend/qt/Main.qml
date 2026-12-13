@@ -230,6 +230,7 @@ ApplicationWindow {
 
     Connections {
         target: player
+        function onQuitRequested() { window.close() }
         function onOpenRequested() {
             openError.scheduleAnnouncement()
         }

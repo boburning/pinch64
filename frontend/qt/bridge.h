@@ -89,6 +89,7 @@ struct PinchView {
     std::uint32_t problem;
     std::size_t menuCommandCount;
     const std::uint32_t *menuCommands;
+    bool quitRequested;
     bool controllerPauseAvailable;
     bool saveBlocked;
     bool saveProgramming;
