@@ -771,7 +771,11 @@ impl CartridgeSession {
         let image = Arc::clone(self.image());
         self.machine = Self::start(image, save, self.hardware, accessory)?;
         if let Some(clock) = clock {
-            assert!(self.machine.set_cartridge_clock(clock));
+            let accepted = self.machine.set_cartridge_clock(clock);
+            assert!(
+                accepted,
+                "a fresh machine with the same image accepts its clock"
+            );
         }
         // Ports 2–4 keep their accessories, freshly inserted as at power-on.
         for (port, accessory) in (1..).zip(extras) {

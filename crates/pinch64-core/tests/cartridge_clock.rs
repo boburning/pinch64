@@ -142,6 +142,7 @@ fn eeprom_and_clock_share_the_channel() {
         [1, 0x83, 0x06, 0xaa, 0xaa, 0xaa]
     );
     assert_eq!(machine.cartridge_clock(), None);
+    assert!(!machine.set_cartridge_clock(CartridgeClock::default()));
 }
 
 #[test]

@@ -30,9 +30,10 @@
 //! makes 2000 a common year); after 11899 the years wrap to 1900; and
 //! block 3 is refused, since ares maps it onto its own persistence
 //! timestamp. As in ares, every block 0 write starts a new second, so
-//! stopping drops the partial second, and a time write keeps it. The
-//! locks come from the stored control word, which only block 0 writes and
-//! host corrections change, matching ares's lock latch.
+//! stopping drops the partial second, and a time write keeps it. As with
+//! ares's latch, the locks change on block 0 writes; Pinch64 keeps them in
+//! the stored control word, so they also persist across host sets and
+//! resets, which ares rebuilds at power.
 
 use crate::GuestTime;
 
@@ -480,9 +481,33 @@ mod tests {
     }
 
     #[test]
+    fn each_lock_bit_guards_only_its_block() {
+        for (control, block1_writable, time_writable) in
+            [([0x01, 0x00], false, true), ([0x02, 0x00], true, false)]
+        {
+            let mut rtc = clock(CartridgeClock::default().time);
+            let mut lock = [
+                0x0a, 0x01, 0x08, 0x00, control[0], control[1], 0, 0, 0, 0, 0, 0, 0,
+            ];
+            assert!(rtc.exchange(&mut lock, at(0)));
+            let mut block1 = [0x0a, 0x01, 0x08, 0x01, 1, 2, 3, 4, 5, 6, 7, 8, 0];
+            assert!(rtc.exchange(&mut block1, at(0)));
+            let new_time = [0x30, 0x15, 0x92, 0x24, 0x04, 0x12, 0x26, 0x01];
+            let mut time = [0x0a, 0x01, 0x08, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            time[4..12].copy_from_slice(&new_time);
+            assert!(rtc.exchange(&mut time, at(0)));
+            let now = rtc.at(at(0));
+            assert_eq!(now.block1 == [1, 2, 3, 4, 5, 6, 7, 8], block1_writable);
+            assert_eq!(now.time == new_time, time_writable);
+        }
+    }
+
+    #[test]
     fn reads_return_the_block_and_status_and_block_3_is_refused() {
         let mut rtc = clock(CartridgeClock::default().time);
-        let mut status = [0x01, 0x03, 0x06, 0xaa, 0xaa, 0xaa];
+        // libdragon fills the receive bytes with 0xff; a status command has
+        // no block number to refuse.
+        let mut status = [0x01, 0x03, 0x06, 0xff, 0xff, 0xff];
         assert!(rtc.exchange(&mut status, at(0)));
         assert_eq!(status[3..], [0x00, 0x10, 0x00]);
         let mut read = [0x02, 0x09, 0x07, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0];
