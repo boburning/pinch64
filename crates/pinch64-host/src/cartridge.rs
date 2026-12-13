@@ -52,8 +52,10 @@ use crate::render::{RenderError, Renderer};
 #[cfg(feature = "rdp")]
 use pinch64_core::RdpStateRecord;
 #[cfg(feature = "rdp")]
-use pinch64_rdp::{Continuation, Scanout};
+use pinch64_rdp::{Continuation, RdpDevice, Scanout, ScanoutImage};
 
+#[cfg(all(test, feature = "rdp"))]
+mod frontend_tests;
 #[cfg(all(test, feature = "rdp"))]
 mod restore_tests;
 
@@ -285,6 +287,9 @@ struct RendererRecovery {
     continuation: Option<Continuation>,
     frame: Option<Scanout>,
     halt: Option<Halt>,
+    /// The machine was cold-booted while detached; the next device gets a
+    /// fresh renderer.
+    cold: bool,
 }
 
 /// One booted cartridge and its instance-owned machine.
@@ -296,6 +301,15 @@ pub struct CartridgeSession {
     renderer: Option<Renderer>,
     #[cfg(feature = "rdp")]
     renderer_recovery: Option<RendererRecovery>,
+    /// Where the attached renderer runs, so replacements run there too;
+    /// `None` while detached from a frontend's device.
+    #[cfg(feature = "rdp")]
+    render_device: Option<RdpDevice>,
+    /// A replaced renderer on a frontend's device, kept until an image of
+    /// its replacement is delivered: until then the frontend may draw the
+    /// replaced renderer's last image again.
+    #[cfg(feature = "rdp")]
+    retired_renderer: Option<Renderer>,
 }
 
 impl CartridgeSession {
@@ -365,6 +379,10 @@ impl CartridgeSession {
             renderer: None,
             #[cfg(feature = "rdp")]
             renderer_recovery: None,
+            #[cfg(feature = "rdp")]
+            render_device: Some(RdpDevice::Own),
+            #[cfg(feature = "rdp")]
+            retired_renderer: None,
         })
     }
 
@@ -546,9 +564,17 @@ impl CartridgeSession {
             assert!(self.machine.set_rdp_output(pinch64_core::RdpOutput::Host));
             // Cold boot discards the previous frame and continuation. Destroy
             // its Vulkan instance before creation can change the loader's dispatch.
-            drop(self.renderer.take());
+            self.discard_renderer();
+            let Some(device) = self.render_device.clone() else {
+                // Detached: the next device builds a fresh renderer.
+                self.renderer_recovery = Some(RendererRecovery {
+                    cold: true,
+                    ..RendererRecovery::default()
+                });
+                return Ok(());
+            };
             self.renderer_recovery = Some(RendererRecovery::default());
-            match Renderer::with_rdram_bytes(self.renderer_rdram_bytes()) {
+            match Renderer::on_device_with_rdram_bytes(device, self.renderer_rdram_bytes()) {
                 Ok(renderer) => {
                     self.renderer = Some(renderer);
                     self.renderer_recovery = None;
@@ -827,7 +853,9 @@ impl CartridgeSession {
         self.halted.as_ref()
     }
 
-    fn renderer_attached(&self) -> bool {
+    /// Whether a renderer is attached, including one being rebuilt after a
+    /// failed restore or a detach.
+    pub fn renderer_attached(&self) -> bool {
         #[cfg(feature = "rdp")]
         {
             self.renderer.is_some() || self.renderer_recovery.is_some()
@@ -874,10 +902,15 @@ impl CartridgeSession {
     /// the current machine, media and last frame are retained. If the
     /// current renderer also cannot be rebuilt, guest execution halts.
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
+        #[cfg(feature = "rdp")]
+        let device = self.render_device.clone();
         self.restore_with(
             snapshot,
             #[cfg(feature = "rdp")]
-            Renderer::rebuild,
+            |bytes, state, continuation| {
+                let device = device.as_ref().ok_or(RenderError::Detached)?;
+                Renderer::rebuild(device, bytes, state, continuation)
+            },
         )
     }
 
@@ -957,23 +990,121 @@ impl CartridgeSession {
                     RestoreError::RendererContinuation(RenderError::Renderer(error))
                 })?)
             };
-        let mut renderer = self.renderer.take().expect("attached renderer");
+        let frame = self.renderer.as_mut().and_then(Renderer::take_frame);
         self.renderer_recovery = Some(RendererRecovery {
             continuation,
-            frame: renderer.take_frame(),
+            frame,
             halt: self.halted.take(),
+            cold: false,
         });
-        // Retire every old command and destroy the instance before a new
-        // instance can replace the Vulkan loader's dispatch functions.
-        drop(renderer);
+        self.discard_renderer();
         Ok(())
+    }
+
+    /// Retire every old command and destroy the instance before a new
+    /// instance can replace the Vulkan loader's dispatch functions. A
+    /// frontend's device has no such instance, and the frontend may still
+    /// draw the renderer's delivered image, so that renderer waits for the
+    /// next request instead.
+    fn discard_renderer(&mut self) {
+        let renderer = self.renderer.take();
+        if self
+            .render_device
+            .as_ref()
+            .is_none_or(RdpDevice::is_frontend)
+        {
+            // Keep the renderer whose image the frontend received last.
+            if renderer.as_ref().is_some_and(Renderer::delivered) || self.retired_renderer.is_none()
+            {
+                self.retired_renderer = renderer;
+            }
+        } else {
+            drop(renderer);
+        }
+    }
+
+    /// Stop rendering on the attached renderer's device, as before losing a
+    /// frontend's Vulkan context. Deferred output is published first, and
+    /// the renderer is destroyed with every replaced one. Returns whether
+    /// [`Self::reattach_renderer`] can rebuild it; otherwise the session
+    /// halts and needs a reset. Requests must not run until reattached.
+    pub fn detach_renderer(&mut self) -> bool {
+        if self.renderer.is_some() {
+            // A failed publication halts the session, and then the renderer
+            // keeps no continuation.
+            let _ = self.publish_deferred();
+            if self.retire_renderer().is_err() {
+                self.renderer_recovery = Some(RendererRecovery {
+                    halt: self.halted.take(),
+                    ..RendererRecovery::default()
+                });
+            }
+        }
+        drop(self.renderer.take());
+        drop(self.retired_renderer.take());
+        // Nothing may keep the old device's context alive past its frontend.
+        self.render_device = None;
+        let rebuildable = self.renderer_recovery_pending();
+        if !rebuildable && let Some(recovery) = self.renderer_recovery.as_mut() {
+            let halt = recovery.halt.take();
+            self.halted = self
+                .halted
+                .take()
+                .or(halt)
+                .or(Some(Halt::Render(RenderError::Detached)));
+        }
+        rebuildable
+    }
+
+    /// Rebuild a renderer detached by [`Self::detach_renderer`] on `device`,
+    /// from the machine's RDP state and the detached renderer's
+    /// continuation. Later replacements also run on `device`. The rebuilt
+    /// renderer produces its next frame or image at the next field start.
+    pub fn reattach_renderer(&mut self, device: RdpDevice) -> Result<bool, RenderError> {
+        self.render_device = Some(device.clone());
+        if self
+            .renderer_recovery
+            .as_ref()
+            .is_some_and(|recovery| recovery.cold)
+        {
+            // A reset while detached: the cold-booted machine has not run.
+            let renderer =
+                Renderer::on_device_with_rdram_bytes(device, self.renderer_rdram_bytes())
+                    .map_err(RenderError::Renderer)?;
+            self.renderer_recovery = None;
+            self.renderer = Some(renderer);
+            return Ok(true);
+        }
+        self.recover_renderer_with(|bytes, state, continuation| {
+            Renderer::rebuild(&device, bytes, state, continuation)
+        })
+    }
+
+    /// The latest field start's image on a frontend's device, if not yet
+    /// delivered.
+    pub fn undelivered_image(&self) -> Option<ScanoutImage> {
+        self.renderer.as_ref()?.undelivered_image()
+    }
+
+    /// Hand the latest field start's image to the frontend. It stays valid,
+    /// for the frontend to draw again, until the next delivery or a detach.
+    /// Delivery releases a renderer this one replaced, with its last image.
+    pub fn deliver_image(&mut self) -> Option<ScanoutImage> {
+        let image = self.renderer.as_mut()?.deliver_image()?;
+        drop(self.retired_renderer.take());
+        Some(image)
     }
 
     /// Retry restoration of the renderer for the current game after a failed
     /// snapshot load. Returns whether the renderer was recovered. This does
     /// not load a snapshot, change guest time, or clear a previous guest halt.
     pub fn recover_renderer(&mut self) -> Result<bool, RenderError> {
-        self.recover_renderer_with(Renderer::rebuild)
+        let Some(device) = self.render_device.clone() else {
+            return Ok(false);
+        };
+        self.recover_renderer_with(|bytes, state, continuation| {
+            Renderer::rebuild(&device, bytes, state, continuation)
+        })
     }
 
     /// Drain successful command submissions since enabling counts or the
@@ -994,7 +1125,7 @@ impl CartridgeSession {
     pub fn renderer_recovery_pending(&self) -> bool {
         self.renderer_recovery
             .as_ref()
-            .is_some_and(|recovery| recovery.continuation.is_some())
+            .is_some_and(|recovery| recovery.continuation.is_some() || recovery.cold)
     }
 
     fn recover_renderer_with(
@@ -1035,6 +1166,7 @@ impl CartridgeSession {
         {
             return false;
         }
+        self.render_device = Some(renderer.device().clone());
         self.renderer = Some(renderer);
         true
     }

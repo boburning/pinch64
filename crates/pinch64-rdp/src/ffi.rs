@@ -3,7 +3,7 @@
 //! Declarations matching `native/shim.h`. Safety obligations are stated there
 //! and at each call site in `lib.rs`.
 
-use std::ffi::c_char;
+use std::ffi::{c_char, c_void};
 
 pub(crate) const OK: i32 = 0;
 pub(crate) const LOADER_UNAVAILABLE: i32 = 1;
@@ -16,6 +16,38 @@ pub(crate) const INVALID_ARGUMENT: i32 = 6;
 pub(crate) struct Rdp {
     _opaque: [u8; 0],
 }
+
+#[repr(C)]
+pub(crate) struct FrontendContext {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+pub(crate) struct TestInstance {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct FrontendDevice {
+    pub gpu: *mut c_void,
+    pub device: *mut c_void,
+    pub queue: *mut c_void,
+    pub queue_family_index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Image {
+    pub image: u64,
+    pub view: u64,
+    pub format: u32,
+    pub layout: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub(crate) type QueueLockFn = unsafe extern "C" fn(handle: *mut c_void);
 
 #[repr(C)]
 pub(crate) struct DeviceInfo {
@@ -64,6 +96,44 @@ unsafe extern "C" {
         info: *mut DeviceInfo,
     ) -> i32;
     pub(crate) fn p64_rdp_destroy(rdp: *mut Rdp);
+    pub(crate) fn p64_rdp_frontend_context_create(
+        instance: *mut c_void,
+        gpu: *mut c_void,
+        surface: u64,
+        get_instance_proc_addr: *const c_void,
+        device_extensions: *const *const c_char,
+        device_extension_count: u32,
+        required_features: *const c_void,
+        out: *mut *mut FrontendContext,
+        device: *mut FrontendDevice,
+    ) -> i32;
+    pub(crate) fn p64_rdp_frontend_context_destroy(frontend: *mut FrontendContext);
+    pub(crate) fn p64_rdp_test_instance_create(
+        out: *mut *mut TestInstance,
+        instance: *mut *mut c_void,
+        get_instance_proc_addr: *mut *mut c_void,
+    ) -> i32;
+    pub(crate) fn p64_rdp_test_instance_destroy_device(
+        owner: *mut TestInstance,
+        device: *mut c_void,
+    );
+    pub(crate) fn p64_rdp_test_instance_destroy(owner: *mut TestInstance);
+    pub(crate) fn p64_rdp_create_on_frontend(
+        frontend: *mut FrontendContext,
+        lock: QueueLockFn,
+        unlock: QueueLockFn,
+        lock_handle: *mut c_void,
+        rdram: *mut c_void,
+        rdram_size: usize,
+        rdram_alignment: usize,
+        hidden_rdram_size: usize,
+        host_block_mode: u32,
+        host_tile_mode: u32,
+        out: *mut *mut Rdp,
+        info: *mut DeviceInfo,
+    ) -> i32;
+    pub(crate) fn p64_rdp_scanout_image(rdp: *mut Rdp, out: *mut Image) -> i32;
+    pub(crate) fn p64_rdp_deliver_image(rdp: *mut Rdp, out: *mut Image) -> i32;
     pub(crate) fn p64_rdp_enqueue(rdp: *mut Rdp, words: *const u32, num_words: u32) -> i32;
     pub(crate) fn p64_rdp_flush_commands(rdp: *mut Rdp, submit: u8) -> i32;
     pub(crate) fn p64_rdp_begin_host_access(rdp: *mut Rdp) -> i32;

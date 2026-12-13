@@ -437,12 +437,20 @@ impl Cadence {
 }
 
 /// A booted cartridge and the save memory the frontend persists.
-struct Cartridge {
+pub(crate) struct Cartridge {
     cadence: Cadence,
     session: CartridgeSession,
-    /// Created at load. No machine has submitted work to this device yet.
+    /// Created at load, or at the frontend's context reset. No machine has
+    /// submitted work to this device yet.
     #[cfg(feature = "rdp")]
     initial_renderer: Option<host::Renderer>,
+    /// The frontend accepted its Vulkan context for this content (#33).
+    #[cfg(feature = "rdp")]
+    hardware_context: bool,
+    /// While the renderer runs on the frontend's Vulkan device: how images
+    /// reach the frontend.
+    #[cfg(feature = "rdp")]
+    presentation: Option<crate::vulkan::Presentation>,
     /// `RETRO_MEMORY_SAVE_RAM` (see [`save`]): the frontend writes the save
     /// file it loaded into it after `retro_load_game`, and it holds the
     /// committed save after every run and reset.
@@ -504,6 +512,10 @@ impl Cartridge {
             session,
             #[cfg(feature = "rdp")]
             initial_renderer: None,
+            #[cfg(feature = "rdp")]
+            hardware_context: false,
+            #[cfg(feature = "rdp")]
+            presentation: None,
             save_memory,
             started: false,
             pak,
@@ -584,6 +596,11 @@ impl Cartridge {
         self.cadence = Cadence::default();
         // The new boot's audio starts from silence, not the old timeline's tail.
         self.resampler.reset();
+        // A reset replaces an attached renderer and its images.
+        #[cfg(feature = "rdp")]
+        if let Some(presentation) = self.presentation.as_mut() {
+            presentation.invalidate();
+        }
         if !self.started {
             self.start(Some(choices));
             return;
@@ -891,6 +908,22 @@ fn announce_av(
         ANNOUNCED_MAX.store(previous.1, Ordering::Relaxed);
     }
     accepted
+}
+
+/// The frontend's environment callback, copied out of its lock.
+#[cfg(feature = "rdp")]
+pub(crate) fn environment() -> sys::retro_environment_t {
+    callbacks().environment
+}
+
+/// Run `f` on the loaded cartridge under the frontend lock; `f` must not
+/// call the frontend.
+#[cfg(feature = "rdp")]
+pub(crate) fn with_cartridge<R>(f: impl FnOnce(&mut Cartridge) -> R) -> Option<R> {
+    match frontend().content.as_mut() {
+        Some(Content::Cartridge(cartridge)) => Some(f(cartridge)),
+        _ => None,
+    }
 }
 
 fn frontend() -> std::sync::MutexGuard<'static, Frontend> {
@@ -1246,6 +1279,9 @@ pub unsafe extern "C" fn retro_run() {
     let ports = read_pads(callbacks.input_poll, callbacks.input_state)
         .map(|pad| pad.map(retro::controller));
     let mut cadence = None;
+    // Whether frames go to the frontend's Vulkan device (#33).
+    #[cfg_attr(not(feature = "rdp"), allow(unused_mut))]
+    let mut hardware = false;
     let (audio, audio_gap, halted, fresh, rumble) = {
         let mut guard = frontend();
         let state = &mut *guard;
@@ -1272,6 +1308,13 @@ pub unsafe extern "C" fn retro_run() {
                     Ok(None) | Err(VideoError::UnsupportedMode | VideoError::OutsideRam) => None,
                 };
                 (halt, audio, fresh)
+            }
+            #[cfg(feature = "rdp")]
+            Some(Content::Cartridge(cartridge)) if cartridge.awaiting_context() => {
+                // The renderer waits for the frontend's next Vulkan context;
+                // the frontend gets dupes, never software frames.
+                hardware = cartridge.hardware_context;
+                (None, None, None)
             }
             Some(Content::Cartridge(cartridge)) => {
                 if !cartridge.started {
@@ -1320,11 +1363,24 @@ pub unsafe extern "C" fn retro_run() {
                     _ => None,
                 };
                 // Only a request that reached a field start has a new image.
-                let fresh = started
-                    .then(|| {
-                        cartridge_frame(&cartridge.session, &mut state.pending, &mut state.retired)
-                    })
-                    .flatten();
+                // On the frontend's device an image waits until delivered.
+                #[cfg(feature = "rdp")]
+                {
+                    hardware = cartridge.hardware_context;
+                }
+                let fresh = if hardware {
+                    undelivered_size(&cartridge.session)
+                } else {
+                    started
+                        .then(|| {
+                            cartridge_frame(
+                                &cartridge.session,
+                                &mut state.pending,
+                                &mut state.retired,
+                            )
+                        })
+                        .flatten()
+                };
                 (halt, cartridge.audio(), fresh)
             }
         };
@@ -1383,6 +1439,25 @@ pub unsafe extern "C" fn retro_run() {
     };
     if let Some(batch) = audio.filter(|_| outputs & AUDIO != 0) {
         submit_audio(&callbacks, &batch);
+    }
+    // On the frontend's device, an image stays undelivered while video is
+    // declined; the latest is passed at the next enabled run, else the image
+    // passed last. Before the first, the frontend gets a dupe, as libretro
+    // allows no software frame with a hardware context.
+    #[cfg(feature = "rdp")]
+    if hardware {
+        if outputs & VIDEO == 0 {
+            return;
+        }
+        let shown = frontend().hardware_frame(new);
+        match shown {
+            Some(shown) => crate::vulkan::show(callbacks.video, &shown),
+            None => crate::vulkan::show_nothing(
+                callbacks.video,
+                (BASE_WIDTH as u16, BASE_HEIGHT as u16),
+            ),
+        }
+        return;
     }
     // Every video-enabled run passes a frame: the new one, else the frame passed last, or
     // black of the nominal size before the first, as libretro expects a frame
@@ -1490,6 +1565,22 @@ fn cartridge_frame(
     (pending.len() == usize::from(size.0) * usize::from(size.1)).then_some(size)
 }
 
+/// The size of the latest image on the frontend's device that the frontend
+/// has not yet received.
+#[cfg(feature = "rdp")]
+fn undelivered_size(session: &CartridgeSession) -> Option<(u16, u16)> {
+    let image = session.undelivered_image()?;
+    Some((
+        u16::try_from(image.width).ok()?,
+        u16::try_from(image.height).ok()?,
+    ))
+}
+
+#[cfg(not(feature = "rdp"))]
+fn undelivered_size(_: &CartridgeSession) -> Option<(u16, u16)> {
+    None
+}
+
 #[cfg(not(feature = "rdp"))]
 fn cartridge_frame(
     _: &CartridgeSession,
@@ -1499,7 +1590,84 @@ fn cartridge_frame(
     None
 }
 
-/// Prepare the interim renderer (see [`cartridge_frame`]) at load;
+/// The renderer's lifetime on the frontend's Vulkan context (see `vulkan.rs`).
+#[cfg(feature = "rdp")]
+impl Cartridge {
+    /// At the frontend's context reset: build the renderer on `device`, or
+    /// rebuild one detached at a context loss. Without a negotiated device,
+    /// prepare the fallback renderer, whose frames go through the software
+    /// callback. Returns a line for the log, or a warning.
+    pub(crate) fn gain_renderer(
+        &mut self,
+        device: Option<(host::RdpDevice, crate::vulkan::Presentation)>,
+    ) -> Result<String, String> {
+        let Some((device, presentation)) = device else {
+            self.presentation = None;
+            if self.initial_renderer.is_some() || self.session.renderer_attached() {
+                return Ok("Pinch64: keeping the private Vulkan device\n".to_owned());
+            }
+            return match prepare_renderer(self) {
+                Some(report) => Err(report),
+                None => Err("Pinch64: the frontend did not negotiate a Vulkan device; the game runs on a private device, but its video cannot be shown\n".to_owned()),
+            };
+        };
+        self.presentation = Some(presentation);
+        if let Some(info) = self.session.renderer_device() {
+            return Ok(format!("Pinch64: rendering on {info}\n"));
+        }
+        if self.session.renderer_attached() {
+            // A context loss detached the renderer the first run attached.
+            return match self.session.reattach_renderer(device) {
+                Ok(true) => Ok(format!(
+                    "Pinch64: rebuilt the renderer on the new Vulkan context ({})\n",
+                    self.session.renderer_device().expect("reattached")
+                )),
+                Ok(false) => Err(
+                    "Pinch64: the renderer could not be rebuilt on the new Vulkan context; reset to restart\n"
+                        .to_owned(),
+                ),
+                Err(error) => Err(format!(
+                    "Pinch64: the renderer could not be rebuilt on the new Vulkan context ({error}); reset to restart\n"
+                )),
+            };
+        }
+        let expansion_pak = self.session.hardware().expansion_pak;
+        match host::Renderer::on_device(device, expansion_pak) {
+            Ok(renderer) => {
+                let line = format!(
+                    "Pinch64: rendering on the frontend's Vulkan device ({})\n",
+                    renderer.rdp().device()
+                );
+                self.initial_renderer = Some(renderer);
+                Ok(line)
+            }
+            Err(error) => {
+                self.presentation = None;
+                Err(format!(
+                    "Pinch64: no RDP renderer on the frontend's Vulkan device ({error}); a guest that draws will stop\n"
+                ))
+            }
+        }
+    }
+
+    /// Before the frontend's Vulkan context goes away: stop using it. The
+    /// session keeps what it needs to rebuild the renderer at the next
+    /// context reset, and requests wait for it.
+    pub(crate) fn lose_renderer(&mut self) {
+        if self.presentation.take().is_none() {
+            return;
+        }
+        self.initial_renderer = None;
+        self.session.detach_renderer();
+    }
+
+    /// Whether requests must wait for the frontend's next context.
+    fn awaiting_context(&self) -> bool {
+        self.presentation.is_none() && self.session.renderer_recovery_pending()
+    }
+}
+
+/// Prepare the fallback renderer (see [`cartridge_frame`]) at load;
 /// a report when there is none, so a guest that draws will stop.
 #[cfg(feature = "rdp")]
 fn prepare_renderer(cartridge: &mut Cartridge) -> Option<String> {
@@ -1519,12 +1687,46 @@ fn prepare_renderer(cartridge: &mut Cartridge) -> Option<String> {
     }
 }
 
+#[cfg(feature = "rdp")]
+fn request_hardware_context(
+    cartridge: &mut Cartridge,
+    environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+) -> bool {
+    cartridge.hardware_context = crate::vulkan::request(environment);
+    cartridge.hardware_context
+}
+
+#[cfg(not(feature = "rdp"))]
+fn request_hardware_context(
+    _: &mut Cartridge,
+    _: unsafe extern "C" fn(c_uint, *mut c_void) -> bool,
+) -> bool {
+    false
+}
+
 #[cfg(not(feature = "rdp"))]
 fn prepare_renderer(_: &mut Cartridge) -> Option<String> {
     Some("Pinch64: built without the rdp feature; a guest that draws will stop\n".to_owned())
 }
 
 impl Frontend {
+    /// Deliver the latest image on the frontend's device when `new` gives its
+    /// accepted size, and describe the image to pass: that one, else the one
+    /// passed last on this timeline.
+    #[cfg(feature = "rdp")]
+    fn hardware_frame(&mut self, new: Option<(u16, u16)>) -> Option<crate::vulkan::Shown> {
+        let Some(Content::Cartridge(cartridge)) = self.content.as_mut() else {
+            return None;
+        };
+        let presentation = cartridge.presentation.as_mut()?;
+        if let Some(size) = new
+            && let Some(image) = cartridge.session.deliver_image()
+        {
+            presentation.adopt(image, size);
+        }
+        presentation.frame()
+    }
+
     fn invalidate_frames(&mut self) {
         self.presented = None;
         self.deferred_size = None;
@@ -1546,7 +1748,16 @@ const SIZE_REFUSED: &CStr =
 
 /// Log `message` as a warning, copying the log callback out first so no lock
 /// is held while the frontend runs it.
-fn warn_text(message: &str) {
+/// Log `message` at info level, as [`warn_text`] does.
+#[cfg(feature = "rdp")]
+pub(crate) fn info_text(message: &str) {
+    let log = callbacks().log;
+    if let Ok(message) = std::ffi::CString::new(message) {
+        log_line(log, sys::retro_log_level::RETRO_LOG_INFO, &message);
+    }
+}
+
+pub(crate) fn warn_text(message: &str) {
     let log = callbacks().log;
     if let Ok(message) = std::ffi::CString::new(message) {
         warn(log, &message);
@@ -1975,7 +2186,11 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         CartridgeSession::boot_image(image, None, hardware, accessory)
             .map(|session| {
                 let mut cartridge = Box::new(Cartridge::new(session, choice, game_boy));
-                if let Some(report) = prepare_renderer(&mut cartridge) {
+                // With the frontend's Vulkan context, the renderer arrives
+                // at its context reset.
+                if !request_hardware_context(&mut cartridge, environment)
+                    && let Some(report) = prepare_renderer(&mut cartridge)
+                {
                     warn_text(&report);
                 }
                 Content::Cartridge(cartridge)

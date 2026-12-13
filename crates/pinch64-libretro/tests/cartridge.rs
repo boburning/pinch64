@@ -1734,7 +1734,7 @@ fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
     );
 }
 
-/// The interim renderer (#33) draws the guest's RDP fill, and each field's
+/// The fallback renderer (#33) draws the guest's RDP fill, and each field's
 /// scanout reaches the frontend's software video callback. CI runs this on
 /// lavapipe.
 #[cfg(feature = "rdp")]

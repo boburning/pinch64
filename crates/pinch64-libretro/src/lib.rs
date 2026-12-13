@@ -23,3 +23,15 @@ mod save;
     reason = "generated from the pinned libretro.h; see README.md"
 )]
 mod sys;
+#[cfg(feature = "rdp")]
+#[allow(
+    dead_code,
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    clippy::all,
+    reason = "generated from the pinned libretro_vulkan.h; see README.md"
+)]
+mod sys_vulkan;
+#[cfg(feature = "rdp")]
+mod vulkan;

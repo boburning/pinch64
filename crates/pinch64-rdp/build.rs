@@ -61,6 +61,7 @@ fn main() {
         "native/instance-table.patch",
         "native/checked-readback.patch",
         "native/imported-address.patch",
+        "native/legacy-host-query-reset.patch",
     ];
 
     let staging = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this"));

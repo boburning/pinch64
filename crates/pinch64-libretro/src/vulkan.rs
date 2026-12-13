@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Rendering on the frontend's Vulkan device (M3-06, #33).
+//!
+//! At load the core asks for `RETRO_HW_CONTEXT_VULKAN` and offers context
+//! negotiation (interface v1). The frontend then calls [`create_device`],
+//! which creates the device paraLLEl-RDP needs on the frontend's instance and
+//! hands it over, then [`context_reset`], where the renderer is built on that
+//! device, queue and queue lock. Each field start is scanned out to an image
+//! on the device and passed with `set_image` and
+//! `RETRO_HW_FRAME_BUFFER_VALID`, with no copy through host memory.
+//!
+//! [`context_destroy`] detaches the renderer, keeping what the session needs
+//! to rebuild it from the machine's state on the next context. A frontend
+//! that cannot negotiate the device, or refuses the hardware context, keeps
+//! the fallback renderer on a private device and the software video callback
+//! (see `frontend.rs`). A frontend that accepts both but then never calls
+//! [`create_device`] gets the fallback renderer without video: a frame with
+//! `RETRO_HW_FRAME_BUFFER_VALID` needs an image on its own device, and
+//! libretro does not allow software frames with a hardware context.
+//!
+//! The libretro contract calls these entry points on the thread that calls
+//! `retro_run`, never during it. The frontend lock is released before any
+//! frontend callback, as elsewhere in the adapter.
+
+use core::ffi::{c_char, c_uint, c_void};
+use std::rc::Rc;
+use std::sync::Mutex;
+
+use pinch64_host::{FrontendContext, QueueLock, RdpDevice, ScanoutImage};
+
+use crate::sys;
+use crate::sys_vulkan as vk;
+
+/// Vulkan 1.1, which paraLLEl-RDP's Granite requires of the instance.
+const API_VERSION_1_1: u32 = 1 << 22 | 1 << 12;
+/// `VK_STRUCTURE_TYPE_APPLICATION_INFO` and `VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO`.
+const APPLICATION_INFO: u32 = 0;
+const IMAGE_VIEW_CREATE_INFO: u32 = 15;
+const VIEW_TYPE_2D: u32 = 1;
+const ASPECT_COLOR: u32 = 1;
+/// `VK_QUEUE_FAMILY_IGNORED`: the image stays on the shared queue's family.
+const QUEUE_FAMILY_IGNORED: u32 = !0;
+/// `RETRO_HW_FRAME_BUFFER_VALID`, `(void *)-1` in libretro.h.
+const HW_FRAME_BUFFER_VALID: *const c_void = usize::MAX as *const c_void;
+
+struct Application(vk::VkApplicationInfo);
+// SAFETY: every pointer is to immutable static data.
+unsafe impl Sync for Application {}
+
+static APPLICATION: Application = Application(vk::VkApplicationInfo {
+    sType: APPLICATION_INFO,
+    pNext: std::ptr::null(),
+    pApplicationName: c"Pinch64".as_ptr(),
+    applicationVersion: 0,
+    pEngineName: c"paraLLEl-RDP".as_ptr(),
+    engineVersion: 0,
+    apiVersion: API_VERSION_1_1,
+});
+
+struct Negotiation(vk::retro_hw_render_context_negotiation_interface_vulkan);
+// SAFETY: only function pointers and integers.
+unsafe impl Sync for Negotiation {}
+
+static NEGOTIATION: Negotiation =
+    Negotiation(vk::retro_hw_render_context_negotiation_interface_vulkan {
+        interface_type:
+            sys::retro_hw_render_context_negotiation_interface_type_RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN,
+        interface_version: 1,
+        get_application_info: Some(application_info),
+        create_device: Some(create_device),
+        // RetroArch 1.18 calls this after unloading the core when it exits,
+        // so the core releases the device at context_destroy instead, which
+        // comes first.
+        destroy_device: None,
+        create_instance: None,
+        create_device2: None,
+    });
+
+/// The device negotiated with the frontend, until [`context_destroy`].
+struct Negotiated(Option<Rc<FrontendContext>>);
+// SAFETY: reached only from the libretro thread (module contract), under the lock.
+unsafe impl Send for Negotiated {}
+
+static NEGOTIATED: Mutex<Negotiated> = Mutex::new(Negotiated(None));
+
+fn negotiated() -> std::sync::MutexGuard<'static, Negotiated> {
+    NEGOTIATED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The frontend's presentation interface between [`context_reset`] and
+/// [`context_destroy`], and the image description it was last given, which
+/// the frontend reads until the next `set_image`.
+pub(crate) struct Presentation {
+    interface: *const vk::retro_hw_render_interface_vulkan,
+    image: Box<vk::retro_vulkan_image>,
+    /// Size of `image` while it may be shown again on this timeline.
+    shown: Option<(u16, u16)>,
+}
+
+// SAFETY: the interface stays valid until context_destroy and is only used
+// from the libretro thread (module contract).
+unsafe impl Send for Presentation {}
+
+impl Presentation {
+    /// Forget the shown image: its renderer is being replaced.
+    pub(crate) fn invalidate(&mut self) {
+        self.shown = None;
+    }
+
+    /// Describe a delivered image for the next [`Self::show`].
+    pub(crate) fn adopt(&mut self, image: ScanoutImage, size: (u16, u16)) {
+        let info = &mut self.image.create_info;
+        info.sType = IMAGE_VIEW_CREATE_INFO;
+        info.pNext = std::ptr::null();
+        info.flags = 0;
+        info.image = image.image as vk::VkImage;
+        info.viewType = VIEW_TYPE_2D;
+        info.format = image.format;
+        info.components = vk::VkComponentMapping {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        };
+        info.subresourceRange = vk::VkImageSubresourceRange {
+            aspectMask: ASPECT_COLOR,
+            baseMipLevel: 0,
+            levelCount: 1,
+            baseArrayLayer: 0,
+            layerCount: 1,
+        };
+        self.image.image_view = image.view as vk::VkImageView;
+        self.image.image_layout = image.layout;
+        self.shown = Some(size);
+    }
+
+    /// What [`show`] passes to the frontend.
+    pub(crate) fn frame(&self) -> Option<Shown> {
+        let (width, height) = self.shown?;
+        Some(Shown {
+            interface: self.interface,
+            image: &*self.image,
+            width,
+            height,
+        })
+    }
+}
+
+/// An image to pass, copied out of the frontend lock.
+pub(crate) struct Shown {
+    interface: *const vk::retro_hw_render_interface_vulkan,
+    image: *const vk::retro_vulkan_image,
+    width: u16,
+    height: u16,
+}
+
+/// Pass `shown` to the frontend as this run's frame.
+pub(crate) fn show(video: sys::retro_video_refresh_t, shown: &Shown) {
+    // SAFETY: the interface is the frontend's, valid until context_destroy,
+    // which cannot run during retro_run. The image description lives in the
+    // presentation, which keeps it unmoved until the next set_image or
+    // context_destroy; the image itself lives until another is delivered.
+    unsafe {
+        if let Some(set_image) = (*shown.interface).set_image {
+            set_image(
+                (*shown.interface).handle,
+                shown.image,
+                0,
+                std::ptr::null(),
+                QUEUE_FAMILY_IGNORED,
+            );
+        }
+        if let Some(video) = video {
+            video(
+                HW_FRAME_BUFFER_VALID,
+                c_uint::from(shown.width),
+                c_uint::from(shown.height),
+                0,
+            );
+        }
+    }
+}
+
+/// Ask for the frontend's Vulkan context at load, if it can negotiate the
+/// device. Returns whether it agreed; the renderer then arrives at
+/// [`context_reset`].
+pub(crate) fn request(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) -> bool {
+    let mut support = sys::retro_hw_render_context_negotiation_interface {
+        interface_type: NEGOTIATION.0.interface_type,
+        interface_version: 0,
+    };
+    // SAFETY: a valid structure for the duration of the call.
+    let answered = unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT,
+            (&raw mut support).cast(),
+        )
+    };
+    // Frontends older than the query support version 1 with the context.
+    if answered && support.interface_version == 0 {
+        return false;
+    }
+    let mut callback = sys::retro_hw_render_callback {
+        context_type: sys::retro_hw_context_type_RETRO_HW_CONTEXT_VULKAN,
+        context_reset: Some(context_reset),
+        get_current_framebuffer: None,
+        get_proc_address: None,
+        depth: false,
+        stencil: false,
+        bottom_left_origin: false,
+        version_major: 1,
+        version_minor: 1,
+        cache_context: false,
+        context_destroy: Some(context_destroy),
+        debug_context: false,
+    };
+    // SAFETY: valid structures for the duration of each call; the frontend
+    // keeps only the static negotiation interface.
+    unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_SET_HW_RENDER,
+            (&raw mut callback).cast(),
+        ) && {
+            // The context is set even if this is refused; see the module notes.
+            environment(
+                sys::RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE,
+                (&raw const NEGOTIATION.0).cast_mut().cast(),
+            );
+            true
+        }
+    }
+}
+
+/// Pass no new frame: before the first image, or without a device to show one.
+pub(crate) fn show_nothing(video: sys::retro_video_refresh_t, (width, height): (u16, u16)) {
+    if let Some(video) = video {
+        // SAFETY: a null frame is a dupe; with a hardware context the frontend
+        // shows its last hardware frame, if any, and no memory is read.
+        unsafe {
+            video(
+                std::ptr::null(),
+                c_uint::from(width),
+                c_uint::from(height),
+                0,
+            )
+        };
+    }
+}
+
+unsafe extern "C" fn application_info() -> *const vk::VkApplicationInfo {
+    &APPLICATION.0
+}
+
+unsafe extern "C" fn create_device(
+    context: *mut vk::retro_vulkan_context,
+    instance: vk::VkInstance,
+    gpu: vk::VkPhysicalDevice,
+    surface: vk::VkSurfaceKHR,
+    get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
+    extensions: *mut *const c_char,
+    extension_count: c_uint,
+    _layers: *mut *const c_char,
+    _layer_count: c_uint,
+    features: *const vk::VkPhysicalDeviceFeatures,
+) -> bool {
+    let Some(get_instance_proc_addr) = get_instance_proc_addr else {
+        return false;
+    };
+    if context.is_null() {
+        return false;
+    }
+    // SAFETY: the frontend passes the arguments of retro_vulkan_create_device_t,
+    // and destroys the device only after context_destroy drops the context.
+    let created = unsafe {
+        FrontendContext::create(
+            instance.cast(),
+            gpu.cast(),
+            surface as u64,
+            get_instance_proc_addr as *const c_void,
+            extensions.cast_const(),
+            extension_count,
+            features.cast(),
+        )
+    };
+    match created {
+        Ok((frontend, device)) => {
+            // SAFETY: the frontend passes a writable context.
+            unsafe {
+                *context = vk::retro_vulkan_context {
+                    gpu: device.gpu.cast(),
+                    device: device.device.cast(),
+                    queue: device.queue.cast(),
+                    queue_family_index: device.queue_family_index,
+                    presentation_queue: device.queue.cast(),
+                    presentation_queue_family_index: device.queue_family_index,
+                };
+            }
+            // A context the frontend never reset or destroyed may describe a
+            // device it has since destroyed: leak it rather than wait on it.
+            if let Some(stale) = negotiated().0.replace(Rc::new(frontend)) {
+                std::mem::forget(stale);
+            }
+            true
+        }
+        Err(error) => {
+            crate::frontend::warn_text(&format!(
+                "Pinch64: could not create a Vulkan device for paraLLEl-RDP ({error})\n"
+            ));
+            false
+        }
+    }
+}
+
+unsafe extern "C" fn context_reset() {
+    let environment = crate::frontend::environment();
+    let mut interface: *const vk::retro_hw_render_interface_vulkan = std::ptr::null();
+    // SAFETY: GET_HW_RENDER_INTERFACE writes an interface pointer.
+    let got = environment.is_some_and(|environment| unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE,
+            (&raw mut interface).cast(),
+        )
+    });
+    // SAFETY: a non-null interface is valid until context_destroy.
+    let usable = got
+        && !interface.is_null()
+        && unsafe {
+            let interface = &*interface;
+            interface.interface_type
+                == sys::retro_hw_render_interface_type_RETRO_HW_RENDER_INTERFACE_VULKAN
+                && interface.interface_version >= vk::RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION
+                && interface.set_image.is_some()
+                && interface.lock_queue.is_some()
+                && interface.unlock_queue.is_some()
+        };
+    let negotiated = negotiated().0.clone();
+    let device = match (usable, negotiated) {
+        (true, Some(context)) => {
+            // SAFETY: checked above; the interface functions lock the queue
+            // until context_destroy, which detaches every renderer using it.
+            let lock = unsafe {
+                let interface = &*interface;
+                QueueLock::new(
+                    interface.lock_queue.expect("checked"),
+                    interface.unlock_queue.expect("checked"),
+                    interface.handle,
+                )
+            };
+            Some(RdpDevice::Frontend { context, lock })
+        }
+        _ => None,
+    };
+    let report = crate::frontend::with_cartridge(|cartridge| {
+        cartridge.gain_renderer(device.map(|device| {
+            (
+                device,
+                Presentation {
+                    interface,
+                    image: Box::new(blank_image()),
+                    shown: None,
+                },
+            )
+        }))
+    });
+    match report {
+        Some(Ok(line)) => crate::frontend::info_text(&line),
+        Some(Err(warning)) => crate::frontend::warn_text(&warning),
+        None => {}
+    }
+}
+
+unsafe extern "C" fn context_destroy() {
+    // The renderer must go before the context, and both before the
+    // frontend's device.
+    crate::frontend::with_cartridge(|cartridge| {
+        cartridge.lose_renderer();
+    });
+    let context = negotiated().0.take();
+    drop(context);
+}
+
+fn blank_image() -> vk::retro_vulkan_image {
+    // SAFETY: an all-zero retro_vulkan_image is valid: null handles and pointers.
+    unsafe { std::mem::zeroed() }
+}
