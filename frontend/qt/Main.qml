@@ -1143,6 +1143,13 @@ ApplicationWindow {
         readonly property string saveWarning: player.saveConflict
             ? qsTr("Progress changed outside Pinch64. Pause for recovery steps.")
             : player.saveBlocked ? qsTr("Saving needs attention. Pause for recovery steps.") : ""
+        // Fullscreen visibility and the warning can change in the same update.
+        // Let the bindings settle and leave paused recovery to the dialog.
+        onSaveWarningChanged: if (saveWarning) Qt.callLater(announceSaveWarning)
+        function announceSaveWarning() {
+            if (visible && window.player.phase === PlayerModel.Playing && saveWarning)
+                Accessible.announce(saveWarning, Accessible.Polite)
+        }
         text: window.primaryMissing
             ? (saveWarning ? saveWarning + " " : "") + window.reconnectHint + " " + qsTr("Press Esc for Controllers.")
             : saveWarning ? saveWarning
