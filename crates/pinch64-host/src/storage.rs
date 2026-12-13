@@ -258,43 +258,54 @@ pub fn write_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
 /// Publish progress in an adapter-owned profile. The final path component is
 /// never followed, so a substituted link cannot redirect a save to other media.
 pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
-    write_owned_save(path, bytes, None)
+    SaveHistory::default().write(path, bytes, None)
 }
 
-/// Replace profile progress while retaining the supplied, previously confirmed
-/// raw bytes. The caller owns the profile and checks the destination under its
-/// publication lock. Pass None when there is no prior file to preserve.
-pub fn write_owned_save(
-    path: &Path,
-    bytes: &[u8],
-    previous: Option<&[u8]>,
-) -> Result<(), WriteStateError> {
-    let permissions = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected a regular progress file",
-            )
-            .into());
+/// Cleanup hint for one locked profile save. The on-disk contents are
+/// always revalidated before removal, even for a remembered path.
+#[derive(Default)]
+pub struct SaveHistory {
+    last: Option<PathBuf>,
+}
+
+impl SaveHistory {
+    /// Replace profile progress while retaining the supplied, previously confirmed
+    /// raw bytes. The caller owns the profile and checks the destination under its
+    /// publication lock. Pass None when there is no prior file to preserve.
+    pub fn write(
+        &mut self,
+        path: &Path,
+        bytes: &[u8],
+        previous: Option<&[u8]>,
+    ) -> Result<(), WriteStateError> {
+        let permissions = match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected a regular progress file",
+                )
+                .into());
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let previous = previous.filter(|old| *old != bytes && permissions.is_some());
+        let mut retained = None;
+        publish_state_file(path, bytes, permissions, |stage| {
+            // Stage first. A full disk or failed flush must leave both the active
+            // save and the last recovery copy alone.
+            if let Some(old) = previous {
+                retained = Some(retain_previous(path, old)?);
+            }
+            fs::rename(stage, path)
+        })?;
+        if let Some(copy) = retained {
+            prune_previous(&copy, bytes.len(), self.last.take());
+            self.last = Some(copy);
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    let previous = previous.filter(|old| *old != bytes && permissions.is_some());
-    let mut retained = None;
-    publish_state_file(path, bytes, permissions, |stage| {
-        // Stage first. A full disk or failed flush must leave both the active
-        // save and the last recovery copy alone.
-        if let Some(old) = previous {
-            retained = Some(retain_previous(path, old)?);
-        }
-        fs::rename(stage, path)
-    })?;
-    if let Some(copy) = retained {
-        prune_previous(&copy, bytes.len());
+        Ok(())
     }
-    Ok(())
 }
 
 /// Filename for the raw previous generation of a profile save.
@@ -354,12 +365,17 @@ fn retain_previous(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 
 // Only after confirmation. Leave interrupted stages, links, unrelated files
 // and edited copies alone. Failed cleanup costs space, not a failed save.
-fn prune_previous(retained: &Path, size: usize) {
-    let Ok(entries) = fs::read_dir(parent(retained)) else {
+fn prune_previous(retained: &Path, size: usize, last: Option<PathBuf>) {
+    // A stable prefix of unrelated files can otherwise hide every new
+    // generation. Spend the first of the 16 checks on the known candidate.
+    let directory = parent(retained);
+    let known = last.filter(|path| parent(path) == directory);
+    let budget = 16 - usize::from(known.is_some());
+    let Ok(entries) = fs::read_dir(directory) else {
         return;
     };
-    for entry in entries.take(16).flatten() {
-        let path = entry.path();
+    let scanned = entries.take(budget).flatten().map(|entry| entry.path());
+    for path in known.into_iter().chain(scanned) {
         if path != retained
             && path.extension().is_some_and(|ext| ext == "raw")
             && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == size as u64)

@@ -2,8 +2,8 @@
 
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::{
-    Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, SaveLock,
-    WriteStateError, check_output_paths, create_owned_state, write_owned_save,
+    Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, SaveHistory, SaveLock,
+    WriteStateError, check_output_paths, create_owned_state,
 };
 use pinch64_sdl::gamepad::PORTS;
 use std::fs::{self, File};
@@ -103,6 +103,7 @@ struct SaveFile {
     path: PathBuf,
     // The clean guest baseline can also be a fresh, never-written medium.
     committed: Option<Box<[u8]>>,
+    history: SaveHistory,
     published: bool,
     retry_sync: bool,
     // Unlinking the advisory-lock file could let two writers lock different inodes.
@@ -674,6 +675,7 @@ impl SaveFile {
         };
         Ok(Self {
             path: paths.data,
+            history: SaveHistory::default(),
             published: committed.is_some(),
             retry_sync: false,
             committed,
@@ -727,7 +729,9 @@ impl SaveFile {
         {
             return Err(FileFailure::Conflict);
         }
-        let result = write_owned_save(&self.path, bytes, self.committed.as_deref());
+        let result = self
+            .history
+            .write(&self.path, bytes, self.committed.as_deref());
         // Directory sync can fail *after* publication. Compare against the
         // replacement on retry, even if the guest has since reverted its bytes.
         if !matches!(result, Err(WriteStateError::BeforeReplacement(_))) {
