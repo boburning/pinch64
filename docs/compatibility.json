@@ -779,6 +779,43 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7670031519"
           ],
           "compared_with": "juicin-ntsc-ranked"
+        },
+        {
+          "id": "juicin-ntsc-qt-ranked-timed",
+          "origin": "project",
+          "build": "1eb89377a4ff29b870965206f18fe5e86ea89346",
+          "host": "Debian 13 Linux x86-64, Xeon 8573C, Rust 1.100.1 release, Mesa 25.0.7 llvmpipe Vulkan, XCB under Xvfb, PulseAudio null sink",
+          "adapter": "Qt 6.12.1 PlayerModel",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Erased EEPROM, port 1 connected, no Paks. Open paused with default timed programming.",
+          "scenario": "Try to rank the first score with paced keyboard input. Compare the Huge Gains table at field 6181 with Copy saves and the active file. Reopen in a fresh process for 401 fields and copy again.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game showed 300 below ten ranked entries of 4294967295. The score did not rank. Both verified copies and the reopened save contained the same ten entries with a valid checksum of 0xAF. The cartridge rejected 58 writes while busy.",
+          "limits": "Synthetic input and frame readback. No physical controller, display or cartridge timing qualification. Keep a separate backup before playing.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680649474"
+          ]
+        },
+        {
+          "id": "juicin-ntsc-qt-ranked-buffered",
+          "origin": "project",
+          "build": "1eb89377a4ff29b870965206f18fe5e86ea89346",
+          "host": "Debian 13 Linux x86-64, Xeon 8573C, Rust 1.100.1 release, Mesa 25.0.7 llvmpipe Vulkan, XCB under Xvfb, PulseAudio null sink",
+          "adapter": "Qt 6.12.1 PlayerModel",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Erased EEPROM, port 1 connected, no Paks. Choose Open buffered for each session.",
+          "scenario": "Try to rank the first score with paced keyboard input. Compare the Huge Gains table at field 6181 with Copy saves and the active file. Reopen in a fresh process for 401 fields and copy again.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game displayed 300 at rank 1 and nine zeros. The active file and both verified copies matched all ten scores with guest checksum 0xD2. All 70 writes succeeded. Reopening produced no writes.",
+          "limits": "Synthetic input and frame readback. No physical controller, display or cartridge timing qualification. The option shares the same save file. Back up before resuming. The game reset a separate damaged score table on buffered startup.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7680649474"
+          ],
+          "compared_with": "juicin-ntsc-qt-ranked-timed"
         }
       ]
     },
