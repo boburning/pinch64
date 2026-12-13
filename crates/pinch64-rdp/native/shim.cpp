@@ -35,11 +35,20 @@ struct p64_rdp_frontend_context
 	void *lock_handle = nullptr;
 };
 
+// The image must release its Granite resources before the allocating device.
+// Rust keeps the backing allocation and context live until the device drops.
+struct p64_rdp_retained_image
+{
+	std::shared_ptr<Vulkan::Device> owner;
+	Vulkan::ImageHandle image;
+};
+
 struct p64_rdp
 {
 	// Declared before `device`, which refers to it; null on a frontend context.
 	std::unique_ptr<Vulkan::Context> owned_context;
-	Vulkan::Device device;
+	std::shared_ptr<Vulkan::Device> device_owner = std::make_shared<Vulkan::Device>();
+	Vulkan::Device &device = *device_owner;
 	// The scanout image of the latest field, and the one last delivered to a
 	// frontend, which it may draw again until another is delivered.
 	Vulkan::ImageHandle latest_image;
@@ -357,13 +366,32 @@ extern "C" void p64_rdp_test_instance_destroy_device(p64_rdp_test_instance *owne
 		destroy(static_cast<VkDevice>(device), nullptr);
 }
 
-extern "C" int p64_rdp_test_read_delivered_image(p64_rdp *rdp, uint8_t *out, size_t capacity)
+extern "C" p64_rdp_retained_image *p64_rdp_retain_delivered_image(const p64_rdp *rdp)
 {
-	if (!rdp || !out || !rdp->delivered_image || rdp->host_access)
+	if (!rdp || rdp->owned_context || !rdp->delivered_image)
+		return nullptr;
+	try
+	{
+		return new p64_rdp_retained_image{rdp->device_owner, rdp->delivered_image};
+	}
+	catch (...)
+	{
+		return nullptr;
+	}
+}
+
+extern "C" void p64_rdp_release_image(p64_rdp_retained_image *held)
+{
+	delete held;
+}
+
+extern "C" int p64_rdp_test_read_retained_image(p64_rdp_retained_image *held, uint8_t *out, size_t capacity)
+{
+	if (!held || !out)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		auto &image = *rdp->delivered_image;
+		auto &image = *held->image;
 		const VkDeviceSize bytes = VkDeviceSize(image.get_width()) * image.get_height() * 4;
 		if (bytes > capacity)
 			return P64_RDP_INVALID_ARGUMENT;
@@ -371,8 +399,8 @@ extern "C" int p64_rdp_test_read_delivered_image(p64_rdp *rdp, uint8_t *out, siz
 		info.size = bytes;
 		info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 		info.domain = Vulkan::BufferDomain::CachedHost;
-		auto buffer = rdp->device.create_buffer(info);
-		auto cmd = rdp->device.request_command_buffer();
+		auto buffer = held->owner->create_buffer(info);
+		auto cmd = held->owner->request_command_buffer();
 		cmd->image_barrier(image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 		                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT,
 		                   VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -384,13 +412,13 @@ extern "C" int p64_rdp_test_read_delivered_image(p64_rdp *rdp, uint8_t *out, siz
 		cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
 		             VK_ACCESS_HOST_READ_BIT);
 		Vulkan::Fence fence;
-		rdp->device.submit(cmd, &fence);
+		held->owner->submit(cmd, &fence);
 		fence->wait();
-		const void *pixels = rdp->device.map_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+		const void *pixels = held->owner->map_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
 		if (!pixels)
 			return P64_RDP_INTERNAL_ERROR;
 		std::memcpy(out, pixels, size_t(bytes));
-		rdp->device.unmap_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+		held->owner->unmap_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
 		return P64_RDP_OK;
 	}
 	catch (...)
@@ -434,13 +462,14 @@ extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, p6
 	{
 		std::lock_guard<std::mutex> hold(creation_lock);
 		std::unique_ptr<p64_rdp> rdp(new p64_rdp);
-		rdp->device.set_context(frontend->context);
 		frontend->lock = lock;
 		frontend->unlock = unlock;
 		frontend->lock_handle = lock_handle;
-		// The frontend submits to the same queue from its own code.
+		// set_context initializes frame contexts with vkDeviceWaitIdle.
+		// Even this first wait must exclude deferred frontend submissions.
 		rdp->device.set_queue_lock([lock, lock_handle] { lock(lock_handle); },
 		                           [unlock, lock_handle] { unlock(lock_handle); });
+		rdp->device.set_context(frontend->context);
 		return finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
 		                     host_block_mode, host_tile_mode, out, info);
 	}
@@ -830,8 +859,8 @@ extern "C" int p64_rdp_scanout_image(p64_rdp *rdp, struct p64_rdp_image *out)
 		if (rdp->latest_image)
 		{
 			describe_image(*rdp->latest_image, *out);
-			// This field's submission follows every frontend use of them on
-			// the shared queue.
+			// This submission covers prior shared-queue redraws. A deferred
+			// frontend also holds an independent reference per sync index.
 			rdp->retiring_images.clear();
 		}
 		// Recycle the command pools and staging resources used by this field.

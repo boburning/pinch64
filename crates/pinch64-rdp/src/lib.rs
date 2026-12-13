@@ -239,8 +239,8 @@ impl Rdram {
 
 impl Drop for Rdram {
     fn drop(&mut self) {
-        // SAFETY: allocated in `new` with this layout; `Rdp::drop` destroys the
-        // renderer first, which retires every access to this memory.
+        // SAFETY: allocated in `new` with this layout. The renderer and
+        // every retained image drop their device references first.
         unsafe { dealloc(self.ptr.as_ptr(), self.layout) }
     }
 }
@@ -344,7 +344,10 @@ impl QueueLock {
     /// # Safety
     ///
     /// `lock` and `unlock` called with `handle` must lock and unlock the
-    /// frontend's queue for as long as any renderer created with this lock lives.
+    /// frontend's queue during construction, use and destruction of every
+    /// renderer created with this lock and every image retained from it.
+    /// They must also remain valid through destruction of any frontend
+    /// context on which the lock remains installed, even without a renderer.
     pub unsafe fn new(
         lock: unsafe extern "C" fn(*mut c_void),
         unlock: unsafe extern "C" fn(*mut c_void),
@@ -414,14 +417,32 @@ impl From<ffi::Image> for ScanoutImage {
     }
 }
 
+/// Keeps a delivered scanout alive through deferred frontend use, even
+/// across renderer replacement. Drop before destroying the frontend device.
+pub struct RetainedImage {
+    raw: NonNull<ffi::RetainedImage>,
+    // Granite can defer releasing imported host memory until the final
+    // device drain, including if renderer teardown encounters an exception.
+    // This keeps the allocation alive without exposing or copying its bytes.
+    _rdram: Rc<Rdram>,
+    _frontend: Rc<FrontendContext>,
+}
+
+impl Drop for RetainedImage {
+    fn drop(&mut self) {
+        // SAFETY: unique native reference, released before its context.
+        unsafe { ffi::p64_rdp_release_image(self.raw.as_ptr()) }
+    }
+}
+
 /// A paraLLEl-RDP renderer over its own RDRAM.
 pub struct Rdp {
     raw: NonNull<ffi::Rdp>,
     // Declared after `raw`; `Drop` destroys the renderer explicitly before this frees.
-    rdram: Rdram,
+    rdram: Rc<Rdram>,
     device: DeviceInfo,
     // Keeps a frontend context alive until `Drop` has destroyed the renderer.
-    _frontend: Option<Rc<FrontendContext>>,
+    frontend: Option<Rc<FrontendContext>>,
     // A scanout image awaits `deliver_image`.
     undelivered: bool,
 }
@@ -528,7 +549,7 @@ impl Rdp {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
             return Err(RdpError::InvalidArgument);
         }
-        let rdram = Rdram::new(rdram_bytes, alignment)?;
+        let rdram = Rc::new(Rdram::new(rdram_bytes, alignment)?);
         let mut info = ffi::DeviceInfo::zeroed();
         let mut raw = std::ptr::null_mut();
         let status = match device {
@@ -572,7 +593,7 @@ impl Rdp {
             raw,
             rdram,
             device: info.into(),
-            _frontend: match device {
+            frontend: match device {
                 RdpDevice::Own => None,
                 RdpDevice::Frontend { context, .. } => Some(Rc::clone(context)),
             },
@@ -818,6 +839,20 @@ impl Rdp {
         check(unsafe { ffi::p64_rdp_deliver_image(self.raw.as_ptr(), &mut image) }).ok()?;
         Some(image.into())
     }
+
+    /// Retain the last delivered image on a frontend device until the
+    /// frontend has completed its use. Returns None if retention failed.
+    pub fn retain_delivered_image(&self) -> Option<RetainedImage> {
+        let context = self.frontend.as_ref()?;
+        // SAFETY: the renderer is live and the returned reference keeps
+        // both the allocating device and its context alive.
+        let raw = unsafe { ffi::p64_rdp_retain_delivered_image(self.raw.as_ptr()) };
+        Some(RetainedImage {
+            raw: NonNull::new(raw)?,
+            _rdram: Rc::clone(&self.rdram),
+            _frontend: Rc::clone(context),
+        })
+    }
 }
 
 impl Drop for Rdp {
@@ -1045,14 +1080,17 @@ pub mod test_support {
             }
         }
 
-        /// The texels of `rdp`'s delivered image, as a frontend would sample
-        /// them, four bytes each.
-        pub fn read_delivered_image(rdp: &mut Rdp, image: &ScanoutImage) -> Vec<[u8; 4]> {
+        /// Read a retained image after delivery, as a delayed frontend would.
+        #[cfg(test)]
+        pub(super) fn read_retained_image(
+            held: &mut RetainedImage,
+            image: &ScanoutImage,
+        ) -> Vec<[u8; 4]> {
             let mut texels = vec![[0; 4]; (image.width * image.height) as usize];
             // SAFETY: `raw` is live, and `texels` holds every texel.
             check(unsafe {
-                ffi::p64_rdp_test_read_delivered_image(
-                    rdp.raw.as_ptr(),
+                ffi::p64_rdp_test_read_retained_image(
+                    held.raw.as_ptr(),
                     texels.as_mut_ptr().cast(),
                     texels.len() * 4,
                 )
@@ -1260,7 +1298,8 @@ mod frontend_device_tests {
         // The image holds what a host scanout of the same VI state reads.
         // VK_FORMAT_R8G8B8A8_UNORM.
         assert_eq!(image.format, 37);
-        let texels = TestFrontend::read_delivered_image(&mut rdp, &image);
+        let mut held = rdp.retain_delivered_image().unwrap();
+        let texels = TestFrontend::read_retained_image(&mut held, &image);
         let scanout = rdp.scanout().unwrap();
         assert_eq!((scanout.width, scanout.height), (image.width, image.height));
         assert!(
@@ -1273,6 +1312,17 @@ mod frontend_device_tests {
         rdp.scanout_image().unwrap().unwrap();
         let newest = rdp.scanout_image().unwrap().unwrap();
         assert_eq!(rdp.deliver_image(), Some(newest));
+        // Rotate past the shared-queue retirement window, then replace
+        // the renderer before the frontend submits its use of the old image.
+        for _ in 0..8 {
+            rdp.scanout_image().unwrap().unwrap();
+            rdp.deliver_image().unwrap();
+        }
+        let backing = Rc::downgrade(&rdp.rdram);
         drop(rdp);
+        assert!(backing.upgrade().is_some());
+        assert!(TestFrontend::read_retained_image(&mut held, &image) == texels);
+        drop(held);
+        assert!(backing.upgrade().is_none());
     }
 }
