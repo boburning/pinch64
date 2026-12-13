@@ -5,6 +5,29 @@ Thin libretro adapter for cartridge images
 diagnostic ([M1-03](https://github.com/boburning/pinch64/issues/23)). It builds
 `pinch64_libretro` as a `cdylib`.
 
+## Install the cartridge core in RetroArch
+
+Build from the workspace root with
+`cargo build --release --locked -p pinch64-libretro --features rdp`.
+With RetroArch closed, copy the following files into the directories shown
+under **Settings → Directory**. Use the installed names exactly so RetroArch
+can match the core to its information file.
+
+| Source | Destination |
+| --- | --- |
+| Linux `target/release/libpinch64_libretro.so` | Cores → `pinch64_libretro.so` |
+| Windows `target/release/pinch64_libretro.dll` | Cores → `pinch64_libretro.dll` |
+| [pinch64_libretro.info](pinch64_libretro.info) on either platform | Core Info → `pinch64_libretro.info` |
+
+Restart RetroArch and select **Load Core → Nintendo - Nintendo 64 (Pinch64)**.
+The info file identifies the system as `nintendo_64`. Without it, querying
+`GET_STATUS` during play crashed Linux RetroArch 1.20.0 in a clean profile.
+The file advertises cartridge extensions only. Load diagnostic `.bin`
+files explicitly. Cartridge save memory is supported independently of save
+states.
+
+## Adapter behavior
+
 The guest machine, guest time and snapshot contents belong to `pinch64-core`.
 This crate only translates between the core and libretro callbacks:
 
@@ -76,7 +99,8 @@ field 1. The core's own tests cover frame replacement: by a larger frame, and
 by a new frame of the same size with different pixels.
 
 In RetroArch 1.18.0, state saves and loads need `core_info_savestate_bypass` (or a
-core info file declaring save states, which this crate does not ship). Its
+core info file declaring save states). The supplied cartridge info file
+does not advertise the diagnostic-only state support. RetroArch
 state files wrap this core's buffer in a `RASTATE` `MEM ` block.
 
 `tests/cartridge.rs` drives cartridge content through the C entry points with
