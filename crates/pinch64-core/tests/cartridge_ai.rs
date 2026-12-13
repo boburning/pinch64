@@ -256,14 +256,14 @@ fn cartridge_bitrate_refuses_stopped_or_too_slow_clocks_without_retiring() {
 }
 
 #[test]
-fn cartridge_bitrate_before_the_dac_rate_waits_for_playback_to_check_framing() {
+fn cartridge_bitrate_before_the_dac_rate_is_checked_when_playback_starts() {
     // PeterLemon's public-domain PCM examples write AI_BITRATE = 7 before
     // AI_DACRATE. At that point the cartridge DAC rate is still the reset
     // value, which leaves no room for 66 half periods of 8 clocks. The rate
     // written next (1103 here) fits them: 66 * 8 = 528 <= 1104.
     let mut words = program(0x200, 0x300);
     words[3] = 0x340a_0007; // ori t2, zero, 7
-    words[4] = 0xad0a_0014; // sw t2, AI_BITRATE -- no buffer playing yet
+    words[4] = 0xad0a_0014; // sw t2, AI_BITRATE -- no buffer queued yet
     words[5] = 0x340a_044f; // ori t2, zero, 1103
     words[6] = 0xad0a_0010; // sw t2, AI_DACRATE
     let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
@@ -271,16 +271,53 @@ fn cartridge_bitrate_before_the_dac_rate_waits_for_playback_to_check_framing() {
     assert_queued(&machine);
     finish(&mut machine, SAMPLE_TICKS, 1104);
 
-    // Zero still stops the bit clock and is refused with no buffer playing.
+    // Field 14 fits exactly at DACRATE 989. With 988 written after it, the
+    // AI_LEN that would start playback is refused instead.
+    words[3] = 0x340a_000e; // ori t2, zero, 14
+    for (dacrate, refused_at) in [(989, None), (988, Some(10))] {
+        words[5] = 0x340a_0000 | dacrate;
+        let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+        expect_store_refusal(&mut machine, refused_at, 0xffff_ffff_a450_0004);
+    }
+
+    // Zero stops the bit clock and is refused with no buffer queued.
     words[3] = 0x340a_0000; // ori t2, zero, 0
+    words[5] = 0x340a_044f; // ori t2, zero, 1103
     let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
-    tick(&mut machine, 4);
+    expect_store_refusal(&mut machine, Some(4), 0xffff_ffff_a450_0014);
+}
+
+#[test]
+fn cartridge_dacrate_refuses_a_rate_too_short_for_the_serial_frame_while_queued() {
+    // BITRATE 14 and DACRATE 989 fit exactly. The buffer is queued while
+    // gated; a later rate of 988 no longer fits and is refused.
+    let mut words = program(0x200, 0x300);
+    words[3] = 0x340a_03dd; // ori t2, zero, 989
+    words[5] = 0x340a_000e; // ori t2, zero, 14
+    words[11] = 0x340c_03dc; // ori t4, zero, 988
+    words[12] = 0xad0c_0010; // sw t4, AI_DACRATE -- buffer queued while gated
+    let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+    expect_store_refusal(&mut machine, Some(12), 0xffff_ffff_a450_0010);
+    words[11] = 0x340c_03dd; // the same rate still fits
+    let mut machine = load_program(0x200, 0x300, words, SAMPLE_TICKS[3]);
+    expect_store_refusal(&mut machine, None, 0xffff_ffff_a450_0010);
+}
+
+/// Runs the setup program and expects the store at word `refused_at`, if
+/// any, to stop without retiring or changing state; otherwise the whole
+/// setup retires.
+fn expect_store_refusal(machine: &mut Machine, refused_at: Option<u64>, address: u64) {
+    let Some(word) = refused_at else {
+        tick(machine, SETUP_WORDS as u64);
+        return;
+    };
+    tick(machine, word);
     let before = machine.state_digest();
     assert_eq!(
-        run(&mut machine, 1),
+        run(machine, 1),
         RunReport {
             exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a450_0014),
+                address: VirtualAddress(address),
                 access: Access::Store,
             },
             retired: 0,
