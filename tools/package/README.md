@@ -78,8 +78,9 @@ for a usage error.
   output) instead of relying only on the links in `THIRD_PARTY.md`, decide
   whether to keep separate debug symbols, and add an SBOM if a distribution
   channel needs one.
-- On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, Rust 1.100.1), two builds in
-  different directories were byte-identical. RetroArch 1.18 loaded the
+- On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, binutils 2.42,
+  Rust 1.100.1), two builds of `3d1b283` in different directories were
+  byte-identical (core SHA-256 `aaae61d5…87b76b`, unchanged from `cf52cbc`). RetroArch 1.18 loaded the
   packaged core and drew the same final frame as an ordinary release build.
   Windows, macOS, Android and the Qt player have no package yet. No package
   has been installed and played through the release workflow that #41
