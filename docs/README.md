@@ -28,6 +28,7 @@ owns adoption and provenance. Run commands from the linked adapter or tool guide
 | Prove generated CPU code ran | [Public native CPU diagnostic](TESTING.md#opt-in-cranelift-cpu-diagnostic), [ordinary headless fields](TESTING.md#headless-cartridge-field-runs) |
 | Reproduce renderer or desktop behavior | [Vulkan fixtures](DEVELOPMENT.md#parallel-rdp-fixtures), [desktop input scripts](../crates/pinch64-desktop/README.md#automation), [desktop control](../crates/pinch64-desktop/README.md#agent-control) |
 | Compare speed or profile a bottleneck | [Public benchmark cartridges, comparison, and profiling](../tools/bench/README.md), [measurement evidence](TESTING.md#measurement-and-control-evidence) |
+| Build a reproducible package | [Linux libretro core package](../tools/package/README.md) |
 | Qualify gameplay or a release | [Host scope](TESTING.md#current-host-verification-scope), [compatibility inventory](compatibility.json), [evidence levels](TESTING.md#compatibility-evidence-levels), [player measures](TESTING.md#player-experience-measurement-and-release-budgets), [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria) |
 
 ## Find the affected subsystem
