@@ -299,9 +299,9 @@ pub struct SaveHistory {
 
 impl SaveHistory {
     /// Keep the existing file's recovery copy for this mount. A single guest
-    /// save can span many publications, including deletion of the old note.
+    /// save can span many publications before its final checksum or directory entry.
     /// The first replacement still creates and validates the copy as usual.
-    pub fn for_mounted_card(path: &Path, original: &[u8]) -> Self {
+    pub fn for_mounted_media(path: &Path, original: &[u8]) -> Self {
         Self {
             protected: Some(
                 path.with_added_extension("previous")

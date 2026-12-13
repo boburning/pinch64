@@ -525,3 +525,38 @@ fn cold_cleanup_prefers_recent_verified_bytes_until_publication_order_is_known()
     assert_eq!(fs::read(copy(4)).unwrap(), [4; 512]);
     assert_eq!(fs::read(copy(5)).unwrap(), [5; 512]);
 }
+
+#[test]
+fn a_multi_block_save_keeps_the_cartridge_from_open_until_reopen() {
+    let scratch = scratch("cartridge-history");
+    let game = scratch.0.join("game.z64");
+    let profile = scratch.0.join("profile");
+    fs::write(&game, cartridge_bytes(0x10)).unwrap();
+    let path = SavePaths::cartridge(&profile, &open_image(&game)).data;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let history = path.with_added_extension("previous");
+    let copy = |bytes: &[u8]| history.join(pinch64_host::previous_save_name(bytes));
+    let mut bytes = [0x53; 512];
+    fs::write(&path, bytes).unwrap();
+    let first = copy(&bytes);
+
+    for round in 1..=2 {
+        let original = bytes;
+        let (mut session, mut progress) =
+            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        assert_eq!(session.save().unwrap(), original);
+        if round == 1 {
+            assert!(!history.exists());
+        }
+        // A table update can publish several blocks before its checksum.
+        for offset in [8, 16, 24, 0] {
+            bytes[offset] = round;
+            session.reset_with_save(Box::new(bytes)).unwrap();
+            progress.sync(&session).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(fs::read(copy(&original)).unwrap(), original);
+        }
+        assert_eq!(fs::read_dir(&history).unwrap().count(), 3);
+    }
+    assert!(!first.exists());
+}
