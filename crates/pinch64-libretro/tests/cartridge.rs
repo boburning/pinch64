@@ -1656,6 +1656,27 @@ fn flash_halt(start_erase: bool) -> Vec<u8> {
 
 #[test]
 fn reset_warns_only_when_it_interrupts_a_running_flash_erase() {
+    // Replace the environment on reset's last Pak query. Only the new
+    // callback accepts messages, including the reentrant save-size query.
+    unsafe extern "C" fn replace_on_last_pak(command: c_uint, data: *mut c_void) -> bool {
+        if matches!(
+            command,
+            ENVIRONMENT_SET_MESSAGE | ENVIRONMENT_SET_MESSAGE_EXT
+        ) {
+            return false;
+        }
+        if command == ENVIRONMENT_GET_VARIABLE {
+            // SAFETY: the core passes a variable with a NUL-terminated key.
+            let key = unsafe { std::ffi::CStr::from_ptr((*data.cast::<Variable>()).key) };
+            if key == c"pinch64_pak4" {
+                // SAFETY: the frontend may replace its callback reentrantly.
+                unsafe { retro_set_environment(Some(environment)) };
+            }
+        }
+        // SAFETY: forward the core's original command and data unchanged.
+        unsafe { environment(command, data) }
+    }
+
     let mut code = vec![0x3c08_a801]; // FlashRAM command register
     code.extend(store(0, 0x4b00_0000)); // sector 0
     code.extend(store(0, 0x7800_0000)); // erase
@@ -1682,6 +1703,8 @@ fn reset_warns_only_when_it_interrupts_a_running_flash_erase() {
         core.run(RUNS);
         assert!(take_notices().is_empty());
         assert!(core.save_ram() == expected);
+        // SAFETY: the replacement callback implements the same frontend ABI.
+        unsafe { retro_set_environment(Some(replace_on_last_pak)) };
         core.reset();
         let notices = take_notices();
         assert_eq!(notices.len(), 1);
