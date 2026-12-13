@@ -224,6 +224,18 @@ layout stores ordinary save bytes under `saves/<canonical-image-sha256>.sav`.
 This early layout is subject to M4-03's protection and compatibility work
 before public release.
 
+A cartridge with a Joybus clock (an ED header that declares one, or the
+Dōbutsu no Mori board) keeps it in `saves/<canonical-image-sha256>.rtc`,
+the 32-byte ares `save.rtc` layout, locked by its own `.rtc.lock` (see
+[ARCHITECTURE](../../docs/ARCHITECTURE.md#cartridge-si-eeprom-and-controller-pak)).
+Without that file the clock starts at the host's local time. A written
+clock counts on by the wall time since its write, unless the game stopped
+it. The player writes the file on the first field, whenever the game
+changes the clock's control or block 1, and when the session ends, so its
+time is current for the next launch. Conflicts and write failures on it
+count as the cartridge save's. A file of another length does not open.
+Explicit copies do not include it yet.
+
 Open stops before mounting cards if the selected image has an existing
 save but no detected cartridge save hardware, or if its save has the wrong
 length. The message identifies the file, including for a game inside a ZIP.
@@ -346,6 +358,8 @@ The load stays paused and refuses to replace changed or uncommitted cartridge
 or Controller Pak progress. Even with identical save bytes, a load is
 blocked if it would discard, introduce or change an EEPROM write or a
 FlashRAM program or erase operation already accepted by the cartridge.
+A load also needs the same cartridge clock control and block 1; the
+clock's time goes back with the state.
 Resume to let a live operation finish. Save a new temporary state to keep
 the resulting progress. This check starts when the save device accepts the
 operation. Earlier bus transfers and command setup rewind with gameplay.

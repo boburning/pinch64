@@ -306,15 +306,19 @@ impl Snapshot {
             })
     }
 
+    /// The checkpoint's cartridge clock state, or `None` without one.
+    pub fn cartridge_clock(&self) -> Option<crate::CartridgeClock> {
+        self.state
+            .cartridge_si
+            .as_ref()
+            .and_then(|si| si.clock_at(self.state.cpu.time))
+    }
+
     /// Compare the cartridge Joybus clock: both without one, or the same
     /// clock state at the same tick, as for Transfer Pak timers. Two clocks
     /// can differ by a fraction of a second even with identical files.
     pub fn matches_cartridge_clock(&self, machine: &Machine) -> bool {
-        let saved = self
-            .state
-            .cartridge_si
-            .as_ref()
-            .and_then(|si| si.clock_at(self.state.cpu.time));
+        let saved = self.cartridge_clock();
         saved == machine.cartridge_clock()
             && (saved.is_none() || self.state.cpu.time == machine.cpu.time)
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
+use pinch64_host::cartridge_clock::{self, CLOCK_FILE_BYTES, WallClock};
 use pinch64_host::{
     Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, SaveHistory, SaveLock,
     WriteStateError, check_output_paths, create_owned_state,
@@ -14,11 +15,27 @@ use crate::player::{PakChoice, PakResult, Problem};
 
 mod receipt;
 
-/// Own the ordinary cartridge save and each mounted Controller Pak.
+/// A clock file's control and block 1, which only the guest changes. Its
+/// time block and write time change with every second.
+const CLOCK_STEADY_BYTES: usize = 16;
+
+/// Unix seconds now, for a clock file's write time.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Own the ordinary cartridge save, a cartridge clock's file and each
+/// mounted Controller Pak.
 pub(crate) struct Progress {
     image_path: PathBuf,
     profile: PathBuf,
     cartridge: Option<SaveFile>,
+    /// For a cartridge with a Joybus clock, its file in the ares layout
+    /// (`pinch64_host::cartridge_clock`). Its conflicts and write failures
+    /// count as the cartridge's (slot 0).
+    clock: Option<SaveFile>,
     controller_paks: [Option<MountedCard>; PORTS],
 }
 
@@ -289,18 +306,26 @@ impl Progress {
             match fs::symlink_metadata(&paths.data) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Ok(metadata) if metadata.is_file() => {
-                    Self::check_paths(cartridge, Some(&paths), &Default::default())?;
+                    Self::check_paths(cartridge, Some(&paths), None, &Default::default())?;
                     return Err(Problem::UnmatchedSave);
                 }
                 _ => return Err(Problem::ReadSave),
             }
         };
         let image_path = cartridge.to_owned();
+        let clock_paths = image
+            .has_joybus_clock()
+            .then(|| SavePaths::clock(profile, &image));
         let pak_paths: [_; PORTS] = std::array::from_fn(|port| {
             (paks[port] == PakChoice::Controller).then(|| SavePaths::pak(profile, port))
         });
-        Self::check_paths(cartridge, save_paths.as_ref(), &pak_paths)?;
-        if let Some(paths) = &save_paths {
+        Self::check_paths(
+            cartridge,
+            save_paths.as_ref(),
+            clock_paths.as_ref(),
+            &pak_paths,
+        )?;
+        for paths in save_paths.iter().chain(&clock_paths) {
             paths
                 .validate()
                 .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
@@ -318,6 +343,20 @@ impl Progress {
                     .committed
                     .as_ref()
                     .is_some_and(|bytes| bytes.len() != capacity)
+                {
+                    return Err(Problem::SaveSize);
+                }
+                Ok(file)
+            })
+            .transpose()?;
+        let clock = clock_paths
+            .map(|paths| {
+                let file = SaveFile::open(paths, CLOCK_FILE_BYTES)
+                    .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
+                if file
+                    .committed
+                    .as_ref()
+                    .is_some_and(|bytes| bytes.len() != CLOCK_FILE_BYTES)
                 {
                     return Err(Problem::SaveSize);
                 }
@@ -373,12 +412,21 @@ impl Progress {
                 file.committed = controller_pak(&session, port).map(Box::from);
             }
         }
+        if let Some(file) = &clock {
+            // A missing file starts at local time; the first sync writes it.
+            let mounted = cartridge_clock::mount(file.committed.as_deref(), Some(WallClock::now()))
+                .map_err(|_| Problem::SaveSize)?;
+            if !session.set_cartridge_clock(mounted) {
+                return Err(Problem::Boot);
+            }
+        }
         Ok((
             session,
             Self {
                 image_path,
                 profile: profile.to_owned(),
                 cartridge,
+                clock,
                 controller_paks,
             },
         ))
@@ -396,12 +444,17 @@ impl Progress {
     fn check_paths(
         cartridge: &Path,
         save_paths: Option<&SavePaths>,
+        clock_paths: Option<&SavePaths>,
         pak_paths: &[Option<SavePaths>; PORTS],
     ) -> Result<(), Problem> {
         let mut outputs = Vec::new();
         if let Some(paths) = save_paths {
             outputs.push(("cartridge save", paths.data.as_path()));
             outputs.push(("cartridge save lock", paths.lock.as_path()));
+        }
+        if let Some(paths) = clock_paths {
+            outputs.push(("cartridge clock", paths.data.as_path()));
+            outputs.push(("cartridge clock lock", paths.lock.as_path()));
         }
         for paths in pak_paths.iter().flatten() {
             outputs.push(("Controller Pak", paths.data.as_path()));
@@ -464,7 +517,13 @@ impl Progress {
                         .map(|mounted| SavePaths::new(mounted.file.path.clone()))
                 });
                 paths[port] = Some(SavePaths::pak(&self.profile, card));
-                if Self::check_paths(&self.image_path, save.as_ref(), &paths).is_err() {
+                let clock = self
+                    .clock
+                    .as_ref()
+                    .map(|file| SavePaths::clock_at(file.path.clone()));
+                if Self::check_paths(&self.image_path, save.as_ref(), clock.as_ref(), &paths)
+                    .is_err()
+                {
                     return PakResult::Unreadable;
                 }
                 let mut file =
@@ -567,7 +626,7 @@ impl Progress {
     /// Before dropping the session, put externally changed files back
     /// through normal conflict detection and retry, even after a clean field.
     pub(crate) fn recheck_published(&mut self) {
-        if let Some(file) = &mut self.cartridge {
+        for file in self.cartridge.iter_mut().chain(&mut self.clock) {
             file.recheck_published();
         }
         for card in self.controller_paks.iter_mut().flatten() {
@@ -575,7 +634,31 @@ impl Progress {
         }
     }
 
+    /// Write each medium the guest changed. A cartridge clock's file is
+    /// written when the guest changes its control or block 1, or when none
+    /// exists yet; its time counts on with the wall clock between writes, so
+    /// [`Self::sync_closing`] writes it once more when the session ends.
     pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), SyncFailure> {
+        self.sync_with(session, false)
+    }
+
+    /// [`Self::sync`] before the session ends, also writing the clock's
+    /// current time.
+    pub(crate) fn sync_closing(&mut self, session: &CartridgeSession) -> Result<(), SyncFailure> {
+        self.sync_with(session, true)
+    }
+
+    fn sync_with(&mut self, session: &CartridgeSession, closing: bool) -> Result<(), SyncFailure> {
+        let clock_file = self.clock.as_ref().and_then(|file| {
+            let steady_changed = |bytes: &[u8; CLOCK_FILE_BYTES]| {
+                file.committed.as_deref().is_none_or(|committed| {
+                    committed.get(..CLOCK_STEADY_BYTES) != Some(&bytes[..CLOCK_STEADY_BYTES])
+                })
+            };
+            session
+                .cartridge_clock_file(unix_now())
+                .filter(|bytes| closing || file.retry_sync || steady_changed(bytes))
+        });
         let mut failure = SyncFailure::default();
         let mut save = |slot, file: &mut SaveFile, bytes| {
             if let Err(error) = file.sync(bytes) {
@@ -584,6 +667,9 @@ impl Progress {
         };
         if let Some(file) = &mut self.cartridge {
             save(0, file, session.save());
+        }
+        if let Some(file) = &mut self.clock {
+            save(0, file, clock_file.as_ref().map(|bytes| bytes.as_slice()));
         }
         for (port, mounted) in self.controller_paks.iter_mut().enumerate() {
             if let Some(MountedCard { index, file }) = mounted {
@@ -621,6 +707,17 @@ impl SavePaths {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         Self::new(profile.join("saves").join(format!("{stem}.sav")))
+    }
+
+    /// The cartridge clock's file beside the cartridge save, with a lock of
+    /// its own.
+    fn clock(profile: &Path, image: &CartridgeImage) -> Self {
+        Self::clock_at(Self::cartridge(profile, image).data.with_extension("rtc"))
+    }
+
+    fn clock_at(data: PathBuf) -> Self {
+        let lock = data.with_extension("rtc.lock");
+        Self { data, lock }
     }
 
     fn pak(profile: &Path, card: usize) -> Self {
@@ -1901,5 +1998,118 @@ mod tests {
                 Some(&[byte; CONTROLLER_PAK_BYTES])
             );
         }
+    }
+
+    /// A cartridge whose header extension declares a Joybus clock and no save.
+    fn clock_game(scratch: &Scratch) -> (PathBuf, PathBuf) {
+        let game = scratch.0.join("game.z64");
+        fs::write(&game, cartridge_bytes(0x01)).unwrap();
+        (game, scratch.0.join("profile"))
+    }
+
+    fn clock_path(profile: &Path, game: &Path) -> PathBuf {
+        SavePaths::clock(profile, &open_image(game)).data
+    }
+
+    fn stopped_clock() -> pinch64_core::CartridgeClock {
+        pinch64_core::CartridgeClock {
+            control: [0x00, 0x04, 0, 0, 0, 0, 0, 0],
+            block1: [1, 2, 3, 4, 5, 6, 7, 8],
+            time: [0x00, 0x00, 0x12, 0x15, 0x06, 0x12, 0x26, 0x01],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_new_clock_starts_at_local_time_and_its_file_follows_guest_changes() {
+        let scratch = scratch("clock-new");
+        let (game, profile) = clock_game(&scratch);
+        let path = clock_path(&profile, &game);
+        let start = cartridge_clock::mount(None, Some(WallClock::now())).unwrap();
+        let before = unix_now();
+        let (mut session, mut progress) =
+            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        assert!(!path.exists());
+        // The first sync writes the new file.
+        progress.sync(&session).unwrap();
+        let after = unix_now();
+        let first = fs::read(&path).unwrap();
+        let clock = cartridge_clock::mount(Some(&first), None).unwrap();
+        assert!((0..=after - before + 2).any(|seconds| start.advanced(seconds).time == clock.time));
+        let written = u64::from_be_bytes(first[24..].try_into().unwrap());
+        assert!((before..=after).contains(&written));
+
+        // Time alone does not rewrite it; a guest change to block 1 does.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        progress.sync(&session).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), first);
+        let changed = pinch64_core::CartridgeClock {
+            block1: [9; 8],
+            ..session.cartridge_clock().unwrap()
+        };
+        assert!(session.set_cartridge_clock(changed));
+        progress.sync(&session).unwrap();
+        let second = fs::read(&path).unwrap();
+        assert_eq!(second[8..16], [9; 8]);
+
+        // Closing writes the current time.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        progress.sync_closing(&session).unwrap();
+        let closed = fs::read(&path).unwrap();
+        assert!(
+            u64::from_be_bytes(closed[24..].try_into().unwrap())
+                > u64::from_be_bytes(second[24..].try_into().unwrap())
+        );
+    }
+
+    #[test]
+    fn a_written_clock_counts_the_time_between_launches_unless_stopped() {
+        let scratch = scratch("clock-reopen");
+        let (game, profile) = clock_game(&scratch);
+        let path = clock_path(&profile, &game);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let running = pinch64_core::CartridgeClock {
+            control: [0; 8],
+            ..stopped_clock()
+        };
+        let before = unix_now();
+        fs::write(&path, cartridge_clock::file(&running, before - 90_061)).unwrap();
+        let (session, progress) =
+            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        let after = unix_now();
+        let clock = session.cartridge_clock().unwrap();
+        assert_eq!(clock.block1, running.block1);
+        assert!(
+            (90_061..=90_061 + after - before + 1)
+                .any(|seconds| running.advanced(seconds).time == clock.time)
+        );
+        drop((session, progress));
+
+        let stopped = stopped_clock();
+        fs::write(&path, cartridge_clock::file(&stopped, before - 90_061)).unwrap();
+        let (session, mut progress) =
+            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+        assert_eq!(session.cartridge_clock(), Some(stopped));
+        progress.sync_closing(&session).unwrap();
+        let closed = fs::read(&path).unwrap();
+        assert_eq!(closed[..24], cartridge_clock::file(&stopped, 0)[..24]);
+        // A second session cannot take the same clock file.
+        assert_eq!(
+            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).err(),
+            Some(Problem::GameInUse)
+        );
+    }
+
+    #[test]
+    fn a_clock_file_of_the_wrong_size_does_not_boot() {
+        let scratch = scratch("clock-size");
+        let (game, profile) = clock_game(&scratch);
+        let path = clock_path(&profile, &game);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, [0; 31]).unwrap();
+        assert_eq!(
+            boot(&game, &profile, LaunchHardware::default(), NO_PAKS).err(),
+            Some(Problem::SaveSize)
+        );
     }
 }
