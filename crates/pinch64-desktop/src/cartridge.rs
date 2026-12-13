@@ -1120,6 +1120,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                 };
                 let next = control.serve(&mut control::View {
                     gamepads: gamepads.as_mut(),
+                    keyboard_controller: !options.control_gamepads_only,
                     session: &session,
                     pending_write: files.pending_write().is_some(),
                     #[cfg(feature = "native-cpu")]
@@ -1173,13 +1174,19 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             let pads = gamepads
                 .as_ref()
                 .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
-            let held = pump.keyboard_state();
-            let keyboard = input::controller(|key| held.is_scancode_pressed(key));
-            let ports = gamepad::field_input(
-                script.as_ref().map(|script| script.ports_at(run)),
-                keyboard,
-                pads,
-            );
+            let ports = if options.control_gamepads_only {
+                // --control excludes scripts. Use the same live SDL states
+                // on all four ports, including absence on the first.
+                pads
+            } else {
+                let held = pump.keyboard_state();
+                let keyboard = input::controller(|key| held.is_scancode_pressed(key));
+                gamepad::field_input(
+                    script.as_ref().map(|script| script.ports_at(run)),
+                    keyboard,
+                    pads,
+                )
+            };
             if replayable {
                 recorder.record(run, ports);
             }

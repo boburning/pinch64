@@ -288,6 +288,18 @@ fn startup_json_requires_control() {
 }
 
 #[test]
+fn control_gamepads_only_requires_control() {
+    let dir = out_dir("desktop-gamepads-only-usage");
+    let mut command = Desktop::command(&dir, "usage");
+    command
+        .arg("--control-gamepads-only")
+        .arg(dir.join("game.z64"));
+    let mut desktop = Desktop::spawn(&dir, "usage", &mut command, false);
+    let log = desktop.wait_for_exit(2);
+    assert!(log.contains("--control <FILE>"), "{log}");
+}
+
+#[test]
 fn startup_json_reports_failures_before_control() {
     let dir = out_dir("desktop-startup-failures");
     let image = probe(false, false);
@@ -500,6 +512,7 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     assert_eq!(hello["field"], 0);
     assert_eq!(hello["start"], "start boot");
     assert_eq!(hello["cartridge"].as_str().unwrap().len(), 64);
+    assert_eq!(hello["keyboard_controller"], true);
     // An empty port has every key, each null.
     assert_eq!(
         hello["ports"][1],
@@ -511,6 +524,7 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     let full = client.error(json!({ "op": "attach", "pad": "p5" }));
     assert!(full.contains("all four controller ports"), "{full}");
     let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["keyboard_controller"], true);
     assert_eq!(observed.get("last_polls"), Some(&Value::Null));
     assert_eq!(observed["ports"][3]["pad"], "p4");
     assert_eq!(observed["ports"][3]["sdl"]["left_trigger"], 0);
@@ -686,6 +700,7 @@ fn requests_are_validated_atomically() {
     client.attach("p2", 2);
     let moved = client.error(json!({ "op": "attach", "pad": "p3", "port": 2 }));
     assert!(moved.contains("would be controller 3, not 2"), "{moved}");
+    assert!(moved.contains("controller 2 already has"), "{moved}");
     let observed = client.ok(json!({ "op": "observe" }));
     assert_eq!(observed["ports"][2]["device"], Value::Null, "{observed}");
     desktop.quit(&mut client);
@@ -733,6 +748,90 @@ fn a_disconnected_pad_empties_its_port_and_a_new_one_takes_the_lowest_free_port(
         [read(0, 0, 0), read(0, 0, 0), read(0x1000, 0, 0), None]
     );
     desktop.quit(&mut client);
+}
+
+#[test]
+fn gamepads_only_keeps_sparse_ports_through_the_guest_and_replay() {
+    let dir = out_dir("desktop-control-gamepads-only");
+    let image = probe_with_prefix(pif_exchange(FRAMES, REPLY), false, false, 0);
+    let (record, trace) = (dir.join("sparse.script"), dir.join("sparse.trace"));
+    let desktop = Desktop::launch(
+        &dir,
+        "sparse",
+        &image,
+        &[
+            "--control-gamepads-only",
+            "--record",
+            record.to_str().unwrap(),
+            "--trace",
+            trace.to_str().unwrap(),
+        ],
+    );
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["keyboard_controller"], false);
+    let moved = client.error(json!({ "op": "attach", "pad": "p3", "port": 3 }));
+    assert!(moved.contains("would be controller 1, not 3"), "{moved}");
+    assert!(moved.contains("lowest free"), "{moved}");
+    assert!(!moved.contains("already has"), "{moved}");
+    let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["keyboard_controller"], false);
+    assert_eq!(observed["pads"], json!({}));
+
+    let check_field = |client: &mut Client, expected: [Option<(u16, i8, i8)>; 4]| {
+        let step = client.step(1);
+        let field = &step["fields"][0];
+        let ports = expected.map(|state| state.map(|(buttons, x, y)| port(buttons, x, y)));
+        assert_eq!(field["ports"], json!(ports), "{field}");
+        let bytes = expected.map(|state| state.and_then(|(buttons, x, y)| read(buttons, x, y)));
+        let polls = field["polls"].as_array().unwrap();
+        assert_eq!(polls.len(), 4);
+        for (poll, bytes) in polls.iter().zip(bytes) {
+            if let Some(bytes) = bytes {
+                assert_eq!(poll["bytes"], json!(bytes), "{field}");
+            } else {
+                assert_eq!(*poll, Value::Null, "{field}");
+            }
+        }
+        assert_eq!(client.guest_ports(), bytes);
+    };
+    check_field(&mut client, [None; 4]);
+    for (pad, port) in [("p1", 1), ("p2", 2), ("p3", 3)] {
+        client.attach(pad, port);
+    }
+    client.ok(json!({ "op": "set", "pads": {
+        "p1": { "buttons": ["south"] },
+        "p3": { "buttons": ["start"] },
+    }}));
+    let neutral = Some((0, 0, 0));
+    let start = Some((0x1000, 0, 0));
+    check_field(&mut client, [Some((0x8000, 0, 0)), neutral, start, None]);
+    client.ok(json!({ "op": "detach", "pad": "p1" }));
+    client.ok(json!({ "op": "detach", "pad": "p2" }));
+    check_field(&mut client, [None, None, start, None]);
+    client.attach("p1", 1);
+    check_field(&mut client, [neutral, None, start, None]);
+    desktop.quit(&mut client);
+
+    let program = pinch64_host::sha256_hex(&image);
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        format!(
+            "program {program}\nstart boot\n0 none\n1 0x8000 0 0\n1 port 2 0x0000 0 0\n\
+             1 port 3 0x1000 0 0\n2 none\n2 port 2 none\n3 0x0000 0 0\nend 4\n"
+        )
+    );
+    let replay = dir.join("replay.trace");
+    let mut command = Desktop::command(&dir, "replay");
+    command
+        .args(["--no-pacing", "--input"])
+        .arg(&record)
+        .arg("--trace")
+        .arg(&replay)
+        .arg(dir.join("sparse.z64"));
+    Desktop::spawn(&dir, "replay", &mut command, false).wait();
+    let traced = std::fs::read_to_string(&trace).unwrap();
+    assert_eq!(traced.lines().count(), 4);
+    assert_eq!(std::fs::read_to_string(&replay).unwrap(), traced);
 }
 
 #[test]
@@ -808,7 +907,7 @@ fn a_client_that_disconnects_leaves_no_pads_or_held_input() {
     let resumed = hello["field"].as_u64().unwrap();
     assert!((2..601).contains(&resumed), "cancelled mid-step: {hello}");
     let step = second.step(1);
-    // Port 1 is always connected (the keyboard plays it); the others are empty.
+    // Port 1 is connected by default (the keyboard plays it); the others are empty.
     assert_eq!(step["fields"][0]["ports"][0], port(0, 0, 0));
     assert_eq!(step["fields"][0]["ports"][1], Value::Null);
     assert_eq!(second.guest_ports(), [read(0, 0, 0), None, None, None]);

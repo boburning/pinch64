@@ -164,6 +164,10 @@ struct Options {
         conflicts_with = "input"
     )]
     control: Option<PathBuf>,
+    /// Under --control, let controller 1 disconnect like the others.
+    /// The keyboard still operates emulator shortcuts.
+    #[arg(long, requires = "control")]
+    control_gamepads_only: bool,
     /// Write one JSON line to stdout when control is ready or startup fails.
     #[arg(long, requires = "control")]
     startup_json: bool,
@@ -546,7 +550,7 @@ fn load_script(
 /// SDL's gamepads, or `None`, reported, when SDL cannot start them.
 fn open_gamepads(sdl: &sdl3::Sdl) -> Option<gamepad::Gamepads> {
     sdl.gamepad()
-        .inspect_err(|e| diagnostic!("no gamepads ({e}); the keyboard still plays controller 1"))
+        .inspect_err(|e| diagnostic!("no gamepads ({e})"))
         .ok()
         .map(gamepad::Gamepads::new)
 }
