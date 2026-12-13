@@ -982,7 +982,8 @@ fn native_byte_transform_stores_xor_result_and_preserves_full_registers() {
 
 #[test]
 fn native_byte_transform_observes_forward_overlap_and_resumes_fallthrough_slot() {
-    let mut machine = boot_byte_transform(BYTE_COPY_OVERLAP, BYTE_TRANSFORM_XOR);
+    const DESTINATION: u32 = BYTE_COPY_SOURCE + 1;
+    let mut machine = boot_byte_transform(DESTINATION, BYTE_TRANSFORM_XOR);
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
     let mut cpu = machine.observe_cpu();
@@ -999,7 +1000,7 @@ fn native_byte_transform_observes_forward_overlap_and_resumes_fallthrough_slot()
     assert_eq!(machine.run_native(event, &mut native), stopped);
     assert_eq!(reference.run(event), stopped);
     let stats = native.stats();
-    assert!(stats.byte_reads > 0, "{stats:?}");
+    assert!(stats.byte_reads > stats.entries, "{stats:?}");
     assert_eq!(stats.byte_writes, stats.byte_reads, "{stats:?}");
 
     cpu.pc = SLOT_PC;
@@ -1009,16 +1010,16 @@ fn native_byte_transform_observes_forward_overlap_and_resumes_fallthrough_slot()
         resume_pc: BYTE_COPY_END,
     });
     cpu.gpr[2] = cached_address(BYTE_COPY_SOURCE + 10).0;
-    cpu.gpr[6] = cached_address(BYTE_COPY_OVERLAP + 9).0;
-    cpu.gpr[8] = 0xffab;
+    cpu.gpr[6] = cached_address(DESTINATION + 9).0;
+    cpu.gpr[8] = 0xff80;
     cpu.gpr[14] = cached_address(BYTE_COPY_SOURCE + 10).0;
     assert_eq!(machine.observe_cpu(), cpu);
-    // The destination starts two bytes ahead. Loads of prior stores XOR the
-    // same low byte twice, alternating transformed pairs with original pairs.
+    // The next load consumes the preceding store even within a single
+    // generated entry. XOR twice restores the original low byte.
     check_dirty_cache_bytes(
         &mut machine,
-        BYTE_COPY_OVERLAP,
-        &[0xda, 0xab, 0x80, 0xf1, 0xda, 0xab, 0x80, 0xf1, 0xda, 0xab],
+        DESTINATION,
+        &[0xda, 0x80, 0xda, 0x80, 0xda, 0x80, 0xda, 0x80, 0xda, 0x80],
     );
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(BYTE_COPY_SOURCE), 12),
@@ -1039,7 +1040,7 @@ fn native_byte_transform_observes_forward_overlap_and_resumes_fallthrough_slot()
     cpu.pc = BYTE_COPY_END;
     cpu.time = GuestTime::from_ticks(at.ticks() + 1);
     cpu.delay_slot = None;
-    cpu.gpr[6] = cached_address(BYTE_COPY_OVERLAP + 10).0;
+    cpu.gpr[6] = cached_address(DESTINATION + 10).0;
     assert_eq!(machine.observe_cpu(), cpu);
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
