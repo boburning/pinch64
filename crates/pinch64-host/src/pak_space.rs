@@ -73,6 +73,8 @@ pub fn new_controller_pak(serial: u64) -> crate::ControllerPak {
 /// Inspect the standard one-bank Controller Pak layout without mounting or
 /// repairing it. The notes are in physical slot order. Every slot is empty
 /// when the image is blank or the allocation cannot be validated.
+/// A libdragon note without a game code can be displayed after validation,
+/// but space stays unknown because other readers may treat it as unused.
 ///
 /// See docs/PERIPHERALS.md (NUS-004), libdragon src/joybus/mempak.c at
 /// 98154dafd5ac50e74ee09a5de1035d24a53f54f0 and libreultra src/io/controller.h
@@ -111,6 +113,7 @@ pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 
     let next = |page: usize| u16::from_be_bytes([table[2 * page], table[2 * page + 1]]);
     let mut used = [false; PAGES];
     let mut free_notes = 0;
+    let mut missing_game_code = false;
     let mut notes = empty_notes;
     let entries = card[0x300..0x500].as_chunks::<32>().0;
     for (note, entry) in notes.iter_mut().zip(entries) {
@@ -120,8 +123,17 @@ pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 
             free_notes += 1;
             continue;
         }
-        if entry[..4] == [0; 4] || entry[4..6] == [0; 2] || entry[8] != 2 {
+        if entry[4..6] == [0; 2] || entry[8] != 2 {
             return (PakSpace::Unknown, empty_notes);
+        }
+        if entry[..4] == [0; 4] {
+            // libdragon write_mempak_entry_data clears the vendor and sets
+            // E5. With a zero region this leaves the whole game code blank.
+            // Require its completed note layout and a name before showing it.
+            if &entry[4..6] != b"E5" || entry[9..12] != [3, 0, 0] || entry[16] == 0 {
+                return (PakSpace::Unknown, empty_notes);
+            }
+            missing_game_code = true;
         }
         let mut page = usize::from(u16::from_be_bytes([entry[6], entry[7]]));
         loop {
@@ -148,6 +160,9 @@ pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 
             }
             free_pages += 1;
         }
+    }
+    if missing_game_code {
+        return (PakSpace::Unknown, notes);
     }
     (
         PakSpace::Formatted {
