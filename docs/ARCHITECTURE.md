@@ -3117,7 +3117,7 @@ and the pinned
 Both keep the parsed offsets. For a `00 00` header, ares passes an unset
 command byte to the device, so it gives no independent expectation for
 that header.
-A direct PIF RAM load behind a timed eight-beat RD64B waits for the serial
+A direct PIF RAM load behind a timed cartridge RD64B waits for the serial
 bus. The [Nintendo PIF description](https://patents.justia.com/patent/6383079)
 (figures 5A–5B and 7–8) puts controller results in PIF RAM before the
 64-byte reply. The [SM5 read handler](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/pif.sm5.asm#L385-L400)
@@ -3126,7 +3126,11 @@ distinguishes direct reads from Joybus transfers and
 We model the blocking direct read as following that reply on the same
 channel. Under the CPU stall convention the load retires with the latched
 word and owes the remaining time through the last beat in addition to its
-normal access cost. The eight RDRAM writes and IRQ retain their deadlines.
+normal access cost. For atomic replies the transfer deadline itself ends
+the wait. An EEPROM WRITE returns its latched acceptance byte without
+waiting for the separate programming deadline or issuing a second command.
+Both the RDRAM publication schedule and the SI interrupt retain their
+original deadlines. Untimed diagnostics still reject overlapping loads.
 This is a provisional ordering model. The RCP arbitration and exact wait
 have not been measured on a console. The pinned
 [ares comparison](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/si/io.cpp#L1-L9)
