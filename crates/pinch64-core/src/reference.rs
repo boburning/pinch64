@@ -673,7 +673,11 @@ impl Machine {
             && ai.due(time.ticks())
         {
             dma |= ai.rdram_spans()[0].is_some_and(|(_, bytes, _)| bytes != 0);
-            ai.advance(time.ticks(), &self.ram, layout());
+            if let Some(nonzero) = ai.advance(time.ticks(), &self.ram, layout())
+                && let Some(observer) = self.ai_observer.as_mut()
+            {
+                observer.sampled(nonzero);
+            }
         }
         let (lines, video_read) = self.vi.as_mut().map_or((0, None), |vi| {
             vi.advance(time.ticks(), self.cpu_stall.is_some())
@@ -3077,9 +3081,14 @@ impl Machine {
         }
         if let Some(ai) = self.cartridge_ai.as_mut()
             && let Some(register) = Ai::register(physical)
-            && ai.write(register, value, self.cpu.time.ticks(), layout)
         {
-            return Ok(());
+            let observe = register == 4 && self.ai_observer.is_some() && !ai.full();
+            if ai.write(register, value, self.cpu.time.ticks(), layout) {
+                if observe && let Some(observer) = self.ai_observer.as_mut() {
+                    observer.submitted(ai, layout, &self.ram);
+                }
+                return Ok(());
+            }
         }
         if let Some(vi) = self.vi.as_mut()
             && let Some(register) = crate::vi::Vi::register(physical)

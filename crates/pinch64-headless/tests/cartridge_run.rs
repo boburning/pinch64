@@ -512,6 +512,7 @@ fn guest_audio_is_reported_per_field_and_for_the_run() {
     ]);
     assert!(text.status.success());
     let text = String::from_utf8(text.stdout).unwrap();
+    assert!(!text.contains(" ai_activity "), "{text}");
     assert!(
         text.contains(&format!("\nAudio 64 frames {}\n", sha256_hex(&expected))),
         "{text}"
@@ -586,7 +587,7 @@ fn two_rate_image() -> Vec<u8> {
 fn a_rate_change_within_a_request_keeps_both_rates_audio() {
     let scratch = Scratch::new("two-rates");
     let rom = scratch.file("rates.z64", &two_rate_image());
-    let (output, json) = run_json(&rom, &["--fields", "2"]);
+    let (output, json) = run_json(&rom, &["--fields", "2", "--replay-trace"]);
     assert!(output.status.success(), "{json}");
     let once: Vec<u8> = pcm_frames().iter().flat_map(|w| w.to_be_bytes()).collect();
     let twice = [once.clone(), once].concat();
@@ -609,6 +610,56 @@ fn a_rate_change_within_a_request_keeps_both_rates_audio() {
     assert_eq!(segments[1]["clocks_per_sample"], 2208);
     assert_eq!(segments[1]["frames"], 64);
     assert_eq!(field["audio"]["clocks_per_sample"], 2208);
+
+    let (output, mut observed) =
+        run_json(&rom, &["--fields", "2", "--replay-trace", "--ai-activity"]);
+    assert!(output.status.success(), "{observed}");
+    let expected: Vec<_> = observed["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .map(|request| {
+            // Both unchanged buffers play in one request. Each starts with one
+            // silent frame followed by 63 nonzero frames. The other request
+            // has no submissions or playback.
+            let plays = u64::from(request["index"] == field["index"]);
+            let expected = serde_json::json!({
+                "submitted_buffers": 2 * plays,
+                "submitted_frames": 128 * plays,
+                "silent_to_nonzero": 0,
+                "nonzero_to_silent": 0,
+                "silent_to_silent": 2 * plays,
+                "nonzero_to_nonzero": 126 * plays,
+                "unpaired_silent": 0,
+                "unpaired_nonzero": 0,
+            });
+            let activity = request
+                .as_object_mut()
+                .unwrap()
+                .remove("ai_activity")
+                .unwrap();
+            assert_eq!(activity, expected);
+            expected
+        })
+        .collect();
+    assert_eq!(observed, json);
+
+    let text = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "2",
+        "--ai-activity",
+        rom.to_str().unwrap(),
+    ]);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    let reports: Vec<Value> = text
+        .lines()
+        .filter_map(|line| line.split_once(" ai_activity "))
+        .map(|(_, activity)| serde_json::from_str(activity).unwrap())
+        .collect();
+    assert_eq!(reports, expected, "{text}");
 }
 
 #[test]

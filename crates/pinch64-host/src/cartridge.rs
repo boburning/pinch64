@@ -1256,6 +1256,16 @@ impl CartridgeSession {
         self.machine.cartridge_transfer_pak()
     }
 
+    /// Compare backing RAM at AI submission with samples read during play.
+    pub fn enable_ai_activity(&mut self) {
+        self.machine.enable_ai_activity();
+    }
+
+    /// Drain cartridge AI observations for the previous interval.
+    pub fn take_ai_activity(&mut self) -> Option<pinch64_core::AiActivity> {
+        self.machine.take_ai_activity()
+    }
+
     pub fn machine(&self) -> &Machine {
         &self.machine
     }
