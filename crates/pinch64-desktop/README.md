@@ -198,8 +198,8 @@ against the program, replay inputs, restored state, saves, Paks and other
 outputs. Give a new output its own path and keep these directories stable
 during a run. A control screenshot also checks its destination against the
 session's protected paths at request time. A symbolic link to an existing
-save or state keeps the link and replaces its target. CLI output paths with
-dangling links are refused before opening the file.
+save, state or recording keeps the link and replaces its target. CLI output paths
+with dangling links are refused before opening the file.
 
 The shared writer creates and owns its staging file before writing. An
 existing file at the usual `.partial` name is left intact and a fresh sibling
@@ -207,8 +207,14 @@ is used, including after a killed process. A staging directory collision
 reports a write failure. The complete replacement is synced before rename,
 and on Unix the directory is synced afterward. If the final sync fails, the
 new bytes may already be visible, but the session reports the write as
-unconfirmed and retries the desired bytes. Existing permission bits are
-retained. Owner and ACL metadata follow the filesystem's replacement
+unconfirmed. Save retries still write the desired bytes.
+
+The same writer publishes `--record` once at exit in both direct-load and
+cartridge runs. If its write fails before replacement, the previous script
+stays intact. To replace an existing script, both the file and its containing
+directory must allow writes. Other hard links still name the old file.
+
+Existing permission bits are retained. Owner and ACL metadata follow the filesystem's replacement
 semantics. Windows crash durability and power-loss coverage remain separate
 qualification.
 
