@@ -188,6 +188,13 @@ a second set of frontend-owned controls.
 
 ## Decision checkpoint
 
+The [December 13 reassessment](audits/2026-12-13-frontend-reassessment.md)
+records the Qt/Slint comparison, an isolated qualification candidate and the
+remaining decision evidence. It proposes a bounded checkpoint before selecting
+a permanent direction. Qt remains authoritative under D13; the experiment does
+not authorize a product migration, remove existing acceptance or add an Android
+gate to PC beta.
+
 Record the evaluated Qt modules, Rust bridge, native build inputs, rendering
 path, host/backend and actual results in the owning issue/PR. Continue with Qt
 when the intended path is understandable, meets the scoped player requirements

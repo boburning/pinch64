@@ -1,0 +1,334 @@
+{
+  "checked_at_utc": "2026-12-14T01:34:36.918480+00:00",
+  "scope": "Isolated Slint qualification manifest; unchanged root deny.toml; all declared features including native-gpu; all targets and a Linux-target advisory/source confirmation. Not release/package acceptance.",
+  "tool": {
+    "name": "cargo-deny",
+    "version": "0.22.3",
+    "archive_sha256": "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+  },
+  "advisory_database_revision": "9af89d8dc6de67777f9d58b78106c8add835ea2b",
+  "inputs": {
+    "deny.toml": "8096719b50fd59b1705f651f949df4fc4069d751b32596caff0773de89fc0ae0",
+    "frontend/slint-qualification/Cargo.toml": "ff8951796a42041f47b12cecc7cba03cc300cd85b0b97d4287ed3944c24a56ac",
+    "frontend/slint-qualification/Cargo.lock": "49e732b400f7e37c04df78d0c1f904f5d6b5f9d4624a1dd0c650d1ccffb1d6bc"
+  },
+  "checks": {
+    "all_targets_advisories_sources": {
+      "advisories": {
+        "errors": 5,
+        "helps": 0,
+        "notes": 0,
+        "warnings": 0
+      },
+      "sources": {
+        "errors": 0,
+        "helps": 0,
+        "notes": 0,
+        "warnings": 0
+      }
+    },
+    "linux_advisories_sources": {
+      "advisories": {
+        "errors": 5,
+        "helps": 0,
+        "notes": 0,
+        "warnings": 0
+      },
+      "sources": {
+        "errors": 0,
+        "helps": 0,
+        "notes": 0,
+        "warnings": 0
+      }
+    },
+    "all_targets_licenses": {
+      "licenses": {
+        "errors": 20,
+        "helps": 491,
+        "notes": 0,
+        "warnings": 19
+      }
+    }
+  },
+  "advisories": [
+    {
+      "id": "RUSTSEC-2026-0370",
+      "package": "zvariant",
+      "classification": "unmaintained",
+      "url": "https://rustsec.org/advisories/RUSTSEC-2026-0370"
+    },
+    {
+      "id": "RUSTSEC-2026-0371",
+      "package": "zbus_names",
+      "classification": "unmaintained",
+      "url": "https://rustsec.org/advisories/RUSTSEC-2026-0371"
+    },
+    {
+      "id": "RUSTSEC-2026-0372",
+      "package": "zvariant_derive",
+      "classification": "unmaintained",
+      "url": "https://rustsec.org/advisories/RUSTSEC-2026-0372"
+    },
+    {
+      "id": "RUSTSEC-2026-0441",
+      "package": "pin-utils",
+      "classification": "unmaintained",
+      "url": "https://rustsec.org/advisories/RUSTSEC-2026-0441"
+    },
+    {
+      "id": "RUSTSEC-2026-0543",
+      "package": "chrono",
+      "classification": "unmaintained",
+      "url": "https://rustsec.org/advisories/RUSTSEC-2026-0543"
+    }
+  ],
+  "license_rejections": [
+    {
+      "packages": [
+        {
+          "name": "arrayref",
+          "version": "0.3.9"
+        }
+      ],
+      "license_expressions": [
+        "BSD-2-Clause"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "bindgen",
+          "version": "0.73.2"
+        }
+      ],
+      "license_expressions": [
+        "BSD-3-Clause"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "clipboard-win",
+          "version": "5.5.0"
+        }
+      ],
+      "license_expressions": [
+        "BSL-1.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "error-code",
+          "version": "3.4.0"
+        }
+      ],
+      "license_expressions": [
+        "BSL-1.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "i-slint-backend-selector",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "i-slint-backend-testing",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "i-slint-backend-winit",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "i-slint-common",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "i-slint-compiler",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "i-slint-core",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "i-slint-core-macros",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "i-slint-renderer-femtovg",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "i-slint-renderer-skia",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "i-slint-renderer-software",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "libloading",
+          "version": "0.8.9"
+        }
+      ],
+      "license_expressions": [
+        "ISC"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "slint",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "slint-build",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "slint-macros",
+          "version": "1.19.1"
+        }
+      ],
+      "license_expressions": [
+        "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "tiny-skia",
+          "version": "0.12.0"
+        }
+      ],
+      "license_expressions": [
+        "BSD-3-Clause"
+      ],
+      "reason": "failed to satisfy license requirements"
+    },
+    {
+      "packages": [
+        {
+          "name": "tiny-skia-path",
+          "version": "0.12.0"
+        }
+      ],
+      "license_expressions": [
+        "BSD-3-Clause"
+      ],
+      "reason": "failed to satisfy license requirements"
+    }
+  ],
+  "candidate_source_commit": "c47642d",
+  "exit_codes": {
+    "all_targets_advisories_sources": 1,
+    "all_targets_licenses": 4,
+    "linux_advisories_sources": 1
+  },
+  "findings_note": "All five advisories are informational unmaintained notices, enforced as errors by unchanged root policy; no vulnerability or unsoundness finding appeared. Latest stable Slint and affected compatible parents are already locked. No routine compatible lock refresh removes the five notices. Sources have zero errors. License errors reflect missing explicit allow-list alternatives, not a detected incompatibility."
+}
