@@ -463,25 +463,39 @@ impl PakRequest {
 #[derive(Clone, Copy)]
 enum Motor {
     Off,
-    // Waiting for earlier ports' callbacks. Disconnect can still cancel it.
+    // Queued or inside the start callback. Disconnect clears this marker.
     PendingStart,
     On,
     // Unsupported pads can refuse every start. Wait for the next rising edge.
     RefusedStart,
 }
 
+#[derive(Clone, Copy)]
+enum MotorCommand {
+    Start,
+    Stop,
+    // A frontend can report failure after actually starting its device.
+    // Balance that attempt once, even on pads that reject every call.
+    StopOnce,
+}
+
 impl Motor {
-    fn request(&mut self, on: bool) -> Option<bool> {
+    fn request(&mut self, on: bool) -> Option<MotorCommand> {
         match (*self, on) {
-            (Self::Off, true) => *self = Self::PendingStart,
-            (Self::On, false) => *self = Self::Off,
-            (Self::PendingStart | Self::RefusedStart, false) => {
-                *self = Self::Off;
-                return None;
+            (Self::Off, true) => {
+                *self = Self::PendingStart;
+                Some(MotorCommand::Start)
             }
-            _ => return None,
+            (motor, false) => {
+                *self = Self::Off;
+                match motor {
+                    Self::On => Some(MotorCommand::Stop),
+                    Self::RefusedStart => Some(MotorCommand::StopOnce),
+                    Self::Off | Self::PendingStart => None,
+                }
+            }
+            _ => None,
         }
-        Some(on)
     }
 }
 
@@ -492,38 +506,62 @@ const PORTS: usize = 4;
 // Each port's Controller Pak has a region in save memory.
 const _: () = assert!(PORTS == save::PAKS);
 
-/// Apply each port's vibration change: `Some(on)` where it changed. Called
+/// Apply the requested vibration commands. Call the frontend
 /// with no lock held.
-fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PORTS]) {
+fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<MotorCommand>; PORTS]) {
     let Some(set) = rumble else { return };
     for (port, change) in changes.into_iter().enumerate() {
-        let Some(on) = change else { continue };
-        if on {
-            // An earlier callback can disconnect and reconnect this port.
-            // Only dispatch a start that is still pending.
-            let mut state = frontend();
-            let Some(Content::Cartridge(cartridge)) = state.content.as_mut() else {
-                continue;
-            };
-            if !matches!(cartridge.motors[port], Motor::PendingStart) {
-                continue;
+        let Some(command) = change else { continue };
+        let send = |strength| {
+            // SAFETY: the frontend supplied this interface for the loaded content.
+            // Even retro_deinit delivers final stops before returning.
+            unsafe {
+                set(
+                    port as c_uint,
+                    sys::retro_rumble_effect::RETRO_RUMBLE_STRONG,
+                    strength,
+                )
             }
-            cartridge.motors[port] = Motor::On;
-        }
-        // SAFETY: the frontend supplied this interface for the loaded content.
-        // Even retro_deinit delivers final stops before returning.
-        let honored = unsafe {
-            set(
-                port as c_uint,
-                sys::retro_rumble_effect::RETRO_RUMBLE_STRONG,
-                if on { u16::MAX } else { 0 },
-            )
         };
-        // Calls are serialized. Reacquire after a refusal, never across
-        // the callback. A running motor still needs a stop on the next run,
-        // reset or unload. After teardown there is no interface to retry on.
-        if !honored && let Some(Content::Cartridge(cartridge)) = frontend().content.as_mut() {
-            cartridge.motors[port] = if on { Motor::RefusedStart } else { Motor::On };
+        let retry_stop = match command {
+            MotorCommand::Start => {
+                // A callback for an earlier port can cancel a queued start.
+                {
+                    let state = frontend();
+                    let Some(Content::Cartridge(cartridge)) = state.content.as_ref() else {
+                        continue;
+                    };
+                    if !matches!(cartridge.motors[port], Motor::PendingStart) {
+                        continue;
+                    }
+                }
+                // Keep the marker until the callback returns. A disconnect
+                // inside it must not send a stop ahead of the device start.
+                let honored = send(u16::MAX);
+                let mut state = frontend();
+                let Some(Content::Cartridge(cartridge)) = state.content.as_mut() else {
+                    continue;
+                };
+                let motor = &mut cartridge.motors[port];
+                if matches!(motor, Motor::PendingStart) {
+                    *motor = if honored {
+                        Motor::On
+                    } else {
+                        Motor::RefusedStart
+                    };
+                    continue;
+                }
+                // Disconnected during dispatch. Stop now, even if reconnected.
+                honored
+            }
+            MotorCommand::Stop => true,
+            MotorCommand::StopOnce => false,
+        };
+        if !send(0)
+            && retry_stop
+            && let Some(Content::Cartridge(cartridge)) = frontend().content.as_mut()
+        {
+            cartridge.motors[port] = Motor::On;
         }
     }
 }
@@ -1214,7 +1252,7 @@ impl Cartridge {
 
     /// Request each motor transition and retry any outstanding stops.
     /// A halted guest asks every motor to stop.
-    fn rumble_change(&mut self, halted: bool) -> [Option<bool>; PORTS] {
+    fn rumble_change(&mut self, halted: bool) -> [Option<MotorCommand>; PORTS] {
         std::array::from_fn(|port| {
             let motor = if port == 0 {
                 self.session.rumble()
@@ -1683,7 +1721,7 @@ pub unsafe extern "C" fn retro_deinit() {
 }
 
 /// Drop the content; a stop for each controller it left vibrating.
-fn unload(state: &mut Frontend) -> [Option<bool>; PORTS] {
+fn unload(state: &mut Frontend) -> [Option<MotorCommand>; PORTS] {
     ANNOUNCED_FPS.store(0, Ordering::Relaxed);
     ANNOUNCED_PAL.store(false, Ordering::Relaxed);
     state.state_notice = None;
