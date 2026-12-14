@@ -23,10 +23,10 @@ publication keep their existing requirements.
 
 The displayed refresh time describes the successful publication snapshot. The
 source revision identifies the repository contents used to generate it. Each
-observation retains its own tested build; publication does not retest a game or
-promote its evidence level. Existing records have no test-date field, so no
-test date is inferred from Git history. Add new observations in the engineering
-or qualification PR that establishes them.
+observation retains its own tested build and evidence level. The page shows
+an observation’s `tested_at` date when recorded. It leaves missing dates
+unreported instead of inferring them from Git history. Add new observations
+in the engineering or qualification PR that establishes them.
 
 ## Application download labels
 
