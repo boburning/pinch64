@@ -57,6 +57,8 @@ mod rsp_lead_tests;
 #[cfg(test)]
 mod status_poll_tests;
 mod store_loop;
+#[cfg(test)]
+mod sw_fetch_tests;
 #[cfg(feature = "rdp-output-window")]
 pub use rdp_window::RdpDrawProgress;
 pub(crate) use rsp_lead::RspLead;
@@ -2404,6 +2406,12 @@ impl Machine {
         {
             self.publish_before_access(range, *access)?;
         }
+        if operation == 0x19
+            && address.is_kseg0()
+            && let Some((range, Access::Store)) = &transfer
+        {
+            self.overlap_instruction_fill(PhysicalAddress(range.start as u32), false)?;
+        }
         match operation {
             0 => {
                 self.icache
@@ -3450,6 +3458,9 @@ impl Machine {
             let layout = self.rdram_map();
             if let Some(range) = layout.range(physical, bytes.len()) {
                 self.publish_before_access(&range, Access::Store)?;
+                if bytes.len() == 4 && address.kseg1_physical().is_some() {
+                    self.overlap_instruction_fill(physical, true)?;
+                }
                 self.ram[range.clone()].copy_from_slice(bytes);
                 self.finish_uncached_store(range);
                 if self.cpu_stall.is_some() {
@@ -3462,6 +3473,55 @@ impl Machine {
             } else {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
+        }
+        Ok(())
+    }
+
+    /// Capture the old instruction line before a colliding store publishes
+    /// RAM. A dirty D-cache writeback overlaps only the immediate successor.
+    /// The pinned uncached SW probes also see a fill two words ahead.
+    fn overlap_instruction_fill(
+        &mut self,
+        destination: PhysicalAddress,
+        posted: bool,
+    ) -> Result<(), ExecutionExit> {
+        let next = self.successor_pc();
+        let after = VirtualAddress(next.0.wrapping_add(4));
+        let written = destination.0 / LINE_BYTES as u32;
+        let overlaps = |pc: VirtualAddress| {
+            pc.is_kseg0()
+                && pc
+                    .direct_physical(true)
+                    .is_some_and(|p| p.0 / LINE_BYTES as u32 == written)
+        };
+        let target = if overlaps(next) {
+            next
+        } else if posted
+            && self.cpu.delay_slot.is_none()
+            && overlaps(after)
+            && self
+                .cached_kernel_instruction(next)
+                .is_some_and(|word| word == 0 || word >> 26 == 0x2b)
+        {
+            // Only straight-line NOP and consecutive SW were measured.
+            after
+        } else {
+            return Ok(());
+        };
+        // The memory path also serves merge, conditional and COP1 stores.
+        // Limit this observation to SW and the selected CACHE operation.
+        if self.cpu_stall.is_some()
+            && self.cpu.pc.is_kseg0()
+            && target.0.is_multiple_of(4)
+            && self.rdram_map().is_identity(self.ram.len())
+            && (destination.0 as usize) < self.ram.len()
+            && self
+                .cached_kernel_instruction(self.cpu.pc)
+                .is_some_and(|word| matches!(word >> 26, 0x2b | 0x2f))
+        {
+            // Reuse the demand fetch barrier, row update and miss charge.
+            // All other refusal checks precede this fill.
+            self.fetch_instruction(target)?;
         }
         Ok(())
     }
@@ -3649,6 +3709,16 @@ impl Machine {
         let layout = self.rdram_map();
         if self.rdp_output_deferred() {
             self.publish_before_data_fill(address, line_start, layout)?;
+        }
+        if access == Access::Store
+            && address.is_kseg0()
+            && let Some(victim) = self
+                .dcache
+                .as_ref()
+                .and_then(|cache| cache.victim(address, physical))
+            && layout.range(line_start, dcache::LINE_BYTES).is_some()
+        {
+            self.overlap_instruction_fill(victim, false)?;
         }
         let register_fill = if in_aperture {
             self.chip_register_bytes::<{ dcache::LINE_BYTES }>(line_start)
