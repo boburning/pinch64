@@ -1342,7 +1342,7 @@
           "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp’s Gate, return to the castle and choose Save and Continue.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
-          "result": "All 10,511 requests agreed with reference execution on state, input, video, PCM, and EEPROM output. Generated code retired 64,383,999 instructions and ordinary execution accounted for 11,133,292,618.",
+          "result": "Controller polls, RGB and PCM observations agreed with reference execution across 10,511 requests. The final state digest, EEPROM export and image also matched. Generated code retired 64,383,999 instructions and ordinary execution accounted for 11,133,292,618.",
           "limits": "Mixed execution on a single route with substantial fallback. No conclusion about real-time speed, further progress or independent hardware accuracy.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7709247686"
@@ -1362,7 +1362,7 @@
           "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp’s Gate, return to the castle and choose Save and Continue.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
-          "result": "All 10,511 requests matched the Linux run on guest state, input, RGB and PCM. The exported EEPROM and final image were identical. Generated code retired 64,383,999 instructions and ordinary execution accounted for 11,133,292,618.",
+          "result": "Controller polls, RGB and PCM observations agreed with the Linux run across 10,511 requests. The final state digest, EEPROM export and image also matched. Generated code retired 64,383,999 instructions and ordinary execution accounted for 11,133,292,618.",
           "limits": "One unpaced route. Physical controls, display, audio playback, sustained real-time speed and further progress remain unverified.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7710722403"
