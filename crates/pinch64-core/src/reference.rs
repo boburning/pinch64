@@ -625,9 +625,7 @@ impl Machine {
         {
             ai.advance(time.ticks(), &self.ram, layout());
         }
-        if let Some(vi) = self.vi.as_mut() {
-            vi.advance(time.ticks());
-        }
+        let lines = self.vi.as_mut().map_or(0, |vi| vi.advance(time.ticks()));
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
             && pi.due(time, self.cartridge_save.as_ref())
         {
@@ -648,6 +646,11 @@ impl Machine {
         }
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
             rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout());
+        }
+        if lines != 0
+            && let Some(ri) = self.ri.as_mut()
+        {
+            ri.refresh_lines(lines);
         }
         self.device_deadline = self.next_device_deadline();
         self.scheduled_device_interrupts = None;

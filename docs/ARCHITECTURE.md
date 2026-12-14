@@ -1627,8 +1627,26 @@ programmed fields and observes the same values through all mirrors.
 RI_REFRESH at offset `0x10` starts at zero and retains bits 22:0, including
 the clean and dirty delay bytes, bank, enable, optimize and four-chip
 multibank mask. Libdragon programs and reads it after chip discovery.
-The reference returns the programmed bank bit. VI-driven bank changes,
-refresh stalls and their timing remain outside this register coverage.
+With automatic refresh enabled (bit 17), toggle BANK (bit 16) at
+each VI horizontal boundary, including when output is off. At that
+boundary copy the bank into REF_ROW bit 19 of enabled chips on the
+active bus. Preserve the programmed row bits. Clearing EN holds both
+bank fields. A CPU read on the boundary precedes the update, and a
+store there supplies the new controls. The same line clock and register
+state continue across stops and restore.
+
+[RI revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302#0x0470_0010_-_RI_REFRESH)
+identifies HSYNC as the trigger and [NEC page 9](https://datasheet.datasheetarchive.com/originals/library/Datasheet-048/DSA0080865.pdf#page=9)
+locates the device bank field. In [Accu64 #1230 and #1231](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/timing-state.md#L429-L495)
+the stopped-output polling rate depended on H_SYNC. With an active
+beam and closed windows the first chip's bank agreed with every stable
+pair of bracketing RI reads, with either OPT value. Both fields held
+when disabled and progressed again on resume. One update per horizontal
+boundary, its exact phase and the extension across chips, bank masks and
+regions are nominal. Hardware [polling gaps](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/timing-state.md#L501-L527)
+depend on the observer. Refresh delays, row-number progression and
+physical retention remain unmodeled.
+
 A word store to RI_CURRENT_LOAD applies the manual six-bit CONFIG
 input or selects the automatic source, regardless of the store data.
 The applied source is separate from later writes to CONFIG. The
@@ -4065,9 +4083,12 @@ The line counter follows the comparator's whole-line model in video clocks,
 for authenticated PAL entry. Ceiling conversion of the cumulative clock count
 to nominal CPU ticks places each line start. A line starts after the
 instruction at that tick, so a read on that tick still sees the previous
-line. Guest time zero is the clock origin. A blank VI (CTRL type 0) holds the
-line at zero and checks the type every 0x800 clocks. The comparator calls that
-interval arbitrary, so the phase at which output starts is unqualified. An
+line. Guest time zero is the clock origin. The initial interval is 0x800
+clocks. A blank VI (CTRL type 0) holds the vertical counter at zero but
+continues horizontal timing at H_SYNC + 1 for RI refresh. With a zero
+horizontal total while blank, retain the comparator's 0x800-clock check
+as a fallback for unprogrammed timing. The exact phase at which output
+starts remains unqualified. An
 active line start increments the 9-bit line. When the half-line (line × 2 +
 field) exceeds V_SYNC, the line wraps to zero, the field toggles when V_SYNC is
 even, and the five-step leap counter advances. The line at half the V_VIDEO
@@ -4078,8 +4099,8 @@ leap pattern bit for the current leap step. Other lines last H_SYNC + 1
 clocks. A duration is fixed when its line starts, so timing writes take effect
 on the next line. If cold guest code enables CTRL before setting V_SYNC,
 each line wraps to zero. The inherited H_SYNC gives 2048 clocks per line
-until changed. Writing zero explicitly still selects one clock. RI refresh
-coupling, the scanout fetch and analog timing are outside the model.
+until changed. Writing zero explicitly still selects one clock with active
+output. Scanout fetch scheduling and analog timing remain outside the model.
 
 `Machine::run_to_field` stops with `EventDue` just after the tick of a field
 start. RDRAM and `Machine::video_registers` then hold what a field-start
