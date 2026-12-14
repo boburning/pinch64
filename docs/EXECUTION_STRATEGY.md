@@ -174,10 +174,11 @@ A block can end with a dynamic conditional branch and its shared slot. The
 backend samples the condition before the slot can change either input. The
 machine owns branch polarity and successor addresses. If a data guard refuses
 the slot, the machine publishes the pending delay slot and resumes there,
-including exception attribution to the branch. A complete slot offers its
-successor to the same idle, loop and block paths as an ordinary slot. A
-deadline or stop can leave the branch and slot to ordinary execution. Likely
-branches, linking branches and nested control flow remain outside this path.
+including exception attribution to the branch. On return to dispatch, a
+completed slot offers its successor to the same idle, loop and block paths
+as an ordinary slot. A deadline or stop can leave the branch and slot to
+ordinary execution. Likely and linking branches and nested control flow
+remain outside this path.
 
 A direct branch back to the start of a block can stay in generated code
 when its slot leaves no producer to interlock the next pass. The core bounds
