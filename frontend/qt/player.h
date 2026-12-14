@@ -49,6 +49,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePorts READ gamePorts NOTIFY statusChanged)
     Q_PROPERTY(int missingSaveCard READ missingSaveCard NOTIFY statusChanged)
+    Q_PROPERTY(int cardFormatRisk READ cardFormatRisk NOTIFY statusChanged)
     Q_PROPERTY(bool gameCardAvailable READ gameCardAvailable NOTIFY statusChanged)
     Q_PROPERTY(QList<int> autoPaks READ autoPaks NOTIFY statusChanged)
     Q_PROPERTY(QString nextCardConflict READ nextCardConflict NOTIFY statusChanged)
@@ -142,6 +143,7 @@ public:
     QString nextCardConflict() const;
     QList<int> gamePaks() const;
     int missingSaveCard() const { return int(m_view.missingSaveCard); }
+    int cardFormatRisk() const { return int(m_view.cardFormatRisk); }
     bool gameCardAvailable() const { return m_view.gameCardAvailable != 0; }
     QList<int> autoPaks() const;
     quint32 sessionPaks() const { return m_view.sessionPaks; }

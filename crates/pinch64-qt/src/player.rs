@@ -238,6 +238,7 @@ pub(crate) struct View {
     game_paks: [u32; gamepad::PORTS],
     missing_save_card: u32,
     game_card_available: u32,
+    card_format_risk: u32,
     auto_paks: [u32; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
@@ -492,6 +493,7 @@ struct Output {
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
     game_card_available: bool,
+    card_format_risk: u32,
     cards: [u8; gamepad::PORTS],
     space: [Option<PakSpace>; gamepad::PORTS],
     notes: [[PakNote; 16]; gamepad::PORTS],
@@ -510,6 +512,25 @@ struct Output {
 }
 
 impl Output {
+    // Only the verified save-card recommendation has a known startup format
+    // hazard. Never infer damage from an in-progress write during gameplay.
+    fn startup_card_risk(&self, session: &CartridgeSession) -> u32 {
+        if session.machine().observe_cpu().time.ticks() != 0 {
+            return 0;
+        }
+        let recommendations = pinch64_host::AutoPak::for_cartridge(self.save_digest);
+        for (port, recommendation) in recommendations.into_iter().enumerate() {
+            if recommendation == pinch64_host::AutoPak::ControllerSave
+                && let Some(card) = card_bytes(session, port)
+                && card.iter().any(|&byte| byte != 0)
+                && !pinch64_host::can_auto_mount_controller_pak(card)
+            {
+                return port as u32 + 1;
+            }
+        }
+        0
+    }
+
     // One-based port for a missing recommended save card. Blank cards are
     // identifiable while paused. Unknown space may be a guest update.
     fn missing_save_card(&self, recommendations: [pinch64_host::AutoPak; gamepad::PORTS]) -> u32 {
@@ -557,6 +578,7 @@ impl Output {
     // Only inspect the live bytes at stopped boundaries. The profile can
     // be behind guest progress, especially after a save failure.
     fn inspect_progress(&mut self, session: &CartridgeSession) {
+        self.card_format_risk = self.startup_card_risk(session);
         self.save_programming = session.machine().cartridge_save_busy();
         for port in 0..gamepad::PORTS {
             (self.space[port], self.notes[port]) = match card_bytes(session, port) {
@@ -982,7 +1004,9 @@ impl Player {
             (Action::Pause, Phase::Playing, Pending::None) => Pending::Pausing,
             (Action::Resume, Phase::Paused, Pending::None) => Pending::Resuming,
             (Action::ResumeForPaks, Phase::Paused, Pending::None)
-                if output.pak_result == PakResult::Busy && !output.save_blocked =>
+                if output.pak_result == PakResult::Busy
+                    && !output.save_blocked
+                    && output.card_format_risk == 0 =>
             {
                 Pending::Resuming
             }
@@ -1218,6 +1242,7 @@ impl Player {
                     }),
                     next_card_conflict: next_card_conflict.unwrap_or_default(),
                     game_card_available: u32::from(output.game_card_available),
+                    card_format_risk: output.card_format_risk,
                     missing_save_card: output.missing_save_card(recommendations),
                     auto_paks: automatic.map(|choice| match choice {
                         PakChoice::GameCard => PakChoice::Controller as u32,
@@ -2149,7 +2174,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         exchange.audio.begin_session();
                         // Publish the mounted media before the worker can run a field.
                         // A later pause request could race a save during startup.
-                        if start_paused {
+                        if start_paused || output.startup_card_risk(&session.session) != 0 {
                             output.inspect_progress(&session.session);
                             output.retire_frame(&session.session);
                             output.phase = Phase::Paused;
@@ -2193,6 +2218,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 deadline = Instant::now();
                 let mut output = exchange.output.lock().unwrap();
                 output.work_budget = WorkBudget::default();
+                output.card_format_risk = 0;
                 output.save_programming = false;
                 output.space.fill(None);
                 output.notes = Default::default();
@@ -2299,6 +2325,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     output.finish_state_action(result, active.session.halted().is_some());
                     if result == StateResult::Loaded {
                         output.retire_frame(&active.session);
+                        output.inspect_progress(&active.session);
                     }
                     output.pending = Pending::None;
                 }
@@ -2367,11 +2394,48 @@ mod progress_tests;
 mod tests {
     use super::*;
 
+    fn save_card_game() -> [u8; 32] {
+        let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
+        std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap())
+    }
+
+    #[test]
+    fn card_format_warning_follows_the_mounted_card_only_at_startup() {
+        use pinch64_host::Accessory::ControllerPak;
+
+        let mut output = Output::default();
+        let mut session = CartridgeSession::boot_with_controller_pak(
+            crate::guest::rom(vec![0x1000_ffff, 0]),
+            None,
+            LaunchHardware::default(),
+            Box::new([0x59; pinch64_core::CONTROLLER_PAK_BYTES]),
+        )
+        .unwrap();
+        assert_eq!(output.startup_card_risk(&session), 0);
+        output.save_digest = save_card_game();
+        assert_eq!(output.startup_card_risk(&session), 1);
+        session.run_field(ControllerState::default());
+        output.inspect_progress(&session);
+        assert_eq!(output.card_format_risk, 0);
+        session.reset();
+        output.inspect_progress(&session);
+        assert_eq!(output.card_format_risk, 1);
+        for replacement in [
+            None,
+            Some(ControllerPak(Box::new(
+                [0; pinch64_core::CONTROLLER_PAK_BYTES],
+            ))),
+            Some(ControllerPak(pinch64_host::new_controller_pak(42))),
+        ] {
+            session.reset_with_accessory(replacement);
+            output.inspect_progress(&session);
+            assert_eq!(output.card_format_risk, 0);
+        }
+    }
+
     #[test]
     fn save_recommendation_does_not_mount_a_shared_profile_card() {
-        let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
-        let sha256 =
-            std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
+        let sha256 = save_card_game();
         assert_eq!(
             pinch64_host::AutoPak::for_cartridge(sha256)[0],
             pinch64_host::AutoPak::ControllerSave

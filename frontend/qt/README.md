@@ -512,6 +512,16 @@ a card it considers invalid, even if it contains data. Saving can replace
 the first note whose name begins with `FREEDOOM`, including longer names.
 [Startup code](https://github.com/RetroGamer02/free64doom/blob/v0.23/src/i_main.c#L64-L79) · [Save observations](../../docs/HARDWARE_RESEARCH.md#free64doom-v023)
 
+If a numbered card on controller 1 contains data and fails the startup
+checks for this release, the player pauses before the game runs. This
+also applies to saved defaults. Choose **Copy saves…** for a backup, then
+**Paks… → Remove Pak** to play without that card. To proceed with the
+card still inserted, choose **Review card warning… → Resume and risk
+erasing saves**. Escape and gamepad Back leave the game paused while
+the warning applies. The checks run before the first guest tick, including
+after restart. They cannot verify individual saves or protect cards
+inserted later during play.
+
 Keep the profile’s `paks/<game SHA-256>.mpk` together with its matching
 `.owner` file. The name uses the normalized game image. The owner file
 records the game and the card ID. Auto stops if it cannot verify the pair,

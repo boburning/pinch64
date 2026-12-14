@@ -33,6 +33,11 @@ ApplicationWindow {
     readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
     readonly property bool pauseCovered: saveCopyPicker.visible || reportDialog.visible || controllerDialog.visible
         || pakDialog.visible || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible
+        || cardFormatDialog.visible
+    readonly property string cardFormatWarning: player.cardFormatRisk > 0
+        ? qsTr("Starting the game may format Card %1 on controller %2 and erase its existing saves.")
+            .arg(player.cards[player.cardFormatRisk - 1]).arg(player.cardFormatRisk)
+        : ""
     readonly property bool primaryMissing: (player.missingGamepads & 1) !== 0
     readonly property string reconnectHint: qsTr("To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad.")
     readonly property bool fullscreen: visibility === Window.FullScreen
@@ -273,6 +278,13 @@ ApplicationWindow {
             }
             if (window.busy)
                 return
+            if (cardFormatDialog.visible) {
+                if (command === PlayerModel.TogglePause)
+                    cardFormatDialog.close()
+                else
+                    window.navigateActions(command, [stayPausedButton, resumeAtCardRiskButton])
+                return
+            }
             if (gamepadDialog.visible) {
                 if (command === PlayerModel.TogglePause)
                     gamepadDialog.goBack()
@@ -304,7 +316,7 @@ ApplicationWindow {
             if (command === PlayerModel.TogglePause) {
                 if (player.phase === PlayerModel.Playing)
                     player.pause()
-                else if (player.phase === PlayerModel.Paused)
+                else if (player.phase === PlayerModel.Paused && !player.cardFormatRisk)
                     player.resume()
                 return
             }
@@ -715,6 +727,77 @@ ApplicationWindow {
         onClosed: {
             window.focusRestoreTarget = paksButton
             window.requestFocusRestore()
+        }
+    }
+
+    Basic.Dialog {
+        id: cardFormatDialog
+        objectName: "cardFormatConfirmDialog"
+        readonly property string warning: window.cardFormatWarning
+        readonly property bool canConfirm: player.phase === PlayerModel.Paused && !window.busy && warning.length > 0
+        parent: Overlay.overlay
+        palette: window.contentItem.palette
+        anchors.centerIn: parent
+        width: Math.min(450, window.width - 4 * Theme.space)
+        title: qsTr("Risk erasing Controller Pak saves?")
+        padding: 2 * Theme.space
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        onOpened: stayPausedButton.forceActiveFocus(Qt.TabFocusReason)
+        onClosed: {
+            cardFormatConfirmationGuard.stop()
+            window.requestFocusRestore()
+        }
+        onWarningChanged: if (visible) close()
+        onCanConfirmChanged: if (visible && !canConfirm) close()
+
+        // A queued activation or double-click on the opening button must not confirm.
+        ConfirmationTimer {
+            id: cardFormatConfirmationGuard
+            interval: Application.styleHints.mouseDoubleClickInterval
+            singleShot: true
+            timerType: Qt.PreciseTimer
+        }
+
+        Overlay.modal: Rectangle { color: "#9e100d15" }
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.controlLine
+            radius: 2 * Theme.corner
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.space
+            Label {
+                Layout.fillWidth: true
+                text: cardFormatDialog.warning
+                color: Theme.error
+                wrapMode: Text.WordWrap
+                Accessible.role: Accessible.Paragraph
+            }
+            PlayerButton {
+                id: stayPausedButton
+                objectName: "stayPausedButton"
+                Layout.fillWidth: true
+                primary: true
+                text: qsTr("Stay paused")
+                Accessible.description: cardFormatDialog.warning
+                onClicked: cardFormatDialog.close()
+            }
+            PlayerButton {
+                id: resumeAtCardRiskButton
+                objectName: "resumeAtCardRiskButton"
+                Layout.fillWidth: true
+                enabled: cardFormatDialog.opened && cardFormatDialog.canConfirm && !cardFormatConfirmationGuard.active
+                text: qsTr("Resume and risk erasing saves")
+                Accessible.description: cardFormatDialog.warning
+                onClicked: {
+                    if (enabled) {
+                        cardFormatDialog.close()
+                        player.resume()
+                    }
+                }
+            }
         }
     }
 
@@ -1255,7 +1338,10 @@ ApplicationWindow {
         visible: window.paused
         title: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
         header: null
-        onOpened: window.requestFocusRestore()
+        onOpened: {
+            window.requestFocusRestore()
+            Qt.callLater(cardFormatWarningLabel.announceWarning)
+        }
         onClosed: window.requestFocusRestore()
         closePolicy: Popup.NoAutoClose
 
@@ -1267,6 +1353,8 @@ ApplicationWindow {
         function revealFocusedAction() {
             const focused = window.activeFocusItem
             if (opened && actions().includes(focused)) {
+                if (focused === resumeButton && cardFormatWarningLabel.visible)
+                    window.revealScrollItem(pauseScroll.contentItem, cardFormatWarningLabel)
                 if ((focused === copyButton || focused === copyAndEndButton) && copyFeedback.visible)
                     window.revealScrollItem(pauseScroll.contentItem, copyFeedback)
                 window.revealScrollItem(pauseScroll.contentItem, focused)
@@ -1287,7 +1375,7 @@ ApplicationWindow {
             Keys.enabled: enabled && player.phase === PlayerModel.Paused && !window.busy
             Keys.onEscapePressed: (event) => {
                 event.accepted = event.modifiers === Qt.NoModifier
-                if (event.accepted && !event.isAutoRepeat)
+                if (event.accepted && !event.isAutoRepeat && !player.cardFormatRisk)
                     player.resume()
             }
             contentWidth: availableWidth
@@ -1387,17 +1475,43 @@ ApplicationWindow {
                     Accessible.role: Accessible.Paragraph
                     onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
                 }
+                Label {
+                    id: cardFormatWarningLabel
+                    objectName: "cardFormatWarning"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: window.cardFormatWarning ? window.cardFormatWarning + " "
+                        + qsTr("Use Paks to remove or swap this card before playing, or choose Copy saves to keep a backup.") : ""
+                    color: Theme.error
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
+                    Accessible.name: text
+                    onTextChanged: Qt.callLater(announceWarning)
+
+                    function announceWarning() {
+                        if (visible && pauseDialog.opened && !window.pauseCovered)
+                            Accessible.announce(text, Accessible.Polite)
+                    }
+                }
                 PlayerButton {
                     id: resumeButton
                     objectName: "resumeButton"
-                    Accessible.description: window.player.bufferedEeprom ? bufferedEepromNotice.text : ""
+                    Accessible.description: player.cardFormatRisk ? cardFormatWarningLabel.text
+                        : window.player.bufferedEeprom ? bufferedEepromNotice.text : ""
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.space
                     visible: player.phase === PlayerModel.Paused
                     enabled: visible && !window.busy
                     primary: true
-                    text: qsTr("Resume game")
-                    onClicked: player.resume()
+                    text: player.cardFormatRisk ? qsTr("Review card warning…") : qsTr("Resume game")
+                    onClicked: {
+                        if (player.cardFormatRisk) {
+                            cardFormatConfirmationGuard.start()
+                            cardFormatDialog.open()
+                        } else {
+                            player.resume()
+                        }
+                    }
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -1522,7 +1636,7 @@ ApplicationWindow {
                 Label {
                     visible: player.controllerPauseAvailable
                     Layout.fillWidth: true
-                    text: resumeButton.visible
+                    text: resumeButton.visible && !player.cardFormatRisk
                         ? qsTr("D-pad to move · Bottom face button to select · Back to resume")
                         : qsTr("D-pad to move · Bottom face button to select")
                     color: Theme.secondary
