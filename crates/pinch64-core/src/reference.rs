@@ -688,6 +688,9 @@ impl Machine {
             })
         };
         let mut dma = false;
+        if let Some(dp) = &mut self.dp {
+            dp.advance(time);
+        }
         if let Some(si) = self.cartridge_si.as_mut().filter(|si| si.due(time)) {
             dma |= si.rdram_span().is_some();
             si.advance(time, &mut self.ram, self.hidden_rdram.as_mut(), layout());
@@ -751,8 +754,8 @@ impl Machine {
         self.scheduled_device_interrupts = None;
     }
 
-    /// The earliest tick at which SI, AI, VI or PI can be due while no CPU
-    /// access reprograms them. M1 direct-load devices are always advanced.
+    /// The earliest tick at which SI, AI, VI, DP or PI can be due while no CPU
+    /// or RSP access reprograms them. M1 direct-load devices are always advanced.
     fn next_device_deadline(&mut self) -> u64 {
         let video = self.vi.as_ref().map(crate::vi::Vi::next_service_tick);
         self.device_deadline_with_vi(video)
@@ -776,6 +779,7 @@ impl Machine {
             return 0;
         }
         [
+            self.dp.as_ref().and_then(crate::dp::Dpc::next_due),
             self.cartridge_si.as_ref().and_then(Si::next_due),
             self.cartridge_ai.as_mut().and_then(Ai::next_due),
             video,
@@ -1236,13 +1240,14 @@ impl Machine {
             let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
             self.cpu.time = time;
             self.advance_tick(time, true);
-            // RSP issue is the only source of a new IRQ inside this window.
-            // Return before another CPU instruction when it asserts one or
-            // submits RDP work requiring host publication.
+            // RSP issue can assert an IRQ or schedule an earlier DP edge,
+            // even when the renderer needs no immediate publication. End
+            // this window before projecting past a newly scheduled device.
             match self.advance_rsp_clock() {
                 Err(exit) => return (elapsed, Some(exit)),
                 Ok(true)
-                    if self.rdp_output_pending()
+                    if self.device_deadline < limit
+                        || self.rdp_output_pending()
                         || rcp_interrupt_observable && self.rcp_interrupt_requested() =>
                 {
                     return (elapsed, None);
@@ -1347,7 +1352,7 @@ impl Machine {
         }
     }
 
-    /// Any device access that can reprogram SI, AI, VI or PI calls this, so
+    /// Any CPU access that can reprogram DP, SI, AI, VI or PI calls this, so
     /// the next tick recomputes the device deadline.
     fn reschedule_devices(&mut self) {
         self.device_deadline = 0;
@@ -1356,7 +1361,11 @@ impl Machine {
 
     /// Debug check of the device deadline: whether any skipped advance is due.
     fn any_device_due(&mut self, time: crate::GuestTime) -> bool {
-        self.cartridge_si.as_ref().is_some_and(|si| si.due(time))
+        self.dp
+            .as_ref()
+            .and_then(crate::dp::Dpc::next_due)
+            .is_some_and(|due| due <= time.ticks())
+            || self.cartridge_si.as_ref().is_some_and(|si| si.due(time))
             || self
                 .cartridge_ai
                 .as_mut()

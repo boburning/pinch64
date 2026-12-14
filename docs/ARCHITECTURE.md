@@ -3083,17 +3083,17 @@ settle what the interface page leaves open: the ignored second START, END
 under FREEZE clearing START_PENDING without setting END_PENDING, and the
 status words of a started transfer and of one finished by SYNC_FULL. XBUS
 selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
-the RI chip map. Command DMA and RDP execution take no guest time: a
-transfer completes within the store that allows it, and a SYNC_FULL raises
-MI source 5 at that boundary. This is a modeling simplification, not a
-hardware timing claim. PIPE_BUSY and START_GCLK span from the start of a
-transfer, including an empty one, to SYNC_FULL. CBUF_READY reads 1; before
-any transfer that value is extrapolated, as in ares, because the pinned
-cases show it only from a transfer's start on. TMEM_BUSY, CMD_BUSY and
-DMA_BUSY read 0 because the modeled work is finished. FREEZE defers command
-fetches, for a started transfer or a frozen extension, until it clears. The
-pinned cases observe PIPE_BUSY and START_GCLK only without FREEZE; their
-values for a frozen transfer extrapolate from that. While FREEZE holds
+the RI chip map. Command fetch runs to END in the register write that
+allows it. SYNC_FULL raises MI source 5 on completion of preceding modeled
+work, immediately if none remains. PIPE_BUSY and START_GCLK span from the
+start of a transfer, including an empty one, through SYNC_FULL completion.
+CBUF_READY reads 1. As in ares, this extrapolates to the power-on state
+because the pinned cases show the bit only from a transfer's start on.
+TMEM_BUSY, CMD_BUSY and DMA_BUSY read 0. The model does not resolve
+individual command stages.
+FREEZE defers fetches for a started transfer or frozen extension until it
+clears. PIPE_BUSY and START_GCLK during FREEZE extrapolate from the
+unfrozen observations in the pinned cases. While FREEZE holds
 unfetched commands, hardware may fetch ahead, and how far is unqualified.
 Reads there, from the CPU and from RSP `$c10`/`$c11`, report this model,
 which fetches nothing while frozen: DPC_CURRENT is the first unfetched
@@ -3129,7 +3129,8 @@ retiring its access, and the RSP samples the current shared guest time.
 DPC_PIPE_BUSY counts nominal RCP cycles with the modeled PIPE_BUSY status
 set, up to SYNC_FULL. Its clear at status bit 7 zeros the accumulated count
 while keeping the active interval. DPC_CMD_BUSY and DPC_TMEM_BUSY read zero
-in the zero-time command model. Their status clears leave the values at zero.
+because the upload-to-interrupt estimate cannot locate the activity
+intervals of those units. Their status clears leave the values at zero.
 The RSP reads these same counters through COP0 registers 13–15 at the
 shared guest time. CPU word stores to DPC_CLOCK retire without changing
 the clock origin or starting a transfer. The pinned
@@ -3137,9 +3138,51 @@ the clock origin or starting a transfer. The pinned
 writes an earlier value and accepts a 24-bit clock delta from 0 to 100.
 It uses the CPU bus. RSP COP0 writes to CLOCK remain unsupported.
 Counter state survives restore and depends only on guest time.
-Physical RDP execution
-latency and counter accuracy during unqualified fetch progress remain
-outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+Fetch latency, raster time and counter accuracy during unqualified
+fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+
+**Texture uploads and completion.** On a 16-bit Set Texture Image,
+LoadBlock and LoadTile add guest CPU clocks to the later of the issue tick
+and the last upload deadline. The CPU samples before retirement, the RSP at
+its shared tick. LoadBlock has one row of integral S coordinates. LoadTile
+uses the integral parts of the S and T endpoints. Each span is inclusive.
+Skip the timing estimate for reversed extents, transfers larger than TMEM
+after row padding, other image sizes and TLUTs. Command framing, renderer
+work and memory effects still apply.
+
+For a row of `w` doublewords (four texels per word, rounded up) and `h`
+rows, use `32 + 5*w*h + 9*(h-1) + 27*extra` ticks. Here `extra` counts the
+additional 64-byte blocks when each row starts a separate transfer,
+`h*ceil(w/8) - ceil(w*h/8)`. This estimates the incremental time to raw
+MI.DP over a matched no-load list.
+
+- [Accu64 #1128](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#nonzero-dxt-texture-load-timing)
+  measured 16 RGBA16 LoadBlocks at 128 and 2048 bytes. The contrast gives
+  about five CPU clocks per doubleword. At that rate the joint intervals
+  allow 11–20 whole Count per upload for setup. Use the rounded midpoint
+  of 16 Count. The [aligned 4 KiB holdout](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#width-one-4-kib-loadblock-holdout)
+  tests the longer transfer independently.
+- [Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
+  describes row padding and separate transfers. The [N64Research hardware runs](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L406-L413)
+  give a median 1,108 and 1,107 extra Count for eight 32×32 and 64×32 tiles
+  over equal blocks with VI off, about nine ticks per extra row. At 8×8,
+  900 extra Count gives 225 ticks per upload. After seven extra rows,
+  the six additional 64-byte transfers account for 27 ticks each. The
+  [N64Research model](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/0002-n64-model-RDP-execution-time-so-frame-pacing-matches.patch#L1258-L1275)
+  also accounts for 64-byte blocks. Pinch64 uses a nominal aligned cost.
+  Actual address alignment, source stride, page crossings, concurrent
+  traffic, format-specific anomalies and active FREEZE stalls remain
+  unqualified. FREEZE still holds fetch only.
+
+A SYNC_FULL records the work through that command. Later commands cannot
+postpone its interrupt. Equal deadlines share one edge, and ClearDP only
+acknowledges the asserted source. A later transfer or partial command keeps
+the pipe active when an earlier sync completes. The shared device deadline
+bounds CPU execution, stalls and idle advances. An RSP submission can bring
+it forward during an idle window. The DPC budgets up to 2^20 distinct
+future edges, enough for alternating load and sync doublewords throughout
+the 24-bit command address space. A write exceeding this host budget or
+representable guest time stops as unsupported before any transfer effect.
 
 A command whose remaining doublewords lie beyond DPC_END waits for a later
 transfer.
@@ -3148,7 +3191,7 @@ Framed commands, with opcode lengths from [RDP commands rev.
 go to a host capture drained by `Machine::take_rdp_commands`. The capture
 never stalls the guest. Past 2^20 doublewords between drains it records
 `incomplete` and drops later commands. Draining changes neither guest state
-nor the fingerprint. In the zero-time model a command that reads or writes
+nor the fingerprint. A command that reads or writes
 RDRAM (triangles, texture and fill rectangles, TLUT, block and tile loads)
 has its effect within the submitting store, so all later observers see that
 output. Without a renderer, the default, a store whose
@@ -3249,10 +3292,11 @@ above publishes before such a submission is accepted. The renderer worker
 can submit several complete passes together under its existing queue
 limits. Field and checkpoint observers see the published bytes in the same
 order as under immediate publication.
-DP interrupts and DPC status already behave as complete at the store, so
-deferral changes no register or interrupt timing. A deferred batch is not a
-restore point: session snapshots, restoration records, manual RSP runs and
-test writes refuse it. State digests taken while output is deferred are
+The guest submission tick and outstanding upload work determine DPC
+status and interrupts independently of publication. Deferral changes
+neither register timing nor interrupt delivery. Session snapshots,
+restoration records, manual RSP runs and test writes refuse a deferred
+batch. State digests taken while output is deferred are
 comparable only with each other.
 A renderer failure surfaces at the batch's publication rather than at the
 submission, so the host halts after any audio, IS-Viewer text or save writes
@@ -3382,8 +3426,9 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, owed CPU stall ticks, SP DMA
 cursor, progress and queued state, the DPC registers, partial command,
-host command capture, RDP output mode and submission stage, RDP state record
-and TMEM, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
+outstanding texture service and ordered SYNC_FULL deadlines, host command
+capture, RDP output mode and submission stage, RDP state record and TMEM,
+hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
 or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v55`
 plus a zero byte. After the Count offset, insert the divider origin
@@ -3464,15 +3509,21 @@ chain order, and RAM is 8 MiB.
 If the DPC differs from reset or uses `RdpOutput::Host`, `DPCS` and a zero
 byte precede DPC_START, DPC_END, DPC_CURRENT and the running transfer's end
 (BE u32 each). A flags byte follows with START_PENDING, END_PENDING, XBUS,
-FREEZE, PIPE_BUSY and the DP interrupt in bits 0–5, host output in bit 6
-and FLUSH in bit 7.
-An output-stage byte follows: 0 idle, 1 awaiting the host after a CPU store,
-2 applied with the store's tick still to finish, or 3 awaiting the host after
-an RSP move. Then the partial command's word count (one
-byte) and its words (BE u32) follow. The host command capture is excluded.
+FREEZE, a pipe opened since the last framed SYNC_FULL and the DP
+interrupt in bits 0–5, host output in bit 6 and FLUSH in bit 7.
+The output-stage byte is 0 when idle, 1 awaiting the host after a CPU
+store, 2 applied with the store's tick still to finish, 3 awaiting the host
+after an RSP move, or 4 during deferral. Then the partial command's word
+count (one byte) and its words (BE u32) follow. The host command capture
+is excluded.
 When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
+For outstanding texture work, `DPLD` and a zero byte precede the upload
+deadline (BE u64), the number of future sync edges (BE u32), and each
+absolute deadline in order (BE u64). The decoder checks the budget, order
+and interval. A CPU store awaiting publication or its tick tail can still
+owe an edge at the current tick. PIPE_BUSY includes any pending sync.
 When any RDP state command has been framed, `RDPS` and a zero byte precede
 the BE u32 mask of recorded slots and each recorded command doubleword
 (BE u64) in slot order. When TMEM is not all zero, `TMEM` and a zero byte

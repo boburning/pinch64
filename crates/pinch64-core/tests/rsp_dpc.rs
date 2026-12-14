@@ -207,7 +207,7 @@ fn the_rsp_reads_status_and_current_while_freeze_holds_an_xbus_command() {
 fn rsp_activity_counters_sample_the_shared_pipeline_interval() {
     // Submit a non-sync command, then let the CPU retire the three loader
     // instructions after CLR_HALT. Three CPU ticks span exactly two RCP
-    // ticks at either phase. Command fetch and TMEM work take zero time.
+    // ticks at either phase. No texture upload is submitted here.
     for (register, expected) in [(13, 0), (14, 2), (15, 0)] {
         let (mut code, submitted) = xbus_submission(&[SET_FILL_COLOR]);
         code.truncate(submitted);

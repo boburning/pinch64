@@ -216,6 +216,10 @@ impl SnapshotState<Box<[u8]>> {
             || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
             || !crate::cpu_stall::IndexWriteback::valid(self.index_writeback, self.cpu_stall)
             || self
+                .dp
+                .as_ref()
+                .is_some_and(|dp| !dp.valid_completion(self.cpu.time.ticks()))
+            || self
                 .vi
                 .as_ref()
                 .is_some_and(|vi| !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some()))

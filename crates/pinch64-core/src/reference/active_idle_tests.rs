@@ -628,3 +628,60 @@ fn stalled_cpu_carries_local_rsp_stops_and_faults_like_stepped_ticks() {
         }
     }
 }
+
+#[test]
+fn rsp_upload_shortens_an_already_admitted_idle_window() {
+    // Like the draw case the 16th RSP clock, tick 54, writes DPC_END.
+    // The busy RSP continues running local instructions while the guest
+    // waits for DP. No publication boundary ends this idle window for us.
+    let mut microcode = vec![0; 10];
+    microcode.extend([
+        0x2401_0002,
+        0x4081_5800, // SET_XBUS
+        0x4080_4000, // START 0
+        0x2401_0020,
+        0x4081_4800, // END 32
+        IDLE_BRANCH,
+        0,
+    ]);
+    let mut machine = setup(0, &microcode);
+    machine.cpu.time = GuestTime::from_ticks(30);
+    machine.dp = Some(Default::default());
+    assert!(machine.set_rdp_output(RdpOutput::Host));
+    let mi = machine.mi.get_or_insert_with(Default::default);
+    assert!(mi.write_word(PhysicalAddress(0x0430_000c), 0x800)); // unmask DP
+    machine.cop0.as_mut().unwrap().status = 0x0401;
+    let commands = [
+        [0x3d10_0000, 0x2000],
+        [0x3510_0000, 0x0700_0000],
+        [0x3300_0000, 0x0703_f400], // 128-byte RGBA16 LoadBlock
+        [0x2900_0000, 0],
+    ];
+    for (i, word) in commands.into_iter().flatten().enumerate() {
+        assert!(
+            machine
+                .rsp
+                .as_mut()
+                .unwrap()
+                .write_local_word(PhysicalAddress(0x0400_0000 + 4 * i as u32), word)
+        );
+    }
+    start_rsp(&mut machine, 0);
+    let [mut control, mut candidate] = variants(&machine.snapshot());
+    control.set_rdp_deferral(true);
+    candidate.set_rdp_deferral(true);
+    // 24 ticks through the RSP move, then 112 ticks of upload service.
+    let expected = RunReport {
+        exit: ExecutionExit::InterruptDelivered,
+        retired: 136,
+    };
+    assert_eq!(run_unbatched(&mut control, request(500)), expected);
+    assert_eq!(run(&mut candidate, 500), expected);
+    for m in [&mut control, &mut candidate] {
+        assert_eq!(m.cpu.time.ticks(), 166);
+        assert!(m.dp.as_ref().unwrap().interrupt_pending());
+        assert!(m.publish_rdp_output());
+        m.complete_rdp(&[]).unwrap();
+    }
+    assert_eq!(candidate.state_digest(), control.state_digest());
+}

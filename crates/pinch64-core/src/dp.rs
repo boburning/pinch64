@@ -19,16 +19,18 @@
 //! END_VALID stays clear, CURRENT = START), a started transfer reads CBUF_READY,
 //! PIPE_BUSY and START_GCLK, and SYNC_FULL leaves CBUF_READY alone.
 //!
-//! Timing model: command DMA and execution take no guest time. A transfer runs to
-//! its end within the register write that allows it, and a SYNC_FULL raises the MI
-//! DP interrupt at that same boundary. This is a modeling simplification, not a
-//! hardware timing claim. PIPE_BUSY and START_GCLK span from the start of a
-//! transfer, even an empty one, until SYNC_FULL. CBUF_READY reads 1. The
-//! per-command and DMA activity bits (TMEM_BUSY, CMD_BUSY, DMA_BUSY) read 0 because
-//! the modeled work has already finished. FLUSH is a status flag set and cleared by
-//! its write bits. What it does is not qualified, so it may be set or kept only
-//! while the DPC is idle (no START latched, no transfer or command unfinished,
-//! PIPE_BUSY clear), and a START or END write while it is set stops as
+//! Command fetch runs to END within the register write that allows it.
+//! SyncFull raises MI.DP at that boundary unless earlier 16-bit texture
+//! uploads still have service outstanding (see [`texture`]). PIPE_BUSY and
+//! START_GCLK span from the start of a transfer, even an empty one, until
+//! SyncFull completes. CBUF_READY reads 1. Per-command and DMA activity
+//! bits (TMEM_BUSY, CMD_BUSY, DMA_BUSY) still read 0. The upload estimate
+//! models completion only.
+//!
+//! FLUSH is a status flag set and cleared by its write bits. Its effects
+//! are unqualified, so it may be set or kept only while the DPC is idle
+//! (no START latched, no transfer or command unfinished, PIPE_BUSY clear).
+//! A START or END write while it is set stops as
 //! unsupported. While FREEZE holds an unfetched transfer, hardware may fetch ahead
 //! of execution, and how far is not qualified. Reads there report this model,
 //! which fetches nothing while frozen, except that DPC_CURRENT and DPC_STATUS
@@ -63,11 +65,11 @@
 //! capture never stalls the guest: past its host budget it is marked incomplete.
 //! Draining it does not change guest state or the state digest.
 //!
-//! RDRAM effects: in the zero-time model a command that reads or writes RDRAM
-//! (triangles, rectangles, TLUT/block/tile loads) has its effect within the
-//! submitting store. Without a host renderer ([`RdpOutput::Unavailable`], the
-//! default) a transfer that would complete such a command stops as unsupported
-//! before any effect. With [`RdpOutput::Host`] the store retires and `run`
+//! A command that reads or writes RDRAM (triangles, rectangles or
+//! TLUT/block/tile loads) has its effect within the submitting store.
+//! Without a host renderer ([`RdpOutput::Unavailable`], the default), a
+//! transfer that would complete such a command stops as unsupported before
+//! any effect. With [`RdpOutput::Host`] the store retires and `run`
 //! stops with
 //! [`ExecutionExit::RdpOutputPending`](crate::ExecutionExit::RdpOutputPending)
 //! until the host applies the RDRAM writes with
@@ -82,6 +84,8 @@
 //! keeps running until an access would observe or overwrite those pages; that
 //! access makes the output pending and retries after the host publishes. The
 //! observable order is the same as above; only the host round trip moves.
+
+mod texture;
 
 use crate::GuestTime;
 use crate::rdp_footprint::{Access, ImageRegisters, RdpFootprint};
@@ -167,11 +171,6 @@ fn framed_headers<'a>(
         offset += command_doublewords(header[0] >> 24 & 63) - std::mem::take(&mut partial_words);
         (offset <= data.len()).then_some(header)
     })
-}
-
-/// Whether framing `data` after `partial` completes a command that accesses RDRAM.
-fn completes_rdram_access(partial: &[u32], data: &[[u8; 8]]) -> bool {
-    framed_headers(partial, data).any(|[high, _]| accesses_rdram(high >> 24 & 63))
 }
 
 /// Who applies the RDRAM effects of submitted commands.
@@ -346,18 +345,21 @@ impl RdpState {
         self.framed |= 1 << slot;
     }
 
+    fn register(&self, opcode: u32) -> Option<[u32; 2]> {
+        let slot = STATE_OPCODES.iter().position(|&code| code == opcode)?;
+        (self.framed & (1 << slot) != 0).then(|| {
+            let word = self.words[slot];
+            [(word >> 32) as u32, word as u32]
+        })
+    }
+
     /// The image and scissor registers in force after the framed commands.
     fn image_registers(&self) -> ImageRegisters {
         let mut registers = ImageRegisters::default();
         let mut unused = RdpFootprint::default();
         for opcode in [0x3d, 0x3e, 0x3f, 0x2d] {
-            let slot = STATE_OPCODES
-                .iter()
-                .position(|&code| code == opcode)
-                .expect("an image or scissor state slot");
-            if self.framed & 1 << slot != 0 {
-                let word = self.words[slot];
-                registers.observe([(word >> 32) as u32, word as u32], &mut unused);
+            if let Some(header) = self.register(opcode) {
+                registers.observe(header, &mut unused);
             }
         }
         registers
@@ -440,20 +442,10 @@ pub struct RdpDrawRegisters {
 #[cfg(feature = "rdp-output-window")]
 impl RdpDrawRegisters {
     fn new(state: &RdpState) -> Self {
-        let register = |opcode| {
-            let slot = STATE_OPCODES
-                .iter()
-                .position(|&code| code == opcode)
-                .unwrap();
-            (state.framed & (1 << slot) != 0).then(|| {
-                let word = state.words[slot];
-                [(word >> 32) as u32, word as u32]
-            })
-        };
         Self {
-            color_image: register(0x3f),
-            depth_image: register(0x3e),
-            scissor: register(0x2d),
+            color_image: state.register(0x3f),
+            depth_image: state.register(0x3e),
+            scissor: state.register(0x2d),
         }
     }
 }
@@ -506,7 +498,12 @@ pub(crate) struct Dpc {
     xbus: bool,
     freeze: bool,
     flush: bool,
-    pipe_busy: bool,
+    /// A transfer has started or a word arrived since the last framed SyncFull.
+    pipe_open: bool,
+    /// End of the most recent outstanding texture upload, in CPU ticks.
+    load_through: u64,
+    /// Distinct future SyncFull deadlines in guest order.
+    syncs: std::collections::VecDeque<u64>,
     clock_origin: u32,
     pipe_origin: u32,
     pipe_accumulated: u32,
@@ -618,14 +615,18 @@ impl Dpc {
             0x08 if !unknown => Some(cursor.current),
             0x0c if !unknown => Some(self.status()),
             0x10 => Some(counter_elapsed(rcp_counter_clock(time), self.clock_origin)),
-            0x14 | 0x1c => Some(0), // Zero-time command execution and TMEM loads.
+            0x14 | 0x1c => Some(0), // No per-command or TMEM activity model.
             0x18 => Some(self.pipe_counter(rcp_counter_clock(time))),
             _ => None,
         }
     }
 
+    fn pipe_busy(&self) -> bool {
+        self.pipe_open || !self.syncs.is_empty()
+    }
+
     fn pipe_counter(&self, now: u32) -> u32 {
-        let active = if self.pipe_busy {
+        let active = if self.pipe_busy() {
             counter_elapsed(now, self.pipe_origin)
         } else {
             0
@@ -638,8 +639,8 @@ impl Dpc {
         u32::from(self.xbus)
             | u32::from(self.freeze) << 1
             | u32::from(self.flush) << 2
-            | u32::from(self.pipe_busy) << 3 // START_GCLK
-            | u32::from(self.pipe_busy) << 5
+            | u32::from(self.pipe_busy()) << 3 // START_GCLK
+            | u32::from(self.pipe_busy()) << 5
             | CBUF_READY
             | u32::from(self.cursor.end_pending) << 9
             | u32::from(self.cursor.start_pending) << 10
@@ -749,7 +750,7 @@ impl Dpc {
             && (register != 0x0c
                 || before.start_pending
                 || before.current < before.run_end
-                || self.pipe_busy)
+                || self.pipe_busy())
         {
             return false;
         }
@@ -780,7 +781,10 @@ impl Dpc {
             return false;
         }
         let starts = self.cursor.start_pending && !cursor.start_pending;
-        let rdram_access = completes_rdram_access(&self.partial, &data);
+        let Some(plan) = self.plan(&data, time) else {
+            return false;
+        };
+        let rdram_access = plan.rdram_access;
         if rdram_access && self.output == RdpOutput::Unavailable {
             return false;
         }
@@ -871,7 +875,7 @@ impl Dpc {
                 .push(self.capture.commands.len());
         }
         let now = rcp_counter_clock(time);
-        let pipe_before = self.pipe_busy;
+        let pipe_before = self.pipe_busy();
         let pipe_total = self.pipe_counter(now);
         let clear_pipe_counter = register == 0x0c && value & CLEAR_PIPE_COUNTER != 0;
         if register == 0x0c && value & CLEAR_CLOCK != 0 {
@@ -879,18 +883,21 @@ impl Dpc {
         }
         // PIPE_BUSY becomes 1 as soon as a transfer starts, including an empty one.
         if starts {
-            self.pipe_busy = true;
+            self.pipe_open = true;
         }
         self.cursor = cursor;
         self.xbus = xbus;
         self.freeze = freeze;
         self.flush = flush;
+        self.load_through = plan.through;
+        self.syncs.extend(plan.syncs);
+        self.interrupt |= plan.interrupt;
         for bytes in data {
             self.receive(bytes);
         }
-        if pipe_before != self.pipe_busy || clear_pipe_counter {
+        if pipe_before != self.pipe_busy() || clear_pipe_counter {
             self.pipe_accumulated = if clear_pipe_counter { 0 } else { pipe_total };
-            self.pipe_origin = if self.pipe_busy { now } else { 0 };
+            self.pipe_origin = if self.pipe_busy() { now } else { 0 };
         }
         true
     }
@@ -938,7 +945,7 @@ impl Dpc {
     }
 
     fn receive(&mut self, bytes: [u8; 8]) {
-        self.pipe_busy = true;
+        self.pipe_open = true;
         let [high, low] = [0, 4]
             .map(|at| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]));
         self.partial.extend([high, low]);
@@ -950,8 +957,7 @@ impl Dpc {
         let command = std::mem::take(&mut self.partial).into_boxed_slice();
         self.state.record(&command);
         if opcode == SYNC_FULL {
-            self.pipe_busy = false;
-            self.interrupt = true;
+            self.pipe_open = false;
         }
         if !self.capture.incomplete
             && self.captured_doublewords + doublewords <= CAPTURE_DOUBLEWORDS
@@ -1062,7 +1068,12 @@ impl Dpc {
         let host = self.output == RdpOutput::Host;
         let counters = [self.clock_origin, self.pipe_origin, self.pipe_accumulated];
         if *c == Cursor::default()
-            && !(self.xbus || self.freeze || self.flush || self.pipe_busy || self.interrupt || host)
+            && !(self.xbus
+                || self.freeze
+                || self.flush
+                || self.pipe_busy()
+                || self.interrupt
+                || host)
             && self.partial.is_empty()
             && self.stage == OutputStage::Idle
             && counters == [0; 3]
@@ -1079,7 +1090,7 @@ impl Dpc {
             c.end_pending,
             self.xbus,
             self.freeze,
-            self.pipe_busy,
+            self.pipe_open,
             self.interrupt,
             host,
             self.flush,
@@ -1105,6 +1116,14 @@ impl Dpc {
                 hash.update(count.to_be_bytes());
             }
         }
+        if self.load_through != 0 {
+            hash.update(b"DPLD\0");
+            hash.update(self.load_through.to_be_bytes());
+            hash.update((self.syncs.len() as u32).to_be_bytes());
+            for due in &self.syncs {
+                hash.update(due.to_be_bytes());
+            }
+        }
         self.state.hash(hash);
     }
 }
@@ -1124,7 +1143,7 @@ impl crate::Machine {
             return false;
         };
         let at_reset = dp.cursor == Cursor::default()
-            && !(dp.xbus || dp.freeze || dp.flush || dp.pipe_busy || dp.interrupt)
+            && !(dp.xbus || dp.freeze || dp.flush || dp.pipe_busy() || dp.interrupt)
             && dp.stage == OutputStage::Idle
             && dp.partial.is_empty()
             && dp.capture == RdpCapture::default()
@@ -1361,6 +1380,7 @@ impl crate::Machine {
             rsp,
             DpcBus {
                 dp: self.dp.as_mut(),
+                device_deadline: &mut self.device_deadline,
                 ram: &self.ram,
                 ri: self.ri.as_ref(),
                 time: self.cpu.time,
@@ -1487,6 +1507,7 @@ impl DeviceDma<'_> {
 /// The machine-owned DPC as the RSP reaches it, with RDRAM for command fetches.
 pub(crate) struct DpcBus<'a> {
     dp: Option<&'a mut Dpc>,
+    device_deadline: &'a mut u64,
     ram: &'a [u8],
     ri: Option<&'a crate::ri::RdramInterface>,
     time: GuestTime,
@@ -1525,14 +1546,18 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
         };
         let fetch =
             |address: u32, xbus: bool| fetch_doubleword(address, xbus, Some(dmem), ram, layout);
-        dp.write(
+        let accepted = dp.write(
             register,
             value,
             self.time,
             fetch,
             Submitter::Rsp,
             deferral.as_ref(),
-        )
+        );
+        if accepted && let Some(due) = dp.next_due() {
+            *self.device_deadline = (*self.device_deadline).min(due);
+        }
+        accepted
     }
 
     fn refuse_dma(&mut self, span: DmaSpan) -> bool {
