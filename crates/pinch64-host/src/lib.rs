@@ -295,6 +295,30 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes).into())
 }
 
+/// Fingerprint the four effective controller inputs submitted to each
+/// cartridge request. This records host delivery, not guest Joybus polls.
+#[derive(Clone, Default)]
+pub struct InputDigest(Sha256);
+
+impl InputDigest {
+    /// In port order, hash presence followed by the four controller bytes.
+    /// A missing controller contributes five zero bytes.
+    pub fn record(&mut self, ports: &[Option<ControllerState>; 4]) {
+        let mut request = [0; 20];
+        for (bytes, port) in request.as_chunks_mut::<5>().0.iter_mut().zip(ports) {
+            if let Some(state) = port {
+                let [hi, lo] = state.buttons.to_be_bytes();
+                *bytes = [1, hi, lo, state.x as u8, state.y as u8];
+            }
+        }
+        self.0.update(request);
+    }
+
+    pub fn finish(self) -> [u8; 32] {
+        self.0.finalize().into()
+    }
+}
+
 fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

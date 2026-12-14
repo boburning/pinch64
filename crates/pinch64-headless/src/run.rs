@@ -17,7 +17,9 @@ use crate::result::{hex32, hex64, lower_hex, stop_reason};
 use crate::{Format, StartupStage};
 use pinch64_core::{AiActivity, ControllerState, PhysicalAddress};
 use pinch64_host::script::{Script, Start};
-use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
+use pinch64_host::{
+    CartridgeField, CartridgeSession, Halt, InputDigest, LaunchHardware, sha256_hex,
+};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -90,6 +92,8 @@ pub struct RunOptions<'a> {
     pub until_output: Option<&'a str>,
     /// A per-field controller script for ports 1–4, in the desktop's format.
     pub input: Option<&'a Path>,
+    /// Report the controller states supplied to the requests that run.
+    pub input_digest: bool,
     /// A raw SD card image for an attached SummerCart64 board.
     pub sd_card: Option<&'a Path>,
     /// A new file for the SD card image with the guest's writes applied.
@@ -444,6 +448,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut output = crate::viewer::Transcript::default();
     let mut found_output = false;
     let mut memory_sample = None;
+    let mut input_digest = options.input_digest.then(InputDigest::default);
     // Every captured frame of the run, in order, for the whole-run digest.
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
@@ -456,6 +461,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             || [Some(ControllerState::default()), None, None, None],
             |script| script.ports_at(u64::from(index)),
         );
+        if let Some(digest) = &mut input_digest {
+            digest.record(&ports);
+        }
         let mut exceptions = Exceptions::default();
         let mut record = |registers| {
             exceptions.count += 1;
@@ -581,6 +589,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             (range, bytes.map(sha256_hex))
         })
         .collect();
+    let input_sha256 = input_digest.map(|digest| lower_hex(&digest.finish()));
     let mut problems = Vec::new();
     #[cfg(feature = "native-cpu")]
     if options.require_native_retirement {
@@ -683,6 +692,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
+            if let Some(sha256) = input_sha256 {
+                println!("Input SHA-256 {sha256}");
+            }
             match &device {
                 Some(device) => println!("Renderer paraLLEl-RDP: {device}"),
                 None => println!("Renderer none"),
@@ -883,6 +895,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "state_digest": state_digest,
                 "expansion_pak": options.hardware.expansion_pak,
             });
+            if let Some(sha256) = input_sha256 {
+                json["input_sha256"] = sha256.into();
+            }
             if paks.iter().any(Option::is_some) {
                 json["paks"] = serde_json::json!(paks);
             }
