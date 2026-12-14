@@ -25,6 +25,17 @@ fn boot_indexed_stream(warm_middle_lookup: bool) -> Machine {
     machine
 }
 
+fn boot_buffered_indexed_stream() -> Machine {
+    let mut machine = boot_indexed_stream(true);
+    machine.cpu.gpr[3] = cached_address(SOURCE).0;
+    machine.cpu.gpr[4] = cached_address(DESTINATION).0 | 0x2000_0000;
+    let now = machine.cpu.time.ticks();
+    for tick in now - 4..now {
+        assert_eq!(machine.store_buffer.post(tick, 8), 0);
+    }
+    machine
+}
+
 fn boot_with_advance(warm_middle_lookup: bool, advance: u32) -> Machine {
     let mut machine = boot_payload_at(
         &[
@@ -147,11 +158,8 @@ fn native_indexed_stream_commits_uncached_stores_on_both_branch_outcomes() {
 
 #[test]
 fn native_indexed_stream_pays_only_interior_buffer_waits_before_exit() {
-    let mut machine = boot_indexed_stream(true);
-    // Revisit all three warmed lookups with a dirty cached alias at the
-    // first destination. Give that line a different value from the SH.
-    machine.cpu.gpr[3] = cached_address(SOURCE).0;
-    machine.cpu.gpr[4] = cached_address(DESTINATION).0 | 0x2000_0000;
+    let mut machine = boot_buffered_indexed_stream();
+    // Give the dirty cached alias a different value from the first SH.
     let dst = PhysicalAddress(DESTINATION);
     machine
         .dcache
@@ -161,23 +169,78 @@ fn native_indexed_stream_pays_only_interior_buffer_waits_before_exit() {
         .unwrap()
         .write(dst, &[0x12, 0x34]);
     let now = machine.cpu.time.ticks();
-    for tick in now - 4..now {
-        assert_eq!(machine.store_buffer.post(tick, 8), 0);
-    }
+    let request = RunRequest {
+        event_at: Some(GuestTime::from_ticks(now + 32)),
+        ..budget(24)
+    };
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
     assert_eq!(
-        machine.try_native_loop(&budget(24), 0, BACKEDGE, &mut native),
+        machine.try_native_loop(&request, 0, BACKEDGE, &mut native),
         Some(24)
     );
-    assert_eq!(reference.run_integer_ir(budget(24)).run.retired, 24);
+    assert_eq!(
+        reference.run_integer_ir(request).run,
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 24,
+        }
+    );
     // At +7, +15, +30 the oldest SD has 14, 34, 40 half clocks
     // left. Outside the 21-half-clock overlap that costs 0, 7, 10.
     assert_eq!(machine.cpu.time.ticks(), now + 31);
     assert_eq!(machine.cpu_stall.unwrap().pending, 10);
-    assert_eq!(native.stats().halfword_writes, 3);
+    let stats = native.stats();
+    assert_eq!(
+        (stats.iterations, stats.retired, stats.halfword_writes),
+        (3, 24, 3)
+    );
+    assert_eq!(machine.observe_cpu().pc, END);
     assert_eq!(machine.observe_bytes(dst, 2), Some(&[0x56, 0x78][..]));
     check_dirty_cache_bytes(&mut machine, DESTINATION, &[0x12, 0x34]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_indexed_stream_leaves_buffer_wait_pending_at_event_bound() {
+    let mut machine = boot_buffered_indexed_stream();
+    let now = machine.cpu.time.ticks();
+    let at = GuestTime::from_ticks(now + 25);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(24)
+    };
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+
+    // The third round needs eight retirements and the seven clocks
+    // still owed by the second SH.
+    assert_eq!(
+        machine.try_native_loop(&request, 0, BACKEDGE, &mut native),
+        Some(16)
+    );
+    assert_eq!(reference.run_integer_ir(budget(16)).run.retired, 16);
+    let stats = native.stats();
+    assert_eq!(
+        (stats.iterations, stats.retired, stats.halfword_writes),
+        (2, 16, 2)
+    );
+    assert_eq!(machine.cpu.time.ticks(), now + 16);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 7);
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    assert_eq!(machine.observe_cpu().delay_slot, None);
+    let last = PhysicalAddress(LAST_DESTINATION);
+    assert_eq!(machine.observe_bytes(last, 2), Some(&[0x55, 0x55][..]));
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let event = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 2,
+    };
+    assert_eq!(machine.run_native(request, &mut native), event);
+    assert_eq!(reference.run_integer_ir(request).run, event);
+    assert_eq!(machine.cpu.time, at);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
