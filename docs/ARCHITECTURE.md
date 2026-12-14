@@ -2033,7 +2033,8 @@ retires owes stall ticks for its accesses:
 | Explicit instruction-cache Fill (CACHE 0x14) | 44 |
 | Data-cache line fill on a load or store miss | 44 |
 | Writing back the dirty line that a data-cache fill replaces | 44 |
-| Dirty D-cache hit write-back (CACHE 0x15 or 0x19) | 44 |
+| Dirty D-cache Hit Writeback (CACHE 0x19) | 44 |
+| D-cache Hit Writeback Invalidate (CACHE 0x15) | 6 on a hit, plus 4 if dirty |
 | D-cache Index Load Tag (CACHE 0x05) | 5 |
 | I-cache Index Invalidate (CACHE 0x00) | 5 |
 | D-cache Index Writeback Invalidate (CACHE 0x01) | 6, plus 4 for a valid dirty line |
@@ -2062,6 +2063,23 @@ differs. The existing memory effect remains on issue. This models
 uncontended cost only. With all 512 lines dirty it predicts 3,585–3,586
 Count against 5,419–5,458 measured. Burst spacing, write buffer pressure
 and the visibility edge for concurrent DMA remain unqualified.
+
+For Hit Writeback Invalidate D, [Accu64 #1418–1420](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L99-L183)
+compared [two resident lines](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/dcache_hit_vi_work.inc#L164-L206)
+against a control with NOPs in both CACHE slots. Two clean hits added
+six Count in either opening phase. Each dirty line added two more
+Count in either position. At two clocks per Count, each hit therefore
+uses the same six extra clocks as the indexed operation and four more
+if dirty. Replacing the following NOP with SYNC left the contrast
+unchanged. A tag miss still owes no stall by assumption. These controls
+do not measure misses, dense bursts or Hit Writeback without invalidation.
+
+The comparison isolates the CACHE cost. The current MFC0 Count to OR
+dependency gives four Count for the NOP control in both phases and the
+same value to both consumers. The console distinguished opening halves
+and measured four or three Count. Two subsequent uncached stores and
+SYNC added only one or two Count on the console. The model still charges
+both uncached accesses in full. Forwarding and store overlap remain open.
 
 A cached kernel loop polling the low two PI or SI status bits can
 advance by whole taken iterations before the next event when the RSP
@@ -2114,7 +2132,8 @@ the fill ([`cpu/dcache.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48
 at CEN64's fill magnitude. The same ares
 [CACHE handler](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L220-L243)
 calls that timed write-back on dirty hits for both explicit operations.
-A clean hit, miss or invalidate alone adds no dirty write-back stall.
+Keep that estimate for Hit Writeback D only. Hit Invalidate D discards
+the line without writing it back and owes no modeled stall.
 Create Dirty Exclusive remains untimed.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),

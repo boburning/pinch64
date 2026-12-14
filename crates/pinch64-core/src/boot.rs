@@ -2006,16 +2006,73 @@ mod tests {
     }
 
     #[test]
-    fn data_cache_hit_operations_stall_only_for_a_dirty_write_back() {
+    fn data_cache_hit_writeback_invalidate_matches_paired_console_controls() {
+        // Accu64 #1418–1420 use the same Count reads and two resident
+        // lines. Subtract the NOP control at the same opening phase.
+        fn elapsed(dirty: u8, pair: [u32; 2], sync: u32, skip: u64) -> u32 {
+            let program = [
+                0, // skip this NOP to shift the opening phase
+                if dirty & 1 == 0 {
+                    0x8e20_0000
+                } else {
+                    0xae2c_0000
+                }, // lw zero / sw t4, 0(s1)
+                if dirty & 2 == 0 {
+                    0x8e40_0000
+                } else {
+                    0xae4c_0000
+                }, // lw zero / sw t4, 0(s2)
+                0xbdb4_0020, // cache Fill I, 32(t5)
+                0,
+                0,
+                0,
+                0,
+                0x4008_4800, // mfc0 t0, Count
+                0x0100_4825, // or t1, t0, zero
+                0x0109_5023, // subu t2, t0, t1
+                0,
+                pair[0],
+                pair[1],
+                sync,
+                0x400b_4800, // mfc0 t3, Count
+            ];
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            machine.cpu.pc = VirtualAddress(CACHED_CODE + 4 * skip);
+            machine.cpu.gpr[12] = 0x1234_5678;
+            machine.cpu.gpr[13] = CACHED_CODE;
+            machine.cpu.gpr[17] = CACHED_CODE + 0x000a_eaf0;
+            machine.cpu.gpr[18] = CACHED_CODE + 0x0006_2bf0;
+            let budget = program.len() as u64 - skip;
+            assert_eq!(run_probe(&mut machine, budget).retired, budget);
+            machine.cpu.gpr[11].wrapping_sub(machine.cpu.gpr[8]) as u32
+        }
+
+        // Hit Writeback Invalidate D, 0(s1) and 0(s2)
+        let pair = [0xbe35_0000, 0xbe55_0000];
+        for (mask, extra_count) in [(0, 6), (1, 8), (2, 8), (3, 10)] {
+            for skip in 0..=1 {
+                let control = elapsed(mask, [0, 0], 0, skip);
+                for sync in [0, 0x0000_000f] {
+                    assert_eq!(
+                        elapsed(mask, pair, sync, skip),
+                        control + extra_count,
+                        "mask={mask}, skip={skip}, sync={sync}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn data_cache_hit_operations_charge_by_operation_and_resident_state() {
         let original = 0x1234_5678u32;
         let dirty = 0x2345_6789u32;
         let replacement = 0x3456_789au32;
         // Each operation starts on a clean line and runs again on a dirty line.
-        // Both write-back operations owe the model's 44 PClocks on the dirty hit.
-        for (operation, refill, write_back, published, loaded) in [
-            (0xbd15_1000, 44, 44, dirty, replacement), // Hit Writeback Invalidate D
-            (0xbd19_1000, 0, 44, dirty, dirty),        // Hit Writeback D
-            (0xbd11_1000, 44, 0, original, replacement), // Hit Invalidate D
+        for (operation, clean, refill, write_back, published, loaded) in [
+            (0xbd15_1000, 6, 44, 10, dirty, replacement), // Hit Writeback Invalidate D
+            (0xbd19_1000, 0, 0, 44, dirty, dirty),        // Hit Writeback D
+            (0xbd11_1000, 0, 44, 0, original, replacement), // Hit Invalidate D
         ] {
             let program = [
                 0x8d09_1000,        // lw t1, $1000(t0): fill the line clean
@@ -2033,7 +2090,7 @@ mod tests {
             machine.ram[target.clone()].copy_from_slice(&original.to_be_bytes());
 
             assert_eq!(run_probe(&mut machine, 2).retired, 2);
-            assert_eq!(pending_stall(&machine), 0, "clean hit {operation:#x}");
+            assert_eq!(pending_stall(&machine), clean, "clean hit {operation:#x}");
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
             assert_eq!(
                 pending_stall(&machine),
@@ -2055,7 +2112,7 @@ mod tests {
             assert_eq!(machine.ram[target.clone()], published.to_be_bytes());
 
             if write_back != 0 {
-                let at = crate::GuestTime::from_ticks(retired_at + 43);
+                let at = crate::GuestTime::from_ticks(retired_at + u64::from(write_back) - 1);
                 assert_eq!(
                     machine.run(RunRequest {
                         stop_at: None,

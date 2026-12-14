@@ -224,6 +224,8 @@ impl DataCache {
         Some(unanswered)
     }
 
+    /// Return stall clocks and whether a write went unanswered. A miss
+    /// leaves the line alone and owes no stall in the current model.
     pub(crate) fn hit_operation(
         &mut self,
         address: VirtualAddress,
@@ -232,21 +234,26 @@ impl DataCache {
         invalidate: bool,
         ram: &mut Rdram<'_>,
         layout: RdramMap,
-    ) -> Option<bool> {
+    ) -> Option<(u32, bool)> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
-        let mut unanswered = false;
-        if line.matches(physical) {
-            if write_back {
-                unanswered = line.write_back(index, ram, layout)?;
-            }
-            if invalidate {
-                line.valid = false;
-            } else if write_back {
-                line.dirty = false;
-            }
+        if !line.matches(physical) {
+            return Some((0, false));
         }
-        Some(unanswered)
+        let unanswered = write_back && line.write_back(index, ram, layout)?;
+        let stall = if write_back && invalidate {
+            crate::cpu_stall::data_write_back_invalidate(line.dirty)
+        } else if write_back && line.dirty {
+            crate::cpu_stall::DATA_LINE_WRITE_BACK
+        } else {
+            0
+        };
+        if invalidate {
+            line.valid = false;
+        } else if write_back {
+            line.dirty = false;
+        }
+        Some((stall, unanswered))
     }
 
     pub(crate) fn read_indexed_tag(&self, address: VirtualAddress) -> u32 {

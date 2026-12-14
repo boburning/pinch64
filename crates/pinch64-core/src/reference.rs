@@ -2177,12 +2177,10 @@ impl Machine {
                 }
             }
             1 => {
-                let mut stall = cpu_stall::DATA_INDEX_WRITE_BACK_INVALIDATE;
+                let mut dirty = false;
                 if let Some(cache) = &mut self.dcache {
-                    if cache.dirty_at_index(address).is_some() {
-                        stall += cpu_stall::DATA_INDEX_DIRTY_SURCHARGE;
-                    }
-                    if cache
+                    dirty = cache.dirty_at_index(address).is_some();
+                    let unanswered = cache
                         .index_write_back_invalidate(
                             address,
                             physical,
@@ -2192,12 +2190,12 @@ impl Machine {
                             },
                             layout,
                         )
-                        .ok_or(unsupported)?
-                    {
+                        .ok_or(unsupported)?;
+                    if unanswered {
                         self.record_unacknowledged();
                     }
                 }
-                self.charge_stall(stall);
+                self.charge_stall(cpu_stall::data_write_back_invalidate(dirty));
             }
             4 | 5 => {
                 let tag_lo = if operation == 4 {
@@ -2277,13 +2275,11 @@ impl Machine {
             }
             _ => {
                 if let Some(cache) = &mut self.dcache {
-                    let write_back = operation != 0x11;
-                    let dirty = write_back && cache.dirty_hit(address, physical).is_some();
-                    let unanswered = cache
+                    let (stall, unanswered) = cache
                         .hit_operation(
                             address,
                             physical,
-                            write_back,
+                            operation != 0x11,
                             operation != 0x19,
                             &mut Rdram {
                                 data: &mut self.ram,
@@ -2292,9 +2288,7 @@ impl Machine {
                             layout,
                         )
                         .ok_or(unsupported)?;
-                    if dirty {
-                        self.charge_stall(cpu_stall::DATA_LINE_WRITE_BACK);
-                    }
+                    self.charge_stall(stall);
                     if unanswered {
                         self.record_unacknowledged();
                     }
