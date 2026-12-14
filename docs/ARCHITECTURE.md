@@ -2125,6 +2125,7 @@ retires owes stall ticks for its accesses:
 | Base uncached fetch, load or unbuffered store | 38 |
 | Uncached fetch from idle SP DMEM or IMEM | 29 |
 | Uncached load from idle SP DMEM or IMEM | 27, plus one for immediate integer use |
+| Uncached DPC word read | 21–22, plus one for immediate integer use |
 | Uncached LW, LWU or LWC1 from installed RDRAM without pending store service | 39 on a known row change, 31 otherwise, plus any integer load interlock |
 | Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 48 |
@@ -2158,6 +2159,22 @@ LW result to other supported reads of that port, mirrors and other
 consumers is an inference. During RSP execution or SP DMA keep the base
 uncached cost without that interlock. The probes cover idle post-loader
 access. Contention and the full IPL3 sequence remain unqualified.
+
+[Accu64 #1531](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L3036-L3062)
+measured 26–27 CPU clocks for a warm
+[DPC_CURRENT LW and dependent XORI](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/rdp_current_response_program.S#L67-L82)
+against four clocks with a register copy. START, END and STATUS share
+the 13–14 Count range. After allowing one clock for immediate use,
+21–22 extra clocks fit 14 RCP clocks with the same edge rounding as
+data refills. The shorter
+[RDO1 window](https://github.com/rcombs/Accu64/blob/187ab6bcfa9510d634246ff8f3a8b407c425f6f1/docs/qualification/rdp-texture.md#L1410-L1438)
+with a dependent OR takes 12–13 Count.
+
+Apply that nominal read service to the whole DPC word port. The exact
+phase, counter registers, mirrors and other word loads are inferred.
+Keep sampling at issue. The measurements leave the sample offset
+within LW open. Active SP DMA can extend the observed window to
+31 clocks. That contention remains unmodeled.
 
 The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
 measured 2,300 Count for a [warm loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L395-L424)
