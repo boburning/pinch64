@@ -486,7 +486,12 @@ impl Machine {
                 None => (next_pc, None),
             },
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
-            InstructionFlow::Redirect(target) => (target, None),
+            InstructionFlow::Redirect(target) => {
+                // ERET and an untaken likely branch discard the sequential
+                // instruction. Charge its clock without fetching or retiring it.
+                self.charge_stall(1);
+                (target, None)
+            }
             InstructionFlow::GeneralException {
                 code,
                 coprocessor_error,
@@ -2151,8 +2156,6 @@ impl Machine {
         };
         let slot = self.delay_slot(resume_pc, !likely, unsupported)?;
         if likely && !taken {
-            // The discarded slot costs a clock without fetching or retiring.
-            self.charge_stall(1);
             Ok(InstructionFlow::Redirect(VirtualAddress(fall_through)))
         } else {
             Ok(InstructionFlow::Delayed(slot))

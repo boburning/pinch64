@@ -2077,8 +2077,24 @@ do not establish a separate cold-fetch cost on faults.
 SYSCALL, BREAK and reserved primary opcodes 0x1c–0x1f wait four clocks.
 This extends the [0x1c measurement](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L1309-L1317)
 to its reserved block only. The [BREAK and SYSCALL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L892-L927)
-isolate entry from a full return. The latter still lacks one clock over
-the entire handler and return path, with no isolated cost for ERET.
+measure five clocks for entry including the harness clock and fifteen
+for the round trip after subtracting all call and return overhead.
+The [warm handler](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/exception_handler.rs#L93-L105)
+retires eight instructions. Four entry clocks, eight retirements, the
+MFC0 EPC to ADDI interlock and our usual extra MTC0 clock account for
+fourteen. The two NOPs already meet NEC Table 19-2’s spacing for ERET.
+The aggregate cannot independently determine both MTC0 EPC and ERET
+latency. The [alternative split](https://github.com/wScottSh/ares/blob/be631f68f16b3e0129c91077012201362f4a1c0b/ares/n64/cpu/decoder.cpp#L21-L31)
+of one and three clocks also fits the round trip.
+
+We attribute the remaining clock to discarding the sequential instruction
+after ERET, as for an untaken branch-likely. See NEC §4.2, the ERET
+description and [Ultra's pipeline model](https://github.com/jeff-strutb/ultra/commit/42a9d41091a791dc1abcb10fe58a7ac70c1d15d3).
+A successful cartridge ERET installs the target and updates COP0 at
+retirement, with one tick pending before target issue. Direct diagnostics
+keep their retirement clock. Applying this to all ERET redirects including
+ErrorEPC is an inference. Isolated latency, speculative fetch and the
+precise interrupt edge remain unqualified.
 
 On cartridge an unusable COP1 or COP2 delivers CpU without retiring.
 The first handler instruction waits four clocks. In the pinned JustFire
