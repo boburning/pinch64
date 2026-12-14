@@ -797,6 +797,14 @@ are on. Renovate is the only dependency-update bot and reads those alerts;
 Dependabot update PRs stay off. Version-controlled documents are the
 documentation home; the GitHub Wiki is disabled.
 
+The owner authorized automatic public documentation-site publication in
+[#1101](https://github.com/boburning/pinch64/issues/1101). The
+[site guide](../tools/site/README.md) owns its reviewed inputs, download-asset
+labels, scoped deployment, one-day artifact retention and recovery. This
+authorization is limited to the generated documentation site; software/package
+release publishing keeps its existing requirements. Site publication does not
+establish emulator compatibility or qualify a release.
+
 ## Continuous runner lifecycle
 
 One implementation owner may deliver consecutive PRs. Use a separate branch and

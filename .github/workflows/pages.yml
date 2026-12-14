@@ -1,0 +1,90 @@
+name: Public site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - tools/site/**
+      - docs/compatibility.json
+      - .github/workflows/pages.yml
+  release:
+    types: [published, released, prereleased, edited, unpublished, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Keep an active deployment intact. A newer pending refresh replaces an older
+# pending one and checks out current main when it starts.
+concurrency:
+  group: public-site-${{ github.event_name == 'release' && 'release-routing' || 'publish' }}
+  cancel-in-progress: false
+
+jobs:
+  refresh-release:
+    if: github.repository == 'boburning/pinch64' && github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Refresh the site from the protected default branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: gh workflow run pages.yml --ref main --repo "$REPOSITORY"
+
+  build:
+    if: >-
+      github.repository == 'boburning/pinch64' &&
+      github.event_name != 'release' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out current public sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check generation and evidence boundaries
+        run: python3 -I -B -m unittest discover -s tools/site
+      - name: Read all release pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPOSITORY/releases?per_page=100" |
+            jq -s 'if all(.[]; type == "array") then add // [] else error("Expected release arrays") end' \
+              > "$RUNNER_TEMP/public-site-releases.json"
+      - name: Generate the public site
+        shell: bash
+        run: |
+          python3 -I tools/site/build.py \
+            --releases "$RUNNER_TEMP/public-site-releases.json" \
+            --source-revision "$(git rev-parse HEAD)" \
+            --output target/public-site
+          du -sh target/public-site >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the publication artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: target/public-site
+          retention-days: 1
+          include-hidden-files: true
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the validated site
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
