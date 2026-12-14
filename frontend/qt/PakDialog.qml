@@ -82,6 +82,8 @@ Dialog {
         readonly property int installed: pakDialog.player.installedPaks[index]
         readonly property int cardNumber: pakDialog.player.cards[index]
         readonly property bool gameCard: cardNumber === PlayerModel.GameCard
+        readonly property bool canInsertGameCard: index === 0 && !empty
+            && installed === PlayerModel.NoPak && pakDialog.player.gameCardAvailable
         readonly property list<string> notes: pakDialog.player.cardNotes[index]
         property int currentNote: 0
         onNotesChanged: currentNote = 0
@@ -93,7 +95,7 @@ Dialog {
                 pakDialog.revealScrollItem(portsScroll.viewport, button)
             }
         }
-        readonly property var buttons: [nextNote, removeButton, rememberCard, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
+        readonly property var buttons: [nextNote, removeButton, rememberCard, insertGameCard, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
         Layout.fillWidth: true
         spacing: Theme.space
 
@@ -112,7 +114,7 @@ Dialog {
         Label {
             Layout.fillWidth: true
             visible: !portSection.empty && (portSection.gameCard
-                || (portSection.installed === PlayerModel.NoPak
+                || (portSection.installed === PlayerModel.NoPak && !portSection.canInsertGameCard
                     && pakDialog.player.autoPaks[portSection.index] === PlayerModel.ControllerPak))
             text: portSection.gameCard
                 ? qsTr("To use saves from a numbered card, remove this Pak and insert that card.")
@@ -190,6 +192,16 @@ Dialog {
                         ? qsTr("Saved. Choose Game setup → Clear port overrides on Home to use this choice.")
                         : qsTr("Saved for the next launch of this game."))
                 }
+            }
+            PakAction {
+                id: insertGameCard
+                objectName: "insertGameCardPort" + (port + 1)
+                port: portSection.index
+                choice: PlayerModel.ControllerPak
+                card: PlayerModel.GameCard - 1
+                visible: portSection.canInsertGameCard
+                enabled: visible && pakDialog.canChange
+                text: qsTr("Insert this game’s card")
             }
             CardAction { id: firstCard; port: portSection.index; card: 0 }
             CardAction { id: secondCard; port: portSection.index; card: 1 }

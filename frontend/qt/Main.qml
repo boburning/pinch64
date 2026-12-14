@@ -1192,6 +1192,10 @@ ApplicationWindow {
         const pak = player.installedPaks[index]
         if (pak === PlayerModel.ControllerPak)
             return qsTr("Controller %1 has a blank card. Use a dedicated card. If saving fails, see Paks to swap in a formatted card.").arg(port)
+        if (index === 0 && player.gameCardAvailable)
+            return pak === PlayerModel.RumblePak
+                ? qsTr("Follow the swap steps in Paks, then choose Insert this game’s card.")
+                : qsTr("In Paks, choose Insert this game’s card.")
         if (pak === PlayerModel.RumblePak)
             return qsTr("Follow the swap steps in Paks to use a dedicated card on controller %1.").arg(port)
         if (player.autoPaks[index] === PlayerModel.ControllerPak)

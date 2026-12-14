@@ -181,6 +181,9 @@ extern "C" fn pinch_player_change_pak(
     requested: u32,
     card: usize,
 ) -> bool {
+    if requested == player::PakChoice::Controller as u32 && card == pinch64_sdl::gamepad::PORTS {
+        return player.request(Action::ChangePak(port, player::PakChoice::GameCard, card));
+    }
     pak_choice(requested)
         .is_some_and(|choice| player.request(Action::ChangePak(port, choice, card)))
 }

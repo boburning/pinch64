@@ -129,3 +129,83 @@ fn dedicated_conflict_blocks_exit_and_invalid_guest_directory_blocks_restart() {
     assert!(matches!(launch(), Err(Problem::GameCardUnavailable)));
     assert!(!paths.data.exists());
 }
+
+#[test]
+fn changing_the_owner_blocks_dirty_publication_clean_release_and_swaps() {
+    let root = scratch("auto-owner");
+    let profile = root.0.join("profile");
+    let game = root.0.join("image.z64");
+    fs::write(&game, cartridge_bytes(0)).unwrap();
+    let paths = SavePaths::game_card(&profile, &open_image(&game));
+    let owner = paths.data.with_extension("owner");
+    let (mut session, mut progress) =
+        boot(&game, &profile, LaunchHardware::default(), AUTO).unwrap();
+    let original = *session.controller_pak().unwrap();
+    let identity = fs::read(&owner).unwrap();
+    fs::remove_file(&owner).unwrap();
+    assert_eq!(
+        progress.change_pak(&mut session, 0, PakChoice::NoPak, 0),
+        PakResult::SavePending
+    );
+    assert_eq!(
+        progress.sync_closing(&session).unwrap_err().conflicts,
+        1 << 7
+    );
+    let mut pending = original;
+    pending[0x700] ^= 1;
+    session
+        .reset_with_media(None, Some(Accessory::ControllerPak(Box::new(pending))))
+        .unwrap();
+    fs::write(&owner, b"changed").unwrap();
+    let failure = progress.sync(&session).unwrap_err();
+    assert!(failure.blocks());
+    assert_eq!(failure.conflicts, 1 << 7);
+    assert_eq!(fs::read(&paths.data).unwrap(), original);
+    assert_eq!(progress.copy_saves(&session, &root.0).unwrap(), 1);
+    fs::write(&owner, identity).unwrap();
+    progress.sync(&session).unwrap();
+    assert_eq!(fs::read(&paths.data).unwrap(), pending);
+}
+
+#[test]
+fn reinsert_only_the_original_dedicated_card_without_recreating_it() {
+    let root = scratch("auto-reinsert");
+    let profile = root.0.join("profile");
+    let game = root.0.join("image.z64");
+    fs::write(&game, cartridge_bytes(0)).unwrap();
+    let paths = SavePaths::game_card(&profile, &open_image(&game));
+    let owner = paths.data.with_extension("owner");
+    let launch = || boot(&game, &profile, LaunchHardware::default(), AUTO);
+    let (mut session, mut progress) = launch().unwrap();
+    let original = *session.controller_pak().unwrap();
+    let binding = fs::read(&owner).unwrap();
+    assert_eq!(
+        progress.change_pak(&mut session, 0, PakChoice::NoPak, 0),
+        PakResult::Removed
+    );
+    fs::remove_file(&paths.data).unwrap();
+    fs::remove_file(&owner).unwrap();
+    let mut insert = |port| progress.change_pak(&mut session, port, PakChoice::GameCard, PORTS);
+    assert_eq!(insert(0), PakResult::Unreadable);
+    assert!(!paths.data.exists());
+    assert!(!owner.exists());
+    drop(
+        Progress::boot(
+            open_image(&game),
+            &game,
+            &profile,
+            LaunchHardware::default(),
+            AUTO,
+            [None; PORTS],
+            999,
+        )
+        .unwrap(),
+    );
+    assert_eq!(insert(0), PakResult::Unreadable);
+    fs::write(&paths.data, original).unwrap();
+    fs::write(&owner, binding).unwrap();
+    assert_eq!(insert(1), PakResult::Unavailable);
+    assert_eq!(insert(0), PakResult::Inserted);
+    assert_eq!(progress.cards(), [5, 0, 0, 0]);
+    assert_eq!(*session.controller_pak().unwrap(), original);
+}

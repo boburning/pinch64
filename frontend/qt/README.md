@@ -499,9 +499,10 @@ within the profile and has one writer at a time.
 and its accessory on **Auto**, open the verified game and use Save Game.
 The player creates a formatted card for this game on first use and opens
 the same card on later launches. Pause shows **This game’s card**. It
-uses none of the four numbered slots. Reopen with Auto to reconnect it
-after removal. A saved manual assignment still takes precedence over
-the profile default.
+uses none of the four numbered slots. After removal, use **Paks → Insert
+this game’s card** on controller 1 to reconnect the original card without
+losing your temporary state. A saved manual assignment still takes
+precedence over the profile default.
 
 **Already saved on a numbered card?** Auto does not search or migrate
 those saves. Choose **Open paused… → Paks…**, remove the current Pak
@@ -516,7 +517,9 @@ Keep the profile’s `paks/<game SHA-256>.mpk` together with its matching
 records the game and the card ID. Auto stops if it cannot verify the pair,
 including after an interrupted creation, or if only previous saves remain.
 Close any other session using the card. Keep a backup of the entire folder
-before restoring a matching pair. To recover a raw card from **Copy saves**
+before restoring a matching pair. If the owner file changes during play,
+restore that original file before retrying or use **Copy saves and end**.
+To recover a raw card from **Copy saves**
 or a previous generation, import it into a free numbered slot. Choose
 **No accessory** in Game setup and open paused to insert the recovered
 card. Check the contents before letting the game write to it.
@@ -755,7 +758,7 @@ waiting for renderer recovery. It never exports device or driver name strings.
 
 When several saves need attention, the report keeps one primary
 `failure_category`. During a game, `session.save_failures` lists each
-affected file by role (`cartridge`, `cartridge_clock`, `game_card`, or
+affected file by role (`cartridge`, `cartridge_clock`, `game_card`, `game_card_owner`, or
 `card_1` through `card_4` by profile
 card number). A `conflict` means the file changed externally. A
 `storage_full` or `write_failed` result means replacement failed, while

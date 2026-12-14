@@ -193,6 +193,8 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
                 failures.insert(QStringLiteral("cartridge_clock"), reason);
             if (mask & GameCardBit)
                 failures.insert(QStringLiteral("game_card"), reason);
+            if (mask & GameCardOwnerBit)
+                failures.insert(QStringLiteral("game_card_owner"), reason);
         };
         record(m_view.conflicts, QStringLiteral("conflict"));
         record(m_view.writes.full, QStringLiteral("storage_full"));
@@ -335,6 +337,8 @@ QString PlayerModel::problem() const
             names << tr("Cartridge clock");
         if (mask & GameCardBit)
             names << tr("This game’s card");
+        if (mask & GameCardOwnerBit)
+            names << tr("This game’s card owner file");
         return names.join(tr(", "));
     };
     QStringList lines;
@@ -389,10 +393,10 @@ QString PlayerModel::clockPath() const
     return QDir(m_profile).filePath(QStringLiteral("saves/%1.rtc").arg(QString::fromLatin1(digest.toHex())));
 }
 
-QString PlayerModel::gameCardPath() const
+QString PlayerModel::gameCardPath(const QString &extension) const
 {
     const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
-    return QDir(m_profile).filePath(QStringLiteral("paks/%1.mpk").arg(QString::fromLatin1(digest.toHex())));
+    return QDir(m_profile).filePath(QStringLiteral("paks/%1.%2").arg(QString::fromLatin1(digest.toHex()), extension));
 }
 
 bool PlayerModel::clockOnly() const
@@ -433,14 +437,26 @@ QString PlayerModel::sessionProblem() const
         if (m_view.conflicts & ClockBit)
             files << clockPath();
         if (m_view.conflicts & GameCardBit)
-            files << gameCardPath();
-        if (returnFailed())
-            return tr("Progress changed outside Pinch64. Choose Copy saves and end to keep this game’s progress "
-                      "separately. To retry saving here, move these files to a safe place first.\n%1")
-                .arg(QDir::toNativeSeparators(files.join(QLatin1Char('\n'))));
-        return tr("Progress changed outside Pinch64. Your game is still open. To keep both versions, "
-                  "move the following files to a safe place, then retry saving.\n%1")
-            .arg(QDir::toNativeSeparators(files.join(QLatin1Char('\n'))));
+            files << gameCardPath(QStringLiteral("mpk"));
+
+        QStringList messages;
+        if (!files.isEmpty()) {
+            const auto paths = QDir::toNativeSeparators(files.join(QLatin1Char('\n')));
+            messages << (returnFailed()
+                ? tr("Progress changed outside Pinch64. Choose Copy saves and end to keep this game’s progress "
+                     "separately. To retry saving here, move these files to a safe place first.\n%1").arg(paths)
+                : tr("Progress changed outside Pinch64. Your game is still open. To keep both versions, "
+                     "move the following files to a safe place, then retry saving.\n%1").arg(paths));
+        }
+        if (m_view.conflicts & GameCardOwnerBit) {
+            const auto ownerPath = QDir::toNativeSeparators(gameCardPath(QStringLiteral("owner")));
+            messages << tr("This game’s card owner file changed or is missing. Restore the original owner file, then retry saving.\n%1")
+                .arg(ownerPath);
+            messages << (returnFailed()
+                ? tr("Choose Copy saves and end to keep your progress separately.")
+                : tr("To keep your progress separately, choose Retry save and end session, then Copy saves and end if saving is still blocked."));
+        }
+        return messages.join(QLatin1Char('\n'));
     }
     if (stateResult() == RecoverRenderer)
         return tr("Graphics stopped during loading. Open Game progress to recover your current game.");
@@ -884,7 +900,9 @@ QString PlayerModel::copyFeedback() const
 
 void PlayerModel::changePak(int port, PakChoice choice, int card)
 {
-    if (m_player && port >= 0 && port < 4 && card >= 0 && card < 4)
+    const bool numberedCard = card >= 0 && card < 4;
+    const bool ownCard = card == GameCard - 1 && port == 0 && choice == ControllerPak && gameCardAvailable();
+    if (m_player && port >= 0 && port < 4 && (numberedCard || ownCard))
         request(pinch_player_change_pak(m_player.get(), std::size_t(port), static_cast<std::uint32_t>(choice),
                                         std::size_t(card)));
 }
@@ -1092,6 +1110,7 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.sessionPorts != old.sessionPorts
         || m_view.sessionPaks != old.sessionPaks
         || m_view.missingSaveCard != old.missingSaveCard
+        || m_view.gameCardAvailable != old.gameCardAvailable
         || !std::equal(std::begin(m_view.autoPaks), std::end(m_view.autoPaks), std::begin(old.autoPaks))
         || !std::equal(std::begin(m_view.gamePaks), std::end(m_view.gamePaks), std::begin(old.gamePaks))
         || !std::equal(std::begin(m_view.gamePorts), std::end(m_view.gamePorts), std::begin(old.gamePorts))

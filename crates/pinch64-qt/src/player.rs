@@ -237,6 +237,7 @@ pub(crate) struct View {
     game_ports: [u32; gamepad::PORTS],
     game_paks: [u32; gamepad::PORTS],
     missing_save_card: u32,
+    game_card_available: u32,
     auto_paks: [u32; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
@@ -271,7 +272,7 @@ pub(crate) enum PakChoice {
     NoPak,
     Controller,
     Rumble,
-    /// Launch-only binding. The installed guest device is a Controller Pak.
+    /// Dedicated game binding. The installed guest device is a Controller Pak.
     GameCard,
 }
 
@@ -490,6 +491,7 @@ struct Output {
     save_board: Option<SaveBoard>,
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
+    game_card_available: bool,
     cards: [u8; gamepad::PORTS],
     space: [Option<PakSpace>; gamepad::PORTS],
     notes: [[PakNote; 16]; gamepad::PORTS],
@@ -1215,6 +1217,7 @@ impl Player {
                             .map(|mode| mode.map_or(3, |mode| mode as u32))
                     }),
                     next_card_conflict: next_card_conflict.unwrap_or_default(),
+                    game_card_available: u32::from(output.game_card_available),
                     missing_save_card: output.missing_save_card(recommendations),
                     auto_paks: automatic.map(|choice| match choice {
                         PakChoice::GameCard => PakChoice::Controller as u32,
@@ -2141,6 +2144,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);
+                        output.game_card_available = session.progress.game_card_available();
                         output.cards = session.progress.cards();
                         exchange.audio.begin_session();
                         // Publish the mounted media before the worker can run a field.
@@ -2255,6 +2259,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 let active = active.as_mut().expect("restart requires a paused game");
                 if !active.progress.can_restart(&active.session) {
                     let mut output = exchange.output.lock().unwrap();
+                    output.vulkan = VulkanDevice::attached(&active.session);
                     output.problem = Problem::GameCardUnavailable;
                     output.state_result = StateResult::RestartFailed;
                     output.pending = Pending::None;

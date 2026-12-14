@@ -49,6 +49,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePorts READ gamePorts NOTIFY statusChanged)
     Q_PROPERTY(int missingSaveCard READ missingSaveCard NOTIFY statusChanged)
+    Q_PROPERTY(bool gameCardAvailable READ gameCardAvailable NOTIFY statusChanged)
     Q_PROPERTY(QList<int> autoPaks READ autoPaks NOTIFY statusChanged)
     Q_PROPERTY(QString nextCardConflict READ nextCardConflict NOTIFY statusChanged)
     Q_PROPERTY(QList<int> gamePaks READ gamePaks NOTIFY statusChanged)
@@ -141,6 +142,7 @@ public:
     QString nextCardConflict() const;
     QList<int> gamePaks() const;
     int missingSaveCard() const { return int(m_view.missingSaveCard); }
+    bool gameCardAvailable() const { return m_view.gameCardAvailable != 0; }
     QList<int> autoPaks() const;
     quint32 sessionPaks() const { return m_view.sessionPaks; }
     quint32 sessionPorts() const { return m_view.sessionPorts; }
@@ -215,12 +217,13 @@ signals:
 private:
     QString savePath() const;
     QString clockPath() const;
-    QString gameCardPath() const;
+    QString gameCardPath(const QString &extension) const;
     bool clockOnly() const;
     QString clockNote() const;
     QString clockConflict() const;
     static constexpr std::uint32_t ClockBit = 1u << 5;
     static constexpr std::uint32_t GameCardBit = 1u << 6;
+    static constexpr std::uint32_t GameCardOwnerBit = 1u << 7;
     QString sessionProblem() const;
     enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse };
     bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused, bool buffered = false);

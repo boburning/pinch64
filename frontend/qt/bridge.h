@@ -78,8 +78,8 @@ struct PinchPakNote {
     std::uint8_t blocks; // Zero for unused or unavailable slots.
 };
 // Bit 0 identifies cartridge progress, bits 1–4 identify numbered profile
-// cards, bit 5 the cartridge clock, and bit 6 the game's own card. Only
-// cartridge clock failures never block the session.
+// cards, bit 5 the cartridge clock, bit 6 the game's own card, and bit 7
+// the file identifying that card's owner. Clock failures are non-blocking.
 struct PinchWriteStatus {
     std::uint32_t full;
     std::uint32_t unconfirmed;
@@ -121,6 +121,7 @@ struct PinchView {
     std::uint32_t gamePorts[4];
     std::uint32_t gamePaks[4];
     std::uint32_t missingSaveCard; // One-based controller number, or zero.
+    std::uint32_t gameCardAvailable; // Whether this session can reinsert its own card.
     std::uint32_t autoPaks[4]; // Controller Pak uses the game's own card.
     std::uint32_t sessionPorts;
     std::uint32_t sessionPaks;
