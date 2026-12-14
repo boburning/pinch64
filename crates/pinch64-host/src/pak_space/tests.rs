@@ -317,12 +317,33 @@ fn auto_mount_requires_a_formatted_card_with_a_nonwrapping_inverse() {
         }
         assert!(matches!(pak_space(&card), PakSpace::Formatted { .. }));
         assert_eq!(can_auto_mount_controller_pak(&card), can_mount);
+        assert_eq!(resumable_card(&card), can_mount);
     }
 
     let mut card = empty_formatted();
     card[0x101] ^= 1;
     card.copy_within(0x100..0x200, 0x200);
     assert!(!can_auto_mount_controller_pak(&card));
+}
+
+#[test]
+fn checkpoint_needs_a_stable_id_and_either_allocation_table() {
+    let mut card = empty_formatted();
+    assert!(resumable_card(&card));
+    for offset in ID_OFFSETS {
+        card[offset] ^= 1;
+        assert!(!resumable_card(&card));
+        card[offset] ^= 1;
+    }
+    for offset in [0x101, 0x201] {
+        card[offset] ^= 1;
+        assert!(resumable_card(&card));
+        assert!(!can_auto_mount_controller_pak(&card));
+        card[offset] ^= 1;
+    }
+    card[0x101] ^= 1;
+    card[0x201] ^= 1;
+    assert!(!resumable_card(&card));
 }
 
 #[test]

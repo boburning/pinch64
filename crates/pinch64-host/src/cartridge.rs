@@ -246,6 +246,12 @@ impl AutoPak {
         Self::lookup(sha256, AUTO_PAKS_V1)
     }
 
+    /// Refuse a checkpoint that could expose an automatic card to startup
+    /// formatting. This is narrower than checking a card for a fresh mount.
+    pub fn risks_format_on_restore(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+        sha256 == FREE64DOOM_V023 && !crate::pak_space::resumable_card(card)
+    }
+
     /// Check for a different note the game could mistake for its own save.
     /// This checks directory bytes alone, even in a mid-save checkpoint.
     /// Before mounting at boot, also check [crate::can_auto_mount_controller_pak].

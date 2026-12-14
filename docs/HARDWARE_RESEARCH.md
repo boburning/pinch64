@@ -109,6 +109,17 @@ route.
   The frontend can supply different bytes after loading content, so check
   again before the first run even after early serialization. The check
   cannot verify note contents. Back up saves before explicit selection.
+- **During state load.** A manual checkpoint can carry an unverified card
+  into an Auto session before startup. In the Linux libretro replay, a
+  flipped ID checksum byte or two bad allocation table checksums each
+  led to the guest clearing an existing note without input. A bad primary
+  checksum alone left the bytes unchanged. [libdragon accepts either
+  table](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/joybus/mempak.c#L606-L648)
+  and [updates the alternate copy first](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/joybus/mempak.c#L993-L1018).
+  For this revision, require the same stable one-bank ID as at boot, at
+  least one checksummed table and no conflicting save name. The ID check
+  is conservative. A valid checksum alone does not establish allocation
+  consistency or ownership.
 - **Port 1, single-player save.** The [port matches the WAD stem as a prefix](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/src/g_game.c#L1246-L1309)
   and [can delete the first matching note before writing](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/src/g_game.c#L1516-L1598).
   [Save Game replaced a FREEDOOMX note](https://github.com/boburning/pinch64/issues/36#issuecomment-7688109611)
