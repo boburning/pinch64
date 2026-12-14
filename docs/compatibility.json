@@ -459,7 +459,7 @@
           "id": "strikers-castle-match",
           "origin": "project",
           "build": "ef70fbee2fb621a510fac647b3b135fe4ce03fb5",
-          "host": "Linux x86-64 release, Xeon 8573C, llvmpipe Vulkan with one LP thread",
+          "host": "Debian 13.7 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7-2+deb13u1 llvmpipe Vulkan with one LP thread",
           "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
           "cpu": "reference",
           "rdram_mib": 4,
