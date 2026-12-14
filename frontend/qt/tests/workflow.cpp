@@ -1466,6 +1466,26 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
     const auto reopenedReport = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
     QCOMPARE(reopenedReport.value("session").toObject().value("worker_pacing").toObject(), pacing);
+    auto *reportSave = item(window, "reportSaveButton");
+    auto *reportPicker = window->findChild<QObject *>(QStringLiteral("reportPicker"));
+    QVERIFY(reportSave && reportPicker);
+    player.controllerCommand(PlayerModel::NextControl);
+    QTRY_VERIFY(visibleFocus(reportSave));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(pickerReady(window, reportPicker));
+    if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
+        QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
+    } else {
+        QVERIFY(QMetaObject::invokeMethod(reportPicker, "reject"));
+    }
+    QTRY_VERIFY(!reportPicker->property("visible").toBool());
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+    QTRY_VERIFY(visibleFocus(reportSave));
+    QCOMPARE(QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object(), reopenedReport);
+    player.controllerCommand(PlayerModel::PreviousControl);
+    QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
     player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_VERIFY(visibleFocus(diagnostics));
     QCOMPARE(player.phase(), PlayerModel::Paused);
