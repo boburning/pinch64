@@ -649,7 +649,13 @@ With `--render`, paraLLEl-RDP renders guest RDP work and scans out each field
 on the first usable Vulkan device. The report then names that device and
 gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
 (`rgb_sha256`). `--scanout` writes the last scanned-out field as a binary PPM
-whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
+whose pixel bytes are exactly those digest bytes. Use a writable directory
+and a writable destination if it exists. A failed write before replacement
+keeps the previous capture. Replacement follows an existing symlink and
+leaves other hard links on the prior frame. A directory sync error fails
+the command even if the new frame is already visible.
+
+`--memory PHYSICAL:LENGTH`
 (repeatable) adds the SHA-256 of a guest physical range after the last
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
