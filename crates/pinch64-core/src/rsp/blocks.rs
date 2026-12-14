@@ -101,7 +101,9 @@ enum Step {
     Native(usize),
     /// Vector compute, which touches only the vector unit.
     Compute(u32),
-    /// A word the interpreter runs inside the block: COP2 moves, LWC2, SWC2.
+    /// LWC2 or SWC2 using the live scalar base register and DMEM.
+    Transfer(u32),
+    /// COP2 moves through the interpreter.
     Interpreted(u32),
 }
 
@@ -202,6 +204,8 @@ impl Blocks {
                     }
                     steps.push(if super::local_vector_runs::vector_compute(word) {
                         Step::Compute(word)
+                    } else if matches!(word >> 26, 0x32 | 0x3a) {
+                        Step::Transfer(word)
                     } else {
                         Step::Interpreted(word)
                     });
@@ -577,6 +581,11 @@ impl Rsp {
                     blocks.stats.interpreted += 1;
                     let executed = self.vector.execute(*word);
                     debug_assert!(executed, "a supported vector word");
+                }
+                Step::Transfer(word) => {
+                    blocks.stats.interpreted += 1;
+                    let transferred = self.transfer_vector_memory(*word);
+                    debug_assert!(transferred, "a supported vector transfer");
                 }
                 Step::Interpreted(word) => {
                     blocks.stats.interpreted += 1;
