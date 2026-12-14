@@ -817,14 +817,16 @@ forbids unsafe code, so the callback is not used.
 
 Use the four-port example built above to generate a cartridge that
 starts one motor, then stops it through a guest write during play.
-In a POSIX shell, select the same port for the guest and the adapter.
+In a POSIX shell with no physical pads attached, select the same port
+for the guest and the adapter. Offscreen video keeps the player focused
+while you use the control terminal.
 
 ```sh
 target/release/examples/four-port-probe --rumble-port 3 > target/rumble3.z64
+SDL_VIDEO_DRIVER=offscreen SDL_RENDER_DRIVER=software SDL_AUDIO_DRIVER=dummy \
 target/release/pinch64-desktop --cartridge --port-rumble-pak 3 --control target/rumble-session target/rumble3.z64
 ```
 
-Start with no physical pads connected so the virtual pads take ports 1–3.
 In a second terminal at the repository root, run the control client.
 The second field should show only port 3 requesting vibration. N64 A +
 Start (south + Start by default) on port 1 leaves it on. The same chord
