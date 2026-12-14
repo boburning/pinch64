@@ -186,8 +186,8 @@ Updated the existing Current work sections in [#454](https://github.com/boburnin
 with covered outcomes, active claims, remaining acceptance and the next useful
 slice. All original acceptance text, historical evidence, labels and issue
 states were preserved; fresh body comparisons and readback protected concurrent
-work. Independent review caught two newly completed performance claims during
-the audit; the final #10 summary records those deliveries and directs readers
+work. Live source refreshes and independent review reconciled two newly completed
+performance claims; the final #10 summary records those deliveries and directs readers
 to subsequent handoffs. #454's pre-#577 destination finding is now historical,
 with its regression obligation retained. This applies the existing handoff
 policy; it adds no dashboard or ongoing reporting rule.
