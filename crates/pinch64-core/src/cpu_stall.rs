@@ -90,6 +90,10 @@ pub(crate) const PIF_RAM_LOAD: u32 = 2_000 - 1;
 /// One instruction-cache line fill on a fetch miss (CEN64
 /// `ICACHE_ACCESS_DELAY`, 50 - 2).
 pub(crate) const INSTRUCTION_LINE_FILL: u32 = 48;
+/// Accu64 #1524 measures 2,300 Count for a warm four-instruction
+/// loop over 511 other indices. (2 * 2,300 - 1) / 511 = 9 clocks
+/// per lap, including the four issue clocks.
+pub(crate) const INSTRUCTION_INDEX_INVALIDATE: u32 = 9 - 4;
 /// One data-cache line fill on a load or store miss (CEN64
 /// `DCACHE_ACCESS_DELAY`, 46 - 2).
 pub(crate) const DATA_LINE_FILL: u32 = 44;
