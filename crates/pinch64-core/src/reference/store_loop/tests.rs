@@ -304,6 +304,149 @@ fn cached_store_loop_finishes_a_prebranch_store_before_an_aliasing_slot() {
     assert_eq!(batch.cpu_stall.unwrap().pending, 0);
 }
 
+const BYTE_STORE_LAP: u64 = 6;
+const BYTE_STORE_EDGE: DelaySlot = DelaySlot {
+    branch_pc: VirtualAddress(LOOP.0 + 16),
+    resume_pc: LOOP,
+};
+const BYTE_SOURCE: [u8; 5] = [0x12, 0x80, 0xff, 0, 0x7e];
+
+fn warm_byte_store_loop() -> Machine {
+    let program: Vec<_> = [
+        0x9120_0000u32, // lbu zero, 0(r9) (warm the destination line)
+        0x9066_0000,    // loop: lbu r6, 0(r3)
+        0x2463_0001,    // addiu r3, r3, 1
+        0x00c2_3026,    // xor r6, r6, r2
+        0xa0e6_0000,    // sb r6, 0(r7)
+        0x1483_fffb,    // bne r4, r3, loop
+        0x24e7_0001,    // addiu r7, r7, 1
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut machine =
+        Machine::load_kernel_test_program(PhysicalAddress(0x41c), cached(0x41c), &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1;
+    machine.cpu_stall = Some(Default::default());
+    machine.ram[SOURCE as usize..][..BYTE_SOURCE.len()].copy_from_slice(&BYTE_SOURCE);
+    machine.ram[DESTINATION.0 as usize..][..32].fill(0x55);
+    machine.cpu.gpr[2] = 0x1234_0000_0000_00a5;
+    machine.cpu.gpr[3] = cached(SOURCE).0;
+    machine.cpu.gpr[4] = cached(SOURCE + 4).0;
+    machine.cpu.gpr[7] = UNCACHED_DESTINATION + 0x100;
+    machine.cpu.gpr[9] = cached(DESTINATION.0).0;
+    assert_eq!(
+        machine.run_integer_ir(budget(1 + BYTE_STORE_LAP)).run,
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 1 + BYTE_STORE_LAP,
+        }
+    );
+    assert_eq!(machine.cpu.pc, LOOP);
+    machine.cpu.gpr[3] = cached(SOURCE).0;
+    machine.store_buffer = Default::default();
+    machine
+}
+
+#[test]
+fn cached_store_loop_batches_byte_stores_that_feed_the_next_load() {
+    let mut batch = warm_byte_store_loop();
+    batch.cpu.gpr[7] = cached(SOURCE + 1).0;
+    let start = batch.cpu.time.ticks();
+    let mut candidate = copy(&batch);
+    let mut reference = copy(&batch);
+    let request = budget(4 * BYTE_STORE_LAP);
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 4 * BYTE_STORE_LAP,
+    };
+    assert_eq!(
+        batch.run_store_loop(&request, 0, BYTE_STORE_EDGE, &mut Cache::default()),
+        Some(expected.retired)
+    );
+    assert_eq!(candidate.run(request), expected);
+    assert_eq!(reference.run_integer_ir(request).run, expected);
+    assert_eq!(batch.state_digest(), reference.state_digest());
+    assert_eq!(candidate.state_digest(), reference.state_digest());
+    assert_eq!(batch.cpu.pc, VirtualAddress(LOOP.0 + 24));
+    assert_eq!(batch.cpu.gpr[3], cached(SOURCE + 4).0);
+    assert_eq!(batch.cpu.gpr[7], cached(SOURCE + 5).0);
+    assert_eq!(batch.cpu.gpr[6], 0x1234_0000_0000_0012);
+    // ADDIU separates LBU from its consumer, and BNE follows the cached SB.
+    assert_eq!(batch.cpu.time.ticks(), start + 4 * BYTE_STORE_LAP);
+    assert_eq!(batch.cpu_stall.unwrap().pending, 0);
+
+    let source = PhysicalAddress(SOURCE);
+    let cache = batch.dcache.as_ref().unwrap();
+    assert_eq!(cache.dirty_hit(cached(SOURCE), source), Some(source));
+    assert_eq!(
+        cache.hit(cached(SOURCE), source).unwrap().read::<5>(source),
+        [0x12, 0xb7, 0x12, 0xb7, 0x12]
+    );
+    assert_eq!(batch.observe_bytes(source, 5), Some(&BYTE_SOURCE[..]));
+}
+
+#[test]
+fn cached_store_loop_leaves_a_cold_byte_destination_to_ordinary_execution() {
+    let mut batch = warm_byte_store_loop();
+    let address = DESTINATION.0 + 13;
+    let cold = PhysicalAddress(DESTINATION.0 + 16);
+    batch.cpu.gpr[7] = cached(address).0;
+    let start = batch.cpu.time.ticks();
+    let mut reference = copy(&batch);
+
+    assert_eq!(
+        batch.run_store_loop(&budget(128), 0, BYTE_STORE_EDGE, &mut Cache::default()),
+        Some(3 * BYTE_STORE_LAP)
+    );
+    assert_eq!(
+        reference.run_integer_ir(budget(3 * BYTE_STORE_LAP)).run,
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 3 * BYTE_STORE_LAP,
+        }
+    );
+    assert_eq!(batch.state_digest(), reference.state_digest());
+    assert_eq!(batch.cpu.pc, LOOP);
+    assert_eq!(batch.cpu.gpr[3], cached(SOURCE + 3).0);
+    assert_eq!(batch.cpu.gpr[7], cached(cold.0).0);
+    assert_eq!(batch.cpu.gpr[6], 0x1234_0000_0000_005a);
+    assert_eq!(batch.cpu.time.ticks(), start + 3 * BYTE_STORE_LAP);
+
+    let cache = batch.dcache.as_ref().unwrap();
+    let tail = PhysicalAddress(address - 1);
+    assert_eq!(
+        cache.dirty_hit(cached(address), PhysicalAddress(address)),
+        Some(DESTINATION)
+    );
+    assert_eq!(
+        cache.hit(cached(tail.0), tail).unwrap().read::<4>(tail),
+        [0x55, 0xb7, 0x25, 0x5a]
+    );
+    assert!(cache.hit(cached(cold.0), cold).is_none());
+    assert_eq!(batch.observe_bytes(tail, 5), Some(&[0x55; 5][..]));
+
+    let finish = budget(BYTE_STORE_LAP);
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: BYTE_STORE_LAP,
+    };
+    assert_eq!(batch.run(finish), expected);
+    assert_eq!(reference.run_integer_ir(finish).run, expected);
+    assert_eq!(batch.state_digest(), reference.state_digest());
+    // The ordinary SB allocates the cold line and pays the 45-clock fill.
+    assert_eq!(batch.cpu.time.ticks(), start + 4 * BYTE_STORE_LAP + 45);
+    assert_eq!(batch.cpu.pc, VirtualAddress(LOOP.0 + 24));
+    assert_eq!(batch.cpu.gpr[7], cached(cold.0 + 1).0);
+    let cache = batch.dcache.as_ref().unwrap();
+    assert_eq!(cache.dirty_hit(cached(cold.0), cold), Some(cold));
+    assert_eq!(
+        cache.hit(cached(cold.0), cold).unwrap().read::<2>(cold),
+        [0xa5, 0x55]
+    );
+    assert_eq!(batch.observe_bytes(tail, 6), Some(&[0x55; 6][..]));
+}
+
 const DOUBLEWORD_LAP: u64 = 5;
 const DOUBLEWORD_LAPS: u64 = 7;
 const DOUBLEWORD_EDGE: DelaySlot = DelaySlot {

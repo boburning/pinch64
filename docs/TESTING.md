@@ -1262,11 +1262,10 @@ interval must stop batching and reach the exception after interrupts are
 restored. Refuse even a temporary enable beyond the entry mask, including
 when the call would otherwise restore all state.
 
-For short reference loops with an uncached halfword or doubleword
-store at the backedge, run
+For short reference loops with a store at the backedge, run
 `cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with
 single-instruction integer IR execution, including the cached load interlocks,
-the last store's outstanding wait and a dirty cached alias of the destination.
+the last uncached store's outstanding wait and a dirty cached alias of its destination.
 For LHU, check zero extension from a halfword offset and leave odd addresses
 to normal exception handling.
 A missed lookup leaves the entire new iteration to ordinary stepping.
@@ -1280,8 +1279,12 @@ and stop inside an admission wait. The store should have retired, with the
 branch still to execute. For SD, check all eight bytes in big-endian order,
 the final pointer after loop exit and resumption after the wait. A word-aligned
 but doubleword-misaligned destination must take the ordinary store exception.
-These loops write RDRAM, so they must honor the next device deadline even
-when a read-only idle loop can pass it.
+For SB immediately before the branch, require a resident KSEG0 destination.
+Check the dirty byte in the cache and unchanged backing RAM. A store miss
+must leave the entire iteration to ordinary stepping, including any register
+updates before the store. The branch after SB has no cache interlock.
+All these loops honor the next device deadline even when a read-only idle
+loop can pass it.
 
 The native diagnostic discovers short loops that already took a backward edge.
 Register-only loops can leave through a forward, non-link, non-likely branch
