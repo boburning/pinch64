@@ -130,6 +130,9 @@ enum CartridgeAction {
         /// Count synchronous guest CPU exceptions and show the first per request.
         #[arg(long)]
         cpu_exceptions: bool,
+        /// Compare stereo frame activity at AI buffer submission and playback per request.
+        #[arg(long)]
+        ai_activity: bool,
         /// After the last request, report the SHA-256 of this guest physical
         /// range, written PHYSICAL:LENGTH (hexadecimal with 0x, or decimal).
         /// RDRAM is read as devices see it: dirty CPU data-cache lines are
@@ -319,6 +322,7 @@ fn main() -> ExitCode {
                     replay_trace,
                     controller_polls,
                     cpu_exceptions,
+                    ai_activity,
                     memory,
                     until_memory,
                     vi_memory,
@@ -344,6 +348,7 @@ fn main() -> ExitCode {
                     replay_trace,
                     controller_polls,
                     cpu_exceptions,
+                    ai_activity,
                     memory: &memory,
                     until_memory: until_memory.as_ref(),
                     vi_memory,

@@ -871,6 +871,24 @@ unknown fields. Removing or changing one needs a new version. Version 2 replaced
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
 
+To investigate silence, run `pinch64 cartridge run --ai-activity --fields 600
+--format json ROM.z64`. Each request gains an `ai_activity` object (also
+shown on the text field line). `submitted_buffers` counts accepted AI_LEN
+writes, including empty entries. `submitted_frames` counts their stereo
+frames. Writes ignored by a full FIFO contribute neither.
+
+Each frame sampled by AI increments one counter. `silent_to_silent`,
+`silent_to_nonzero`, `nonzero_to_silent` and `nonzero_to_nonzero` compare
+backing RDRAM at submission with the device read at playback. Silent means
+both channels are zero. A transition can reflect later writes or a change
+in what the device reads. `unpaired_silent` and `unpaired_nonzero` cover
+frames without a mapped submission observation, including buffers pending
+at enable or restore. Queued frames keep their observations across requests.
+A request with no samples can still submit work, and a buffer submitted
+earlier can play without a new submission. The six sample counters sum to
+the request's audio frame count when capture is complete. They precede
+host resampling and cannot establish audibility or identify the writer.
+
 For homebrew that declares 4 or 16 Kbit EEPROM and assumes back-to-back
 writes, `pinch64 cartridge run --buffered-eeprom` commits an accepted block
 when the SI read reply completes. Other boards refuse this launch. The text

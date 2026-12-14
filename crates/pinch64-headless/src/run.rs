@@ -15,7 +15,7 @@ pub use objective::{MemoryObjective, parse_memory_objective};
 
 use crate::Format;
 use crate::result::{Outcome, hex32, hex64, lower_hex, stop_reason};
-use pinch64_core::{ControllerState, IsViewerOutput, PhysicalAddress};
+use pinch64_core::{AiActivity, ControllerState, IsViewerOutput, PhysicalAddress};
 use pinch64_host::script::{Script, Start};
 use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
 use sha2::{Digest, Sha256};
@@ -74,6 +74,7 @@ pub struct RunOptions<'a> {
     pub replay_trace: bool,
     pub controller_polls: bool,
     pub cpu_exceptions: bool,
+    pub ai_activity: bool,
     pub memory: &'a [MemoryRange],
     pub until_memory: Option<&'a MemoryObjective>,
     pub vi_memory: Option<u32>,
@@ -132,6 +133,7 @@ struct FieldRecord {
     #[cfg(feature = "rdp")]
     draws: Option<Box<pinch64_host::RdpDraws>>,
     audio: Option<AudioDigest>,
+    ai_activity: Option<Box<AiActivity>>,
     replay_trace: Option<String>,
 }
 
@@ -167,6 +169,9 @@ impl FieldRecord {
         }
         if let Some(polls) = &self.polls {
             record["polls"] = serde_json::json!(polls);
+        }
+        if let Some(activity) = &self.ai_activity {
+            record["ai_activity"] = serde_json::json!(activity);
         }
         if let Some(vi) = &self.vi_memory {
             record["vi_memory"] = serde_json::json!({
@@ -457,6 +462,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None
     };
 
+    if options.ai_activity {
+        session.enable_ai_activity();
+    }
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     let mut fields = Vec::new();
@@ -494,6 +502,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         #[cfg(not(feature = "native-cpu"))]
         let outcome = session.run_field_observing_exceptions(ports, observe);
+        let ai_activity = session.take_ai_activity().map(Box::new);
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
         let audio = batches.last().map(|last| {
@@ -587,6 +596,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             draws: session.take_rdp_draws().map(Box::new),
             vi_memory,
             audio,
+            ai_activity,
         });
         memory_sample = options
             .until_memory
@@ -771,6 +781,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                             .collect();
                         line += &format!(" segments {}", segments.join("+"));
                     }
+                }
+                if let Some(activity) = &field.ai_activity {
+                    line += &format!(" ai_activity {}", serde_json::json!(activity));
                 }
                 println!("{line}");
                 if let Some(trace) = &field.replay_trace {

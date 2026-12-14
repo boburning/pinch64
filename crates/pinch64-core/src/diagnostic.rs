@@ -944,6 +944,9 @@ impl Machine {
         self.pi = snapshot.pi;
         self.cartridge_si.clone_from(&snapshot.cartridge_si);
         self.cartridge_ai.clone_from(&snapshot.cartridge_ai);
+        if let Some(observer) = self.ai_observer.as_mut() {
+            observer.rebase(self.cartridge_ai.as_ref());
+        }
         self.vi.clone_from(&snapshot.vi);
         self.mi = snapshot.mi;
         self.dp.clone_from(&snapshot.dp);
