@@ -2091,9 +2091,10 @@ mod rendered {
                 CartridgeField::Field
             );
         };
-        for _ in 0..3 {
-            field(&mut session);
-        }
+        field(&mut session);
+        field(&mut session);
+        let second = session.snapshot().unwrap().to_bytes();
+        field(&mut session);
         let previous = session.frame().unwrap().clone();
         let snapshot = session.snapshot().unwrap();
         let bytes = snapshot.to_bytes();
@@ -2125,10 +2126,19 @@ mod rendered {
 
         // A write interrupted between the new header and an old, intact
         // machine of the same length must not mix two different VI fields.
-        let mut torn = session.snapshot().unwrap().to_bytes();
-        assert_eq!(torn.len(), bytes.len());
-        assert_ne!(&torn[36..40], &bytes[36..40]);
-        torn[84..].copy_from_slice(&bytes[84..]);
+        // The idle loop can stop on its branch or in its delay slot.
+        // Only the latter serializes two additional guest addresses.
+        let fourth = session.snapshot().unwrap().to_bytes();
+        let (old, new) = [(&bytes, &fourth), (&second, &bytes), (&second, &fourth)]
+            .into_iter()
+            .find(|(old, new)| old.len() == new.len())
+            .expect("two same-size checkpoints across three idle fields");
+        assert_ne!(&old[36..40], &new[36..40]);
+        assert_ne!(old.last_chunk::<4>(), new.last_chunk::<4>());
+        CartridgeSnapshot::from_bytes(old, &session).unwrap();
+        CartridgeSnapshot::from_bytes(new, &session).unwrap();
+        let mut torn = new[..84].to_vec();
+        torn.extend_from_slice(&old[84..]);
         assert_eq!(
             CartridgeSnapshot::from_bytes(&torn, &session).err(),
             Some(RestoreError::State(SnapshotError::InvalidState))

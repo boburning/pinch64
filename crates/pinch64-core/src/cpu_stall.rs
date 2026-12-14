@@ -16,8 +16,9 @@ pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 /// probes, even for read-only Random. Count has its own divider timing.
 pub(crate) const COP0_WRITE: u32 = 2 - 1;
 
-/// One extra clock for an immediate GPR dependency after MFC0/DMFC0
-/// or a cached integer load. NEC 4.6.5 places it beyond a D-cache miss.
+/// One extra clock for an immediate GPR dependency after MFC0/DMFC0,
+/// a cached integer load or an idle SP integer load. NEC 4.6.5 places
+/// it beyond a D-cache miss.
 pub(crate) const READ_INTERLOCK: u32 = 1;
 
 pub(crate) enum GprRead {
@@ -84,6 +85,12 @@ pub(crate) const INTEGER_FAULT: u32 = 6 - 1;
 /// Base uncached interlock outside buffered stores (CEN64 `MEMORY_WORD_DELAY`).
 /// An idle ROM data read can take longer under the live PI domain timing.
 pub(crate) const UNCACHED_ACCESS: u32 = 38;
+/// Accu64 #1491: 128 additional opcodes in idle SP memory cost about
+/// 1,920 Count. Include one issue tick per instruction.
+pub(crate) const SP_LOCAL_FETCH: u32 = 30 - 1;
+/// Accu64 #1492: 32 spaced LW add 432 Count over arithmetic.
+/// An immediate consumer adds a further clock in #1491.
+pub(crate) const SP_LOCAL_LOAD: u32 = 27;
 /// Settled PIF RAM word load. Accu64's warmed probes take about
 /// 1,000 Count at two CPU ticks per Count, including the issue tick.
 pub(crate) const PIF_RAM_LOAD: u32 = 2_000 - 1;

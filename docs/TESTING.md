@@ -338,6 +338,14 @@ next-event exits, unfinished transfers and restored continuation on the covered
 reference/IR/native paths. Retain the declared semantics of historical diagnostic
 fixtures and identify the scope of newer evidence.
 
+For CPU timing in SP local memory, run
+`cargo test --locked -p pinch64-core --features native-cpu --lib boot::tests::sp_clocks`.
+Compare both banks with warmed instruction lines for the load tests.
+Keep the prefill loop off the tested instruction-cache indices. Check
+the 128-opcode fetch difference, dependent and spaced load differences,
+an event before dependent use, and a DMA beat between reads. Rerun
+the cold IPL3 stops below when changing local memory timing.
+
 M3-02 can start a bounded real-native experiment on qualified semantics while
 these checks advance. Host pacing in M4-04 consumes the declared guest-time
 contract; faster host execution or a chosen presentation rate cannot qualify
