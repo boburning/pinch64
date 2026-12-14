@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compiled blocks against the interpreter on generated scalar microcode:
-//! the full hashed RSP state and each window's result must match.
+//! Compiled blocks against the interpreter on generated microcode: the full
+//! hashed RSP state and each window's result must match.
 
-use super::{Blocks, MAX_ENTRIES};
+use super::{Blocks, MAX_ENTRIES, interpreted};
 use crate::rsp::{NoLocalDpc, Rsp};
 use crate::{GuestTime, PhysicalAddress};
 use sha2::{Digest, Sha256};
@@ -55,7 +55,7 @@ fn i_type(opcode: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
 fn word(random: &mut Random, index: u32) -> u32 {
     let (rs, rt, rd) = (random.register(), random.register(), random.register());
     let small_offset = (random.below(17) as i32 - 8) as u32;
-    match random.below(40) {
+    match random.below(52) {
         0..=9 => {
             let function = random.pick(&[
                 0x00, 0x02, 0x03, 0x04, 0x06, 0x07, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
@@ -129,7 +129,42 @@ fn word(random: &mut Random, index: u32) -> u32 {
                 UNKNOWN
             }
         }
+        40..=51 => vector_word(random),
         _ => 0, // NOP
+    }
+}
+
+/// COP2 compute and moves, LWC2 and SWC2, with some refused encodings.
+fn vector_word(random: &mut Random) -> u32 {
+    let field = |random: &mut Random| random.below(32) as u32;
+    let (vt, vs, vd) = (field(random), field(random), field(random));
+    match random.below(10) {
+        0..=4 => {
+            let element = random.below(16) as u32;
+            0x4a00_0000 | element << 21 | vt << 16 | vs << 11 | vd << 6 | random.below(64) as u32
+        }
+        5 | 6 => {
+            // MFC2, CFC2, MTC2, CTC2; rarely a refused move.
+            let rs = random.pick(&[0, 2, 4, 6, 0, 2, 4, 6, 1, 5]);
+            let low = if random.below(20) == 0 { 1 } else { 0 };
+            0x4800_0000
+                | rs << 21
+                | random.register() << 16
+                | vs << 11
+                | (random.below(16) as u32) << 7
+                | low
+        }
+        _ => {
+            let opcode = random.pick(&[0x32, 0x3a]);
+            let subtype = random.below(13) as u32;
+            let base = random.pick(&[0, 1, 2, 6, 7]);
+            opcode << 26
+                | base << 21
+                | vt << 16
+                | subtype << 11
+                | (random.below(16) as u32) << 7
+                | random.below(128) as u32
+        }
     }
 }
 
@@ -158,8 +193,11 @@ fn program(random: &mut Random) -> Rsp {
     rsp.registers[6] = 4 * random.below(u64::from(PROGRAM_WORDS)) as u32;
     rsp.registers[7] = 0xff8 + random.below(16) as u32;
     rsp.registers[31] = 4 * random.below(u64::from(PROGRAM_WORDS)) as u32;
-    rsp.vector.write_scalar(1, 0, 7);
-    rsp.vector.write_scalar(2, 0, (-3_i32) as u32);
+    for vector in 0..32 {
+        for byte in (0..16).step_by(2) {
+            rsp.vector.write_scalar(vector, byte, random.next() as u32);
+        }
+    }
     rsp.enable_cpu_clock();
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
     rsp
@@ -220,7 +258,7 @@ fn enabled() -> Blocks {
 }
 
 #[test]
-fn compiled_blocks_match_the_interpreter_on_generated_scalar_microcode() {
+fn compiled_blocks_match_the_interpreter_on_generated_microcode() {
     // One cache for every program, so blocks at the same PC and pipeline
     // must also be told apart by their IMEM words.
     let mut blocks = enabled();
@@ -230,6 +268,7 @@ fn compiled_blocks_match_the_interpreter_on_generated_scalar_microcode() {
     let stats = blocks.stats();
     assert!(stats.compiled > 100, "{stats:?}");
     assert!(stats.runs > 1000, "{stats:?}");
+    assert!(stats.interpreted > 1000, "{stats:?}");
 }
 
 /// A longer run, e.g. `PINCH64_RSP_BLOCK_SEEDS=100000`.
@@ -346,4 +385,68 @@ fn entry_pipelines_share_code_compiled_on_first_fit() {
     assert_eq!((idle_clocks, waiting_clocks), (3, 5));
     let stats = blocks.stats();
     assert_eq!((stats.builds, stats.compiled, stats.runs), (2, 1, 2));
+}
+
+#[test]
+fn interpreted_words_are_exactly_those_the_interpreter_accepts() {
+    let mut words = Vec::new();
+    for rs in 0..32 {
+        for low in 0..128 {
+            // Vary the remaining fields so they cannot hide a refusal.
+            words.push(0x4800_0000 | rs << 21 | 0x0015_5500 | low);
+            words.push(0x4800_0000 | rs << 21 | 0x001f_ff80 | low);
+        }
+    }
+    for opcode in [0x32, 0x3a] {
+        for subtype in 0..32 {
+            words.push(opcode << 26 | 0x0045_0000 | subtype << 11 | 0x5a5);
+            words.push(opcode << 26 | 0x03ff_0000 | subtype << 11 | 0x7ff);
+        }
+    }
+    let rsp = Rsp::default();
+    for word in words {
+        let accepted = rsp.clone().step(word, &mut NoLocalDpc).is_ok();
+        assert_eq!(interpreted(word), accepted, "{word:#010x}");
+    }
+}
+
+#[test]
+fn vector_words_inside_a_block_feed_native_segments_and_fill_a_slot() {
+    let words = [
+        0x2401_0010, // addiu r1, r0, 16
+        0xc822_2000, // lqv v2[0], 0(r1)
+        0x4a02_08c7, // vmudh v3, v1, v2
+        0x4802_1000, // mfc2 r2, v2[0]
+        0x1c40_0002, // bgtz r2, to the target (index 7)
+        0xe822_2001, // sqv v2[0], 16(r1) in the taken slot
+        BREAK,       // skipped
+        0x0002_1821, // target: addu r3, r0, r2
+        BREAK,
+    ];
+    let mut raw = Rsp::default();
+    for (index, word) in words.into_iter().enumerate() {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(raw.write_local_word(address, word));
+    }
+    for index in 0..4 {
+        let address = PhysicalAddress(0x0400_0010 + 4 * index);
+        assert!(raw.write_local_word(address, 0x1234_0000 + index));
+    }
+    raw.enable_cpu_clock();
+    assert!(raw.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut candidate = raw.clone();
+    let mut blocks = enabled();
+    let time = GuestTime::from_ticks(30);
+    let expected = raw.run_local_clocks_mode::<false>(time, 40, &mut Blocks::interpreter());
+    assert_eq!(candidate.run_local_clocks(time, 40, &mut blocks), expected);
+    assert_eq!(digest(&candidate), digest(&raw));
+    assert_eq!(candidate.pc, 32);
+    assert_eq!(candidate.registers[2..4], [0x1234, 0x1234]);
+    assert_eq!(
+        candidate.memory.read_dmem::<16>(32),
+        raw.memory.read_dmem::<16>(16)
+    );
+    let stats = blocks.stats();
+    // LQV, VMUDH, MFC2 and SQV ran inside the one block, from PC 0.
+    assert_eq!((stats.runs, stats.interpreted), (1, 4), "{stats:?}");
 }

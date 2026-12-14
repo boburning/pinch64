@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compiles a straight-line RSP scalar block on a borrowed register file and
-//! DMEM bank. The caller decodes guest words, owns timing and control flow,
+//! Compiles straight-line RSP scalar segments, one entry each, on a
+//! borrowed register file and DMEM bank. The caller decodes guest words, owns timing and control flow,
 //! and checks that the block's words are still in IMEM. The generated code
 //! runs to completion with no callbacks, guest pointers or persistent entry
 //! points.
 
+use cranelift_codegen::Context;
 use cranelift_codegen::ir::{
     AbiParam, Block, InstBuilder, MemFlagsData, Value, condcodes::IntCC, types,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_module::Module;
+use cranelift_jit::JITModule;
+use cranelift_module::{FuncId, Module};
 
 use super::{Allocation, host_module};
 
@@ -103,14 +105,14 @@ pub enum Operation {
         width: Width,
     },
     /// Record a branch decision from the current register values.
-    /// The block result holds the last decision.
+    /// The segment's result holds its last decision.
     Decide {
         condition: Condition,
         left: u8,
         right: u8,
     },
     /// Record the current value of a register as a jump target.
-    /// The block result holds the last target.
+    /// The segment's result holds its last target.
     Target { register: u8 },
 }
 
@@ -123,165 +125,47 @@ pub struct Outcome {
 
 type Entry = unsafe extern "C" fn(*mut u32, *mut u8) -> u64;
 
+/// Straight-line segments compiled together. Each segment is one entry.
 pub struct CompiledBlock {
     _allocation: Allocation,
-    entry: Entry,
+    entries: Vec<Entry>,
     code_bytes: usize,
 }
 
 impl CompiledBlock {
-    pub fn compile(operations: &[Operation]) -> Result<Self, String> {
-        let mut reads = [false; REGISTERS];
-        let mut writes = [false; REGISTERS];
-        let mut read = |register: u8| -> Result<(), String> {
-            *reads
-                .get_mut(usize::from(register))
-                .ok_or("invalid input register")? |= register != 0;
-            Ok(())
-        };
-        for operation in operations {
-            let output = match *operation {
-                Operation::Alu {
-                    output,
-                    left,
-                    right,
-                    ..
-                } => {
-                    for operand in [left, right] {
-                        if let Operand::Register(register) = operand {
-                            read(register)?;
-                        }
-                    }
-                    output
-                }
-                Operation::Load { output, base, .. } => {
-                    read(base)?;
-                    output
-                }
-                Operation::Store { source, base, .. } => {
-                    read(source)?;
-                    read(base)?;
-                    continue;
-                }
-                Operation::Decide { left, right, .. } => {
-                    read(left)?;
-                    read(right)?;
-                    continue;
-                }
-                Operation::Target { register } => {
-                    read(register)?;
-                    continue;
-                }
-            };
-            *writes
-                .get_mut(usize::from(output))
-                .ok_or("invalid output register")? |= output != 0;
-        }
-
+    pub fn compile(segments: &[&[Operation]]) -> Result<Self, String> {
         let mut allocation = host_module()?;
         let module = allocation.0.as_mut().expect("new module");
-        let target = module.target_config();
-        let pointer_type = target.pointer_type();
         let mut context = module.make_context();
-        let mut signature = module.make_signature();
-        signature
-            .params
-            .extend([pointer_type, pointer_type].map(AbiParam::new));
-        signature.returns.push(AbiParam::new(types::I64));
-        let id = module
-            .declare_anonymous_function(&signature)
-            .map_err(|error| error.to_string())?;
-        context.func.signature = signature;
         let mut frontend = FunctionBuilderContext::new();
-        let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
-        let entry_block = builder.create_block();
-        builder.append_block_params_for_function_params(entry_block);
-        builder.switch_to_block(entry_block);
-        let [registers, dmem]: [Value; 2] = builder
-            .block_params(entry_block)
-            .try_into()
-            .expect("signature");
-        let variables: [Variable; REGISTERS] = std::array::from_fn(|index| {
-            let variable = builder.declare_var(types::I32);
-            let value = if reads[index] || writes[index] {
-                builder.ins().load(
-                    types::I32,
-                    MemFlagsData::trusted(),
-                    registers,
-                    (index * 4) as i32,
-                )
-            } else {
-                builder.ins().iconst(types::I32, 0)
-            };
-            builder.def_var(variable, value);
-            variable
-        });
-        let taken = builder.declare_var(types::I32);
-        let jump = builder.declare_var(types::I32);
-        let zero = builder.ins().iconst(types::I32, 0);
-        builder.def_var(taken, zero);
-        builder.def_var(jump, zero);
-        let mut emitter = Emitter {
-            builder,
-            variables,
-            dmem,
-        };
-        for &operation in operations {
-            match operation {
-                Operation::Decide {
-                    condition,
-                    left,
-                    right,
-                } => {
-                    let decision = emitter.decide(condition, left, right);
-                    emitter.builder.def_var(taken, decision);
-                }
-                Operation::Target { register } => {
-                    let value = emitter.register(register);
-                    emitter.builder.def_var(jump, value);
-                }
-                _ => emitter.operation(operation),
-            }
+        let mut ids = Vec::with_capacity(segments.len());
+        let mut code_bytes = 0;
+        for operations in segments {
+            let id = define(module, &mut context, &mut frontend, operations)?;
+            code_bytes += context
+                .compiled_code()
+                .expect("defined function")
+                .code_buffer()
+                .len();
+            module.clear_context(&mut context);
+            ids.push(id);
         }
-        let mut builder = emitter.builder;
-        for (index, variable) in variables.into_iter().enumerate() {
-            if writes[index] {
-                let value = builder.use_var(variable);
-                builder.ins().store(
-                    MemFlagsData::trusted(),
-                    value,
-                    registers,
-                    (index * 4) as i32,
-                );
-            }
-        }
-        let decision = builder.use_var(taken);
-        let decision = builder.ins().uextend(types::I64, decision);
-        let target_value = builder.use_var(jump);
-        let target_value = builder.ins().uextend(types::I64, target_value);
-        let target_value = builder.ins().ishl_imm_u(target_value, 32);
-        let result = builder.ins().bor(decision, target_value);
-        builder.ins().return_(&[result]);
-        builder.seal_all_blocks();
-        builder.finalize(target);
-        module
-            .define_function(id, &mut context)
-            .map_err(|error| error.to_string())?;
         module
             .finalize_definitions()
             .map_err(|error| error.to_string())?;
-        let code_bytes = context
-            .compiled_code()
-            .expect("defined function")
-            .code_buffer()
-            .len();
-        let address = module.get_finalized_function(id);
-        // SAFETY: This finalized function has exactly the Entry signature
-        // using the native platform ABI. Allocation owns it for all calls.
-        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
+        let entries = ids
+            .into_iter()
+            .map(|id| {
+                let address = module.get_finalized_function(id);
+                // SAFETY: This finalized function has exactly the Entry
+                // signature using the native platform ABI. Allocation owns it
+                // for all calls.
+                unsafe { std::mem::transmute::<*const u8, Entry>(address) }
+            })
+            .collect();
         Ok(Self {
             _allocation: allocation,
-            entry,
+            entries,
             code_bytes,
         })
     }
@@ -290,17 +174,167 @@ impl CompiledBlock {
         self.code_bytes
     }
 
-    pub fn run(&self, registers: &mut [u32; REGISTERS], dmem: &mut [u8; DMEM_BYTES]) -> Outcome {
+    /// Run one segment. Panics if `segment` is out of range.
+    pub fn run(
+        &self,
+        segment: usize,
+        registers: &mut [u32; REGISTERS],
+        dmem: &mut [u8; DMEM_BYTES],
+    ) -> Outcome {
+        let entry = self.entries[segment];
         // SAFETY: The register file and DMEM bank are disjoint and live
         // throughout the call. Register indices were validated at compile
         // time and every DMEM access masks its address within the bank.
         // The code is straight-line and cannot retain pointers or call out.
-        let result = unsafe { (self.entry)(registers.as_mut_ptr(), dmem.as_mut_ptr()) };
+        let result = unsafe { entry(registers.as_mut_ptr(), dmem.as_mut_ptr()) };
         Outcome {
             taken: result & 1 != 0,
             target: (result >> 32) as u32,
         }
     }
+}
+
+/// Declare and define one segment's function in `module`, leaving its
+/// compiled code in `context`.
+fn define(
+    module: &mut JITModule,
+    context: &mut Context,
+    frontend: &mut FunctionBuilderContext,
+    operations: &[Operation],
+) -> Result<FuncId, String> {
+    let mut reads = [false; REGISTERS];
+    let mut writes = [false; REGISTERS];
+    let mut read = |register: u8| -> Result<(), String> {
+        *reads
+            .get_mut(usize::from(register))
+            .ok_or("invalid input register")? |= register != 0;
+        Ok(())
+    };
+    for operation in operations {
+        let output = match *operation {
+            Operation::Alu {
+                output,
+                left,
+                right,
+                ..
+            } => {
+                for operand in [left, right] {
+                    if let Operand::Register(register) = operand {
+                        read(register)?;
+                    }
+                }
+                output
+            }
+            Operation::Load { output, base, .. } => {
+                read(base)?;
+                output
+            }
+            Operation::Store { source, base, .. } => {
+                read(source)?;
+                read(base)?;
+                continue;
+            }
+            Operation::Decide { left, right, .. } => {
+                read(left)?;
+                read(right)?;
+                continue;
+            }
+            Operation::Target { register } => {
+                read(register)?;
+                continue;
+            }
+        };
+        *writes
+            .get_mut(usize::from(output))
+            .ok_or("invalid output register")? |= output != 0;
+    }
+
+    let target = module.target_config();
+    let pointer_type = target.pointer_type();
+    let mut signature = module.make_signature();
+    signature
+        .params
+        .extend([pointer_type, pointer_type].map(AbiParam::new));
+    signature.returns.push(AbiParam::new(types::I64));
+    let id = module
+        .declare_anonymous_function(&signature)
+        .map_err(|error| error.to_string())?;
+    context.func.signature = signature;
+    let mut builder = FunctionBuilder::new(&mut context.func, frontend);
+    let entry_block = builder.create_block();
+    builder.append_block_params_for_function_params(entry_block);
+    builder.switch_to_block(entry_block);
+    let [registers, dmem]: [Value; 2] = builder
+        .block_params(entry_block)
+        .try_into()
+        .expect("signature");
+    let variables: [Variable; REGISTERS] = std::array::from_fn(|index| {
+        let variable = builder.declare_var(types::I32);
+        let value = if reads[index] || writes[index] {
+            builder.ins().load(
+                types::I32,
+                MemFlagsData::trusted(),
+                registers,
+                (index * 4) as i32,
+            )
+        } else {
+            builder.ins().iconst(types::I32, 0)
+        };
+        builder.def_var(variable, value);
+        variable
+    });
+    let taken = builder.declare_var(types::I32);
+    let jump = builder.declare_var(types::I32);
+    let zero = builder.ins().iconst(types::I32, 0);
+    builder.def_var(taken, zero);
+    builder.def_var(jump, zero);
+    let mut emitter = Emitter {
+        builder,
+        variables,
+        dmem,
+    };
+    for &operation in operations {
+        match operation {
+            Operation::Decide {
+                condition,
+                left,
+                right,
+            } => {
+                let decision = emitter.decide(condition, left, right);
+                emitter.builder.def_var(taken, decision);
+            }
+            Operation::Target { register } => {
+                let value = emitter.register(register);
+                emitter.builder.def_var(jump, value);
+            }
+            _ => emitter.operation(operation),
+        }
+    }
+    let mut builder = emitter.builder;
+    for (index, variable) in variables.into_iter().enumerate() {
+        if writes[index] {
+            let value = builder.use_var(variable);
+            builder.ins().store(
+                MemFlagsData::trusted(),
+                value,
+                registers,
+                (index * 4) as i32,
+            );
+        }
+    }
+    let decision = builder.use_var(taken);
+    let decision = builder.ins().uextend(types::I64, decision);
+    let target_value = builder.use_var(jump);
+    let target_value = builder.ins().uextend(types::I64, target_value);
+    let target_value = builder.ins().ishl_imm_u(target_value, 32);
+    let result = builder.ins().bor(decision, target_value);
+    builder.ins().return_(&[result]);
+    builder.seal_all_blocks();
+    builder.finalize(target);
+    module
+        .define_function(id, context)
+        .map_err(|error| error.to_string())?;
+    Ok(id)
 }
 
 struct Emitter<'a> {
@@ -550,8 +584,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn segments_share_a_module_and_run_independently() {
+        let add = |output, value| Operation::Alu {
+            output,
+            alu: Alu::Add,
+            left: Operand::Register(output),
+            right: Operand::Immediate(value),
+        };
+        let block = CompiledBlock::compile(&[&[add(1, 5)], &[], &[add(1, 7), add(2, 1)]])
+            .expect("RSP block must compile on the test host");
+        let mut registers = [0; 32];
+        let mut dmem = [0; 4096];
+        block.run(2, &mut registers, &mut dmem);
+        block.run(0, &mut registers, &mut dmem);
+        assert_eq!(block.run(1, &mut registers, &mut dmem), Outcome::default());
+        assert_eq!(registers[1..3], [12, 1]);
+        assert!(CompiledBlock::compile(&[]).is_ok());
+    }
+
+    #[test]
     fn wrapped_accesses_stay_inside_dmem_in_big_endian_order() {
-        let block = CompiledBlock::compile(&[
+        let block = CompiledBlock::compile(&[&[
             Operation::Load {
                 output: 2,
                 base: 1,
@@ -578,14 +631,14 @@ mod tests {
                 right: 0,
             },
             Operation::Target { register: 2 },
-        ])
+        ]])
         .expect("RSP block must compile on the test host");
         let mut registers = [0; 32];
         registers[1] = 0x8000_07ff; // 0x7ff + 0x7ff = 0xffe
         let mut dmem = [0; 4096];
         dmem[0xffe..].copy_from_slice(&[0x81, 0x02]);
         dmem[..2].copy_from_slice(&[0x03, 0x04]);
-        let outcome = block.run(&mut registers, &mut dmem);
+        let outcome = block.run(0, &mut registers, &mut dmem);
         assert_eq!(registers[2], 0x8102_0304);
         assert_eq!(registers[3], 0xffff_8102);
         assert_eq!(
