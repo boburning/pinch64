@@ -409,6 +409,7 @@ mod tests {
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
 
     mod dirty_refill;
+    mod dpc_reads;
     mod index_writeback;
     mod refill;
     mod sp_clocks;

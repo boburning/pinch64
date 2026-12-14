@@ -2255,6 +2255,7 @@ impl Machine {
         };
         if cached
             || self.idle_rdram_word(physical, bytes)
+            || self.dpc_word(physical, bytes)
             || (SpLocalMemory::in_cpu_aperture(physical) && !self.rsp_or_dma_active())
         {
             self.charge_load_interlock(output);
@@ -3765,9 +3766,17 @@ impl Machine {
             && !mapped.cached
             && (width != 4 || self.rdram_range(mapped.physical, width).is_none())
         {
-            self.charge_base_read(mapped.physical);
+            if self.dpc_word(mapped.physical, width) {
+                self.charge_stall(cpu_stall::dpc_word_read(self.cpu.time.ticks()));
+            } else {
+                self.charge_base_read(mapped.physical);
+            }
         }
         Ok(mapped)
+    }
+
+    fn dpc_word(&self, physical: PhysicalAddress, width: usize) -> bool {
+        width == 4 && self.dp.is_some() && crate::dp::Dpc::register(physical.0).is_some()
     }
 
     fn idle_rdram_word(&self, physical: PhysicalAddress, width: usize) -> bool {
