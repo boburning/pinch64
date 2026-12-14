@@ -713,7 +713,15 @@ impl Machine {
         }
         let mut observed_edge = None;
         self.cpu.pc = match progress.exit {
-            LoopExit::BackEdge => start,
+            LoopExit::BackEdge => {
+                // A stream stops at either line end. Offer the actual
+                // backedge again after any slot wait, so the next pair
+                // of lines can run if all live guards still pass.
+                if matches!(region.data, RegionData::Stream(_)) {
+                    observed_edge = Some(edge);
+                }
+                start
+            }
             LoopExit::Fallthrough => end,
             LoopExit::SideExit(index) => {
                 let (prefix, timing) = &region.side_exits[usize::from(index)];
@@ -1081,6 +1089,10 @@ fn decode_loop(
     if !likely && indexed::starts_lookup(&operations) {
         return indexed::Indexed::decode(operations, condition, take_when_true);
     }
+    if !likely && let Some(stream) = stream::Stream::decode(&operations, condition, take_when_true)
+    {
+        return Some(stream);
+    }
     if !likely && let Action::Load { width, .. } = &operations[0].0 {
         if matches!(width, DataWidth::Word)
             && let Some(scan) = stream::Scan::word(&operations, condition, take_when_true)
@@ -1091,18 +1103,12 @@ fn decode_loop(
             DataWidth::Byte if operations.len() == 7 => {
                 return indexed::Indexed::decode(operations, condition, take_when_true);
             }
-            DataWidth::Byte => {
-                return stream::Stream::decode(operations, condition, take_when_true);
-            }
             DataWidth::Halfword
                 if operations
                     .iter()
                     .any(|op| matches!(op.0, Action::Branch { .. })) =>
             {
                 return conditional::Lookup::decode(operations, condition, take_when_true);
-            }
-            DataWidth::Halfword => {
-                return stream::Stream::halfword_copy(operations, condition, take_when_true);
             }
             _ => {}
         }
@@ -1260,14 +1266,6 @@ fn decode_loop(
             } => {
                 writes += 1;
                 (base, displacement)
-            }
-            Action::Store {
-                width: DataWidth::Byte,
-                base: Operand::Register(destination),
-                displacement: 0,
-                ..
-            } if !likely && side_exits.is_empty() && fill.is_none() => {
-                return stream::Stream::store(operations, destination, condition, take_when_true);
             }
             _ => return None,
         };
