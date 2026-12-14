@@ -1232,7 +1232,7 @@ mod tests {
         assert_eq!(pending_stall(&machine), 0);
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
         assert_eq!(machine.cpu.gpr[7], 1);
-        assert_eq!(pending_stall(&machine), 48);
+        assert_eq!(pending_stall(&machine), 44);
     }
 
     #[test]
@@ -1589,7 +1589,7 @@ mod tests {
         assert_eq!(report.exit, ExecutionExit::UnsupportedInstruction { word });
         assert_eq!(report.retired, 1);
         assert_eq!(pending_stall(&machine), 0);
-        assert_eq!(machine.cpu.time.ticks(), before + 1 + 48);
+        assert_eq!(machine.cpu.time.ticks(), before + 1 + 44);
         assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 4));
     }
 
@@ -1697,26 +1697,98 @@ mod tests {
     }
 
     #[test]
-    fn a_cached_fetch_stalls_only_for_its_line_fill() {
-        // Pinned CEN64: an instruction-cache fill holds the pipeline 48
-        // cycles, and a hit costs nothing extra. Nine words span two lines.
-        let mut machine = stall_probe(CACHED_CODE, &[0; 9]);
-        let start = machine.cpu.time.ticks();
-        assert_eq!(run_probe(&mut machine, 8).retired, 8);
-        assert_eq!(machine.cpu.time.ticks(), start + 8 + 48);
-        assert_eq!(pending_stall(&machine), 0);
-        assert_eq!(run_probe(&mut machine, 1).retired, 1);
-        assert_eq!(machine.cpu.time.ticks(), start + 9 + 48);
-        assert_eq!(pending_stall(&machine), 48);
+    fn branch_demand_matches_accu64_cold_and_warm_count_windows() {
+        // Accu64 ID 39. Warm the caller and both neighbors, including
+        // the line holding the last slot's return delay instruction.
+        for slot in 0..8 {
+            let measure = |skip: u64, warm| {
+                let mut program = [0; 73];
+                program[1] = 0xbd14_ffe0; // cache Fill I, -32(t0)
+                program[2] = 0xbd14_0020; // cache Fill I, 32(t0)
+                if warm {
+                    program[3] = 0xbd14_0000; // cache Fill I, 0(t0)
+                }
+                program[9] = 0x4009_4800; // mfc0 t1, Count
+                program[12] = 0x0140_f809; // jalr t2
+                program[14] = 0x400b_4800; // mfc0 t3, Count
+                program[64 + slot] = 0x03e0_0008; // jr ra
+                program[65 + slot] = 0x3402_4000 | slot as u32; // ori v0, zero, signature
+                let mut m = stall_probe(CACHED_CODE + 4 * skip, &program);
+                m.cpu.gpr[8] = CACHED_CODE + 0x100;
+                m.cpu.gpr[10] = m.cpu.gpr[8] + 4 * slot as u64;
+                let budget = 17 - skip;
+                assert_eq!(run_probe(&mut m, budget).retired, budget);
+                assert_eq!(m.cpu.pc, VirtualAddress(CACHED_CODE + 60));
+                assert_eq!(m.cpu.gpr[2], 0x4000 + slot as u64);
+                (m.cpu.gpr[11] as u32).wrapping_sub(m.cpu.gpr[9] as u32)
+            };
+            let mut samples = [0, 1].map(|skip| {
+                let warm = measure(skip, true);
+                let cold = measure(skip, false);
+                (warm, cold)
+            });
+            samples.sort_unstable();
+            assert_eq!(samples.map(|(warm, _)| warm), [3, 4], "slot {slot}");
+            for (warm, cold) in samples {
+                assert!((25..=26).contains(&cold), "slot {slot}, cold {cold}");
+                assert!((21..=23).contains(&(cold - warm)));
+            }
+        }
     }
 
     #[test]
-    fn instruction_index_invalidate_matches_accu64_disjoint_sweeps() {
+    fn sequential_demand_keeps_the_branch_and_its_cached_slot_through_restore() {
+        let mut program = [0; 10];
+        program[8] = 0x1000_fff7; // b back to word zero, first word on line two
+        program[9] = 0x2402_0017; // addiu v0, zero, 23
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        let start = machine.cpu.time.ticks();
+        assert_eq!(run_probe(&mut machine, 8).retired, 8);
+        assert_eq!(machine.cpu.time.ticks(), start + 8 + 44);
+        assert_eq!(pending_stall(&machine), 0);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.time.ticks(), start + 9 + 44);
+        assert_eq!(pending_stall(&machine), 44);
+
+        // Leave one tick of the second fill unpaid. Changing backing
+        // RAM must not replace the slot in the installed line.
+        machine.ram[36..40].fill(0);
+        let at = crate::GuestTime::from_ticks(start + 9 + 44 + 43);
+        let mut request = RunRequest {
+            instruction_budget: 1,
+            event_at: Some(at),
+            stop_at: None,
+        };
+        assert_eq!(
+            machine.run(request),
+            RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired: 0,
+            }
+        );
+        assert_eq!(pending_stall(&machine), 1);
+        let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.time.ticks(), start + 10 + 2 * 44);
+        assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE));
+        assert_eq!(machine.cpu.gpr[2], 23);
+        assert_eq!(pending_stall(&machine), 0);
+        let expected = machine.state_digest();
+        machine.restore(&saved);
+        request.event_at = None;
+        assert_eq!(machine.run_integer_ir(request).ir_retired, 1);
+        assert_eq!(machine.state_digest(), expected);
+    }
+
+    #[test]
+    fn instruction_index_invalidate_matches_accu64_sweeps() {
         // Accu64 #1524. Keep the four-instruction loop and both Count
-        // reads on line zero. Visit the other 511 indices, one per lap.
-        for (op, expected) in [
-            (0x0100_5025, [1022, 1023]), // or t2, t0, zero (control)
-            (0xbd00_0000, [2300, 2300]), // cache Index Invalidate I, 0(t0)
+        // reads on line zero. Only the last sweep also invalidates
+        // that line and pays for a demand fetch on the next instruction.
+        for (op, first, expected) in [
+            (0x0100_5025, 0x4020, [1022, 1023]), // or t2, t0, zero (control)
+            (0xbd00_0000, 0x4020, [2300, 2300]), // cache Index Invalidate I, 0(t0)
+            (0xbd00_0000, 0x4000, [2322, 2322]),
         ] {
             for valid in [false, true] {
                 let mut samples = [0; 2];
@@ -1733,10 +1805,10 @@ mod tests {
                     ];
                     let mut machine = stall_probe(CACHED_CODE, &program);
                     machine.cpu.pc = VirtualAddress(CACHED_CODE + 4 * skip as u64);
-                    machine.cpu.gpr[8] = CACHED_CODE + 0x4020;
+                    machine.cpu.gpr[8] = CACHED_CODE + first;
                     machine.cpu.gpr[9] = 511;
                     let cache = machine.icache.get_or_insert_with(Box::default);
-                    for offset in (0x4020..0x8000).step_by(32) {
+                    for offset in (first..first + 511 * 32).step_by(32) {
                         cache.write_indexed_tag(
                             VirtualAddress(CACHED_CODE + offset),
                             offset as u32 >> 12,
@@ -1745,7 +1817,7 @@ mod tests {
                     }
                     let budget = 4 * 511 + 4 - skip as u64;
                     assert_eq!(run_probe(&mut machine, budget).retired, budget);
-                    assert_eq!(machine.cpu.gpr[8], CACHED_CODE + 0x8000);
+                    assert_eq!(machine.cpu.gpr[8], CACHED_CODE + first + 511 * 32);
                     *sample = machine.cpu.gpr[15].wrapping_sub(machine.cpu.gpr[14]) as u32;
                 }
                 samples.sort_unstable();
@@ -1788,7 +1860,7 @@ mod tests {
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
         assert_eq!(machine.cpu.gpr[2], 2);
         assert_eq!(machine.cpu.time.ticks(), start + 6);
-        assert_eq!(pending_stall(&machine), 48); // separate demand fill
+        assert_eq!(pending_stall(&machine), 44); // separate demand fill
         let expected = machine.state_digest();
         machine.restore(&saved);
         let resumed = machine.run_integer_ir(RunRequest {
@@ -2187,7 +2259,7 @@ mod tests {
         let report = run_probe(&mut machine, 2);
         assert_eq!(report.exit, ExecutionExit::UnsupportedInstruction { word });
         assert_eq!(report.retired, 1); // Index Load Tag I accepts KSEG1
-        assert_eq!(machine.cpu.time.ticks(), start + 48 + 1);
+        assert_eq!(machine.cpu.time.ticks(), start + 44 + 1);
         assert_eq!(pending_stall(&machine), 0);
     }
 
@@ -2442,7 +2514,9 @@ mod tests {
         for (operation, clean, store_fill, write_back, load_fill, published, loaded) in [
             (0xbd15_1000, 6, 38, 10, 41, dirty, replacement), // Hit Writeback Invalidate D
             (0xbd19_1000, 0, 0, 44, 0, dirty, dirty),         // Hit Writeback D
-            (0xbd11_1000, 0, 38, 0, 34, original, replacement), // Hit Invalidate D
+            // Hit Invalidate D. The reload issues at clock 129 on an
+            // RCP edge, so the 22-clock row hit takes 33 CPU clocks.
+            (0xbd11_1000, 0, 38, 0, 33, original, replacement),
         ] {
             let program = [
                 0x8d09_1000,        // lw t1, $1000(t0): fill the line clean

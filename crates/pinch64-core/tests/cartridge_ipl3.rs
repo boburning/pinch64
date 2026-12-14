@@ -1966,11 +1966,11 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
     let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
 
     // VI_CTRL owes 38 clocks. Six instructions through CLR_HALT,
-    // including the final branch and slot, and one 48-clock I-cache
-    // fill put release at activation + 92 + twice the countdown.
+    // including the final branch and slot, and one 44-clock I-cache
+    // fill put release at activation + 88 + twice the countdown.
     // Starting at phase 0, six RSP issues and two interlocks finish at
     // +11 (issue offsets 0, 2, 3, 5, 6, 8, 9, 11).
-    let earliest_release = activated + 38 + 6 + 48;
+    let earliest_release = activated + 38 + 6 + 44;
     // Line 1 takes the leap value, other lines take H_SYNC + 1.
     let field = |h: u64| first_active_line(stores, h + 1, ticks) + h + 16 * (h + 1);
     let horizontal = (3060..=3120)

@@ -142,6 +142,13 @@ fn uncached_prime_selects_the_page_for_the_next_word_or_fill() {
         let mut m = stall_probe(
             CACHED_CODE,
             &[
+                // Keep the prime at tick 93, and hence the measured
+                // LW at the same Count and RCP phase as the original
+                // probe. Both instruction fills take 44 clocks.
+                0,
+                0,
+                0,
+                0,
                 0xbe74_0020, // Fill I before the prime
                 0x8c89_0000, // lw t1, 0(a0)
                 0x392a_5e37, // xori t2, t1, 0x5e37
@@ -158,7 +165,9 @@ fn uncached_prime_selects_the_page_for_the_next_word_or_fill() {
         m.cpu.gpr[4..7].copy_from_slice(&[UNCACHED_CODE + prime, target, laps]);
         m.ram[prime as usize + 3] = 0x51;
         m.ram[(target as usize & 0x7f_ffff) + 3] = 0xf2;
-        assert_eq!(run_probe(&mut m, 3).retired, 3);
+        assert_eq!(run_probe(&mut m, 6).retired, 6);
+        assert_eq!(m.cpu.time.ticks(), 94); // just retired the prime
+        assert_eq!(run_probe(&mut m, 1).retired, 1);
         assert_eq!(m.cpu.gpr[10], 0x5e66);
         let count = 3 * laps + 4;
         assert_eq!(run_probe(&mut m, count).retired, count);
