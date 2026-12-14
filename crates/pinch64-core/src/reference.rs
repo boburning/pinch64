@@ -504,10 +504,10 @@ impl Machine {
         let (pc, delay_slot) = match flow? {
             InstructionFlow::Sequential => match self.cpu.delay_slot {
                 Some(slot) => {
-                    // Probe self-branches, status and Count waits, and padded
-                    // loops of 25 through 128 instructions.
+                    // Probe self-branches, status and Count waits, short
+                    // callers and padded loops. The slot is only a hint.
                     self.idle_hint = match slot.branch_pc.0.wrapping_sub(slot.resume_pc.0) {
-                        8 => instruction == 0 || instruction >> 26 == 0x37, // status poll
+                        8 => instruction == 0 || matches!(instruction >> 26, 0x2b | 0x37),
                         0 | 12 => instruction == 0,
                         // A long poll can end with a register move as well
                         // as a NOP. SPECIAL leaves no Count or FPR forwarding.

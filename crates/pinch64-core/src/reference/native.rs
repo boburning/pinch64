@@ -746,7 +746,7 @@ impl Machine {
             }
             let wait = match producer {
                 Producer::CachedStore => self.store_interlock(self.cpu.pc),
-                Producer::Load(_) => self
+                Producer::Load(_) | Producer::Cop0(_) => self
                     .cached_kernel_instruction(self.cpu.pc)
                     .map_or(0, |word| producer.internal_wait(word)),
             };

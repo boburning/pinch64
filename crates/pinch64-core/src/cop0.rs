@@ -94,7 +94,7 @@ impl Cop0 {
 
     pub(crate) const BOOTSTRAP_STATUS: u32 = Self::BEV | Self::ERL;
     const BEV: u32 = 1 << 22;
-    const IE: u32 = 1;
+    pub(crate) const IE: u32 = 1;
     const EXL: u32 = 1 << 1;
     const ERL: u32 = 1 << 2;
     const KSU: u32 = 3 << 3;
