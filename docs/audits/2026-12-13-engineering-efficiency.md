@@ -130,10 +130,23 @@ The implementation PR itself must select full verification. Adoption fails if
 a real mixed-input change opts out, an unconditional gate disappears, or main's
 integration scope changes.
 
-**Hosted after measurement:** pending the substantive audit-document PR after
-the implementation lands. The delivery record will identify exact run/head,
-selected and retained steps, observed duration and limitations. No hosted
-speedup is asserted before that evidence exists.
+**Hosted after measurement:** the substantive audit-document [PR #998](https://github.com/boburning/pinch64/pull/998)
+passed [run 49193594403](https://github.com/boburning/pinch64/actions/runs/49193594403)
+on head `9ad8b481a8138d9946e4d166377db3e5796ff44a`. `Required` job
+151334257356 ran from 01:43:39 to 01:44:19 UTC on December 14: **40 seconds**.
+The selector logged `native=false`; all 17 conditional native steps were skipped,
+while every retained check succeeded, including the five Python suites, workflow
+lint, Rust formatting and dependency/advisory policy. Cache restoration took
+20 seconds. The implementation's mixed workflow/tooling PR correctly selected
+full verification and [passed in 635 seconds](https://github.com/boburning/pinch64/actions/runs/49192122625).
+
+The observed selected run was 467–628 seconds (92.1–94.0%) shorter than the two
+historical full documentation jobs. Different commits, hosts and cache states
+make this an observational comparison, not a controlled paired speed estimate.
+The actual selected run establishes correct gating and an observed duration;
+it does not establish repository-wide throughput, AI-usage or owner-time savings.
+All main runs retain full native integration; #995 and #998 record their exact
+reviewed heads, guarded merges and integrated verification.
 
 ### Benchmark failure localization
 
@@ -168,11 +181,16 @@ though independent public handoffs, production SDL control and bounded outcomes
 had subsequently landed. #38's initial generated-comparison pilot was already
 complete in [#938](https://github.com/boburning/pinch64/issues/38#issuecomment-7678340859).
 
-Refresh those existing Current work sections with links to covered outcomes,
-active claims, remaining acceptance and the next useful slice. Preserve all
-acceptance and historical evidence. Correct #454's pre-#577 destination finding
-to historical framing while retaining the regression obligation. This applies
-the existing handoff policy; it adds no dashboard or ongoing reporting rule.
+Updated the existing Current work sections in [#454](https://github.com/boburning/pinch64/issues/454),
+[#38](https://github.com/boburning/pinch64/issues/38) and [#10](https://github.com/boburning/pinch64/issues/10)
+with covered outcomes, active claims, remaining acceptance and the next useful
+slice. All original acceptance text, historical evidence, labels and issue
+states were preserved; fresh body comparisons and readback protected concurrent
+work. Independent review caught two newly completed performance claims during
+the audit; the final #10 summary records those deliveries and directs readers
+to subsequent handoffs. #454's pre-#577 destination finding is now historical,
+with its regression obligation retained. This applies the existing handoff
+policy; it adds no dashboard or ongoing reporting rule.
 
 ## Coordination, models and context
 
