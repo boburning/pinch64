@@ -88,7 +88,7 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 | Traces and regions | Reduce dispatch/materialization across observed hot paths | Guard assumptions and retain side exits, exceptions and intermediate memory observers. Reconstruct exact partial guest continuation. |
 | Functions / interprocedural optimization | Inline or optimize proved compatible calls and memory effects | Optional knowledge. Guest calls need not be well-nested host calls; interior entries, exceptions and indirect returns remain valid. |
 | Whole-program optimization | Offline optimization when code and effects are sufficiently constrained | Later scoped experiment; large code coverage alone does not prove call targets, aliasing, effects or closed discovery. |
-| RSP recompilation | Accelerate measured scalar/vector microcode costs | Evaluate separately under #32: exact accumulators/flags, DMA, IMEM lifetime, status and CPU/RSP clocks. Unknown/custom microcode keeps generic low-level execution. |
+| RSP recompilation | Accelerate measured scalar/vector microcode costs | Opt-in block compiler under #32 ([RSP block compilation](#rsp-block-compilation)). Keep accumulators/flags, DMA, IMEM lifetime, status and CPU/RSP clocks exact. Unknown/custom microcode keeps generic low-level execution. |
 | Native routine/service replacement | Remove emulated work with independently qualified effects | D30/E17/E18, independent from instruction recompilation. Recognition alone cannot select it; retain the delivered receive-window experiments. |
 | Decompilation-assisted analysis | Improve symbols, control-flow hypotheses, relocation and diagnostics | Optional, revision-scoped evidence. Do not require source recovery or port build systems during normal play. |
 | Copy-and-patch, alternate IR/backend, bounded proof | Resolve demonstrated compiler latency, footprint or transformation uncertainty | Keep D11/D12/D15 experiments conditional; reject a permanent second stack without net benefit. |
@@ -111,6 +111,37 @@ and maintenance. A successful optional offline tier need not become the default
 interactive compiler. MLIR is not a prerequisite to using LLVM; add it only if a
 specific representation or transformation earns its cost. No backend change is
 justified by the desire for AOT alone.
+
+### RSP block compilation
+
+[#32](https://github.com/boburning/pinch64/issues/32) evaluates RSP
+compilation on the same Cranelift crate as the CPU loops (`pinch64-native`,
+module `rsp`). It is behind the opt-in `native-rsp` feature, and a run
+enables it with `PINCH64_NATIVE_RSP=1`.
+
+- **Scope.** A block starts at a PC with no pending delay slot. It runs the
+  straight-line words the compiler covers and may end with one branch or jump
+  and its delay slot. It stops before any other word, and the interpreter runs
+  that word. Prepared straight-line regions covered only about 4.5% of SM64
+  local RSP clocks ([#32](https://github.com/boburning/pinch64/issues/32#issuecomment-7626879641)),
+  so coverage must grow through control flow and vector work. The first slice
+  covers scalar ALU work, DMEM loads and stores, branches and jumps. The next
+  slice adds vector compute and vector loads and stores.
+- **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
+  where the CPU and devices cannot observe the RSP. At build time the block
+  runs the scalar pipeline model over its words from its entry pipeline. This
+  gives its exact clock count and its exit pipeline for each branch outcome.
+  A block runs only when all its clocks fit in the window. Otherwise the
+  interpreter clocks the words one at a time.
+- **Code lifetime.** The cache keys a block by entry PC, entry pipeline and
+  the IMEM words it covers, so microcode swaps keep the blocks of each
+  program. A block runs only while IMEM still holds its words. Past a fixed
+  bound the cache drops all code. Generated code borrows the register file and
+  DMEM for one synchronous call.
+- **Evidence.** A differential test runs generated scalar microcode through
+  local windows of random phase and length. After every window it compares
+  the hashed RSP state with the interpreter. Adoption as a default needs a
+  measured retail gain.
 
 ## Pinch64 architectural assessment
 

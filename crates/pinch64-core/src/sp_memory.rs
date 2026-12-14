@@ -80,6 +80,12 @@ impl SpLocalMemory {
         }
     }
 
+    /// The DMEM bank, for compiled RSP blocks.
+    #[cfg(feature = "native-rsp")]
+    pub(crate) fn dmem_mut(&mut self) -> &mut [u8; BANK_BYTES] {
+        (&mut self.0[..BANK_BYTES]).try_into().expect("DMEM bank")
+    }
+
     pub(crate) fn dma_beat(&mut self, address: u16) -> &mut [u8] {
         let offset = usize::from(address);
         &mut self.0[offset..offset + 8]

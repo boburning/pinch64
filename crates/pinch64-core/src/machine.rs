@@ -181,6 +181,8 @@ pub struct Machine {
     /// Host scheduling, not guest state: an RSP clocked ahead of the CPU
     /// inside a reference request. No lead is active between requests.
     pub(crate) rsp_lead: crate::reference::RspLead,
+    /// Host policy and code, not guest state: see [`Self::set_native_rsp`].
+    pub(crate) rsp_blocks: crate::rsp::Blocks,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -252,6 +254,7 @@ impl Machine {
             rdp_deferral: false,
             rdp_defer_active: false,
             rsp_lead: Default::default(),
+            rsp_blocks: Default::default(),
         }
     }
 
@@ -267,6 +270,20 @@ impl Machine {
     /// that snapshots, restores and digests ignore.
     pub fn stall_ticks_skipped(&self) -> u64 {
         self.stall_ticks_skipped
+    }
+
+    /// Host policy: whether local RSP windows run compiled blocks
+    /// (`native-rsp`). Guest behavior is the same either way. Disabling
+    /// frees the compiled code.
+    #[cfg(feature = "native-rsp")]
+    pub fn set_native_rsp(&mut self, enabled: bool) {
+        self.rsp_blocks.set_enabled(enabled);
+    }
+
+    /// Host counters for compiled RSP blocks, kept across restores.
+    #[cfg(feature = "native-rsp")]
+    pub fn native_rsp_stats(&self) -> crate::NativeRspStats {
+        self.rsp_blocks.stats()
     }
 
     /// The CPU's explicit fields at the current instruction boundary.

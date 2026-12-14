@@ -20,5 +20,7 @@ sha2.workspace = true
 
 [features]
 native-cpu = ["pinch64-host/native-cpu"]
+# Opt-in compiled RSP blocks; enable at run time with PINCH64_NATIVE_RSP=1.
+native-rsp = ["pinch64-host/native-rsp"]
 # Render and scan out cartridge fields with paraLLEl-RDP (Vulkan) in `cartridge run`.
 rdp = ["pinch64-host/rdp"]

@@ -1071,6 +1071,8 @@ impl CartridgeSession {
         let defer = self.renderer.as_ref().is_some_and(Renderer::defers);
         #[cfg(feature = "rdp")]
         self.machine.set_rdp_deferral(defer);
+        #[cfg(feature = "native-rsp")]
+        self.machine.set_native_rsp(native_rsp_requested());
         loop {
             let report = run(&mut self.machine, remaining - carried)
                 .expect("the cartridge profile has a VI");
@@ -1770,6 +1772,15 @@ impl CartridgeSession {
             self.renderer_recovery.as_mut()?.frame.take()
         }
     }
+}
+
+/// `PINCH64_NATIVE_RSP=1` runs local RSP windows as compiled blocks. The
+/// experiment stays opt-in until it is qualified on retail workloads.
+#[cfg(feature = "native-rsp")]
+fn native_rsp_requested() -> bool {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REQUESTED
+        .get_or_init(|| std::env::var_os("PINCH64_NATIVE_RSP").is_some_and(|value| value == "1"))
 }
 
 #[cfg(test)]

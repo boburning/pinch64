@@ -31,10 +31,7 @@ impl Rsp {
             return Some(first);
         }
 
-        // The following clock is 1 or 2 CPU ticks away. After each pair
-        // the same phase repeats 3 CPU ticks later.
-        let remaining = limit - *next;
-        let available = 2 * (remaining / 3) + 1 + u64::from(remaining % 3 >= *step);
+        let available = super::clocks_until(limit, *next, *step);
         let mut issued = 0;
         let mut pc = self.pc;
         let mut fallback = None;
@@ -62,11 +59,7 @@ impl Rsp {
         // the canonical refusal/retry to the raw driver.
         self.pipeline.commit_empty_issues(issued);
         self.pc = pc;
-        *next += 3 * (issued / 2);
-        if issued % 2 != 0 {
-            *next += *step;
-            *step = 3 - *step;
-        }
+        super::advance_clocks(next, step, issued);
         fallback
     }
 }

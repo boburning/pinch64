@@ -14,6 +14,8 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Module, default_libcall_names};
 
+pub mod rsp;
+
 const LINE_BYTES: usize = 16;
 const BYTE_INDEX_MASK: i64 = (LINE_BYTES - 1) as i64;
 const HALFWORD_INDEX_MASK: i64 = (LINE_BYTES - 2) as i64;
@@ -175,6 +177,32 @@ impl Drop for Allocation {
     }
 }
 
+/// A JIT module for the host ISA. Match the released JIT defaults for
+/// relocation. Build the host ISA explicitly so an unsupported host can
+/// return to ordinary execution.
+fn host_module() -> Result<Allocation, String> {
+    let mut flags = settings::builder();
+    flags.set("opt_level", "speed").expect("Cranelift setting");
+    flags
+        .set("use_colocated_libcalls", "false")
+        .expect("Cranelift setting");
+    flags
+        .set(
+            "is_pic",
+            if cfg!(target_arch = "x86_64") {
+                "true"
+            } else {
+                "false"
+            },
+        )
+        .expect("Cranelift setting");
+    let isa = cranelift_native::builder()?
+        .finish(settings::Flags::new(flags))
+        .map_err(|error| error.to_string())?;
+    let builder = JITBuilder::with_isa(isa, default_libcall_names());
+    Ok(Allocation(Some(JITModule::new(builder))))
+}
+
 type Entry = unsafe extern "C" fn(*mut u64, *mut u8, *const u8, u32) -> u64;
 
 pub struct CompiledLoop {
@@ -267,28 +295,7 @@ impl CompiledLoop {
             validate_expression(exit.condition)?;
         }
 
-        // Match the released JIT defaults for relocation. Build the host ISA
-        // explicitly so an unsupported host can return to ordinary execution.
-        let mut flags = settings::builder();
-        flags.set("opt_level", "speed").expect("Cranelift setting");
-        flags
-            .set("use_colocated_libcalls", "false")
-            .expect("Cranelift setting");
-        flags
-            .set(
-                "is_pic",
-                if cfg!(target_arch = "x86_64") {
-                    "true"
-                } else {
-                    "false"
-                },
-            )
-            .expect("Cranelift setting");
-        let isa = cranelift_native::builder()?
-            .finish(settings::Flags::new(flags))
-            .map_err(|error| error.to_string())?;
-        let builder = JITBuilder::with_isa(isa, default_libcall_names());
-        let mut allocation = Allocation(Some(JITModule::new(builder)));
+        let mut allocation = host_module()?;
         let module = allocation.0.as_mut().expect("new module");
         let target = module.target_config();
         let pointer_type = target.pointer_type();

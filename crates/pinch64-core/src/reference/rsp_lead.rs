@@ -125,7 +125,11 @@ impl Machine {
             Some(origin) => (**origin).clone_from(rsp),
             None => lead.origin = Some(Box::new(rsp.clone())),
         }
-        let (ticks, exit) = rsp.run_local_clocks(GuestTime::from_ticks(origin_time), window);
+        let (ticks, exit) = rsp.run_local_clocks(
+            GuestTime::from_ticks(origin_time),
+            window,
+            &mut self.rsp_blocks,
+        );
         if exit.is_some() || ticks == 0 {
             // Leave a local fault and its retry to the ordinary tick.
             rsp.clone_from(lead.origin.as_ref().expect("saved above"));
@@ -177,7 +181,11 @@ impl Machine {
         let rsp = self.rsp.as_mut().expect("a leading RSP");
         rsp.clone_from(origin);
         // The lead clocked at least the tick after its origin.
-        let (ticks, exit) = rsp.run_local_clocks(GuestTime::from_ticks(lead.origin_time), span);
+        let (ticks, exit) = rsp.run_local_clocks(
+            GuestTime::from_ticks(lead.origin_time),
+            span,
+            &mut self.rsp_blocks,
+        );
         assert!(
             ticks == span && exit.is_none(),
             "a replayed lead stops where the original passed"

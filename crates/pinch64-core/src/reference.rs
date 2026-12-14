@@ -993,7 +993,7 @@ impl Machine {
         } else if local_rsp {
             debug_assert!(!self.rsp_lead.ahead_of(now));
             let rsp = self.rsp.as_mut().expect("checked a local RSP");
-            (ticks, exit) = rsp.run_local_clocks(now, ticks);
+            (ticks, exit) = rsp.run_local_clocks(now, ticks, &mut self.rsp_blocks);
             if ticks == 0 {
                 debug_assert!(exit.is_none(), "a local RSP fault consumes its tick");
                 return Ok(false);
@@ -1301,7 +1301,7 @@ impl Machine {
             return (0, None);
         };
         let now = self.cpu.time;
-        let (projected, exit) = rsp.run_local_clocks(now, limit);
+        let (projected, exit) = rsp.run_local_clocks(now, limit, &mut self.rsp_blocks);
         if projected != 0 {
             // Pending draws can enter this branch/NOP window straight
             // after a COP1 producer, without retiring an idle hint first.
