@@ -80,6 +80,10 @@ Dialog {
         required property int index
         readonly property bool empty: pakDialog.player.presence[index] === PlayerModel.Empty
         readonly property int installed: pakDialog.player.installedPaks[index]
+        readonly property int cardNumber: pakDialog.player.cards[index]
+        readonly property bool gameCard: cardNumber === PlayerModel.GameCard
+        readonly property bool canInsertGameCard: index === 0 && !empty
+            && installed === PlayerModel.NoPak && pakDialog.player.gameCardAvailable
         readonly property list<string> notes: pakDialog.player.cardNotes[index]
         property int currentNote: 0
         onNotesChanged: currentNote = 0
@@ -91,7 +95,7 @@ Dialog {
                 pakDialog.revealScrollItem(portsScroll.viewport, button)
             }
         }
-        readonly property var buttons: [nextNote, removeButton, rememberCard, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
+        readonly property var buttons: [nextNote, removeButton, rememberCard, insertGameCard, firstCard, secondCard, thirdCard, fourthCard, rumblePakButton]
         Layout.fillWidth: true
         spacing: Theme.space
 
@@ -99,12 +103,25 @@ Dialog {
             Layout.fillWidth: true
             text: qsTr("Controller %1 · %2").arg(portSection.index + 1)
                 .arg(portSection.empty ? qsTr("Empty in game")
-                    : portSection.installed === PlayerModel.ControllerPak ? qsTr("Card %1").arg(pakDialog.player.cards[portSection.index])
+                    : portSection.gameCard ? qsTr("This game’s card")
+                    : portSection.installed === PlayerModel.ControllerPak ? qsTr("Card %1").arg(portSection.cardNumber)
                     : portSection.installed === PlayerModel.RumblePak ? qsTr("Rumble Pak") : qsTr("No Pak"))
             color: Theme.text
             font.weight: Font.DemiBold
             wrapMode: Text.Wrap
             Accessible.role: Accessible.Heading
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: !portSection.empty && (portSection.gameCard
+                || (portSection.installed === PlayerModel.NoPak && !portSection.canInsertGameCard
+                    && pakDialog.player.autoPaks[portSection.index] === PlayerModel.ControllerPak))
+            text: portSection.gameCard
+                ? qsTr("To use saves from a numbered card, remove this Pak and insert that card.")
+                : qsTr("Reopen the game with this Pak slot set to Auto to use this game’s card.")
+            color: Theme.secondary
+            wrapMode: Text.Wrap
+            Accessible.role: Accessible.Paragraph
         }
         Label {
             objectName: "cardSpace" + (portSection.index + 1)
@@ -159,11 +176,11 @@ Dialog {
             PlayerButton {
                 id: rememberCard
                 objectName: "rememberCardPort" + (portSection.index + 1)
-                readonly property int number: pakDialog.player.cards[portSection.index]
+                readonly property int number: portSection.cardNumber
                 readonly property int code: 5 + number
                 readonly property bool saved: pakDialog.player.gamePaks[portSection.index] === code
-                visible: number > 0 && number !== portSection.index + 1
-                enabled: pakDialog.canChange && !saved && pakDialog.player.gamePaks[portSection.index] !== 5
+                visible: number > 0 && !portSection.gameCard && number !== portSection.index + 1
+                enabled: visible && pakDialog.canChange && !saved && pakDialog.player.gamePaks[portSection.index] !== 5
                 text: saved ? qsTr("Card %1 saved for this game").arg(number)
                     : qsTr("Use card %1 next launch").arg(number)
                 Accessible.name: qsTr("%1, controller %2").arg(text).arg(portSection.index + 1)
@@ -175,6 +192,16 @@ Dialog {
                         ? qsTr("Saved. Choose Game setup → Clear port overrides on Home to use this choice.")
                         : qsTr("Saved for the next launch of this game."))
                 }
+            }
+            PakAction {
+                id: insertGameCard
+                objectName: "insertGameCardPort" + (port + 1)
+                port: portSection.index
+                choice: PlayerModel.ControllerPak
+                card: PlayerModel.GameCard - 1
+                visible: portSection.canInsertGameCard
+                enabled: visible && pakDialog.canChange
+                text: qsTr("Insert this game’s card")
             }
             CardAction { id: firstCard; port: portSection.index; card: 0 }
             CardAction { id: secondCard; port: portSection.index; card: 1 }
@@ -293,8 +320,8 @@ Dialog {
             PlayerButton {
                 id: waitButton
                 objectName: "resumeForPaks"
-                visible: pakDialog.player.pakBusy
-                enabled: pakDialog.canChange
+                visible: pakDialog.player.pakBusy && !pakDialog.player.cardRiskPort
+                enabled: visible && pakDialog.canChange
                 text: qsTr("Resume until idle")
                 onClicked: {
                     pakDialog.close()

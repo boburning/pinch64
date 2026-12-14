@@ -12,7 +12,7 @@ fn backing_address(index: usize, tag: u32) -> PhysicalAddress {
     PhysicalAddress((tag << 12) | page_offset)
 }
 
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DataLine {
     valid: bool,
     dirty: bool,
@@ -21,6 +21,10 @@ pub(crate) struct DataLine {
 }
 
 impl DataLine {
+    pub(crate) fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
     fn matches(&self, physical: PhysicalAddress) -> bool {
         self.valid && self.tag == physical.0 >> 12
     }
@@ -71,6 +75,21 @@ pub(crate) struct DataCache {
     lines: [DataLine; LINE_COUNT],
 }
 
+/// Effects of the resolved access, before the CPU consumes or updates the line.
+pub(crate) struct LineAccess<'a> {
+    pub line: &'a mut DataLine,
+    pub unanswered: bool,
+    pub service: LineService,
+}
+
+pub(crate) enum LineService {
+    Hit,
+    RdramFill { start: usize, replacing: bool },
+    DirtyRdramFill { victim: PhysicalAddress },
+    RegisterOrUnansweredFill,
+    WriteBackAndFill,
+}
+
 impl Default for DataCache {
     fn default() -> Self {
         Self {
@@ -105,21 +124,6 @@ impl DataCache {
     ) -> Option<&mut DataLine> {
         let line = &mut self.lines[Self::index(address)];
         line.matches(physical).then_some(line)
-    }
-
-    /// The stall PClocks that [`Self::line`] incurs at `physical`: a fill on a
-    /// miss, plus writing back a dirty line that the fill replaces.
-    pub(crate) fn miss_stall(&self, address: VirtualAddress, physical: PhysicalAddress) -> u32 {
-        let line = &self.lines[Self::index(address)];
-        if line.matches(physical) {
-            return 0;
-        }
-        let write_back = if line.valid && line.dirty {
-            crate::cpu_stall::DATA_LINE_WRITE_BACK
-        } else {
-            0
-        };
-        crate::cpu_stall::DATA_LINE_FILL + write_back
     }
 
     /// Where a fill or Create Dirty Exclusive at `physical` writes back the
@@ -160,10 +164,11 @@ impl DataCache {
         ram: &mut Rdram<'_>,
         layout: RdramMap,
         register_fill: Option<[u8; LINE_BYTES]>,
-    ) -> Option<(&mut DataLine, bool)> {
+    ) -> Option<LineAccess<'_>> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         let mut unanswered = false;
+        let mut service = LineService::Hit;
         if !line.matches(physical) {
             let physical_line = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
             let fill_range = layout.range(physical_line, LINE_BYTES);
@@ -173,6 +178,22 @@ impl DataCache {
                 return None;
             }
             unanswered = line.write_back(index, ram, layout)? | !answered;
+            service = if line.valid && line.dirty {
+                if !unanswered && fill_range.is_some() && layout.is_identity(ram.data.len()) {
+                    LineService::DirtyRdramFill {
+                        victim: backing_address(index, line.tag),
+                    }
+                } else {
+                    LineService::WriteBackAndFill
+                }
+            } else if let Some(range) = &fill_range {
+                LineService::RdramFill {
+                    start: range.start,
+                    replacing: line.valid,
+                }
+            } else {
+                LineService::RegisterOrUnansweredFill
+            };
             let mut data = register_fill.unwrap_or([0; LINE_BYTES]);
             if let Some(fill_range) = fill_range {
                 layout.copy_read(ram.data, fill_range, &mut data);
@@ -184,7 +205,11 @@ impl DataCache {
                 data,
             };
         }
-        Some((line, unanswered))
+        Some(LineAccess {
+            line,
+            unanswered,
+            service,
+        })
     }
 
     pub(crate) fn create_dirty_exclusive(
@@ -218,12 +243,14 @@ impl DataCache {
         let mut unanswered = false;
         if line.valid {
             unanswered = line.write_back(index, ram, layout)?;
-            line.valid = false;
+            line.invalidate();
             line.tag = physical.0 >> 12;
         }
         Some(unanswered)
     }
 
+    /// Return stall clocks and whether a write went unanswered. A miss
+    /// leaves the line alone and owes no stall in the current model.
     pub(crate) fn hit_operation(
         &mut self,
         address: VirtualAddress,
@@ -232,21 +259,26 @@ impl DataCache {
         invalidate: bool,
         ram: &mut Rdram<'_>,
         layout: RdramMap,
-    ) -> Option<bool> {
+    ) -> Option<(u32, bool)> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
-        let mut unanswered = false;
-        if line.matches(physical) {
-            if write_back {
-                unanswered = line.write_back(index, ram, layout)?;
-            }
-            if invalidate {
-                line.valid = false;
-            } else if write_back {
-                line.dirty = false;
-            }
+        if !line.matches(physical) {
+            return Some((0, false));
         }
-        Some(unanswered)
+        let unanswered = write_back && line.write_back(index, ram, layout)?;
+        let stall = if write_back && invalidate {
+            crate::cpu_stall::data_write_back_invalidate(line.dirty)
+        } else if write_back && line.dirty {
+            crate::cpu_stall::DATA_LINE_WRITE_BACK
+        } else {
+            0
+        };
+        if invalidate {
+            line.invalidate();
+        } else if write_back {
+            line.dirty = false;
+        }
+        Some((stall, unanswered))
     }
 
     pub(crate) fn read_indexed_tag(&self, address: VirtualAddress) -> u32 {
@@ -276,8 +308,47 @@ impl DataCache {
 
 #[cfg(test)]
 mod tests {
-    use super::{DataCache, LINE_BYTES};
+    use super::{DataCache, LINE_BYTES, LineService};
     use crate::{GuestTime, PhysicalAddress, VirtualAddress, hidden_rdram::Rdram, ri::RdramMap};
+
+    #[test]
+    fn a_remapped_victim_uses_the_mapped_bytes_and_fallback_timing() {
+        let address = VirtualAddress(0xffff_ffff_8000_0000);
+        let mut cache = DataCache::default();
+        let mut data = vec![0; 4 * 1024 * 1024];
+        data[0x20_2000] = 0x75;
+        let mut ram = Rdram {
+            data: &mut data,
+            hidden: None,
+        };
+        let layout = RdramMap::Chips {
+            selected: [Some(1), Some(0), None, None],
+            bus_active: true,
+            current: [31; 4],
+            time: GuestTime::from_ticks(0),
+        };
+        let old = PhysicalAddress(0);
+        let new = PhysicalAddress(0x2000);
+        let line = cache
+            .line(address, old, &mut ram, layout, None)
+            .unwrap()
+            .line;
+        line.write(old, &[0x52]);
+        let result = cache
+            .line(
+                VirtualAddress(address.0 + 0x2000),
+                new,
+                &mut ram,
+                layout,
+                None,
+            )
+            .unwrap();
+        assert!(matches!(result.service, LineService::WriteBackAndFill));
+        assert!(!result.unanswered);
+        assert_eq!(result.line.read::<1>(new), [0x75]);
+        assert_eq!(data[0x20_0000], 0x52);
+        assert_eq!(data[0], 0);
+    }
 
     #[test]
     fn dirty_writeback_requires_active_rdram_bus_for_an_unanswered_transfer() {
@@ -289,7 +360,7 @@ mod tests {
             data: &mut data,
             hidden: None,
         };
-        let (line, _) = cache
+        let result = cache
             .line(
                 address,
                 physical,
@@ -298,7 +369,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        line.write(physical, &[0x12, 0x34]);
+        result.line.write(physical, &[0x12, 0x34]);
 
         let layout = |bus_active| RdramMap::Chips {
             selected: [None; 4],

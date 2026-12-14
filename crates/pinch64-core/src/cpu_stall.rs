@@ -5,6 +5,8 @@
 //! (`cycles_to_stall`); see the architecture guide's CPU clock section for
 //! their provenance and status.
 
+use crate::ri::RowAccess;
+
 // NEC table 3-12 includes the producer's own tick. The whole pipeline
 // waits, including instructions independent of HI and LO.
 pub(crate) const MULTIPLY_WORD: u32 = 5 - 1;
@@ -16,9 +18,31 @@ pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 /// probes, even for read-only Random. Count has its own divider timing.
 pub(crate) const COP0_WRITE: u32 = 2 - 1;
 
-/// One extra clock for an immediate GPR dependency after MFC0/DMFC0
-/// or a cached integer load. NEC 4.6.5 places it beyond a D-cache miss.
+/// One extra clock for an immediate GPR dependency after MFC0/DMFC0,
+/// an integer load from cache or idle SP, or a DPC or idle RDRAM word load.
+/// NEC 4.6.5 places it beyond a D-cache miss.
 pub(crate) const READ_INTERLOCK: u32 = 1;
+
+/// NEC §4.6.7. A cached store still uses the data array during WB,
+/// even after a miss. An adjacent data access waits for that port.
+pub(crate) const DATA_CACHE_BUSY: u32 = 1;
+
+/// Alignment required before the successor can use the data cache.
+/// Left/right merges translate the original byte, even when unaligned.
+pub(crate) fn data_transfer(opcode: u32) -> Option<(crate::Access, u64)> {
+    use crate::Access::{Load, Store};
+    Some(match opcode {
+        0x1a | 0x1b | 0x20 | 0x22 | 0x24 | 0x26 => (Load, 1),
+        0x21 | 0x25 => (Load, 2),
+        0x23 | 0x27 | 0x30 | 0x31 => (Load, 4),
+        0x34 | 0x35 | 0x37 => (Load, 8),
+        0x28 | 0x2a | 0x2c..=0x2e => (Store, 1),
+        0x29 => (Store, 2),
+        0x2b | 0x38 | 0x39 => (Store, 4),
+        0x3c | 0x3d | 0x3f => (Store, 8),
+        _ => return None,
+    })
+}
 
 pub(crate) enum GprRead {
     Load,
@@ -40,7 +64,8 @@ impl GprRead {
         let load = matches!(self, Self::Load);
         match word >> 26 {
             0 => match word & 63 {
-                0 | 2 | 3 => rs == 0,
+                0 | 2 | 3 => rs == 0 || load,
+                0x0f => load && crate::integer_ir::sync_encoding(word),
                 4 | 6 | 7 | 0x20..=0x27 | 0x2a..=0x2f => word & 0x7c0 == 0,
                 8 => load && word & 0x001f_ffc0 == 0, // JR
                 9 => load && word & 0x001f_07c0 == 0, // JALR
@@ -48,10 +73,10 @@ impl GprRead {
                     load && crate::integer_ir::HiLoOperation::decode(word).is_some()
                 }
                 0x30..=0x34 | 0x36 => load, // register trap
-                _ => crate::integer_ir::DoublewordShift::decode(word).is_some(),
+                _ => crate::integer_ir::DoublewordShift::decode(word, load).is_some(),
             },
             8..=14 | 0x18 | 0x19 => true,
-            0x0f => rs == 0, // LUI
+            0x0f => rs == 0 || load, // LUI: extra rs is measured only after a load.
             _ if !load => false,
             // REGIMM. Of the link branches only BGEZAL accepts RA as rs.
             1 => match rt {
@@ -59,16 +84,14 @@ impl GprRead {
                 0x10 | 0x12 | 0x13 => rs != 31,
                 _ => false,
             },
-            4 | 5 | 0x14 | 0x15 => true,    // BEQ, BNE and likely forms
-            6 | 7 | 0x16 | 0x17 => rt == 0, // BLEZ, BGTZ and likely forms
+            4..=7 | 0x14..=0x17 => true, // branches including extra rt on BLEZ/BGTZ
             0x10 => crate::cop0::Cop0Move::decode(word).is_some(),
             0x2f => rt == 5, // CACHE Index Load Tag D
-            // Integer loads and stores, including merges and LL/SC.
-            0x1a | 0x1b | 0x20..=0x2e | 0x30 | 0x34 | 0x37 | 0x38 | 0x3c | 0x3f => true,
             // COP1 compares only the GPR field.
             0x11 => rt == register && crate::cop1::Cop1Transfer::decode(word).is_some(),
             0x31 | 0x35 | 0x39 | 0x3d => rs == register,
-            _ => false,
+            // Integer loads and stores, including merges and LL/SC.
+            opcode => data_transfer(opcode).is_some(),
         }
     }
 }
@@ -81,25 +104,324 @@ pub(crate) const EARLY_EXCEPTION: u32 = 5 - 1;
 /// The opening Count read and call less the harness adjustment contribute one.
 pub(crate) const INTEGER_FAULT: u32 = 6 - 1;
 
-/// Base interlock for any uncached access (CEN64 `MEMORY_WORD_DELAY`).
+/// Idle uncached RDRAM word read. Pinned nemu64-test measures a
+/// 32-PClock median with VI disabled, including the issue clock.
+/// Accu64 #1473: a dependent LW takes 17–18 Count on the primed
+/// page and 21–22 after a prime on the adjacent page.
+pub(crate) fn rdram_word_read(row: Option<RowAccess>) -> u32 {
+    match row {
+        Some(RowAccess::Change | RowAccess::ChangeAfterWriteBack) => 40 - 1,
+        _ => 32 - 1,
+    }
+}
+
+/// Base uncached interlock outside buffered stores (CEN64 `MEMORY_WORD_DELAY`).
 /// An idle ROM data read can take longer under the live PI domain timing.
 pub(crate) const UNCACHED_ACCESS: u32 = 38;
+/// Accu64 #1491: 128 additional opcodes in idle SP memory cost about
+/// 1,920 Count. Include one issue tick per instruction.
+pub(crate) const SP_LOCAL_FETCH: u32 = 30 - 1;
+/// Accu64 #1492: 32 spaced LW add 432 Count over arithmetic.
+/// An immediate consumer adds a further clock in #1491.
+pub(crate) const SP_LOCAL_LOAD: u32 = 27;
 /// Settled PIF RAM word load. Accu64's warmed probes take about
 /// 1,000 Count at two CPU ticks per Count, including the issue tick.
 pub(crate) const PIF_RAM_LOAD: u32 = 2_000 - 1;
-/// One instruction-cache line fill on a fetch miss (CEN64
-/// `ICACHE_ACCESS_DELAY`, 50 - 2).
-pub(crate) const INSTRUCTION_LINE_FILL: u32 = 48;
-/// One data-cache line fill on a load or store miss (CEN64
-/// `DCACHE_ACCESS_DELAY`, 46 - 2).
+/// Accu64 #1528: each additional explicit Fill I costs 22 Count
+/// over the NOP loop. The fixed burst overhead remains unmodeled.
+pub(crate) const EXPLICIT_INSTRUCTION_FILL: u32 = 44;
+/// Accu64 ID 39: branching into a cold line adds about 22 Count
+/// at every word offset. #1524 finds the same cost on self-invalidation.
+pub(crate) const INSTRUCTION_LINE_FILL: u32 = 44;
+/// Accu64 #1524 measures 2,300 Count for a warm four-instruction
+/// loop over 511 other indices. (2 * 2,300 - 1) / 511 = 9 clocks
+/// per lap, including the four issue clocks.
+pub(crate) const INSTRUCTION_INDEX_INVALIDATE: u32 = 9 - 4;
+
+/// Admit on the nearest RCP edge, then resume on or after return.
+/// Only the phase within a three-CPU-clock period matters.
+fn rcp_service_ticks(now: u64, rcp_clocks: u32) -> u32 {
+    let phase = (now % 3) as u32;
+    let admission = (phase * 2 + 1) / 3;
+    ((admission + rcp_clocks) * 3).div_ceil(2) - phase
+}
+
+/// Accu64 #1531. A dependent DPC_CURRENT read adds 22–23 CPU
+/// clocks over a register copy. Allow one for the load interlock.
+pub(crate) fn dpc_word_read(now: u64) -> u32 {
+    rcp_service_ticks(now, 14)
+}
+
+const ROW_HIT_RCP: u32 = 22;
+const ISOLATED_STORE_FILL: u32 = 45;
+
+/// Extra CPU clocks beyond issue. The quiet Accu64 #781–795 streams
+/// fit 22 RCP clocks on the same row and 27 on a change. Unknown history
+/// keeps the isolated #789 measurement. The picture-line term is nominal.
+pub(crate) fn load_fill(
+    admission: u64,
+    wait: u32,
+    row: Option<RowAccess>,
+    replacing: bool,
+    picture_line: bool,
+) -> u32 {
+    // The interleaved walks fill invalid indices. For an actual change
+    // with a clean victim retain the nemu64-test conflict calibration.
+    let service = match row {
+        Some(RowAccess::Hit) => wait + rcp_service_ticks(admission, ROW_HIT_RCP),
+        // At 26 Count separation #1362 measures 32 Count including
+        // the wait. At 34 Count and after a long gap it takes 24 Count.
+        // The four-clock warm bracket leaves a floor of 44 extra clocks.
+        Some(RowAccess::ChangeAfterWriteBack) => (wait + 41).max(2 * 24 - 4),
+        Some(RowAccess::Change) if !replacing => wait + rcp_service_ticks(admission, 27),
+        _ => wait + 41,
+    };
+    service + u32::from(picture_line)
+}
+
+/// Accu64 #1490: a clean SB miss adds 45 clocks to both the spaced
+/// and adjacent arms. The 128-line #716–730 stores fit three more
+/// RCP ticks than loads on the same row.
+pub(crate) fn clean_store_fill(now: u64, row: Option<RowAccess>) -> u32 {
+    if row == Some(RowAccess::Hit) {
+        rcp_service_ticks(now, 25)
+    } else {
+        ISOLATED_STORE_FILL
+    }
+}
+
+/// Other data-cache fills (CEN64 `DCACHE_ACCESS_DELAY`, 46 - 2).
 pub(crate) const DATA_LINE_FILL: u32 = 44;
-/// Dirty victim or explicit D-cache hit write-back. CEN64 writes
-/// the victim inside the fill's interlock; ares charges it separately, as
-/// here, at CEN64's fill magnitude.
+/// Fallback dirty victim or Hit Writeback D without invalidation. CEN64 writes
+/// the victim inside the fill's interlock. Like ares, charge it separately
+/// at CEN64's fill magnitude.
 pub(crate) const DATA_LINE_WRITE_BACK: u32 = 44;
 /// nemu64-test measures seven clocks for an independent warm LD
 /// followed by Index Load Tag D. One belongs to LD.
 pub(crate) const DATA_INDEX_LOAD_TAG: u32 = 6 - 1;
+
+/// Uncontended D-cache Index Writeback Invalidate or a matching Hit
+/// Writeback Invalidate. Accu64 #32 measures ten clocks per clean
+/// four-instruction lap. In #1418–1420 two clean hits add six Count
+/// over NOPs, plus two Count for each dirty line.
+pub(crate) const fn data_write_back_invalidate(dirty: bool) -> u32 {
+    let clean = 10 - 4;
+    if dirty { clean + 4 } else { clean }
+}
+
+/// Admission pressure between dirty Index Writeback Invalidate D
+/// operations. The line is already published. Keep only the amount of
+/// service yet to elapse, aging it across other work and idle skips.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct IndexWriteback {
+    at: u64,
+    clocks: u8,
+}
+
+impl IndexWriteback {
+    // Accu64 #1361 v4, blank H_START. From four to sixteen adjacent
+    // dirty indices, 84 additional Count over clean gives 7 + 2*84/12
+    // clocks per index. The first four dirty lines cost 10 Count over
+    // clean, four clocks beyond the uncontended cost. Thus the first
+    // three can leave 3*(21-11) - 4 clocks overlapped at admission.
+    const SERVICE: u8 = 21;
+    const OVERLAP: u8 = 26;
+    const ISSUE: u8 = 1 + data_write_back_invalidate(true) as u8;
+    const MAX_AT_ISSUE: u8 = Self::OVERLAP + Self::SERVICE - Self::ISSUE;
+
+    pub(crate) fn remaining(self, now: u64) -> u8 {
+        u64::from(self.clocks).saturating_sub(now - self.at) as u8
+    }
+
+    pub(crate) fn post(&mut self, now: u64) -> u32 {
+        let ahead = self.remaining(now);
+        debug_assert!(ahead <= Self::MAX_AT_ISSUE);
+        self.at = now;
+        self.clocks = ahead + Self::SERVICE;
+        u32::from(ahead.saturating_sub(Self::OVERLAP))
+    }
+
+    pub(crate) fn valid(clocks: u8, stall: Option<CpuStall>) -> bool {
+        let Some(stall) = stall else {
+            return clocks == 0;
+        };
+        // One tick has already elapsed at retirement. Any excess over
+        // the next issue limit must drain within the pending stall.
+        clocks < Self::MAX_AT_ISSUE + Self::SERVICE
+            && u32::from(clocks.saturating_sub(Self::MAX_AT_ISSUE)) <= stall.pending
+    }
+
+    pub(crate) fn restore(at: u64, clocks: u8) -> Self {
+        if clocks == 0 {
+            Self::default()
+        } else {
+            Self { at, clocks }
+        }
+    }
+}
+
+/// Age a relative half-clock deadline in guest time, including idle skips.
+fn elapsed_halves(start: u64, now: u64) -> u8 {
+    (now - start).saturating_mul(2).min(u64::from(u8::MAX)) as u8
+}
+
+/// A dirty replacement returns the requested bytes before the next D-cache
+/// fill can start. Only a timing reservation. Memory effects stay at issue.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct DirtyRefill {
+    at: u64,
+    halves: u8,
+}
+
+impl DirtyRefill {
+    // Accu64 #1472. Between the eighth and 64th lines the CPU takes
+    // 1974 or 1470 Count, i.e. 47 or 35 RCP clocks per replacement.
+    const SAME_BANK: u8 = 47 * 3;
+    const OTHER_BANK: u8 = 35 * 3;
+    // The next issue must have paid at least the prior load and its issue
+    // tick. Retain a possible half clock between consecutive admissions.
+    const MAX_TAIL: u8 = Self::SAME_BANK - 2 - 3 * ROW_HIT_RCP as u8;
+
+    pub(crate) fn remaining(self, now: u64) -> u8 {
+        self.halves.saturating_sub(elapsed_halves(self.at, now))
+    }
+
+    pub(crate) fn wait(self, now: u64) -> u32 {
+        u32::from(self.remaining(now).div_ceil(2))
+    }
+
+    pub(crate) fn reserve(
+        &mut self,
+        now: u64,
+        row: Option<RowAccess>,
+        same_bank: bool,
+        store: bool,
+    ) -> u32 {
+        let ahead = self.remaining(now);
+        debug_assert!(ahead <= Self::MAX_TAIL);
+        self.at = now;
+        self.halves = ahead
+            + if same_bank {
+                Self::SAME_BANK
+            } else {
+                Self::OTHER_BANK
+            };
+        let wait = u32::from(ahead.div_ceil(2));
+        let admission = now.saturating_add(u64::from(wait));
+        match (store, same_bank) {
+            (false, _) => load_fill(admission, wait, row, true, false),
+            (true, true) => wait + ISOLATED_STORE_FILL,
+            // The two separated first lines together save 1–5 Count
+            // (#1472). One Count per line also fits both later cuts.
+            (true, false) => wait + ISOLATED_STORE_FILL - 2,
+        }
+    }
+
+    pub(crate) fn valid(halves: u8, stall: Option<CpuStall>) -> bool {
+        let Some(stall) = stall else {
+            return halves == 0;
+        };
+        halves <= Self::SAME_BANK + Self::MAX_TAIL - 2
+            && u32::from(halves.saturating_sub(Self::MAX_TAIL).div_ceil(2)) <= stall.pending
+    }
+
+    pub(crate) fn restore(at: u64, halves: u8) -> Self {
+        if halves == 0 {
+            Self::default()
+        } else {
+            Self { at, halves }
+        }
+    }
+}
+
+/// CPU timing for uncached RDRAM stores. The bytes already live in RAM.
+/// Four FIFO service deadlines, oldest first, in half CPU clocks from
+/// `at`. Age them on use so idle skips and stalls need no ticking hook.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StoreBuffer {
+    at: u64,
+    ends: [u8; 4],
+}
+
+impl StoreBuffer {
+    // Accu64 #1514 and #930 imply a first vacancy at ~6 clocks and
+    // another every 16.5 clocks under sustained SW. A 62.5 MHz bus
+    // cycle spans three half clocks. SD needs one more data cycle.
+    const WORD: u8 = 11 * 3;
+    const DOUBLE: u8 = 12 * 3;
+    // A slot can be reused before service finishes. Four bus cycles
+    // to the first SW vacancy leaves seven cycles of service in flight.
+    const OVERLAP: u8 = 7 * 3;
+
+    /// At most one complete service interval before the next slot.
+    pub(crate) const MAX_WAIT: u64 = (Self::DOUBLE / 2) as u64;
+
+    pub(crate) fn remaining(self, now: u64) -> [u8; 4] {
+        let elapsed = elapsed_halves(self.at, now);
+        self.ends.map(|end| end.saturating_sub(elapsed))
+    }
+
+    pub(crate) fn restore(at: u64, ends: [u8; 4]) -> Self {
+        // An empty queue has no time origin. In particular the untimed
+        // M1 codec can later rewind the CPU without any store state.
+        if ends == [0; 4] {
+            Self::default()
+        } else {
+            Self { at, ends }
+        }
+    }
+
+    pub(crate) fn valid(ends: [u8; 4], stall: Option<CpuStall>) -> bool {
+        let Some(stall) = stall else {
+            return ends == [0; 4];
+        };
+        // A just-retired store may still owe up to two admissions.
+        // After those stalls, the head can be at most one transfer
+        // beyond the point where the last slot became available.
+        let waits = u64::from(stall.pending).min(2 * Self::MAX_WAIT);
+        ends[0] <= Self::OVERLAP + Self::DOUBLE + (2 * waits) as u8
+            && ends.windows(2).all(|pair| {
+                if pair[0] == 0 {
+                    pair[1] <= Self::DOUBLE
+                } else {
+                    matches!(
+                        pair[1].checked_sub(pair[0]),
+                        Some(Self::WORD | Self::DOUBLE)
+                    )
+                }
+            })
+    }
+
+    fn wait(end: u8) -> u32 {
+        u32::from(end.saturating_sub(Self::OVERLAP).div_ceil(2))
+    }
+
+    pub(crate) fn idle(self, now: u64) -> bool {
+        self.remaining(now)[3] == 0
+    }
+
+    pub(crate) fn read_wait(self, now: u64) -> u32 {
+        Self::wait(self.remaining(now)[3])
+    }
+
+    /// Return the interlock owed after this successful store. An uncached
+    /// five- to seven-byte merge uses two requests (NEC §12.6.3).
+    pub(crate) fn post(&mut self, now: u64, bytes: usize) -> u32 {
+        self.ends = self.remaining(now);
+        self.at = now;
+        if (5..8).contains(&bytes) {
+            self.push(Self::WORD);
+        }
+        self.push(if bytes == 8 { Self::DOUBLE } else { Self::WORD })
+    }
+
+    fn push(&mut self, service: u8) -> u32 {
+        let wait = Self::wait(self.ends[0]);
+        let [_, b, c, d] = self.ends;
+        self.ends = [b, c, d, d + service];
+        wait
+    }
+}
 
 /// Ticks owed by a retirement or timed exception delivery. No instruction
 /// issues and no interrupt is taken until they elapse. Timers, devices
@@ -109,6 +431,12 @@ pub(crate) struct CpuStall {
     pub(crate) pending: u32,
     /// Encoded fd from the immediately preceding retiring computation.
     pub(crate) cop1_result: Option<u8>,
+    /// MFC0 Count destination that advances by one after its immediate
+    /// consumer uses the earlier sample. Survives the interlock itself.
+    pub(crate) count_writeback: Option<u8>,
+    /// The next instruction was fetched before Index Invalidate I retired.
+    /// Its bytes remain in the invalid line until this instruction issues.
+    pub(crate) invalidated_fetch: bool,
 }
 
 impl CpuStall {

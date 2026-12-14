@@ -5,8 +5,8 @@
 //! Register widths and the line model come from the pinned ares comparator
 //! (`ares/n64/vi/io.cpp` and `vi.cpp` at 99a40a48677075c4b6b120ef69c656fe48fbed98).
 //! The NTSC presets are libdragon's `vi_ntsc_p` and `vi_ntsc_i`
-//! (`src/vi.h` at e356bf3f56f7afbf7e5246329562f145965cfdfc). A blank VI checks
-//! its type every 0x800 video clocks. An active line lasts H_SYNC + 1 clocks,
+//! (`src/vi.h` at e356bf3f56f7afbf7e5246329562f145965cfdfc). The initial blank
+//! interval is 0x800 video clocks. A programmed line lasts H_SYNC + 1 clocks,
 //! except line 1, which uses the selected H_SYNC_LEAP value (0xc15 here).
 //! Guest time converts video clocks to CPU ticks by the ceiling of
 //! `clocks * 93,750,000 / 48,681,818`.

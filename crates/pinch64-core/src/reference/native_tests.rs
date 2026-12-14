@@ -7,16 +7,39 @@ use crate::{
     RunReport, RunRequest, SoftwareException, TlbFault, VirtualAddress,
 };
 
+#[path = "native_tests/byte_update.rs"]
+mod byte_update;
 #[path = "native_tests/chain.rs"]
 mod chain;
 #[path = "native_tests/conditional.rs"]
 mod conditional;
 #[path = "native_tests/halfword_copy.rs"]
 mod halfword_copy;
+#[path = "native_tests/halfword_scan.rs"]
+mod halfword_scan;
 #[path = "native_tests/indexed.rs"]
 mod indexed;
+#[path = "poll_tests.rs"]
+mod poll;
 #[path = "receive_service_tests.rs"]
 mod receive_service_tests;
+#[path = "native_tests/register_prefix.rs"]
+mod register_prefix;
+#[path = "native_tests/word_scan.rs"]
+mod word_scan;
+
+impl Machine {
+    fn try_native_loop(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+        edge: DelaySlot,
+        engine: &mut NativeCpu,
+    ) -> Option<u64> {
+        self.run_native_region(request, retired, edge, engine)
+            .map(|(count, _)| count)
+    }
+}
 
 const LOOP_PC: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0420);
 const BRANCH_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
@@ -93,6 +116,25 @@ fn budget(instruction_budget: u64) -> RunRequest {
     }
 }
 
+/// Direct calls to try_native_loop start after the runner would pay the
+/// backedge slot's wait. Stop there before issuing the loop head.
+fn finish_backedge_wait(machine: &mut Machine, clocks: u32) {
+    assert_eq!(machine.cpu_stall.unwrap().pending, clocks);
+    let at = GuestTime::from_ticks(machine.cpu.time.ticks() + u64::from(clocks));
+    let event = RunRequest {
+        event_at: Some(at),
+        ..budget(1)
+    };
+    assert_eq!(
+        machine.run(event),
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 0
+        }
+    );
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+}
+
 fn copy(machine: &Machine) -> Machine {
     let mut other = Machine::new(VirtualAddress(0));
     other.restore(&machine.snapshot());
@@ -117,7 +159,6 @@ const STREAM_BASE: u64 = 0xffff_ffff_a000_2ff0;
 const STREAM_VALUE: u64 = 0x89ab_cdef_0000_4567;
 const STREAM_STORE: VirtualAddress = VirtualAddress(LOOP_PC.0 + 8);
 const STREAM_FINISH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 20);
-const STREAM_ITERATION_TICKS: u64 = 43; // five retirements and 38 uncached access stalls
 
 fn boot_linear_store() -> Machine {
     let mut machine = boot_payload(&[
@@ -188,8 +229,16 @@ fn native_store_runs_charge_each_word_and_leave_partial_iterations_to_reference(
     assert_eq!(machine.run(budget(18)).retired, 18);
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
-    // Interrupt the eighth store's interlock in the fourth iteration.
-    let at = machine.cpu.time.ticks() + 1 + 2 * (19 + 16 * 38) + 7 * 39 + 1 + 7;
+    // Locate the eighth store in lap four with the single-step engine.
+    // A saturated word burst spaces retirements 16 or 17 clocks apart.
+    let mut witness = copy(&machine);
+    let through_store = 1 + 2 * 19 + 8;
+    assert_eq!(
+        witness.run_integer_ir(budget(through_store)).run.retired,
+        through_store
+    );
+    assert!((15..=16).contains(&witness.cpu_stall.unwrap().pending));
+    let at = witness.cpu.time.ticks() + 7;
     let request = RunRequest {
         event_at: Some(GuestTime::from_ticks(at)),
         ..budget(200)
@@ -198,7 +247,8 @@ fn native_store_runs_charge_each_word_and_leave_partial_iterations_to_reference(
         machine.run_native(request, &mut native),
         reference.run(request)
     );
-    assert_eq!(machine.cpu_stall.unwrap().pending, 31);
+    assert!((8..=9).contains(&machine.cpu_stall.unwrap().pending));
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 32));
     assert_eq!(machine.state_digest(), reference.state_digest());
     assert_eq!(native.stats().writes, 16, "{:?}", native.stats());
     let finish = RunRequest {
@@ -246,8 +296,10 @@ fn native_word_fill_matches_uncached_stalls_and_page_crossing() {
         assert_eq!(machine.run(budget(3)).retired, 3);
         let mut reference = copy(&machine);
         let mut native = NativeCpu::default();
-        // Cross into the next page, then interrupt the sixth store's stall.
-        let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 4 * 41 + 1 + 7);
+        // The first SW paid a cold fetch and has drained. The sixth
+        // warm SW issues at clock 15. It needs the second vacancy at
+        // 22.5, so six ticks into its wait there are two left.
+        let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 5 * 3 + 1 + 6);
         let request = RunRequest {
             event_at: Some(at),
             ..budget(100)
@@ -256,7 +308,8 @@ fn native_word_fill_matches_uncached_stalls_and_page_crossing() {
             machine.run_native(request, &mut native),
             reference.run(request)
         );
-        assert_eq!(machine.cpu_stall.unwrap().pending, 31);
+        assert_eq!(machine.cpu_stall.unwrap().pending, 2);
+        assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 4));
         assert_eq!(machine.state_digest(), reference.state_digest());
         let finish = RunRequest {
             stop_at: Some(VirtualAddress(LOOP_PC.0 + 12)),
@@ -282,6 +335,45 @@ fn native_word_fill_matches_uncached_stalls_and_page_crossing() {
     }
 }
 
+#[test]
+fn native_stores_displace_a_prior_read_row_like_the_reference() {
+    let mut machine = boot_payload(&[
+        0x3c04_a010, // lui a0, 0xa010
+        0x3484_1200, // ori a0, a0, 0x1200
+        0x2485_0004, // addiu a1, a0, 4
+        0x3c08_8000, // lui t0, 0x8000
+        0xbd14_0420, // Fill I at the loop head
+        0x3c09_8010, // lui t1, 0x8010
+        0x8d20_0000, // lw zero, 0(t1) opens the primary page
+        0,
+        0xac88_0000, // sw t0, 0(a0) to a different page in that bank
+        0x1485_fffe, // bne a0, a1, loop
+        0x2484_0004,
+        0x8d20_0010, // lw zero, 16(t1)
+        0,
+    ]);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 4),
+        resume_pc: LOOP_PC,
+    };
+    // Enter before the first store, with both instruction lines warm.
+    assert_eq!(
+        machine.try_native_loop(&budget(100), 0, edge, &mut native),
+        Some(6)
+    );
+    assert_eq!(native.stats().writes, 2);
+    assert_eq!(reference.run(budget(6)).retired, 6);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(
+        machine.run_native(budget(1), &mut native),
+        reference.run(budget(1))
+    );
+    assert_eq!(machine.cpu_stall.unwrap().pending, 41);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
 const HALFWORD_FILL_DATA: PhysicalAddress = PhysicalAddress(0x2ffc);
 
 fn boot_halfword_fill() -> Machine {
@@ -299,11 +391,15 @@ fn boot_halfword_fill() -> Machine {
         0xa445_0000, // sh a1, 0(v0) (taken only)
         0,
     ]);
+    seed_halfword_fill(&mut machine);
+    machine
+}
+
+fn seed_halfword_fill(machine: &mut Machine) {
     machine.ram[0x2ffc..0x3008].copy_from_slice(&[
         0x12, 0x34, 0x23, 0x44, 0x34, 0x54, 0x45, 0x64, 0x56, 0x74, 0x67, 0x84,
     ]);
     machine.hidden_rdram.as_mut().unwrap().values_unrecorded()[0x17fe..0x1804].fill(2);
-    machine
 }
 
 fn check_halfword_fill(machine: &Machine, bytes: [u8; 12], expected_hidden: [u8; 6]) {
@@ -317,7 +413,7 @@ fn check_halfword_fill(machine: &Machine, bytes: [u8; 12], expected_hidden: [u8;
 }
 
 #[test]
-fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
+fn native_halfword_fill_uses_free_slots_and_annuls_the_final_store() {
     const WRITTEN_PAGES: std::ops::Range<u32> = 0x2000..0x4000;
     let mut machine = boot_halfword_fill();
     let mut reference = copy(&machine);
@@ -346,8 +442,8 @@ fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
     assert_eq!(cpu.pc, LOOP_PC);
     assert_eq!(cpu.delay_slot, None);
     assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3002));
-    assert_eq!(cpu.time.ticks(), start + 48 + 9 + 2 * 38); // cold I-cache line and two paid stalls
-    assert_eq!(machine.cpu_stall.unwrap().pending, 38);
+    assert_eq!(cpu.time.ticks(), start + 44 + 9); // cold I-cache line
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
     check_halfword_fill(
         &machine,
         [
@@ -370,7 +466,7 @@ fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3006));
     assert_eq!(cpu.delay_slot, None);
-    assert_eq!(cpu.time.ticks(), start + 48 + 14 + 4 * 38);
+    assert_eq!(cpu.time.ticks(), start + 44 + 14);
     assert_eq!(machine.cpu_stall.unwrap().pending, 1); // annulled store
     assert_eq!(native.stats().halfword_writes, 2);
     assert_eq!(native.stats().retired, 8);
@@ -382,6 +478,30 @@ fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
         [2, 3, 3, 3, 3, 2],
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_halfword_fill_retains_a_wait_in_the_last_taken_slot() {
+    let mut machine = boot_halfword_fill();
+    machine.cpu.gpr[3] = machine.cpu.gpr[2] + 16;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    // Seven taken SH slots. Slot six has waited until clock 23 relative
+    // to the first SH. Slot seven issues at 26 and must wait until 39.
+    assert_eq!(
+        machine.run_native(budget(21), &mut native),
+        reference.run(budget(21))
+    );
+    assert_eq!(native.stats().halfword_writes, 6);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 13);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let mut restored = copy(&machine);
+    assert_eq!(
+        restored.run_integer_ir(budget(2)).run,
+        machine.run_native(budget(2), &mut native)
+    );
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(machine.state_digest(), restored.state_digest());
 }
 
 #[test]
@@ -415,6 +535,214 @@ fn native_halfword_fill_falls_back_before_a_watched_delay_slot_store() {
         [2, 3, 2, 2, 2, 2],
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+const CONDITIONAL_FILL_WORDS: [u32; 8] = [
+    0x0002_2600, // sll a0, v0, 24
+    0x0004_2603, // sra a0, a0, 24 (sign-extend the low byte)
+    0x0481_fffa, // bgez a0, early_exit
+    0x0002_3040, // sll a2, v0, 1
+    0xa469_0000, // sh t1, 0(v1)
+    0x2463_0002, // addiu v1, v1, 2
+    0x1465_fff9, // bne v1, a1, loop
+    0x30c2_00ff, // andi v0, a2, 255
+];
+const CONDITIONAL_FILL_BASE: u64 = 0xffff_ffff_a000_3000;
+
+fn boot_conditional_halfword_fill(seed: u8) -> Machine {
+    let mut payload = vec![
+        0x3c03_a000,                   // lui v1, 0xa000
+        0x3463_3000,                   // ori v1, v1, 0x3000
+        0x2465_0004,                   // addiu a1, v1, 4 (exclusive end)
+        0x2409_a567,                   // addiu t1, zero, -23193
+        0x2402_0000 | u32::from(seed), // addiu v0, zero, seed
+        0x2508_0001,                   // early exit target: addiu t0, t0, 1
+        0,
+        0,
+    ];
+    payload.extend(CONDITIONAL_FILL_WORDS);
+    let mut machine = boot_payload(&payload);
+    let line = machine.ram[0x420..0x440].try_into().unwrap();
+    machine
+        .icache
+        .as_mut()
+        .unwrap()
+        .fill(LOOP_PC, PhysicalAddress(0x420), line);
+    seed_halfword_fill(&mut machine);
+    machine
+}
+
+#[test]
+fn native_conditional_halfword_fill_reenters_the_enclosing_loop_after_an_immediate_exit() {
+    let mut machine = boot_conditional_halfword_fill(0x80);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    // One stepped store shifts out the only set bit. The next four
+    // instructions exit without SH. The enclosing seven-word loop then
+    // repeats twice, testing that same zero byte without another store.
+    let request = budget(8 + 4 + 2 * 7);
+    let expected = reference.run_integer_ir(request).run;
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    let stats = native.stats();
+    assert_eq!(stats.side_exits, 1, "{stats:?}");
+    assert_eq!(stats.halfword_writes, 0, "{stats:?}");
+    assert_eq!(stats.retired, 4 + 2 * 7, "{stats:?}");
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 - 12));
+    assert_eq!(machine.cpu.gpr[3], CONDITIONAL_FILL_BASE + 2);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_conditional_halfword_fill_reaches_both_exits() {
+    for (seed, target, retired, byte, signed_byte, shifted, early) in [
+        (0xd0, LOOP_PC.0 - 12, 20, 0x40, 0x40, 0x80, 1),
+        (0xd2, LOOP_PC.0 + 32, 16, 0x48, (-92_i64) as u64, 0x148, 0),
+    ] {
+        let mut machine = boot_conditional_halfword_fill(seed);
+        // Let the early exit compete with a third store. With the short end
+        // pointer both cases would instead finish after two stores.
+        machine.cpu.gpr[5] += early * 2;
+        let mut reference = copy(&machine);
+        let mut native = NativeCpu::default();
+        let request = RunRequest {
+            stop_at: Some(VirtualAddress(target)),
+            ..budget(100)
+        };
+        let expected = RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired,
+        };
+        assert_eq!(reference.run_integer_ir(request).run, expected);
+        assert_eq!(machine.run_native(request, &mut native), expected);
+        let stats = native.stats();
+        assert_eq!(stats.halfword_writes, 1, "{stats:?}");
+        assert_eq!(stats.side_exits, early, "{stats:?}");
+        assert_eq!(stats.retired, retired - 8, "{stats:?}");
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(byte));
+        assert_eq!(cpu.register(3), Some(CONDITIONAL_FILL_BASE + 4));
+        assert_eq!(cpu.register(4), Some(signed_byte));
+        assert_eq!(cpu.register(6), Some(shifted));
+        assert_eq!(cpu.delay_slot, None);
+        check_halfword_fill(
+            &machine,
+            [
+                0x12, 0x34, 0x23, 0x44, 0xa5, 0x67, 0xa5, 0x67, 0x56, 0x74, 0x67, 0x84,
+            ],
+            [2, 2, 3, 3, 2, 2],
+        );
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
+fn native_conditional_halfword_fill_resumes_a_partial_store_wait() {
+    let mut machine = boot_conditional_halfword_fill(0xff);
+    machine.cpu.gpr[5] = CONDITIONAL_FILL_BASE + 8;
+    let start = machine.cpu.time.ticks();
+    for tick in start - 4..start {
+        assert_eq!(machine.store_buffer.post(tick, 8), 0);
+    }
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    // The first SH issues at clock 4. The generated SH issues at 12
+    // and waits 10 clocks. The third SH issues at 30 and also waits 10.
+    let at = GuestTime::from_ticks(start + 39);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(100)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 21,
+    };
+    assert_eq!(reference.run_integer_ir(request).run, expected);
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    let stats = native.stats();
+    assert_eq!(stats.halfword_writes, 1, "{stats:?}");
+    assert_eq!(stats.retired, 8, "{stats:?}");
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 20));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 2);
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0x23, 0x44, 0xa5, 0x67, 0xa5, 0x67, 0xa5, 0x67, 0x67, 0x84,
+        ],
+        [2, 2, 3, 3, 3, 2],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let mut restored = copy(&machine);
+    let finish = RunRequest {
+        stop_at: Some(VirtualAddress(LOOP_PC.0 + 32)),
+        ..budget(100)
+    };
+    let complete = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 11,
+    };
+    assert_eq!(restored.run_integer_ir(finish).run, complete);
+    assert_eq!(machine.run_native(finish, &mut native), complete);
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0x23, 0x44, 0xa5, 0x67, 0xa5, 0x67, 0xa5, 0x67, 0xa5, 0x67,
+        ],
+        [2, 2, 3, 3, 3, 3],
+    );
+    assert_eq!(machine.state_digest(), restored.state_digest());
+}
+
+#[test]
+fn native_conditional_halfword_fill_falls_back_before_a_watched_store() {
+    let mut machine = boot_conditional_halfword_fill(0xff);
+    machine.cpu.gpr[3] -= 2; // the first store writes the preceding page
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status &= !7;
+    cop0.watch_lo = 0x3001;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::WatchpointDelivered {
+            address: VirtualAddress(CONDITIONAL_FILL_BASE),
+            access: Access::Store,
+        },
+        retired: 12, // one full iteration and the four instructions before SH
+    };
+    assert_eq!(reference.run_integer_ir(budget(100)).run, expected);
+    assert_eq!(machine.run_native(budget(100), &mut native), expected);
+    let stats = native.stats();
+    assert_eq!(stats.data_guard, 1, "{stats:?}");
+    assert_eq!(stats.halfword_writes, 0, "{stats:?}");
+    let exception = machine.exception_registers().unwrap();
+    assert_eq!(exception.epc, VirtualAddress(LOOP_PC.0 + 16));
+    assert_eq!(exception.cause & 0x8000_007c, 0x0000_005c);
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0xa5, 0x67, 0x34, 0x54, 0x45, 0x64, 0x56, 0x74, 0x67, 0x84,
+        ],
+        [2, 3, 2, 2, 2, 2],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_conditional_halfword_fill_rejects_unsafe_slots_and_exit_targets() {
+    let machine = boot_conditional_halfword_fill(0);
+    let cop0 = machine.cop0.as_ref().unwrap();
+    for (index, replacement) in [
+        (3, 0x0002_4840), // sll t1, v0, 1 changes the stored value
+        (3, 0x0002_1840), // sll v1, v0, 1 changes the destination
+        (7, 0x30c9_00ff), // andi t1, a2, 255 changes the next stored value
+        (7, 0x30c3_00ff), // andi v1, a2, 255 changes the next destination
+        (2, 0x0481_0002), // bgez a0 enters the increment after skipping SH
+    ] {
+        let mut words = CONDITIONAL_FILL_WORDS;
+        words[index] = replacement;
+        let end = VirtualAddress(LOOP_PC.0 + 32);
+        assert!(super::decode_loop(&words, LOOP_PC, end, cop0).is_none());
+    }
 }
 
 #[test]
@@ -501,7 +829,9 @@ fn native_linear_store_publishes_bytes_hidden_bits_and_written_pages() {
     assert_eq!(reference.run(finish), expected);
     assert!(native.stats().doubleword_writes > stats.doubleword_writes);
     let cpu = machine.observe_cpu();
-    assert_eq!(cpu.time.ticks(), now + 11 * STREAM_ITERATION_TICKS);
+    // SD #12 takes the eighth vacancy, 7.5 + 7 * 18 clocks after
+    // SD #1. Both endpoints include the store, branch and slot.
+    assert_eq!(cpu.time.ticks(), now + 134);
     assert_eq!(cpu.register(2), Some(12));
     assert_eq!(cpu.register(3), Some(STREAM_BASE + 12 * 8));
     assert_eq!(cpu.delay_slot, None);
@@ -515,27 +845,28 @@ fn native_linear_store_stops_during_an_uncached_store_stall() {
     let mut reference = copy(&machine);
     let mut ir = copy(&machine);
     let mut native = NativeCpu::default();
-    // Two complete iterations, then SD retires and seven of its stall ticks pass.
-    let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 2 * STREAM_ITERATION_TICKS + 3 + 7);
+    // Relative to SD #1, SD #6 waits for clock 26. SD #7 issues at
+    // 31 and waits until 44. Stop after seven of its thirteen ticks.
+    let at = GuestTime::from_ticks(machine.cpu.time.ticks() + (31 - 3) + 1 + 7);
     let request = RunRequest {
         event_at: Some(at),
         ..budget(200)
     };
     let expected = RunReport {
         exit: ExecutionExit::EventDue { at },
-        retired: 13,
+        retired: 28,
     };
     assert_eq!(machine.run_native(request, &mut native), expected);
     assert_eq!(reference.run(request), expected);
     assert_eq!(ir.run_integer_ir(request).run, expected);
-    assert_eq!(native.stats().doubleword_writes, 1, "{:?}", native.stats());
+    assert!(native.stats().doubleword_writes > 0, "{:?}", native.stats());
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.time, at);
     assert_eq!(cpu.pc, VirtualAddress(STREAM_STORE.0 + 4));
-    assert_eq!(cpu.register(2), Some(4));
-    assert_eq!(cpu.register(3), Some(STREAM_BASE + 3 * 8));
-    assert_eq!(machine.cpu_stall.unwrap().pending, 31);
-    check_linear_stores(&machine, 4);
+    assert_eq!(cpu.register(2), Some(7));
+    assert_eq!(cpu.register(3), Some(STREAM_BASE + 6 * 8));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 6);
+    check_linear_stores(&machine, 7);
     assert_eq!(machine.state_digest(), reference.state_digest());
     assert_eq!(machine.state_digest(), ir.state_digest());
 
@@ -546,7 +877,7 @@ fn native_linear_store_stops_during_an_uncached_store_stall() {
     };
     let expected = RunReport {
         exit: ExecutionExit::ReachedPc,
-        retired: 42, // branch and slot, then eight complete iterations
+        retired: 27, // branch and slot, then five complete iterations
     };
     assert_eq!(machine.run_native(finish, &mut native), expected);
     assert_eq!(restored.run(finish), expected);
@@ -666,12 +997,12 @@ fn native_cache_misses_require_a_linear_cached_page() {
     let limit = std::num::NonZeroU32::new(12).unwrap();
     assert_eq!(
         machine
-            .cache_miss_prefix(0xffff_ffff_9fff_fff4, limit)
+            .cache_walk_limit(0xffff_ffff_9fff_fff4, limit, 4, false)
             .map(std::num::NonZeroU32::get),
         Some(3)
     );
     for start in [0xffff_ffff_a000_0000, 0xffff_ffff_8000_3002, 0x8000_3000] {
-        assert_eq!(machine.cache_miss_prefix(start, limit), None);
+        assert_eq!(machine.cache_walk_limit(start, limit, 4, false), None);
     }
     let cop0 = machine.cop0.as_ref().unwrap();
     for words in [
@@ -777,6 +1108,23 @@ fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
 
+    if stall != 0 {
+        let at = GuestTime::from_ticks(start + 21 + 7);
+        let pause = RunRequest {
+            event_at: Some(at),
+            ..budget(1)
+        };
+        let event = RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 0,
+        };
+        assert_eq!(machine.run_native(pause, &mut native), event);
+        assert_eq!(reference.run(pause), event);
+        assert_eq!(machine.cpu_stall.unwrap().pending, 3);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        machine = copy(&machine);
+    }
+
     let finish = RunRequest {
         stop_at: Some(VirtualAddress(LOOP_PC.0 + 16)),
         ..budget(100)
@@ -799,13 +1147,171 @@ fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall
 
 #[test]
 fn native_cache_miss_prefix_leaves_dirty_writeback_to_reference() {
-    // The modeled VR4300 dirty D-cache writeback owes 44 ticks after retirement.
-    check_native_cache_dirty_boundary(0xbd15_0000, &CACHE_PROBE_DIRTY, 44);
+    check_native_cache_dirty_boundary(0xbd15_0000, &CACHE_PROBE_DIRTY, 10);
 }
 
 #[test]
 fn native_cache_miss_prefix_leaves_dirty_discard_to_reference() {
     check_native_cache_dirty_boundary(0xbd11_0000, &CACHE_PROBE_ORIGINAL, 0);
+}
+
+#[test]
+fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
+    const HIT: PhysicalAddress = PhysicalAddress(0x3030);
+    const SLOT: VirtualAddress = VirtualAddress(LOOP_PC.0 + 12);
+    const END: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+
+    for (operation, published, stall) in [
+        (0xbcd1_0000, 0x1032_5476, 0),  // HitInvalidateD
+        (0xbcd5_0000, 0x89ab_cdef, 10), // HitWritebackInvalidateD
+    ] {
+        let mut machine = boot_payload_at(
+            &[
+                0x3c02_8000, // lui v0, 0x8000
+                0x3442_2fc0, // ori v0, v0, 0x2fc0
+                0x2443_0080, // addiu v1, v0, 128 (exclusive end at 0x3040)
+                0x0040_3025, // or a2, v0, zero
+                0x3c0a_89ab, // lui t2, 0x89ab
+                0x354a_cdef, // ori t2, t2, 0xcdef
+                0xac4a_0070, // sw t2, 112(v0) (dirty the line at 0x3030)
+                0xac4a_0080, // sw t2, 128(v0) (just past the walk)
+                0x2442_0010, // loop: addiu v0, v0, 16
+                operation,   // cache operation, 0(a2)
+                0x1443_fffd, // bne v0, v1, loop
+                0x0040_3025, // or a2, v0, zero
+                0,
+            ],
+            VirtualAddress(LOOP_PC.0 - 32),
+        );
+        for (offset, byte) in CACHE_PROBE_ORIGINAL.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(HIT.0 + offset as u32), byte)
+                .unwrap();
+        }
+        assert_eq!(machine.run(budget(12)).retired, 12); // setup and the first backedge
+        let mut reference = copy(&machine);
+        let mut native = NativeCpu::default();
+        let start = machine.cpu.time.ticks();
+
+        // The first three generated iterations cover 0x2fd0 through 0x2ff0.
+        assert_eq!(
+            machine.try_native_loop(&budget(100), 0, edge, &mut native),
+            Some(12)
+        );
+        assert_eq!(reference.run(budget(12)).retired, 12);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, LOOP_PC);
+        assert_eq!(cpu.time.ticks(), start + 12);
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(cpu.register(2), Some(cached_address(0x3000).0));
+        assert_eq!(cpu.register(6), cpu.register(2));
+        assert_eq!(machine.state_digest(), reference.state_digest());
+
+        let mut mismatched = copy(&machine);
+        mismatched.device_deadline = mismatched.next_device_deadline();
+        mismatched.cpu.gpr[6] = cached_address(0x3020).0;
+        let before = mismatched.state_digest();
+        assert_eq!(
+            mismatched.try_native_loop(&budget(100), 0, edge, &mut native),
+            None
+        );
+        assert_eq!(mismatched.state_digest(), before);
+
+        // Permit only the two misses before the dirty hit for the
+        // discard walk. Writeback must stop there even with room left.
+        assert_eq!(machine.run(budget(4)), reference.run(budget(4)));
+        let limit = if stall == 0 { 8 } else { 100 };
+        assert_eq!(
+            machine.try_native_loop(&budget(limit), 0, edge, &mut native),
+            Some(8)
+        );
+        assert_eq!(reference.run(budget(8)).retired, 8);
+        let stats = native.stats();
+        assert_eq!((stats.entries, stats.iterations, stats.retired), (2, 5, 20));
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, LOOP_PC);
+        assert_eq!(cpu.time.ticks(), start + 24);
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(cpu.register(2), Some(cached_address(HIT.0).0));
+        assert_eq!(cpu.register(6), cpu.register(2));
+        assert_eq!(machine.observe_word(HIT), Some(0x1032_5476));
+        check_dirty_cache_bytes(&mut machine, HIT.0, &[0x89, 0xab, 0xcd, 0xef]);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+
+        if stall == 0 {
+            // With budget left, fall through on the first dirty hit
+            // or after both dirty lines and a final miss.
+            for (end, retired) in [(0x3040, 4), (0x3060, 12)] {
+                let mut discard = copy(&machine);
+                discard.cpu.gpr[3] = cached_address(end).0;
+                discard.device_deadline = discard.next_device_deadline();
+                let mut expected = copy(&reference);
+                expected.cpu.gpr[3] = cached_address(end).0;
+                assert_eq!(
+                    discard.try_native_loop(&budget(100), 0, edge, &mut native),
+                    Some(retired)
+                );
+                assert_eq!(expected.run(budget(retired)).retired, retired);
+                assert_eq!(discard.observe_cpu().pc, END);
+                assert_eq!(discard.observe_word(HIT), Some(published));
+                let cache = discard.dcache.as_ref().unwrap();
+                for address in [HIT, PhysicalAddress(0x3040)] {
+                    assert_eq!(
+                        cache.hit(cached_address(address.0), address).is_some(),
+                        address.0 >= end
+                    );
+                }
+                assert_eq!(discard.state_digest(), expected.state_digest());
+            }
+        }
+
+        assert_eq!(
+            machine.run_native(budget(2), &mut native),
+            reference.run(budget(2))
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, edge.branch_pc);
+        assert_eq!(cpu.time.ticks(), start + 26);
+        assert_eq!(cpu.register(2), Some(cached_address(0x3040).0));
+        assert_eq!(cpu.register(6), Some(cached_address(HIT.0).0));
+        assert_eq!(machine.cpu_stall.unwrap().pending, stall);
+        assert_eq!(machine.observe_word(HIT), Some(published));
+        assert!(
+            machine
+                .dcache
+                .as_mut()
+                .unwrap()
+                .hit_mut(cached_address(HIT.0), HIT)
+                .is_none()
+        );
+        assert_eq!(machine.state_digest(), reference.state_digest());
+
+        let step = budget(1);
+        assert_eq!(machine.run_native(step, &mut native), reference.run(step));
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, SLOT);
+        assert_eq!(cpu.register(6), Some(cached_address(HIT.0).0));
+        assert_eq!(
+            cpu.delay_slot,
+            Some(DelaySlot {
+                branch_pc: edge.branch_pc,
+                resume_pc: END,
+            })
+        );
+        assert_eq!(machine.state_digest(), reference.state_digest());
+
+        assert_eq!(machine.run_native(step, &mut native), reference.run(step));
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, END);
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(cpu.time.ticks(), start + 28 + u64::from(stall));
+        assert_eq!(cpu.register(6), Some(cached_address(0x3040).0));
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
 }
 
 #[test]
@@ -2155,6 +2661,89 @@ fn replace_loop_line(machine: &mut Machine, words: [u32; 8]) {
 }
 
 #[test]
+fn native_slot_store_uses_the_actual_data_successor_on_both_exits() {
+    let warm = boot_loop();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+    let mut native = NativeCpu::default();
+    let load = 0x8d00_0004; // lw zero, 4(t0)
+    for (fallthrough, retired, clocks, pending) in [
+        (0, 8, 9, 1),             // one paid stall and a pending one
+        (0, 12, 14, 0),           // the untaken branch selects a NOP
+        (load, 12, 14, 1),        // fallthrough also needs the data cache
+        (0x8da0_0004, 12, 14, 0), // t5 points to an uncached alias
+    ] {
+        let mut machine = copy(&warm);
+        machine.device_deadline = machine.next_device_deadline();
+        machine.cpu.gpr[9] = 3;
+        machine.cpu.gpr[13] = 0xffff_ffff_a000_2000;
+        replace_loop_line(
+            &mut machine,
+            [
+                0x8d0b_0000, // lw t3, 0(t0)
+                0x2529_ffff, // addiu t1, t1, -1
+                0x1520_fffd, // bne t1, zero, loop
+                0xad0b_0004, // sw t3, 4(t0)
+                fallthrough,
+                0,
+                0,
+                0,
+            ],
+        );
+        let mut reference = copy(&machine);
+        let start = machine.cpu.time.ticks();
+        let request = budget(retired);
+        assert_eq!(
+            machine.try_native_loop(&request, 0, edge, &mut native),
+            Some(retired)
+        );
+        assert_eq!(reference.run(request).retired, retired);
+        assert_eq!(machine.cpu.time.ticks(), start + clocks);
+        assert_eq!(machine.cpu_stall.unwrap().pending, pending);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+    assert_eq!(native.stats().compiled_regions, 1);
+}
+
+#[test]
+fn native_adjacent_store_delays_limit_the_batch_before_an_event() {
+    let mut machine = boot_loop();
+    replace_loop_line(
+        &mut machine,
+        [
+            0xad0b_0000, // sw t3, 0(t0)
+            0xad0b_0004, // sw t3, 4(t0)
+            0x8d0c_0004, // lw t4, 4(t0)
+            0x2529_ffff, // addiu t1, t1, -1
+            0x1520_fffb, // bne t1, zero, loop
+            0,
+            0,
+            0,
+        ],
+    );
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    // Two complete eight-clock iterations, then the first store retires.
+    let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 17);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(60)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 13,
+    };
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    assert!(native.stats().writes >= 2);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(machine.cpu.gpr[12], 0x7fff_fffb);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_slot_load_tracks_the_live_successor_on_both_exits() {
     let warm = boot_loop();
     let edge = DelaySlot {
@@ -2252,9 +2841,9 @@ fn native_cached_load_consumers_budget_both_store_and_branch_delays() {
     let mut native = NativeCpu::default();
     let start = machine.cpu.time.ticks();
     let mut reference = copy(&machine);
-    // Seven clocks per lap. Twelve available clocks can cover only
-    // one lap, then the two loads and store with their delays.
-    let at = GuestTime::from_ticks(start + 12);
+    // Five issues, two load interlocks and a store port wait per lap.
+    // Six more clocks pay for the two loads and store with their delays.
+    let at = GuestTime::from_ticks(start + 8 + 6);
     let request = RunRequest {
         event_at: Some(at),
         ..budget(30)
@@ -2263,7 +2852,7 @@ fn native_cached_load_consumers_budget_both_store_and_branch_delays() {
         machine.try_native_loop(&request, 0, edge, &mut native),
         Some(5)
     );
-    assert_eq!(machine.cpu.time.ticks(), start + 7);
+    assert_eq!(machine.cpu.time.ticks(), start + 8);
     assert_eq!(native.stats().reads, 2);
     assert_eq!(native.stats().writes, 1);
     assert_eq!(machine.run_native(request, &mut native).retired, 3);
@@ -2398,55 +2987,47 @@ fn native_loop_stops_before_a_delay_slot_and_restores_without_generated_code() {
 
 #[test]
 fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
-    const COLLIDING_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 128);
-    const SECOND: VirtualAddress = VirtualAddress(LOOP_PC.0 + 32);
-    const SECOND_COLLISION: VirtualAddress = VirtualAddress(SECOND.0 + 128);
-    const THIRD_COLLISION: VirtualAddress = VirtualAddress(SECOND.0 + 256);
-    const THIRD: VirtualAddress = VirtualAddress(LOOP_PC.0 + 64);
-    const FOURTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 96);
-    const FIFTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
-    let mut payload = [0; 83];
-    payload[8..11].copy_from_slice(&[
+    // Each three-word loop has a declined counterpart 32 words later.
+    // A stride of 35 puts each pair in a distinct primary cache slot.
+    const PAIRS: usize = 12;
+    const STRIDE: usize = 35;
+    let mut payload = [0; 8 + PAIRS * STRIDE];
+    let compiled_loop = [
         0x256b_0003, // addiu t3, t3, 3
         0x1520_fffe, // bne t1, zero, loop
         0x2529_ffff, // addiu t1, t1, -1 (branch slot)
-    ]);
-    payload[40..43].copy_from_slice(&[
-        0x216b_0005, // addi t3, t3, 5 (checked arithmetic falls back)
-        0x1520_fffe, // bne t1, zero, colliding loop
-        0x2529_ffff, // addiu t1, t1, -1 (branch slot)
-    ]);
-    payload.copy_within(8..11, 16);
-    payload.copy_within(40..43, 48);
-    payload.copy_within(40..43, 80);
-    for index in [12, 24, 32] {
-        payload.copy_within(8..11, index);
-        payload.copy_within(40..43, index + 32);
+    ];
+    let mut declined = compiled_loop;
+    declined[0] = 0x216b_0005; // addi t3, t3, 5 (checked arithmetic falls back)
+    let mut cases = Vec::new();
+    for i in 0..PAIRS {
+        let index = 8 + i * STRIDE;
+        payload[index..index + 3].copy_from_slice(&compiled_loop);
+        payload[index + 32..index + 35].copy_from_slice(&declined);
+        let pc = LOOP_PC.0 + (4 * i * STRIDE) as u64;
+        let count = i as u64 + 1;
+        cases.push((VirtualAddress(pc), None, 15, count));
+        cases.push((VirtualAddress(pc + 128), None, 25, count));
     }
+    // With every spare full, promoting the second loop displaces a
+    // declined plan. Reuse that spare before evicting the first loop.
+    let second = LOOP_PC.0 + (4 * STRIDE) as u64;
+    let third_collision = 8 + STRIDE + 64;
+    payload[third_collision..third_collision + 3].copy_from_slice(&declined);
+    let count = PAIRS as u64;
+    cases.extend([
+        (VirtualAddress(second), None, 15, count),
+        (VirtualAddress(second + 256), None, 25, count),
+        (LOOP_PC, None, 15, count),
+        (VirtualAddress(LOOP_PC.0 + 128), None, 25, count),
+        (LOOP_PC, Some(11), 55, count + 1),
+    ]);
     let mut machine = boot_payload(&payload);
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
 
-    // Each group collides at 32-word intervals. Re-entering SECOND swaps
-    // a declined plan into a spare. The third collision should reuse that
-    // spare, leaving the first compiled loop available for revalidation.
-    for (pc, replacement, word, compiled_regions) in [
-        (LOOP_PC, None, 15, 1),
-        (SECOND, None, 15, 2),
-        (COLLIDING_PC, None, 25, 2),
-        (SECOND_COLLISION, None, 25, 2),
-        (THIRD, None, 15, 3),
-        (VirtualAddress(THIRD.0 + 128), None, 25, 3),
-        (FOURTH, None, 15, 4),
-        (VirtualAddress(FOURTH.0 + 128), None, 25, 4),
-        (FIFTH, None, 15, 5),
-        (VirtualAddress(FIFTH.0 + 128), None, 25, 5),
-        (SECOND, None, 15, 5),
-        (THIRD_COLLISION, None, 25, 5),
-        (LOOP_PC, None, 15, 5),
-        (COLLIDING_PC, None, 25, 5),
-        (LOOP_PC, Some(11), 55, 6),
-    ] {
+    assert_eq!(native.displaced.len(), PAIRS);
+    for (pc, replacement, word, compiled_regions) in cases {
         for state in [&mut machine, &mut reference] {
             if let Some(immediate) = replacement {
                 state
@@ -2477,7 +3058,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
         check_prefix(&machine, finish, u64::MAX, word);
         assert_eq!(machine.state_digest(), reference.state_digest());
         let stats = native.stats();
-        let compiled = [LOOP_PC, SECOND, THIRD, FOURTH, FIFTH].contains(&pc);
+        let compiled = word != 25;
         assert_eq!(stats.entries > before.entries, compiled, "{stats:?}");
         assert_eq!(stats.retired > before.retired, compiled, "{stats:?}");
         assert_eq!(
@@ -2746,6 +3327,21 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
 }
 
 #[test]
+fn native_fallback_observes_the_lockstep_rsp_at_sp_and_xbus_accesses() {
+    use crate::reference::rsp_lead_tests::{compare, compare_xbus};
+    let mut native = NativeCpu::default();
+    for observed in [0, 0x4_0010, 0x8_0000] {
+        for delay in [1, 200] {
+            compare(observed, delay, |m, request| {
+                m.run_native(request, &mut native)
+            });
+        }
+    }
+    compare_xbus(|m, request| m.run_native(request, &mut native));
+    assert_eq!(native.stats().entries, 0);
+}
+
+#[test]
 fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     const SAMPLE: PhysicalAddress = PhysicalAddress(0x0400_0850);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
@@ -2766,6 +3362,20 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 0x008d)); // clear halt/broke, mask IRQ
     assert!(!rsp.cpu_clock_idle());
 
+    // A single request can lead during fallback and enter generated
+    // code once the RSP has reached BREAK.
+    let mut uninterrupted = copy(&machine);
+    let mut lockstep = copy(&machine);
+    let mut engine = NativeCpu::default();
+    assert_eq!(
+        uninterrupted.run_native(budget(47), &mut engine),
+        lockstep.run_integer_ir(budget(47)).run
+    );
+    assert!(uninterrupted.rsp_lead.has_led());
+    assert!(engine.stats().retired > 0);
+    assert!(engine.stats().reference_retired > 0);
+    assert_eq!(uninterrupted.state_digest(), lockstep.state_digest());
+
     let now = machine.observe_cpu().time.ticks();
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
@@ -2775,7 +3385,7 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
         let request = budget(retirements);
         assert_eq!(
             machine.run_native(request, &mut native),
-            reference.run(request)
+            reference.run_integer_ir(request).run
         );
         assert_eq!(machine.observe_cpu().time.ticks(), now + elapsed);
         let rsp = machine.rsp.as_ref().unwrap();
@@ -2788,7 +3398,7 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     let request = budget(24);
     assert_eq!(
         machine.run_native(request, &mut native),
-        reference.run(request)
+        reference.run_integer_ir(request).run
     );
     let rsp = machine.rsp.as_mut().unwrap();
     assert!(rsp.cpu_clock_idle());

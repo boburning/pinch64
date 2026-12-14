@@ -304,7 +304,7 @@ fn run(options: &Options) -> Result<(), String> {
     let mut recorder = script::Recorder::new(&program_id, &start);
     let mut trace = match &options.trace {
         Some(path) => Some(std::io::BufWriter::new(
-            std::fs::File::create(path)
+            host::create_output_stream(path)
                 .map_err(|e| format!("cannot create {}: {e}", path.display()))?,
         )),
         None => None,
@@ -473,8 +473,7 @@ fn run(options: &Options) -> Result<(), String> {
         let last = at_end || options.frames.is_some_and(|limit| run >= limit);
         if last && let Some(path) = &options.screenshot {
             let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
-            shot.save_bmp(path)
-                .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+            save_screenshot(path, &shot)?;
             screenshot_taken = true;
         }
         canvas.present();
@@ -496,7 +495,7 @@ fn run(options: &Options) -> Result<(), String> {
     }
     sound.drain_if(options.frames.is_some() || ended)?;
     if let Some(path) = &options.record {
-        std::fs::write(path, recorder.finish(recorded_until.unwrap_or(fields)))
+        write_recording(path, &recorder.finish(recorded_until.unwrap_or(fields)))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     if options.screenshot.is_some() && !screenshot_taken {
@@ -577,6 +576,54 @@ fn timeline_left(options: &Options, trace: bool, scheduled: bool) -> Option<Stri
         (format!("{} and {last}", rest.join(", ")), "stop")
     };
     Some(format!("reset or state load: the {names} {verb}"))
+}
+
+fn save_screenshot(path: &Path, shot: &sdl3::surface::SurfaceRef) -> Result<(), String> {
+    encode_bmp(shot)
+        .and_then(|bytes| replace_output(path, &bytes).map_err(|e| e.to_string()))
+        .map_err(|e| format!("cannot save {}: {e}", path.display()))
+}
+
+fn encode_bmp(shot: &sdl3::surface::SurfaceRef) -> Result<Vec<u8>, String> {
+    use std::io::Seek;
+
+    // SDL multiplies pitch by height as a signed int. Bound both the
+    // source pitch and any conversion to padded 24-bit or 32-bit rows.
+    let size = shot
+        .width()
+        .checked_mul(4)
+        .and_then(|row| row.max(shot.pitch()).checked_mul(shot.height()))
+        .filter(|&size| size <= i32::MAX as u32)
+        .ok_or("screenshot too large for BMP")?;
+    // Allow a file header, a V5 DIB header and a full 256-entry palette.
+    // SDL rewinds to fill the header, then returns to the end.
+    let capacity = size as usize + 14 + 124 + 256 * 4;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(capacity)
+        .map_err(|e| e.to_string())?;
+    bytes.resize(capacity, 0);
+    let length = {
+        let mut stream =
+            sdl3::iostream::IOStream::from_bytes_mut(&mut bytes).map_err(|e| e.to_string())?;
+        shot.save_bmp_rw(&mut stream).map_err(|e| e.to_string())?;
+        stream.stream_position().map_err(|e| e.to_string())? as usize
+    };
+    bytes.truncate(length);
+    Ok(bytes)
+}
+
+fn write_recording(path: &Path, script: &str) -> Result<(), host::WriteStateError> {
+    replace_output(path, script.as_bytes())
+}
+
+fn replace_output(path: &Path, bytes: &[u8]) -> Result<(), host::WriteStateError> {
+    // A writable parent alone can permit replacement of a read-only file.
+    // Keep the previous write-access check without truncating the old file.
+    if path.try_exists()? {
+        std::fs::OpenOptions::new().write(true).open(path)?;
+    }
+    write_state(path, bytes)
 }
 
 fn save_state(session: &Session, options: &Options) -> Result<(), String> {

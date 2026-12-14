@@ -39,6 +39,22 @@ per-player/global defaults with per-game overrides where useful. Support true
 dual-controller layouts with explicit labels. Avoid presenting a device's
 transient enumeration index as a persistent identity.
 
+Distinguish physical-source correction, such as resting-center drift and
+measured travel, from logical player/profile or guest-port choices, such as
+bindings and preferred response. Physical correction follows a confirmed input
+source across supported reassignment; logical choices retain their declared
+scope. Show which scope a setting changes and reset that scope independently.
+An ambiguous reconnect cannot silently select another device's calibration.
+Keep source correction, player/port assignment and Pak ownership independent.
+
+Preserve existing port-scoped tuning and its effective behavior when adding
+device calibration. Current per-port records do not identify the physical
+device that produced them; do not infer that association from the attached pad
+or enumeration order. Migration must not reinterpret those records or apply
+the same correction again under another scope. Record the resulting guest
+input for deterministic playback; replay does not apply current host
+calibration or response settings again.
+
 Use persistent platform identifiers where available, with runtime instance IDs
 to distinguish identical connected devices. If reconnection identity is
 ambiguous, offer a short identify-by-press interaction within the reserved
@@ -208,6 +224,16 @@ frontend owns routing, lobby, transport/relay, input delay, pacing, save-file
 policy, and user controls. Avoid the core netpacket interface for this route.
 Qualify standard callbacks before considering any optional frontend-specific
 extension.
+
+M4-06 qualifies the effective frontend/core analog-conditioning policy for
+ordinary local play as well as online claims. Callback axes may already include
+frontend calibration, dead zones or response changes; the core cannot assume
+raw device values or discover that processing automatically. Keep frontend
+configuration authoritative. When the frontend supplies drift correction,
+provide and qualify a route with no additional core drift dead zone, retaining
+the separately declared conversion to N64 range and gate. Document supported
+frontend settings and any core-owned choice, including their effective
+sequence. Do not import standalone device profiles or require a new ABI.
 
 Use the pinned ABI header and the supported frontend's actual calls. Test
 poll/get-state ordering, device selection, digital and analog range, rumble

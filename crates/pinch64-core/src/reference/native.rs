@@ -4,11 +4,13 @@ use std::{num::NonZeroU32, time::Instant};
 
 use pinch64_native::{CompiledLoop, ExitSlot, Loop, LoopExit, Operation, SideExit};
 
-use super::OperatingMode;
+use super::{OperatingMode, poll::Producer};
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
 use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, cpu_stall, dcache};
 
-const MAX_INSTRUCTIONS: usize = 24;
+// Keep the four-word caller plus its read-only leaf at the existing bound.
+const MAX_LEAF_WORDS: usize = 20;
+const MAX_INSTRUCTIONS: usize = 32;
 const REGION_SLOTS: usize = 32;
 mod conditional;
 mod fill;
@@ -21,9 +23,9 @@ mod stream;
 #[derive(Default)]
 pub struct NativeCpu {
     regions: [Option<CachedRegion>; REGION_SLOTS],
-    // Keep five displaced regions across collisions with loops
+    // Keep twelve displaced regions across collisions with loops
     // that cannot compile. All entries require the same live guards.
-    displaced: [Option<CachedRegion>; 5],
+    displaced: [Option<CachedRegion>; 12],
     stats: NativeCpuStats,
 }
 
@@ -81,29 +83,35 @@ enum Plan {
 struct Region {
     annul_head_slot: bool,
     data: RegionData,
-    loads: LoadTiming,
-    side_exits: Box<[(PrefixExit, LoadTiming)]>,
+    timing: AccessTiming,
+    side_exits: Box<[(PrefixExit, AccessTiming)]>,
     code: CompiledLoop,
 }
 
-/// One path through the verified guest words. A load in the final slot
+/// One path through the verified guest words. An access in the final slot
 /// needs the actual successor, which may be outside the region.
 #[derive(Clone, Copy, Default)]
-struct LoadTiming {
+struct AccessTiming {
     internal: u32,
-    trailing: usize,
+    trailing: Option<Producer>,
 }
 
-impl LoadTiming {
-    fn for_path(words: &[u32], cop0: &super::Cop0) -> Self {
+impl AccessTiming {
+    fn for_path(words: &[u32], cop0: &super::Cop0, data: &RegionData) -> Self {
+        let cached_stores = matches!(data, RegionData::Line(_) | RegionData::Stream(_));
         let mut timing = Self::default();
         for &word in words {
-            if timing.trailing != 0 && cpu_stall::GprRead::Load.interlocks(word, timing.trailing) {
-                timing.internal += cpu_stall::READ_INTERLOCK;
+            if let Some(producer) = timing.trailing {
+                timing.internal += producer.internal_wait(word);
             }
             timing.trailing = match IntegerOp::lower(word, Some(cop0)) {
-                Some(IntegerOp(Action::Load { output, .. })) => output,
-                _ => 0,
+                Some(IntegerOp(Action::Load { output, .. })) if output != 0 => {
+                    Some(Producer::Load(output))
+                }
+                Some(IntegerOp(Action::Store { .. })) if cached_stores => {
+                    Some(Producer::CachedStore)
+                }
+                _ => None,
             };
         }
         timing
@@ -113,8 +121,11 @@ impl LoadTiming {
 enum RegionData {
     None,
     Line(CacheLine),
-    CacheMiss {
+    Scan(stream::Scan),
+    CacheWalk {
         base: usize,
+        next_line: Option<usize>,
+        discard_hits: bool,
     },
     Conditional(conditional::Lookup),
     Stream(stream::Stream),
@@ -149,29 +160,43 @@ struct PrefixExit {
 }
 
 impl Machine {
-    pub(super) fn try_native_loop(
+    pub(super) fn run_native_region(
         &mut self,
         request: &RunRequest,
         retired: u64,
         edge: DelaySlot,
         engine: &mut NativeCpu,
-    ) -> Option<u64> {
+    ) -> Option<(u64, Option<DelaySlot>)> {
+        debug_assert!(self.cpu_stall.is_none_or(|stall| stall.pending == 0));
+        // Generated accesses cannot replay a leading RSP or advance
+        // active RSP clocks and DMA during aggregate retirement.
         // Generated accesses bypass ordinary RDP footprint checks. Let
         // ordinary execution continue until the host publishes the output.
-        if self.rdp_output_deferred() {
+        // A Count read in the backedge slot can also owe its head a
+        // forwarded operand before the retained register advances.
+        if self.rsp_lead.ahead_of(self.cpu.time)
+            || self.rsp_or_dma_active()
+            || self.rdp_output_deferred()
+            || self
+                .cpu_stall
+                .is_some_and(|stall| stall.count_writeback.is_some())
+        {
             engine.stats.observation_boundary += 1;
             return None;
         }
         let start = edge.resume_pc;
         let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
         let caller_len = end.0.checked_sub(start.0)? / 4;
+        // A resident loop may span VI reads. Tighten the bound below
+        // before a region that can issue uncached stores.
+        let device_limit = self.idle_device_deadline();
         let cop0 = self.cop0.as_ref()?;
         if !start.0.is_multiple_of(4) || cop0.address_mode().0 != OperatingMode::Kernel {
             engine.stats.instruction_view += 1;
             return None;
         }
         let now = self.cpu.time;
-        let deadline = self.device_deadline.min(cop0.next_timer_tick(now));
+        let deadline = device_limit.min(cop0.next_timer_tick(now));
         let deadline = request
             .event_at
             .map_or(deadline, |at| deadline.min(at.ticks()));
@@ -179,10 +204,6 @@ impl Machine {
         let available = ticks.min(request.instruction_budget - retired);
         if available < caller_len
             || self.devices.is_some()
-            || self
-                .rsp
-                .as_ref()
-                .is_some_and(|rsp| !rsp.cpu_clock_idle() || rsp.dma_active())
             || request
                 .stop_at
                 .is_some_and(|pc| (start.0..end.0).contains(&pc.0))
@@ -190,33 +211,28 @@ impl Machine {
             engine.stats.observation_boundary += 1;
             return None;
         }
-        if caller_len > MAX_INSTRUCTIONS as u64 {
-            engine.stats.unsupported_region += 1;
-            return None;
-        }
+        // A long backedge may start with a resident word lookup followed by
+        // address arithmetic. Only inspect a bounded prefix, never its tail.
+        let wide = caller_len > MAX_INSTRUCTIONS as u64;
+        let caller_len = if wide {
+            if self
+                .cached_kernel_instruction(start)
+                .is_none_or(|word| word >> 26 != 0x23)
+            {
+                engine.stats.unsupported_region += 1;
+                return None;
+            }
+            2 * crate::icache::LINE_BYTES as u64 / 4
+        } else {
+            caller_len
+        };
         let cache_slot = ((start.0 >> 2) as usize) % REGION_SLOTS;
         let region_slot = &mut engine.regions[cache_slot];
         let mut words = [0; MAX_INSTRUCTIONS];
         let (caller_words, leaf_words) = words.split_at_mut(caller_len as usize);
-        // A 32-byte I-cache line cannot cross a translation boundary.
-        // Recheck each live virtual index and physical tag on every entry.
-        let mut remaining = &mut *caller_words;
-        let mut address = start;
-        while !remaining.is_empty() {
-            let Some(line) = Self::cached_kernel_physical(cop0, address, Access::Fetch)
-                .and_then(|physical| self.icache.as_ref()?.line_bytes(address, physical))
-            else {
-                engine.stats.instruction_view += 1;
-                return None;
-            };
-            let offset = address.0 as usize % crate::icache::LINE_BYTES;
-            let (instructions, _) = line[offset..].as_chunks::<4>();
-            let (part, rest) = remaining.split_at_mut(remaining.len().min(instructions.len()));
-            for (word, bytes) in part.iter_mut().zip(instructions) {
-                *word = u32::from_be_bytes(*bytes);
-            }
-            address.0 += part.len() as u64 * 4;
-            remaining = rest;
+        if self.cached_kernel_words(start, caller_words).is_none() {
+            engine.stats.instruction_view += 1;
+            return None;
         }
         let mut leaf = None;
         if let [call, _, _, _] = *caller_words
@@ -227,7 +243,13 @@ impl Machine {
                     .and_then(|physical| self.icache.as_ref()?.read(address, physical))
             };
             let entry = crate::integer_ir::direct_jump_target(start, call & 0x03ff_ffff);
-            match leaf::read_words(entry, start.0..end.0, request.stop_at, leaf_words, fetch) {
+            match leaf::read_words(
+                entry,
+                start.0..end.0,
+                request.stop_at,
+                &mut leaf_words[..MAX_LEAF_WORDS],
+                fetch,
+            ) {
                 Ok(count) => leaf = Some((entry, count)),
                 Err(leaf::Refusal::InstructionView) => {
                     engine.stats.instruction_view += 1;
@@ -266,15 +288,38 @@ impl Machine {
             *region_slot = None;
         }
         if !region_slot.as_ref().is_some_and(same_loop) {
-            let decoded = if let Some((entry, _)) = leaf {
+            let decoded = if wide {
+                lookup_prefix(words, start, cop0, PrefixStart::CachedWord)
+            } else if let Some((entry, _)) = leaf {
                 let (caller, leaf) = words.split_at(caller_len as usize);
                 leaf::decode(caller, start, leaf, entry, cop0)
             } else {
-                decode_loop(words, start, end, cop0)
+                decode_loop(words, start, end, cop0).or_else(|| {
+                    lookup_prefix(
+                        words,
+                        start,
+                        cop0,
+                        PrefixStart::Registers {
+                            minimum: crate::icache::LINE_BYTES / 4,
+                        },
+                    )
+                })
             };
-            let plan = decoded.map_or(Plan::Unsupported, |region| {
+            let mut plan = decoded.map_or(Plan::Unsupported, |region| {
                 region.compile(&mut engine.stats, words, cop0)
             });
+            // A split-coordinate lookup already has a full hit path. On
+            // a miss the same live words can still form the first address.
+            if let Plan::Ready(region) = &mut plan
+                && let RegionData::Indexed(indexed) = &mut region.data
+                && let Some(prefix) =
+                    lookup_prefix(words, start, cop0, PrefixStart::Registers { minimum: 6 })
+                && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0)
+            {
+                debug_assert!(region.side_exits.is_empty());
+                region.side_exits = prefix.side_exits;
+                indexed.address = Some(Box::new(prefix.code));
+            }
             if let Some(old) = region_slot.take()
                 && matches!(old.plan, Plan::Ready(_))
             {
@@ -310,30 +355,44 @@ impl Machine {
                 return None;
             }
         };
+        // KSEG1 stores invalidate row history. Do not move a read from
+        // before a store to after it, even on a conditional path.
+        let ticks = match &region.data {
+            RegionData::Fill(_) | RegionData::Indexed(_) | RegionData::Conditional(_) => ticks.min(
+                self.device_deadline
+                    .saturating_sub(now.ticks().saturating_add(1)),
+            ),
+            RegionData::None
+            | RegionData::Line(_)
+            | RegionData::Scan(_)
+            | RegionData::CacheWalk { .. }
+            | RegionData::Stream(_)
+            | RegionData::ReadOnly { .. } => ticks,
+        };
         // A rejoining slot retires only when taken. On cartridge even a
         // discarded slot takes a clock, including on a non-rejoining path.
         let timed = self.cpu_stall.is_some();
         let timed_head = region.annul_head_slot && timed;
         let base_retired = elapsed - u64::from(region.annul_head_slot);
         let longest = base_retired + u64::from(region.code.rejoins() || timed_head);
-        let limit = NonZeroU32::new((available / longest).min(u64::from(u32::MAX)) as u32)
-            .expect("at least one iteration fits");
-        let across = if timed
-            && region.loads.trailing != 0
-            && cpu_stall::GprRead::Load.interlocks(words[0], region.loads.trailing)
-        {
-            u64::from(cpu_stall::READ_INTERLOCK)
-        } else {
-            0
+        let Some(limit) =
+            NonZeroU32::new((available.min(ticks) / longest).min(u64::from(u32::MAX)) as u32)
+        else {
+            engine.stats.observation_boundary += 1;
+            return None;
         };
-        let load_cost = if timed {
-            u64::from(region.loads.internal) + across
+        let across = region
+            .timing
+            .trailing
+            .map_or(0, |p| u64::from(p.internal_wait(words[0])));
+        let access_cost = if timed {
+            u64::from(region.timing.internal) + across
         } else {
             0
         };
         // Owed ticks count against the deadline, never the retirement budget.
         let with_stalls = |cost: u64| {
-            let cost = cost + load_cost;
+            let cost = cost + access_cost;
             if cost == 0 {
                 Some(limit)
             } else {
@@ -344,14 +403,15 @@ impl Machine {
             engine.stats.observation_boundary += 1;
             return None;
         };
+        let mut pending_indexed_slot = false;
         let mut skipped = 0;
         let mut skipped_stalls = 0;
         let mut stalls = 0;
         let progress = match &region.data {
             RegionData::Fill(fill) => {
-                // Reserve the whole interlock even for a taken slot store.
+                // Reserve the longest wait even for a taken slot store.
                 let cost = if timed {
-                    u64::from(cpu_stall::UNCACHED_ACCESS) * u64::from(fill.stores)
+                    cpu_stall::StoreBuffer::MAX_WAIT * u64::from(fill.stores)
                 } else {
                     0
                 };
@@ -373,17 +433,12 @@ impl Machine {
                     fill.commit(self, start, progress.iterations);
                 }
                 fill.count_writes(&mut engine.stats, progress.iterations);
-                stalls = cost * u64::from(progress.iterations);
-                // A taken slot ends on the store retirement. A budget stop
-                // there must still expose the pending interlock. Fallthrough
-                // annuls the slot and has already paid every earlier stall.
-                if fill.store_in_slot()
-                    && matches!(progress.exit, LoopExit::BackEdge)
-                    && let Some(stall) = self.cpu_stall.as_mut()
-                {
-                    stall.pending = cpu_stall::UNCACHED_ACCESS;
-                    stalls -= cost;
-                }
+                stalls = fill.post_stores(
+                    self,
+                    progress.iterations,
+                    base_retired,
+                    matches!(progress.exit, LoopExit::BackEdge),
+                );
                 progress
             }
             RegionData::Conditional(lookup) => {
@@ -393,12 +448,35 @@ impl Machine {
                     0
                 };
                 // Reserve the longer path even if the lookup may be skipped.
-                let store = lookup.store_stall(self);
+                let buffered = lookup.buffered(self);
+                let store = if buffered {
+                    cpu_stall::StoreBuffer::MAX_WAIT
+                } else {
+                    0
+                };
                 let Some(bound) = with_stalls(cost + store) else {
                     engine.stats.observation_boundary += 1;
                     return None;
                 };
-                let Some((mut progress, loaded)) = lookup.run(self, &region.code) else {
+                let mut tick = now.ticks();
+                let mut run_row = |machine: &mut Machine| {
+                    let (progress, loaded) = lookup.run(machine, &region.code)?;
+                    if buffered {
+                        // Both loads and the multiply precede SH. The path
+                        // skipping the table only pays for LH feeding SUBU.
+                        tick += if loaded {
+                            base_retired + access_cost + cost
+                        } else {
+                            base_retired - conditional::SKIPPED
+                                + u64::from(cpu_stall::READ_INTERLOCK)
+                        };
+                        let wait = machine.store_buffer.post(tick - lookup.store_tail, 2);
+                        stalls += u64::from(wait);
+                        tick += u64::from(wait);
+                    }
+                    Some((progress, loaded))
+                };
+                let Some((mut progress, loaded)) = run_row(self) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
@@ -408,9 +486,9 @@ impl Machine {
                 let mut loads = u64::from(loaded);
                 while progress.exit == LoopExit::BackEdge
                     && progress.iterations < bound.get()
-                    && lookup.store_stall(self) == store
+                    && lookup.buffered(self) == buffered
                 {
-                    let Some((next, loaded)) = lookup.run(self, &region.code) else {
+                    let Some((next, loaded)) = run_row(self) else {
                         engine.stats.data_guard += 1;
                         break;
                     };
@@ -419,12 +497,12 @@ impl Machine {
                     loads += u64::from(loaded);
                 }
                 let calls = u64::from(progress.iterations);
-                stalls = store * calls + cost * loads;
+                stalls += cost * loads;
                 skipped = conditional::SKIPPED * (calls - loads);
                 if timed {
                     // LH feeds SUBU on every row. Only the other load
                     // (LHU before the common tail) can be skipped.
-                    let table = load_cost - u64::from(cpu_stall::READ_INTERLOCK);
+                    let table = access_cost - u64::from(cpu_stall::READ_INTERLOCK);
                     skipped_stalls = table * (calls - loads);
                 }
                 // The first entry is counted with the other regions below.
@@ -434,13 +512,32 @@ impl Machine {
                 progress
             }
             RegionData::Indexed(indexed) => {
-                let Some(progress) = indexed.run(self, &region.code) else {
+                // The last slot can leave a pending wait. Even if no
+                // full wait fits, one iteration still fits without it.
+                let bound = if timed {
+                    with_stalls(cpu_stall::StoreBuffer::MAX_WAIT).unwrap_or(NonZeroU32::MIN)
+                } else {
+                    limit
+                };
+                let Some(batch) =
+                    indexed.run(self, &region.code, bound, base_retired + access_cost)
+                else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                engine.stats.byte_reads += indexed.byte_reads();
-                engine.stats.reads += 1;
-                progress
+                match batch.end {
+                    indexed::BatchEnd::Complete => {}
+                    indexed::BatchEnd::LookupMiss => engine.stats.data_guard += 1,
+                    indexed::BatchEnd::PendingSlot => pending_indexed_slot = true,
+                }
+                stalls = batch.waits;
+                let calls = u64::from(batch.progress.iterations);
+                let partial = matches!(batch.progress.exit, LoopExit::SideExit(_));
+                engine.stats.entries += calls + u64::from(partial) - 1;
+                engine.stats.byte_reads += calls * indexed.byte_reads();
+                engine.stats.reads += calls;
+                engine.stats.halfword_writes += calls - u64::from(pending_indexed_slot);
+                batch.progress
             }
             RegionData::Stream(stream) => {
                 let Some(progress) = stream.run(self, &region.code, limit) else {
@@ -490,14 +587,57 @@ impl Machine {
                 engine.stats.writes += u64::from(data.writes) * u64::from(progress.iterations);
                 progress
             }
-            RegionData::CacheMiss { base } => {
-                let Some(limit) = self.cache_miss_prefix(self.cpu.gpr[*base], limit) else {
+            RegionData::Scan(scan) => {
+                let Some(progress) = scan.run(self, &region.code, limit) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                region
-                    .code
-                    .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
+                // Every partial exit precedes the load.
+                let reads = match scan {
+                    stream::Scan::PreIncrementHalfword(_) => &mut engine.stats.halfword_reads,
+                    stream::Scan::PostIncrementWord(_) => &mut engine.stats.reads,
+                };
+                *reads += u64::from(progress.iterations);
+                progress
+            }
+            RegionData::CacheWalk {
+                base,
+                next_line,
+                discard_hits,
+            } => {
+                let start = self.cpu.gpr[*base];
+                // A separate cursor increments before CACHE. The ordinary
+                // branch slot copies it to the base on every iteration.
+                let stride = if let Some(cursor) = next_line {
+                    if self.cpu.gpr[*cursor] != start {
+                        engine.stats.data_guard += 1;
+                        return None;
+                    }
+                    16
+                } else {
+                    4
+                };
+                let Some(limit) = self.cache_walk_limit(start, limit, stride, *discard_hits) else {
+                    engine.stats.data_guard += 1;
+                    return None;
+                };
+                let progress =
+                    region
+                        .code
+                        .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit);
+                // Hit Invalidate D only clears validity. No instruction
+                // in this walk can observe any intermediate cache state.
+                // Commit only iterations that ran, including fallthrough.
+                if *discard_hits && let Some(cache) = self.dcache.as_mut() {
+                    for i in 0..progress.iterations {
+                        let address = VirtualAddress(start + u64::from(i * stride));
+                        let physical = address.direct_physical(true).expect("guarded KSEG0 page");
+                        if let Some(line) = cache.hit_mut(address, physical) {
+                            line.invalidate();
+                        }
+                    }
+                }
+                progress
             }
             RegionData::None => {
                 region
@@ -541,23 +681,24 @@ impl Machine {
         let iterations = u64::from(progress.iterations);
         let taken_slots = u64::from(progress.extra_slots);
         let mut count = base_retired * iterations + taken_slots - skipped;
-        stalls += load_cost * iterations - skipped_stalls;
-        let mut trailing = region.loads.trailing;
+        stalls += access_cost * iterations - skipped_stalls;
+        let mut trailing = region.timing.trailing;
         if timed_head {
             // Exit zero stops at the head or commits its taken slot. Later
             // exits have passed the head, including any rejoining slot.
             let partial = matches!(progress.exit, LoopExit::SideExit(index) if index != 0);
             stalls += iterations + u64::from(partial) - taken_slots;
         }
+        let mut observed_edge = None;
         self.cpu.pc = match progress.exit {
             LoopExit::BackEdge => start,
             LoopExit::Fallthrough => end,
             LoopExit::SideExit(index) => {
-                let (prefix, loads) = &region.side_exits[usize::from(index)];
+                let (prefix, timing) = &region.side_exits[usize::from(index)];
                 if timed {
-                    stalls += u64::from(loads.internal);
+                    stalls += u64::from(timing.internal);
                 }
-                trailing = loads.trailing;
+                trailing = timing.trailing;
                 if prefix.annuls_slot
                     && let Some(stall) = self.cpu_stall.as_mut()
                 {
@@ -567,23 +708,36 @@ impl Machine {
                 count += u64::from(prefix.retired);
                 engine.stats.reads += u64::from(prefix.reads);
                 engine.stats.side_exits += 1;
+                // A conditional fill can return to an enclosing loop. Its
+                // ordinary branch and slot both retired. Offer that edge
+                // to the dispatcher just as a stepped slot would, after
+                // the usual stop, event and instruction-view checks.
+                if matches!(region.data, RegionData::Fill(_)) && prefix.target.0 < start.0 {
+                    observed_edge = Some(DelaySlot {
+                        branch_pc: VirtualAddress(start.0 + 4 * (u64::from(prefix.retired) - 2)),
+                        resume_pc: prefix.target,
+                    });
+                }
                 prefix.target
             }
         };
-        // A final load has retired but its consumer has not. Only
+        // A final access has retired but its successor has not. Only
         // interlocks between completed iterations have already elapsed.
-        if timed && trailing != 0 {
+        if timed && let Some(producer) = trailing {
             if !matches!(progress.exit, LoopExit::SideExit(_)) {
                 stalls -= across;
             }
-            if self
-                .cached_kernel_instruction(self.cpu.pc)
-                .is_some_and(|word| cpu_stall::GprRead::Load.interlocks(word, trailing))
-            {
-                self.cpu_stall.as_mut().expect("timed").pending = cpu_stall::READ_INTERLOCK;
+            let wait = match producer {
+                Producer::CachedStore => self.store_interlock(self.cpu.pc),
+                Producer::Load(_) => self
+                    .cached_kernel_instruction(self.cpu.pc)
+                    .map_or(0, |word| producer.internal_wait(word)),
+            };
+            if wait != 0 {
+                self.cpu_stall.as_mut().expect("timed").pending = wait;
             }
         }
-        if matches!(region.data, RegionData::Indexed(_)) {
+        if pending_indexed_slot {
             // The generated branch selects the successor, but its store
             // still has to execute on either outcome, including fallthrough.
             count -= 1;
@@ -600,6 +754,7 @@ impl Machine {
             .expect("kernel profile")
             .advance_without_timer(now, count);
         self.cpu.time = GuestTime::from_ticks(now.ticks() + count + stalls);
+        self.finish_idle_video();
         // The preceding slot can produce an FPR. Generated regions
         // contain no COP1 instructions, so a retirement breaks adjacency.
         if count != 0
@@ -612,24 +767,32 @@ impl Machine {
         engine.stats.zero_retirement_entries += u64::from(count == 0);
         engine.stats.iterations += iterations;
         engine.stats.retired += count;
-        Some(count)
+        Some((count, observed_edge))
     }
 
-    // Neither hit operation changes state on a miss. No other instruction
-    // in this loop touches the D-cache. Leave the first hit (including any
-    // publication, writeback and stalls) to the ordinary instruction path.
-    fn cache_miss_prefix(&mut self, start: u64, limit: NonZeroU32) -> Option<NonZeroU32> {
-        if !start.is_multiple_of(4)
+    // Keep any hit that can write back, publish or stall on the
+    // ordinary instruction path. The word walk also stops on any hit.
+    fn cache_walk_limit(
+        &mut self,
+        start: u64,
+        limit: NonZeroU32,
+        stride: u32,
+        discard_hits: bool,
+    ) -> Option<NonZeroU32> {
+        if !start.is_multiple_of(u64::from(stride))
             || !self.cached_kseg0(VirtualAddress(start))
             || self.mi_repeat_active()
         {
             return None;
         }
         // Stay on one direct-mapped page so ADDIU remains linear.
-        let bound = limit.get().min((4096 - (start as u32 & 4095)) / 4);
+        let bound = limit.get().min((4096 - (start as u32 & 4095)) / stride);
+        if discard_hits {
+            return NonZeroU32::new(bound);
+        }
         let mut count = 0;
         while count < bound {
-            let address = VirtualAddress(start + u64::from(count) * 4);
+            let address = VirtualAddress(start + u64::from(count * stride));
             let physical = address.direct_physical(true)?;
             if self
                 .dcache
@@ -641,7 +804,7 @@ impl Machine {
             }
             let remaining =
                 dcache::LINE_BYTES as u32 - address.0 as u32 % dcache::LINE_BYTES as u32;
-            count = bound.min(count + remaining / 4);
+            count = bound.min(count + remaining / stride);
         }
         NonZeroU32::new(count)
     }
@@ -670,15 +833,19 @@ impl DecodedLoop {
         } else {
             (words, 0)
         };
-        let loads = LoadTiming::for_path(path, cop0);
+        let timing = AccessTiming::for_path(path, cop0, &self.data);
         let prefixes = prefixes
             .into_iter()
             .enumerate()
             .map(|(index, prefix)| {
                 let timing = if self.annul_head_slot && index == 0 {
-                    LoadTiming::default()
+                    AccessTiming::default()
                 } else {
-                    LoadTiming::for_path(&path[..usize::from(prefix.retired) - before], cop0)
+                    AccessTiming::for_path(
+                        &path[..usize::from(prefix.retired) - before],
+                        cop0,
+                        &self.data,
+                    )
                 };
                 (prefix, timing)
             })
@@ -700,11 +867,150 @@ impl DecodedLoop {
         Plan::Ready(Box::new(Region {
             annul_head_slot: self.annul_head_slot,
             data: self.data,
-            loads,
+            timing,
             side_exits: prefixes,
             code,
         }))
     }
+}
+
+// Compile the cursor update, branch and slot. The host handles
+// CACHE effects separately. All four guest instructions retire.
+fn extract_cache_walk(ops: &mut Vec<IntegerOp>, slot: u32) -> Option<RegionData> {
+    use Action::{Cache, Write};
+    use Expression::{Binary as Bin, Value};
+    use Operand::{Constant as C, Register as R};
+
+    let [first, second, delay] = ops.as_slice() else {
+        return None;
+    };
+    let (cache, increment, index) = if slot == 0 {
+        (first, second, 0)
+    } else {
+        (second, first, 1)
+    };
+    let Cache {
+        base: R(base),
+        displacement: 0,
+        operation: operation @ (0x11 | 0x15),
+    } = cache.0
+    else {
+        return None;
+    };
+    let Write {
+        output,
+        expression: Bin(Binary::WordAdd, R(input), C(step)),
+    } = increment.0
+    else {
+        return None;
+    };
+    if input != output {
+        return None;
+    }
+    let next_line = match (index, step, &delay.0) {
+        (0, 4, _) if input == base => None,
+        (
+            1,
+            16,
+            Write {
+                output: dst,
+                expression: Value(R(src)),
+            },
+        ) if input != base && *dst == base && *src == input => Some(input),
+        _ => return None,
+    };
+    ops.remove(index);
+    Some(RegionData::CacheWalk {
+        base,
+        next_line,
+        discard_hits: next_line.is_some() && operation == 0x11,
+    })
+}
+
+enum PrefixStart {
+    Registers { minimum: usize },
+    CachedWord,
+}
+
+/// Form the next lookup address, leaving that load to ordinary execution.
+/// A leading LW uses the entry base only once, before any register writes.
+fn lookup_prefix(
+    words: &[u32],
+    start: VirtualAddress,
+    cop0: &super::Cop0,
+    prefix: PrefixStart,
+) -> Option<DecodedLoop> {
+    let mut operations = Vec::new();
+    let (minimum, data, reads) = match prefix {
+        PrefixStart::Registers { minimum } => (minimum, RegionData::None, 0),
+        PrefixStart::CachedWord => {
+            let Action::Load {
+                output,
+                base: Operand::Register(base),
+                displacement,
+                width: DataWidth::Word,
+                unsigned: false,
+            } = IntegerOp::lower(*words.first()?, Some(cop0))?.0
+            else {
+                return None;
+            };
+            if output == 0 {
+                return None;
+            }
+            operations.push(Operation::LoadWord { output, offset: 0 });
+            let line = CacheLine {
+                base,
+                displacement,
+                span: 4,
+                reads: 1,
+                writes: 0,
+            };
+            (crate::icache::LINE_BYTES / 4, RegionData::Line(line), 1)
+        }
+    };
+    for &word in &words[operations.len()..] {
+        match IntegerOp::lower(word, Some(cop0))?.0 {
+            Action::Write { output, expression } => operations.push(Operation::Write {
+                output,
+                expression: lower_expression(expression),
+            }),
+            Action::Load { .. } => break,
+            _ => return None,
+        }
+    }
+    let count = operations.len();
+    if count < minimum || count == words.len() {
+        return None;
+    }
+    let always = Expression::Value(Operand::Constant(1));
+    let exit = SideExit {
+        operation: count - 1,
+        condition: lower_expression(always),
+        take_when_true: true,
+        slot: ExitSlot::Always,
+    };
+    // The unconditional exit commits the final write. The loop's own
+    // branch and slot are unreachable, so no whole iteration is counted.
+    operations.push(Operation::Write {
+        output: 0,
+        expression: lower_expression(always),
+    });
+    Some(DecodedLoop {
+        annul_head_slot: false,
+        operations,
+        condition: always,
+        take_when_true: false,
+        data,
+        side_exits: vec![(
+            exit,
+            PrefixExit {
+                annuls_slot: false,
+                retired: count as u8,
+                reads,
+                target: VirtualAddress(start.0 + 4 * count as u64),
+            },
+        )],
+    })
 }
 
 fn decode_loop(
@@ -739,34 +1045,25 @@ fn decode_loop(
         .chain([slot])
         .map(|word| IntegerOp::lower(*word, Some(cop0)))
         .collect::<Option<Vec<_>>>()?;
-    // Compile only the pointer update and control flow. The entry guard
-    // proves that each omitted CACHE is a miss. All four words retire.
-    let cache_miss = if !likely
-        && *slot == 0
-        && let [cache, increment, _] = operations.as_slice()
-        && let Action::Cache {
-            base: Operand::Register(base),
-            displacement: 0,
-            operation: 0x11 | 0x15,
-        } = cache.0
-        && let Action::Write {
-            output,
-            expression:
-                Expression::Binary(Binary::WordAdd, Operand::Register(input), Operand::Constant(4)),
-        } = increment.0
-        && input == base
-        && output == base
-    {
-        operations.remove(0);
-        Some(base)
-    } else {
+    let cache_miss = if likely {
         None
+    } else {
+        extract_cache_walk(&mut operations, *slot)
     };
     let mut side_exits = Vec::new();
+    if !likely && let Some(update) = stream::Stream::update(&operations, condition, take_when_true)
+    {
+        return Some(update);
+    }
     if !likely && indexed::starts_lookup(&operations) {
         return indexed::Indexed::decode(operations, condition, take_when_true);
     }
     if !likely && let Action::Load { width, .. } = &operations[0].0 {
+        if matches!(width, DataWidth::Word)
+            && let Some(scan) = stream::Scan::word(&operations, condition, take_when_true)
+        {
+            return Some(scan);
+        }
         match width {
             DataWidth::Byte if operations.len() == 7 => {
                 return indexed::Indexed::decode(operations, condition, take_when_true);
@@ -791,12 +1088,10 @@ fn decode_loop(
     // Other slots replay from the branch. On fallthrough the slot is
     // annulled, so neither path changes the loop's data guards.
     // A likely backedge can also end an ordinary straight-line body.
-    // Only a paired head annuls a slot on the continuing path.
-    let annul_head_slot = likely
-        && matches!(
-            operations.first(),
-            Some(IntegerOp(Action::Branch { likely: true, .. }))
-        );
+    let annul_head_slot = matches!(
+        operations.first(),
+        Some(IntegerOp(Action::Branch { likely: true, .. }))
+    );
     if annul_head_slot {
         if body.len() < 2 {
             return None;
@@ -833,6 +1128,7 @@ fn decode_loop(
             },
         ));
     }
+    let mut conditional_fill = None;
     if let Some(index) = operations
         .iter()
         .position(|op| matches!(op.0, Action::Branch { .. }))
@@ -854,7 +1150,10 @@ fn decode_loop(
         };
         let target = (start.0 + (index as u64 + 1 + u64::from(annul_head_slot)) * 4)
             .checked_add_signed(i64::from(displacement) * 4)?;
-        if target < end.0 {
+        if !likely && !annul_head_slot && !(start.0..end.0).contains(&target) {
+            conditional_fill = fill::Fill::after_exit(&mut operations, index);
+        }
+        if target < end.0 && conditional_fill.is_none() {
             return None;
         }
         let branch = SideExit {
@@ -871,8 +1170,11 @@ fn decode_loop(
         };
         side_exits.push((branch, prefix));
     }
+    if annul_head_slot && !likely {
+        return stream::Scan::decode(operations, condition, take_when_true, side_exits);
+    }
     let fill = if !side_exits.is_empty() {
-        None
+        conditional_fill
     } else if likely {
         fill::Fill::likely_slot(&mut operations)
     } else {
@@ -942,8 +1244,8 @@ fn decode_loop(
     {
         side_exits[0].0.slot = ExitSlot::Rejoin;
     }
-    let data = if let Some(base) = cache_miss {
-        RegionData::CacheMiss { base }
+    let data = if let Some(walk) = cache_miss {
+        walk
     } else if let Some(fill) = fill {
         RegionData::Fill(fill)
     } else if let Some(base) = base_register {

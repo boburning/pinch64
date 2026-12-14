@@ -308,8 +308,13 @@ the boundary expands enough that generated bindings would remove manual code.
   crate builds and tests on Linux without an Android SDK.
 - **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
-- **Build scripts (core and headless graph).** `libc`, `proc-macro2`, `quote`,
+- **Build scripts (core and headless graph).** `cpufeatures`, `libc`, `proc-macro2`, `quote`,
   `serde`, `serde_core`, `serde_json`, `zmij` and `rustc_apfloat` have build scripts. Each was inspected:
+  - On AArch64, x86 and x86-64, `cpufeatures` queries the configured `rustc`
+    with `--print target-features` for a built-in Linux triple of that
+    architecture. It writes `feature_cfg.rs` in the build output directory
+    so feature names unknown to the compiler use runtime detection. The
+    query needs neither the Linux standard library nor a target linker.
   - `quote`, `zmij`, `serde` and `serde_core` query the compiler version.
     `serde`, `serde_core` and `serde_json` also generate a Rust `private.rs`,
     and `serde_json` a `private_test.rs`, in their build output directory.
@@ -429,14 +434,14 @@ execution.
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
 | Python, GNU tar, binutils (`objdump`, `ld`) | Python 3.9 or later; host packages | OS distribution | [`tools/package`](../tools/package/README.md) libretro package build and its CI unit tests |
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
-| C++17 compiler (`g++`/`c++`) | Host packages (`build-essential`) | OS distribution | `pinch64-rdp` native build only |
+| C++17 compiler (`g++`/`c++`; NDK `clang++` for Android cross-builds) | Host packages (`build-essential`); the Android NDK below | OS distribution | `pinch64-rdp` native build only |
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
 | Volk Vulkan loader | `vulkan-sdk-1.4.350.0` (`3ca312a`), MIT | Upstream release files committed in `crates/pinch64-rdp/native/volk` | Instance and device dispatch in `pinch64-rdp` |
 | Vulkan loader and driver | Runtime packages (`libvulkan1`, `mesa-vulkan-drivers` in CI) | OS distribution or GPU vendor | Running the `pinch64-rdp` fixtures; not needed to build |
 | JDK | 17 or later (OpenJDK 21.0.13 used) | OS distribution | Gradle and AGP for `android/`; Java 17 bytecode |
 | Gradle | Wrapper 9.9.4. `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256. The committed `gradle-wrapper.jar` matches the published `gradle-9.9.4-wrapper.jar.sha256` (`621008af…cdaf8`). | `services.gradle.org` | Building the Android app |
 | Android Gradle plugin, AndroidX, coroutines, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; `kotlinx-coroutines-android` and `kotlinx-coroutines-test` share one version declaration; JUnit 4.13.2 for JVM tests. Gradle locks the build-plugin and app dependency resolutions. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies). | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
-| Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries |
+| Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries; the [Android cross-build check](../crates/pinch64-libretro/README.md#android-cross-build-check) of the libretro core |
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
 | nemu64-test source, its nightly toolchain, nust64 | nemu64-test `9a8b9f7` (MIT) with `conformance/nemu64-test/skip.patch`; the nightly in its `rust-toolchain.toml` (`nightly-2026-07-16` with `rust-src`); nust64 0.4.1 (`cargo +stable install --locked`) | github.com; Rustup; crates.io | Building the ROM for the optional [nemu64-test baseline](../conformance/nemu64-test/README.md); not needed to build or test Pinch64 |
@@ -593,7 +598,14 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   Both paths are enabled by default on the qualified Windows Radeon RX 9070 XT
   configuration. Vulkan reports device `1002:7550` and AMD proprietary driver
   `26.11.2 (LLPC)` with version value `0x8001a0`. The existing eligibility
-  checks apply to every copy. Other configurations default to Vulkan.
+  checks apply to every copy. Other configurations default to Vulkan. The
+  default also applies to a libretro frontend's device on that configuration.
+  The shim reads the driver name and info through `VK_KHR_driver_properties`,
+  because Granite keeps only the driver ID on a frontend instance. In RetroArch
+  1.22.2 the frontend device reports the qualified identity. SM64, OoT and MK64
+  matched the Vulkan path at frames 600 and 2400 with no measurable ms/frame
+  difference. Copies were not counted in that run
+  ([libretro evidence](https://github.com/boburning/pinch64/pull/964#issuecomment-7684358957)).
   `PINCH64_RDP_HOST_BLOCK` and
   `PINCH64_RDP_HOST_TILE` override their paths independently. Mode `0`
   selects Vulkan, `1` enables the guarded copy, and `2` also reports its
@@ -774,10 +786,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   `crates/pinch64-rdp/native/volk/`, and beside the committed shader bank in
   `crates/pinch64-rdp/generated/`. The
   [Linux libretro package](../tools/package/README.md) carries those notices
-  with the redistributed core.
+  with the redistributed core. On Android the statically linked libc++ and
+  libc++abi (Apache-2.0 WITH LLVM-exception, with legacy MIT/UIUC portions)
+  need their NDK `NOTICE.toolchain` entries in any Android package.
 - **Build.** `cc` compiles C++17 (C for volk), with upstream warnings suppressed
   and `VK_USE_PLATFORM_WIN32_KHR` on Windows as `config.mk` specifies. Linux
-  links `pthread` and `dl`. Built with GCC 15.2.0 and binutils 2.46 on Ubuntu
+  links `pthread` and `dl`. Android links the NDK's `c++_static` and `c++abi`
+  and nothing else, because Bionic has no separate pthread library and the
+  standard library links libdl and liblog. A module that already links
+  `c++_shared` sets `CXXSTDLIB=c++_shared` instead
+  ([Android cross-build check](../crates/pinch64-libretro/README.md#android-cross-build-check)). Built with GCC 15.2.0 and binutils 2.46 on Ubuntu
   26.04 x86-64 (about 30 s on 16 threads).
 - **Pin updates.** A submodule bump (manual or Renovate) must regenerate
   `generated/slangmosh.hpp` with the procedure above at the new upstream and

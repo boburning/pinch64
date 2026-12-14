@@ -128,16 +128,17 @@ impl LaunchHardware {
     }
 }
 
+// VoidStrider64 v0.6a.
+const VOIDSTRIDER64_V06A: [u8; 32] = [
+    0x1b, 0xe3, 0x5d, 0xc8, 0xd2, 0x7e, 0xbd, 0x80, 0x3c, 0xfe, 0xcb, 0x78, 0xe0, 0x5f, 0x17, 0xc4,
+    0xd8, 0xec, 0xb2, 0x75, 0x42, 0x93, 0x10, 0x70, 0xac, 0xb6, 0x91, 0x7f, 0x03, 0x5e, 0xad, 0x9b,
+];
+
 // Offline memory requirements v1. Each key is the full normalized
 // SHA-256 of one revision. No aliases or other hardware facts implied.
 // Provenance, rights and reproducer: HARDWARE_RESEARCH.md, "Expansion Pak requirements".
 const REQUIRED_MEMORY_V1: &[[u8; 32]] = &[
-    // VoidStrider64 v0.6a, normal boot.
-    [
-        0x1b, 0xe3, 0x5d, 0xc8, 0xd2, 0x7e, 0xbd, 0x80, 0x3c, 0xfe, 0xcb, 0x78, 0xe0, 0x5f, 0x17,
-        0xc4, 0xd8, 0xec, 0xb2, 0x75, 0x42, 0x93, 0x10, 0x70, 0xac, 0xb6, 0x91, 0x7f, 0x03, 0x5e,
-        0xad, 0x9b,
-    ],
+    VOIDSTRIDER64_V06A,
     // Legend of Blob 64 v0.0.1a, normal boot.
     [
         0xe5, 0xb7, 0x5e, 0xae, 0xfa, 0xe0, 0x5c, 0x4f, 0x9c, 0x9e, 0x51, 0x59, 0x61, 0x5c, 0xc5,
@@ -210,18 +211,28 @@ pub enum AutoPak {
     OptionalRumble,
 }
 
+// Free64Doom v0.23, FREEDOOM.z64, single-player Save Game.
+const FREE64DOOM_V023: [u8; 32] = [
+    0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87, 0x99, 0xb0,
+    0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45, 0xc1, 0xc3, 0x6f, 0xbe,
+];
+
 // Offline controller accessory recommendations v1. Provenance, rights and
 // reproduction: HARDWARE_RESEARCH.md, "Controller accessory recommendations".
 const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
-    // Free64Doom v0.23, FREEDOOM.z64, single-player Save Game.
     (
-        [
-            0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87,
-            0x99, 0xb0, 0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45,
-            0xc1, 0xc3, 0x6f, 0xbe,
-        ],
+        FREE64DOOM_V023,
         [
             AutoPak::ControllerSave,
+            AutoPak::Empty,
+            AutoPak::Empty,
+            AutoPak::Empty,
+        ],
+    ),
+    (
+        VOIDSTRIDER64_V06A,
+        [
+            AutoPak::OptionalRumble,
             AutoPak::Empty,
             AutoPak::Empty,
             AutoPak::Empty,
@@ -243,6 +254,34 @@ impl AutoPak {
     /// image SHA-256. Apply it to unassigned Auto slots on present controllers.
     pub fn for_cartridge(sha256: [u8; 32]) -> [Self; 4] {
         Self::lookup(sha256, AUTO_PAKS_V1)
+    }
+
+    /// Refuse a checkpoint that could expose an automatic card to startup
+    /// formatting. This is narrower than checking a card for a fresh mount.
+    pub fn risks_format_on_restore(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+        sha256 == FREE64DOOM_V023 && !crate::pak_space::resumable_card(card)
+    }
+
+    /// Check for a different note the game could mistake for its own save.
+    /// This checks directory bytes alone, even in a mid-save checkpoint.
+    /// Before mounting at boot, also check [crate::can_auto_mount_controller_pak].
+    pub fn has_save_note_collision(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+        // Free64Doom compares only the WAD stem before deleting the first
+        // match. See HARDWARE_RESEARCH.md, Free64Doom v0.23. Check every
+        // potential match without assuming which notes the guest can read.
+        const FREEDOOM: [u8; 8] = [0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26];
+        sha256 == FREE64DOOM_V023
+            && crate::pak_space::directory_entries(card)
+                .iter()
+                .any(|entry| {
+                    let name = &entry[0x10..];
+                    let extension = entry[0x0c];
+                    // The ordinary save uses game code 00000041 and company E5.
+                    name.starts_with(&FREEDOOM)
+                        && (name[FREEDOOM.len()] != 0
+                            || extension != 0
+                            || &entry[..6] != b"\0\0\0AE5")
+                })
     }
 
     fn lookup(sha256: [u8; 32], catalog: &[([u8; 32], [Self; 4])]) -> [Self; 4] {
@@ -1227,6 +1266,16 @@ impl CartridgeSession {
         self.machine.cartridge_transfer_pak()
     }
 
+    /// Compare backing RAM at AI submission with samples read during play.
+    pub fn enable_ai_activity(&mut self) {
+        self.machine.enable_ai_activity();
+    }
+
+    /// Drain cartridge AI observations for the previous interval.
+    pub fn take_ai_activity(&mut self) -> Option<pinch64_core::AiActivity> {
+        self.machine.take_ai_activity()
+    }
+
     pub fn machine(&self) -> &Machine {
         &self.machine
     }
@@ -1804,8 +1853,59 @@ mod tests {
     }
 
     #[test]
+    fn save_note_prefix_is_specific_to_the_verified_release() {
+        let mut card = crate::new_controller_pak(42);
+        let collides = |card: &[u8; CONTROLLER_PAK_BYTES]| {
+            assert!(crate::can_auto_mount_controller_pak(card));
+            AutoPak::has_save_note_collision(FREE64DOOM_V023, card)
+        };
+        assert!(!collides(&card));
+        for table in [0x100, 0x200] {
+            card[table + 0x81] = 1;
+            card[table + 1] = card[table + 1].wrapping_sub(2);
+        }
+        // One block, last directory slot, ordinary FREEDOOM metadata.
+        card[0x4e0..0x4ea].copy_from_slice(b"\0\0\0AE5\0@\x02\x03");
+        card[0x4f0..0x4f8].copy_from_slice(&[0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26]);
+        assert!(!collides(&card));
+        card[0x4f8] = 0x31; // FREEDOOMX
+        assert!(collides(&card));
+        assert!(!AutoPak::has_save_note_collision([0; 32], &card));
+        card[0x4f7] += 1; // FREEDOONX
+        assert!(!collides(&card));
+        card[0x4f7] -= 1;
+        card[0x4f8] = 0;
+        for index in [0x4ec, 0x4e0, 0x4e4] {
+            // Extension, game and company.
+            card[index] ^= 1;
+            assert!(collides(&card));
+            card[index] ^= 1;
+        }
+    }
+
+    #[test]
     fn memory_catalog_has_unique_ordered_revision_keys() {
         assert!(REQUIRED_MEMORY_V1.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn voidstrider_v06a_requires_expansion_and_offers_rumble_only_on_port_one() {
+        let digest = "1be35dc8d27ebd803cfecb78e05f17c4d8ecb27542931070acb6917f035ead9b";
+        let mut sha256 = std::array::from_fn(|index| {
+            u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap()
+        });
+        assert!(REQUIRED_MEMORY_V1.contains(&sha256));
+        assert_eq!(
+            AutoPak::for_cartridge(sha256),
+            [
+                AutoPak::OptionalRumble,
+                AutoPak::Empty,
+                AutoPak::Empty,
+                AutoPak::Empty,
+            ]
+        );
+        sha256[31] ^= 1;
+        assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::Empty; 4]);
     }
 
     #[test]

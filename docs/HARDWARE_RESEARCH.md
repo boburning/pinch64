@@ -60,6 +60,24 @@ slot. Honor explicit choices and existing media assignments first. Unknown
 digests leave unassigned Auto slots empty. Host vibration is a separate output
 route.
 
+### VoidStrider64 v0.6a rumble
+
+- **Identity and rights.** Use the [exact v0.6a release above](#voidstrider64-v06a).
+  Only the measured digest and Pinch64 observations inform this entry.
+  The release source connects [the Z action](https://github.com/Cyd0n1a/VoidStrider64/blob/1b4994bb7c191334e009e349e9541136d39cadcf/src/main.c#L297-L308)
+  to [port 1 rumble](https://github.com/Cyd0n1a/VoidStrider64/blob/1b4994bb7c191334e009e349e9541136d39cadcf/src/input/rumble.c#L39-L43).
+- **Port 1.** On Pinch64 `4f3501e`, use the release libretro RDP core,
+  reference CPU and a C frontend with a rumble callback on Linux x86-64
+  with Mesa llvmpipe. Cold boot with fresh EEPROM, Auto 8 MiB and four
+  joypads. Give port 1 a Rumble Pak and leave ports 2–4 empty and neutral.
+  In `retro_run` calls from 1, send port 1 neutral 300, N64 B 8, neutral 60,
+  Start 8, neutral 45, N64 Z 8, neutral 50 (RetroPad Y, Start and L2).
+  Expect nine strong pulses on port 1 only, first on at 425 and last off
+  at 452. Repeat with no Pak. Both runs enter gameplay and spend the charge,
+  with no motor callbacks on the empty slot.
+- **Scope.** The accessory is optional. Physical vibration, other revisions
+  and sustained play require separate evidence.
+
 ### Driving Strikers 64 1.03
 
 - **Identity.** `release_103` asset `drivingstrikers64.z64`, 16,547,840 bytes.
@@ -109,11 +127,35 @@ route.
   The frontend can supply different bytes after loading content, so check
   again before the first run even after early serialization. The check
   cannot verify note contents. Back up saves before explicit selection.
+- **During state load.** A manual checkpoint can carry an unverified card
+  into an Auto session before startup. In the Linux libretro replay, a
+  flipped ID checksum byte or two bad allocation table checksums each
+  led to the guest clearing an existing note without input. A bad primary
+  checksum alone left the bytes unchanged. [libdragon accepts either
+  table](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/joybus/mempak.c#L606-L648)
+  and [updates the alternate copy first](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/joybus/mempak.c#L993-L1018).
+  For this revision, require the same stable one-bank ID as at boot, at
+  least one checksummed table and no conflicting save name. The ID check
+  is conservative. A valid checksum alone does not establish allocation
+  consistency or ownership.
 - **Port 1, single-player save.** The [port matches the WAD stem as a prefix](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/src/g_game.c#L1246-L1309)
   and [can delete the first matching note before writing](https://github.com/RetroGamer02/free64doom/blob/09d331459e967bb9fe95621e2529373e7d9878e7/src/g_game.c#L1516-L1598).
-  A longer name sharing that prefix can also match.
-  Libretro uses the frontend's existing per-content port 1 region. Qt requires
-  explicit selection because its numbered cards are shared across games.
+  [Save Game replaced a FREEDOOMX note](https://github.com/boburning/pinch64/issues/36#issuecomment-7688109611)
+  but preserved FREEDOONX. The ordinary note uses game code `00 00 00 41`
+  and [company code E5](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/src/joybus/mempak.c#L948-L951)
+  with no extension. Qt warns when a numbered card has a matching prefix
+  with a longer name, an extension or different codes. Identical metadata
+  cannot establish ownership or identify the payload.
+  Libretro uses the frontend's existing per-content port 1 region. Qt Auto
+  uses a dedicated card bound to the normalized game and card ID. It checks
+  the same format on open and restart. Shared numbered cards still require
+  explicit selection. With a numbered card saved as the controller 1
+  default, ordinary Qt startup could silently expose its contents to
+  formatting. On Linux, 1,280 bytes of a 32 KiB card filled with `0x59`
+  changed by the end of a 220-field run without input. Qt now pauses at
+  tick zero for this release if the mounted card contains nonzero data
+  and fails the same checks. The player can remove it or explicitly
+  accept the risk. See the [Qt card guide](../frontend/qt/README.md).
   No claim about cartridge boards, later levels, other releases or other WADs.
 - **Reproduce** the [Linux observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7679100676)
   on `35edc8d`, reference CPU, libretro RDP, Mesa llvmpipe, 8 MiB, fresh

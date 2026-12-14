@@ -13,7 +13,7 @@ const NAME: &str = "complete.sha256";
 const HEADER: &str = "Pinch64 copy 2\n";
 const END: &str = "end\n";
 // One digest-named cartridge and at most four cards.
-const LIMIT: usize = 512;
+const LIMIT: usize = 576;
 
 pub(super) fn publish<'a>(
     folder: &Path,
@@ -40,7 +40,7 @@ pub(super) fn publish<'a>(
     Ok(())
 }
 
-fn is_digest(value: &str) -> bool {
+pub(super) fn is_digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
@@ -48,10 +48,11 @@ fn is_digest(value: &str) -> bool {
 }
 
 fn card_name(name: &str) -> bool {
-    matches!(
-        name.as_bytes(),
-        b"controller-1.mpk" | b"controller-2.mpk" | b"controller-3.mpk" | b"controller-4.mpk"
-    )
+    name.strip_suffix(".mpk").is_some_and(is_digest)
+        || matches!(
+            name.as_bytes(),
+            b"controller-1.mpk" | b"controller-2.mpk" | b"controller-3.mpk" | b"controller-4.mpk"
+        )
 }
 
 fn matches_copy(text: &str, source: &Path, bytes: &[u8]) -> Option<()> {
@@ -84,16 +85,28 @@ fn regular(path: &Path) -> io::Result<bool> {
     }
 }
 
-pub(super) fn verify(source: &Path, bytes: &[u8]) -> Option<PathBuf> {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Verified {
+    pub(super) path: PathBuf,
+    content: Vec<u8>,
+}
+
+pub(super) fn verify(source: &Path, bytes: &[u8]) -> Option<Verified> {
     let receipt = source.with_file_name(NAME);
     let legacy = source.with_file_name("complete");
     match (regular(&receipt).ok()?, regular(&legacy).ok()?) {
         (true, false) => {
             let content = read_file(&receipt, LIMIT).ok()?;
             matches_copy(std::str::from_utf8(&content).ok()?, source, bytes)?;
-            Some(receipt)
+            Some(Verified {
+                path: receipt,
+                content,
+            })
         }
-        (false, true) if read_file(&legacy, 0).is_ok() => Some(legacy),
+        (false, true) if read_file(&legacy, 0).is_ok() => Some(Verified {
+            path: legacy,
+            content: Vec::new(),
+        }),
         _ => None,
     }
 }

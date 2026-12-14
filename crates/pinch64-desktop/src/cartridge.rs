@@ -939,7 +939,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     startup.stage = "trace";
     let mut trace = match &options.trace {
         Some(path) => Some(std::io::BufWriter::new(
-            std::fs::File::create(path)
+            host::create_output_stream(path)
                 .map_err(|e| format!("cannot create {}: {e}", path.display()))?,
         )),
         None => None,
@@ -1137,8 +1137,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                     host::check_output_paths(&protected, &[("screenshot", path)])?;
                     draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
                     let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
-                    shot.save_bmp(path)
-                        .map_err(|e| format!("cannot save {}: {e}", path.display()))
+                    crate::save_screenshot(path, &shot)
                 };
                 let next = control.serve(&mut control::View {
                     gamepads: gamepads.as_mut(),
@@ -1341,8 +1340,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             let last = at_end || options.frames.is_some_and(|limit| run >= limit);
             if last && let Some(path) = &options.screenshot {
                 let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
-                shot.save_bmp(path)
-                    .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+                crate::save_screenshot(path, &shot)?;
                 screenshot_taken = true;
             }
             canvas.present();
@@ -1440,7 +1438,8 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
         failures.push(e);
     }
     if let Some(path) = &options.record
-        && let Err(e) = std::fs::write(path, recorder.finish(recorded_until.unwrap_or(run)))
+        && let Err(e) =
+            crate::write_recording(path, &recorder.finish(recorded_until.unwrap_or(run)))
     {
         failures.push(format!("cannot write {}: {e}", path.display()));
     }

@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::{GuestTime, RdpOutput};
+
+const DMEM: u32 = 0x0400_0000;
+const IMEM: u32 = 0x0400_1000;
+
+fn install(machine: &mut Machine, base: u32, words: &[u32]) {
+    let sp = machine.rsp.as_mut().unwrap();
+    for (i, &word) in words.iter().enumerate() {
+        assert!(sp.write_local_word(PhysicalAddress(base + 4 * i as u32), word));
+    }
+}
+
+#[test]
+fn an_extra_128_opcodes_in_either_bank_match_the_console_fetch_window() {
+    // Accu64 #1491. Two instructions per pair. Retire a trailing
+    // instruction so every measured fetch has paid its stall.
+    fn sample(bank: u32, pairs: u64) -> u64 {
+        let pc = bank + 0x200;
+        let mut machine = stall_probe(UNCACHED_CODE + u64::from(pc), &[]);
+        let mut words = [0x2442_0049, 0x3842_16ef].repeat(pairs as usize);
+        words.push(0);
+        install(&mut machine, pc, &words);
+        machine.cpu.gpr[2] = 0x5972;
+        let count = 2 * pairs + 1;
+        assert_eq!(run_probe(&mut machine, count).retired, count);
+        let expected = (0..pairs).fold(0x5972, |v, _| (v + 73) ^ 0x16ef);
+        assert_eq!(machine.cpu.gpr[2], expected);
+        machine.cpu.time.ticks()
+    }
+
+    for (bank, min) in [(DMEM, 1917), (IMEM, 1918)] {
+        let clocks = sample(bank, 96) - sample(bank, 32);
+        assert!((2 * min..=2 * 1922).contains(&clocks), "{clocks} clocks");
+    }
+}
+
+// Compare a chain of dependent LW against ADDIU walking the same
+// offsets. The optional NOP separates LW from its next use (#1492).
+fn load_sample(bank: u32, count: u32, load: bool, spaced: bool) -> u64 {
+    let mut step = vec![0x00a2_5021]; // addu t2, a1, v0
+    step.push(if load { 0x8d42_0000 } else { 0x2442_0004 });
+    if spaced {
+        step.push(0);
+    }
+    let mut body = step.repeat(count as usize);
+    body.push(0);
+    let mut program = vec![0; 48];
+    // Warm the entire body before the timed portion.
+    for (line, op) in program[..body.len().div_ceil(8)].iter_mut().enumerate() {
+        *op = 0xbdb4_00c0 + 32 * line as u32;
+    }
+    program.extend(&body);
+    let mut machine = stall_probe(CACHED_CODE, &program);
+    let data = bank + 0xa00;
+    let offsets: Vec<_> = (1..=count).map(|i| i * 4).collect();
+    install(&mut machine, data, &offsets);
+    machine.cpu.gpr[2] = 0;
+    machine.cpu.gpr[5] = UNCACHED_CODE + u64::from(data);
+    machine.cpu.gpr[13] = CACHED_CODE;
+    assert_eq!(run_probe(&mut machine, 48).retired, 48);
+    let start = machine.cpu.time.ticks();
+    let budget = body.len() as u64;
+    assert_eq!(run_probe(&mut machine, budget).retired, budget);
+    assert_eq!(machine.cpu.gpr[2], u64::from(count * 4));
+    machine.cpu.time.ticks() - start
+}
+
+#[test]
+fn immediate_use_costs_more_than_spaced_loads_from_either_bank() {
+    for (bank, min, max) in [(DMEM, 895, 898), (IMEM, 894, 897)] {
+        let extra = |count, spaced| {
+            load_sample(bank, count, true, spaced) - load_sample(bank, count, false, spaced)
+        };
+        let immediate = extra(96, false) - extra(32, false);
+        let short = extra(32, true);
+        let long = extra(96, true);
+        // Accu64 #1491 dependent chain and #1492 cached issuer.
+        assert!((2 * min..=2 * max).contains(&immediate), "{immediate}");
+        assert!((864..=866).contains(&short), "{short}");
+        assert!((2592..=2598).contains(&long), "{long}");
+        assert_eq!(immediate - (long - short), 64);
+    }
+}
+
+#[test]
+fn an_idle_load_keeps_the_sample_across_an_event_and_restore() {
+    let mut machine = stall_probe(
+        CACHED_CODE,
+        &[
+            0,
+            0x8d09_0000, // lw t1, 0(t0)
+            0x0129_5021, // addu t2, t1, t1
+            0x8d0b_0000, // lw t3, 0(t0)
+        ],
+    );
+    machine.cpu.gpr[8] = 0xffff_ffff_a403_fa00; // IMEM mirror
+    install(&mut machine, IMEM + 0xa00, &[0x1234]);
+    assert_eq!(run_probe(&mut machine, 2).retired, 2);
+    assert_eq!(machine.cpu.gpr[9], 0x1234);
+
+    // Stop at the end of the load itself. The dependent ADDU still
+    // needs its one interlock clock, even with both sources matching.
+    let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 27);
+    let mut request = RunRequest {
+        stop_at: None,
+        instruction_budget: 2,
+        event_at: Some(at),
+    };
+    assert_eq!(
+        machine.run(request),
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 0,
+        }
+    );
+    assert_eq!(pending_stall(&machine), 1);
+    install(&mut machine, IMEM + 0xa00, &[0x5678]);
+    let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+    request.event_at = None;
+    assert_eq!(machine.run(request).retired, 2);
+    assert_eq!(machine.cpu.time.ticks(), at.ticks() + 3);
+    assert_eq!(machine.cpu.gpr[10], 0x2468);
+    assert_eq!(machine.cpu.gpr[11], 0x5678);
+    let complete = machine.state_digest();
+
+    machine.restore(&saved);
+    assert_eq!(machine.run_integer_ir(request).run.retired, 2);
+    assert_eq!(machine.state_digest(), complete);
+    #[cfg(feature = "native-cpu")]
+    {
+        machine.restore(&saved);
+        assert_eq!(
+            machine
+                .run_native(request, &mut crate::NativeCpu::default())
+                .retired,
+            2
+        );
+        assert_eq!(machine.state_digest(), complete);
+    }
+}
+
+#[test]
+fn a_load_during_sp_dma_keeps_its_cost_as_the_dma_completes() {
+    let mut machine = stall_probe(CACHED_CODE, &[0, 0, 0x8d09_0000, 0x8d0a_0000, 0]);
+    machine.cpu.gpr[8] = 0xffff_ffff_a400_0800;
+    install(&mut machine, DMEM + 0x800, &[0x1020_3040]);
+    assert_eq!(run_probe(&mut machine, 2).retired, 2);
+    machine.ram[0x1200..0x1204].copy_from_slice(&0x1122_3344_u32.to_be_bytes());
+    let sp = machine.rsp.as_mut().unwrap();
+    assert!(sp.write_reg(PhysicalAddress(0x0404_0000), 0x800));
+    assert!(sp.write_reg(PhysicalAddress(0x0404_0004), 0x1200));
+    assert!(sp.write_reg(PhysicalAddress(0x0404_0008), 7)); // one beat
+    assert_eq!(run_probe(&mut machine, 1).retired, 1);
+    assert_eq!(machine.cpu.gpr[9], 0x1020_3040);
+    assert_eq!(pending_stall(&machine), 38);
+    let sampled = machine.cpu.time.ticks();
+    assert_eq!(run_probe(&mut machine, 1).retired, 1);
+    assert_eq!(machine.cpu.time.ticks(), sampled + 39);
+    assert_eq!(machine.cpu.gpr[10], 0x1122_3344);
+    assert_eq!(pending_stall(&machine), 27);
+}
+
+#[test]
+fn an_active_rsp_keeps_the_base_fetch_cost_until_halt() {
+    let mut machine = stall_probe(UNCACHED_CODE + u64::from(DMEM), &[]);
+    install(&mut machine, DMEM, &[0, 0]);
+    install(&mut machine, IMEM, &[0, 0, 0x0000_000d]); // BREAK after two NOPs
+    let sp = machine.rsp.as_mut().unwrap();
+    assert!(sp.write_reg(PhysicalAddress(0x0404_0010), 1)); // clear HALT
+    assert!(sp.cpu_clock_active());
+    assert_eq!(run_probe(&mut machine, 1).retired, 1);
+    assert_eq!(pending_stall(&machine), 38);
+    assert_eq!(run_probe(&mut machine, 1).retired, 1);
+    assert!(machine.rsp.as_ref().unwrap().cpu_clock_idle());
+    assert_eq!(pending_stall(&machine), 29);
+}
+
+#[test]
+fn the_rsp_can_submit_again_in_the_tail_of_a_cpu_submission() {
+    let mut machine = cpu_rsp_probe(
+        &[
+            0xac85_0000, // sw a1, DPC_START(a0)
+            0xad07_0010, // sw a3, SP_STATUS(t0): release the RSP at tick 2
+            0,
+            0,
+            0,
+            0xac86_0004, // sw a2, DPC_END(a0): submit LoadTile at tick 6
+        ],
+        &[
+            0x3401_2010, // ori r1, zero, $2010 at tick 2
+            0,           // tick 3
+            0,           // tick 5
+            0x4081_4800, // mtc0 r1, DPC_END: append LoadBlock at tick 6
+        ],
+    );
+    machine.cpu.gpr[4..9].copy_from_slice(&[
+        0xffff_ffff_a410_0000,
+        0x2000,
+        0x2008,
+        1,
+        0xffff_ffff_a404_0000,
+    ]);
+    let load_tile = [0x3400_0000_u32, 0];
+    let load_block = [0x3300_0000_u32, 0];
+    for (bytes, word) in machine.ram[0x2000..0x2010]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(load_tile.into_iter().chain(load_block))
+    {
+        *bytes = word.to_be_bytes();
+    }
+    assert!(machine.set_rdp_output(RdpOutput::Host));
+    machine.cop0.as_mut().unwrap().compare = 3;
+    let timer_and_random = |machine: &Machine| {
+        let cop0 = machine.cop0.as_ref().unwrap();
+        (cop0.cause & (1 << 15), cop0.tlb.read_word(1))
+    };
+    let drain = |machine: &mut Machine, command: [u32; 2]| {
+        let capture = machine.take_rdp_commands().unwrap();
+        assert!(!capture.incomplete);
+        assert_eq!(capture.commands.len(), 1);
+        assert_eq!(capture.commands[0].as_ref(), &command);
+    };
+    let at = GuestTime::from_ticks(6);
+    let mut request = RunRequest {
+        stop_at: Some(VirtualAddress(UNCACHED_CODE + 24)),
+        instruction_budget: 6,
+        event_at: Some(at),
+    };
+    assert_eq!(
+        machine.run(request),
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 6,
+        }
+    );
+    let held = machine.observe_cpu();
+    assert_eq!(held.time, at);
+    assert_eq!(held.pc, request.stop_at.unwrap());
+    assert_eq!(timer_and_random(&machine), (0, Some(26)));
+    drain(&mut machine, load_tile);
+    machine.complete_rdp(&[]).unwrap();
+
+    // The outstanding part of tick 6 matches Compare and clocks the RSP.
+    // That submission also takes precedence over the already-due event.
+    request.instruction_budget = 0;
+    assert_eq!(
+        machine.run(request),
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.observe_cpu(), held);
+    assert_eq!(timer_and_random(&machine), (1 << 15, Some(25)));
+    drain(&mut machine, load_block);
+    machine.complete_rdp(&[]).unwrap();
+
+    assert_eq!(
+        machine.run(request),
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.observe_cpu(), held);
+    assert_eq!(timer_and_random(&machine), (1 << 15, Some(25)));
+}
+
+#[test]
+fn narrow_loads_use_the_local_port_but_register_reads_and_stores_keep_the_base_cost() {
+    let mut machine = stall_probe(
+        CACHED_CODE,
+        &[
+            0,
+            0x9102_0002, // lbu v0, 2(t0)
+            0x9503_0002, // lhu v1, 2(t0)
+            0xad04_0000, // sw a0, 0(t0)
+            0x8d25_0010, // lw a1, SP_STATUS
+        ],
+    );
+    machine.cpu.gpr[8] = 0xffff_ffff_a400_0a00;
+    machine.cpu.gpr[9] = 0xffff_ffff_a404_0000;
+    install(&mut machine, DMEM + 0xa00, &[0x1234_fedc]);
+    assert_eq!(run_probe(&mut machine, 1).retired, 1);
+    for stall in [27, 27, 38, 38] {
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(pending_stall(&machine), stall);
+    }
+    assert_eq!(machine.cpu.gpr[2], 0xfe);
+    assert_eq!(machine.cpu.gpr[3], 0xfedc);
+    assert_eq!(machine.cpu.gpr[5], 1);
+}

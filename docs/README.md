@@ -18,6 +18,7 @@ owns adoption and provenance. Run commands from the linked adapter or tool guide
 | Review or deliver a change | [Accepted policy and instruction trust](DEVELOPMENT.md#instruction-trust-and-policy-changes), [independent review](DEVELOPMENT.md#independent-review), [CI and guarded merge](DEVELOPMENT.md#ci-and-merge-contract), [post-merge verification](DEVELOPMENT.md#complete-a-merged-pr) |
 | Change dependencies, fixtures, or generated inputs | [Selection and reuse](DEPENDENCIES.md#agent-workflow), [update triage](DEPENDENCIES.md#triage-and-ownership), [provenance](DEPENDENCIES.md#versions-provenance-and-patches) |
 | Use or maintain specialist agent workflows | [Skill boundaries, discovery and maintenance](SKILLS.md) |
+| Revisit measured development and CI costs | [December 13 engineering-efficiency assessment and dispositions](audits/2026-12-13-engineering-efficiency.md) |
 
 ## Build and verify
 
@@ -45,6 +46,7 @@ owns adoption and provenance. Run commands from the linked adapter or tool guide
 | Investigate a cartridge with upstream research | [Source and trace workflow](TESTING.md#decompilation-assisted-diagnostics), [ecosystem research](ECOSYSTEM.md), [research provenance](DEPENDENCIES.md#research-data-and-generated-artifacts) |
 | Compare established engineering approaches | [Comparative findings and dispositions](ECOSYSTEM.md#comparative-engineering-findings), [current experiments](IMPLEMENTATION_PLAN.md#comparative-engineering-follow-through), [proportionate prior-art practice](DEVELOPMENT.md#evidence-first-work) |
 | Develop shared analysis, recompilation or native services | [Unified execution sequence](IMPLEMENTATION_PLAN.md#unified-execution-delivery), [D29/D30 direction](DECISIONS.md#d29-delivery-boundaries), [native ownership](ARCHITECTURE.md#native-specialization-and-services), [qualification](TESTING.md#shared-execution-and-native-qualification) |
+| Advance generalized whole-game execution | [Feasibility, techniques, prior art and capability levels](EXECUTION_STRATEGY.md), [existing delivery owners](IMPLEMENTATION_PLAN.md#generalized-whole-game-progression), [measurement and qualification](TESTING.md#whole-game-execution-qualification) |
 | Plan or qualify multiplayer | [Multiplayer contract](MULTIPLAYER.md), [audit and dependency research](MULTIPLAYER_RESEARCH.md), [qualification](TESTING.md#multiplayer-qualification) |
 | Plan player features or external integrations | [Product roadmap](PRODUCT_ROADMAP.md), [product research](PRODUCT_RESEARCH.md), [content and progress](ARCHITECTURE.md#content-progress-and-external-consumers), [trust boundaries](ARCHITECTURE.md#untrusted-inputs-and-recoverable-failures) |
 | Build or qualify the product frontend | [Qt build and native workflow](../frontend/qt/README.md), [frontend stages](FRONTEND.md), [evidence and qualification](TESTING.md#frontend-integration-qualification) |

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::player::{PakChoice, PakResult, Problem};
 
+mod game_card;
 mod receipt;
 
 /// A clock file's control and block 1, which only the guest changes. Its
@@ -30,6 +31,7 @@ fn unix_now() -> u64 {
 /// mounted Controller Pak.
 pub(crate) struct Progress {
     image_path: PathBuf,
+    game_card: Option<game_card::Binding>,
     profile: PathBuf,
     cartridge: Option<SaveFile>,
     /// For a cartridge with a Joybus clock, its file in the ares layout
@@ -63,9 +65,23 @@ pub(crate) enum ImportError {
     Unconfirmed(u8),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Bind the decision to both files and the exact completion evidence. The
+/// destination name includes the normalized image digest. No lock is held
+/// while the player decides.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Replacement {
+    source: PathBuf,
+    destination: PathBuf,
+    selected_sha256: String,
+    stored_sha256: String,
+    receipt: Option<Box<receipt::Verified>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum RecoveryError {
     Invalid,
+    Confirm(Replacement),
+    Changed,
     Occupied,
     InUse,
     Storage,
@@ -75,7 +91,7 @@ pub(crate) enum RecoveryError {
 #[derive(Debug, Default)]
 pub(crate) struct SyncFailure {
     // All masks use bit 0 for the cartridge, bits 1–4 for profile cards and
-    // bit 5 (`CLOCK_SLOT`) for a cartridge clock's file.
+    // bit 5 for the clock, 6 for the game’s card and 7 for its binding.
     pub(crate) conflicts: u32,
     pub(crate) status: WriteStatus,
     write: Option<WriteStateError>,
@@ -98,6 +114,10 @@ enum FileFailure {
 /// The failure masks' bit for a cartridge clock's file. A clock failure is
 /// shown but does not block the session (see [`SyncFailure::blocks`]).
 const CLOCK_SLOT: usize = 5;
+const GAME_CARD_SLOT: usize = 6;
+const OWNER_SLOT: usize = 7;
+/// Outside the four shared slots. The Qt card number is the index plus one.
+const GAME_CARD_INDEX: usize = PORTS;
 
 impl SyncFailure {
     /// Whether cartridge or Controller Pak progress is unsaved, so ending or
@@ -145,7 +165,7 @@ struct SaveFile {
     _lock: SaveLock,
 }
 
-/// Import the selected raw card into the first free, unlocked profile slot.
+/// Prefer a missing card’s own slot when importing its retained bytes.
 pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportError> {
     if !source.is_absolute()
         || !fs::symlink_metadata(source).is_ok_and(|metadata| {
@@ -168,6 +188,16 @@ pub(crate) fn create_card(profile: &Path, serial: u64) -> Result<u8, ImportError
     install_card(profile, None, bytes.as_slice())
 }
 
+// A lock can outlive a failed first open. A recovery directory, even
+// an unreadable one, means we cannot assume this is a fresh slot.
+fn has_history(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path.with_added_extension("previous")) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 // Publish only into an unused, locked slot. Even a zero-length file
 // belongs to the player and must never be treated as available.
 fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u8, ImportError> {
@@ -187,24 +217,69 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
             .map_err(|_| ImportError::Invalid)?;
     }
 
-    for (card, paths) in cards.iter().enumerate() {
+    // An explicit recovery should work with the game's existing card
+    // assignment even when a lower slot happens to be free. Only use
+    // this hint for ordering. Check ownership again under the slot lock.
+    let own_history = |paths: &SavePaths| {
+        source.and_then(Path::parent).is_some_and(|folder| {
+            let history = paths.data.with_added_extension("previous");
+            // Require positive identity. A conservative collision check
+            // can fold distinct Windows directory names together.
+            fs::symlink_metadata(&history).is_ok_and(|m| m.is_dir())
+                && matches!(
+                    (fs::canonicalize(folder), fs::canonicalize(&history)),
+                    (Ok(selected), Ok(own)) if selected == own
+                )
+        })
+    };
+    let preferred = cards.iter().position(own_history);
+    let other_slots = (0..PORTS).filter(|&index| Some(index) != preferred);
+    let numbered = preferred
+        .into_iter()
+        .chain(other_slots)
+        .map(|card| (card, &cards[card], None));
+    let game = source.and_then(|path| game_card::retained(profile, path));
+    let dedicated = game
+        .as_ref()
+        .filter(|(paths, _)| own_history(paths))
+        .map(|(paths, digest)| (GAME_CARD_INDEX, paths, Some(*digest)));
+    for (card, paths, game_digest) in dedicated.into_iter().chain(numbered) {
         match fs::symlink_metadata(&paths.data) {
             Ok(_) => continue,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(ImportError::Storage),
         }
-        let other_files: Vec<_> = profile_files
+        let mut other_files: Vec<_> = profile_files
             .iter()
             .copied()
             .filter(|(_, path)| *path != paths.lock.as_path())
             .collect();
-        check_output_paths(&other_files, &[("Controller Pak lock", &paths.lock)])
-            .map_err(|_| ImportError::Storage)?;
+        if let Some(selected) = source {
+            other_files.push(("selected card", selected));
+        }
+        let owner = paths.data.with_extension("owner");
+        let outputs = [
+            ("Controller Pak lock", paths.lock.as_path()),
+            ("game card binding", owner.as_path()),
+        ];
+        let count = if game_digest.is_some() { 2 } else { 1 };
+        check_output_paths(&other_files, &outputs[..count]).map_err(|_| ImportError::Storage)?;
         let _lock = match paths.open_lock() {
             Ok(lock) => lock,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
             Err(_) => return Err(ImportError::Storage),
         };
+        // Creating an unrelated card here would let the next game rotate
+        // away the missing card's history. Allow explicit recovery from
+        // this slot's own digest-checked file (validated by check_card).
+        if let Some(digest) = game_digest {
+            if !own_history(paths) || !game_card::can_recover(paths, digest, bytes) {
+                continue;
+            }
+        } else if has_history(&paths.data).map_err(|_| ImportError::Storage)? && !own_history(paths)
+        {
+            continue;
+        }
         #[cfg(unix)]
         sync_media_directory_entry(&paths.data).map_err(|_| ImportError::Storage)?;
         match create_owned_state(&paths.data, bytes) {
@@ -221,15 +296,16 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
     Err(ImportError::Full)
 }
 
-/// Recover the selected game's cartridge save from a completed copy or retained generation.
-pub(crate) fn recover_cartridge(
+/// Validate the copy before creating any profile files. Repeat under the
+/// writer locks for an occupied destination, including on confirmation.
+fn read_recovery(
     profile: &Path,
     game: &Path,
     image: &CartridgeImage,
+    paths: &SavePaths,
     source: &Path,
-) -> Result<(), RecoveryError> {
-    let capacity = image.save_capacity().ok_or(RecoveryError::Invalid)?;
-    let paths = SavePaths::cartridge(profile, image);
+    capacity: usize,
+) -> Result<(Vec<u8>, Option<receipt::Verified>), RecoveryError> {
     if !source.is_absolute()
         || !fs::symlink_metadata(source)
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == capacity as u64)
@@ -249,63 +325,120 @@ pub(crate) fn recover_cartridge(
         let directory = source.parent().ok_or(RecoveryError::Invalid)?;
         if directory.file_name() != paths.data.with_added_extension("previous").file_name()
             || !fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
+            || source != source.with_file_name(pinch64_host::previous_save_name(&bytes))
         {
             return Err(RecoveryError::Invalid);
         }
         None
     };
 
-    match fs::symlink_metadata(&paths.data) {
-        Ok(_) => return Err(RecoveryError::Occupied),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(RecoveryError::Storage),
-    }
-
     let cards: [_; PORTS] = std::array::from_fn(|card| SavePaths::pak(profile, card));
-    let mut protected = vec![("cartridge image", game)];
-    protected.extend(cards.iter().flat_map(|paths| {
-        [
-            ("Controller Pak", paths.data.as_path()),
-            ("Controller Pak lock", paths.lock.as_path()),
-        ]
-        .into_iter()
-        .filter(|(_, path)| fs::metadata(path).is_ok_and(|metadata| metadata.is_file()))
-    }));
-    let lock_path = ("cartridge save lock", paths.lock.as_path());
+    let game_card = SavePaths::game_card(profile, image);
+    let binding = game_card.data.with_extension("owner");
+    let clock = SavePaths::clock(profile, image);
+    let mut protected = vec![
+        ("cartridge image", game),
+        ("game card binding", binding.as_path()),
+    ];
+    for media in cards.iter().chain([&game_card, &clock]) {
+        protected.push(("other progress", &media.data));
+        protected.push(("other progress lock", &media.lock));
+    }
+    let outputs = [
+        ("cartridge save lock", paths.lock.as_path()),
+        ("cartridge save", paths.data.as_path()),
+    ];
+    check_output_paths(&protected, &outputs).map_err(|_| RecoveryError::Storage)?;
+    protected.extend(outputs);
     let mut recovery_files = vec![("recovery save", source)];
     if let Some(receipt) = &receipt {
-        recovery_files.push(("completion receipt", receipt));
+        recovery_files.push(("completion receipt", receipt.path.as_path()));
     }
-    check_output_paths(&protected, &[lock_path]).map_err(|_| RecoveryError::Storage)?;
-    protected.push(lock_path);
     check_output_paths(&protected, &recovery_files).map_err(|_| RecoveryError::Invalid)?;
+    Ok((bytes, receipt))
+}
 
-    if receipt.is_none()
-        && source != source.with_file_name(pinch64_host::previous_save_name(&bytes))
-    {
-        return Err(RecoveryError::Invalid);
+fn recovery_lock_error(error: io::Error) -> RecoveryError {
+    if error.kind() == io::ErrorKind::WouldBlock {
+        RecoveryError::InUse
+    } else {
+        RecoveryError::Storage
     }
-    let _lock = paths.open_lock().map_err(|error| {
-        if error.kind() == io::ErrorKind::WouldBlock {
-            RecoveryError::InUse
-        } else if fs::symlink_metadata(&paths.data).is_ok() {
-            RecoveryError::Occupied
-        } else {
-            RecoveryError::Storage
+}
+
+/// Recover the selected game's cartridge save from a completed copy or retained generation.
+pub(crate) fn recover_cartridge(
+    profile: &Path,
+    game: &Path,
+    image: &CartridgeImage,
+    source: &Path,
+    confirmed: Option<&Replacement>,
+) -> Result<(), RecoveryError> {
+    let capacity = image.save_capacity().ok_or(RecoveryError::Invalid)?;
+    let paths = SavePaths::cartridge(profile, image);
+    let occupied = match fs::symlink_metadata(&paths.data) {
+        Ok(meta) if meta.is_file() && meta.len() == capacity as u64 => true,
+        Ok(_) if confirmed.is_some() => return Err(RecoveryError::Changed),
+        Ok(_) => return Err(RecoveryError::Occupied),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if confirmed.is_some() {
+                return Err(RecoveryError::Changed);
+            }
+            false
         }
-    })?;
-    #[cfg(unix)]
-    sync_media_directory_entry(&paths.data).map_err(|_| RecoveryError::Storage)?;
-    match create_owned_state(&paths.data, &bytes) {
+        Err(_) => return Err(RecoveryError::Storage),
+    };
+    let read = || read_recovery(profile, game, image, &paths, source, capacity);
+    let (bytes, _) = read()?;
+    let _lock = paths.open_lock().map_err(recovery_lock_error)?;
+    let result = if occupied {
+        // Match SaveFile::sync's exclusion of other local writers, including
+        // the SDL desktop. Never fall through to creation on a stale choice.
+        #[cfg(any(target_os = "linux", windows))]
+        let _publication =
+            pinch64_host::lock_save_target(&paths.data).map_err(recovery_lock_error)?;
+        let (bytes, receipt) = read()?;
+        let stored = read_file(&paths.data, capacity).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::InvalidData => RecoveryError::Changed,
+            _ => RecoveryError::Storage,
+        })?;
+        if stored.len() != capacity {
+            return Err(RecoveryError::Changed);
+        }
+        let choice = Replacement {
+            source: fs::canonicalize(source).map_err(|_| RecoveryError::Invalid)?,
+            destination: fs::canonicalize(&paths.data).map_err(|_| RecoveryError::Changed)?,
+            selected_sha256: pinch64_host::sha256_hex(&bytes),
+            stored_sha256: pinch64_host::sha256_hex(&stored),
+            receipt: receipt.map(Box::new),
+        };
+        match confirmed {
+            None => return Err(RecoveryError::Confirm(choice)),
+            Some(expected) if *expected != choice => return Err(RecoveryError::Changed),
+            Some(_) => {}
+        }
+        // The selected file may itself be the oldest retained generation.
+        SaveHistory::for_mounted_media(&paths.data, &bytes).write(
+            &paths.data,
+            &bytes,
+            Some(&stored),
+        )
+    } else {
+        #[cfg(unix)]
+        sync_media_directory_entry(&paths.data).map_err(|_| RecoveryError::Storage)?;
+        create_owned_state(&paths.data, &bytes)
+    };
+    match result {
         Ok(()) => Ok(()),
         Err(WriteStateError::DirectorySync(_)) => Err(RecoveryError::Unconfirmed),
         Err(WriteStateError::BeforeReplacement(error))
-            if error.kind() == io::ErrorKind::AlreadyExists
+            if !occupied
+                && error.kind() == io::ErrorKind::AlreadyExists
                 && fs::symlink_metadata(&paths.data).is_ok() =>
         {
             Err(RecoveryError::Occupied)
         }
-        Err(WriteStateError::BeforeReplacement(_)) => Err(RecoveryError::Storage),
+        Err(WriteStateError::BeforeReplacement(error)) => Err(recovery_lock_error(error)),
     }
 }
 
@@ -335,6 +468,7 @@ impl Progress {
         hardware: LaunchHardware,
         paks: [PakChoice; PORTS],
         assigned: [Option<usize>; PORTS],
+        card_serial: u64,
     ) -> Result<(CartridgeSession, Self), Problem> {
         let capacity = image.save_capacity();
         let paths = SavePaths::cartridge(profile, &image);
@@ -366,6 +500,12 @@ impl Progress {
             if *choice == PakChoice::Controller {
                 let card = assigned[port].unwrap_or(port);
                 pak_paths[port] = Some(SavePaths::pak(profile, card));
+            } else if *choice == PakChoice::GameCard {
+                // The current verified save recommendation is on port one.
+                if port != 0 {
+                    return Err(Problem::GameCardUnavailable);
+                }
+                pak_paths[port] = Some(SavePaths::game_card(profile, &image));
             }
         }
         Self::check_paths(
@@ -379,15 +519,27 @@ impl Progress {
                 .validate()
                 .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
         }
-        for paths in pak_paths.iter().flatten() {
-            paths.validate().map_err(controller_pak_open_problem)?;
+        for (choice, paths) in paks.iter().zip(&pak_paths) {
+            if let Some(paths) = paths {
+                paths.validate().map_err(|error| {
+                    if *choice == PakChoice::GameCard {
+                        Problem::GameCardUnavailable
+                    } else {
+                        controller_pak_open_problem(error)
+                    }
+                })?;
+            }
         }
 
         let mut cartridge = save_paths
             .zip(capacity)
             .map(|(paths, capacity)| {
-                let file = SaveFile::open_media(paths, capacity)
-                    .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
+                let file = SaveFile::open_media(
+                    paths,
+                    capacity,
+                    Problem::MissingSaveWithHistory,
+                    |error| open_problem(error, Problem::ReadSave, Problem::GameInUse),
+                )?;
                 if file
                     .committed
                     .as_ref()
@@ -420,19 +572,29 @@ impl Progress {
                 fits
             });
         let mut controller_paks: [_; PORTS] = Default::default();
+        let mut game_card = None;
         let mut accessories: [_; PORTS] = Default::default();
         for (port, (pak, paths)) in paks.into_iter().zip(pak_paths).enumerate() {
             if let Some(paths) = paths {
-                let file = SaveFile::open_card(paths).map_err(controller_pak_open_problem)?;
+                let (index, file) = if pak == PakChoice::GameCard {
+                    let (file, identity) = game_card::open(
+                        paths,
+                        profile,
+                        &image_path,
+                        image.sha256(),
+                        Some(card_serial),
+                    )?;
+                    game_card = Some(identity);
+                    (GAME_CARD_INDEX, file)
+                } else {
+                    (assigned[port].unwrap_or(port), SaveFile::open_card(paths)?)
+                };
                 let bytes = match file.committed.clone() {
                     Some(bytes) => bytes.try_into().map_err(|_| Problem::ReadControllerPak)?,
                     None if assigned[port].is_some() => return Err(Problem::MissingCard),
                     None => Box::new([0; CONTROLLER_PAK_BYTES]),
                 };
-                controller_paks[port] = Some(MountedCard {
-                    index: assigned[port].unwrap_or(port),
-                    file,
-                });
+                controller_paks[port] = Some(MountedCard { index, file });
                 accessories[port] = Some(Accessory::ControllerPak(bytes));
             } else if pak == PakChoice::Rumble {
                 accessories[port] = Some(Accessory::RumblePak);
@@ -484,6 +646,7 @@ impl Progress {
             session,
             Self {
                 image_path,
+                game_card,
                 profile: profile.to_owned(),
                 cartridge,
                 clock,
@@ -500,7 +663,24 @@ impl Progress {
             .is_ok_and(|meta| meta.is_file() && meta.len() == CONTROLLER_PAK_BYTES as u64)
     }
 
-    /// The profile card number on each port, or zero if no card is mounted.
+    pub(crate) fn game_card_available(&self) -> bool {
+        self.game_card.is_some()
+    }
+
+    pub(crate) fn can_restart(&self, session: &CartridgeSession) -> bool {
+        self.controller_paks
+            .iter()
+            .enumerate()
+            .all(|(port, mounted)| {
+                !mounted
+                    .as_ref()
+                    .is_some_and(|card| card.index == GAME_CARD_INDEX)
+                    || card_bytes(session, port)
+                        .is_some_and(pinch64_host::can_auto_mount_controller_pak)
+            })
+    }
+
+    /// Numbered card, dedicated game card (5), or empty (0).
     pub(crate) fn cards(&self) -> [u8; PORTS] {
         self.controller_paks.each_ref().map(|mounted| {
             mounted
@@ -549,7 +729,10 @@ impl Progress {
         let mut incoming = None;
         let change = match choice {
             PakChoice::NoPak => {
-                if let Some(MountedCard { file, .. }) = current {
+                if let Some(MountedCard { file, index }) = current {
+                    if *index == GAME_CARD_INDEX && !self.game_card.as_mut().unwrap().check() {
+                        return PakResult::SavePending;
+                    }
                     let bytes = controller_pak(session, port);
                     if file.retry_sync || bytes.is_none() || bytes != file.committed.as_deref() {
                         return PakResult::SavePending;
@@ -564,6 +747,30 @@ impl Progress {
                 PakChange::Remove
             }
             PakChoice::Rumble => PakChange::InsertRumble,
+            PakChoice::GameCard => {
+                let Some(identity) = &self.game_card else {
+                    return PakResult::Unavailable;
+                };
+                if port != 0 || current.is_some() {
+                    return PakResult::Unavailable;
+                }
+                let Ok(file) = identity.reopen(&self.profile, &self.image_path) else {
+                    return PakResult::Unreadable;
+                };
+                let mounted = incoming.insert(MountedCard {
+                    index: GAME_CARD_INDEX,
+                    file,
+                });
+                PakChange::InsertController(
+                    mounted
+                        .file
+                        .committed
+                        .as_deref()
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                )
+            }
             PakChoice::Controller => {
                 if current.is_some()
                     || card >= PORTS
@@ -596,7 +803,7 @@ impl Progress {
                 }
                 let mut file = match SaveFile::open_card(paths[port].take().unwrap()) {
                     Ok(file) => file,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    Err(Problem::ControllerPakInUse) => {
                         return PakResult::Locked;
                     }
                     Err(_) => return PakResult::Unreadable,
@@ -761,8 +968,30 @@ impl Progress {
         }
         for (port, mounted) in self.controller_paks.iter_mut().enumerate() {
             if let Some(MountedCard { index, file }) = mounted {
-                save(*index + 1, file, controller_pak(session, port));
+                let bytes = controller_pak(session, port);
+                let slot = if *index == GAME_CARD_INDEX {
+                    let identity = self.game_card.as_mut().unwrap();
+                    if (closing
+                        || identity.conflict
+                        || file.retry_sync
+                        || bytes != file.committed.as_deref())
+                        && !identity.check()
+                    {
+                        continue;
+                    }
+                    GAME_CARD_SLOT
+                } else {
+                    *index + 1
+                };
+                save(slot, file, bytes);
             }
+        }
+        if self
+            .game_card
+            .as_ref()
+            .is_some_and(|identity| identity.conflict)
+        {
+            failure.record(OWNER_SLOT, FileFailure::Conflict);
         }
         failure.conflicts |= self.clock_failure.conflicts;
         failure.status.full |= self.clock_failure.status.full;
@@ -871,14 +1100,28 @@ fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
 }
 
 impl SaveFile {
-    fn open_card(paths: SavePaths) -> io::Result<Self> {
-        Self::open_media(paths, CONTROLLER_PAK_BYTES)
+    fn open_card(paths: SavePaths) -> Result<Self, Problem> {
+        Self::open_media(
+            paths,
+            CONTROLLER_PAK_BYTES,
+            Problem::MissingCardWithHistory,
+            controller_pak_open_problem,
+        )
     }
 
-    fn open_media(paths: SavePaths, capacity: usize) -> io::Result<Self> {
-        let mut file = Self::open(paths, capacity)?;
+    fn open_media(
+        paths: SavePaths,
+        capacity: usize,
+        missing: Problem,
+        storage_error: fn(io::Error) -> Problem,
+    ) -> Result<Self, Problem> {
+        let mut file = Self::open(paths, capacity).map_err(storage_error)?;
         if let Some(bytes) = &file.committed {
             file.history = SaveHistory::for_mounted_media(&file.path, bytes);
+        } else if has_history(&file.path).map_err(storage_error)? {
+            // Starting blank would let subsequent replacements prune the
+            // only recovery copy. Never guess which generation to mount.
+            return Err(missing);
         }
         Ok(file)
     }
@@ -953,9 +1196,10 @@ impl SaveFile {
         if destination.is_none() {
             sync_media_directory_entry(&self.path)?;
         }
-        let result = self
-            .history
-            .write(&self.path, bytes, self.committed.as_deref());
+        // A new slot has a guest baseline, but no file to recover.
+        // A published file can disappear while its bytes are mounted.
+        let previous = self.committed.as_deref().filter(|_| self.published);
+        let result = self.history.write(&self.path, bytes, previous);
         // Directory sync can fail *after* publication. Compare against the
         // replacement on retry, even if the guest has since reverted its bytes.
         if !matches!(result, Err(WriteStateError::BeforeReplacement(_))) {
@@ -1011,10 +1255,12 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     mod conflicts;
+    mod game_card;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     mod interruption;
     #[cfg(unix)]
     mod profile_sync;
+    mod recovery;
     mod write_status;
     use super::*;
     use crate::guest;
@@ -1043,6 +1289,7 @@ mod tests {
             hardware,
             paks,
             [None; PORTS],
+            42,
         )
     }
 
@@ -1387,19 +1634,19 @@ mod tests {
         );
         fs::copy(&source, &disguised).unwrap();
         assert_eq!(
-            recover_cartridge(&profile, &other, &different, &disguised),
+            recover_cartridge(&profile, &other, &different, &disguised, None),
             Err(RecoveryError::Invalid)
         );
         let mut damaged = expected;
         damaged[123] ^= 1;
         fs::write(&source, damaged).unwrap();
         assert_eq!(
-            recover_cartridge(&profile, &alternate, &image, &source),
+            recover_cartridge(&profile, &alternate, &image, &source, None),
             Err(RecoveryError::Invalid)
         );
         assert!(!profile.exists());
         fs::write(&source, expected).unwrap();
-        recover_cartridge(&profile, &alternate, &image, &source).unwrap();
+        recover_cartridge(&profile, &alternate, &image, &source, None).unwrap();
         let (session, _) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
         assert_eq!(session.save(), Some(expected.as_slice()));
         assert_eq!(fs::read(&ordinary).unwrap(), expected);
@@ -1422,7 +1669,7 @@ mod tests {
         let expected = [0x43; 32 * 1024];
         fs::write(&source, expected).unwrap();
 
-        let recover = |source: &Path| recover_cartridge(&profile, &game, &image, source);
+        let recover = |source: &Path| recover_cartridge(&profile, &game, &image, source, None);
         let invalid = Err(RecoveryError::Invalid);
         assert_eq!(recover(&source), invalid);
         fs::write(&receipt, b"incomplete").unwrap();
@@ -1435,13 +1682,19 @@ mod tests {
         other_rom[0x20] ^= 1;
         fs::write(&other_image, other_rom).unwrap();
         assert_eq!(
-            recover_cartridge(&profile, &other_image, &open_image(&other_image), &source),
+            recover_cartridge(
+                &profile,
+                &other_image,
+                &open_image(&other_image),
+                &source,
+                None
+            ),
             invalid
         );
         let no_save = scratch.0.join("no-save.z64");
         fs::write(&no_save, cartridge_bytes(0)).unwrap();
         assert_eq!(
-            recover_cartridge(&profile, &no_save, &open_image(&no_save), &source),
+            recover_cartridge(&profile, &no_save, &open_image(&no_save), &source, None),
             invalid
         );
         assert_eq!(fs::read(&source).unwrap(), expected);
@@ -1470,7 +1723,7 @@ mod tests {
     }
 
     #[test]
-    fn cartridge_recovery_refuses_an_active_owner_and_any_existing_destination() {
+    fn cartridge_recovery_refuses_an_active_owner_and_invalid_destinations() {
         let scratch = scratch("recover-occupied");
         let profile = scratch.0.join("profile");
         let game = scratch.0.join("game.z64");
@@ -1483,7 +1736,7 @@ mod tests {
         let expected = [0x63; 32 * 1024];
         fs::write(&source, expected).unwrap();
         fs::write(copy.join("complete"), []).unwrap();
-        let recover = || recover_cartridge(&profile, &game, &image, &source);
+        let recover = || recover_cartridge(&profile, &game, &image, &source, None);
         let occupied = Err(RecoveryError::Occupied);
 
         let (_, owner) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
@@ -1527,7 +1780,7 @@ mod tests {
         let source = copy.join(paths.data.file_name().unwrap());
         let receipt = copy.join("complete");
         fs::write(&receipt, []).unwrap();
-        let recover = || recover_cartridge(&profile, &game, &image, &source);
+        let recover = || recover_cartridge(&profile, &game, &image, &source, None);
         let invalid = Err(RecoveryError::Invalid);
 
         fs::hard_link(&game, &source).unwrap();

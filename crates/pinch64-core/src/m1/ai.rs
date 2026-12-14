@@ -260,7 +260,7 @@ impl Ai {
         true
     }
 
-    fn full(&self) -> bool {
+    pub(crate) fn full(&self) -> bool {
         self.cartridge
             .as_ref()
             .is_some_and(|fifo| fifo.queued.is_some())
@@ -407,25 +407,26 @@ impl Ai {
         ticks
     }
 
-    pub(crate) fn advance(&mut self, tick: u64, ram: &[u8], layout: RdramMap) {
+    /// Return whether either channel was nonzero if a stereo frame was sampled.
+    pub(crate) fn advance(&mut self, tick: u64, ram: &[u8], layout: RdramMap) -> Option<bool> {
         if !self.due(tick) {
-            return;
+            return None;
         }
         let clocks_per_sample = self.dac_rate + 1;
         let clock_hz = self
             .cartridge
             .as_ref()
             .map_or(NTSC_VIDEO_HZ as u32, |fifo| fifo.clock_hz);
-        let Some(dma) = self.transfer.as_mut() else {
-            return;
-        };
+        let dma = self.transfer.as_mut()?;
         let empty = dma.next_address == dma.end;
+        let mut nonzero = None;
         if !empty {
             let mut bytes = [0; 4];
             if let Some(range) = layout.range(PhysicalAddress(dma.next_address as u32), bytes.len())
             {
                 layout.copy_read(ram, range, &mut bytes);
             }
+            nonzero = Some(bytes != [0; 4]);
             let left = i16::from_be_bytes([bytes[0], bytes[1]]);
             let right = i16::from_be_bytes([bytes[2], bytes[3]]);
             let captured: usize = self.output.iter().map(|batch| batch.samples.len()).sum();
@@ -482,6 +483,7 @@ impl Ai {
                 }
             });
         }
+        nonzero
     }
 
     pub(super) fn output(&self) -> Option<&AudioBatch> {

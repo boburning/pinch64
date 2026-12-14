@@ -33,6 +33,13 @@ ApplicationWindow {
     readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
     readonly property bool pauseCovered: saveCopyPicker.visible || reportDialog.visible || controllerDialog.visible
         || pakDialog.visible || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible
+        || cardFormatDialog.visible
+    readonly property string cardFormatWarning: player.cardRiskPort > 0
+        ? (player.cardNoteRisk
+           ? qsTr("Saving may replace another note whose name starts with FREEDOOM on Card %1 on controller %2.")
+           : qsTr("The game may format Card %1 on controller %2 and erase its existing saves."))
+            .arg(player.cards[player.cardRiskPort - 1]).arg(player.cardRiskPort)
+        : ""
     readonly property bool primaryMissing: (player.missingGamepads & 1) !== 0
     readonly property string reconnectHint: qsTr("To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad.")
     readonly property bool fullscreen: visibility === Window.FullScreen
@@ -153,7 +160,7 @@ ApplicationWindow {
 
     function restoreFocus() {
         if (!focusRestorePending || !gameView.windowFocused || pickingFile || pauseCovered
-            || archiveDialog.visible || busy)
+            || archiveDialog.visible || recoveryConfirmDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
         const target = preferred && preferred.visible && preferred.enabled ? preferred
@@ -207,7 +214,10 @@ ApplicationWindow {
             return
         if (home) {
             closeAfterReturn = false
-            close()
+            // Keep a failed or unconfirmed publication visible, even if
+            // close was requested while the worker held the writer.
+            if (!player.recoveryFailed)
+                close()
         } else if (player.returnFailed || player.saveProgramming) {
             closeAfterReturn = false
         } else {
@@ -224,7 +234,8 @@ ApplicationWindow {
             return
         }
         closeAfterReturn = true
-        if (player.pending === PlayerModel.Opening || player.pending === PlayerModel.Choosing) {
+        if (player.pending === PlayerModel.Opening || player.pending === PlayerModel.Choosing
+            || player.pending === PlayerModel.ConfirmingRecovery) {
             player.cancelOpen()
         } else if (!busy) {
             player.endSession()
@@ -256,6 +267,15 @@ ApplicationWindow {
                 archiveDialog.open()
             else if (archiveDialog.visible)
                 archiveDialog.close()
+            if (player.pending === PlayerModel.ConfirmingRecovery) {
+                // Close may have been requested while the worker checked
+                // the save. A newly available choice is still cancellable.
+                if (window.closeAfterReturn)
+                    Qt.callLater(player.cancelOpen)
+                else
+                    recoveryConfirmDialog.open()
+            } else if (recoveryConfirmDialog.visible)
+                recoveryConfirmDialog.close()
             if (!window.busy) {
                 window.requestFocusRestore()
                 Qt.callLater(window.completeClose)
@@ -271,8 +291,19 @@ ApplicationWindow {
                 archiveDialog.controllerCommand(command)
                 return
             }
+            if (player.pending === PlayerModel.ConfirmingRecovery && recoveryConfirmDialog.opened) {
+                recoveryConfirmDialog.controllerCommand(command)
+                return
+            }
             if (window.busy)
                 return
+            if (cardFormatDialog.visible) {
+                if (command === PlayerModel.TogglePause)
+                    cardFormatDialog.close()
+                else
+                    window.navigateActions(command, [stayPausedButton, resumeAtCardRiskButton])
+                return
+            }
             if (gamepadDialog.visible) {
                 if (command === PlayerModel.TogglePause)
                     gamepadDialog.goBack()
@@ -296,15 +327,18 @@ ApplicationWindow {
                 return
             }
             if (reportDialog.visible) {
-                if (!reportPicker.visible && (command === PlayerModel.TogglePause
-                    || command === PlayerModel.ActivateControl))
+                if (reportPicker.visible)
+                    return
+                if (command === PlayerModel.TogglePause)
                     reportDialog.close()
+                else
+                    window.navigateActions(command, [reportCloseButton, reportSaveButton])
                 return
             }
             if (command === PlayerModel.TogglePause) {
                 if (player.phase === PlayerModel.Playing)
                     player.pause()
-                else if (player.phase === PlayerModel.Paused)
+                else if (player.phase === PlayerModel.Paused && !player.cardRiskPort)
                     player.resume()
                 return
             }
@@ -320,8 +354,8 @@ ApplicationWindow {
     FileDialog {
         id: cardPicker
         objectName: "cardPicker"
-        title: qsTr("Copy a 32 KiB Controller Pak into an unused card")
-        nameFilters: [qsTr("Raw Controller Paks (*.mpk *.MPK)"), qsTr("All files (*)")]
+        title: qsTr("Import a 32 KiB Controller Pak or restore a previous card")
+        nameFilters: [qsTr("Controller Paks and previous cards (*.mpk *.MPK pinch64-*.raw)"), qsTr("All files (*)")]
         onAccepted: window.setupFeedback = window.player.importCard(selectedFile)
         onVisibleChanged: if (!visible) {
             window.focusRestoreTarget = importCardButton
@@ -344,7 +378,7 @@ ApplicationWindow {
     FileDialog {
         id: recoveryGamePicker
         objectName: "recoveryGamePicker"
-        title: qsTr("Choose the matching game to import without replacing saves")
+        title: qsTr("Choose the matching game for the save")
         nameFilters: gamePicker.nameFilters
         acceptLabel: qsTr("Import save")
         onAccepted: {
@@ -502,6 +536,161 @@ ApplicationWindow {
         }
     }
 
+    Basic.Dialog {
+        id: recoveryConfirmDialog
+        objectName: "recoveryConfirmDialog"
+        parent: Overlay.overlay
+        palette: window.contentItem.palette
+        anchors.centerIn: parent
+        width: Math.min(580, window.width - 4 * Theme.space)
+        height: Math.min(implicitHeight, window.height - 4 * Theme.space)
+        title: qsTr("Replace cartridge save?")
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        onAboutToShow: recoveryConfirmationGuard.start()
+        onOpened: {
+            recoveryDetails.viewport.contentY = 0
+            cancelRecoveryButton.forceActiveFocus(Qt.TabFocusReason)
+        }
+        onClosed: {
+            recoveryConfirmationGuard.stop()
+            if (player.pending === PlayerModel.ConfirmingRecovery) {
+                window.focusRestoreTarget = importSaveButton
+                player.cancelOpen()
+            }
+            window.requestFocusRestore()
+        }
+
+        function controllerCommand(command) {
+            if (command === PlayerModel.TogglePause)
+                close()
+            else if (command === PlayerModel.ScrollUp || command === PlayerModel.ScrollDown)
+                recoveryDetails.scrollPage(command === PlayerModel.ScrollUp ? -1 : 1)
+            else
+                window.navigateActions(command, [cancelRecoveryButton, replaceRecoveryButton])
+        }
+
+        // Block a double-click or queued activation from the game selection.
+        ConfirmationTimer {
+            id: recoveryConfirmationGuard
+            interval: Application.styleHints.mouseDoubleClickInterval
+            singleShot: true
+            timerType: Qt.PreciseTimer
+        }
+
+        Overlay.modal: Rectangle { color: "#9e100d15" }
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.controlLine
+            radius: 2 * Theme.corner
+        }
+        contentItem: ScrollView {
+            id: recoveryDetails
+            objectName: "recoveryDetails"
+            function scrollPage(direction) {
+                const end = Math.max(0, viewport.contentHeight - viewport.height)
+                viewport.contentY = Math.max(0, Math.min(end, viewport.contentY + direction * viewport.height * 0.75))
+            }
+            readonly property Flickable viewport: contentItem as Flickable
+            clip: true
+            implicitHeight: contentHeight
+            contentWidth: availableWidth
+            contentHeight: recoveryDetailsContent.implicitHeight
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+            ColumnLayout {
+                id: recoveryDetailsContent
+                x: Theme.space / 2
+                width: recoveryDetails.contentWidth - 2 * Theme.space
+                spacing: Theme.space
+                Label {
+                    id: recoveryConfirmationWarning
+                    objectName: "recoveryConfirmationWarning"
+                    Layout.fillWidth: true
+                    text: qsTr("If the saves differ, Pinch64 will keep the stored save as a previous copy. Your selected copy stays in place.")
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                Label {
+                    objectName: "recoveryConfirmationGame"
+                    Layout.fillWidth: true
+                    text: qsTr("Game\n%1").arg(player.gameName)
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    objectName: "recoveryConfirmationSource"
+                    Layout.fillWidth: true
+                    text: qsTr("Selected save copy\n%1").arg(player.recoverySourcePath)
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    objectName: "recoveryConfirmationDestination"
+                    Layout.fillWidth: true
+                    text: qsTr("Stored cartridge save\n%1").arg(player.recoveryDestinationPath)
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        footer: ColumnLayout {
+            spacing: Theme.space
+            Keys.onUpPressed: recoveryDetails.scrollPage(-1)
+            Keys.onDownPressed: recoveryDetails.scrollPage(1)
+
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: 2 * Theme.space
+                Layout.rightMargin: 2 * Theme.space
+                visible: player.controllerPauseAvailable
+                text: qsTr("Up/down to scroll · Left/right to choose · Back to cancel")
+                color: Theme.secondary
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 2 * Theme.space
+                Layout.rightMargin: 2 * Theme.space
+                Layout.bottomMargin: 2 * Theme.space
+                spacing: Theme.space
+                PlayerButton {
+                    id: cancelRecoveryButton
+                    objectName: "cancelRecoveryButton"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    primary: true
+                    text: qsTr("Cancel")
+                    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+                    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+                    onClicked: recoveryConfirmDialog.close()
+                }
+                PlayerButton {
+                    id: replaceRecoveryButton
+                    objectName: "replaceRecoveryButton"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    enabled: recoveryConfirmDialog.opened && player.pending === PlayerModel.ConfirmingRecovery
+                        && !recoveryConfirmationGuard.active
+                    text: qsTr("Replace cartridge save")
+                    Accessible.description: recoveryConfirmationWarning.text
+                    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+                    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+                    Keys.onSpacePressed: event => { event.accepted = event.isAutoRepeat }
+                    onClicked: if (enabled) player.confirmRecovery()
+                }
+            }
+        }
+    }
+
     FolderDialog {
         id: saveCopyPicker
         objectName: "saveCopyPicker"
@@ -524,6 +713,10 @@ ApplicationWindow {
         id: reportPicker
         objectName: "reportPicker"
         title: qsTr("Save diagnostics")
+        onVisibleChanged: {
+            if (!visible && reportDialog.opened)
+                reportSaveButton.forceActiveFocus(Qt.TabFocusReason)
+        }
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("JSON files (*.json)")]
         options: FileDialog.DontConfirmOverwrite
@@ -623,6 +816,7 @@ ApplicationWindow {
                     onClicked: reportDialog.close()
                 }
                 PlayerButton {
+                    id: reportSaveButton
                     objectName: "reportSaveButton"
                     text: qsTr("Save report…")
                     primary: true
@@ -715,6 +909,108 @@ ApplicationWindow {
         onClosed: {
             window.focusRestoreTarget = paksButton
             window.requestFocusRestore()
+        }
+    }
+
+    Basic.Dialog {
+        id: cardFormatDialog
+        objectName: "cardFormatConfirmDialog"
+        readonly property string warning: window.cardFormatWarning
+        readonly property bool canConfirm: player.phase === PlayerModel.Paused && !window.busy && warning.length > 0
+        parent: Overlay.overlay
+        palette: window.contentItem.palette
+        anchors.centerIn: parent
+        width: Math.min(450, window.width - 4 * Theme.space)
+        height: Math.min(implicitHeight, window.height - 4 * Theme.space)
+        title: qsTr("Controller Pak")
+        padding: 2 * Theme.space
+        verticalPadding: Theme.space
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        onOpened: stayPausedButton.forceActiveFocus(Qt.TabFocusReason)
+        onClosed: {
+            cardFormatConfirmationGuard.stop()
+            window.requestFocusRestore()
+        }
+        onWarningChanged: if (visible) close()
+        onCanConfirmChanged: if (visible && !canConfirm) close()
+
+        // A queued activation or double-click on the opening button must not confirm.
+        ConfirmationTimer {
+            id: cardFormatConfirmationGuard
+            interval: Application.styleHints.mouseDoubleClickInterval
+            singleShot: true
+            timerType: Qt.PreciseTimer
+        }
+
+        Overlay.modal: Rectangle { color: "#9e100d15" }
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.controlLine
+            radius: 2 * Theme.corner
+        }
+        contentItem: ScrollView {
+            id: riskScroll
+            contentWidth: availableWidth
+            contentHeight: riskContent.implicitHeight + 2 * riskContent.y
+            clip: true
+
+            function revealChoice() {
+                if (stayPausedButton.activeFocus) {
+                    // Return to the warning, keeping the safe choice in view.
+                    contentItem.contentY = 0
+                    window.revealScrollItem(contentItem, stayPausedButton)
+                } else if (resumeAtCardRiskButton.activeFocus)
+                    window.revealScrollItem(contentItem, resumeAtCardRiskButton)
+            }
+
+            onAvailableHeightChanged: Qt.callLater(revealChoice)
+            onContentHeightChanged: Qt.callLater(revealChoice)
+            ColumnLayout {
+                id: riskContent
+                x: 4
+                y: x
+                width: riskScroll.contentWidth - 2 * x
+                spacing: Theme.space
+                Label {
+                    Layout.fillWidth: true
+                    objectName: "cardConfirmationWarning"
+                    text: cardFormatDialog.warning
+                    color: Theme.error
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                PlayerButton {
+                    id: stayPausedButton
+                    objectName: "stayPausedButton"
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    onActiveFocusChanged: if (activeFocus) riskScroll.revealChoice()
+                    Layout.fillWidth: true
+                    primary: true
+                    text: qsTr("Stay paused")
+                    Accessible.description: cardFormatDialog.warning
+                    onClicked: cardFormatDialog.close()
+                }
+                PlayerButton {
+                    id: resumeAtCardRiskButton
+                    objectName: "resumeAtCardRiskButton"
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    onActiveFocusChanged: if (activeFocus) riskScroll.revealChoice()
+                    Layout.fillWidth: true
+                    enabled: cardFormatDialog.opened && cardFormatDialog.canConfirm && !cardFormatConfirmationGuard.active
+                    text: qsTr("Resume and risk erasing saves")
+                    Accessible.description: cardFormatDialog.warning
+                    onClicked: {
+                        if (enabled) {
+                            cardFormatDialog.close()
+                            player.resume()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -827,9 +1123,10 @@ ApplicationWindow {
                 window.revealScrollItem(homeView, recoveryNotice)
             if (window.home && focused === openButton && openError.visible)
                 window.revealScrollItem(homeView, openError)
-            // Creating a card can add a row of feedback after the Flow
-            // has been laid out. Reveal it with the action after resizing.
-            if (window.home && focused === createCardButton && setupMessage.visible)
+            // Card feedback can wrap after the Flow is laid out or after
+            // the file picker returns focus. Keep the action in view too.
+            if (window.home && (focused === createCardButton || focused === importCardButton)
+                    && setupMessage.visible)
                 window.revealScrollItem(homeView, setupMessage)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
                                 slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, openPausedButton, openBufferedButton, homeDiagnosticButton].includes(focused))
@@ -1021,7 +1318,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 visible: window.player.requestedPaks.some(pak => pak !== PlayerModel.NoPak)
-                                text: qsTr("Auto uses a verified Rumble Pak or leaves the slot empty. Controller Pak uses the matching card. To move cards, choose Open paused, then Paks. Vibration needs a compatible gamepad.")
+                                text: qsTr("Auto uses a verified accessory for the game or leaves the slot empty. Some games have their own save card. Choosing Controller Pak uses the matching numbered card. To move cards, choose Open paused, then Paks. Vibration needs a compatible gamepad.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -1078,11 +1375,25 @@ ApplicationWindow {
                                     id: importSaveButton
                                     objectName: "importSaveButton"
                                     text: qsTr("Import cartridge save…")
-                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. Existing saves are kept.")
+                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. Pinch64 asks before replacing a stored save.")
                                     enabled: window.canOpen
                                     onClicked: {
                                         window.setupFeedback = ""
                                         recoveryPicker.open()
+                                    }
+                                }
+                                Basic.Label {
+                                    id: setupMessage
+                                    objectName: "setupMessage"
+                                    width: parent.width
+                                    visible: text.length > 0
+                                    text: window.setupFeedback
+                                    color: Theme.text
+                                    wrapMode: Text.WordWrap
+                                    Accessible.role: Accessible.Paragraph
+                                    onTextChanged: if (setupMessage.text && window.home) {
+                                        Accessible.announce(setupMessage.text, Accessible.Polite)
+                                        Qt.callLater(window.revealScrollItem, homeView, setupMessage)
                                     }
                                 }
                                 PlayerButton {
@@ -1092,21 +1403,6 @@ ApplicationWindow {
                                     Accessible.description: qsTr("Copy saves or change Paks before the game starts.")
                                     enabled: window.canOpen
                                     onClicked: gamePicker.choose(true)
-                                }
-                            }
-                            Basic.Label {
-                                id: setupMessage
-                                objectName: "setupMessage"
-                                Layout.fillWidth: true
-                                Layout.topMargin: Theme.space
-                                visible: text.length > 0
-                                text: window.setupFeedback
-                                color: Theme.text
-                                wrapMode: Text.WordWrap
-                                Accessible.role: Accessible.Paragraph
-                                onTextChanged: if (setupMessage.text && window.home) {
-                                    Accessible.announce(setupMessage.text, Accessible.Polite)
-                                    Qt.callLater(window.revealScrollItem, homeView, setupMessage)
                                 }
                             }
                             Label {
@@ -1192,8 +1488,14 @@ ApplicationWindow {
         const pak = player.installedPaks[index]
         if (pak === PlayerModel.ControllerPak)
             return qsTr("Controller %1 has a blank card. Use a dedicated card. If saving fails, see Paks to swap in a formatted card.").arg(port)
+        if (index === 0 && player.gameCardAvailable)
+            return pak === PlayerModel.RumblePak
+                ? qsTr("Follow the swap steps in Paks, then choose Insert this game’s card.")
+                : qsTr("In Paks, choose Insert this game’s card.")
         if (pak === PlayerModel.RumblePak)
             return qsTr("Follow the swap steps in Paks to use a dedicated card on controller %1.").arg(port)
+        if (player.autoPaks[index] === PlayerModel.ControllerPak)
+            return qsTr("Set the Pak on controller %1 to Auto in Game setup and reopen to use this game’s card. To use earlier saves on a numbered card, insert that card in Paks.").arg(port)
         return qsTr("In Paks, create or choose a dedicated card and insert it on controller %1.").arg(port)
     }
 
@@ -1249,7 +1551,10 @@ ApplicationWindow {
         visible: window.paused
         title: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
         header: null
-        onOpened: window.requestFocusRestore()
+        onOpened: {
+            window.requestFocusRestore()
+            Qt.callLater(cardFormatWarningLabel.announceWarning)
+        }
         onClosed: window.requestFocusRestore()
         closePolicy: Popup.NoAutoClose
 
@@ -1261,6 +1566,8 @@ ApplicationWindow {
         function revealFocusedAction() {
             const focused = window.activeFocusItem
             if (opened && actions().includes(focused)) {
+                if (focused === resumeButton && cardFormatWarningLabel.visible)
+                    window.revealScrollItem(pauseScroll.contentItem, cardFormatWarningLabel)
                 if ((focused === copyButton || focused === copyAndEndButton) && copyFeedback.visible)
                     window.revealScrollItem(pauseScroll.contentItem, copyFeedback)
                 window.revealScrollItem(pauseScroll.contentItem, focused)
@@ -1281,7 +1588,7 @@ ApplicationWindow {
             Keys.enabled: enabled && player.phase === PlayerModel.Paused && !window.busy
             Keys.onEscapePressed: (event) => {
                 event.accepted = event.modifiers === Qt.NoModifier
-                if (event.accepted && !event.isAutoRepeat)
+                if (event.accepted && !event.isAutoRepeat && !player.cardRiskPort)
                     player.resume()
             }
             contentWidth: availableWidth
@@ -1320,7 +1627,9 @@ ApplicationWindow {
                         .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
                         .arg(window.player.cartridgeSave ? qsTr("Cartridge save · %1").arg(window.player.saveBoard) : window.player.saveBoard))
                         + player.installedPaks.map((pak, index) => pak === PlayerModel.ControllerPak
-                            ? qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1)
+                            ? (window.player.cards[index] === PlayerModel.GameCard
+                                ? qsTr(" · This game’s card on controller %1").arg(index + 1)
+                                : qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1))
                             : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
                         + (window.memoryWarning ? "\n" + window.memoryWarning : "")
                         + (window.cardSetup ? "\n" + window.cardSetup : "")
@@ -1379,17 +1688,45 @@ ApplicationWindow {
                     Accessible.role: Accessible.Paragraph
                     onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
                 }
+                Label {
+                    id: cardFormatWarningLabel
+                    objectName: "cardFormatWarning"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: window.cardFormatWarning ? window.cardFormatWarning + " "
+                        + qsTr("Use Paks to remove or swap this card before playing, or choose Copy saves to keep a backup.") : ""
+                    color: Theme.error
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
+                    Accessible.name: text
+                    onTextChanged: Qt.callLater(announceWarning)
+
+                    function announceWarning() {
+                        if (visible && pauseDialog.opened && !window.pauseCovered)
+                            Accessible.announce(text, Accessible.Polite)
+                    }
+                }
                 PlayerButton {
                     id: resumeButton
                     objectName: "resumeButton"
-                    Accessible.description: window.player.bufferedEeprom ? bufferedEepromNotice.text : ""
+                    Accessible.description: player.cardRiskPort ? cardFormatWarningLabel.text
+                        : window.player.bufferedEeprom ? bufferedEepromNotice.text : ""
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.space
                     visible: player.phase === PlayerModel.Paused
                     enabled: visible && !window.busy
                     primary: true
-                    text: qsTr("Resume game")
-                    onClicked: player.resume()
+                    text: player.cardRiskPort ? qsTr("Review card warning…") : qsTr("Resume game")
+                    onClicked: {
+                        if (player.cardRiskPort) {
+                            cardFormatConfirmationGuard.start()
+                            cardFormatDialog.open()
+                        } else {
+                            player.resume()
+                        }
+                    }
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -1514,7 +1851,7 @@ ApplicationWindow {
                 Label {
                     visible: player.controllerPauseAvailable
                     Layout.fillWidth: true
-                    text: resumeButton.visible
+                    text: resumeButton.visible && !player.cardRiskPort
                         ? qsTr("D-pad to move · Bottom face button to select · Back to resume")
                         : qsTr("D-pad to move · Bottom face button to select")
                     color: Theme.secondary

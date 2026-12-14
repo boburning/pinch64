@@ -459,26 +459,62 @@ fn byte_swapped_dump_has_the_same_identity() {
 
 #[test]
 fn fields_follow_the_ntsc_video_clock() {
+    let video = Guest::default().video();
+    let after_h_sync = video.code.iter().position(|&op| op == 0xad09_001c).unwrap() + 1;
+    check_ntsc_field_clock(video, after_h_sync);
+
+    // Allow multiple blank line starts between H_SYNC and CTRL,
+    // independent of the IPL3's alignment to the first horizontal edge.
+    let mut delayed = Guest::default().video();
+    delayed.code.splice(
+        after_h_sync..after_h_sync,
+        [
+            0x340b_1000, // ori t3, zero, 4096
+            0x256b_ffff, // addiu t3, t3, -1
+            0x1560_fffe, // bnez t3, -2
+            0,
+        ],
+    );
+    check_ntsc_field_clock(delayed, after_h_sync);
+}
+
+fn check_ntsc_field_clock(guest: Guest, after_h_sync: usize) {
     // Ceiling conversion from 48,681,818 Hz video clocks to 93.75 MHz ticks.
     let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
-    // The blank VI checks its control register every 0x800 clocks, so line 1
-    // starts at such a check. Line 1 lasts H_SYNC_LEAP's 0xc15 clocks, later
-    // lines H_SYNC + 1; V_VIDEO starts at half-line 37, so line 18 begins the
-    // image, and a progressive field is 263 lines.
+    // Measure only the two CPU store ticks on a copy of the boot state.
+    // The actual host session runs uninterrupted from the handoff.
+    let after_ctrl = guest.code.len();
+    let mut session = guest.idle().boot();
+    let mut probe = Machine::new(VirtualAddress(0));
+    probe.restore_owned(session.machine().snapshot());
+    let mut remaining = CARTRIDGE_FIELD_BUDGET;
+    let [programmed, activated] = [after_h_sync, after_ctrl].map(|word| {
+        let pc = 0xffff_ffff_8000_0000 + u64::from(SEGMENT) + 4 * word as u64;
+        let stop = probe.run(RunRequest {
+            stop_at: Some(VirtualAddress(pc)),
+            instruction_budget: remaining,
+            event_at: None,
+        });
+        assert_eq!(stop.exit, ExecutionExit::ReachedPc);
+        remaining -= stop.retired;
+        probe.observe_cpu().time.ticks()
+    });
+    // H_SYNC changes the length of lines starting at the next blank
+    // check. CTRL starts line 1 on the first eligible edge, which may
+    // be that same check. The in-progress interval keeps its old length.
+    let edge = (1..)
+        .map(|n| n * 0x800)
+        .find(|&clocks| ticks(clocks) >= programmed)
+        .unwrap();
+    let line_one = (edge..)
+        .step_by(3094)
+        .find(|&clocks| ticks(clocks) >= activated)
+        .unwrap();
+    // Line 1 uses H_SYNC_LEAP. Half-line 37 selects line 18.
     const TO_IMAGE: u64 = 3093 + 16 * 3094;
     const FIELD: u64 = 3093 + 262 * 3094;
-    let mut session = Guest::default().video().idle().boot();
-    assert_eq!(
-        session.run_field(ControllerState::default()),
-        CartridgeField::Field
-    );
-    let first = session_ticks(&session);
-    let start = (1..)
-        .map(|check| check * 0x800 + TO_IMAGE)
-        .find(|&clocks| ticks(clocks) >= first)
-        .unwrap();
-    assert_eq!(ticks(start), first);
-    for field in 1..4 {
+    let start = line_one + TO_IMAGE;
+    for field in 0..4 {
         assert_eq!(
             session.run_field(ControllerState::default()),
             CartridgeField::Field
@@ -2091,9 +2127,10 @@ mod rendered {
                 CartridgeField::Field
             );
         };
-        for _ in 0..3 {
-            field(&mut session);
-        }
+        field(&mut session);
+        field(&mut session);
+        let second = session.snapshot().unwrap().to_bytes();
+        field(&mut session);
         let previous = session.frame().unwrap().clone();
         let snapshot = session.snapshot().unwrap();
         let bytes = snapshot.to_bytes();
@@ -2125,10 +2162,19 @@ mod rendered {
 
         // A write interrupted between the new header and an old, intact
         // machine of the same length must not mix two different VI fields.
-        let mut torn = session.snapshot().unwrap().to_bytes();
-        assert_eq!(torn.len(), bytes.len());
-        assert_ne!(&torn[36..40], &bytes[36..40]);
-        torn[84..].copy_from_slice(&bytes[84..]);
+        // The idle loop can stop on its branch or in its delay slot.
+        // Only the latter serializes two additional guest addresses.
+        let fourth = session.snapshot().unwrap().to_bytes();
+        let (old, new) = [(&bytes, &fourth), (&second, &bytes), (&second, &fourth)]
+            .into_iter()
+            .find(|(old, new)| old.len() == new.len())
+            .expect("two same-size checkpoints across three idle fields");
+        assert_ne!(&old[36..40], &new[36..40]);
+        assert_ne!(old.last_chunk::<4>(), new.last_chunk::<4>());
+        CartridgeSnapshot::from_bytes(old, &session).unwrap();
+        CartridgeSnapshot::from_bytes(new, &session).unwrap();
+        let mut torn = new[..84].to_vec();
+        torn.extend_from_slice(&old[84..]);
         assert_eq!(
             CartridgeSnapshot::from_bytes(&torn, &session).err(),
             Some(RestoreError::State(SnapshotError::InvalidState))
@@ -2220,6 +2266,80 @@ mod rendered {
             CartridgeField::Field
         );
         assert!(session.snapshot().is_some());
+    }
+
+    #[test]
+    fn a_fill_to_low_current_rdram_halts_without_changing_guest_bytes() {
+        const LOW_CURRENT_FB: u32 = 0x0020_2000;
+        const GUARDED_WORDS: [u32; 4] = [0x5a5a_5a5a, 0x1234_5678, 0x1234_5678, 0xa5a5_a5a5];
+        // N64brew RDP Commands rev. 5947. The even byte of each filled
+        // halfword is zero, just as it is when the renderer reads at CCI 8.
+        let list = vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA16, width 640
+            LOW_CURRENT_FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
+            0x009f_c3c0,
+            0x2f30_0000, // SET_OTHER_MODES, FILL cycle
+            0,
+            0x3700_0000, // SET_FILL_COLOR
+            0x0001_0001,
+            0x3600_c000, // FILL_RECTANGLE (0, 0) to (3, 0)
+            0,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a020); // lui t0, uncached chip ID 2 RAM
+        for (index, word) in GUARDED_WORDS.into_iter().enumerate() {
+            guest.code.extend(store(0x1ffc + 4 * index as u32, word));
+        }
+        guest.code.push(0x3c08_a3f0); // lui t0, chip registers
+        guest.code.extend(store(0x080c, 0x46c0_c040)); // chip ID 2 Mode, manual CCI 8
+        guest.code.push(0x3c08_a410); // lui t0, DPC
+        // The same command must still publish to a stable target while
+        // a different chip supplies filtered input to the mirror.
+        let mut stable = list.clone();
+        stable[1] = FB;
+        let mut address = RDP_LIST;
+        for commands in [stable, list] {
+            let end = address + 4 * commands.len() as u32;
+            guest.code.extend(store(0, address));
+            guest.code.extend(store(4, end));
+            guest.data.push((address, commands));
+            address = end;
+        }
+
+        let hardware = LaunchHardware {
+            expansion_pak: true,
+            ..LaunchHardware::default()
+        };
+        let mut session =
+            CartridgeSession::boot_with_hardware(guest.idle().image(), None, hardware).unwrap();
+        let renderer = Renderer::with_expansion_pak().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+        let result = (0..4)
+            .map(|_| session.run_field(ControllerState::default()))
+            .find(|field| *field != CartridgeField::NoField);
+        assert_eq!(
+            result,
+            Some(CartridgeField::Halted(Halt::Render(
+                RenderError::AmbiguousRdramWrite
+            )))
+        );
+        assert_eq!(
+            session.machine().observe_word(PhysicalAddress(FB)),
+            Some(0x0001_0001),
+            "the earlier stable fill was published"
+        );
+        let expected = GUARDED_WORDS.map(u32::to_be_bytes).concat();
+        assert_eq!(
+            session
+                .machine()
+                .observe_bytes(PhysicalAddress(LOW_CURRENT_FB - 4), expected.len()),
+            Some(expected.as_slice()),
+            "the framebuffer and both guards retain their raw bytes"
+        );
     }
 
     #[test]

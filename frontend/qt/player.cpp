@@ -48,7 +48,8 @@ enum Problem : std::uint32_t {
     NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
     ReadControllerPak, ControllerPakInUse, ReadArchive, UnsupportedArchive, ArchiveLimit,
     ArchiveNoGame, ArchiveChanged, OptionalExpansionRenderer, UnmatchedSave, SaveSize,
-    MissingCard, CardConflict, UnreadableCardBinding, BufferedEepromUnavailable
+    MissingCard, CardConflict, UnreadableCardBinding, BufferedEepromUnavailable, GameCardUnavailable,
+    MissingSaveWithHistory, MissingCardWithHistory
 };
 
 PinchText borrowed(const QByteArray &text)
@@ -114,14 +115,25 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use",
         "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed", "renderer",
         "unmatched_save", "save_size", "missing_card", "card_conflict", "unreadable_card_binding",
-        "buffered_eeprom_unavailable"
+        "buffered_eeprom_unavailable", "game_card_unavailable",
+        "missing_save_with_history", "missing_card_with_history"
     };
-    static_assert(problems.size() == BufferedEepromUnavailable + 1);
+    static_assert(problems.size() == MissingCardWithHistory + 1);
 
-    QFile executable(QCoreApplication::applicationFilePath());
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    const auto buildHash = executable.open(QIODevice::ReadOnly) && hash.addData(&executable)
-        ? QJsonValue(QString::fromLatin1(hash.result().toHex())) : QJsonValue();
+    // Hash only on the first report. A player update can replace the
+    // launch path while this process still runs the previous build.
+    static const auto buildHash = []() -> QJsonValue {
+#ifdef Q_OS_LINUX
+        QFile executable(QStringLiteral("/proc/self/exe"));
+#else
+        QFile executable(QCoreApplication::applicationFilePath());
+#endif
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (!executable.open(QIODevice::ReadOnly) || !hash.addData(&executable)
+            || executable.error() != QFileDevice::NoError)
+            return QJsonValue::Null;
+        return QString::fromLatin1(hash.result().toHex());
+    }();
 
     const auto *renderer = window && window->isSceneGraphInitialized()
         ? window->rendererInterface() : nullptr;
@@ -191,6 +203,10 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             }
             if (mask & ClockBit)
                 failures.insert(QStringLiteral("cartridge_clock"), reason);
+            if (mask & GameCardBit)
+                failures.insert(QStringLiteral("game_card"), reason);
+            if (mask & GameCardOwnerBit)
+                failures.insert(QStringLiteral("game_card_owner"), reason);
         };
         record(m_view.conflicts, QStringLiteral("conflict"));
         record(m_view.writes.full, QStringLiteral("storage_full"));
@@ -227,6 +243,18 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("failed_write_frames"), qint64(audio.pulls.failedWriteFrames)},
             {QStringLiteral("low_at_step_start"), qint64(audio.lowAtStepStart)},
         });
+        const auto &cpu = m_view.nativeCpu;
+        if (m_view.nativeCpuEnabled) {
+            session.insert(QStringLiteral("native_cpu"), QJsonObject{
+                {QStringLiteral("native_retired"), qint64(cpu.retired)},
+                {QStringLiteral("reference_retired"), qint64(cpu.referenceRetired)},
+                {QStringLiteral("entries"), qint64(cpu.entries)},
+                {QStringLiteral("zero_retirement_entries"), qint64(cpu.zeroRetirementEntries)},
+                {QStringLiteral("compiled_regions"), qint64(cpu.compiledRegions)},
+                {QStringLiteral("compiled_bytes"), qint64(cpu.compiledBytes)},
+                {QStringLiteral("compilation_ns"), qint64(cpu.compilationNs)},
+            });
+        }
         const auto &pacing = m_view.pacingHealth;
         session.insert(QStringLiteral("worker_pacing"), QJsonObject{
             {QStringLiteral("requests"), qint64(pacing.requests)},
@@ -331,6 +359,10 @@ QString PlayerModel::problem() const
         }
         if (mask & ClockBit)
             names << tr("Cartridge clock");
+        if (mask & GameCardBit)
+            names << tr("This game’s card");
+        if (mask & GameCardOwnerBit)
+            names << tr("This game’s card owner file");
         return names.join(tr(", "));
     };
     QStringList lines;
@@ -385,6 +417,12 @@ QString PlayerModel::clockPath() const
     return QDir(m_profile).filePath(QStringLiteral("saves/%1.rtc").arg(QString::fromLatin1(digest.toHex())));
 }
 
+QString PlayerModel::gameCardPath(const QString &extension) const
+{
+    const QByteArray digest(reinterpret_cast<const char *>(m_view.saveDigest), 32);
+    return QDir(m_profile).filePath(QStringLiteral("paks/%1.%2").arg(QString::fromLatin1(digest.toHex()), extension));
+}
+
 bool PlayerModel::clockOnly() const
 {
     const auto &writes = m_view.writes;
@@ -422,16 +460,36 @@ QString PlayerModel::sessionProblem() const
         }
         if (m_view.conflicts & ClockBit)
             files << clockPath();
-        if (returnFailed())
-            return tr("Progress changed outside Pinch64. Choose Copy saves and end to keep this game’s progress "
-                      "separately. To retry saving here, move these files to a safe place first.\n%1")
-                .arg(QDir::toNativeSeparators(files.join(QLatin1Char('\n'))));
-        return tr("Progress changed outside Pinch64. Your game is still open. To keep both versions, "
-                  "move the following files to a safe place, then retry saving.\n%1")
-            .arg(QDir::toNativeSeparators(files.join(QLatin1Char('\n'))));
+        if (m_view.conflicts & GameCardBit)
+            files << gameCardPath(QStringLiteral("mpk"));
+
+        QStringList messages;
+        if (!files.isEmpty()) {
+            const auto paths = QDir::toNativeSeparators(files.join(QLatin1Char('\n')));
+            messages << (returnFailed()
+                ? tr("Progress changed outside Pinch64. Choose Copy saves and end to keep this game’s progress "
+                     "separately. To retry saving here, move these files to a safe place first.\n%1").arg(paths)
+                : tr("Progress changed outside Pinch64. Your game is still open. To keep both versions, "
+                     "move the following files to a safe place, then retry saving.\n%1").arg(paths));
+        }
+        if (m_view.conflicts & GameCardOwnerBit) {
+            const auto ownerPath = QDir::toNativeSeparators(gameCardPath(QStringLiteral("owner")));
+            messages << tr("This game’s card owner file changed or is missing. Restore the original owner file, then retry saving.\n%1")
+                .arg(ownerPath);
+            messages << (returnFailed()
+                ? tr("Choose Copy saves and end to keep your progress separately.")
+                : tr("To keep your progress separately, choose Retry save and end session, then Copy saves and end if saving is still blocked."));
+        }
+        return messages.join(QLatin1Char('\n'));
     }
     if (stateResult() == RecoverRenderer)
         return tr("Graphics stopped during loading. Open Game progress to recover your current game.");
+    if (m_view.problem == GameCardUnavailable)
+        return tr("This game’s card couldn’t be used safely. It may be missing, damaged, or in use. "
+                  "End any other session using it or check the original card in the profile. "
+                  "If the card is missing, use Import card to select a recovery file from its .mpk.previous folder. "
+                  "Choose No accessory in Game setup to play without this card. "
+                  "To use saves from a numbered card, choose Open paused with No accessory and insert that card in Paks.");
     if (stateResult() == RestartFailed)
         return tr("Graphics couldn’t start. End the session and open the game again.");
     switch (m_view.problem) {
@@ -452,12 +510,16 @@ QString PlayerModel::sessionProblem() const
         return tr("A save exists, but Pinch64 detected no cartridge save hardware. Keep the file and try the version that saved it.\n%1")
             .arg(QDir::toNativeSeparators(savePath()));
     case SaveSize:
-        return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. Move the file to a safe place before importing a matching backup or starting fresh.\n%3")
+        return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. Move the file to a safe place before importing a matching backup. To start fresh, also move its .sav.previous folder if present.\n%3")
             .arg(m_view.saveBytes).arg(saveBoard(), QDir::toNativeSeparators(savePath()));
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
     case WriteSave: return clockConflict(); // Detailed storage or conflict guidance in problem().
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
+    case MissingSaveWithHistory:
+        return tr("This game’s save is missing. Back up its .sav.previous folder in saves, then use Game setup → Import cartridge save… to restore a copy.");
+    case MissingCardWithHistory:
+        return tr("A numbered card is missing. Back up its .mpk.previous folder in paks, then use Game setup → Import card… to restore a copy or choose No accessory.");
     case MissingCard:
         return tr("This game’s saved card is missing. Restore the original card or choose No accessory in Game setup, then change the game’s choice in Pause → Controllers.");
     case BufferedEepromUnavailable:
@@ -504,13 +566,21 @@ bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source, bool s
         return false;
     const auto path = file.toLocalFile().toUtf8();
     const auto profile = m_profile.toUtf8();
-    if (!pinch_player_open(m_player.get(), borrowed(path), borrowed(profile), borrowed(source), startPaused, buffered))
+    const auto cardSerial = QRandomGenerator::system()->generate64();
+    if (!pinch_player_open(m_player.get(), borrowed(path), borrowed(profile), borrowed(source),
+                           startPaused, buffered, cardSerial))
         return false;
     m_gameName = file.fileName();
+    m_recoverySourcePath = QDir::toNativeSeparators(QString::fromUtf8(source));
     emit openRequested();
     emit statusChanged();
     request(true);
     return true;
+}
+
+QString PlayerModel::recoveryDestinationPath() const
+{
+    return QDir::toNativeSeparators(savePath());
 }
 
 QString PlayerModel::recoveryFeedback() const
@@ -523,8 +593,12 @@ QString PlayerModel::recoveryFeedback() const
                   "If this is your save file, back it up and move it outside the profile before importing.\n%1")
             .arg(QDir::toNativeSeparators(savePath()));
     case InUse: return tr("This game’s save is in use. End other sessions and retry the import.");
-    case Storage: return tr("Couldn’t import the cartridge save. Check that the profile is writable and supports hard links.");
-    case Unconfirmed: return tr("The save was created, but storage confirmation failed. Keep your copy and check the profile before playing.");
+    case Changed:
+        return tr("The game or save files changed after selection. Choose Import cartridge save… again, "
+                  "then select the save copy and game to review the replacement.");
+    case Storage: return tr("Couldn’t import the cartridge save. Check profile space and permissions. Creating a missing save also requires hard link support.");
+    case Unconfirmed:
+        return tr("Pinch64 couldn’t confirm that the imported save was stored. Keep your copy and check the profile before playing.");
     default: return {};
     }
 }
@@ -537,6 +611,11 @@ void PlayerModel::selectGame(int row)
         emit statusChanged();
         request(true);
     }
+}
+
+void PlayerModel::confirmRecovery()
+{
+    request(m_player && pending() == ConfirmingRecovery && pinch_player_confirm_recovery(m_player.get()));
 }
 
 void PlayerModel::cancelOpen()
@@ -579,7 +658,9 @@ QString PlayerModel::importCard(const QUrl &source)
     const auto path = source.toLocalFile().toUtf8();
     switch (pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &number)) {
     case PinchCardImport::Imported:
-        return tr("Copied to card %1. Choose Controller Pak on port %1. For another port, choose Open paused, then Paks.").arg(int(number));
+        if (number == GameCard)
+            return tr("Restored this game’s card. Reopen with Auto on controller 1.");
+        return tr("Copied to card %1. If this card is already assigned, reopen the game. To assign it, choose Open paused, then Paks.").arg(int(number));
     case PinchCardImport::Cartridge:
         return tr("This looks like a cartridge save. Choose Import cartridge save… for a recovery copy, or select a Controller Pak file.");
     case PinchCardImport::Invalid:
@@ -587,6 +668,8 @@ QString PlayerModel::importCard(const QUrl &source)
     case PinchCardImport::Full:
         return tr("No unused card is available. Close other sessions or use another profile.");
     case PinchCardImport::Unconfirmed:
+        if (number == GameCard)
+            return tr("Restored this game’s card, but saving couldn’t be confirmed. Check the profile before trying again.");
         return tr("Copied to card %1, but saving couldn’t be confirmed. Check the profile before trying again.").arg(int(number));
     case PinchCardImport::Storage:
         break;
@@ -865,7 +948,9 @@ QString PlayerModel::copyFeedback() const
 
 void PlayerModel::changePak(int port, PakChoice choice, int card)
 {
-    if (m_player && port >= 0 && port < 4 && card >= 0 && card < 4)
+    const bool numberedCard = card >= 0 && card < 4;
+    const bool ownCard = card == GameCard - 1 && port == 0 && choice == ControllerPak && gameCardAvailable();
+    if (m_player && port >= 0 && port < 4 && (numberedCard || ownCard))
         request(pinch_player_change_pak(m_player.get(), std::size_t(port), static_cast<std::uint32_t>(choice),
                                         std::size_t(card)));
 }
@@ -879,7 +964,13 @@ bool PlayerModel::pakBusy() const
 
 QString PlayerModel::pakFeedback() const
 {
-    switch (PakResult(m_view.pakResult)) {
+    const auto result = PakResult(m_view.pakResult);
+    const int port = cardRiskPort();
+    if (port && (result == PakResult::Inserted || result == PakResult::Removed || result == PakResult::Busy)) {
+        return tr("The game may erase saves on Card %1 on controller %2. Close Paks to review the warning.")
+            .arg(cards().value(port - 1)).arg(port);
+    }
+    switch (result) {
     case PakResult::Removed:
         return guestTicks() == 0 ? tr("Pak removed. You can insert another Pak before starting the game.")
                                  : tr("Pak removed. Resume so the game can detect the empty slot.");
@@ -1023,6 +1114,9 @@ void PlayerModel::poll(bool serviceIo)
         self->m_frameChanged = true;
     });
     const bool quit = m_view.quitRequested;
+    const bool recoverySourceCleared = !selectingSave() && !m_recoverySourcePath.isEmpty();
+    if (recoverySourceCleared)
+        m_recoverySourcePath.clear();
     if (phase() == Home && pending() == None) {
         // SDL retains its signal handlers and controller assignments after
         // Return. Pump at low frequency until the next game request.
@@ -1055,7 +1149,8 @@ void PlayerModel::poll(bool serviceIo)
         emit reconnectPortChanged();
     if (m_view.movingGamepadSticks != old.movingGamepadSticks)
         emit gamepadActivityChanged();
-    if (m_view.recovery != old.recovery || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
+    if (recoverySourceCleared || m_view.recovery != old.recovery
+        || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || std::memcmp(m_view.saveDigest, old.saveDigest, sizeof m_view.saveDigest) != 0
         || m_view.bufferedEeprom != old.bufferedEeprom
         || eepromWriteRejected() != (old.eepromWritesBusy != 0)
@@ -1073,6 +1168,9 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.sessionPorts != old.sessionPorts
         || m_view.sessionPaks != old.sessionPaks
         || m_view.missingSaveCard != old.missingSaveCard
+        || m_view.cardRiskPort != old.cardRiskPort
+        || m_view.cardNoteRisk != old.cardNoteRisk
+        || m_view.gameCardAvailable != old.gameCardAvailable
         || !std::equal(std::begin(m_view.autoPaks), std::end(m_view.autoPaks), std::begin(old.autoPaks))
         || !std::equal(std::begin(m_view.gamePaks), std::end(m_view.gamePaks), std::begin(old.gamePaks))
         || !std::equal(std::begin(m_view.gamePorts), std::end(m_view.gamePorts), std::begin(old.gamePorts))

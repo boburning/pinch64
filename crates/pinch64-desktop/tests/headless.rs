@@ -7,6 +7,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const FIXTURE_INPUT: &str = "0 0x8800 32 -16\n1 0x4021 0 127\n";
+const FIXTURE_RECORDING: &str = "program 7666cb24626b25b80eff4ce7c6c172fe33a4c1d123d295f0fa9076ddb6f53040\n\
+     start fresh\n0 0x8800 32 -16\n1 0x4021 0 127\nend 6\n";
+
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -16,6 +20,7 @@ fn bmp_pixels(bytes: &[u8]) -> (usize, usize, Vec<(u8, u8, u8)>) {
     let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let i32_at = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     assert_eq!(&bytes[..2], b"BM");
+    assert_eq!(u32_at(2) as usize, bytes.len());
     let offset = u32_at(10) as usize;
     let width = i32_at(18).unsigned_abs() as usize;
     let height = i32_at(22);
@@ -43,7 +48,7 @@ fn fixture_inputs_reach_the_window_and_the_audio_stream() {
     std::fs::create_dir_all(&out).unwrap();
     // Samples 1 and 2 of the fixture, held from fields 0 and 1.
     let script = out.join("fixture.script");
-    std::fs::write(&script, "0 0x8800 32 -16\n1 0x4021 0 127\n").unwrap();
+    std::fs::write(&script, FIXTURE_INPUT).unwrap();
     let (shot, pcm, disk, record) = (
         out.join("shot.bmp"),
         out.join("pcm.raw"),
@@ -107,11 +112,54 @@ fn fixture_inputs_reach_the_window_and_the_audio_stream() {
     assert!(std::fs::metadata(&disk).unwrap().len() > 0);
     // The recording names the program (the README's SHA-256 of program.bin)
     // and a fresh start, then reproduces the script and ends after the six fields run.
-    assert_eq!(
-        std::fs::read_to_string(&record).unwrap(),
-        "program 7666cb24626b25b80eff4ce7c6c172fe33a4c1d123d295f0fa9076ddb6f53040\n\
-         start fresh\n0 0x8800 32 -16\n1 0x4021 0 127\nend 6\n"
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), FIXTURE_RECORDING);
+}
+
+#[test]
+fn a_recording_stage_collision_keeps_the_previous_script() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desktop-program-blocked-recording");
+    let record = out.join("recorded.script");
+    let partial = record.with_added_extension("partial");
+    std::fs::create_dir_all(&partial).unwrap();
+    let previous = b"0 0x1000 0 0\nend 1\n";
+    std::fs::write(&record, previous).unwrap();
+    let input = out.join("input.script");
+    std::fs::write(&input, FIXTURE_INPUT).unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+            .env("SDL_VIDEO_DRIVER", "offscreen")
+            .env("SDL_AUDIO_DRIVER", "dummy")
+            .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
+            .args(["--scale", "1", "--frames", "6", "--no-pacing", "--input"])
+            .arg(&input)
+            .arg("--record")
+            .arg(&record)
+            .arg(repo().join("cases/m1-input-video-audio/program.bin"))
+            .output()
+            .unwrap()
+    };
+
+    let failed = run();
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("cannot write {}:", record.display())),
+        "{stderr}"
     );
+    assert_eq!(std::fs::read(&record).unwrap(), previous);
+
+    std::fs::remove_dir(&partial).unwrap();
+    let retried = run();
+    assert!(
+        retried.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retried.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&record).unwrap(),
+        FIXTURE_RECORDING.as_bytes()
+    );
+    assert!(!partial.exists());
 }
 
 #[test]

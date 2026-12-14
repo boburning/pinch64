@@ -63,6 +63,15 @@ before the last present, after `--frames` fields or at the end of a replayed
 recording; a run that ends otherwise, or runs no field, says it took none. Use
 `--scale 1` for one window pixel per guest pixel.
 
+Both final and control screenshots encode the BMP in memory (about four
+bytes per window pixel), then sync a sibling file before replacing the
+destination. This requires write access to the containing directory.
+An existing symlink to a file updates its target. New files on Unix
+use mode 0600 subject to the umask. A failure before replacement
+leaves the old capture intact.
+Other hard links keep the old image. On Unix a directory sync error means
+the new capture is visible but its durability is uncertain.
+
 `--input SCRIPT` replaces the keyboard and gamepads with a script, and `--record SCRIPT`
 writes the controller input actually used. It does not record F1/F5/F7. A
 script line `FIELD 0xBUTTONS X Y` holds that state from field `FIELD` on.
@@ -93,6 +102,11 @@ because the sequence no longer describes one timeline.
 `--audio-dump FILE` writes exactly the guest PCM, before host resampling, as
 interleaved signed 16-bit little-endian stereo at the guest's rate. Device
 output is resampled to 48 kHz and steered, so it is not sample-exact.
+
+Both `--audio-dump` and `--trace` open live streams at startup. They may be
+empty or incomplete if the run fails. Starting a stream replaces an existing
+file (following a symlink to its target), so archived hard links retain the
+previous run. Replacement requires write access to the file and its parent.
 
 Headless runs use SDL's own drivers, for example:
 
@@ -198,8 +212,8 @@ against the program, replay inputs, restored state, saves, Paks and other
 outputs. Give a new output its own path and keep these directories stable
 during a run. A control screenshot also checks its destination against the
 session's protected paths at request time. A symbolic link to an existing
-save or state keeps the link and replaces its target. CLI output paths with
-dangling links are refused before opening the file.
+save, state or recording keeps the link and replaces its target. CLI output paths
+with dangling links are refused before opening the file.
 
 The shared writer creates and owns its staging file before writing. An
 existing file at the usual `.partial` name is left intact and a fresh sibling
@@ -207,8 +221,14 @@ is used, including after a killed process. A staging directory collision
 reports a write failure. The complete replacement is synced before rename,
 and on Unix the directory is synced afterward. If the final sync fails, the
 new bytes may already be visible, but the session reports the write as
-unconfirmed and retries the desired bytes. Existing permission bits are
-retained. Owner and ACL metadata follow the filesystem's replacement
+unconfirmed. Save retries still write the desired bytes.
+
+The same writer publishes `--record` once at exit in both direct-load and
+cartridge runs. If its write fails before replacement, the previous script
+stays intact. To replace an existing script, both the file and its containing
+directory must allow writes. Other hard links still name the old file.
+
+Existing permission bits are retained. Owner and ACL metadata follow the filesystem's replacement
 semantics. Windows crash durability and power-loss coverage remain separate
 qualification.
 
@@ -833,7 +853,7 @@ tests check:
   `hello`, or a request before `hello`;
 - a recording made under control that replays to the same trace;
 - Rumble Pak requests that reach only their own controller's pad, for
-  `--rumble-pak` and for `--port-rumble-pak 2`;
+  `--rumble-pak` and for `--port-rumble-pak` on ports 2–4;
 - the `halted` and `frames` stop reasons, or with `--features rdp` a
   screenshot of the rendered field.
 

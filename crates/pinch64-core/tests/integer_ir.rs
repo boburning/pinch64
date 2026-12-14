@@ -197,7 +197,7 @@ fn runs_word_shifts_with_full_width_sources_and_masked_counts() {
 fn word_shift_lowering_preserves_reserved_fields_and_portable_restrictions() {
     const NONCANONICAL_SRA: u32 = 0x0009_9103;
     for (word, portable) in [
-        (0x0029_8100, false), // SLL with nonzero rs
+        (0x0029_8100, true),  // SLL with nonzero rs
         (0x0169_9844, false), // SLLV with nonzero shift field
         (NONCANONICAL_SRA, true),
     ] {
@@ -643,6 +643,12 @@ fn signed_zero_branches_observe_the_full_sign_and_the_correct_slot() {
         (0x1d00_0003, [false, false, true], false, false), // bgtz t0
         (0x5900_0003, [true, true, false], true, false),   // blezl t0
         (0x5d00_0003, [false, false, true], true, false),  // bgtzl t0
+        // Extra rt names the negative base register. Keep the signed comparison
+        // against zero, including the untaken likely branch's annul.
+        (0x1909_0003, [true, true, false], false, false),
+        (0x1d09_0003, [false, false, true], false, false),
+        (0x5909_0003, [true, true, false], true, false),
+        (0x5d09_0003, [false, false, true], true, false),
     ];
     let inputs = [0xffff_ffff_0000_0000u64, 0, 0x8000_0000];
     let branch_pc = VirtualAddress(ENTRY.0 + 12);
@@ -1116,8 +1122,30 @@ fn check_unaligned_integer_load(load: u32) {
 }
 
 #[test]
+fn sync_with_extra_fields_does_not_shift_into_rd() {
+    let words = [
+        0x3401_0003, // ori r1, zero, 3
+        0x3402_0005, // ori r2, zero, 5
+        0x3403_0007, // ori r3, zero, 7
+        0x0022_184f, // sync with rs=1, rt=2, rd=3, sa=1
+    ];
+    let mut reference = Machine::load_kernel_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    let report = ir.run_integer_ir(request(4));
+    assert_eq!(report.run, reference.run(request(4)));
+    assert_eq!(report.ir_retired, 4);
+    assert_eq!(&ir.observe_cpu().registers()[1..4], &[3, 5, 7]);
+    assert_eq!(ir.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn sync_preserves_portable_and_noncanonical_decode_boundaries() {
-    for (word, has_cop0) in [(0x0000_000f, false), (0x0000_004f, true)] {
+    for (word, has_cop0) in [
+        (0x0000_000f, false),
+        (0x0000_004f, false),
+        (0x0000_008f, true),
+    ] {
         let bytes = encode(&[word]);
         let mut reference = if has_cop0 {
             Machine::load_kernel_test_program(LOAD, ENTRY, &bytes).unwrap()

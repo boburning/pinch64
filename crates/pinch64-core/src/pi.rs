@@ -183,11 +183,15 @@ struct DmaBuffer {
 }
 
 impl DmaBuffer {
+    fn requested(remaining: u32, dram: u32, capacity: u32) -> u32 {
+        remaining
+            .min(capacity - (dram & 7))
+            .min(bytes_to_row_end(dram))
+    }
+
     fn plan(remaining: u32, dram: u32, capacity: u32, first: bool) -> Self {
         let misalignment = dram & 7;
-        let requested = remaining
-            .min(capacity - misalignment)
-            .min(bytes_to_row_end(dram));
+        let requested = Self::requested(remaining, dram, capacity);
         let payload = requested.saturating_sub(misalignment);
         let published = if first && requested < BUFFER_BYTES - 1 - misalignment {
             payload
@@ -197,6 +201,20 @@ impl DmaBuffer {
         Self {
             fetched: requested.next_multiple_of(2),
             published,
+        }
+    }
+
+    /// A buffer that reads RDRAM for the cartridge. Following the pinned
+    /// ares `PI::dmaRead`, every halfword comes from the next RDRAM address,
+    /// so an unaligned start drops nothing. Pinch64 still splits the
+    /// transfer at eight-byte and row boundaries, which decide when each
+    /// part reaches the device (and what a cancel keeps) but not the total
+    /// duration; the next buffer continues where this one stops.
+    fn plan_from_rdram(remaining: u32, dram: u32) -> Self {
+        let requested = Self::requested(remaining, dram, BUFFER_BYTES);
+        Self {
+            fetched: requested,
+            published: requested,
         }
     }
 
@@ -251,6 +269,22 @@ enum DmaKind {
 }
 
 impl DmaKind {
+    /// Whether the transfer reads RDRAM and writes the cartridge bus.
+    fn reads_rdram(self) -> bool {
+        matches!(
+            self,
+            Self::RdramToSram | Self::RdramToFlash | Self::RdramToOpenBus | Self::RdramToSc64
+        )
+    }
+
+    fn plan(self, remaining: u32, dram: u32, capacity: u32, first: bool) -> DmaBuffer {
+        if self.reads_rdram() {
+            DmaBuffer::plan_from_rdram(remaining, dram)
+        } else {
+            DmaBuffer::plan(remaining, dram, capacity, first)
+        }
+    }
+
     fn tag(self) -> u8 {
         match self {
             Self::RomToRdram => 0,
@@ -372,14 +406,11 @@ impl Pi {
     /// RDRAM the pending transfer may still access, from its next buffer.
     pub(crate) fn rdram_span(&self) -> Option<DmaSpan> {
         let transfer = self.pending?;
-        let to_rdram = !matches!(
-            transfer.kind,
-            DmaKind::RdramToSram
-                | DmaKind::RdramToFlash
-                | DmaKind::RdramToOpenBus
-                | DmaKind::RdramToSc64
-        );
-        Some(Self::span(self.dram, transfer.remaining, to_rdram))
+        Some(Self::span(
+            self.dram,
+            transfer.remaining,
+            !transfer.kind.reads_rdram(),
+        ))
     }
 
     /// RDRAM a CPU write of `word` to `physical` would start a transfer over.
@@ -753,7 +784,6 @@ impl Pi {
                     }
                 });
                 let length = (word & 0x00ff_ffff) + 1;
-                let buffer = DmaBuffer::plan(length, self.dram, BUFFER_BYTES, true);
                 let kind = match (offset, save) {
                     (0x08, _) if sc64_buffer => DmaKind::RdramToSc64,
                     (_, _) if sc64_buffer => DmaKind::Sc64ToRdram,
@@ -824,16 +854,30 @@ impl Pi {
                 // The PI's RDRAM buffer handling does not depend on the
                 // domain (pinned ares `PI::dmaWrite`), so an SRAM read to
                 // unaligned RDRAM drops the same trailing bytes as a ROM
-                // read. No hardware capture covers this for SRAM. Other
-                // save and open-bus write transfers stay limited to even
-                // lengths and eight-byte-aligned RDRAM.
+                // read. No hardware capture covers this for SRAM.
+                // RDRAM-to-SRAM and RDRAM-to-FlashRAM transfers read each
+                // halfword from the next RDRAM address, as the pinned ares
+                // and Mupen64Plus do, so they accept halfword-aligned RDRAM;
+                // a retail game sends a FlashRAM page from RDRAM low bits
+                // 0b100. RDRAM-to-open-bus, RDRAM-to-SC64 and FlashRAM-to-
+                // RDRAM transfers stay limited to eight-byte-aligned RDRAM.
+                // Every save and RDRAM-to-cartridge transfer needs an even
+                // length.
                 let qualified_shape = match kind {
                     DmaKind::RomToRdram | DmaKind::OpenBusToRdram | DmaKind::Sc64ToRdram => true,
-                    DmaKind::SramToRdram => length.is_multiple_of(2),
+                    DmaKind::SramToRdram | DmaKind::RdramToSram | DmaKind::RdramToFlash => {
+                        length.is_multiple_of(2)
+                    }
                     _ => self.dram.is_multiple_of(8) && length.is_multiple_of(2),
                 };
+                let buffer = kind.plan(length, self.dram, BUFFER_BYTES, true);
+                let rdram_end = if kind.reads_rdram() {
+                    self.dram + length
+                } else {
+                    buffer.destination_end(self.dram, length)
+                };
                 if !qualified_shape
-                    || !layout.covers(self.dram, buffer.destination_end(self.dram, length))
+                    || !layout.covers(self.dram, rdram_end)
                     || !valid_cartridge_range
                 {
                     return false;
@@ -945,13 +989,7 @@ impl Pi {
         let length = transfer.buffer.published as usize;
         let mut buffer = [0; BUFFER_BYTES as usize];
         let range = layout.range(PhysicalAddress(self.dram), length);
-        let to_rdram = !matches!(
-            transfer.kind,
-            DmaKind::RdramToSram
-                | DmaKind::RdramToFlash
-                | DmaKind::RdramToOpenBus
-                | DmaKind::RdramToSc64
-        );
+        let to_rdram = !transfer.kind.reads_rdram();
         let written = range.clone().filter(|_| to_rdram);
         let ram_bytes = if !to_rdram {
             let bytes = &mut buffer[..length];
@@ -1063,7 +1101,9 @@ impl Pi {
             self.interrupt = true;
             self.pending = None;
         } else {
-            transfer.buffer = DmaBuffer::plan(transfer.remaining, self.dram, capacity, false);
+            transfer.buffer = transfer
+                .kind
+                .plan(transfer.remaining, self.dram, capacity, false);
             transfer.schedule_buffer(self.dram, self.cart, &self.domains, false);
             self.pending = Some(transfer);
         }

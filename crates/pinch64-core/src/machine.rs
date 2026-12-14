@@ -139,6 +139,7 @@ pub struct Machine {
     pub(crate) pi: Option<crate::pi::Pi>,
     pub(crate) cartridge_si: Option<crate::m1::Si>,
     pub(crate) cartridge_ai: Option<crate::m1::Ai>,
+    pub(crate) ai_observer: Option<Box<crate::ai_activity::AiObserver>>,
     pub(crate) vi: Option<crate::vi::Vi>,
     pub(crate) mi: Option<crate::mi::MipsInterface>,
     pub(crate) dp: Option<crate::dp::Dpc>,
@@ -148,6 +149,9 @@ pub struct Machine {
     pub(crate) ri: Option<crate::ri::RdramInterface>,
     /// The cartridge CPU stall model, or `None` for one tick per retirement.
     pub(crate) cpu_stall: Option<crate::cpu_stall::CpuStall>,
+    pub(crate) store_buffer: crate::cpu_stall::StoreBuffer,
+    pub(crate) dirty_refill: crate::cpu_stall::DirtyRefill,
+    pub(crate) index_writeback: crate::cpu_stall::IndexWriteback,
     /// Stall ticks the instruction being executed has incurred so far.
     /// Scratch within one step: committed to `cpu_stall` only when the
     /// instruction retires, so it is never encoded.
@@ -159,7 +163,7 @@ pub struct Machine {
     /// Derived SI, AI, VI and PI interrupt bits between register writes and
     /// scheduled device advances. Rebuilt at each run request and never encoded.
     pub(crate) scheduled_device_interrupts: Option<u8>,
-    /// A NOP completed a possible wait-loop branch, or an
+    /// A delay slot completed a possible wait-loop branch, or an
     /// idle window left another iteration to qualify. Cleared at each request
     /// start. The idle path always rechecks the cached instruction words.
     pub(crate) idle_hint: bool,
@@ -174,6 +178,9 @@ pub struct Machine {
     pub(crate) rdp_deferral: bool,
     /// Whether the running request may defer RDP output.
     pub(crate) rdp_defer_active: bool,
+    /// Host scheduling, not guest state: an RSP clocked ahead of the CPU
+    /// inside a reference request. No lead is active between requests.
+    pub(crate) rsp_lead: crate::reference::RspLead,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -225,12 +232,16 @@ impl Machine {
             pi: None,
             cartridge_si: None,
             cartridge_ai: None,
+            ai_observer: None,
             vi: None,
             mi: None,
             dp: None,
             hidden_rdram: None,
             ri: None,
             cpu_stall: None,
+            store_buffer: crate::cpu_stall::StoreBuffer::default(),
+            dirty_refill: crate::cpu_stall::DirtyRefill::default(),
+            index_writeback: crate::cpu_stall::IndexWriteback::default(),
             stall_accrued: 0,
             device_deadline: 0,
             scheduled_device_interrupts: None,
@@ -240,6 +251,7 @@ impl Machine {
             stall_ticks_skipped: 0,
             rdp_deferral: false,
             rdp_defer_active: false,
+            rsp_lead: Default::default(),
         }
     }
 

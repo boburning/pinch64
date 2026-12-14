@@ -66,7 +66,7 @@ fn boot_conditional_lookup() -> Machine {
     assert_eq!(machine.observe_cpu().pc, HEAD);
     // The slot fetched a new I-cache line. Reach the same boundary as
     // run_native, which drains pending stalls before entering a region.
-    let ready = machine.cpu.time.ticks() + 48;
+    let ready = machine.cpu.time.ticks() + 44;
     let wait = super::RunRequest {
         event_at: Some(super::GuestTime::from_ticks(ready)),
         ..budget(1)
@@ -196,7 +196,7 @@ fn native_conditional_lookup_falls_back_for_a_needed_cache_fill() {
     assert_eq!(machine.run_native(budget(11), &mut native), load);
     assert_eq!(reference.run(budget(11)), load);
     assert_eq!(machine.observe_cpu().register(2), Some(0x82f1));
-    assert_eq!(machine.cpu_stall.unwrap().pending, 44);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 41); // clean halfword-load fill
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
@@ -252,7 +252,7 @@ fn native_conditional_lookup_bypasses_a_dirty_alias_and_sets_hidden_bits() {
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
     let request = super::RunRequest {
-        event_at: Some(super::GuestTime::from_ticks(machine.cpu.time.ticks() + 25)),
+        event_at: Some(super::GuestTime::from_ticks(machine.cpu.time.ticks() + 19)),
         ..budget(100)
     };
     assert_eq!(
@@ -267,12 +267,16 @@ fn native_conditional_lookup_bypasses_a_dirty_alias_and_sets_hidden_bits() {
         partial.run_native(request, &mut native),
         reference.run(request)
     );
-    // SH retires at tick 19 after the LH and multiply delays. Six of
-    // the 38 store ticks have elapsed when the event arrives.
-    assert_eq!(partial.cpu_stall.unwrap().pending, 32);
+    // SH retires at tick 19 after LH and MULT. It occupies a free slot.
+    assert_eq!(partial.cpu.pc, VirtualAddress(HEAD.0 + 56));
+    assert_eq!(partial.cpu_stall.unwrap().pending, 0);
+    assert_eq!(
+        partial.observe_bytes(PhysicalAddress(DESTINATION + 2), 2),
+        Some(&[0x91, 0xef][..])
+    );
     assert_eq!(partial.state_digest(), reference.state_digest());
 
-    check_generated_iteration(&mut machine, 17, 60, 2);
+    check_generated_iteration(&mut machine, 17, 22, 2);
     let dst = DESTINATION + 2;
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(dst), 2),
@@ -282,6 +286,31 @@ fn native_conditional_lookup_bypasses_a_dirty_alias_and_sets_hidden_bits() {
     assert!(machine.read_hidden_rdram_for_rdp(dst, &mut hidden));
     assert_eq!(hidden, [3]);
     check_dirty_cache_bytes(&mut machine, dst, &[0x55, 0x55]);
+}
+
+#[test]
+fn native_conditional_lookup_accounts_for_backpressure_on_skipped_rows() {
+    let mut machine = boot_conditional_lookup();
+    machine.cpu.gpr[5] = 0; // skip the table on all three rows
+    machine.cpu.gpr[11] |= 0x2000_0000;
+    machine.cpu.gpr[15] = 35;
+    let start = machine.cpu.time.ticks();
+    // Start with four doublewords posted in the preceding four clocks.
+    for tick in start - 4..start {
+        assert_eq!(machine.store_buffer.post(tick, 8), 0);
+    }
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    assert_eq!(
+        machine.try_native_loop(&budget(51), 0, BACKEDGE, &mut native),
+        Some(33)
+    );
+    assert_eq!(reference.run_integer_ir(budget(33)).run.retired, 33);
+    // The three SHs reach the buffer at clocks 8, 20, 34 and can
+    // proceed at 8, 22, 40. Four instructions remain including SH.
+    assert_eq!(machine.cpu.time.ticks(), start + 44);
+    assert_eq!(native.stats().halfword_writes, 3);
+    assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
 #[test]
@@ -301,11 +330,7 @@ fn native_conditional_lookup_rechecks_each_row_and_stops_at_the_first_miss() {
         let mut reference = copy(&machine);
         let mut native = NativeCpu::default();
         let start = machine.cpu.time.ticks();
-        let (retired, ticks, entries, reads) = if miss {
-            (17, 60, 1, 2)
-        } else {
-            (28, 110, 2, 3)
-        };
+        let (retired, ticks, entries, reads) = if miss { (17, 22, 1, 2) } else { (28, 34, 2, 3) };
         assert_eq!(
             machine.try_native_loop(&budget(34), 0, BACKEDGE, &mut native),
             Some(retired)

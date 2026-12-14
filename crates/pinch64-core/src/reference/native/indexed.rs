@@ -2,14 +2,28 @@
 
 //! A cached unsigned byte selects a signed word. The byte can itself be
 //! selected by another cached byte at a masked coordinate. Preflight the
-//! entire chain on each entry, leaving the store in the ordinary delay slot.
+//! entire chain on each iteration. Commit only guarded uncached halfwords.
 
 use super::*;
 use pinch64_native::LoopProgress;
 
 pub(super) struct Indexed {
+    pub(super) address: Option<Box<CompiledLoop>>,
     source: Source,
     table: usize,
+    halfword: Option<(Operand, i16)>,
+}
+
+pub(super) struct Batch {
+    pub progress: LoopProgress,
+    pub end: BatchEnd,
+    pub waits: u64,
+}
+
+pub(super) enum BatchEnd {
+    Complete,
+    LookupMiss,
+    PendingSlot,
 }
 
 impl Indexed {
@@ -100,17 +114,38 @@ impl Indexed {
         for op in updates {
             operations.push(register_write(op)?);
         }
-        // The real slot runs at its guest PC after the native exit.
-        operations.push(Operation::Write {
-            output: 0,
-            expression: lower_expression(Expression::Value(Constant(0))),
-        });
+        // Stage the low word after the branch decision. Only the low
+        // halfword is published, and only after checking the live address.
+        let halfword = if let Action::Store {
+            source,
+            base,
+            displacement,
+            width: DataWidth::Halfword,
+        } = slot.0
+        {
+            operations.push(Operation::StoreWord {
+                source: lower_operand(source),
+                offset: 4,
+            });
+            Some((base, displacement))
+        } else {
+            operations.push(Operation::Write {
+                output: 0,
+                expression: lower_expression(Expression::Value(Constant(0))),
+            });
+            None
+        };
         Some(DecodedLoop {
             operations,
             condition,
             take_when_true,
             annul_head_slot: false,
-            data: RegionData::Indexed(Self { source, table }),
+            data: RegionData::Indexed(Self {
+                address: None,
+                source,
+                table,
+                halfword,
+            }),
             side_exits: Vec::new(),
         })
     }
@@ -122,11 +157,94 @@ impl Indexed {
         }
     }
 
-    pub(super) fn run(&self, machine: &mut Machine, code: &CompiledLoop) -> Option<LoopProgress> {
-        let cop0 = machine.cop0.as_ref()?;
-        if cop0.watch_lo & 3 != 0 || machine.mi_repeat_active() || machine.mi_upper_active() {
+    pub(super) fn run(
+        &self,
+        machine: &mut Machine,
+        code: &CompiledLoop,
+        limit: NonZeroU32,
+        clocks: u64,
+    ) -> Option<Batch> {
+        if machine.cop0.as_ref()?.watch_lo & 3 != 0
+            || machine.mi_repeat_active()
+            || machine.mi_upper_active()
+        {
             return None;
         }
+        let mut data = [0; dcache::LINE_BYTES];
+        let mut progress = LoopProgress {
+            iterations: 0,
+            exit: LoopExit::BackEdge,
+            extra_slots: 0,
+        };
+        let mut waits = 0;
+        let mut pending = 0;
+        let mut end = BatchEnd::Complete;
+        while progress.iterations < limit.get() {
+            // KSEG1 writes bypass both caches. Even an alias cannot
+            // change a guarded instruction or either cached input.
+            let Some(word) = self.lookup(machine) else {
+                // The bound reserves a full next iteration, including
+                // the preceding store wait. Stop before the first byte,
+                // even when the miss occurred later in the chain.
+                if let Some(address) = &self.address {
+                    waits += u64::from(pending);
+                    pending = 0;
+                    let step = address.run(&mut machine.cpu.gpr, &mut data, 0, NonZeroU32::MIN);
+                    progress.exit = step.exit;
+                }
+                end = BatchEnd::LookupMiss;
+                break;
+            };
+            waits += u64::from(pending);
+            pending = 0;
+            data[..4].copy_from_slice(&word);
+            let step = code.run(&mut machine.cpu.gpr, &mut data, 0, NonZeroU32::MIN);
+            progress.iterations += 1;
+            progress.exit = step.exit;
+            let Some(range) = self.destination(machine) else {
+                end = BatchEnd::PendingSlot;
+                break;
+            };
+            machine.ram[range.clone()].copy_from_slice(&data[6..8]);
+            machine.finish_uncached_store(range);
+            if machine.cpu_stall.is_some() {
+                let at =
+                    machine.cpu.time.ticks() + u64::from(progress.iterations) * clocks + waits - 1;
+                pending = machine.store_buffer.post(at, 2);
+            }
+            if step.exit != LoopExit::BackEdge {
+                break;
+            }
+        }
+        if progress.iterations == 0 && !matches!(progress.exit, LoopExit::SideExit(_)) {
+            return None;
+        }
+        // The final admission delay is still owed at the next boundary.
+        if let Some(stall) = machine.cpu_stall.as_mut() {
+            stall.pending = pending;
+        }
+        Some(Batch {
+            progress,
+            end,
+            waits,
+        })
+    }
+
+    fn destination(&self, machine: &Machine) -> Option<std::ops::Range<usize>> {
+        let (base, displacement) = self.halfword?;
+        let address = VirtualAddress(
+            base.evaluate(&machine.cpu.gpr)
+                .wrapping_add_signed(i64::from(displacement)),
+        );
+        let physical = address.kseg1_physical()?;
+        if !physical.0.is_multiple_of(2) {
+            return None;
+        }
+        machine.rdram_range(physical, 2)
+    }
+
+    fn lookup(&self, machine: &Machine) -> Option<[u8; 4]> {
+        let cop0 = machine.cop0.as_ref()?;
         let layout = machine.rdram_map();
         let cache = machine.dcache.as_ref()?;
         let read = |src: VirtualAddress| {
@@ -152,9 +270,7 @@ impl Indexed {
             return None;
         }
         layout.range(word, 4)?;
-        let mut data = [0; dcache::LINE_BYTES];
-        data[..4].copy_from_slice(&cache.hit(address, word)?.read::<4>(word));
-        Some(code.run(&mut machine.cpu.gpr, &mut data, 0, NonZeroU32::MIN))
+        Some(cache.hit(address, word)?.read::<4>(word))
     }
 }
 

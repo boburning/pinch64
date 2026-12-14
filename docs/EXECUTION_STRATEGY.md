@@ -1,0 +1,284 @@
+# Generalized whole-game execution
+
+Research and strategy assessment, December 13, 2026. The source audit uses
+[Pinch64 `bcc417fb`](https://github.com/boburning/pinch64/tree/bcc417fbad6a9c75500ec18b47089273c8d63356).
+Later deliveries retain their own evidence. [D29](DECISIONS.md#d29-delivery-boundaries)
+owns the strategic objective; [Architecture](ARCHITECTURE.md#memory-code-and-execution)
+owns execution contracts, [Testing](TESTING.md#whole-game-execution-qualification)
+owns qualification, and the [implementation plan](IMPLEMENTATION_PLAN.md#generalized-whole-game-progression)
+and existing issues own delivery. This assessment does not establish new game,
+host or performance support.
+
+## Feasibility and intended outcome
+
+Make increasingly automated whole-game recompilation and native execution a
+first-class long-term objective. A user supplies an original ROM; Pinch64 runs
+it through the best qualified combination of interpretation, compilation and
+optional program knowledge. Compatibility must not require a decompilation,
+symbols, manual annotations or a separately maintained native port. Improve
+understanding and execution progressively while preserving the original machine
+experience. Whole-game preparation and standalone native packages remain later
+capabilities, not PC beta requirements.
+
+**Generalized mixed execution is a credible engineering direction. Automatic,
+complete, compiled-only conversion of every ROM, revision and modification is
+not demonstrated by the reviewed projects or by Pinch64.** Existing emulators
+demonstrate dynamic discovery, native translation and fallback; curated ports
+demonstrate extensive preparation and native services. Combining those mechanisms
+under faithful timing, visibility and continuation contracts is the work. No
+single compiler removes the need to implement the N64 correctly.
+
+Incomplete knowledge should reduce optimization, not make otherwise supported
+gameplay fail. A useful platform may always interpret cold, unusual or modified
+code. Compiling that last fraction can cost more startup time, memory, energy
+and maintenance than it saves. Optimize complete workloads and the player
+experience, not an instruction percentage.
+
+Three claims need particular care:
+
+- A game completing through mixed execution is a whole-game compatibility
+  result for its tested revision, modes and host. It does not prove complete
+  code discovery or that all instructions ran natively.
+- Running with runtime compilation disabled can still use an interpreter.
+  It is useful on restricted hosts, but does not mean compiled-only execution.
+- A locally generated standalone package may include the shared machine,
+  renderer and fallback. Packaging is independent of whether every reachable
+  instruction has been compiled.
+
+## Comparative evidence
+
+The following are source/documentation findings, not reproduced performance
+measurements. Pinch64 recommendations are inferences from them. Pinned source
+links identify inspected implementations; dated reports retain their historical
+scope. [Existing ecosystem research](ECOSYSTEM.md) contains earlier comparisons
+and Pinch64 experiments, including rejected optimizations that remain relevant.
+
+| Prior art | Demonstrated mechanism and useful lesson | Limit on transferring the result |
+| --- | --- | --- |
+| [N64Recomp](https://github.com/N64Recomp/N64Recomp/tree/598ce2080004a5672d604dceadbda436045307b7) | Translates identified functions to C, including delay slots, supported jump tables, indirect dispatch and supplied relocation information. [RSP source](https://github.com/N64Recomp/N64Recomp/blob/598ce2080004a5672d604dceadbda436045307b7/RSPRecomp/src/rsp_recomp.cpp) supports configured overlay permutations and continuation. | Function/section/relocation knowledge and compiler patterns constrain preparation. Its README's ELF-only and no-RSP-overlay descriptions lag the inspected implementation; do not turn those descriptions into current capability claims. |
+| [N64ModernRuntime](https://github.com/N64Recomp/N64ModernRuntime/tree/e4342ae030a9d94aa97a81aafd3368ed7daa74df) | Replaces libultra facilities such as threads, queues, timers, VI and RSP task handling; bridges translated code, overlays, ROM access and saves. | Service replacement changes what is executed. Its success for ports does not qualify equivalent N64 hardware effects, scheduler behavior or ordinary-machine snapshots. |
+| [Zelda 64: Recompiled configuration](https://github.com/Zelda64Recomp/Zelda64Recomp/blob/b65c482ed672258eb684ab94a4e8c8aa662615ee/us.rev1.toml) | A practical prepared-game workflow uses a decompressed ROM, symbol file, relocatable sections, stubs and patches. [Audio microcode configuration](https://github.com/Zelda64Recomp/Zelda64Recomp/blob/b65c482ed672258eb684ab94a4e8c8aa662615ee/aspMain.us.rev1.toml) supplies extra indirect targets. | Supplying a ROM to an already prepared port differs from automatically preparing an arbitrary ROM. RCP timeout and other title-specific adjustments cannot silently enter Pinch64's faithful path. |
+| [Gopher64 CPU/cache](https://github.com/gopher64/gopher64/blob/be57a6cc83333660bb93b33a5dd257353e267528/src/device/cache.rs) and [RSP](https://github.com/gopher64/gopher64/blob/be57a6cc83333660bb93b33a5dd257353e267528/src/device/rsp_cpu.rs) | Cached decoded CPU handlers and predecoded/SIMD-backed RSP interpretation offer a smaller portable acceleration route. Guest I-cache words remain distinct from backing RAM. | This implementation is not a CPU/RSP JIT example. Its choices do not overturn Pinch64's measured predecode regressions or establish a speed advantage here. |
+| [Mupen64Plus dynarec design](https://github.com/mupen64plus/mupen64plus-core/blob/master/doc/new_dynarec.mediawiki) | Historical design documents blocks, register allocation, direct/indirect dispatch, bounded cache management, virtual lookup and physical invalidation dependencies. | Historical write-triggered invalidation and ignored guest CACHE behavior are compatibility choices, not an independent instruction-visibility oracle. |
+| [simple64](https://github.com/simple64/simple64) | Combines established Mupen64Plus, paraLLEl-RDP and paraLLEl-RSP components. Fixed internal component choices can retain upstream-friendly boundaries. | The archived project supplies integration lessons, not a new execution technique or a reason to add a public plugin framework. |
+| [ares CPU](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/recompiler.cpp) and [RSP](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/recompiler.cpp) | Shares architectural state, specializes on relevant context, checks instruction visibility and retains precise fallback. RSP reuse includes IMEM, entry and pipeline context. | Those contracts need N64-specific qualification in Pinch64. Deferred state materialization does not authorize batching past a DMA or other memory observer. |
+| [Project64 recompiler](https://github.com/project64/project64/blob/0cb25d1130a5ab4fa0754df2d05ef3a15f8c795c/Source/Project64-core/N64System/Recompiler/Recompiler.cpp) | Virtual/physical lookup variants, code validation, TLB-related invalidation and synchronized CPU comparisons are concrete debugging and lifetime precedents. | Comparing execution implementations can locate divergence but cannot prove that shared assumptions match hardware. Host-specific emitters have a continuing maintenance cost. |
+| [Dolphin cached interpreter](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.h) and [JITIL retirement](https://dolphin-emu.org/blog/2017/06/03/dolphin-progress-report-may-2017/) | Several execution paths can coexist; an IR-based backend was removed when it failed to earn its performance, compatibility and maintenance cost. | PowerPC assumptions do not transfer to R4300 timing or delay slots. More compiler infrastructure is not intrinsically better. |
+| [PPSSPP IR execution](https://www.ppsspp.org/docs/development/developer-tools/) and [2.0 release](https://www.ppsspp.org/news/release-2.0/) | An optimized MIPS IR serves interpretation and native targets; 2.0 retired older JIT implementations. | PSP MIPS, VFPU and OS behavior differ from R4300/RSP and the N64 hardware model. Upstream performance reports are not Pinch64 measurements. |
+| [RPCS3 configuration](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/system_config.h) | Separate PPU/SPU compilation, cache, block-size, verification and accuracy controls illustrate distinct processor qualification. | PS3 executable metadata and Cell concurrency differ. The older wiki's proposed shared LLVM-generator interpreter must not be presented as a verified current implementation. |
+| [QEMU TCG](https://www.qemu.org/docs/master/devel/tcg.html) | Context-keyed blocks, mandatory event exits, direct-link retirement, software MMU helpers and precise fault reconstruction are established DBT mechanisms. | Generic translation supplies no N64 cache, floating-point or RCP timing truth. Copy contracts selectively, not QEMU's machine assumptions. |
+| [FEX AOT IR](https://skmp.dev/blog/fex-aotir/) and [2026 cache work](https://fex-emu.com/FEX-2601/) | Persisting IR and native objects are distinct choices; preparation exchanges time and storage for later compilation savings. | ELF symbols/unwind data provide discovery information an opaque ROM may lack. Historical single-workload results do not predict N64 cost or coverage. |
+
+## Execution techniques and disposition
+
+These techniques are complementary choices. No row is an obligation to implement
+a separate engine. CPU and RSP semantic operations remain distinct.
+
+| Technique | Appropriate use | Recommendation and condition |
+| --- | --- | --- |
+| Reference interpretation | Correctness diagnosis, cold/uncovered instructions, restricted hosts, fallback | Permanent capability; continue independent conformance and ordinary performance work. |
+| Cached or optimized IR interpretation | Reduce decode/dispatch without executable memory | Compare only against a measured decode/dispatch cost. Reuse semantic facts and honor fetch visibility; retain existing negative experiments. |
+| Dynamic recompilation / DBT | Discover actual code and compile under current mapping/mode | Main incremental native route. Broaden useful coverage under existing semantics and exact exits before adding another backend. |
+| Static/AOT recompilation | Prepare justified executable candidates before demand | Useful optional producer of the same guarded translations. Unknown control flow retains generic dispatch. Source/function recovery is not a prerequisite. |
+| Hybrid static/dynamic execution | Combine static candidates, runtime discovery and fallback | Recommended long-term composition; no separate guest state or semantic implementation. |
+| Persistent compiled-code reuse | Avoid repeated compilation across launches | E12 experiment after relevant lifetime qualification; adopt only with worthwhile cold/warm or frame-tail benefit and bounded storage/trust costs. |
+| Tiered compilation | Cheap first execution, deeper optimization of repeatedly costly code | Prototype when a profile shows enough reusable hot work. Keep publication/cancellation safe; no general tier scheduler before a consumer. |
+| Guest profile-guided optimization | Select hot regions, likely paths and preparation order | Profiles guide effort and guarded speculation; they never prove unseen paths impossible. Keep host Rust PGO, already documented in the benchmark guide, a separate measurement. |
+| Blocks | Arbitrary valid entries with cheap discovery and precise dispatch | Natural generalization candidate; check cost against the existing loop path. |
+| Traces and regions | Reduce dispatch/materialization across observed hot paths | Guard assumptions and retain side exits, exceptions and intermediate memory observers. Reconstruct exact partial guest continuation. |
+| Functions / interprocedural optimization | Inline or optimize proved compatible calls and memory effects | Optional knowledge. Guest calls need not be well-nested host calls; interior entries, exceptions and indirect returns remain valid. |
+| Whole-program optimization | Offline optimization when code and effects are sufficiently constrained | Later scoped experiment; large code coverage alone does not prove call targets, aliasing, effects or closed discovery. |
+| RSP recompilation | Accelerate measured scalar/vector microcode costs | Evaluate separately under #32: exact accumulators/flags, DMA, IMEM lifetime, status and CPU/RSP clocks. Unknown/custom microcode keeps generic low-level execution. |
+| Native routine/service replacement | Remove emulated work with independently qualified effects | D30/E17/E18, independent from instruction recompilation. Recognition alone cannot select it; retain the delivered receive-window experiments. |
+| Decompilation-assisted analysis | Improve symbols, control-flow hypotheses, relocation and diagnostics | Optional, revision-scoped evidence. Do not require source recovery or port build systems during normal play. |
+| Copy-and-patch, alternate IR/backend, bounded proof | Resolve demonstrated compiler latency, footprint or transformation uncertainty | Keep D11/D12/D15 experiments conditional; reject a permanent second stack without net benefit. |
+
+### Compiler choice
+
+[Cranelift](https://cranelift.dev/) supports both JIT and AOT; its
+[object module](https://docs.rs/cranelift-object/latest/cranelift_object/struct.ObjectModule.html)
+can emit object files. Retain it as the production starting backend. Improving
+which guest work is eligible, its memory/event helpers and its entry/exit costs
+can matter more than replacing instruction selection. Keep guest operations and
+effects outside CLIF-specific definitions without inventing another general IR.
+
+[LLVM ORC](https://llvm.org/docs/ORCv2.html) and
+[ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) provide credible alternatives
+for lazy compilation and deeper cross-module optimization. Trial them only for
+a measured limitation, using the same region, effects, helpers and guest work.
+Include compilation, guard/materialization cost, binary size, memory, deployment
+and maintenance. A successful optional offline tier need not become the default
+interactive compiler. MLIR is not a prerequisite to using LLVM; add it only if a
+specific representation or transformation earns its cost. No backend change is
+justified by the desire for AOT alone.
+
+## Pinch64 architectural assessment
+
+At the audited revision, the shared `Machine`, executable semantic IR, guest
+cache model and explicit unfinished operations provide strong foundations.
+[The native owner](../crates/pinch64-core/src/reference/native.rs) discovers
+bounded loops after observed backedges, validates live instruction words and
+uses conservative event/data guards. It is an opt-in accelerator, not a general
+whole-program compiler. [The backend](../crates/pinch64-native/src/lib.rs) already
+keeps values in SSA and materializes results at exits. A rewrite justified by
+an assumed per-instruction full-state spill would address the wrong problem.
+
+General program discovery, persisted program knowledge, persisted native code
+and autonomous preparation are not established by this source. Existing
+[authored service experiments](https://github.com/boburning/pinch64/pull/792)
+already exercise bounded receive substitutions and ordinary continuation;
+their whole-machine benefit and broader lifecycle acceptance remain open.
+
+Make three inexpensive directional corrections before implementation hardens:
+
+1. Treat current loop recognizers as scoped implementations, not the required
+   architecture for every future region. Compare one general region with side
+   exits and canonical helpers against existing specialized and ordinary paths.
+   Adopt only if it reduces recurring engineering or improves complete workloads.
+2. Let bounded in-memory preparation proceed once its actual identity,
+   publication and continuation dependencies exist. Persistence is an optional
+   experiment, not a technical prerequisite. Include adopted reuse in later
+   comparisons; do not duplicate its loader/lifetime owner.
+3. Distinguish selecting equivalent execution strategies within the same
+   machine from replacing its runtime. D22's prohibition on automatic runtime
+   switching remains. It does not prohibit qualified interpretation/JIT tiering.
+
+Preserve D31: persisted machine snapshots are currently bound to a core
+build/feature fingerprint. Continuing a compatible snapshot with generated
+artifacts absent is required; arbitrary cross-build or cross-platform snapshot
+portability is not delivered by this strategy.
+
+### Recommended composition and knowledge flow
+
+The [existing execution contract](ARCHITECTURE.md#shared-compiler-and-code-lifetime)
+is the center. Ordinary dispatch, runtime observations and optional static
+analysis produce candidates for one semantic lowering/publication path. The
+execution owner validates candidates, compiles eligible work, enters it under
+live guards and returns exact continuation to the same machine. Hardware, memory
+translation, events and debugging retain their existing owners. CPU and RSP
+can share compiler utilities where useful while retaining different operations.
+
+Start program knowledge with a projection needed by a real diagnostic/compiler
+consumer: content identity, executable span or loaded object, source/provenance,
+observed entry/edge, relevant mapping/visibility dependencies, and its authority
+as hypothesis, observation or validated candidate. Store only what that consumer
+uses. An observed indirect target set remains open. Names and library signatures
+are hints. Independently qualify transformations and service replacements.
+
+Separate portable analysis/profile data, prepared guest representation, and
+host-native artifacts. They have different invalidation and portability needs.
+Add persistence only when repeated work or multiple consumers justify it; no
+metadata server, universal knowledge graph, mandatory trace recorder or public
+compiler ABI is required. Share only provenance-cleared non-executable metadata
+by default. Ordinary play remains offline.
+
+Compilation policy can use supported host capabilities, observed cost/hotness,
+code stability, memory budget and the qualified fidelity envelope. A compiler
+worker consumes immutable inputs and revalidates before publication. Profiles
+cannot authorize missing effects. Failed preparation, cancellation, memory
+pressure or a new target must preserve an available ordinary path. Deep analysis
+and expensive preparation stay opt-in until measured budgets justify automation.
+
+## Technical challenges and research exits
+
+| Challenge | Credible approach and evidence needed |
+| --- | --- |
+| Indirect flow and function discovery | Permit entry at any valid guest PC. Use observed/static targets for guarded optimization, with generic dispatch for unseen targets and interior entries. Exercise nonstandard returns and a deliberately withheld target. |
+| Compressed/relocated overlays | Identify the executable bytes after loading/transformation, their relocation context and loaded lifetime. Reuse one virtual address with different bytes; static ROM offsets alone cannot authorize entry. |
+| Self-modifying code, aliases and caches | Validate the modeled instruction-fetch view, translation/mode and physical dependencies. Test stale I-cache versus changed RAM, cache maintenance, DMA and aliases separately. Do not equate a RAM write with immediate guest instruction visibility. |
+| Invalidation and concurrency | Retire stale direct links and in-flight references; cancel or reject obsolete worker results after reset/restore/content change. Keep publication atomic under the existing code owner. |
+| Exceptions, interrupts and delay slots | Preserve faulting PC, Cause/BD/EPC, partial effects, annulment and exact exposed stop. A hot path must not cross an unmodeled observer because interrupts happen to be masked. |
+| Floating point | Reuse qualified R4300 rounding, NaN, FCSR/exception and register-mode behavior. Host fast-math and reassociation are not default substitutes. Check independent corner cases and relevant intermediate effects. |
+| CPU/RSP/RCP synchronization | Account for active DMA and CPU-clocked RSP observations during memory stalls. Compare first divergence and ordering, not just end-state hashes. No universal event quantum is assumed. |
+| Custom microcode | Execute generic low-level RSP semantics; use IMEM bytes, entry/pipeline context and DMA visibility for optimized reuse. Recognition may improve execution but cannot become a compatibility prerequisite. |
+| Revisions, hacks, cheats and mods | Distinguish original and effective content, transformation provenance and live changed code. Revalidate dependent knowledge/artifacts; new code retains ordinary execution. Enhancements remain explicitly selected behavior. |
+| Cross-strategy continuation and saves | Restore compatible canonical state with artifacts/substitutions disabled. Never serialize host code pointers or host stacks. Separate ordinary cartridge-save exchange from snapshot compatibility and separate-runtime features. |
+| Trusted/reproducible artifacts | Use the trusted local compiler, complete publication and target/compiler/helper/contract identity. Record source inputs and flags; test deterministic regeneration where supported. A matching hash does not authorize externally supplied native code. |
+| Host portability and restricted JIT | Qualify ABI, executable memory, instruction-cache synchronization and denial/failure on each host. AOT plus interpretation is a candidate without runtime generation. Platform signing/loading/distribution restrictions still apply; a local executable is not automatically installable everywhere. |
+
+[Wasmtime's native module safety contract](https://docs.wasmtime.dev/api/wasmtime/struct.Module.html#method.deserialize)
+is a useful precedent: compiled artifacts require a trusted producer, not merely
+valid formatting. Pinch64 should prefer sharing validated descriptions and local
+recompilation over importing executable bytes. Cache rejection must not alter
+original media, saves, preferences or compatible canonical state.
+
+## Capability levels
+
+These describe scoped evidence, not a universal percentage or a mandatory linear
+release ladder. Record CPU and RSP separately, along with title/revision, workload,
+host/backend and fidelity scope. Higher optimization is optional; a complete game
+can remain best served by mixed execution.
+
+| Level | Capability claim | Required distinction |
+| --- | --- | --- |
+| G0 | Unprepared original-image execution | Launch and run the declared supported workload without source, symbols or a prepared map. Explicit unsupported hardware remains visible. |
+| G1 | Qualified mixed native execution | Positive retired guest work in generated code; unchanged independently supported observations and ordinary continuation. Report all ordinary work and tested game extent. |
+| G2 | Reusable understanding or compilation | Demonstrate useful validated knowledge/preparation or actual artifact reuse, stale-input rejection and absent-artifact continuation. Name which capability is present; metadata reuse is not native artifact reuse. |
+| G3 | Generalized adaptive optimization | A frozen implementation improves a withheld engine/workload without new per-title code; bound startup, stutter, resources and manual preparation. Qualified game completion remains a separate compatibility record. |
+| G4 | Execution without runtime compilation | Disable the runtime compiler and exercise declared content, including unknown/modified-code behavior. State whether interpretation remains; measure its costs on the claimed host. |
+| G5 | Closed compiled execution for declared content | Supply an explicit discovery/closure argument and assumptions covering reachable dynamic code and control flow, with enforced admission limits. A long playthrough or 100% observed native retirements alone is insufficient. |
+
+Standalone packaging is an independent later M6-02 capability, using M5-05's
+provenance/reproduction and application services. State whether its payload
+includes interpretation, prepared artifacts, game-derived bytes or a distinct
+runtime. Keep owner-provided ROMs/assets and copyrighted generated output private;
+review incorporated licenses and distribution requirements before publishing any
+package. No automatic distribution or per-game port factory is authorized here.
+
+## Validation corpus
+
+Use the existing [compatibility inventory](compatibility.json),
+[authored benchmark cartridges](../tools/bench/README.md),
+[nemu64-test baseline](../conformance/nemu64-test/README.md), independent hardware
+observations cited in Architecture, and [shared execution cases](TESTING.md#shared-execution-and-native-qualification).
+Do not create a second compatibility database or a new recurring CI game matrix.
+The obsolete n64-systemtest repository points to nemu64-test, which Pinch64
+already uses. Retain its exact pinned inputs, enabled groups, failures and skips;
+test-suite membership does not prove every expectation has hardware confirmation.
+
+| Cohort | Purpose and initial selection |
+| --- | --- |
+| Controlled authored guests | Known literal arithmetic, FPU and event results; unseen indirect targets; reused overlays; changed code/cache views; mode/TLB changes; CPU/RSP synchronization; engine changes and restore without native artifacts. Extend existing fixtures only for a missing consumer boundary. |
+| Hardware-grounded conformance | CPU/COP0/COP1, delay slots, caches/TLB, timing and RSP vectors/flags. Keep independently grounded expected results distinct from emulator comparisons and preserve blocked/failing tests. |
+| Public homebrew | Existing compute/mapped/tone/idle images and pinned libdragon audio/RSPQ/RDPQ work; existing runnable homebrew such as VoidStrider64 and Free64Doom where provenance permits. Compare fixed work and declared input sequences. |
+| Owner-supplied commercial candidates | Super Mario 64 and Mario Kart 64 for initial reusable engine/graphics/audio workloads; Ocarina of Time and Majora's Mask for a related-engine/overlay cohort; GoldenEye 007 and Banjo-Kazooie as different engine/runtime patterns; selected Factor 5 titles as a custom-microcode challenge. Verify each revision's actual mechanisms before claiming diversity. |
+| Revision and modification controls | A second region/revision and an authored patch changing code/indirect flow. Stale symbols, near-match signatures and wrong artifacts must fail validation while the supported ordinary path continues. |
+
+The commercial list is a selection plan, not evidence of supplied ROMs, complete
+playability or permission to redistribute. Select the next workload by a missing
+mechanism; a related Zelda pair is not by itself proof of independent engine
+transfer. Hold out at least the mechanism needed to test the actual generality
+claim, freeze implementation first, and report additional manual work. Use
+owner-provided progress/checkpoints only in isolated local profiles with exact
+revision and scenario identity. Record public reproducible aggregates without
+publishing ROM bytes, proprietary recovered code, personal saves or raw traces.
+
+## Decisions, unresolved questions and next result
+
+**Retain:** one machine, reference execution, distinct CPU/RSP semantics,
+Cranelift as the initial backend, the existing renderer and exact continuation.
+**Develop incrementally:** honest execution evidence, generalizable hot regions,
+minimal useful knowledge, bounded preparation and separately justified persistence.
+**Research conditionally:** tiering, RSP compilation, interprocedural optimization,
+LLVM, native services and restricted-JIT preparation. **Defer product claims:**
+compiled-only closure and standalone native packages.
+
+Reject mandatory decompilations/symbols, compiling every ROM byte as code,
+profiles treated as complete control flow, library-name substitution, per-title
+timing bypasses in faithful execution, untrusted native-cache import, unbounded
+background preparation and a second compiler adopted without measured value.
+Reconsider a deferred technique only when its measured premise changes.
+
+Independent technical challenges identified the native path's limited scope,
+the preparation/persistence dependency, missing RSP coverage, and D31's actual
+snapshot compatibility boundary. Those findings shape this progression. The
+immediate implementation extends the existing benchmark comparator to retain
+validated execution measurements separately from exact guest observations.
+It changes measurement capability, not emulator speed or game support.
+
+Next research should answer a concrete question: can one reusable region or
+program-knowledge consumer improve an already runnable workload, then a withheld
+one, at acceptable total cost? The [existing delivery owners](IMPLEMENTATION_PLAN.md#generalized-whole-game-progression)
+retain these experiments and their remaining prerequisites. Complete discovery,
+generalized service equivalence, restricted-platform loading and whole-library
+performance remain unresolved; this initiative does not claim to have solved them.

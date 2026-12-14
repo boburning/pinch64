@@ -313,7 +313,8 @@ impl SaveHistory {
 
     /// Replace profile progress while retaining the supplied, previously confirmed
     /// raw bytes. The caller owns the profile and checks the destination under its
-    /// publication lock. Pass None when there is no prior file to preserve.
+    /// publication lock. Supply confirmed bytes even if the active file has
+    /// disappeared. Pass None for a first save with no prior file.
     pub fn write(
         &mut self,
         path: &Path,
@@ -332,7 +333,7 @@ impl SaveHistory {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        let previous = previous.filter(|old| *old != bytes && permissions.is_some());
+        let previous = previous.filter(|old| *old != bytes);
         let mut retained = None;
         let result = publish_state_file(path, bytes, permissions, |stage| {
             // Stage first. A full disk or failed flush must leave both the active
@@ -522,6 +523,34 @@ fn publish_state_file(
     Ok(())
 }
 
+/// Open a live diagnostic stream after checking output paths. A new stream
+/// replaces only the requested name, leaving other hard links intact. As with
+/// File::create, readers may see an empty file or a prefix during the run.
+pub fn create_output_stream(path: &Path) -> io::Result<File> {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        opened => return opened,
+    }
+    // Follow a file symlink and require write access even when the parent
+    // directory permits replacement. Never truncate the original inode.
+    let target = fs::canonicalize(path)?;
+    let permissions = OpenOptions::new()
+        .write(true)
+        .open(&target)?
+        .metadata()?
+        .permissions();
+    let (stage, file) = create_staging_file(&target)?;
+    if let Err(error) = file
+        .set_permissions(permissions)
+        .and_then(|()| fs::rename(&stage, &target))
+    {
+        drop(file);
+        let _ = fs::remove_file(stage);
+        return Err(error);
+    }
+    Ok(file)
+}
+
 fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut options = OpenOptions::new();
@@ -530,7 +559,9 @@ fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
 
     let partial = path.with_added_extension("partial");
-    let collision = match options.open(&partial) {
+    let first_error = match options.open(&partial) {
+        // The destination can fit even when its added suffix does not.
+        Err(e) if e.kind() == io::ErrorKind::InvalidFilename => e,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !partial.is_dir() => e,
         opened => return opened.map(|file| (partial, file)),
     };
@@ -545,7 +576,7 @@ fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
             opened => return opened.map(|file| (alternative, file)),
         }
     }
-    Err(collision)
+    Err(first_error)
 }
 
 #[cfg(test)]
@@ -726,6 +757,49 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"first");
         assert_eq!(fs::read(&stage).unwrap(), b"interrupted");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn staging_can_replace_a_file_whose_name_has_no_room_for_a_suffix() {
+        let dir = std::env::temp_dir().join(format!("pinch64-long-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("x".repeat(248));
+        fs::write(&path, b"old").unwrap();
+        create_output_stream(&path)
+            .unwrap()
+            .write_all(b"new")
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        write_state(&path, b"complete").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_stream_follows_a_symlink_without_truncating_archived_links() {
+        let dir = std::env::temp_dir().join(format!("pinch64-stream-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let target = dir.join("pcm");
+        let archive = dir.join("previous");
+        let link = dir.join("link");
+        fs::write(&target, b"old").unwrap();
+        fs::hard_link(&target, &archive).unwrap();
+        std::os::unix::fs::symlink("pcm", &link).unwrap();
+        let blocked = target.with_added_extension("partial");
+        fs::create_dir(&blocked).unwrap();
+        assert!(create_output_stream(&link).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        fs::remove_dir(blocked).unwrap();
+
+        let mut stream = create_output_stream(&link).unwrap();
+        stream.write_all(b"new").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(fs::read(&archive).unwrap(), b"old");
         fs::remove_dir_all(dir).unwrap();
     }
 

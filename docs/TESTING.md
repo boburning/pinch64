@@ -338,6 +338,91 @@ next-event exits, unfinished transfers and restored continuation on the covered
 reference/IR/native paths. Retain the declared semantics of historical diagnostic
 fixtures and identify the scope of newer evidence.
 
+For CPU timing in SP local memory, run
+`cargo test --locked -p pinch64-core --features native-cpu --lib boot::tests::sp_clocks`.
+Compare both banks with warmed instruction lines for the load tests.
+Keep the prefill loop off the tested instruction-cache indices. Check
+the 128-opcode fetch difference, dependent and spaced load differences,
+an event before dependent use, and a DMA beat between reads. Rerun
+the cold IPL3 stops below when changing local memory timing.
+
+For DPC word reads run
+`cargo test --locked -p pinch64-core --lib dpc_reads` and
+`cargo test --locked -p pinch64-core --test dpc_counters --test dp_registers`.
+Compare the [dependent CURRENT and register-copy windows](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L3036-L3062)
+with both instruction lines warm. Vary the entry phase and check the
+shorter dependent OR window separately. Across a mid-stall restore,
+verify that the first CLOCK value survives and the next read samples
+later guest time. A polling loop can overshoot a Count target by
+up to one iteration. Compare its actual sample times when investigating
+the CPU-to-RDP ratio in nemu64-test.
+
+For instruction fetch timing run
+`cargo test --locked -p pinch64-core --lib -- demand instruction_index_invalidate explicit_instruction_cache_fill`.
+Check both opening Count phases and all eight target words against
+the [warm and cold call windows](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L440-L477).
+Keep the return delay slot resident even when it crosses a line.
+Check a sequential miss with an owed branch slot across restore and
+compare 511-index sweeps including and excluding the executing line.
+Keep explicit Fill I as a separate slope control.
+
+For clean data refills run
+`cargo test --locked -p pinch64-core --features native-cpu --lib -- refill native_stores_displace`.
+Compare the warm and cold 128-line totals against the [console bounds](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/access-state-data.json#L368-L533).
+Vary instruction placement, line order, clean victims and first use.
+For SW, SD, SWC1 and SDC1, check every written lane and the rest of
+each allocated line, including unchanged RDRAM before writeback.
+Compare [isolated SB followed by a hot LW](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L367-L377)
+with and without a gap. Exercise a restore between allocation and
+a load of a different line on the same page.
+Check bank independence, competing transfers, a long-gap continuation
+from bytes and refusal before retirement. The isolated Load Miss
+cases in nemu64-test separately exercise 8 KiB conflicts with VI on
+and off. The nominal model does not qualify refresh-induced tails.
+
+The same filter covers dirty refills. Compare both directions of the
+[bank placement test](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L5-L28)
+at one, eight and 64 lines. Verify the A/B comparison with only the
+victim bank changed. Check the third-page load at 26 and 34 Count
+issue separations, the old and new pages after a long gap, and restore
+during service with a newer marker in backing RAM. Run the `remapped_victim`
+filter too for the fallback path.
+
+For indexed writeback admission run
+`cargo test --locked -p pinch64-core --lib -- index_writeback`.
+Compare matching Count phases of the [trailing dirty populations](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L150-L168)
+with a clean sixteen-index control, keeping the final CACHE at the
+same address. Check the separate 512-index loop with leading and
+spaced dirty lines. Stop before and at the next issue, restore in the
+middle of a burst and verify that a completed write is never repeated.
+
+For uncached words run
+`cargo test --locked -p pinch64-core --features native-cpu --lib -- refill store_buffer`.
+Hold an uncached word address fixed and prime the same page, the
+preceding page or another bank before a register-only delay. Compare
+the dependent Count bracket with the [uncached dwell probe](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/memory.md#L1096-L1109).
+Also check a cached successor, an event and restore inside a page
+change, and a word read after a store slot frees but service continues.
+
+For VI effects run
+`cargo test --locked -p pinch64-core --features native-cpu --lib -- vi_reads cached_poll`.
+Compare the [closed horizontal window](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1068-L1110)
+with passing and empty vertical windows in both banks. Check the first
+and next dependent word separately. Cross a bank during a line, stop
+on either side of the request, and restore after an RDP submission on
+the same tick. Compare cached polls and generated arithmetic and store
+loops with ordinary execution across requests. Run both cached and
+uncached VI timing groups in
+nemu64-test. The measured [paced bursts](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1250-L1283)
+remain an independent limit on claims of contention accuracy.
+
+For the data cache busy interlock run
+`cargo test --locked -p pinch64-core --features native-cpu --lib -- store_busy native_slot_store native_adjacent_store native_halfword_copy native_indexed_stream`.
+Keep one NOP between operations in the spaced control and the same
+instruction count in the adjacent arm. Check successful and failed
+conditional stores, the branch target, a stop between allocation
+and the next access, and the last generated iteration at both exits.
+
 M3-02 can start a bounded real-native experiment on qualified semantics while
 these checks advance. Host pacing in M4-04 consumes the declared guest-time
 contract; faster host execution or a chosen presentation rate cannot qualify
@@ -573,10 +658,62 @@ With `--render`, paraLLEl-RDP renders guest RDP work and scans out each field
 on the first usable Vulkan device. The report then names that device and
 gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
 (`rgb_sha256`). `--scanout` writes the last scanned-out field as a binary PPM
-whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
+whose pixel bytes are exactly those digest bytes. Use a writable directory
+and a writable destination if it exists. A failed write before replacement
+keeps the previous capture. Replacement follows an existing symlink and
+leaves other hard links on the prior frame. On Unix, new captures use mode
+0600 subject to umask. Replacement copies ordinary permission bits but
+does not guarantee ownership or ACL preservation. A directory sync error
+fails the command even if the new frame is already visible.
+
+`--memory PHYSICAL:LENGTH`
 (repeatable) adds the SHA-256 of a guest physical range after the last
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
+
+For a scripted gameplay objective with a known RAM witness, add
+`--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
+specified counter occupies four big-endian bytes at physical `0xc00`, wait
+for value 1 with:
+
+```sh
+pinch64 cartridge run --fields 600 --input play.script --save start.sav \
+  --until-memory 0xc00:00000001 --format json IMAGE.z64
+```
+
+The address uses the same decimal or `0x` notation as `--memory`. `HEX` is
+1–64 literal bytes in memory order, with no `0x` prefix. This bound keeps the
+optional comparison and report small; it is not a guest-memory limit.
+The comparison uses the same device-visible RDRAM view, without a guest
+load or advancing time. It happens **after each request**, including a
+`no_field` request, and can miss a transient marker between boundaries.
+It does not stop at an exact instruction, qualify a game-produced frame,
+or replace evidence that the selected marker represents meaningful progress.
+
+The optional `memory_objective` JSON member reports the `physical` address,
+`expected` and `actual` lowercase hex bytes (`actual: null` if unobservable), `matched`,
+`after_request` (counted from 1) and `ticks`. Its `status` is `matched`,
+`budget_exhausted`, `halted` or `unobservable`. Only `matched` can succeed,
+subject to the existing output checks. A halt fails even if the bytes also
+match. The `--fields` value is the maximum request budget; the report still
+contains the actual requests performed. The command refuses simultaneous
+`--until-output` and `--until-memory` rather than choosing an implicit AND/OR
+condition. Input scripts must cover the full requested budget, as before.
+Text mode prints the same object after `Memory objective`.
+
+The authored SRAM counter regression exercises this through the production
+command: erased SRAM counts to 0, a diagnostic export boots a second scripted
+session, and that session counts to 1. The wrong-marker control exhausts its
+budget and fails. Reproduce it without a renderer or private content:
+
+```sh
+cargo --config profile.test.opt-level=1 test --locked -p pinch64-headless \
+  --test cartridge_run memory_
+```
+
+That proves the scoped guest progression and diagnostic cold chain. An
+export does not establish the ordinary player's save durability; continue
+to inspect `save.busy` and use the owning persistence workflow for that claim.
 
 To locate the first request that differs from a desktop recording, add
 `--replay-trace` to the matching headless replay. Use the same cartridge,
@@ -684,10 +821,12 @@ does not establish that the game issued every intended write.
 
 The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
+an unmatched or unobservable `--until-memory` objective,
+an unmet `--require-native-retirement` check,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
-a `--scanout` file that was not written, because no field was scanned out
-or the write failed (`scanout_written` is `false`), a requested `--pak-out`
+an unconfirmed `--scanout` export because there was no scanout or a write
+or sync failed (`scanout_written` is `false`), a requested `--pak-out`
 with `written` set to `false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
 (`save_written` is `false`); the reason is also written to stderr.
@@ -749,6 +888,39 @@ them applied) with `--sd-card`. Opt-in native runs include the
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
+
+To investigate silence, run `pinch64 cartridge run --ai-activity --fields 600
+--format json ROM.z64`. Each request gains an `ai_activity` object (also
+shown on the text field line). `submitted_buffers` counts accepted AI_LEN
+writes, including empty entries. `submitted_frames` counts their stereo
+frames. Writes ignored by a full FIFO contribute neither.
+
+At submission, the four `sp_*` counters compare the latest SP DMA write
+to each backing word with the word at AI_LEN. For example,
+`sp_nonzero_to_silent` counts nonzero SP output that is already zero at
+submission. Only writes since the last accepted submission of that word
+or the start of observation count. A restore forgets old markers. Draining
+a report keeps them. The sum can be less than `submitted_frames` when
+there is no matching write. Tracking uses one optional bit value per
+backing word (up to 2 MiB for 8 MiB of RDRAM), without retaining PCM.
+
+This is an address overlap. Boot clearing can supply an old zero, other
+writers can intervene, and equal activity need not mean identical samples.
+Look for repeated overlap in the active interval before investigating an
+RSP mixer. The counters cannot identify a task or prove which writer
+supplied the final data.
+
+Each frame sampled by AI increments one counter. `silent_to_silent`,
+`silent_to_nonzero`, `nonzero_to_silent` and `nonzero_to_nonzero` compare
+backing RDRAM at submission with the device read at playback. Silent means
+both channels are zero. A transition can reflect later writes or a change
+in what the device reads. `unpaired_silent` and `unpaired_nonzero` cover
+frames without a mapped submission observation, including buffers pending
+at enable or restore. Queued frames keep their observations across requests.
+A request with no samples can still submit work, and a buffer submitted
+earlier can play without a new submission. The six sample counters sum to
+the request's audio frame count when capture is complete. They precede
+host resampling and cannot establish audibility or identify the writer.
 
 For homebrew that declares 4 or 16 Kbit EEPROM and assumes back-to-back
 writes, `pinch64 cartridge run --buffered-eeprom` commits an accepted block
@@ -928,6 +1100,55 @@ risk, such as a changed instruction, deadline inside the region or incompatible
 artifact. Record the execution-contract version; retire affected assumptions and
 derived artifacts when the timing or visibility model changes.
 
+### Whole-game execution qualification
+
+Use the [G0–G5 capability definitions](EXECUTION_STRATEGY.md#capability-levels)
+and [validation corpus](EXECUTION_STRATEGY.md#validation-corpus) for D29's
+long-term objective. Qualify each strategy and meaningful combination at its
+actual machine, host and workload boundary. These add no beta gate or automatic
+recurring matrix. Record exact original/effective content, core/contract version,
+compiler/flags, executable digest, host and relevant renderer/settings. A source
+build, native entry or high coverage percentage is not whole-game acceptance.
+
+| Dimension | Required evidence for a claim that depends on it |
+| --- | --- |
+| CPU coverage | Successfully retired guest work attributed to generated and ordinary execution, with the measurement interval and denominator. Zero-retirement native entries add no coverage. Current `reference_retired` includes optimized ordinary work, not just interpreter calls. |
+| RSP coverage | Separate retired/issued-work definition, scalar/vector scope, IMEM identities and actual accelerated work. CPU statistics establish none of these. Unavailable measurements remain unavailable, never an inferred zero or CPU-derived percentage. |
+| Fallback and helpers | Preserve admission/refusal reasons and frequency; measure attributed cost separately when making a bottleneck claim. Current native refusal counters do not partition ordinary retirements or measure fallback time. Identify helper work when the implementation can attribute it. |
+| Guest and hardware effects | Exact applicable state, memory, audio/video, save, exception and event observations, including meaningful intermediate boundaries. Use independent hardware/specification/authored expectations; common semantic lowering alone can reproduce the same defect in every engine. |
+| Determinism and transitions | Repeat declared scenarios and switch at supported stops/events, delay-slot/exception boundaries and compatible restores. Restore with generated artifacts and substitutions disabled. Reject stale worker results and direct links; do not imply cross-build state compatibility beyond D31. |
+| Compilation and startup | Separate analysis, demand compilation, optional preparation, loading/validation and waiting. Measure time to usable output and first-use stalls. Name process-cold, knowledge-cache and native-artifact-cache state; a new process alone does not prove all caches cold. |
+| Sustained performance and fast-forward | Compare equivalent guest work and nominal guest-time progress with paced/unpaced mode explicit. Record steady throughput and available headroom separately from VI/game/presented frame rates. Short headless runs do not establish complete-game speed. |
+| Player costs | Frame-time tails, audio continuity, latency and foreground contention under the applicable M4/M5 budgets. Measure CPU, peak/steady memory, artifact size and storage bounds; report power/energy only with an available identified measurement method. |
+| Portability | Scope actual native execution, ABI/code publication, denied executable memory and cache synchronization by OS/architecture. A cross-build does not qualify the host. No-JIT claims must exercise the compiler-disabled path and applicable platform loading rules. |
+| Generality | Freeze a shared implementation before a withheld engine/mechanism, test variants and changed code, and record additional manual work. A related-engine pair is useful transfer evidence but does not establish library-wide automation. |
+
+For comparative execution, the [benchmark runner](../tools/bench/README.md#compare-cpu-execution-strategies)
+preserves exact guest observations while retaining validated per-run engine
+measurements separately. Its CPU native fraction is
+`native_retired / (native_retired + reference_retired)` when available and nonzero
+in the denominator. An absent report or zero denominator is unavailable. Keep
+raw counters paired with wall samples. Native/ordinary attribution may differ,
+but their total must agree across all available native samples for the same
+guest work. Compile timing or admission-counter differences cannot substitute
+for or erase a guest mismatch. Unknown execution schemas must be
+reviewed before being excluded from comparison. The current cartridge report
+does not provide independent total-CPU-retirement or RSP attribution, and the
+benchmark does not fabricate them.
+
+G4 requires runtime compilation actually disabled, with the missing-code policy
+exercised. It may retain interpretation. G5 additionally needs an explicit
+reachable-code/transform/indirect-flow closure argument for admitted content and
+enforced assumptions; finite traces, a completed campaign or 100% observed native
+coverage are insufficient. Native routine/service substitution has separate D30
+effects and continuation acceptance even when all CPU instructions are compiled.
+
+Declare the useful improvement and acceptable costs before adopting an optional
+technique. Compare the best qualified ordinary implementation, include failed
+controls and regressions, and retain an adopt/narrow/defer/reject result. Do not
+set an arbitrary universal native-coverage target or silently raise existing
+player budgets to make a proposed backend pass.
+
 ### Bounded generated native comparison
 
 M3-02/#2 and M5-01/#38 evaluate one already-supported native-region family using
@@ -978,6 +1199,58 @@ retirement counts, delayed branch continuation, timer exception state, changed
 instructions, active SP DMA, CPU-clocked RSP effects and continuation after
 restore with ordinary execution.
 
+When a whole loop cannot compile, the native engine can still execute
+eight or more consecutive integer register writes before a load. Check
+that one entry increments `side_exits` and `native_retired` without a
+completed iteration or generated memory access. Compare register values,
+guest time and the PC at the load with ordinary stepping. A fault there
+must use the load's address and PC. An interior stop must prevent the
+entry. The existing budget, event and instruction checks still cover the
+whole loop.
+
+For a caller longer than 32 instructions starting with a signed word load,
+the engine can inspect just the first 16 resident instructions. The full
+caller still determines the budget and stop checks. Verify that a hit
+retires one read and the following register writes up to the next load,
+including the interlock for an immediate consumer. The remaining caller
+instructions can be absent from the I-cache. A cold first word must leave
+the guest untouched until ordinary execution performs the fill.
+
+For an indexed loop combining two masked coordinates, a failed lookup
+can still retire the six register writes up to the first byte load.
+Expect both a data guard and a side exit. Check that the failed row has
+no generated memory accesses, even on a miss later in the chain. If a
+previous row completed, count its reads and store once and compare the
+store wait and next load PC against ordinary execution.
+
+The reference and mixed engines share a skip for long cached polls.
+Compare them with integer IR and single-retirement reference requests.
+Check that a warm cached LW loop with a call and overlapping stack writes
+restores the complete register and
+D-cache state, including dirty bits. Compare its retirement count, load and
+store interlocks, guest time and state against ordinary stepping near a
+budget or event. A changing value, a miss or a stop PC must still reach the
+ordinary path. In mixed execution the skip counts toward `reference_retired`. The
+oversized caller remains unsupported by the code generator.
+
+For short reference loops with an uncached halfword store at the backedge, run
+`cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with
+single-instruction integer IR execution, including the cached load interlocks,
+the last store's outstanding wait and a dirty cached alias of the destination.
+For LHU, check zero extension from a halfword offset and leave odd addresses
+to normal exception handling.
+A missed lookup leaves the entire new iteration to ordinary stepping.
+Reuse a decoded body only within one request. At the same PC, change
+a load consumer and verify both the result and its interlock change.
+An unsupported replacement must leave the guest untouched.
+Check a stop before a delay-slot store and preserve the branch's pending slot.
+When SH immediately precedes the branch, check that a following ADDIU slot
+cannot change the store operands or branch decision. Saturate the write buffer
+and stop inside an admission wait. The store should have retired, with the
+branch still to execute.
+These loops write RDRAM, so they must honor the next device deadline even
+when a read-only idle loop can pass it.
+
 The native diagnostic discovers short loops that already took a backward edge.
 Register-only loops can leave through a forward, non-link, non-likely branch
 with its delay slot committed and its exact prefix retired. A loop with a
@@ -1013,17 +1286,31 @@ pointer by the store width in the branch slot. A four-byte ADDI is safe
 only under the same destination guard, including on the final iteration.
 An unrolled word fill can also store the same value at consecutive
 four-byte offsets starting at zero, then advance the pointer by the full
-span before the branch with an inert slot. Charge each store separately.
+span before the branch with an inert slot. Admit each store at its
+own issue clock, including the wait for any preceding store. Check a
+sequence that fits the four slots and a burst that exceeds them.
 A halfword fill can advance the pointer by two with ADDIU before a
 likely backedge and store an invariant halfword at the new address in the
 slot. A fallthrough retires the increment and branch but annuls the store.
 A budget ending on a taken slot must retain its pending memory stall.
+
+An ordinary backedge can instead follow an invariant SH and ADDIU by
+two. In this form an earlier ordinary branch exits outside the loop,
+including to a lower address. Both slots and the prefix use only
+register writes and leave the store value and pointer unchanged.
+Check that an early exit executes its slot but issues no store or
+increment for that iteration. Compare complete iterations against the
+reference at the original store issue clocks, including a full buffer.
+A completed backward side exit can identify an enclosing loop. The dispatcher
+rechecks stops, events and instruction visibility before entering it.
+
 Leave any iteration that straddles a page or deadline to ordinary execution.
 Generated code computes the register effects and iteration count. The native runner writes the completed prefix, including
 hidden bits, within one page. Headless counts these stores in `native_retired`
 and reports them by width in `halfword_writes`, `word_writes` and `doubleword_writes`.
 Stall ticks advance guest time without adding retirements. Check a
-boundary inside a store stall against ordinary execution.
+boundary inside a store stall against ordinary execution. Restore with
+the store already visible and confirm that a later write survives.
 
 For a D-cache Hit Invalidate or Hit Writeback Invalidate loop with a
 four-byte ADDIU pointer step, ordinary backedge and NOP slot, check
@@ -1031,6 +1318,15 @@ that native execution retires four instructions per miss. It stops at
 the first matching line or the end of the aligned cached KSEG0 page.
 Compare a dirty hit against ordinary execution through the stall and
 restart. Only the writeback form should change RDRAM.
+
+Also test a line-aligned walk that increments a separate cursor by
+16 before CACHE and copies it to the base in the ordinary branch slot.
+Require equal pointers on entry and stop within the current 4 KiB page.
+A writeback hit must return to ordinary execution before the increment.
+For Hit Invalidate D, check that every completed iteration discards a
+matching line without publishing dirty data. Limit the budget just
+before a dirty hit and let a second run fall through on that hit with
+budget left. Check both pointers, the next PC, cache contents and RDRAM.
 
 For a forward byte copy with an unsigned byte load, advancing source,
 byte store, register update and ordinary backedge advancing the destination
@@ -1053,9 +1349,11 @@ guard computes the row, product and selected address from live inputs.
 Generated code commits the register results, common updates, store value
 and branch decision. Count one halfword write on either path. Check that
 a needed miss, fault or intervening deadline leaves the entire iteration
-to ordinary execution. For a KSEG1 destination add 38 cartridge clocks
-on either path. Verify the halfword and hidden bits in RDRAM and check
-that a dirty cached alias retains its original bytes. Revalidate the inputs
+to ordinary execution. For a KSEG1 destination, time the store at its
+position on the selected path. Verify the free-slot case and several
+skipped rows with a full buffer. Verify the halfword and hidden bits in
+RDRAM and check that a dirty cached alias retains its original bytes.
+Revalidate the inputs
 and destination on every backedge. Check one generated entry per committed
 iteration and leave the first miss at the loop head.
 
@@ -1067,9 +1365,37 @@ and records one byte read and one word read. When a masked coordinate
 selects another byte first, expect two byte reads and one word read.
 The one- and two-coordinate fixtures retire 13 and 17 instructions
 respectively. Check that the second masked value survives the word load
-and both coordinate updates retire. Check the pending delay slot on
-both branch outcomes. The store executes outside generated code, including
-its cache stalls or a fault attributed to the branch.
+and both coordinate updates retire.
+
+For a halfword store to aligned, answered KSEG1 RDRAM, count one more
+retirement and one halfword write per completed slot. Check the address
+after the updates, the low halfword in big-endian order, hidden bits and
+the unchanged cached alias. Recheck the lookup on each iteration. Verify
+that a full store buffer delays the next iteration and that the last wait
+remains pending on exit. Bound the batch by retirement and event limits.
+For every other destination or store width, check the pending delay slot
+on both branch outcomes. Ordinary execution must still account for cache
+stalls or a fault attributed to the branch.
+
+For a signed word scan, require LW at the original aligned cached KSEG0
+cursor, register operations that preserve it, and ADDIU by four in the
+ordinary backedge slot. Check the slot on both outcomes. A negative word
+in a dirty line must terminate the signed search even when backing RAM
+still holds a positive word. Count one word read per generated iteration.
+Stop at the current line even if the next line hits. Compare time, state
+and pending slot with reference and IR across an event before the final
+increment. A misaligned cursor must reach the ordinary load fault.
+
+For an unsigned halfword scan with a leading branch-likely and ordinary
+backedge, check that only a completed iteration reads a halfword. Require a
+single ADDIU by two before LHU and no other change to the source pointer.
+The first address uses the sign-extended word result. End the batch at the
+last aligned halfword in the live cached KSEG0 source line. On a forward
+exit, retire the forward slot but skip the load. On a taken head, replay
+the branch and its slot through ordinary execution, including any fault.
+Count the annul clock only on the continuing head path. Check the ordinary
+backedge slot on both outcomes and compare the register, time and cache
+state against reference and integer IR.
 
 For a signed halfword copy, check aligned cached KSEG0 lines on both
 pointers. After LH and two scalar updates, both pointers advance by two.
@@ -1107,6 +1433,14 @@ field, memory, audio and machine reports and check the native attribution.
 Each adapter owns the selected engine across field requests, and snapshots
 contain guest state. The SDL diagnostic defaults to reference execution.
 Libretro uses the reference engine.
+
+For a headless qualification run, use `cartridge run --engine native
+--require-native-retirement` with the usual image and field count. This adds
+a completion check across the run. At least one generated entry must retire
+guest work, including a prefix before a side exit. Compilation and immediate
+exits alone fail with status 1 and keep the report. Other requirements still
+apply. A pass permits ordinary fallback and establishes no minimum coverage
+fraction or speed. Omit the flag to measure fallback-only workloads.
 
 To exercise real renderer output and generated CPU work in the same session,
 initialize the pinned renderer and run the directed headless fixture on a
@@ -1393,6 +1727,22 @@ external frontend such as RetroArch with them is not qualified yet.
   and exercise absent/identical inputs, hotplug policy, per-port Pak reads
   and writes, and rumble. Verify the poll boundary and operations without
   relying on the adapter's own mapping for expected values.
+- For physical correction and logical player/port settings, use distinguishable
+  source characteristics and different logical choices. Observe center,
+  near-dead-zone motion, cardinals, diagonals and recenter through supported
+  move, swap and reconnect operations. Confirm correction stays with the
+  identified source, logical choices retain their scope, and Pak ownership
+  stays independent. Include ambiguous identity without guessing calibration.
+  Preserve existing per-port tuning through upgrade and scoped reset; verify
+  recorded guest samples replay unchanged after host settings change.
+- For libretro, record the frontend/build, effective analog settings, callback
+  values and guest-observed results. Compare neutral frontend conditioning with
+  an explicit nonzero frontend dead zone using the qualified route with no
+  additional core dead zone. Check that intended drift suppression occurs once
+  while N64 range/gate conversion still applies. Use independent expected
+  samples around the threshold and at full cardinal/diagonal travel. A callback
+  shim establishes adapter behavior; the ordinary frontend claim needs actual
+  frontend evidence under the existing host/device scope.
 - Run independent processes with identical content, initial state and
   confirmed inputs. Compare ordered outputs, hashes and first divergent
   subsystem over pre/post-restore observations. Run the reference and actual
@@ -1849,7 +2199,7 @@ the result. Optional features add checks when claimed.
 | --- | --- |
 | Local content and write authority | Use the normal launch path for a known image, a same-image alternate byte order and an unsupported/truncated input. Verify bounded reads before allocation and that failed input retains the running session where supported. An archive or patch adds corrupt entries, cumulative expansion/work limits, cancellation and exact source/result checks. Test that read-only input and optional/unavailable library metadata cannot change saves or block a valid direct open. |
 | Optional library artwork | Apply the [artwork cases](#artwork-and-catalog-qualification) when that slice is claimed. Qualify identity/region selection, offline availability, failure/cancellation, protected user art and catalog updates without giving metadata authority over play or progress. |
-| Ordinary saves and recovery | Test asymmetric authored values for each claimed medium and foreign profile, so byte reversal, padding, Pak slot and truncation are observable. Exercise a successful cold reload, rejection, external replacement/concurrent writer protection, disk-full or interrupted commit and recovery. Verify source and previous destination retention and exact round-trip only for claimed lossless formats. Qualify frontend-owned storage on a real frontend when applicable. |
+| Ordinary saves and recovery | Test asymmetric authored values for each claimed medium and foreign profile, so byte reversal, padding, Pak slot and truncation are observable. Exercise a successful cold reload, rejection, external replacement/concurrent writer protection, disk-full or interrupted commit and the [ordinary-save recovery journey](#ordinary-save-recovery-journey). Verify source and previous destination retention and exact round-trip only for claimed lossless formats. Qualify frontend-owned storage on a real frontend when applicable. |
 | Checkpoints, movies and tools | Start from a declared boot/media set or checkpoint. Cover unfinished modeled work and compare uninterrupted with restored continuation. For a supported movie, vary an input intentionally and report the first divergent observation. Exercise relevant ports and actual input polls separately from VI and displayed frames. Verify idle/unavailable renderer paths honestly, and enforce the playback effect and persistence scope. Decoder-only success does not qualify a foreign movie or hardware playback. |
 | Host lifecycle and accessibility | Run normal Open/Play/Pause/Return plus a recoverable failure through the packaged controls. Observe focus/modal navigation with keyboard and a representative controller, including reconnect and ambiguity. Test a real assistive technology for each claimed accessibility path. For claimed display/audio modes, exercise mode/default-device changes and restore with measured pacing and clear status. A support claim requires the actual host and device capability. |
 | Diagnostic and compatibility export | Include explicit schema, scope and outcome fields. Preview and save a shareable example without private paths, credentials, raw memory, save bytes or proprietary assets. Check release notes and any offline/static view against the same evidence records. Community reports can nominate or reproduce scenarios. Independently qualified evidence carries its own provenance. |
@@ -1862,3 +2212,36 @@ meaningful invariants such as no out-of-budget allocation, no partial
 publication, and unchanged durable originals on rejection. Preserve useful
 minimized regressions with provenance. Use scheduled or hosted runs only
 when demonstrated need warrants the cost.
+
+### Ordinary-save recovery journey
+
+M4-03 owns validation and publication; M4-09 owns the standalone interaction.
+Reuse the writer, retained-copy/import fixtures and Qt workflow checks for the
+cartridge/Pak and storage scope the action claims.
+
+- Start with distinguishable current and recovery contents for the same game
+  or card. Through normal controls, cancel a selection, then recover into an
+  occupied destination. Preserve the source and previous destination, keep the
+  intended media binding, and verify the chosen guest-visible progress after a
+  cold reopen. Setup may prepare files; completing recovery must not require
+  the evaluator or test to move or rename profile files.
+- Create a conflict between confirmed live progress and externally changed
+  stored contents. Exercise the supported explicit choice while retaining both
+  versions. Include cancellation and a completed retry or export/end route.
+  An unconfirmed replacement or incomplete copy must not be reported as safely
+  saved when ending the session.
+- Change the destination after selection, and separately make the required
+  writer unavailable. Verify stale publication is refused and another writer's
+  ownership is preserved, keeping source, competing contents and recoverable live
+  progress. Retry through supported controls after the blocker ends. Reuse
+  interruption/disk-full cases for any changed publication path.
+- Have a fresh evaluator complete one representative recovery and identify the
+  game/card, selected copy and result. Record interventions and blocked choices,
+  including actual picker/focus behavior on the claimed host. Service calls
+  alone do not establish the interaction.
+
+Keep transaction variants in focused service tests and use a complete UI
+journey for interaction evidence. M5-05 repeats the applicable journey from the
+shipped package. This refines existing recovery acceptance without adding a
+media format, conversion, checkpoint-history feature or release gate. Libretro
+retains frontend-owned recovery.

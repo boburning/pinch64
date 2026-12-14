@@ -10,8 +10,8 @@
 use crate::{PhysicalAddress, m1};
 use sha2::{Digest, Sha256};
 
-/// Video clocks a blank VI waits between counter checks in the comparator.
-/// ares calls this interval arbitrary; real VI clocking while blank is not modeled.
+/// Initial horizontal interval, also used for the unprogrammed blank
+/// diagnostic VI. Matches H_SYNC = 0x7ff at the IPL3 handoff.
 const BLANK_STEP: u64 = 0x800;
 /// Power-on VI_V_INTR in the comparator. Hardware cold values are unqualified.
 const RESET_V_INTR: u16 = 0x100;
@@ -46,8 +46,43 @@ pub(crate) struct Vi {
     next_clock: u64,
     /// CPU tick at which `next_clock` is reached.
     next_tick: u64,
+    /// Nominal RDRAM service for the current line, if any remains.
+    reads: Option<LineReads>,
     /// Tick of the latest active line at `V_VIDEO` start. Host pacing only.
     field_start: Option<FieldStart>,
+}
+
+/// Latch source geometry at the line boundary. Updating a register
+/// mid-line cannot move a request behind the current CPU tick.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct LineReads {
+    /// Absolute video clock of the left edge.
+    start: u64,
+    /// Byte address of the first source pixel in this line.
+    origin: u32,
+    /// Source pixels per output dot in 2.10 fixed point.
+    step: u16,
+    span: u16,
+    group: u16,
+    tick: u64,
+}
+
+impl LineReads {
+    const PIXELS: u32 = 16;
+
+    fn group_tick(&self, end: u64, hz: u32) -> Option<u64> {
+        // Always round from the left edge. At X_SCALE 0x200 a group
+        // spans 32 dots or 128 VI clocks (about 123 NTSC Count).
+        let pixels = u32::from(self.group) * Self::PIXELS;
+        let dot = (pixels * 1024).div_ceil(u32::from(self.step));
+        let clock = self.start.checked_add(4 * u64::from(dot))?;
+        if dot >= u32::from(self.span) || clock >= end {
+            return None;
+        }
+        m1::cpu_ticks_at(u128::from(clock), u128::from(hz))
+            .try_into()
+            .ok()
+    }
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -84,10 +119,20 @@ impl Vi {
             interrupt: false,
             next_clock: 0,
             next_tick: 0,
+            reads: None,
             field_start: None,
         };
         vi.schedule(BLANK_STEP);
         vi
+    }
+
+    /// IPL1 programs V_INTR and leaves H_VIDEO and the interrupt clear.
+    /// Early NTSC console captures also show BURST and H_SYNC already set
+    /// before libdragon Stage 1. See the cartridge VI architecture notes.
+    pub(crate) fn enter_cold_handoff(&mut self) {
+        self.v_intr = 0x3ff;
+        self.burst = 1;
+        self.h_sync = 0x7ff;
     }
 
     /// Register index for the 64-byte mirrored VI register block.
@@ -103,6 +148,17 @@ impl Vi {
 
     fn active(&self) -> bool {
         self.control & 3 != 0
+    }
+
+    /// Nominal scanout load on RDRAM. Use whole lines as in start_line,
+    /// independent of host rendering or the horizontal beam position.
+    pub(crate) fn picture_line(&self) -> bool {
+        let start = (self.v_video >> 17) as u16;
+        let end = (self.v_video as u16) >> 1;
+        self.control & 2 != 0 // RGBA16 or RGBA32
+            && self.width != 0
+            && (self.h_video >> 16) < (self.h_video & 0x3ff)
+            && (start..end).contains(&self.vcounter)
     }
 
     pub(crate) fn read(&self, register: usize) -> u32 {
@@ -154,19 +210,90 @@ impl Vi {
         }
     }
 
-    /// Start every line due at or before `tick`, after that tick's instruction.
-    pub(crate) fn advance(&mut self, tick: u64) {
+    /// The scheduler stops at each service tick. Only line starts advance
+    /// RI refresh. A zero-length leap can start another line on this tick.
+    pub(crate) fn advance(&mut self, tick: u64, timed: bool) -> (u64, Option<PhysicalAddress>) {
+        let mut lines = 0;
         while self.next_tick <= tick {
+            let clock = self.next_clock;
             let duration = self.start_line(tick);
             self.schedule(duration);
+            if timed {
+                self.reads = self.line_reads(clock, tick);
+            }
+            lines += 1;
         }
+        (lines, self.take_read(tick))
+    }
+
+    pub(crate) fn take_read(&mut self, tick: u64) -> Option<PhysicalAddress> {
+        let reads = self.reads.as_mut().filter(|r| r.tick <= tick)?;
+        let address = reads.origin + 2 * LineReads::PIXELS * u32::from(reads.group);
+        reads.group += 1;
+        if let Some(next) = reads.group_tick(self.next_clock, self.clock_hz) {
+            reads.tick = next;
+        } else {
+            self.reads = None;
+        }
+        Some(PhysicalAddress(address))
+    }
+
+    /// Accu64 #1509 finds a same-bank cost even with H_START closed.
+    /// Model one initial RGBA16 group at the line edge, then pace the
+    /// remaining groups inside the horizontal window. Timing only.
+    fn line_reads(&self, clock: u64, tick: u64) -> Option<LineReads> {
+        let start = u32::from(self.vcounter).checked_sub(self.v_video >> 17)?;
+        let step = self.x_scale & 0xfff;
+        if self.control & 3 != 2
+            || self.width == 0
+            || step == 0
+            || u32::from(self.vcounter) >= (self.v_video & 0x3ff) >> 1
+        {
+            return None;
+        }
+        let row = (start * (self.y_scale & 0xfff) + (self.y_scale >> 16)) >> 10;
+        let origin = self.origin + 2 * (row * self.width + (self.x_scale >> 26));
+        let left = self.h_video >> 16;
+        Some(LineReads {
+            start: clock + u64::from(left) * 4,
+            origin,
+            step: step as u16,
+            span: (self.h_video & 0x3ff).saturating_sub(left) as u16,
+            group: 0,
+            tick,
+        })
+    }
+
+    pub(crate) fn next_service_tick(&self) -> u64 {
+        self.reads.as_ref().map_or(self.next_tick, |r| r.tick)
+    }
+
+    pub(crate) fn valid_reads(&self, now: u64, timed: bool) -> bool {
+        self.reads.as_ref().is_none_or(|r| {
+            timed
+                && (1..=0xfff).contains(&r.step)
+                && r.span <= 0x3ff
+                && r.group > 0
+                && r.origin < 0x200_0000
+                && r.start < self.next_clock
+                && self.next_clock - r.start <= 4096
+                // After host RDP application, the submitting CPU store
+                // can still owe the device work for its own tick.
+                && r.tick >= now
+                && r.tick < self.next_tick
+                && self.clock_hz != 0
+                && r.group_tick(self.next_clock, self.clock_hz) == Some(r.tick)
+        })
     }
 
     /// Process one line start and return its duration in video clocks.
     fn start_line(&mut self, tick: u64) -> u64 {
         if !self.active() {
             self.vcounter = 0;
-            return BLANK_STEP;
+            return match self.h_sync & 0xfff {
+                0 => BLANK_STEP,
+                total => u64::from(total) + 1,
+            };
         }
         self.vcounter = (self.vcounter + 1) & 0x1ff;
         let progressive = self.v_sync & 1 != 0;
@@ -260,6 +387,14 @@ impl Vi {
             u8::from(self.interrupt),
         ]);
         hash.update(self.next_clock.to_be_bytes());
+        if let Some(reads) = &self.reads {
+            hash.update(b"VIRD\0");
+            hash.update(reads.start.to_be_bytes());
+            hash.update(reads.origin.to_be_bytes());
+            hash.update(reads.step.to_be_bytes());
+            hash.update(reads.span.to_be_bytes());
+            hash.update(reads.group.to_be_bytes());
+        }
     }
 }
 

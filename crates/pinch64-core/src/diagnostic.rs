@@ -131,6 +131,9 @@ struct SnapshotState<Ram> {
     hidden_rdram: Option<Ram>,
     ri: Option<RdramInterface>,
     cpu_stall: Option<crate::cpu_stall::CpuStall>,
+    store_buffer: [u8; 4],
+    dirty_refill: u8,
+    index_writeback: u8,
 }
 
 impl<Ram: crate::snapshot::bytes::Bytes> SnapshotState<Ram> {
@@ -209,8 +212,34 @@ impl SnapshotState<Box<[u8]>> {
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
+        if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall)
+            || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
+            || !crate::cpu_stall::IndexWriteback::valid(self.index_writeback, self.cpu_stall)
+            || self
+                .vi
+                .as_ref()
+                .is_some_and(|vi| !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some()))
+        {
+            return false;
+        }
         if let Some(stall) = self.cpu_stall
-            && stall.cop1_result.is_some_and(|fd| fd >= 32)
+            && (stall.cop1_result.is_some_and(|fd| fd >= 32)
+                || (stall.invalidated_fetch
+                    && (self.cpu.delay_slot.is_some()
+                        || stall.cop1_result.is_some()
+                        || stall.count_writeback.is_some()
+                        || !self
+                            .cop0
+                            .as_ref()
+                            .is_some_and(crate::cop0::Cop0::cached_kseg0)
+                        || self
+                            .icache
+                            .as_ref()
+                            .and_then(|cache| cache.invalidated_word(self.cpu.pc))
+                            .is_none()))
+                || stall
+                    .count_writeback
+                    .is_some_and(|r| r == 0 || r >= 32 || stall.cop1_result.is_some()))
         {
             return false;
         }
@@ -861,6 +890,9 @@ impl Machine {
                 .map(|hidden| Ram::from(hidden.values())),
             ri: self.ri,
             cpu_stall: self.cpu_stall,
+            store_buffer: self.store_buffer.remaining(self.cpu.time.ticks()),
+            dirty_refill: self.dirty_refill.remaining(self.cpu.time.ticks()),
+            index_writeback: self.index_writeback.remaining(self.cpu.time.ticks()),
         }
     }
 
@@ -912,11 +944,22 @@ impl Machine {
         self.pi = snapshot.pi;
         self.cartridge_si.clone_from(&snapshot.cartridge_si);
         self.cartridge_ai.clone_from(&snapshot.cartridge_ai);
+        if let Some(observer) = self.ai_observer.as_mut() {
+            observer.rebase(self.cartridge_ai.as_ref());
+        }
         self.vi.clone_from(&snapshot.vi);
         self.mi = snapshot.mi;
         self.dp.clone_from(&snapshot.dp);
         self.ri = snapshot.ri;
         self.cpu_stall = snapshot.cpu_stall;
+        self.store_buffer =
+            crate::cpu_stall::StoreBuffer::restore(self.cpu.time.ticks(), snapshot.store_buffer);
+        self.dirty_refill =
+            crate::cpu_stall::DirtyRefill::restore(self.cpu.time.ticks(), snapshot.dirty_refill);
+        self.index_writeback = crate::cpu_stall::IndexWriteback::restore(
+            self.cpu.time.ticks(),
+            snapshot.index_writeback,
+        );
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
@@ -1053,6 +1096,28 @@ impl Machine {
             hash.update(b"CPST\0");
             hash.update(stall.pending.to_be_bytes());
             hash.update([stall.cop1_result.unwrap_or(0xff)]);
+            if let Some(register) = stall.count_writeback {
+                hash.update(b"CTWB\0");
+                hash.update([register]);
+            }
+            if stall.invalidated_fetch {
+                hash.update(b"IFWD\0");
+            }
+            let stores = self.store_buffer.remaining(self.cpu.time.ticks());
+            if stores != [0; 4] {
+                hash.update(b"STBF\0");
+                hash.update(stores);
+            }
+            let dirty = self.dirty_refill.remaining(self.cpu.time.ticks());
+            if dirty != 0 {
+                hash.update(b"DRFL\0");
+                hash.update([dirty]);
+            }
+            let indexed = self.index_writeback.remaining(self.cpu.time.ticks());
+            if indexed != 0 {
+                hash.update(b"IXWB\0");
+                hash.update([indexed]);
+            }
         }
         if let Some(rom) = &self.pif_rom {
             hash.update(rom.as_slice());

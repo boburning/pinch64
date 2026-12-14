@@ -22,12 +22,16 @@ fn test_cartridge() -> Arc<CartridgeImage> {
 }
 
 fn pi_poll() -> Machine {
+    pi_poll_with_slot(0xdfbf_0038, RETURN_ADDRESS)
+}
+
+fn pi_poll_with_slot(slot: u32, stack_word: u64) -> Machine {
     let words = [
         0xdfbf_0038u32, // ld ra, 56(sp), warm the stack line
         0x8c62_0010,    // poll: lw v0, PI_STATUS(v1)
         0x3042_0003,    // andi v0, v0, 3
         0x1440_fffd,    // bne v0, zero, poll
-        0xdfbf_0038,    // ld ra, 56(sp)
+        slot,
     ];
     let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
     let mut machine =
@@ -35,10 +39,10 @@ fn pi_poll() -> Machine {
     machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
     machine.cpu.gpr[3] = PI_BASE;
     machine.cpu.gpr[29] = 0xffff_ffff_8000_2000;
-    machine.ram[0x2038..0x2040].copy_from_slice(&RETURN_ADDRESS.to_be_bytes());
+    machine.ram[0x2038..0x2040].copy_from_slice(&stack_word.to_be_bytes());
     assert_eq!(machine.run_integer_ir(request(1)).run.retired, 1);
     assert_eq!(machine.cpu.pc, LOOP);
-    assert_eq!(machine.cpu.gpr[31], RETURN_ADDRESS);
+    assert_eq!(machine.cpu.gpr[31], stack_word);
     machine.cpu_stall = Some(Default::default());
 
     machine.cartridge = Some(test_cartridge());
@@ -116,6 +120,55 @@ fn check_run(
     assert_eq!(control.run_integer_ir(request).run, expected);
     assert_eq!(candidate.run(request), expected);
     assert_eq!(candidate.state_digest(), control.state_digest());
+}
+
+#[test]
+fn pi_poll_slot_interlocks_with_both_fields_of_the_next_load() {
+    // Even an unchanged value interlocks when the following LW names
+    // the register as its base (v1) or destination (v0).
+    for (slot, value) in [(0xdfa3_0038, PI_BASE), (0xdfa2_0038, 1)] {
+        let mut candidate = pi_poll_with_slot(slot, value);
+        let mut control = Machine::new(ENTRY);
+        control.restore(&candidate.snapshot());
+        let start = candidate.cpu.time.ticks();
+        // Two laps of four retirements, 38 PI stall ticks and one LD
+        // interlock each. The third LW retires with its stall still owed.
+        let expected = RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 9,
+        };
+        assert_eq!(control.run_integer_ir(request(9)).run, expected);
+        assert_eq!(control.cpu.time.ticks(), start + 87);
+        assert_eq!(candidate.run(request(9)), expected);
+        assert_eq!(candidate.cpu.time.ticks(), start + 87);
+        assert_eq!(candidate.cpu.pc, POLL_TEST);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, 38);
+        assert_eq!(candidate.state_digest(), control.state_digest());
+    }
+}
+
+#[test]
+fn long_branch_into_pi_poll_preserves_the_slot_load_interlock() {
+    let mut candidate = pi_poll_with_slot(0xdfa3_0038, PI_BASE); // ld v1, 56(sp)
+    let branch = VirtualAddress(LOOP.0 + 92);
+    candidate.ram[0x1060..0x1064].copy_from_slice(&0x1000_ffe8u32.to_be_bytes()); // b poll
+    candidate.ram[0x1064..0x1068].copy_from_slice(&0x0120_4825u32.to_be_bytes()); // or t1,t1,zero
+    candidate.cpu.pc = branch;
+    candidate.cpu.gpr[2] = 1;
+    candidate.fetch_instruction(branch).unwrap(); // Warm the incoming edge.
+    let mut control = Machine::new(ENTRY);
+    control.restore(&candidate.snapshot());
+    let start = candidate.cpu.time.ticks();
+    check_run(
+        &mut candidate,
+        &mut control,
+        request(7),
+        ExecutionExit::BudgetExhausted,
+        7,
+    );
+    // Incoming branch and slot, one 43-clock lap, then the next LW.
+    assert_eq!(candidate.cpu.time.ticks(), start + 46);
+    assert_eq!(candidate.cpu_stall.unwrap().pending, 38);
 }
 
 #[test]
@@ -207,7 +260,8 @@ fn pi_status_poll_delivers_dma_interrupt_after_the_current_stall() {
 
 #[test]
 fn si_status_poll_observes_upload_completion_in_a_load_stall() {
-    let words = [0x8c62_0018u32, 0x3042_0003, 0x1440_fffd, 0, 0];
+    // Four leading NOPs keep the last busy read at the transfer edge.
+    let words = [0, 0, 0, 0, 0x8c62_0018u32, 0x3042_0003, 0x1440_fffd, 0];
     let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
     let mut candidate =
         Machine::load_kernel_test_program(PhysicalAddress(0x1000), ENTRY, &program).unwrap();
@@ -228,7 +282,7 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
     let mut control = Machine::new(ENTRY);
     control.restore(&candidate.snapshot());
 
-    // 48 cold fetch ticks and 144 polls of 42 ticks put the next LW
+    // 44 cold fetch ticks, four NOPs and 144 polls of 42 ticks put the next LW
     // one tick before the 4065 RCP-clock transfer completes.
     let at = GuestTime::from_ticks(6098);
     check_run(
@@ -239,7 +293,7 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
             ..request(600)
         },
         ExecutionExit::EventDue { at },
-        577,
+        581,
     );
     assert_eq!(candidate.cpu.gpr[2], 1);
     assert_eq!(candidate.cpu_stall.unwrap().pending, 37);
@@ -252,7 +306,7 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
         &mut candidate,
         &mut control,
         RunRequest {
-            stop_at: Some(VirtualAddress(ENTRY.0 + 16)),
+            stop_at: Some(VirtualAddress(ENTRY.0 + 32)),
             ..request(10)
         },
         ExecutionExit::ReachedPc,

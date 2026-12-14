@@ -1195,29 +1195,49 @@ fn a_rumble_pak_motor_is_requested_of_controller_1s_virtual_pad() {
 }
 
 #[test]
-fn a_rumble_pak_in_controller_2_is_requested_of_its_own_virtual_pad() {
+fn secondary_rumble_requests_reach_only_the_addressed_virtual_pad() {
     let dir = out_dir("desktop-control-port-rumble");
-    let desktop = Desktop::launch(
-        &dir,
-        "rumble2",
-        &probe_on(false, true, 1),
-        &["--port-rumble-pak", "2"],
-    );
-    let (mut client, hello) = desktop.client();
-    assert_eq!(hello["start"], "start boot port 2 rumble");
-    client.attach("p1", 1);
-    client.attach("p2", 2);
-    let step = client.step(2);
-    // Controller 2's pad is asked, and refuses; controller 1's is not.
-    let field = &step["fields"][1];
-    assert_eq!(
-        field["rumble"][1],
-        json!({ "on": true, "refused": true }),
-        "{field}"
-    );
-    assert_eq!(field["rumble"][0], json!({ "on": false, "refused": false }));
-    let log = desktop.quit(&mut client);
-    assert_eq!(log.matches("cannot vibrate").count(), 1, "{log}");
+    for rumble_port in 2..=4 {
+        let channel = rumble_port - 1;
+        // Desktop::launch leaves the generated cartridge for vpad.py ports.
+        let desktop = Desktop::launch(
+            &dir,
+            &format!("rumble{rumble_port}"),
+            &probe_on(false, true, channel),
+            &["--port-rumble-pak", &rumble_port.to_string()],
+        );
+        let (mut client, hello) = desktop.client();
+        assert_eq!(
+            hello["start"],
+            format!("start boot port {rumble_port} rumble")
+        );
+        for (pad, port) in [("p1", 1), ("p2", 2), ("p3", 3), ("p4", 4)] {
+            client.attach(pad, port);
+        }
+
+        let step = client.step(2);
+        let fields = step["fields"].as_array().unwrap();
+        // The targeted virtual pad refuses the request because it has no motor.
+        assert_eq!(
+            fields[1]["rumble"][channel],
+            json!({ "on": true, "refused": true }),
+            "Rumble Pak in port {rumble_port}: {}",
+            fields[1]
+        );
+        for field in fields {
+            for index in (0..4).filter(|&index| index != channel) {
+                assert_eq!(
+                    field["rumble"][index],
+                    json!({ "on": false, "refused": false }),
+                    "Rumble Pak in port {rumble_port}: {field}"
+                );
+            }
+        }
+        let log = desktop.quit(&mut client);
+        assert_eq!(log.matches("cannot vibrate").count(), 1, "{log}");
+        let refusal = format!("controller {rumble_port}'s gamepad cannot vibrate");
+        assert!(log.contains(&refusal), "{log}");
+    }
 }
 
 #[test]
@@ -1277,7 +1297,21 @@ fn a_step_reports_why_it_stopped() {
             "screenshot changed the cartridge"
         );
         assert_eq!(refused["ok"], false, "{refused}");
-        let shot = client.ok(json!({ "op": "screenshot", "path": dir.join("draw.bmp") }));
+        // A failed export must leave the last capture available. Retrying
+        // replaces just the requested name, preserving any archived link.
+        let capture = dir.join("draw.bmp");
+        let archive = dir.join("archive.bmp");
+        let blocked = capture.with_added_extension("partial");
+        std::fs::write(&capture, b"previous capture").unwrap();
+        std::fs::hard_link(&capture, &archive).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        let request = json!({ "op": "screenshot", "path": capture });
+        let error = client.error(request.clone());
+        assert!(error.contains("cannot save"), "{error}");
+        assert_eq!(std::fs::read(&capture).unwrap(), b"previous capture");
+        std::fs::remove_dir(blocked).unwrap();
+        let shot = client.ok(request);
+        assert_eq!(std::fs::read(archive).unwrap(), b"previous capture");
         assert_eq!(shot["image"], json!(image));
         assert_eq!(shot["timeline"], 0);
         // The middle of the picture is the guest's 5-bit red fill.
@@ -1576,6 +1610,12 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
     let dir = out_dir("desktop-control-checkpoints");
     let pcm = dir.join("guest.pcm");
     let trace = dir.join("guest.trace");
+    let archives = [&pcm, &trace].map(|path| {
+        let archive = path.with_added_extension("archive");
+        std::fs::write(path, b"previous run").unwrap();
+        std::fs::hard_link(path, &archive).unwrap();
+        archive
+    });
     let desktop = Desktop::launch(
         &dir,
         "audio",
@@ -1727,6 +1767,9 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
         assert_eq!(fresh["timeline"], 1);
     }
     desktop.quit(&mut client);
+    for archive in archives {
+        assert_eq!(std::fs::read(archive).unwrap(), b"previous run");
+    }
     let traced = std::fs::read_to_string(trace).unwrap();
     let first_field = traced.lines().next().unwrap();
     assert_eq!(
@@ -1973,7 +2016,7 @@ fn saving_probe(revert: bool) -> Vec<u8> {
             0x1580_fffe, // bnez t4, loop
             0,
         ]);
-        code.extend(copy(SAVED_AT + 8)); // PI DMA needs 8-byte-aligned RDRAM
+        code.extend(copy(SAVED_AT + 8)); // keep the PI DMA source eight-byte aligned
     }
     code.extend([0x1000_ffff, 0]); // idle
     code.resize(((SAVED_AT - 0x400) / 4) as usize, 0);

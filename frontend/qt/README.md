@@ -80,9 +80,12 @@ To save a controller or Pak choice for one game, pause it, open
 has two buttons. Cycle the connection through Auto, Connected, Empty
 and Use profile. Cycle the accessory through No Pak, Controller Pak,
 Rumble Pak, Auto and Use profile. **Auto** shows the recommendation for
-that port. It selects a Rumble Pak for [Driving Strikers 64 release_103](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
-and no Pak for other images, even if the profile supplies a card. The card
-file stays intact. For example, choose Controller Pak for a
+that port. It selects a Rumble Pak on port 1 for VoidStrider64 v0.6a
+and on all four ports for Driving Strikers 64 release_103. These
+[recommendations](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
+match exact releases. Free64Doom v0.23 gets its own save card on port 1.
+A per-game Auto choice leaves other slots empty even if the profile
+supplies a card. The card file stays intact. Choose Controller Pak for a
 game that stores progress on a card and Rumble Pak for a different game.
 **Use profile** clears just that choice. The running game, mounted cards
 and temporary state stay unchanged. End the session and open the game
@@ -171,6 +174,15 @@ scene graph retains resources on hide, so that run checks the restored view
 and leaves destruction/recreation evidence to the native scene graph.
 The workflow uses Qt Quick's in-process picker for synthetic accept and
 cancel actions. Exercise the packaged platform picker through native UI.
+
+For a development comparison with the reference CPU, configure a second
+build tree with `-DPINCH64_QT_NATIVE_CPU=ON -DPINCH64_QT_TESTS=ON`. Build
+and run the same workflow in that tree. This enables the experimental
+native CPU for the session worker, including reference fallback. The guest
+fixture runs a short register loop so the test can check that generated code
+actually retired instructions. Use disposable profiles for comparisons.
+Ordinary builds leave the option off. Set it explicitly to `OFF` when
+reusing a configured tree for the reference CPU.
 
 The [Windows Qt check](../../.github/workflows/windows-qt.yml) runs on
 changes to that workflow or via `gh workflow run windows-qt.yml --ref main`.
@@ -305,8 +317,8 @@ Open stops before mounting cards if the selected image has an existing
 save but no detected cartridge save hardware, or if its save has the wrong
 length. The message identifies the file, including for a game inside a ZIP.
 Close other sessions and keep the original file. Try the build that wrote it
-with a copy of the profile. To start fresh, move the file somewhere safe
-outside the profile first. If the game has detected save hardware, you can
+with a copy of the profile. To start fresh, move the file and any matching
+`.sav.previous` folder somewhere safe outside the profile first. If the game has detected save hardware, you can
 also import a matching backup into the empty location before opening it.
 The raw format cannot distinguish different boards with the same capacity.
 
@@ -492,23 +504,53 @@ window. Accessories stay with their ports when pads change. A connection
 set to Auto reserves a selected Controller Pak even without a gamepad.
 Empty remembers the choice without opening the card. A Rumble Pak vibrates the assigned gamepad when the game starts
 its motor and the gamepad supports vibration. Pause, focus loss and End
-session stop vibration. The virtual Controller Pak is shared across games within the
-profile and has one writer at a time.
+session stop vibration. Each numbered card is shared across games
+within the profile and has one writer at a time.
 
-Free64Doom v0.23 saves to a Controller Pak on controller 1. Auto leaves the
-slot empty. Use a card dedicated to this game. At startup, the game can
-format cards it considers invalid, including cards that already contain
-data. Saving can also replace the first note whose name begins with
-`FREEDOOM`, including longer names.
+**Free64Doom v0.23** saves on controller 1. With that controller available
+and its accessory on **Auto**, open the verified game and use Save Game.
+The player creates a formatted card for this game on first use and opens
+the same card on later launches. Pause shows **This game’s card**. It
+uses none of the four numbered slots. After removal, use **Paks → Insert
+this game’s card** on controller 1 to reconnect the original card without
+losing your temporary state. A saved manual assignment still takes
+precedence over the profile default.
+
+**Already saved on a numbered card?** Auto does not search or migrate
+those saves. Choose **Open paused… → Paks…**, remove the current Pak
+from controller 1 and insert your dedicated numbered card before resuming.
+Avoid using a card shared with other games. At startup the game can format
+a card it considers invalid, even if it contains data. Saving can replace
+the first note whose name begins with `FREEDOOM`, including longer names.
 [Startup code](https://github.com/RetroGamer02/free64doom/blob/v0.23/src/i_main.c#L64-L79) · [Save observations](../../docs/HARDWARE_RESEARCH.md#free64doom-v023)
 
-On Home, use **Game setup → Create card** for a new formatted card. If
-controller 1 is Empty, set it to Connected in Game setup. Choose
-**Open paused…**, then **Paks…**. Remove any Pak from controller 1 and insert
-the dedicated card before resuming. If you insert a blank card after startup
-and saving fails, follow the swap steps in Paks to use a dedicated formatted
-card. The status line points out a missing card during play. Pause shows
-setup steps for a missing or blank card.
+If a numbered card on controller 1 contains data and fails the startup
+checks for this release, the player pauses before the game runs. It also
+pauses if a note starts with `FREEDOOM` but has a longer name, an extension
+or a different game or company code. The player checks all such notes
+because it cannot tell which ones the game will read. Both warnings apply to saved
+defaults. Choose **Copy saves…** for a backup, then
+**Paks… → Remove Pak** to play without that card. To proceed with the
+card still inserted, choose **Review card warning… → Resume and risk
+erasing saves**. Escape and gamepad Back leave the game paused while
+the warning applies. The player checks the card at startup, after restart
+and when you insert it during a pause. It cannot verify individual saves
+or prevent changes once you choose to resume.
+
+Keep the profile’s `paks/<game SHA-256>.mpk` together with its matching
+`.owner` file. The name uses the normalized game image. The owner file
+records the game and the card ID. Auto stops if it cannot verify the pair,
+including after an interrupted creation, or if only previous saves remain.
+Close any other session using the card. Keep a backup of the entire folder
+before restoring a matching pair. If the owner file changes during play,
+restore that original file before retrying or use **Copy saves and end**.
+If only the active card is missing, use **Import card…**
+to select a verified generation in its original `.mpk.previous` folder.
+If the player restores this game’s card, reopen with Auto. A raw card
+from **Copy saves** goes into a free numbered slot. Whenever import
+reports a card number, choose **No accessory** in Game setup and open
+paused to insert that card. Check the contents before letting the game
+write to it.
 
 For a game that expects an initialized card, choose **Game setup → Create card**
 and select Controller Pak on the matching port before opening the game.
@@ -522,8 +564,8 @@ It does not change controller assignments. A new one-bank card has 123 free
 blocks, 16 free notes and a random 64-bit serial stored in its ID copies.
 Keep the original card for replay. Creating another gives it a new identity.
 
-Selecting a missing card directly still gives the game a blank card it can
-initialize itself. Each card uses `paks/controller-N.mpk` (N = 1–4) under the
+Selecting a missing card directly gives the game a blank card to initialize
+only if there is no matching `.mpk.previous` folder. Each numbered card uses `paks/controller-N.mpk` (N = 1–4) under the
 profile. The player requires regular files for cartridge saves, cards and
 their locks, so a link cannot redirect a write to other progress. The progress
 panel shows when the card is attached.
@@ -584,7 +626,11 @@ bytes without changing them or checking the contents of individual saves.
 A temporary state needs the same cards and Pak types on the same ports, with unchanged bytes to load.
 
 On Home, **Game setup → Import card…** copies one raw 32 KiB Controller
-Pak file into the first unused, unlocked card slot. Use a closed, stable
+Pak file. It first tries to restore a missing card from its own recovery
+folder. Otherwise it uses the first unused, unlocked numbered slot.
+A retained copy from
+a missing numbered card’s own recovery folder gets that card’s slot first
+if it is available, so existing assignments keep working. Use a closed, stable
 source such as a card from a completed recovery copy. The player copies
 the bytes exactly, including unformatted or damaged data. It does not
 validate individual notes or convert combined save files. The source and
@@ -594,7 +640,10 @@ refuses files named `<game SHA-256>.sav` and files in a
 `<game SHA-256>.sav.previous` folder as cards. Use **Import cartridge save…**
 for a cartridge recovery copy. Keep original names and folders so the
 player can identify the media and check recovery copies.
-Select it from Pause or choose Controller Pak on its matching port.
+If the restored card is already assigned, reopen the game without changing
+ports. Assigning the same card to a second connected controller will block
+the game from opening. To assign a card, choose **Open paused…**, then
+**Paks**.
 Import needs hard link support in the profile directory. On Unix the
 player also checks directory synchronization after publishing the card.
 
@@ -644,8 +693,10 @@ the version it read when you opened the game or inserted the card. A game
 can rewrite a score table in several blocks or delete a note before writing
 its replacement. The two most recent copies could both be from the middle
 of that operation. The extra copy uses the same digest naming and appears
-only when the file changes. Opening the game again or reinserting a card
-starts a new rotation from the file then on disk.
+only when the file changes. If the active file disappears during play,
+the next changed save keeps the last confirmed bytes before recreating
+the file. A new slot has no previous file to keep. Opening the game again
+or reinserting a card starts a new rotation from the file then on disk.
 
 After reopening, the first replacement keeps the outgoing file and prefers
 the most recently modified verified copy it finds.
@@ -658,15 +709,31 @@ and four recovery copies for each cartridge save or Controller Pak.
 After an interrupted save or failed cleanup, you may see extra copies.
 Only complete files matching their digest are recovery candidates. A copy
 identical to the active file may come from an interrupted replacement.
-The player always opens the active file.
+The player only loads the active file. If a cartridge save or numbered
+card is missing but its `.previous` folder remains, the player refuses
+to start with blank media or insert that card. New cards and unrelated
+card imports skip that slot. Importing a verified copy from
+that slot’s own folder tries it before any lower-numbered free slot.
+Check the card number after import. To start fresh instead, close the
+player and move the entire recovery folder somewhere safe first.
 
-Before recovery, close both players. Copy the active file and the entire
-`.previous` folder somewhere safe. Keep the original folder and file
-names. For a cartridge, use **Import cartridge save…** as described below.
-For a card, use **Import card…** with **All files** to copy it into an
-unused slot. The player checks the SHA-256 against the filename inside
-the `.mpk.previous` folder. Restoring a card
-affects every game on it. Keep separate copies for longer history or
+Before recovery, end sessions using the same progress. For longer retention,
+back up the active file and its entire `.previous` folder. Keep the original
+folder and file names. For a cartridge, use **Import cartridge save…** as described below.
+For a card, use **Import card…** and select a previous `pinch64-*.raw` file.
+The player checks the SHA-256 against the filename in the `.mpk.previous`
+folder.
+
+For **This game’s card**, keep the matching `.owner` file in place. Choose
+a recovery file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.
+If the active card is missing, the player can restore the original card
+even when all four numbered slots are full. It checks the game digest,
+card ID and card format under the game card lock. After **Restored this
+game’s card**, reopen with controller 1 set to Auto. If the message names
+a numbered card instead, the dedicated card was unchanged. Follow the
+numbered card instructions above to use that copy.
+
+Restoring a card affects every game on it. Keep separate copies for longer history or
 before starting a game that might format a card.
 
 Save errors and conflicts stay visible during fullscreen play. Pause to
@@ -685,8 +752,7 @@ ends the session without retrying the profile write. Home shows the new
 folder number. Keep that folder safe. Opening the game again still uses
 the profile files. This action does not preserve temporary states.
 
-To bring a cartridge save back, end all sessions using the game. Keep a
-backup of any existing profile save and move it out of the profile first.
+To bring a cartridge save back, end all sessions using the game.
 On Home, choose **Game setup → Import cartridge save…**. Select the original
 `.sav` from a completed copy or the `.raw` in the saved
 `<canonical-image-sha256>.sav.previous` folder. Then select the matching
@@ -701,12 +767,28 @@ or a save renamed for a different game. For a previous generation the
 player checks the enclosing folder name and the SHA-256 of the save
 bytes against the raw filename. Use trusted copies. Checksums detect
 accidental changes but cannot authenticate a file or its origin.
-Import never replaces an existing save. If the destination exists, Home shows
-its path for the selected game, including a game chosen from a ZIP. Close all
-players and verify the file before moving it. If the save is locked before
-the file exists, end the other session and retry.
-Import uses the profile save lock and
-requires hard link support just like card import. Keep the copy if storage
+
+If the destination is empty, import creates the save. If it contains a
+regular save of the expected size, **Replace cartridge save?** shows the
+game, selected copy and stored save path. Check which progress you want.
+The digest in the path identifies the game. It cannot tell which copy
+has better progress. Choose **Cancel** to leave both files alone, or
+**Replace cartridge save** to keep the selected file and restore its bytes.
+The player retains different displaced bytes in the save’s `.previous`
+folder before replacing the stored file. Recovery copies rotate during
+later saves. A folder or a file of the wrong size blocks this action.
+
+In the confirmation, scroll long paths with Up and Down. On a controller,
+use D-pad Left and Right to choose an action and Back to cancel. If you
+close during an import and the write fails or cannot be confirmed, the
+player stays open to report the problem.
+
+The player checks the game again, including the chosen ZIP entry, and
+checks both saves and the copy receipt if present under the writer locks.
+If a file changed, review the files and select the copy and game again.
+If another session owns the save, end it and retry the import.
+Creating a missing save requires hard link support just like card import.
+Replacing an existing save uses the ordinary save writer. Keep the copy if storage
 confirmation fails and check the profile before playing.
 
 If another program replaces a cartridge save or card while you play, Pinch64
@@ -736,15 +818,28 @@ In Pause or after an open failure, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure
 category. It omits game names, private paths, and game and save bytes.
+The first report computes the executable SHA-256 for the session. On Linux
+it reads the running executable through `/proc/self/exe`, even after an
+update replaces the player on disk. If the first read fails, the hash stays
+`null` until the player restarts.
 When a guest renderer is attached, `backend.guest_vulkan` identifies its
 device type, numeric vendor, device and driver IDs, raw Vulkan API and driver
 versions, and whether RDRAM is imported or mirrored. This is independent of
 Qt’s window graphics API. The player omits this object at Home and while
 waiting for renderer recovery. It never exports device or driver name strings.
 
+Only builds with the experimental CPU enabled include `session.native_cpu`.
+Compare `native_retired` and `reference_retired` for generated and fallback
+instructions. `entries` includes calls that exit before committing an
+instruction (`zero_retirement_entries`). `compiled_regions`, `compiled_bytes`
+and `compilation_ns` measure compilation, which is part of worker time.
+These totals start over on a new session, restart or successful state load.
+Pausing, canceling a restart or refusing a load preserves them.
+
 When several saves need attention, the report keeps one primary
 `failure_category`. During a game, `session.save_failures` lists each
-affected file by role (`cartridge` or `card_1` through `card_4` by profile
+affected file by role (`cartridge`, `cartridge_clock`, `game_card`, `game_card_owner`, or
+`card_1` through `card_4` by profile
 card number). A `conflict` means the file changed externally. A
 `storage_full` or `write_failed` result means replacement failed, while
 `replacement_unconfirmed` means the file was replaced but storage did not

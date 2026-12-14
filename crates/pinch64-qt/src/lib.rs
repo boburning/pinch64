@@ -90,6 +90,7 @@ unsafe extern "C" fn pinch_player_open(
     recovery: Text,
     start_paused: bool,
     buffered: bool,
+    card_serial: u64,
 ) -> bool {
     let (Some(path), Some(profile)) = (unsafe { path.path() }, unsafe { profile.path() }) else {
         return false;
@@ -101,12 +102,17 @@ unsafe extern "C" fn pinch_player_open(
     } else {
         return false;
     };
-    player.open(path, profile, source, start_paused, buffered)
+    player.open(path, profile, source, start_paused, buffered, card_serial)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn pinch_player_select_game(player: &mut Player, row: usize) -> bool {
     player.request(Action::Select(row))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_confirm_recovery(player: &mut Player) -> bool {
+    player.request(Action::ConfirmRecovery)
 }
 
 #[unsafe(no_mangle)]
@@ -180,6 +186,9 @@ extern "C" fn pinch_player_change_pak(
     requested: u32,
     card: usize,
 ) -> bool {
+    if requested == player::PakChoice::Controller as u32 && card == pinch64_sdl::gamepad::PORTS {
+        return player.request(Action::ChangePak(port, player::PakChoice::GameCard, card));
+    }
     pak_choice(requested)
         .is_some_and(|choice| player.request(Action::ChangePak(port, choice, card)))
 }

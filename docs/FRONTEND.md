@@ -87,6 +87,11 @@ See the [USPTO clearance guidance](https://www.uspto.gov/trademarks/search/compr
 - [Input and accessories](https://github.com/boburning/pinch64/issues/35)
   owns one conflict policy for direct remaps, swaps and resets to inherited or
   default bindings. A reset must preserve or resolve any resulting conflict.
+- [Ordinary progress recovery](ARCHITECTURE.md#recovery-and-optional-resources)
+  uses M4-03's existing persistence owner; M4-09 owns the in-app choice,
+  cancellation, retry and safe-end journey. Apply the
+  [recovery acceptance](TESTING.md#ordinary-save-recovery-journey) to its
+  declared standalone scope.
 - [Optional library](https://github.com/boburning/pinch64/issues/419)
   owns selection when filters change. Retain the visible target identity
   explicitly or update selection, inspector and actions together.

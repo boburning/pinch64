@@ -24,11 +24,17 @@ else()
     message(FATAL_ERROR "The Qt player build currently supports Linux and Windows/MSVC")
 endif()
 
+option(PINCH64_QT_NATIVE_CPU "Exercise the experimental native CPU in the player worker" OFF)
+set(player_features player)
+if(PINCH64_QT_NATIVE_CPU)
+    set(player_features native-cpu)
+endif()
+
 # Keep Cargo's intermediates and native archive in this CMake build tree.
 # BYPRODUCTS lets CMake relink when Cargo rewrites the archive.
 add_custom_target(pinch64-rust
     COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS "CARGO_BUILD_BUILD_DIR=${rust_dir}"
-            "${CARGO}" rustc --locked --release -p pinch64-qt --features player
+            "${CARGO}" rustc --locked --release -p pinch64-qt --features "${player_features}"
             --target "${rust_target}" --target-dir "${rust_dir}" --lib --crate-type staticlib
     WORKING_DIRECTORY "${workspace}"
     BYPRODUCTS "${rust_library}"
@@ -88,6 +94,9 @@ if(PINCH64_QT_TESTS)
     add_custom_target(player-fixture DEPENDS "${fixture}" "${alternate}" "${zip_fixture}")
     qt_add_executable(pinch64-workflow tests/workflow.cpp)
     add_player_ui(pinch64-workflow "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    if(PINCH64_QT_NATIVE_CPU)
+        target_compile_definitions(pinch64-workflow PRIVATE PINCH64_QT_NATIVE_CPU)
+    endif()
     add_dependencies(pinch64-workflow player-fixture)
     target_link_libraries(pinch64-workflow PRIVATE Qt6::Test)
     add_test(NAME pinch64-workflow COMMAND pinch64-workflow)

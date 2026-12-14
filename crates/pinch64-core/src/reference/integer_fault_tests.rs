@@ -266,6 +266,68 @@ fn cartridge_store_and_instruction_fetch_faults_leave_entry_untimed() {
 }
 
 #[test]
+fn cartridge_ctc1_fault_reports_the_resident_move_without_executing_it() {
+    const CTC1: u32 = 0x44c2_f800; // ctc1 v0, FCSR
+    const OVERFLOW: u32 = 0x4200; // cause and enable
+    for (next, status, cause) in [
+        (0x4403_0000, 0x2400_0000, 0x1000_003c), // mfc1 v1, f0
+        (0x4803_0000, 0x6400_0000, 0x2000_003c), // mfc2 v1, $0
+        (0x4803_0000, 0x2400_0000, 0x3c),        // CU2 disabled
+        (0, 0x2400_0000, 0x3c),                  // nop
+    ] {
+        let mut machine = cartridge(&[CTC1, next]);
+        machine.cpu.gpr[2] = u64::from(OVERFLOW);
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.status = status;
+        cop0.set_coprocessor_error(3);
+        let checkpoint = Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        let check = |machine: &Machine, report| {
+            assert_eq!(
+                report,
+                RunReport {
+                    exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    retired: 0
+                }
+            );
+            assert_eq!(machine.cpu.pc, GENERAL);
+            assert_eq!(machine.cpu.register(3), Some(42));
+            assert_eq!(machine.cop1.fcsr(), OVERFLOW);
+            let cop0 = machine.cop0.as_ref().unwrap();
+            assert_eq!(cop0.epc, ENTRY);
+            assert_eq!(cop0.status, status | 2);
+            assert_eq!(cop0.cause, cause);
+            machine.state_digest()
+        };
+        let report = machine.run(request(None));
+        let reference = check(&machine, report);
+        machine.restore_owned(checkpoint);
+        let report = machine.run_integer_ir(request(None));
+        assert_eq!(check(&machine, report.run), reference);
+    }
+}
+
+#[test]
+fn cartridge_ctc1_fault_does_not_fetch_a_cold_successor() {
+    let mut words = [0; 8];
+    words[7] = 0x44c2_f800; // ctc1 v0, FCSR
+    let mut machine = cartridge(&words);
+    machine.cpu.pc = VirtualAddress(ENTRY.0 + 28);
+    machine.cpu.gpr[2] = 0x4200;
+    let next = VirtualAddress(ENTRY.0 + 32);
+    machine.ram[0x420..0x424].copy_from_slice(&0x4403_0000_u32.to_be_bytes()); // mfc1 v1, f0
+    assert_eq!(machine.cached_kernel_instruction(next), None);
+    check_delivery(
+        &mut machine,
+        ExecutionExit::FloatingPointExceptionDelivered,
+        15,
+        GENERAL,
+        VirtualAddress(ENTRY.0 + 28),
+        false,
+    );
+    assert_eq!(machine.cached_kernel_instruction(next), None);
+}
+
+#[test]
 fn direct_integer_faults_keep_the_handler_on_the_next_tick() {
     for (word, exit, code, vector, _) in TIMED {
         let mut machine =
@@ -277,4 +339,65 @@ fn direct_integer_faults_keep_the_handler_on_the_next_tick() {
         run_to(&mut machine, Machine::run, START + 1, 1);
         assert_eq!(machine.cpu.register(8), Some(START / 2));
     }
+}
+
+#[test]
+fn cartridge_exception_return_redirects_before_the_target_can_issue() {
+    // Warm BREAK round trip, with the same instruction costs as the
+    // nemu64-test fast vector. No call or return harness overhead here.
+    let mut machine = cartridge(&[0x0000_000d, READ_COUNT]);
+    warm_line(
+        &mut machine,
+        GENERAL,
+        &[
+            0x401b_4800, // mfc0 k1, Count
+            0x1060_0006, // beq v1, zero, unused (not taken)
+            0x401a_7000, // mfc0 k0, EPC
+            0x235a_0004, // addi k0, k0, 4
+            0x409a_7000, // mtc0 k0, EPC
+            0,
+            0,
+            Cop0::ERET,
+        ],
+    );
+    check_delivery(
+        &mut machine,
+        ExecutionExit::SoftwareExceptionDelivered {
+            exception: SoftwareException::Breakpoint,
+        },
+        9,
+        GENERAL,
+        ENTRY,
+        false,
+    );
+    let at = GuestTime::from_ticks(START + 14);
+    assert_eq!(
+        machine.run(RunRequest {
+            instruction_budget: 9,
+            ..request(Some(at))
+        }),
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 8
+        }
+    );
+    assert_eq!(machine.cpu.register(27), Some((START + 4) / 2));
+    assert_eq!(machine.cpu.pc, VirtualAddress(ENTRY.0 + 4));
+    assert_eq!(machine.cpu.delay_slot, None);
+    assert_eq!(machine.cop0.as_ref().unwrap().status, 0x2400_0000);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    let checkpoint = Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+    let finish = |machine: &mut Machine, run| {
+        run_to(machine, run, START + 15, 0);
+        assert_eq!(machine.cpu.register(8), Some(0));
+        run_to(machine, run, START + 16, 1);
+        assert_eq!(machine.cpu.register(8), Some((START + 15) / 2));
+        machine.state_digest()
+    };
+    let uninterrupted = finish(&mut machine, Machine::run);
+    machine.restore_owned(checkpoint);
+    assert_eq!(
+        finish(&mut machine, |m, r| m.run_integer_ir(r).run),
+        uninterrupted
+    );
 }

@@ -57,6 +57,7 @@ enum Pending {
     CopyingSaves,
     Recovering,
     Restarting,
+    ConfirmingRecovery,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -71,6 +72,7 @@ enum Recovery {
     Storage,
     Unconfirmed,
     InUse,
+    Changed,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -134,6 +136,9 @@ pub(crate) enum Problem {
     CardConflict,
     UnreadableCardBinding,
     BufferedEepromUnavailable,
+    GameCardUnavailable,
+    MissingSaveWithHistory,
+    MissingCardWithHistory,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,6 +150,8 @@ enum MenuCommand {
     Previous,
     Next,
     Activate,
+    ScrollUp,
+    ScrollDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,18 +159,26 @@ enum ControllerMenu {
     Game,
     Pause,
     Archive,
+    Recovery,
 }
 
 fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
     match (menu, button) {
         (_, Button::Back) => MenuCommand::TogglePause,
+        (ControllerMenu::Recovery, Button::DPadUp) => MenuCommand::ScrollUp,
+        (ControllerMenu::Recovery, Button::DPadDown) => MenuCommand::ScrollDown,
+        (ControllerMenu::Recovery, Button::DPadLeft) => MenuCommand::Previous,
+        (ControllerMenu::Recovery, Button::DPadRight) => MenuCommand::Next,
         (ControllerMenu::Pause | ControllerMenu::Archive, Button::DPadUp | Button::DPadLeft) => {
             MenuCommand::Previous
         }
         (ControllerMenu::Pause | ControllerMenu::Archive, Button::DPadDown | Button::DPadRight) => {
             MenuCommand::Next
         }
-        (ControllerMenu::Pause | ControllerMenu::Archive, Button::South) => MenuCommand::Activate,
+        (
+            ControllerMenu::Pause | ControllerMenu::Archive | ControllerMenu::Recovery,
+            Button::South,
+        ) => MenuCommand::Activate,
         _ => MenuCommand::None,
     }
 }
@@ -220,6 +235,8 @@ pub(crate) struct View {
     audio_unavailable: bool,
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    native_cpu_enabled: bool,
+    native_cpu: NativeActivity,
     window_guest_ns: u64,
     window_work_ns: u64,
     sustained_over_budget: bool,
@@ -236,6 +253,9 @@ pub(crate) struct View {
     game_ports: [u32; gamepad::PORTS],
     game_paks: [u32; gamepad::PORTS],
     missing_save_card: u32,
+    game_card_available: u32,
+    card_risk_port: u32,
+    card_note_risk: bool,
     auto_paks: [u32; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
@@ -270,6 +290,8 @@ pub(crate) enum PakChoice {
     NoPak,
     Controller,
     Rumble,
+    /// Dedicated game binding. The installed guest device is a Controller Pak.
+    GameCard,
 }
 
 /// Home and title preferences are resolved before opening any card file.
@@ -306,9 +328,8 @@ pub(crate) enum GameChoice {
 impl PakChoice {
     fn automatic(recommendation: pinch64_host::AutoPak) -> Self {
         match recommendation {
-            // Profile cards are shared across titles. Only an explicit
-            // selection authorizes mounting one for a recommended save.
-            pinch64_host::AutoPak::Empty | pinch64_host::AutoPak::ControllerSave => Self::NoPak,
+            pinch64_host::AutoPak::Empty => Self::NoPak,
+            pinch64_host::AutoPak::ControllerSave => Self::GameCard,
             pinch64_host::AutoPak::OptionalRumble => Self::Rumble,
         }
     }
@@ -337,6 +358,7 @@ fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
 pub(crate) enum Action {
     Open(OpenGame),
     Select(usize),
+    ConfirmRecovery,
     CancelChoice,
     Pause,
     Resume,
@@ -355,6 +377,7 @@ pub(crate) enum Action {
 }
 
 pub(crate) struct OpenGame {
+    card_serial: u64,
     start_paused: bool,
     eeprom_mode: EepromMode,
     recovery: Option<PathBuf>,
@@ -441,6 +464,18 @@ struct Frame {
 
 #[derive(Default, Clone, Copy)]
 #[repr(C)]
+struct NativeActivity {
+    retired: u64,
+    reference_retired: u64,
+    entries: u64,
+    zero_retirement_entries: u64,
+    compiled_regions: u64,
+    compiled_bytes: u64,
+    compilation_ns: u64,
+}
+
+#[derive(Default, Clone, Copy)]
+#[repr(C)]
 struct PacingHealth {
     requests: u64,
     late_requests: u64,
@@ -466,10 +501,28 @@ impl PacingHealth {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum CardRisk {
+    #[default]
+    None,
+    Format(u32),
+    Note(u32),
+}
+
+impl CardRisk {
+    fn port(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Format(port) | Self::Note(port) => port,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Output {
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    native_cpu: NativeActivity,
     work_budget: WorkBudget,
     vulkan: VulkanDevice,
     phase: Phase,
@@ -487,6 +540,8 @@ struct Output {
     save_board: Option<SaveBoard>,
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
+    game_card_available: bool,
+    card_risk: CardRisk,
     cards: [u8; gamepad::PORTS],
     space: [Option<PakSpace>; gamepad::PORTS],
     notes: [[PakNote; 16]; gamepad::PORTS],
@@ -505,6 +560,32 @@ struct Output {
 }
 
 impl Output {
+    // The guest can first check a card well after the first field.
+    // Inspect new media before it runs, never infer a new hazard from
+    // an in-progress guest write on a later pause.
+    fn card_at_risk(&self, session: &CartridgeSession, inserted: Option<usize>) -> CardRisk {
+        let startup = session.machine().observe_cpu().time.ticks() == 0;
+        let recommendations = pinch64_host::AutoPak::for_cartridge(self.save_digest);
+        for (port, recommendation) in recommendations.into_iter().enumerate() {
+            if (startup || inserted == Some(port) || self.card_risk.port() == port as u32 + 1)
+                && recommendation == pinch64_host::AutoPak::ControllerSave
+                && let Some(card) = card_bytes(session, port)
+                && card.iter().any(|&byte| byte != 0)
+            {
+                if !pinch64_host::can_auto_mount_controller_pak(card) {
+                    return CardRisk::Format(port as u32 + 1);
+                }
+                // Only numbered cards are shared across games.
+                if (1..=gamepad::PORTS).contains(&usize::from(self.cards[port]))
+                    && pinch64_host::AutoPak::has_save_note_collision(self.save_digest, card)
+                {
+                    return CardRisk::Note(port as u32 + 1);
+                }
+            }
+        }
+        CardRisk::None
+    }
+
     // One-based port for a missing recommended save card. Blank cards are
     // identifiable while paused. Unknown space may be a guest update.
     fn missing_save_card(&self, recommendations: [pinch64_host::AutoPak; gamepad::PORTS]) -> u32 {
@@ -543,6 +624,7 @@ impl Output {
 
     fn retire_frame(&mut self, session: &CartridgeSession) {
         self.work_budget = WorkBudget::default();
+        self.native_cpu = NativeActivity::default();
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.frame = None;
@@ -551,7 +633,8 @@ impl Output {
 
     // Only inspect the live bytes at stopped boundaries. The profile can
     // be behind guest progress, especially after a save failure.
-    fn inspect_progress(&mut self, session: &CartridgeSession) {
+    fn inspect_progress(&mut self, session: &CartridgeSession, inserted: Option<usize>) {
+        self.card_risk = self.card_at_risk(session, inserted);
         self.save_programming = session.machine().cartridge_save_busy();
         for port in 0..gamepad::PORTS {
             (self.space[port], self.notes[port]) = match card_bytes(session, port) {
@@ -756,11 +839,13 @@ impl Player {
         recovery: Option<PathBuf>,
         start_paused: bool,
         buffered: bool,
+        card_serial: u64,
     ) -> bool {
         if buffered && (recovery.is_some() || !start_paused) {
             return false;
         }
         self.request(Action::Open(OpenGame {
+            card_serial,
             start_paused,
             eeprom_mode: if buffered {
                 EepromMode::Buffered
@@ -785,7 +870,7 @@ impl Player {
                 self.exchange.cancel_open.store(true, Ordering::Relaxed);
                 true
             }
-            Pending::Choosing => {
+            Pending::Choosing | Pending::ConfirmingRecovery => {
                 drop(output);
                 self.request(Action::CancelChoice)
             }
@@ -968,14 +1053,23 @@ impl Player {
                 self.exchange.cancel_open.store(false, Ordering::Relaxed);
                 Pending::Opening
             }
-            (Action::CancelChoice, Phase::Home, Pending::Choosing) => {
+            (Action::ConfirmRecovery, Phase::Home, Pending::ConfirmingRecovery) => {
+                Pending::Recovering
+            }
+            (
+                Action::CancelChoice,
+                Phase::Home,
+                Pending::Choosing | Pending::ConfirmingRecovery,
+            ) => {
                 self.exchange.cancel_open.store(true, Ordering::Relaxed);
                 Pending::Opening
             }
             (Action::Pause, Phase::Playing, Pending::None) => Pending::Pausing,
             (Action::Resume, Phase::Paused, Pending::None) => Pending::Resuming,
             (Action::ResumeForPaks, Phase::Paused, Pending::None)
-                if output.pak_result == PakResult::Busy && !output.save_blocked =>
+                if output.pak_result == PakResult::Busy
+                    && !output.save_blocked
+                    && output.card_risk == CardRisk::None =>
             {
                 Pending::Resuming
             }
@@ -1112,6 +1206,7 @@ impl Player {
             (Phase::Playing, Pending::None) => Some(ControllerMenu::Game),
             (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
             (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
+            (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
             _ => None,
         };
         // Edges belong to the same focused menu as the previous service poll.
@@ -1120,7 +1215,7 @@ impl Player {
         let ready = std::mem::replace(&mut self.sampled_menu, settled) == settled;
         let reserve_buttons = self.reserve_menu_buttons
             || matches!(phase, Phase::Paused | Phase::Interrupted)
-            || pending == Pending::Choosing;
+            || matches!(pending, Pending::Choosing | Pending::ConfirmingRecovery);
         if matches!(phase, Phase::Playing | Phase::Home) && pending == Pending::None {
             self.reserve_menu_buttons = false;
         }
@@ -1180,6 +1275,8 @@ impl Player {
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
+                    native_cpu_enabled: cfg!(feature = "native-cpu"),
+                    native_cpu: output.native_cpu,
                     window_guest_ns: guest.as_nanos() as u64,
                     window_work_ns: work.as_nanos() as u64,
                     sustained_over_budget: output.work_budget.over_budget(),
@@ -1210,8 +1307,14 @@ impl Player {
                             .map(|mode| mode.map_or(3, |mode| mode as u32))
                     }),
                     next_card_conflict: next_card_conflict.unwrap_or_default(),
+                    game_card_available: u32::from(output.game_card_available),
+                    card_risk_port: output.card_risk.port(),
+                    card_note_risk: matches!(output.card_risk, CardRisk::Note(_)),
                     missing_save_card: output.missing_save_card(recommendations),
-                    auto_paks: automatic.map(|choice| choice as u32),
+                    auto_paks: automatic.map(|choice| match choice {
+                        PakChoice::GameCard => PakChoice::Controller as u32,
+                        _ => choice as u32,
+                    }),
                     game_paks: output.game_ports.map_or([5; gamepad::PORTS], |ports| {
                         ports.paks.map(|pak| pak.map_or(3, u32::from))
                     }),
@@ -1699,6 +1802,8 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
 struct Active {
     presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
+    #[cfg(feature = "native-cpu")]
+    native: pinch64_core::NativeCpu,
     progress: Progress,
     state: Option<(
         CartridgeSnapshot,
@@ -1745,7 +1850,8 @@ impl Active {
         // Never expose the profile card to guest writes by fallback alone.
         if game_ports.is_none()
             && paks.iter().enumerate().any(|(port, pak)| {
-                *pak == PakChoice::Controller && request.session_paks & (1 << port) == 0
+                matches!(pak, PakChoice::Controller | PakChoice::GameCard)
+                    && request.session_paks & (1 << port) == 0
             })
         {
             return Err(Problem::UnreadableCardBinding);
@@ -1757,6 +1863,7 @@ impl Active {
             hardware,
             paks,
             assigned,
+            request.card_serial,
         )?;
         let renderer = if session.hardware().expansion_pak {
             Renderer::with_expansion_pak()
@@ -1784,6 +1891,8 @@ impl Active {
             Self {
                 presence,
                 session,
+                #[cfg(feature = "native-cpu")]
+                native: pinch64_core::NativeCpu::default(),
                 progress,
                 state: None,
                 pacer: Pacer::new(60.0),
@@ -1795,6 +1904,15 @@ impl Active {
             game_ports,
             usage,
         ))
+    }
+
+    // Generated code and its counters belong to a single machine timeline.
+    fn start_timeline(&mut self, exchange: &Exchange) {
+        #[cfg(feature = "native-cpu")]
+        {
+            self.native = pinch64_core::NativeCpu::default();
+        }
+        self.mixer.clear(&exchange.audio);
     }
 
     fn capture_state(&mut self) -> StateResult {
@@ -1899,6 +2017,11 @@ impl Active {
         let input = *exchange.input.lock().unwrap();
         let ports = input.gameplay(self.presence);
         let before = self.session.machine().observe_cpu().time.ticks();
+        #[cfg(feature = "native-cpu")]
+        let outcome = self
+            .session
+            .run_native_field_with_ports(ports, &mut self.native);
+        #[cfg(not(feature = "native-cpu"))]
         let outcome = self.session.run_field_with_ports(ports);
         let ticks = self.session.machine().observe_cpu().time.ticks();
         self.sync_save();
@@ -1924,6 +2047,19 @@ impl Active {
         };
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
+        #[cfg(feature = "native-cpu")]
+        {
+            let stats = self.native.stats();
+            output.native_cpu = NativeActivity {
+                retired: stats.retired,
+                reference_retired: stats.reference_retired,
+                entries: stats.entries,
+                zero_retirement_entries: stats.zero_retirement_entries,
+                compiled_regions: stats.compiled_regions,
+                compiled_bytes: stats.compiled_bytes,
+                compilation_ns: stats.compilation_ns as u64,
+            };
+        }
         output.eeprom_activity = self.session.machine().eeprom_activity().unwrap_or_default();
         output.audio_health = self.mixer.health;
         output.rumble_motors =
@@ -1934,7 +2070,7 @@ impl Active {
         match outcome {
             CartridgeField::Halted(halt) => {
                 report_error!("session stopped: {halt:?}");
-                output.inspect_progress(&self.session);
+                output.inspect_progress(&self.session, None);
                 output.phase = Phase::Interrupted;
                 output.problem = Problem::GameStopped;
             }
@@ -1988,10 +2124,61 @@ fn pause_for_paks(output: &mut Output, remaining: &mut u8, idle: bool) -> bool {
     true
 }
 
+// Never keep a writer or an open game file while waiting for a choice.
+// Reopen the same member and bind confirmation to its canonical game.
+struct RecoveryChoice {
+    request: OpenGame,
+    row: Option<usize>,
+    digest: [u8; 32],
+    replacement: crate::progress::Replacement,
+}
+
+impl RecoveryChoice {
+    fn commit(self, cancel: &AtomicBool) -> Result<(), crate::progress::RecoveryError> {
+        use crate::progress::{RecoveryError, recover_cartridge};
+        let image = match (content::open(&self.request.game, cancel), self.row) {
+            (Ok(Content::Ready(image)), None) => image,
+            (Ok(Content::Choose(archive)), Some(row)) => archive
+                .select(row, cancel)
+                .map_err(|_| RecoveryError::Changed)?,
+            _ => return Err(RecoveryError::Changed),
+        };
+        if image.sha256() != self.digest {
+            return Err(RecoveryError::Changed);
+        }
+        recover_cartridge(
+            &self.request.profile,
+            &self.request.game,
+            &image,
+            self.request.recovery.as_deref().expect("selected save"),
+            Some(&self.replacement),
+        )
+    }
+}
+
+fn recovery_result(digest: [u8; 32], result: Result<(), crate::progress::RecoveryError>) -> Output {
+    use crate::progress::RecoveryError;
+    let recovery = match result {
+        Ok(()) => Recovery::Imported,
+        Err(RecoveryError::Invalid) => Recovery::Invalid,
+        Err(RecoveryError::Occupied) => Recovery::Occupied,
+        Err(RecoveryError::Changed | RecoveryError::Confirm(_)) => Recovery::Changed,
+        Err(RecoveryError::InUse) => Recovery::InUse,
+        Err(RecoveryError::Storage) => Recovery::Storage,
+        Err(RecoveryError::Unconfirmed) => Recovery::Unconfirmed,
+    };
+    Output {
+        recovery,
+        save_digest: digest,
+        ..Output::default()
+    }
+}
+
 fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameReady) {
     let mut active: Option<Active> = None;
     let mut pak_wait = 0;
     let mut choice: Option<(OpenGame, ArchiveChoices)> = None;
+    let mut recovery_choice: Option<RecoveryChoice> = None;
     let mut deadline = Instant::now();
     loop {
         let phase = exchange.output.lock().unwrap().phase;
@@ -2038,7 +2225,14 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
         };
         pak_wait = 0;
         match action {
+            Action::ConfirmRecovery => {
+                let selected = recovery_choice.take().expect("a replacement is pending");
+                let digest = selected.digest;
+                let result = selected.commit(&exchange.cancel_open);
+                *exchange.output.lock().unwrap() = recovery_result(digest, result);
+            }
             action @ (Action::Open(_) | Action::Select(_) | Action::CancelChoice) => {
+                let mut member = None;
                 let prepared = match action {
                     Action::Open(request) => {
                         match content::open(&request.game, &exchange.cancel_open) {
@@ -2061,6 +2255,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         }
                     }
                     Action::Select(row) => {
+                        member = Some(row);
                         let (request, archive) =
                             choice.take().expect("an archive choice is pending");
                         archive
@@ -2070,13 +2265,17 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     }
                     Action::CancelChoice => {
                         choice = None;
+                        recovery_choice = None;
                         Err(Problem::None)
                     }
                     _ => unreachable!(),
                 };
-                if let Ok((request, image)) = &prepared
-                    && let Some(source) = &request.recovery
+                if prepared
+                    .as_ref()
+                    .is_ok_and(|(request, _)| request.recovery.is_some())
                 {
+                    let (request, image) = prepared.expect("checked recovery request");
+                    let source = request.recovery.as_deref().expect("selected save");
                     // Serialize the last cancellable point with cancel_open.
                     // Once committed to importing, never hide the outcome.
                     {
@@ -2088,20 +2287,26 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.pending = Pending::Recovering;
                     }
                     use crate::progress::{RecoveryError, recover_cartridge};
-                    let recovery =
-                        match recover_cartridge(&request.profile, &request.game, image, source) {
-                            Ok(()) => Recovery::Imported,
-                            Err(RecoveryError::Invalid) => Recovery::Invalid,
-                            Err(RecoveryError::Occupied) => Recovery::Occupied,
-                            Err(RecoveryError::InUse) => Recovery::InUse,
-                            Err(RecoveryError::Storage) => Recovery::Storage,
-                            Err(RecoveryError::Unconfirmed) => Recovery::Unconfirmed,
-                        };
-                    *exchange.output.lock().unwrap() = Output {
-                        recovery,
-                        save_digest: image.sha256(),
-                        ..Output::default()
+                    let digest = image.sha256();
+                    let result =
+                        recover_cartridge(&request.profile, &request.game, &image, source, None);
+                    let output = if let Err(RecoveryError::Confirm(replacement)) = result {
+                        recovery_choice = Some(RecoveryChoice {
+                            request,
+                            row: member,
+                            digest,
+                            replacement,
+                        });
+                        Output {
+                            pending: Pending::ConfirmingRecovery,
+                            recovery: Recovery::Selecting,
+                            save_digest: digest,
+                            ..Output::default()
+                        }
+                    } else {
+                        recovery_result(digest, result)
                     };
+                    *exchange.output.lock().unwrap() = output;
                     continue;
                 }
                 let mut digest = [0; 32];
@@ -2131,12 +2336,15 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);
+                        output.game_card_available = session.progress.game_card_available();
                         output.cards = session.progress.cards();
                         exchange.audio.begin_session();
                         // Publish the mounted media before the worker can run a field.
                         // A later pause request could race a save during startup.
-                        if start_paused {
-                            output.inspect_progress(&session.session);
+                        if start_paused
+                            || output.card_at_risk(&session.session, None) != CardRisk::None
+                        {
+                            output.inspect_progress(&session.session, None);
                             output.retire_frame(&session.session);
                             output.phase = Phase::Paused;
                         } else {
@@ -2160,7 +2368,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 }
                 let mut output = exchange.output.lock().unwrap();
                 if let Some(active) = &active {
-                    output.inspect_progress(&active.session);
+                    output.inspect_progress(&active.session, None);
                     output.audio_health = active.mixer.health;
                 }
                 if output.phase == Phase::Playing {
@@ -2179,6 +2387,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 deadline = Instant::now();
                 let mut output = exchange.output.lock().unwrap();
                 output.work_budget = WorkBudget::default();
+                output.card_risk = CardRisk::None;
                 output.save_programming = false;
                 output.space.fill(None);
                 output.notes = Default::default();
@@ -2232,7 +2441,8 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.writes = active.writes;
                 output.installed_paks = PakChoice::installed(&active.session);
                 output.cards = active.progress.cards();
-                output.inspect_progress(&active.session);
+                let inserted = (result == PakResult::Inserted).then_some(port);
+                output.inspect_progress(&active.session, inserted);
                 if matches!(result, PakResult::Inserted | PakResult::Removed) {
                     output.save_copy = None;
                 }
@@ -2243,14 +2453,22 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 // Keep the mounted image, progress locks and protected temporary
                 // slot. The worker is paused and no guest input runs until Resume.
                 let active = active.as_mut().expect("restart requires a paused game");
+                if !active.progress.can_restart(&active.session) {
+                    let mut output = exchange.output.lock().unwrap();
+                    output.vulkan = VulkanDevice::attached(&active.session);
+                    output.problem = Problem::GameCardUnavailable;
+                    output.state_result = StateResult::RestartFailed;
+                    output.pending = Pending::None;
+                    continue;
+                }
                 active.session.reset();
-                active.mixer.clear(&exchange.audio);
+                active.start_timeline(exchange);
                 let mut output = exchange.output.lock().unwrap();
                 output.vulkan = VulkanDevice::attached(&active.session);
                 output.retire_frame(&active.session);
                 output.save_copy = None;
                 output.pak_result = PakResult::Idle;
-                output.inspect_progress(&active.session);
+                output.inspect_progress(&active.session, None);
                 if let Some(halt) = active.session.halted() {
                     report_error!("restart game: {halt:?}");
                     output.phase = Phase::Interrupted;
@@ -2269,7 +2487,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         _ => active.load_state(),
                     };
                     if result == StateResult::Loaded {
-                        active.mixer.clear(&exchange.audio);
+                        active.start_timeline(exchange);
                     }
                     let mut output = exchange.output.lock().unwrap();
                     output.vulkan = VulkanDevice::attached(&active.session);
@@ -2277,6 +2495,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     output.finish_state_action(result, active.session.halted().is_some());
                     if result == StateResult::Loaded {
                         output.retire_frame(&active.session);
+                        output.inspect_progress(&active.session, None);
                     }
                     output.pending = Pending::None;
                 }
@@ -2297,7 +2516,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.phase = Phase::Paused;
                     }
                     let game = active.as_ref().unwrap();
-                    output.inspect_progress(&game.session);
+                    output.inspect_progress(&game.session, None);
                     output.audio_health = game.mixer.health;
                     if game.save_blocked {
                         output.problem = Problem::WriteSave;
@@ -2345,17 +2564,134 @@ mod progress_tests;
 mod tests {
     use super::*;
 
+    fn save_card_game() -> [u8; 32] {
+        let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
+        std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap())
+    }
+
+    #[test]
+    fn ordinary_pauses_do_not_infer_card_damage_from_live_guest_writes() {
+        use pinch64_host::Accessory::ControllerPak;
+
+        let mut output = Output::default();
+        let mut session = CartridgeSession::boot_with_controller_pak(
+            crate::guest::rom(vec![0x1000_ffff, 0]),
+            None,
+            LaunchHardware::default(),
+            Box::new([0x59; pinch64_core::CONTROLLER_PAK_BYTES]),
+        )
+        .unwrap();
+        assert_eq!(output.card_at_risk(&session, None), CardRisk::None);
+        output.save_digest = save_card_game();
+        assert_eq!(output.card_at_risk(&session, None), CardRisk::Format(1));
+        session.run_field(ControllerState::default());
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::None);
+        session.reset();
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::Format(1));
+        for replacement in [
+            None,
+            Some(ControllerPak(Box::new(
+                [0; pinch64_core::CONTROLLER_PAK_BYTES],
+            ))),
+            Some(ControllerPak(pinch64_host::new_controller_pak(42))),
+        ] {
+            session.reset_with_accessory(replacement);
+            output.inspect_progress(&session, None);
+            assert_eq!(output.card_risk, CardRisk::None);
+        }
+    }
+
+    #[test]
+    fn conflicting_note_on_a_valid_numbered_card_requires_review() {
+        let mut card = pinch64_host::new_controller_pak(42);
+        // One block on page 64, with matching allocation tables.
+        for table in [0x100, 0x200] {
+            card[table + 0x81] = 1;
+            card[table + 1] = card[table + 1].wrapping_sub(2);
+        }
+        card[0x300..0x30a].copy_from_slice(b"P64EE5\0@\x02\x03");
+        card[0x310..0x319].copy_from_slice(&[0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26, 0x31]);
+        assert!(pinch64_host::can_auto_mount_controller_pak(&card));
+        let mut session = CartridgeSession::boot_with_controller_pak(
+            crate::guest::rom(vec![0x1000_ffff, 0]),
+            None,
+            LaunchHardware::default(),
+            card,
+        )
+        .unwrap();
+        let mut output = Output {
+            save_digest: save_card_game(),
+            ..Output::default()
+        };
+        output.cards[0] = 4;
+        assert_eq!(output.card_at_risk(&session, None), CardRisk::Note(1));
+        session.run_field(ControllerState::default());
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::None);
+        output.inspect_progress(&session, Some(0));
+        assert_eq!(output.card_risk, CardRisk::Note(1));
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::Note(1));
+        session
+            .change_pak(0, pinch64_host::PakChange::Remove)
+            .unwrap();
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::None);
+    }
+
+    #[test]
+    fn newly_inserted_card_warning_survives_other_actions_until_removal() {
+        use pinch64_host::PakChange;
+        let mut session = CartridgeSession::boot_with_controller_pak(
+            crate::guest::rom(vec![0x1000_ffff, 0]),
+            None,
+            LaunchHardware::default(),
+            pinch64_host::new_controller_pak(42),
+        )
+        .unwrap();
+        session.run_field(ControllerState::default());
+        assert_ne!(session.machine().observe_cpu().time.ticks(), 0);
+        session.change_pak(0, PakChange::Remove).unwrap();
+        let damaged = [0x59; pinch64_core::CONTROLLER_PAK_BYTES];
+        session
+            .change_pak(0, PakChange::InsertController(&damaged))
+            .unwrap();
+        let mut output = Output::default();
+        output.inspect_progress(&session, Some(0));
+        assert_eq!(output.card_risk, CardRisk::None); // unrelated image
+        output.save_digest = save_card_game();
+        output.inspect_progress(&session, Some(1));
+        assert_eq!(output.card_risk, CardRisk::None); // unrelated insertion
+        output.inspect_progress(&session, Some(0));
+        assert_eq!(output.card_risk, CardRisk::Format(1));
+        for inserted in [None, Some(1)] {
+            output.inspect_progress(&session, inserted);
+            assert_eq!(output.card_risk, CardRisk::Format(1));
+        }
+        session.change_pak(0, PakChange::Remove).unwrap();
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::None);
+    }
+
     #[test]
     fn save_recommendation_does_not_mount_a_shared_profile_card() {
-        let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
-        let sha256 =
-            std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
+        let sha256 = save_card_game();
         assert_eq!(
             pinch64_host::AutoPak::for_cartridge(sha256)[0],
             pinch64_host::AutoPak::ControllerSave
         );
         let recommendations = pinch64_host::AutoPak::for_cartridge(sha256);
-        assert!(recommendations.map(PakChoice::automatic) == [PakChoice::NoPak; gamepad::PORTS]);
+        assert!(
+            recommendations.map(PakChoice::automatic)
+                == [
+                    PakChoice::GameCard,
+                    PakChoice::NoPak,
+                    PakChoice::NoPak,
+                    PakChoice::NoPak
+                ]
+        );
         let mut output = Output::default();
         assert_eq!(output.missing_save_card(recommendations), 0);
         output.phase = Phase::Playing;
@@ -2923,6 +3259,20 @@ mod tests {
         let input = *player.exchange.input.lock().unwrap();
         assert_eq!(input.keyboard, ControllerState::default());
         assert_eq!(input.gamepads[0], Some(ControllerState::default()));
+    }
+
+    #[test]
+    fn recovery_details_scroll_without_selecting_replace() {
+        for (button, command) in [
+            (Button::DPadUp, MenuCommand::ScrollUp),
+            (Button::DPadDown, MenuCommand::ScrollDown),
+            (Button::DPadLeft, MenuCommand::Previous),
+            (Button::DPadRight, MenuCommand::Next),
+            (Button::South, MenuCommand::Activate),
+            (Button::Back, MenuCommand::TogglePause),
+        ] {
+            assert_eq!(menu_command(ControllerMenu::Recovery, button), command);
+        }
     }
 
     #[test]

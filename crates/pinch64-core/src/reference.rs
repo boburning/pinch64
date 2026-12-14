@@ -19,6 +19,7 @@ use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
 use crate::ri;
+use crate::sp_memory::SpLocalMemory;
 use crate::tlb::{TlbOperation, TranslatedAddress, Translation};
 use crate::{
     Access, DelaySlot, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport,
@@ -44,12 +45,23 @@ mod likely_tests;
 pub(crate) mod native;
 #[cfg(test)]
 mod nop_prefix_tests;
+mod poll;
+// With the mixed engine, also run these under the native CI filter.
+#[cfg(all(test, not(feature = "native-cpu")))]
+mod poll_tests;
 #[cfg(feature = "rdp-output-window")]
 mod rdp_window;
+mod rsp_lead;
+#[cfg(test)]
+mod rsp_lead_tests;
 #[cfg(test)]
 mod status_poll_tests;
+mod store_loop;
+#[cfg(test)]
+mod sw_fetch_tests;
 #[cfg(feature = "rdp-output-window")]
 pub use rdp_window::RdpDrawProgress;
+pub(crate) use rsp_lead::RspLead;
 
 enum InstructionFlow {
     Sequential,
@@ -60,6 +72,13 @@ enum InstructionFlow {
         coprocessor_error: u32,
         exit: ExecutionExit,
     },
+}
+
+#[derive(Default)]
+struct Fetch {
+    word: u32,
+    replaced_line: Option<InstructionLine>,
+    displaced_row: Option<ri::DisplacedRow>,
 }
 
 const IDLE_BRANCH: u32 = 0x1000_ffff; // beq $zero, $zero, .
@@ -97,8 +116,8 @@ impl Machine {
         request: RunRequest,
         #[cfg(feature = "native-cpu")] mut native: Option<&mut native::NativeCpu>,
     ) -> IntegerIrReport {
-        #[cfg(feature = "native-cpu")]
         let mut observed_edge = None;
+        let mut store_loop_cache = store_loop::Cache::default();
         let mut retired = 0;
         let mut ir_retired = 0;
         // The host may have changed devices between requests, and a restore
@@ -106,74 +125,42 @@ impl Machine {
         self.reschedule_devices();
         self.idle_hint = false;
         self.rdp_defer_active = self.rdp_deferral;
+        // Integer IR stays a lockstep oracle. Native requests can lead
+        // during reference fallback, with generated entry gated separately.
+        self.rsp_lead.open(!INTEGER_IR, request.event_at);
         if !self.rdp_defer_active {
             // A request with deferral disabled publishes prior output first.
             self.publish_rdp_output();
         }
+        if let Err(exit) = self.resume_cpu_tick(&request) {
+            return self.finish_cpu_request(exit, 0, 0);
+        }
         let exit = loop {
+            debug_assert!(
+                !self
+                    .rsp
+                    .as_ref()
+                    .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending)
+            );
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;
             }
-            if self
-                .dp
-                .as_mut()
-                .is_some_and(crate::dp::Dpc::finish_applied_output)
-            {
-                // The deferred rest of the submitting store's tick. Its RSP tick
-                // can submit again, so check for that before anything else.
-                self.advance_tick(self.cpu.time, true);
-                if let Err(exit) = self.advance_rsp_clock() {
-                    break exit;
-                }
-                continue;
-            }
-            // A move refused only for publication belongs to the tick that
-            // reached the boundary, as it does without deferral.
-            let publication_owed = self
-                .rsp
-                .as_ref()
-                .is_some_and(crate::rsp::Rsp::publication_owed);
-            debug_assert!(
-                !publication_owed
-                    || self
-                        .rsp
-                        .as_ref()
-                        .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending),
-                "an owed publication retries a pending RSP tick before the boundary"
-            );
-            if !publication_owed && let Some(exit) = request.boundary(&self.cpu, retired) {
+            if let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;
             }
-            if self
-                .rsp
-                .as_ref()
-                .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending)
-                && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+            // Test the debt once before entering either stall path. Keep
+            // integer IR stepping every tick as the oracle for the skip.
+            if let Some(stall) = self.cpu_stall
+                && stall.pending != 0
             {
-                if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
-                    break self.rsp_exit(exit);
+                if !INTEGER_IR && stall.pending >= 2 {
+                    match self.skip_stall_ticks(&request, stall.pending) {
+                        Ok(false) => {}
+                        Ok(true) => continue,
+                        Err(exit) => break exit,
+                    }
                 }
-                // The retry may submit RDP work before another CPU instruction,
-                // and a boundary it owed comes next.
-                if publication_owed || self.rdp_output_pending() {
-                    continue;
-                }
-            }
-            // The integer IR engine steps every stall tick, so it stays an
-            // oracle for this skip.
-            // Keep the common unstalled tick out of the deadline and RSP
-            // projection path. A single owed tick always steps below.
-            if !INTEGER_IR
-                && let Some(stall) = self.cpu_stall
-                && stall.pending >= 2
-            {
-                match self.skip_stall_ticks(&request, stall.pending) {
-                    Ok(false) => {}
-                    Ok(true) => continue,
-                    Err(exit) => break exit,
-                }
-            }
-            if self.advance_cpu_stall() {
+                self.advance_cpu_stall();
                 if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
                 }
@@ -219,10 +206,7 @@ impl Machine {
                         retired += skipped;
                         // A NOP prefix may end at a stop or inside the loop.
                         // The observed backedge then no longer describes entry.
-                        #[cfg(feature = "native-cpu")]
-                        {
-                            observed_edge = None;
-                        }
+                        observed_edge = None;
                         continue;
                     }
                 }
@@ -230,7 +214,7 @@ impl Machine {
             #[cfg(feature = "native-cpu")]
             if NATIVE
                 && let Some(edge) = observed_edge.take()
-                && let Some(count) = self.try_native_loop(
+                && let Some((count, next_edge)) = self.run_native_region(
                     &request,
                     retired,
                     edge,
@@ -238,16 +222,23 @@ impl Machine {
                 )
             {
                 retired += count;
+                observed_edge = next_edge;
                 continue;
             }
-            #[cfg(feature = "native-cpu")]
-            let prior_slot = if NATIVE { self.cpu.delay_slot } else { None };
+            if !NATIVE
+                && let Some(edge) = observed_edge.take()
+                && let Some(count) =
+                    self.run_store_loop(&request, retired, edge, &mut store_loop_cache)
+            {
+                retired += count;
+                continue;
+            }
+            let prior_slot = self.cpu.delay_slot;
             match self.step::<INTEGER_IR, false>() {
                 Ok(used_ir) => {
                     retired += 1;
                     ir_retired += u64::from(used_ir);
-                    #[cfg(feature = "native-cpu")]
-                    if NATIVE {
+                    if !INTEGER_IR {
                         observed_edge = prior_slot.filter(|slot| {
                             self.cpu.delay_slot.is_none()
                                 && self.cpu.pc == slot.resume_pc
@@ -275,6 +266,56 @@ impl Machine {
                 break exit;
             }
         };
+        self.finish_cpu_request(exit, retired, ir_retired)
+    }
+
+    // Only the host can apply RDP output. A failed RSP tick always exits
+    // the request, so a retry can only be needed here, never on an
+    // ordinary retirement or stall backedge.
+    fn resume_cpu_tick(&mut self, request: &RunRequest) -> Result<(), ExecutionExit> {
+        if self.rdp_output_pending() {
+            return Err(ExecutionExit::RdpOutputPending);
+        }
+        if self
+            .dp
+            .as_mut()
+            .is_some_and(crate::dp::Dpc::finish_applied_output)
+        {
+            self.advance_tick(self.cpu.time, true);
+            self.advance_rsp_clock()?;
+            // The submitting store's tail can itself submit more work.
+            if self.rdp_output_pending() {
+                return Err(ExecutionExit::RdpOutputPending);
+            }
+        }
+        if let Some(rsp) = &self.rsp {
+            debug_assert!(!rsp.publication_owed() || rsp.cpu_clock_tick_pending());
+            if !rsp.cpu_clock_tick_pending() {
+                return Ok(());
+            }
+            // A move refused only for publication belongs to the tick
+            // that reached the boundary. Other retries follow it.
+            if !rsp.publication_owed()
+                && let Some(exit) = request.boundary(&self.cpu, 0)
+            {
+                return Err(exit);
+            }
+            let (rsp, mut dpc) = self.rsp_with_dpc().expect("pending RSP tick");
+            if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
+                return Err(self.rsp_exit(exit));
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_cpu_request(
+        &mut self,
+        exit: ExecutionExit,
+        retired: u64,
+        ir_retired: u64,
+    ) -> IntegerIrReport {
+        self.catch_up_rsp_lead(false);
+        self.rsp_lead.close();
         // Other entry points do not check deferred output.
         self.rdp_defer_active = false;
         IntegerIrReport {
@@ -287,6 +328,8 @@ impl Machine {
         self.cpu.delay_slot = None;
         if let Some(stall) = self.cpu_stall.as_mut() {
             stall.cop1_result = None;
+            stall.count_writeback = None;
+            stall.invalidated_fetch = false;
         }
     }
 
@@ -300,8 +343,21 @@ impl Machine {
             .checked_next()
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
-        let (instruction, replaced_line) = self.fetch_instruction(pc)?;
-        let prior_slot = self.cpu.delay_slot;
+        let prefetched = self.cpu_stall.is_some_and(|stall| stall.invalidated_fetch);
+        let fetch = if prefetched {
+            Fetch {
+                word: self
+                    .icache
+                    .as_ref()
+                    .and_then(|cache| cache.invalidated_word(pc))
+                    .expect("pending word retained by Index Invalidate I"),
+                ..Fetch::default()
+            }
+        } else {
+            self.fetch_instruction(pc)?
+        };
+        let instruction = fetch.word;
+        let count_writeback = self.cpu_stall.and_then(|stall| stall.count_writeback);
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
         let mut used_ir = false;
         let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.as_ref())
@@ -429,27 +485,33 @@ impl Machine {
         } else {
             self.execute(instruction)
         };
-        if let Some(line) = replaced_line
-            && matches!(
-                flow,
-                Err(ExecutionExit::UnsupportedInstruction { .. }
-                    | ExecutionExit::UnsupportedAddress { .. }
-                    | ExecutionExit::RdpOutputPending)
-            )
-        {
-            self.icache
-                .as_mut()
-                .expect("cache filled at fetch")
-                .restore_line(pc, line);
+        if matches!(
+            flow,
+            Err(ExecutionExit::UnsupportedInstruction { .. }
+                | ExecutionExit::UnsupportedAddress { .. }
+                | ExecutionExit::RdpOutputPending)
+        ) {
+            if let Some(line) = fetch.replaced_line {
+                self.icache
+                    .as_mut()
+                    .expect("cache filled at fetch")
+                    .restore_line(pc, line);
+            }
+            if let Some(row) = fetch.displaced_row {
+                self.ri.as_mut().expect("RI at fetch").restore_read_row(row);
+            }
         }
         let (pc, delay_slot) = match flow? {
-            InstructionFlow::Sequential => match prior_slot {
+            InstructionFlow::Sequential => match self.cpu.delay_slot {
                 Some(slot) => {
                     // Probe self-branches, status and Count waits, and padded
-                    // loops beyond the native 24-word region limit.
+                    // loops of 25 through 128 instructions.
                     self.idle_hint = match slot.branch_pc.0.wrapping_sub(slot.resume_pc.0) {
                         8 => instruction == 0 || instruction >> 26 == 0x37, // status poll
-                        0 | 12 | 96..=256 => instruction == 0,
+                        0 | 12 => instruction == 0,
+                        // A long poll can end with a register move as well
+                        // as a NOP. SPECIAL leaves no Count or FPR forwarding.
+                        92..=504 => instruction >> 26 == 0,
                         _ => false,
                     };
                     (slot.resume_pc, None)
@@ -457,7 +519,12 @@ impl Machine {
                 None => (next_pc, None),
             },
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
-            InstructionFlow::Redirect(target) => (target, None),
+            InstructionFlow::Redirect(target) => {
+                // ERET and an untaken likely branch discard the sequential
+                // instruction. Charge its clock without fetching or retiring it.
+                self.charge_stall(1);
+                (target, None)
+            }
             InstructionFlow::GeneralException {
                 code,
                 coprocessor_error,
@@ -498,6 +565,17 @@ impl Machine {
         self.cpu.delay_slot = delay_slot;
         self.cpu.time = time;
         if let Some(stall) = self.cpu_stall.as_mut() {
+            if let Some(register) = count_writeback {
+                // The ALU has read the earlier operand. Only schedule this
+                // for consumers that leave the MFC0 destination intact.
+                let value = &mut self.cpu.gpr[usize::from(register)];
+                *value = sign_extend_word((*value as u32).wrapping_add(1));
+                stall.count_writeback = None;
+            }
+            // Refused operations and publication retries keep the word.
+            if prefetched {
+                stall.invalidated_fetch = false;
+            }
             stall.retire(instruction, self.stall_accrued);
         }
         if DRAW_PENDING || !self.rdp_output_pending() {
@@ -521,15 +599,29 @@ impl Machine {
 
     /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves
     /// can submit RDP commands, which the next loop iteration holds for.
+    #[inline]
     fn advance_rsp_clock(&mut self) -> Result<bool, ExecutionExit> {
-        let time = self.cpu.time;
-        if self
-            .rsp
-            .as_ref()
-            .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
-            && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+        if self.rsp_lead.covers(self.cpu.time)
+            || !self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::cpu_clock_active)
         {
-            if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
+            return Ok(false);
+        }
+        self.advance_active_rsp_clock()
+    }
+
+    // Keep cadence and bus setup off the halted RSP path.
+    #[inline(never)]
+    fn advance_active_rsp_clock(&mut self) -> Result<bool, ExecutionExit> {
+        if crate::rsp::Rsp::cpu_clock_phase(self.cpu.time) {
+            if self.start_rsp_lead() {
+                return Ok(true);
+            }
+            if let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+                && let Err(exit) = rsp.cpu_clock_tick(&mut dpc)
+            {
                 return Err(self.rsp_exit(exit));
             }
             return Ok(true);
@@ -570,7 +662,15 @@ impl Machine {
                     .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
                         ri.memory_map(self.ram.len(), self.cpu.time)
                     });
-                rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout);
+                rsp.advance_dma(
+                    &mut self.ram,
+                    self.hidden_rdram.as_mut(),
+                    layout,
+                    self.ai_observer.as_deref_mut(),
+                );
+                if let Some(ri) = &mut self.ri {
+                    ri.forget_read_rows();
+                }
             }
             return;
         }
@@ -587,20 +687,28 @@ impl Machine {
                 })
             })
         };
+        let mut dma = false;
         if let Some(si) = self.cartridge_si.as_mut().filter(|si| si.due(time)) {
+            dma |= si.rdram_span().is_some();
             si.advance(time, &mut self.ram, self.hidden_rdram.as_mut(), layout());
         }
         if let Some(ai) = self.cartridge_ai.as_mut()
             && ai.due(time.ticks())
         {
-            ai.advance(time.ticks(), &self.ram, layout());
+            dma |= ai.rdram_spans()[0].is_some_and(|(_, bytes, _)| bytes != 0);
+            if let Some(nonzero) = ai.advance(time.ticks(), &self.ram, layout())
+                && let Some(observer) = self.ai_observer.as_mut()
+            {
+                observer.sampled(nonzero);
+            }
         }
-        if let Some(vi) = self.vi.as_mut() {
-            vi.advance(time.ticks());
-        }
+        let (lines, video_read) = self.vi.as_mut().map_or((0, None), |vi| {
+            vi.advance(time.ticks(), self.cpu_stall.is_some())
+        });
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
             && pi.due(time, self.cartridge_save.as_ref())
         {
+            dma |= !pi.dma_idle();
             pi.advance(
                 time,
                 Rdram {
@@ -617,7 +725,27 @@ impl Machine {
             );
         }
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
-            rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout());
+            dma = true;
+            rsp.advance_dma(
+                &mut self.ram,
+                self.hidden_rdram.as_mut(),
+                layout(),
+                self.ai_observer.as_deref_mut(),
+            );
+        }
+        if let Some(ri) = &mut self.ri {
+            if lines != 0 {
+                ri.refresh_lines(lines);
+            }
+            // Other DMA on this tick leaves the bus order unknown.
+            if dma {
+                ri.forget_read_rows();
+            } else if let Some(address) = video_read
+                && (address.0 as usize) < ram_bytes
+                && ri.memory_map(ram_bytes, map_time).is_identity(ram_bytes)
+            {
+                ri.video_read(address.0 as usize);
+            }
         }
         self.device_deadline = self.next_device_deadline();
         self.scheduled_device_interrupts = None;
@@ -626,13 +754,31 @@ impl Machine {
     /// The earliest tick at which SI, AI, VI or PI can be due while no CPU
     /// access reprograms them. M1 direct-load devices are always advanced.
     fn next_device_deadline(&mut self) -> u64 {
+        let video = self.vi.as_ref().map(crate::vi::Vi::next_service_tick);
+        self.device_deadline_with_vi(video)
+    }
+
+    /// Only for a proven interval with no RDRAM transfers. A VI read
+    /// changes row history, but no timer, cache contents or MMIO value.
+    fn idle_device_deadline(&mut self) -> u64 {
+        if let Some(vi) = &self.vi
+            && vi.next_line_tick() > self.device_deadline
+            && vi.next_service_tick() == self.device_deadline
+        {
+            self.device_deadline_with_vi(Some(vi.next_line_tick()))
+        } else {
+            self.device_deadline
+        }
+    }
+
+    fn device_deadline_with_vi(&mut self, video: Option<u64>) -> u64 {
         if self.devices.is_some() {
             return 0;
         }
         [
             self.cartridge_si.as_ref().and_then(Si::next_due),
             self.cartridge_ai.as_mut().and_then(Ai::next_due),
-            self.vi.as_ref().map(crate::vi::Vi::next_line_tick),
+            video,
             self.pi
                 .as_ref()
                 .filter(|_| self.cartridge.is_some())
@@ -642,6 +788,30 @@ impl Machine {
         .flatten()
         .min()
         .unwrap_or(u64::MAX)
+    }
+
+    /// The committed interval ends before any line boundary or DMA.
+    /// Consume its VI reads even if a request boundary stops us here.
+    fn finish_idle_video(&mut self) {
+        let now = self.cpu.time;
+        if now.ticks() < self.device_deadline {
+            return;
+        }
+        let vi = self.vi.as_mut().expect("VI request during idle");
+        debug_assert!(now.ticks() < vi.next_line_tick());
+        let bytes = self.ram.len();
+        let mut ri = self
+            .ri
+            .as_mut()
+            .filter(|ri| ri.memory_map(bytes, now).is_identity(bytes));
+        while let Some(address) = vi.take_read(now.ticks()) {
+            if (address.0 as usize) < bytes
+                && let Some(ri) = &mut ri
+            {
+                ri.video_read(address.0 as usize);
+            }
+        }
+        self.device_deadline = self.next_device_deadline();
     }
 
     /// Whole cached idle iterations change only time and Random.
@@ -665,11 +835,12 @@ impl Machine {
         {
             return 0;
         }
+        let device_limit = self.idle_device_deadline();
         let Some(cop0) = self.cop0.as_ref() else {
             return 0;
         };
         // The first tick at which something other than time can change.
-        let mut limit = self.device_deadline.min(cop0.next_timer_tick(now));
+        let mut limit = device_limit.min(cop0.next_timer_tick(now));
         if let Some(at) = request.event_at {
             limit = limit.min(at.ticks());
         }
@@ -701,6 +872,10 @@ impl Machine {
             let iterations = (room / (4 + cost)).min(budget_left / 4);
             stalls = iterations * cost;
             (iterations * 4, false)
+        } else if let Some((retired, waits)) = self.cached_poll_cost(request, available) {
+            let iterations = available / (retired + waits);
+            stalls = waits * iterations;
+            (retired * iterations, false)
         } else {
             (self.cached_nop_prefix(cop0, request, available), true)
         };
@@ -715,6 +890,7 @@ impl Machine {
             .expect("checked")
             .advance_without_timer(now, ticks);
         self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + ticks + stalls);
+        self.finish_idle_video();
         self.idle_ticks_skipped += ticks;
         self.stall_ticks_skipped += stalls;
         // `due` is monotonic, so the window's last tick covers all of it.
@@ -771,7 +947,9 @@ impl Machine {
             return Ok(false);
         }
         let local_rsp = self.rsp_or_dma_active();
+        let leading = self.rsp_lead.ahead_of(self.cpu.time);
         if local_rsp
+            && !leading
             && !self
                 .rsp
                 .as_ref()
@@ -797,7 +975,11 @@ impl Machine {
             return Ok(false);
         }
         let mut exit = None;
-        if local_rsp {
+        if leading {
+            // The RSP already clocked these ticks.
+            ticks = ticks.min(self.rsp_lead.through() - now.ticks());
+        } else if local_rsp {
+            debug_assert!(!self.rsp_lead.ahead_of(now));
             let rsp = self.rsp.as_mut().expect("checked a local RSP");
             (ticks, exit) = rsp.run_local_clocks(now, ticks);
             if ticks == 0 {
@@ -941,6 +1123,12 @@ impl Machine {
         match word(12) {
             Some(0) => true,
             Some(slot) if slot >> 26 == 0x37 => {
+                // The fixed cost covers only the status read. Even an
+                // unchanged LD result can interlock with the next LW.
+                let output = ((slot >> 16) & 31) as usize;
+                if cpu_stall::GprRead::Load.interlocks(load, output) {
+                    return false;
+                }
                 let stack = address(slot);
                 if !stack.is_kseg0() || !stack.0.is_multiple_of(8) {
                     return false;
@@ -954,8 +1142,7 @@ impl Machine {
                         .as_ref()
                         .and_then(|cache| cache.hit(stack, p))
                         .is_some_and(|line| {
-                            u64::from_be_bytes(line.read(p))
-                                == self.cpu.gpr[((slot >> 16) & 31) as usize]
+                            u64::from_be_bytes(line.read(p)) == self.cpu.gpr[output]
                         })
             }
             _ => false,
@@ -1025,14 +1212,17 @@ impl Machine {
         };
         self.idle_hint = true;
         self.stall_accrued = 0;
-        let project_local = self
-            .rsp
-            .as_ref()
-            .is_some_and(crate::rsp::Rsp::local_clock_ready);
         let mut elapsed = 0;
         while elapsed < ticks {
             let remaining = ticks - elapsed;
-            if project_local && remaining >= 3 {
+            if self.rsp_lead.ahead_of(self.cpu.time) {
+                // A leading RSP already clocked these ticks: pass them as
+                // projection would. A lead can also start inside the window.
+                elapsed += self.pass_rsp_lead_idle(remaining, elapsed, delay_slot);
+                if elapsed == ticks {
+                    return (elapsed, None);
+                }
+            } else if remaining >= 3 {
                 let (projected, exit) =
                     self.project_idle_rsp_clocks(remaining, elapsed, delay_slot);
                 elapsed += projected;
@@ -1066,6 +1256,20 @@ impl Machine {
         (elapsed, None)
     }
 
+    /// Pass idle CPU ticks that a leading RSP has already clocked, inside an
+    /// already-admitted idle window, up to `limit`.
+    fn pass_rsp_lead_idle(&mut self, limit: u64, elapsed: u64, delay_slot: DelaySlot) -> u64 {
+        let now = self.cpu.time;
+        let passed = (self.rsp_lead.through() - now.ticks()).min(limit);
+        self.cop0
+            .as_mut()
+            .expect("cached idle requires COP0")
+            .advance_without_timer(now, passed);
+        self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + passed);
+        self.set_idle_branch_phase(delay_slot, elapsed + passed);
+        passed
+    }
+
     /// Commit a local RSP prefix inside an already-admitted idle window.
     /// The caller bounded the window before every device, timer and request
     /// deadline; until the first external RSP operation, nobody can observe
@@ -1076,6 +1280,10 @@ impl Machine {
         elapsed: u64,
         delay_slot: DelaySlot,
     ) -> (u64, Option<ExecutionExit>) {
+        // A lead that started inside this window already clocked its ticks.
+        if self.rsp_lead.ahead_of(self.cpu.time) {
+            return (0, None);
+        }
         let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.local_clock_ready()) else {
             return (0, None);
         };
@@ -1156,7 +1364,7 @@ impl Machine {
             || self
                 .vi
                 .as_ref()
-                .is_some_and(|vi| vi.next_line_tick() <= time.ticks())
+                .is_some_and(|vi| vi.next_service_tick() <= time.ticks())
             || self.cartridge.is_some()
                 && self
                     .pi
@@ -1229,10 +1437,10 @@ impl Machine {
             }
             0x04 => return self.conditional_branch(base == target, false, signed, unsupported),
             0x05 => return self.conditional_branch(base != target, false, signed, unsupported),
-            0x06 if rt == 0 => {
+            0x06 if rt == 0 || self.cop0.is_some() => {
                 return self.conditional_branch(base as i64 <= 0, false, signed, unsupported);
             }
-            0x07 if rt == 0 => {
+            0x07 if rt == 0 || self.cop0.is_some() => {
                 return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
             }
             0x08 if self.cop0.is_some() => {
@@ -1247,7 +1455,9 @@ impl Machine {
             0x0c => base & u64::from(immediate),
             0x0d => base | u64::from(immediate),
             0x0e => base ^ u64::from(immediate),
-            0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
+            // VR4300 LUI matches the immediate-only ares model even when
+            // rs participates in a load interlock. See the CPU clock notes.
+            0x0f if rs == 0 || self.cop0.is_some() => sign_extend_word(u32::from(immediate) << 16),
             0x10 => return self.cop0_instruction(instruction, rt, unsupported),
             0x11 | 0x31 | 0x35 | 0x39 | 0x3d => {
                 let cop0 = self.cop0.as_ref().ok_or(unsupported)?;
@@ -1278,10 +1488,10 @@ impl Machine {
             }
             0x14 => return self.conditional_branch(base == target, true, signed, unsupported),
             0x15 => return self.conditional_branch(base != target, true, signed, unsupported),
-            0x16 if rt == 0 => {
+            0x16 if rt == 0 || self.cop0.is_some() => {
                 return self.conditional_branch(base as i64 <= 0, true, signed, unsupported);
             }
-            0x17 if rt == 0 => {
+            0x17 if rt == 0 || self.cop0.is_some() => {
                 return self.conditional_branch(base as i64 > 0, true, signed, unsupported);
             }
             0x18 if self.cop0.is_some() => {
@@ -1407,20 +1617,91 @@ impl Machine {
     }
 
     /// The instruction after a delay slot is at the branch's resume PC.
-    fn charge_read_interlock(&mut self, source: cpu_stall::GprRead, gpr: usize) {
-        if self.cpu_stall.is_none() || gpr == 0 {
-            return;
-        }
-        let pc = self.cpu.delay_slot.map_or_else(
+    fn successor_pc(&self) -> VirtualAddress {
+        self.cpu.delay_slot.map_or_else(
             || VirtualAddress(self.cpu.pc.0.wrapping_add(4)),
             |slot| slot.resume_pc,
-        );
+        )
+    }
+
+    fn interlocked_consumer(&self, source: cpu_stall::GprRead, gpr: usize) -> Option<u32> {
+        if self.cpu_stall.is_none() || gpr == 0 {
+            return None;
+        }
+        self.cached_kernel_instruction(self.successor_pc())
+            .filter(|&word| source.interlocks(word, gpr))
+    }
+
+    /// Look only through a resident instruction and a successful cached
+    /// translation. No data access, exception delivery or TLB side effects.
+    fn store_interlock(&self, pc: VirtualAddress) -> u32 {
+        let Some(word) = self.cached_kernel_instruction(pc) else {
+            return 0;
+        };
+        let opcode = word >> 26;
+        let Some((access, alignment)) = cpu_stall::data_transfer(opcode) else {
+            return 0;
+        };
+        let cop0 = self.cop0.as_ref().expect("kernel instruction");
+        if (Cop1MemoryOp::decode(opcode).is_some() && !cop0.cop1_usable())
+            || (matches!(opcode, 0x38 | 0x3c) && !cop0.ll_bit)
+        {
+            return 0;
+        }
+        let base = self.cpu.gpr[(word as usize >> 21) & 31];
+        let address = VirtualAddress(base.wrapping_add_signed(i64::from(word as i16)));
+        if address.0.is_multiple_of(alignment)
+            && Self::cached_kernel_physical(cop0, address, access)
+                .is_some_and(|physical| !cop0.watch_matches(physical, access))
+        {
+            cpu_stall::DATA_CACHE_BUSY
+        } else {
+            0
+        }
+    }
+
+    fn charge_store_interlock(&mut self) {
+        if self.cpu_stall.is_some() {
+            self.stall_accrued += self.store_interlock(self.successor_pc());
+        }
+    }
+
+    fn charge_load_interlock(&mut self, gpr: usize) {
         if self
-            .cached_kernel_instruction(pc)
-            .is_some_and(|word| source.interlocks(word, gpr))
+            .interlocked_consumer(cpu_stall::GprRead::Load, gpr)
+            .is_some()
         {
             self.charge_stall(cpu_stall::READ_INTERLOCK);
         }
+    }
+
+    /// Copy resident instructions without fetching or changing cache state.
+    /// A failed read leaves any earlier lines in the destination unused.
+    fn cached_kernel_words(
+        &self,
+        mut address: VirtualAddress,
+        mut remaining: &mut [u32],
+    ) -> Option<()> {
+        let cop0 = self.cop0.as_ref()?;
+        if cop0.address_mode().0 != OperatingMode::Kernel || !address.0.is_multiple_of(4) {
+            return None;
+        }
+        let cache = self.icache.as_ref()?;
+        // A 32-byte I-cache line cannot cross a translation boundary.
+        // Recheck each live virtual index and physical tag on every entry.
+        while !remaining.is_empty() {
+            let physical = Self::cached_kernel_physical(cop0, address, Access::Fetch)?;
+            let line = cache.line_bytes(address, physical)?;
+            let offset = address.0 as usize % crate::icache::LINE_BYTES;
+            let (instructions, _) = line[offset..].as_chunks::<4>();
+            let (part, rest) = remaining.split_at_mut(remaining.len().min(instructions.len()));
+            for (word, bytes) in part.iter_mut().zip(instructions) {
+                *word = u32::from_be_bytes(*bytes);
+            }
+            address.0 = address.0.checked_add(part.len() as u64 * 4)?;
+            remaining = rest;
+        }
+        Some(())
     }
 
     /// Never fetch, fill a line or touch the bus during timing inspection.
@@ -1472,8 +1753,24 @@ impl Machine {
                     .map(sign_extend_word)
             }
             .ok_or(unsupported)?;
+            let count_advances = !transfer.doubleword
+                && transfer.register == 9
+                && cop0.ticks_until_count(time, 1) == 1;
             self.write_register(gpr, value);
-            self.charge_read_interlock(cpu_stall::GprRead::Cop0, gpr);
+            if let Some(word) = self.interlocked_consumer(cpu_stall::GprRead::Cop0, gpr) {
+                self.charge_stall(cpu_stall::READ_INTERLOCK);
+                // Accu64 #1361. The immediate ALU sees the issue sample,
+                // but a surviving MFC0 destination reflects the next tick.
+                // Register ALU operations write rd and immediates write rt.
+                let output = if word >> 26 == 0 {
+                    word >> 11
+                } else {
+                    word >> 16
+                } & 31;
+                if count_advances && output != gpr as u32 {
+                    self.cpu_stall.as_mut().expect("timed read").count_writeback = Some(gpr as u8);
+                }
+            }
         }
         Ok(InstructionFlow::Sequential)
     }
@@ -1645,7 +1942,22 @@ impl Machine {
             }
             Cop1TransferKind::WriteControl => {
                 if register == 31 && self.cop1.write_fcsr(self.cpu.gpr[gpr] as u32) {
-                    return Self::floating_point_exception();
+                    // The pinned CTC1 cycle probes observe the following move's
+                    // coprocessor in Cause.CE. Inspect only a resident word,
+                    // without issuing the move or triggering a second fault.
+                    let ce = if self.cpu_stall.is_some() && self.cpu.delay_slot.is_none() {
+                        match self
+                            .cached_kernel_instruction(self.successor_pc())
+                            .map(|word| word & 0xffe0_07ff)
+                        {
+                            Some(0x4400_0000) => 1,                       // MFC1
+                            Some(0x4800_0000) if cop0.cop2_usable() => 2, // MFC2
+                            _ => 0,
+                        }
+                    } else {
+                        0
+                    };
+                    return Self::floating_point_exception(ce);
                 }
             }
         }
@@ -1727,7 +2039,7 @@ impl Machine {
         self.cop1.signal_unimplemented();
         Ok(match clocks {
             Some(clocks) => self.computation_exception(clocks),
-            None => Self::floating_point_exception(),
+            None => Self::floating_point_exception(0),
         })
     }
 
@@ -1788,9 +2100,11 @@ impl Machine {
             return Err(unsupported);
         }
         let value = match funct {
-            0 if rs == 0 => sign_extend_word((right as u32) << shift),
-            2 if rs == 0 => sign_extend_word((right as u32) >> shift),
-            3 if rs == 0 => sign_extend_word(((right as i64) >> shift) as u32),
+            0 if rs == 0 || self.cop0.is_some() => sign_extend_word((right as u32) << shift),
+            2 if rs == 0 || self.cop0.is_some() => sign_extend_word((right as u32) >> shift),
+            3 if rs == 0 || self.cop0.is_some() => {
+                sign_extend_word(((right as i64) >> shift) as u32)
+            }
             0x04 if shift == 0 => sign_extend_word((right as u32) << word_count),
             0x06 if shift == 0 => sign_extend_word((right as u32) >> word_count),
             0x07 if shift == 0 => sign_extend_word(((right as i64) >> word_count) as u32),
@@ -1806,7 +2120,7 @@ impl Machine {
             0x0d if self.cop0.is_some() => {
                 return Ok(Self::software_exception(SoftwareException::Breakpoint));
             }
-            0x0f if instruction == 0x0000_000f && self.cop0.is_some() => {
+            0x0f if self.cop0.is_some() && crate::integer_ir::sync_encoding(instruction) => {
                 // NEC SYNC: the VR4300 already orders its CPU accesses.
                 return Ok(InstructionFlow::Sequential);
             }
@@ -1840,7 +2154,7 @@ impl Machine {
                 return Ok(Self::conditional_trap((funct & 7) as usize, left, right));
             }
             0x14 | 0x16 | 0x17 | 0x38 | 0x3a | 0x3b | 0x3c | 0x3e | 0x3f => {
-                DoublewordShift::decode(instruction)
+                DoublewordShift::decode(instruction, self.cop0.is_some())
                     .ok_or(unsupported)?
                     .evaluate(right, &self.cpu.gpr)
             }
@@ -1937,8 +2251,6 @@ impl Machine {
         };
         let slot = self.delay_slot(resume_pc, !likely, unsupported)?;
         if likely && !taken {
-            // The discarded slot costs a clock without fetching or retiring.
-            self.charge_stall(1);
             Ok(InstructionFlow::Redirect(VirtualAddress(fall_through)))
         } else {
             Ok(InstructionFlow::Delayed(slot))
@@ -2008,6 +2320,7 @@ impl Machine {
         };
         let mapped = self.data_address(address, bytes, Access::Load)?;
         let cached = mapped.cached;
+        let physical = mapped.physical;
         let value = match width {
             DataWidth::Byte => {
                 let [byte] = self.read_data(address, mapped)?;
@@ -2035,8 +2348,12 @@ impl Machine {
             }
             DataWidth::Doubleword => u64::from_be_bytes(self.read_data(address, mapped)?),
         };
-        if cached {
-            self.charge_read_interlock(cpu_stall::GprRead::Load, output);
+        if cached
+            || self.idle_rdram_word(physical, bytes)
+            || self.dpc_word(physical, bytes)
+            || (SpLocalMemory::in_cpu_aperture(physical) && !self.rsp_or_dma_active())
+        {
+            self.charge_load_interlock(output);
         }
         Ok(value)
     }
@@ -2067,13 +2384,13 @@ impl Machine {
             // waits for execution and the remaining exception entry clocks.
             stall.pending = clocks + 4;
         }
-        Self::floating_point_exception()
+        Self::floating_point_exception(0)
     }
 
-    fn floating_point_exception() -> InstructionFlow {
+    fn floating_point_exception(coprocessor_error: u32) -> InstructionFlow {
         InstructionFlow::GeneralException {
             code: 15,
-            coprocessor_error: 0,
+            coprocessor_error,
             exit: ExecutionExit::FloatingPointExceptionDelivered,
         }
     }
@@ -2161,14 +2478,33 @@ impl Machine {
                 return Err(unsupported);
             }
         }
-        if self.rdp_output_deferred() {
-            self.publish_before_cache_operation(address, physical, operation)?;
+        let transfer = self.cache_operation_access(address, physical, operation);
+        if self.rdp_output_deferred()
+            && let Some((range, access)) = &transfer
+        {
+            self.publish_before_access(range, *access)?;
+        }
+        if operation == 0x19
+            && address.is_kseg0()
+            && let Some((range, Access::Store)) = &transfer
+        {
+            self.overlap_instruction_fill(PhysicalAddress(range.start as u32), false)?;
         }
         match operation {
             0 => {
+                let pc = self.cpu.pc;
+                if self.cpu.delay_slot.is_none()
+                    && self.cached_kseg0(pc)
+                    && InstructionCache::same_index(pc, address)
+                    && !(pc.0 + 4).is_multiple_of(LINE_BYTES as u64)
+                    && let Some(stall) = &mut self.cpu_stall
+                {
+                    stall.invalidated_fetch = true;
+                }
                 self.icache
                     .get_or_insert_with(Box::default)
                     .write_indexed_tag(address, physical.0 >> 12, false);
+                self.charge_stall(cpu_stall::INSTRUCTION_INDEX_INVALIDATE);
             }
             0x10 => {
                 if let Some(cache) = &mut self.icache {
@@ -2176,8 +2512,10 @@ impl Machine {
                 }
             }
             1 => {
-                if let Some(cache) = &mut self.dcache
-                    && cache
+                let mut dirty = false;
+                if let Some(cache) = &mut self.dcache {
+                    dirty = cache.dirty_at_index(address).is_some();
+                    let unanswered = cache
                         .index_write_back_invalidate(
                             address,
                             physical,
@@ -2187,10 +2525,17 @@ impl Machine {
                             },
                             layout,
                         )
-                        .ok_or(unsupported)?
-                {
-                    self.record_unacknowledged();
+                        .ok_or(unsupported)?;
+                    if unanswered {
+                        self.record_unacknowledged();
+                    } else if dirty
+                        && self.cpu_stall.is_some()
+                        && layout.is_identity(self.ram.len())
+                    {
+                        self.stall_accrued += self.index_writeback.post(self.cpu.time.ticks());
+                    }
                 }
+                self.charge_stall(cpu_stall::data_write_back_invalidate(dirty));
             }
             4 | 5 => {
                 let tag_lo = if operation == 4 {
@@ -2255,6 +2600,7 @@ impl Machine {
                 self.icache
                     .get_or_insert_with(Box::default)
                     .fill(address, physical, data);
+                self.charge_stall(cpu_stall::EXPLICIT_INSTRUCTION_FILL);
             }
             0x18 => {
                 if let Some(data) = self
@@ -2269,13 +2615,11 @@ impl Machine {
             }
             _ => {
                 if let Some(cache) = &mut self.dcache {
-                    let write_back = operation != 0x11;
-                    let dirty = write_back && cache.dirty_hit(address, physical).is_some();
-                    let unanswered = cache
+                    let (stall, unanswered) = cache
                         .hit_operation(
                             address,
                             physical,
-                            write_back,
+                            operation != 0x11,
                             operation != 0x19,
                             &mut Rdram {
                                 data: &mut self.ram,
@@ -2284,32 +2628,34 @@ impl Machine {
                             layout,
                         )
                         .ok_or(unsupported)?;
-                    if dirty {
-                        self.charge_stall(cpu_stall::DATA_LINE_WRITE_BACK);
-                    }
+                    self.charge_stall(stall);
                     if unanswered {
                         self.record_unacknowledged();
                     }
                 }
             }
         }
+        if let Some((range, _)) = transfer
+            && let Some(ri) = &mut self.ri
+        {
+            ri.forget_read_row(range.start);
+        }
         Ok(InstructionFlow::Sequential)
     }
 
-    /// Stop before a cache operation reads or writes back RDRAM that deferred
-    /// RDP output touches.
-    #[cold]
-    fn publish_before_cache_operation(
-        &mut self,
+    /// The backing transfer, if any, for both deferred RDP publication
+    /// before a CACHE instruction and row history on success.
+    fn cache_operation_access(
+        &self,
         address: VirtualAddress,
         physical: PhysicalAddress,
         operation: usize,
-    ) -> Result<(), ExecutionExit> {
+    ) -> Option<(Range<usize>, Access)> {
         let layout = self.rdram_map();
         let data_line =
             |at: PhysicalAddress| layout.range(PhysicalAddress(at.0 & !15), dcache::LINE_BYTES);
         let dcache = self.dcache.as_deref();
-        let access = match operation {
+        match operation {
             1 => dcache
                 .and_then(|cache| cache.dirty_at_index(address))
                 .and_then(data_line)
@@ -2336,10 +2682,6 @@ impl Machine {
                 .and_then(|cache| cache.dirty_hit(address, physical))
                 .and_then(data_line)
                 .map(|range| (range, Access::Store)),
-        };
-        match access {
-            Some((range, access)) => self.publish_before_access(&range, access),
-            None => Ok(()),
         }
     }
 
@@ -2408,10 +2750,7 @@ impl Machine {
     }
 
     #[inline(always)]
-    fn fetch_instruction(
-        &mut self,
-        address: VirtualAddress,
-    ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
+    fn fetch_instruction(&mut self, address: VirtualAddress) -> Result<Fetch, ExecutionExit> {
         // Aligned kernel KSEG0 bypasses the TLB and never reverses
         // byte lanes. A resident line needs no bus access or stall.
         if address.0.is_multiple_of(4)
@@ -2426,7 +2765,10 @@ impl Machine {
                 .as_ref()
                 .and_then(|cache| cache.read(address, physical))
         {
-            return Ok((word, None));
+            return Ok(Fetch {
+                word,
+                ..Fetch::default()
+            });
         }
         self.fetch_translated_instruction(address)
     }
@@ -2434,27 +2776,40 @@ impl Machine {
     fn fetch_translated_instruction(
         &mut self,
         address: VirtualAddress,
-    ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
+    ) -> Result<Fetch, ExecutionExit> {
         let access = Access::Fetch;
         let mapped = self.access_address(address, 4, access)?;
         let TranslatedAddress { physical, cached } =
             self.memory_lane(address, mapped, 4, access)?;
         if !cached {
-            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
-            return self
-                .read_uncached_word(address, physical, access)
-                .map(|word| (word, None));
+            self.charge_base_read(physical);
+            let word = self.read_uncached_word(address, physical, access)?;
+            let displaced_row = self
+                .rdram_range(physical, 4)
+                .and_then(|range| self.ri.as_mut()?.forget_read_row(range.start));
+            return Ok(Fetch {
+                word,
+                displaced_row,
+                replaced_line: None,
+            });
         }
         if let Some(word) = self
             .icache
             .as_ref()
             .and_then(|cache| cache.read(address, physical))
         {
-            return Ok((word, None));
+            return Ok(Fetch {
+                word,
+                ..Fetch::default()
+            });
         }
         let range = self.instruction_line_range(address, physical, access)?;
         self.publish_before_access(&range, Access::Load)?;
         self.charge_stall(cpu_stall::INSTRUCTION_LINE_FILL);
+        let displaced_row = self
+            .ri
+            .as_mut()
+            .and_then(|ri| ri.forget_read_row(range.start));
         let mut data = [0; LINE_BYTES];
         self.rdram_map().copy_read(&self.ram, range, &mut data);
         let word = InstructionCache::instruction(&data, physical);
@@ -2462,7 +2817,11 @@ impl Machine {
             .icache
             .get_or_insert_with(Box::default)
             .fill(address, physical, data);
-        Ok((word, Some(previous)))
+        Ok(Fetch {
+            word,
+            replaced_line: Some(previous),
+            displaced_row,
+        })
     }
 
     fn instruction_line_range(
@@ -2506,12 +2865,29 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Result<u32, ExecutionExit> {
+        self.catch_up_rsp_lead_before(physical, false);
         let layout = self.rdram_map();
         if let Some(range) = layout.range(physical, 4) {
             if self.mi_repeat_active() || self.mi_upper_active() {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
             self.publish_before_access(&range, Access::Load)?;
+            if access == Access::Load && self.cpu_stall.is_some() {
+                let now = self.cpu.time.ticks();
+                if self.store_buffer.idle(now) {
+                    let row = self
+                        .ri
+                        .as_mut()
+                        .and_then(|ri| ri.read_fill(physical, range.start));
+                    self.stall_accrued += cpu_stall::rdram_word_read(row);
+                } else {
+                    self.stall_accrued +=
+                        cpu_stall::UNCACHED_ACCESS + self.store_buffer.read_wait(now);
+                    if let Some(ri) = &mut self.ri {
+                        ri.forget_read_row(range.start);
+                    }
+                }
+            }
             let mut bytes = [0; 4];
             layout.copy_read(&self.ram, range, &mut bytes);
             return Ok(u32::from_be_bytes(bytes));
@@ -2570,6 +2946,13 @@ impl Machine {
             .as_ref()
             .and_then(|rsp| rsp.read_local_word(physical))
         {
+            self.charge_stall(if self.rsp_or_dma_active() {
+                cpu_stall::UNCACHED_ACCESS
+            } else if access == Access::Fetch {
+                cpu_stall::SP_LOCAL_FETCH
+            } else {
+                cpu_stall::SP_LOCAL_LOAD
+            });
             return Ok(value);
         }
         if access == Access::Load
@@ -2640,7 +3023,7 @@ impl Machine {
 
     fn uses_rcp_word_lanes(&self, physical: PhysicalAddress) -> bool {
         self.cartridge.is_some()
-            && (crate::sp_memory::SpLocalMemory::in_cpu_aperture(physical)
+            && (SpLocalMemory::in_cpu_aperture(physical)
                 || crate::rsp::Rsp::register_address(physical).is_some()
                 || matches!(physical.0 >> 20, 0x43 | 0x45..=0x48))
     }
@@ -2662,7 +3045,9 @@ impl Machine {
         physical: PhysicalAddress,
         value: u32,
     ) -> Result<(), ExecutionExit> {
+        self.catch_up_rsp_lead_before(physical, true);
         let access = Access::Store;
+        self.charge_stall(cpu_stall::UNCACHED_ACCESS);
         if self.rdp_output_deferred() {
             self.publish_before_register_write(physical, value)?;
         }
@@ -2753,9 +3138,14 @@ impl Machine {
         }
         if let Some(ai) = self.cartridge_ai.as_mut()
             && let Some(register) = Ai::register(physical)
-            && ai.write(register, value, self.cpu.time.ticks(), layout)
         {
-            return Ok(());
+            let observe = register == 4 && self.ai_observer.is_some() && !ai.full();
+            if ai.write(register, value, self.cpu.time.ticks(), layout) {
+                if observe && let Some(observer) = self.ai_observer.as_mut() {
+                    observer.submitted(ai, layout, &self.ram);
+                }
+                return Ok(());
+            }
         }
         if let Some(vi) = self.vi.as_mut()
             && let Some(register) = crate::vi::Vi::register(physical)
@@ -2765,14 +3155,25 @@ impl Machine {
         }
         if let Some(si) = self.cartridge_si.as_mut() {
             let written = if let Some(register) = Si::register(physical) {
-                si.write_observed(
+                let timed = self.cpu_stall.is_some();
+                let upload =
+                    register == 0x10 && si.requested_span(register, value, timed).is_some();
+                let written = si.write_observed(
                     (register, value),
                     self.cpu.time,
                     &self.ram,
                     layout,
-                    self.cpu_stall.is_some(),
+                    timed,
                     &mut self.eeprom_activity,
-                )
+                );
+                // SI samples a successful upload on this store.
+                if written
+                    && upload
+                    && let Some(ri) = &mut self.ri
+                {
+                    ri.forget_read_rows();
+                }
+                written
             } else {
                 si.write_pif_word(physical, value, self.cpu.time, self.cpu_stall.is_some())
             };
@@ -2802,7 +3203,7 @@ impl Machine {
             let cached = mapped.cached;
             self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
             if cached {
-                self.charge_read_interlock(cpu_stall::GprRead::Load, register);
+                self.charge_load_interlock(register);
             }
             let value = u64::from_be_bytes(bytes);
             self.write_register(
@@ -2814,7 +3215,7 @@ impl Machine {
                 },
             );
         } else {
-            self.write_ram_bytes(address, mapped, &bytes[lanes])?;
+            self.store_unconditional(address, mapped, &bytes[lanes])?;
         }
         Ok(InstructionFlow::Sequential)
     }
@@ -3024,6 +3425,10 @@ impl Machine {
         let layout = self.rdram_map();
         if let Some(range) = layout.range(physical, bytes.len()) {
             self.publish_before_access(&range, Access::Load)?;
+            self.charge_stall(self.store_buffer.read_wait(self.cpu.time.ticks()));
+            if let Some(ri) = &mut self.ri {
+                ri.forget_read_row(range.start);
+            }
             layout.copy_read(&self.ram, range, bytes);
         } else if layout.unanswered(physical, bytes.len()) {
             bytes.fill(0);
@@ -3078,8 +3483,9 @@ impl Machine {
         value: u64,
     ) -> Result<(), ExecutionExit> {
         if mapped.cached || !self.mi_repeat_active() || self.mi_upper_active() {
-            return self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
+            return self.store_unconditional(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
         }
+        self.charge_stall(cpu_stall::UNCACHED_ACCESS);
         self.publish_before_any()?;
         let physical = mapped.physical;
         let pattern = if WIDTH == 8 {
@@ -3099,6 +3505,9 @@ impl Machine {
             self.hidden_rdram.as_mut(),
             layout,
         ) {
+            if let Some(ri) = &mut self.ri {
+                ri.forget_read_rows();
+            }
             Ok(())
         } else {
             Err(ExecutionExit::UnsupportedAddress {
@@ -3106,6 +3515,21 @@ impl Machine {
                 access: Access::Store,
             })
         }
+    }
+
+    #[inline(always)]
+    fn store_unconditional(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        bytes: &[u8],
+    ) -> Result<(), ExecutionExit> {
+        let cached = mapped.cached;
+        self.write_ram_bytes(address, mapped, bytes)?;
+        if cached {
+            self.charge_store_interlock();
+        }
+        Ok(())
     }
 
     #[inline(always)]
@@ -3126,15 +3550,83 @@ impl Machine {
             let layout = self.rdram_map();
             if let Some(range) = layout.range(physical, bytes.len()) {
                 self.publish_before_access(&range, Access::Store)?;
+                if bytes.len() == 4 && address.kseg1_physical().is_some() {
+                    self.overlap_instruction_fill(physical, true)?;
+                }
                 self.ram[range.clone()].copy_from_slice(bytes);
-                crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
+                self.finish_uncached_store(range);
+                if self.cpu_stall.is_some() {
+                    self.stall_accrued +=
+                        self.store_buffer.post(self.cpu.time.ticks(), bytes.len());
+                }
             } else if layout.unanswered(physical, bytes.len()) {
+                self.charge_stall(cpu_stall::UNCACHED_ACCESS);
                 self.record_unacknowledged();
             } else {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
         }
         Ok(())
+    }
+
+    /// Capture the old instruction line before a colliding store publishes
+    /// RAM. A dirty D-cache writeback overlaps only the immediate successor.
+    /// The pinned uncached SW probes also see a fill two words ahead.
+    fn overlap_instruction_fill(
+        &mut self,
+        destination: PhysicalAddress,
+        posted: bool,
+    ) -> Result<(), ExecutionExit> {
+        let next = self.successor_pc();
+        let after = VirtualAddress(next.0.wrapping_add(4));
+        let written = destination.0 / LINE_BYTES as u32;
+        let overlaps = |pc: VirtualAddress| {
+            pc.is_kseg0()
+                && pc
+                    .direct_physical(true)
+                    .is_some_and(|p| p.0 / LINE_BYTES as u32 == written)
+        };
+        let target = if overlaps(next) {
+            next
+        } else if posted
+            && self.cpu.delay_slot.is_none()
+            && overlaps(after)
+            && self
+                .cached_kernel_instruction(next)
+                .is_some_and(|word| word == 0 || word >> 26 == 0x2b)
+        {
+            // Only straight-line NOP and consecutive SW were measured.
+            after
+        } else {
+            return Ok(());
+        };
+        // The memory path also serves merge, conditional and COP1 stores.
+        // Limit this observation to SW and the selected CACHE operation.
+        if self.cpu_stall.is_some()
+            && self.cpu.pc.is_kseg0()
+            && target.0.is_multiple_of(4)
+            && self.rdram_map().is_identity(self.ram.len())
+            && (destination.0 as usize) < self.ram.len()
+            && self
+                .cached_kernel_instruction(self.cpu.pc)
+                .is_some_and(|word| matches!(word >> 26, 0x2b | 0x2f))
+        {
+            // Reuse the demand fetch barrier, row update and miss charge.
+            // All other refusal checks precede this fill.
+            self.fetch_instruction(target)?;
+        }
+        Ok(())
+    }
+
+    /// Publish the effects of an ordinary or generated CPU write to
+    /// installed RAM. Both scalar stores and guarded runs stay in one
+    /// 4 KiB page. The caller accounts for each store buffer admission.
+    fn finish_uncached_store(&mut self, range: Range<usize>) {
+        debug_assert_eq!(range.start >> 12, (range.end - 1) >> 12);
+        if let Some(ri) = &mut self.ri {
+            ri.forget_read_row(range.start);
+        }
+        crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
     }
 
     fn execute_linked_transfer(
@@ -3174,7 +3666,7 @@ impl Machine {
                 cop0.ll_addr = ll_addr;
                 cop0.ll_bit = true;
                 if cached {
-                    self.charge_read_interlock(cpu_stall::GprRead::Load, register);
+                    self.charge_load_interlock(register);
                 }
                 value
             }
@@ -3189,9 +3681,16 @@ impl Machine {
                     .expect("linked instruction requires COP0")
                     .ll_bit;
                 if linked {
+                    let cached = mapped.cached;
                     self.write_ram_bytes(address, mapped, &target.to_be_bytes()[8 - width..])?;
+                    // The successor can address memory through the result.
+                    self.write_register(register, 1);
+                    if cached {
+                        self.charge_store_interlock();
+                    }
+                    return Ok(InstructionFlow::Sequential);
                 }
-                u64::from(linked)
+                0
             }
         };
         self.write_register(register, value);
@@ -3241,7 +3740,7 @@ impl Machine {
             self.check_data_watch(address, mapped.physical, access)?;
         }
         let mapped = self.memory_lane(address, mapped, width, access)?;
-        if accesses && !mapped.cached {
+        if access == Access::Load && !mapped.cached {
             self.charge_stall(cpu_stall::UNCACHED_ACCESS);
         }
         Ok(mapped)
@@ -3291,7 +3790,7 @@ impl Machine {
             && self
                 .dcache
                 .as_ref()
-                .is_some_and(|cache| cache.miss_stall(address, physical) == 0)
+                .is_some_and(|cache| cache.hit(address, physical).is_some())
         {
             return Ok(self
                 .dcache
@@ -3303,21 +3802,23 @@ impl Machine {
         if self.rdp_output_deferred() {
             self.publish_before_data_fill(address, line_start, layout)?;
         }
+        if access == Access::Store
+            && address.is_kseg0()
+            && let Some(victim) = self
+                .dcache
+                .as_ref()
+                .and_then(|cache| cache.victim(address, physical))
+            && layout.range(line_start, dcache::LINE_BYTES).is_some()
+        {
+            self.overlap_instruction_fill(victim, false)?;
+        }
         let register_fill = if in_aperture {
             self.chip_register_bytes::<{ dcache::LINE_BYTES }>(line_start)
         } else {
             None
         };
-        if self.cpu_stall.is_some() {
-            self.stall_accrued += self
-                .dcache
-                .as_ref()
-                .map_or(cpu_stall::DATA_LINE_FILL, |cache| {
-                    cache.miss_stall(address, physical)
-                });
-        }
         let cache = self.dcache.get_or_insert_with(Box::default);
-        let (line, unanswered) = cache
+        let result = cache
             .line(
                 address,
                 physical,
@@ -3329,8 +3830,46 @@ impl Machine {
                 register_fill,
             )
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
-        if unanswered {
-            // `line` borrows the cache, so record through the RI field rather
+        if self.cpu_stall.is_some() {
+            use dcache::LineService;
+            self.stall_accrued += match result.service {
+                LineService::Hit => 0,
+                LineService::RdramFill { start, replacing } => {
+                    // Both demand loads and allocating stores read the line.
+                    let row = self
+                        .ri
+                        .as_mut()
+                        .and_then(|ri| ri.read_fill(physical, start));
+                    let now = self.cpu.time.ticks();
+                    let wait = self.dirty_refill.wait(now);
+                    let admission = now.saturating_add(u64::from(wait));
+                    if access == Access::Store {
+                        wait + cpu_stall::clean_store_fill(admission, row)
+                    } else {
+                        let visible = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
+                        cpu_stall::load_fill(admission, wait, row, replacing, visible)
+                    }
+                }
+                LineService::DirtyRdramFill { victim } if let Some(ri) = &mut self.ri => {
+                    let (row, same_bank) = ri.dirty_fill(physical, victim);
+                    self.dirty_refill.reserve(
+                        self.cpu.time.ticks(),
+                        row,
+                        same_bank,
+                        access == Access::Store,
+                    )
+                }
+                LineService::RegisterOrUnansweredFill => cpu_stall::DATA_LINE_FILL,
+                LineService::WriteBackAndFill | LineService::DirtyRdramFill { .. } => {
+                    if let Some(ri) = &mut self.ri {
+                        ri.forget_read_rows();
+                    }
+                    cpu_stall::DATA_LINE_FILL + cpu_stall::DATA_LINE_WRITE_BACK
+                }
+            };
+        }
+        if result.unanswered {
+            // The result borrows the cache, so record through the RI field rather
             // than `record_unacknowledged`. Only the RI chip map leaves an
             // access unanswered.
             self.ri
@@ -3338,7 +3877,7 @@ impl Machine {
                 .expect("an RI chip map")
                 .record_unacknowledged();
         }
-        Ok(line)
+        Ok(result.line)
     }
 
     /// Stop before a data-cache fill at `line_start` reads RDRAM, or writes
@@ -3398,10 +3937,40 @@ impl Machine {
         let mapped = self.transfer_address(address, width, access)?;
         self.check_data_watch(address, mapped.physical, access)?;
         let mapped = self.memory_lane(address, mapped, width, access)?;
-        if !mapped.cached {
-            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+        // Successful stores and RDRAM word reads select their timing
+        // at the destination, after any required publication.
+        if access == Access::Load
+            && !mapped.cached
+            && (width != 4 || self.rdram_range(mapped.physical, width).is_none())
+        {
+            if self.dpc_word(mapped.physical, width) {
+                self.charge_stall(cpu_stall::dpc_word_read(self.cpu.time.ticks()));
+            } else {
+                self.charge_base_read(mapped.physical);
+            }
         }
         Ok(mapped)
+    }
+
+    fn dpc_word(&self, physical: PhysicalAddress, width: usize) -> bool {
+        width == 4 && self.dp.is_some() && crate::dp::Dpc::register(physical.0).is_some()
+    }
+
+    fn idle_rdram_word(&self, physical: PhysicalAddress, width: usize) -> bool {
+        // Preserve the separately measured load after buffered stores,
+        // including the tail after the final slot becomes available.
+        width == 4
+            && self.cpu_stall.is_some()
+            && self.rdram_range(physical, width).is_some()
+            && self.store_buffer.idle(self.cpu.time.ticks())
+    }
+
+    fn charge_base_read(&mut self, physical: PhysicalAddress) {
+        // SP local reads select their cost at the word port, after any
+        // leading RSP has returned to the CPU's current clock.
+        if !SpLocalMemory::in_cpu_aperture(physical) {
+            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+        }
     }
 
     /// Adds `ticks` to the stall of the instruction being executed, when the

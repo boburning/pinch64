@@ -10,14 +10,15 @@
 
 mod paks;
 pub use paks::PakOptions;
+mod objective;
+pub use objective::{MemoryObjective, parse_memory_objective};
 
 use crate::Format;
 use crate::result::{Outcome, hex32, hex64, lower_hex, stop_reason};
-use pinch64_core::{ControllerState, IsViewerOutput, PhysicalAddress};
+use pinch64_core::{AiActivity, ControllerState, IsViewerOutput, PhysicalAddress};
 use pinch64_host::script::{Script, Start};
 use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
 use sha2::{Digest, Sha256};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -67,12 +68,16 @@ pub struct RunOptions<'a> {
     pub fields: u32,
     #[cfg(feature = "native-cpu")]
     pub native_cpu: bool,
+    #[cfg(feature = "native-cpu")]
+    pub require_native_retirement: bool,
     pub render: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
     pub controller_polls: bool,
     pub cpu_exceptions: bool,
+    pub ai_activity: bool,
     pub memory: &'a [MemoryRange],
+    pub until_memory: Option<&'a MemoryObjective>,
     pub vi_memory: Option<u32>,
     pub scanout: Option<&'a PathBuf>,
     /// The save board's committed bytes at boot.
@@ -129,6 +134,7 @@ struct FieldRecord {
     #[cfg(feature = "rdp")]
     draws: Option<Box<pinch64_host::RdpDraws>>,
     audio: Option<AudioDigest>,
+    ai_activity: Option<Box<AiActivity>>,
     replay_trace: Option<String>,
 }
 
@@ -164,6 +170,9 @@ impl FieldRecord {
         }
         if let Some(polls) = &self.polls {
             record["polls"] = serde_json::json!(polls);
+        }
+        if let Some(activity) = &self.ai_activity {
+            record["ai_activity"] = serde_json::json!(activity);
         }
         if let Some(vi) = &self.vi_memory {
             record["vi_memory"] = serde_json::json!({
@@ -454,6 +463,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None
     };
 
+    if options.ai_activity {
+        session.enable_ai_activity();
+    }
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     let mut fields = Vec::new();
@@ -462,6 +474,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut last = None;
     let mut output = IsViewerOutput::default();
     let mut found_output = false;
+    let mut memory_sample = None;
     // Every captured frame of the run, in order, for the whole-run digest.
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
@@ -490,6 +503,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         #[cfg(not(feature = "native-cpu"))]
         let outcome = session.run_field_observing_exceptions(ports, observe);
+        let ai_activity = session.take_ai_activity().map(Box::new);
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
         let audio = batches.last().map(|last| {
@@ -583,8 +597,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             draws: session.take_rdp_draws().map(Box::new),
             vi_memory,
             audio,
+            ai_activity,
         });
-        if halt.is_some() || found_output {
+        memory_sample = options
+            .until_memory
+            .map(|objective| objective.sample(&session, index + 1, halt.is_some()));
+        if halt.is_some()
+            || found_output
+            || memory_sample
+                .as_ref()
+                .is_some_and(|sample| sample.finished())
+        {
             break;
         }
     }
@@ -602,6 +625,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         })
         .collect();
     let mut problems = Vec::new();
+    #[cfg(feature = "native-cpu")]
+    if options.require_native_retirement {
+        let stats = native.as_ref().expect("native engine required").stats();
+        if stats.retired == 0 || stats.entries <= stats.zero_retirement_entries {
+            problems.push(format!(
+                "--require-native-retirement: expected generated work, got {} native retirements in {} entries ({} with zero retirements)",
+                stats.retired, stats.entries, stats.zero_retirement_entries
+            ));
+        }
+    }
+    let memory_objective =
+        options
+            .until_memory
+            .zip(memory_sample.as_ref())
+            .map(|(objective, sample)| {
+                if sample.status() != "matched" {
+                    problems.push(format!("--until-memory: {}", sample.status()));
+                }
+                objective.json(sample)
+            });
     if options.vi_memory.is_some() {
         let mut probes = fields
             .iter()
@@ -632,7 +675,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         match &last {
             Some(image) => match write_ppm(path, image) {
                 Ok(()) => scanout_written = true,
-                Err(error) => problems.push(error),
+                Err(error) => problems.push(format!("--scanout {}: {error}", path.display())),
             },
             None => problems.push(format!(
                 "--scanout: no field was scanned out, so {} was not written",
@@ -695,6 +738,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 Some(device) => println!("Renderer paraLLEl-RDP: {device}"),
                 None => println!("Renderer none"),
             }
+            if let Some(objective) = &memory_objective {
+                println!("Memory objective {objective}");
+            }
             for (index, field) in fields.iter().enumerate() {
                 let mut line = format!(
                     "Field {} {} ticks {}",
@@ -746,6 +792,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                             .collect();
                         line += &format!(" segments {}", segments.join("+"));
                     }
+                }
+                if let Some(activity) = &field.ai_activity {
+                    line += &format!(" ai_activity {}", serde_json::json!(activity));
                 }
                 println!("{line}");
                 if let Some(trace) = &field.replay_trace {
@@ -888,6 +937,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             });
             if paks.iter().any(Option::is_some) {
                 json["paks"] = serde_json::json!(paks);
+            }
+            if let Some(objective) = memory_objective {
+                json["memory_objective"] = objective;
             }
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
@@ -1081,10 +1133,13 @@ fn write_save(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Binary PPM (P6): a header, then exactly the bytes `rgb_sha256` covers.
-fn write_ppm(path: &Path, scanout: &Scanout) -> Result<(), String> {
-    let error = |error: std::io::Error| format!("--scanout {}: {error}", path.display());
-    let mut file = std::fs::File::create(path).map_err(error)?;
-    write!(file, "P6\n{} {}\n255\n", scanout.width, scanout.height).map_err(error)?;
-    file.write_all(&scanout.rgb).map_err(error)?;
-    file.sync_all().map_err(error)
+fn write_ppm(path: &Path, scanout: &Scanout) -> Result<(), pinch64_host::WriteStateError> {
+    // A writable directory alone can permit replacing a read-only file.
+    // Keep the original access check without truncating the previous frame.
+    if path.try_exists()? {
+        std::fs::OpenOptions::new().write(true).open(path)?;
+    }
+    let mut ppm = format!("P6\n{} {}\n255\n", scanout.width, scanout.height).into_bytes();
+    ppm.extend_from_slice(&scanout.rgb);
+    pinch64_host::write_state(path, &ppm)
 }

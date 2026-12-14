@@ -239,7 +239,7 @@ impl Sound {
     pub fn with_dump(sdl: &Sdl, dump: Option<&Path>) -> Result<Self, String> {
         let dump = dump
             .map(|path| {
-                std::fs::File::create(path)
+                host::create_output_stream(path)
                     .map(std::io::BufWriter::new)
                     .map_err(|e| format!("cannot create {}: {e}", path.display()))
             })

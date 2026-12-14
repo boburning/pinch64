@@ -129,6 +129,23 @@ void verifyGuestVulkan(const QJsonObject &report)
     if (qEnvironmentVariable("PARALLEL_RDP_ALLOW_EXTERNAL_HOST") == QStringLiteral("0"))
         QCOMPARE(rdram, QStringLiteral("mirrored"));
 }
+
+void verifyNativeCpu(const QJsonValue &cpu, bool hasRun)
+{
+#ifdef PINCH64_QT_NATIVE_CPU
+    QVERIFY(cpu.isObject());
+    const auto counters = cpu.toObject();
+    for (const auto *key : {"native_retired", "reference_retired", "entries", "compiled_bytes"}) {
+        const auto count = counters.value(QLatin1StringView(key)).toInteger(-1);
+        QVERIFY2(hasRun ? count > 0 : count == 0, key);
+    }
+    const auto compilationNs = counters.value("compilation_ns").toInteger(-1);
+    QVERIFY(hasRun ? compilationNs >= 0 : compilationNs == 0);
+#else
+    Q_UNUSED(hasRun);
+    QVERIFY(cpu.isUndefined());
+#endif
+}
 }
 
 class Workflow : public QObject {
@@ -146,6 +163,7 @@ public:
 private slots:
     void keyboardProfile();
     void playPauseAndReturn();
+    void compactCardConfirmation();
     void declaredExpansionPak();
     void titlePorts();
     void titleCardBinding();
@@ -202,6 +220,48 @@ void Workflow::keyboardProfile()
     QCOMPARE(unknown.bit(Qt::Key_X), 8);
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), future);
+}
+
+void Workflow::compactCardConfirmation()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    auto font = window->property("font").value<QFont>();
+    font.setPointSize(26);
+    QVERIFY(window->setProperty("font", font));
+    window->resize(420, 400);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    // Exercise the layout without a game or a writable card. The model
+    // has no pending warning, so the destructive action must stay disabled.
+    auto *dialog = window->findChild<QObject *>(QStringLiteral("cardFormatConfirmDialog"));
+    auto *warning = item(window, "cardConfirmationWarning");
+    auto *stay = item(window, "stayPausedButton");
+    auto *resume = item(window, "resumeAtCardRiskButton");
+    QVERIFY(dialog && warning && stay && resume);
+    QVERIFY(warning->setProperty("text", QStringLiteral(
+        "The game may format Card 1 on controller 1 and erase its existing saves.")));
+    QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+    QTRY_VERIFY(visibleFocus(stay));
+    QVERIFY(!resume->isEnabled());
+    auto *label = resume->property("contentItem").value<QQuickItem *>();
+    QVERIFY(label);
+    QTRY_VERIFY(label->property("lineCount").toInt() > 1);
+    QTRY_VERIFY(label->property("paintedWidth").toReal() <= label->width());
+    QTRY_VERIFY(label->property("paintedHeight").toReal() <= label->height());
+    QTRY_VERIFY(window->contentItem()->boundingRect().contains(stay->mapRectToScene(stay->boundingRect())));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(!dialog->property("visible").toBool());
 }
 
 void Workflow::playPauseAndReturn()
@@ -602,7 +662,29 @@ void Workflow::titleCardBinding()
         report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
         QCOMPARE(report.value("failure_category").toString(), QStringLiteral("missing_card"));
         QVERIFY(!QFile::exists(cardPath));
-        QVERIFY(QFile::rename(movedCard, cardPath));
+        // Recover card 2 on port 1. Following a prompt to set up port 2
+        // would recreate the duplicate assignment checked above.
+        const QDir history(cardPath + QStringLiteral(".previous"));
+        QVERIFY(QDir().mkpath(history.path()));
+        const auto digest = QCryptographicHash::hash(original, QCryptographicHash::Sha256).toHex();
+        const auto retained = history.filePath(QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(digest)));
+        QVERIFY(QFile::rename(movedCard, retained));
+        player.openPaused(fixture);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        QCOMPARE(player.phase(), PlayerModel::Home);
+        report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
+        QCOMPARE(report.value("failure_category").toString(), QStringLiteral("missing_card_with_history"));
+
+        const auto imported = player.importCard(QUrl::fromLocalFile(retained));
+        QVERIFY2(imported.startsWith(QStringLiteral("Copied to card 2.")), qPrintable(imported));
+        QVERIFY(imported.contains(QStringLiteral("reopen the game")));
+        QVERIFY(!imported.contains(QStringLiteral("port 2")));
+        for (const auto &path : {cardPath, retained}) {
+            QFile copy(path);
+            QVERIFY(copy.open(QIODevice::ReadOnly));
+            QCOMPARE(copy.readAll(), original);
+        }
+        QVERIFY(!QFile::exists(paks.filePath(QStringLiteral("controller-1.mpk"))));
 
         player.openPaused(fixture);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
@@ -1401,6 +1483,26 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
     const auto reopenedReport = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
     QCOMPARE(reopenedReport.value("session").toObject().value("worker_pacing").toObject(), pacing);
+    auto *reportSave = item(window, "reportSaveButton");
+    auto *reportPicker = window->findChild<QObject *>(QStringLiteral("reportPicker"));
+    QVERIFY(reportSave && reportPicker);
+    player.controllerCommand(PlayerModel::NextControl);
+    QTRY_VERIFY(visibleFocus(reportSave));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(pickerReady(window, reportPicker));
+    if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
+        QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
+    } else {
+        QVERIFY(QMetaObject::invokeMethod(reportPicker, "reject"));
+    }
+    QTRY_VERIFY(!reportPicker->property("visible").toBool());
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+    QTRY_VERIFY(visibleFocus(reportSave));
+    QCOMPARE(QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object(), reopenedReport);
+    player.controllerCommand(PlayerModel::PreviousControl);
+    QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
     player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_VERIFY(visibleFocus(diagnostics));
     QCOMPARE(player.phase(), PlayerModel::Paused);
@@ -1631,6 +1733,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto expandedSession = observed.value("session").toObject();
     QCOMPARE(expandedSession.value("requested_memory_mib").toInt(), 8);
     QCOMPARE(expandedSession.value("active_memory_mib").toInt(), 8);
+    verifyNativeCpu(expandedSession.value("native_cpu"), true);
     const auto producer = expandedSession.value("audio_producer").toObject();
     QVERIFY(producer.value("batches").toInteger() > 0);
     press(item(window, "reportCloseButton"));
@@ -1657,7 +1760,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE_WITH_TIMEOUT(player.stateResult(), PlayerModel::Loaded, 15000);
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.guestTicks(), capturedTicks);
-    verifyGuestVulkan(QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object());
+    const auto restoredReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+    verifyGuestVulkan(restoredReport);
+    verifyNativeCpu(restoredReport.value("session").toObject().value("native_cpu"), false);
     press(closeProgress);
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
@@ -2314,11 +2419,14 @@ void Workflow::restartGame()
     QTRY_VERIFY_WITH_TIMEOUT(player.guestTicks() >= 100000000, 30000);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
-    const auto workerWindow = [&] {
+    const auto sessionDiagnostic = [&] {
         const auto report = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
-        return report.value("session").toObject().value("worker_window");
+        return report.value("session").toObject();
     };
-    const auto measured = workerWindow().toObject();
+    const auto pausedSession = sessionDiagnostic();
+    const auto pausedCpu = pausedSession.value("native_cpu");
+    verifyNativeCpu(pausedCpu, true);
+    const auto measured = pausedSession.value("worker_window").toObject();
     QVERIFY(measured.value("guest_ns").toInteger() >= 1000000000);
     QVERIFY(measured.value("work_ns").toInteger() > 0);
     QVERIFY(measured.value("sustained_over_budget").isBool());
@@ -2345,6 +2453,7 @@ void Workflow::restartGame()
     QCOMPARE(player.guestTicks(), pausedTicks);
     QCOMPARE(readSave(), expectedSave);
     QVERIFY(player.hasState());
+    QCOMPARE(sessionDiagnostic().value("native_cpu"), pausedCpu);
 
     // A single poll can deliver all three commands before the warning renders.
     player.controllerCommand(PlayerModel::ActivateControl);
@@ -2369,7 +2478,9 @@ void Workflow::restartGame()
     QTRY_VERIFY(visibleFocus(close));
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.pending(), PlayerModel::None);
-    QVERIFY(workerWindow().isUndefined());
+    const auto restartedSession = sessionDiagnostic();
+    QVERIFY(restartedSession.value("worker_window").isUndefined());
+    verifyNativeCpu(restartedSession.value("native_cpu"), false);
     QCOMPARE(player.guestTicks(), qulonglong(0));
     QCOMPARE(readSave(), expectedSave);
     QVERIFY(player.hasState());
@@ -2386,12 +2497,15 @@ void Workflow::restartGame()
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     const auto restartedTicks = player.guestTicks();
     QVERIFY(restartedTicks > 0);
+    const auto restartedCpu = sessionDiagnostic().value("native_cpu");
+    verifyNativeCpu(restartedCpu, true);
     press(progress);
     QTRY_VERIFY(visibleFocus(close));
     press(item(window, "loadStateButton"));
     QTRY_COMPARE(player.stateResult(), PlayerModel::ProtectProgress);
     QCOMPARE(player.guestTicks(), restartedTicks);
     QCOMPARE(readSave(), expectedSave);
+    QCOMPARE(sessionDiagnostic().value("native_cpu"), restartedCpu);
 }
 
 void Workflow::endDuringCartridgeSave()
@@ -3110,17 +3224,17 @@ void Workflow::createControllerCards()
 
     auto *viewport = item(window, "homeView");
     QVERIFY(viewport);
-    const auto resultInView = [&] {
+    const auto resultInView = [&](QQuickItem *button) {
         const auto clip = viewport->boundingRect();
-        return visibleFocus(create) && feedback->isVisible() && feedback->height() > 0
-            && clip.contains(create->mapRectToItem(viewport, create->boundingRect()))
+        return visibleFocus(button) && feedback->isVisible() && feedback->height() > 0
+            && clip.contains(button->mapRectToItem(viewport, button->boundingRect()))
             && clip.contains(feedback->mapRectToItem(viewport, feedback->boundingRect()));
     };
     QList<QByteArray> created;
     for (int slot : {1, 3}) {
         QTest::keyClick(window, Qt::Key_Space);
         QTRY_VERIFY(window->property("setupFeedback").toString().startsWith(QStringLiteral("Created card %1.").arg(slot)));
-        QTRY_VERIFY(resultInView());
+        QTRY_VERIFY(resultInView(create));
         QCOMPARE(feedback->property("text").toString(), window->property("setupFeedback").toString());
 
         const auto bytes = readCard(slot);
@@ -3146,8 +3260,53 @@ void Workflow::createControllerCards()
 
     QTest::keyClick(window, Qt::Key_Space);
     QTRY_VERIFY(window->property("setupFeedback").toString().contains(QStringLiteral("No unused card")));
-    QTRY_VERIFY(resultInView());
+    QTRY_VERIFY(resultInView(create));
     QCOMPARE(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files).size(), 4);
+    // All numbered slots are full. The default picker must still offer
+    // verified history and restore it to the bound game, not a free slot.
+    const QByteArray game(32, char(0x42));
+    const auto stem = paks.filePath(QString::fromLatin1(game.toHex()));
+    const auto active = stem + QStringLiteral(".mpk");
+    const QDir history(active + QStringLiteral(".previous"));
+    QVERIFY(QDir().mkpath(history.path()));
+    const auto digest = QCryptographicHash::hash(created[0], QCryptographicHash::Sha256).toHex();
+    const auto name = QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(digest));
+    const auto retained = history.filePath(name);
+    QVERIFY(QFile::copy(cardName(1), retained));
+    QFile owner(stem + QStringLiteral(".owner"));
+    const auto binding = QByteArray("Pinch64 game card 1\n") + game + created[0].mid(0x20, 32);
+    QVERIFY(owner.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(owner.write(binding), binding.size());
+    owner.close();
+
+    auto *picker = window->findChild<QObject *>(QStringLiteral("cardPicker"));
+    QVERIFY(picker);
+    QVERIFY(picker->setProperty("selectedFile", QUrl::fromLocalFile(retained)));
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(visibleFocus(importCard));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(pickerReady(window, picker));
+    auto *filter = picker->property("selectedNameFilter").value<QObject *>();
+    QVERIFY(filter);
+    const auto patterns = filter->property("globs").toStringList();
+    QVERIFY(QDir::match(patterns, name));
+    QVERIFY(QDir::match(patterns, QStringLiteral("card.mpk")));
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    // A test display without a window manager may leave no active
+    // window after the picker closes. Let the player restore item focus.
+    QTRY_VERIFY(!picker->property("visible").toBool());
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QTRY_VERIFY(visibleFocus(importCard));
+    QTRY_VERIFY(window->property("setupFeedback").toString().startsWith(QStringLiteral("Restored this game’s card.")));
+    QTRY_VERIFY2(resultInView(importCard), qPrintable(QStringLiteral("viewport %1, action top %2, feedback bottom %3")
+        .arg(viewport->height()).arg(importCard->mapToItem(viewport, QPointF()).y())
+        .arg(feedback->mapRectToItem(viewport, feedback->boundingRect()).bottom())));
+    for (const auto &path : {active, retained}) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), created[0]);
+    }
     QCOMPARE(readCard(1), created[0]);
     QCOMPARE(readCard(2), existingSecond);
     QCOMPARE(readCard(3), created[1]);
@@ -3374,27 +3533,111 @@ void Workflow::importRecoverySave()
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QTRY_VERIFY(importSave->isVisible());
 
+    // A valid occupied save requires a separate decision. Cancel is the
+    // default, even when the game was selected from a multi-member ZIP.
+    auto *confirm = window->findChild<QObject *>(QStringLiteral("recoveryConfirmDialog"));
+    auto *cancel = item(window, "cancelRecoveryButton");
+    auto *replace = item(window, "replaceRecoveryButton");
+    QVERIFY(confirm && cancel && replace);
+    const auto checkChoice = [&] {
+        QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+        QTRY_VERIFY(confirm->property("opened").toBool() && cancel->hasActiveFocus());
+        QCOMPARE(player.phase(), PlayerModel::Home);
+        const auto *from = item(window, "recoveryConfirmationSource");
+        const auto *to = item(window, "recoveryConfirmationDestination");
+        QVERIFY(from && to);
+        QVERIFY(from->property("text").toString().contains(QDir::toNativeSeparators(source.fileName())));
+        QVERIFY(to->property("text").toString().contains(nativeSavePath));
+        QCOMPARE(readBytes(source.fileName()), original);
+        QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
+    };
     selectRecoveryGame(fixture);
-    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("This game already")));
-    QCOMPARE(player.phase(), PlayerModel::Home);
-    QTRY_VERIFY(notice->isVisible());
-    const auto feedback = notice->property("text").toString();
-    QCOMPARE(feedback, player.recoveryFeedback());
-    QVERIFY(feedback.contains(QStringLiteral("move"), Qt::CaseInsensitive));
-    QVERIFY(feedback.split(QLatin1Char('\n')).contains(nativeSavePath));
+    checkChoice();
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(!confirm->property("visible").toBool());
     QCOMPARE(readBytes(savePath), advanced);
+    QVERIFY(player.recoveryFeedback().isEmpty());
+
+    // A concurrent edit after the choice appears invalidates the decision.
+    selectRecoveryGame(fixture);
+    checkChoice();
+    auto competing = advanced;
+    competing[3] = 0x51;
+    QFile edited(savePath);
+    QVERIFY(edited.open(QIODevice::WriteOnly));
+    QCOMPARE(edited.write(competing), competing.size());
+    edited.close();
+    QTRY_VERIFY(replace->isEnabled());
+    // Model a close request during the write. Failure must remain visible.
+    QVERIFY(window->setProperty("closeAfterReturn", true));
+    press(replace);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(!window->property("closeAfterReturn").toBool());
+    QVERIFY(window->isVisible());
+    QTRY_VERIFY(player.recoveryFeedback().contains(QStringLiteral("changed"), Qt::CaseInsensitive));
+    QCOMPARE(readBytes(savePath), competing);
+
+    // Acquire the writer only after the user has chosen both files.
+    selectRecoveryGame(fixture);
+    checkChoice();
+    {
+        PlayerModel owner(profile.path(), {});
+        QVERIFY(owner.ready());
+        owner.openPaused(fixture);
+        QTRY_COMPARE_WITH_TIMEOUT(owner.phase(), PlayerModel::Paused, 15000);
+        QTRY_VERIFY(replace->isEnabled());
+        press(replace);
+        QTRY_VERIFY(player.recoveryFeedback().contains(QStringLiteral("in use"), Qt::CaseInsensitive));
+        QCOMPARE(readBytes(savePath), competing);
+        owner.endSession();
+        QTRY_COMPARE(owner.phase(), PlayerModel::Home);
+    }
+
+    selectRecoveryGame(archive);
+    QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
+    QTRY_VERIFY(chooser->property("visible").toBool() && archiveGames->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(archiveGames->property("currentIndex").toInt(), 1);
+    press(item(window, "openArchiveGame"));
+    checkChoice();
+    QTRY_VERIFY(replace->isEnabled());
+    press(replace);
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
+    const QDir history(savePath + QStringLiteral(".previous"));
+    const auto retained = [&](const QByteArray &bytes) {
+        const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+        return history.filePath(QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(hash)));
+    };
+    QCOMPARE(readBytes(retained(competing)), competing);
+    QCOMPARE(readBytes(savePath), original);
     QCOMPARE(readBytes(source.fileName()), original);
     QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
 
-    // Use the generation created by the guest above. Keep the advanced
-    // version separately and import through the same two picker actions.
-    const QDir history(savePath + QStringLiteral(".previous"));
-    const auto copies = history.entryList({QStringLiteral("*.raw")}, QDir::Files);
-    QCOMPARE(copies.size(), 1);
-    source.setFileName(history.filePath(copies.first()));
+    // A fresh machine must increment the recovered 42 to 43, not 81 to 82.
+    player.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QTRY_COMPARE(readBytes(savePath), advanced);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(item(window, "returnButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+
+    // Exercise the separate missing-save path with the guest's retained copy.
+    source.setFileName(retained(original));
     QCOMPARE(readBytes(source.fileName()), original);
     const auto kept = recovery.filePath(QStringLiteral("kept.sav"));
     QVERIFY(QFile::rename(savePath, kept));
+    player.openPaused(fixture);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(player.problem().contains(QStringLiteral("Import cartridge save")));
+    const auto missing = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
+    QCOMPARE(missing.value("failure_category").toString(), QStringLiteral("missing_save_with_history"));
+    QVERIFY(!QFile::exists(savePath));
+    QCOMPARE(readBytes(source.fileName()), original);
     selectRecoveryGame(fixture);
     QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
     QCOMPARE(readBytes(savePath), original);
@@ -3414,6 +3657,19 @@ void Workflow::importRecoverySave()
     QCOMPARE(readBytes(source.fileName()), original);
     QCOMPARE(legacyMarker.size(), 0);
     QCOMPARE(readBytes(fixture.toLocalFile()), rom);
+
+    // Reproduce the close intent left by onClosing during the worker's
+    // non-cancellable check, without depending on the filesystem latency.
+    QVERIFY(edited.open(QIODevice::WriteOnly));
+    QCOMPARE(edited.write(competing), competing.size());
+    edited.close();
+    QVERIFY(window->setProperty("closeAfterReturn", true));
+    QVERIFY(player.recoverSave(fixture, QUrl::fromLocalFile(source.fileName())));
+    QTRY_VERIFY(!window->isVisible());
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(player.recoveryFeedback().isEmpty());
+    QCOMPARE(readBytes(savePath), competing);
+    QCOMPARE(readBytes(source.fileName()), original);
 }
 
 void Workflow::endWithExternallyEditedClock()

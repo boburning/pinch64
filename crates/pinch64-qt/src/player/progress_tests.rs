@@ -51,12 +51,15 @@ fn flash_guest(profile: &Path, fill: u8) -> Active {
         LaunchHardware::default(),
         [PakChoice::NoPak; gamepad::PORTS],
         [None; gamepad::PORTS],
+        42,
     )
     .unwrap();
     session
         .reset_with_save(vec![fill; FLASH_BYTES].into_boxed_slice())
         .unwrap();
     let mut active = Active {
+        #[cfg(feature = "native-cpu")]
+        native: pinch64_core::NativeCpu::default(),
         presence: [Presence::Empty; gamepad::PORTS],
         session,
         progress,

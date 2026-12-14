@@ -17,6 +17,7 @@ use cranelift_module::{Module, default_libcall_names};
 const LINE_BYTES: usize = 16;
 const BYTE_INDEX_MASK: i64 = (LINE_BYTES - 1) as i64;
 const HALFWORD_INDEX_MASK: i64 = (LINE_BYTES - 2) as i64;
+const WORD_INDEX_MASK: i64 = (LINE_BYTES - 4) as i64;
 const REGISTER_COUNT: usize = 32;
 const HI: usize = REGISTER_COUNT;
 const LO: usize = REGISTER_COUNT + 1;
@@ -82,6 +83,17 @@ pub enum Operation {
     /// Load a signed big-endian halfword from the indexed source line.
     /// The index is rounded down to an even offset within the line.
     LoadSignedHalfword {
+        output: usize,
+        index: usize,
+    },
+    /// As LoadSignedHalfword, with zero extension.
+    LoadUnsignedHalfword {
+        output: usize,
+        index: usize,
+    },
+    /// Load a signed big-endian word from the indexed source line.
+    /// The low four bits of the index are rounded down to a multiple of four.
+    LoadIndexedWord {
         output: usize,
         index: usize,
     },
@@ -189,7 +201,9 @@ impl CompiledLoop {
                     continue;
                 }
                 Operation::LoadByte { output, index }
-                | Operation::LoadSignedHalfword { output, index } => {
+                | Operation::LoadUnsignedHalfword { output, index }
+                | Operation::LoadSignedHalfword { output, index }
+                | Operation::LoadIndexedWord { output, index } => {
                     validate_operand(Operand::Register(index))?;
                     data_span = LINE_BYTES;
                     output
@@ -464,8 +478,8 @@ impl CompiledLoop {
         self.call(registers, data, offset, limit, None)
     }
 
-    /// Run at offset zero with indexed loads reading from `source`. Word
-    /// accesses and all stores use `data`.
+    /// Run at offset zero with indexed loads reading from `source`.
+    /// Fixed-offset loads and all stores use `data`.
     pub fn run_with_source_line(
         &self,
         registers: &mut [u64; REGISTER_COUNT],
@@ -693,12 +707,25 @@ fn emit_operation(
             builder.ins().store(memory, byte, address, 0);
             return;
         }
-        Operation::LoadSignedHalfword { output, index } => {
+        Operation::LoadUnsignedHalfword { output, index }
+        | Operation::LoadSignedHalfword { output, index } => {
             let index = builder.use_var(registers[index]);
             let address = emit_line_address(builder, source_line, index, HALFWORD_INDEX_MASK);
             let halfword = builder.ins().load(types::I16, memory, address, 0);
             let halfword = big_endian(builder, halfword);
-            (output, builder.ins().sextend(types::I64, halfword))
+            let value = if matches!(operation, Operation::LoadUnsignedHalfword { .. }) {
+                builder.ins().uextend(types::I64, halfword)
+            } else {
+                builder.ins().sextend(types::I64, halfword)
+            };
+            (output, value)
+        }
+        Operation::LoadIndexedWord { output, index } => {
+            let index = builder.use_var(registers[index]);
+            let address = emit_line_address(builder, source_line, index, WORD_INDEX_MASK);
+            let word = builder.ins().load(types::I32, memory, address, 0);
+            let word = big_endian(builder, word);
+            (output, builder.ins().sextend(types::I64, word))
         }
         Operation::StorePreviousHalfword { source, index } => {
             let index = builder.use_var(registers[index]);
@@ -904,10 +931,16 @@ mod tests {
     #[test]
     fn halfword_accesses_stay_within_unaligned_line_slices() {
         let block = CompiledLoop::compile(Loop {
-            body: &[Operation::LoadSignedHalfword {
-                output: 2,
-                index: 1,
-            }],
+            body: &[
+                Operation::LoadSignedHalfword {
+                    output: 2,
+                    index: 1,
+                },
+                Operation::LoadUnsignedHalfword {
+                    output: 4,
+                    index: 1,
+                },
+            ],
             condition: Expression::Value(Operand::Immediate(0)),
             take_when_true: true,
             delay_slot: Operation::StorePreviousHalfword {
@@ -944,6 +977,65 @@ mod tests {
             expected[15..17].copy_from_slice(&[0xfe, 0xdc]);
             assert_eq!(data.0, expected);
             assert_eq!(registers[2], 0xffff_ffff_ffff_fedc);
+            assert_eq!(registers[4], 0xfedc);
+        }
+    }
+
+    #[test]
+    fn indexed_word_loads_mask_each_index_and_sign_extend_from_unaligned_source() {
+        let condition = Expression::Value(Operand::Immediate(0));
+        let block = CompiledLoop::compile(Loop {
+            body: &[Operation::LoadIndexedWord {
+                output: 2,
+                index: 1,
+            }],
+            condition,
+            take_when_true: true,
+            delay_slot: Operation::Write {
+                output: 0,
+                expression: condition,
+            },
+            side_exits: &[],
+        })
+        .expect("native loop must compile on the test host");
+        #[repr(align(4))]
+        struct GuardedLine([u8; LINE_BYTES + 2]);
+
+        let source = GuardedLine([
+            0xa5, 0x01, 0x23, 0x45, 0x67, 0x80, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 0x89, 0xab, 0xcd,
+            0xef, 0x5a,
+        ]);
+        let source = (&source.0[1..17]).try_into().unwrap();
+        let progress = LoopProgress {
+            iterations: 1,
+            exit: LoopExit::Fallthrough,
+            extra_slots: 0,
+        };
+        for (index, expected) in [
+            (0xffff_ffff_ffff_fff3, 0x0123_4567),
+            (5, 0xffff_ffff_8000_0000),
+            (0x8000_0000_0000_000a, 0x7fff_ffff),
+            (12, 0xffff_ffff_89ab_cdef),
+            (u64::MAX, 0xffff_ffff_89ab_cdef),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = index;
+            let mut data = [0x55; LINE_BYTES];
+            assert_eq!(
+                block.run_with_source_line(&mut registers, &mut data, source, NonZeroU32::MIN),
+                progress
+            );
+            assert_eq!(registers[2], expected, "index {index:#x}");
+            assert_eq!(data, [0x55; LINE_BYTES]);
+
+            registers[2] = 0;
+            let mut data = *source;
+            assert_eq!(
+                block.run(&mut registers, &mut data, 0, NonZeroU32::MIN),
+                progress
+            );
+            assert_eq!(registers[2], expected, "index {index:#x}");
+            assert_eq!(data, *source);
         }
     }
 
@@ -992,6 +1084,20 @@ mod tests {
             ),
             (
                 Operation::LoadSignedHalfword {
+                    output: 0,
+                    index: REGISTER_COUNT,
+                },
+                "invalid input register",
+            ),
+            (
+                Operation::LoadIndexedWord {
+                    output: REGISTER_COUNT,
+                    index: 0,
+                },
+                "invalid output register",
+            ),
+            (
+                Operation::LoadIndexedWord {
                     output: 0,
                     index: REGISTER_COUNT,
                 },
@@ -1086,6 +1192,28 @@ mod tests {
             condition: Expression::Value(Operand::Immediate(0)),
             take_when_true: true,
             delay_slot: Operation::LoadSignedHalfword {
+                output: 1,
+                index: 0,
+            },
+            side_exits: &[],
+        })
+        .expect("native loop must compile on the test host");
+        block.run(
+            &mut [0; REGISTER_COUNT],
+            &mut [0; LINE_BYTES],
+            1,
+            NonZeroU32::MIN,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "usize::from(offset) + self.data_span <= data.len()")]
+    fn indexed_word_loads_require_offset_zero() {
+        let block = CompiledLoop::compile(Loop {
+            body: &[],
+            condition: Expression::Value(Operand::Immediate(0)),
+            take_when_true: true,
+            delay_slot: Operation::LoadIndexedWord {
                 output: 1,
                 index: 0,
             },

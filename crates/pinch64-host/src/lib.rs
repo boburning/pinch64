@@ -43,7 +43,9 @@ pub use cartridge::{
 pub use draws::{DrawTarget, RdpDraws};
 pub use input::{StickTravel, gameplay_input};
 pub use pacing::{PaceDecision, Pacer, WorkBudget, pace_for};
-pub use pak_space::{PakNote, PakSpace, new_controller_pak, pak_directory};
+pub use pak_space::{
+    PakNote, PakSpace, can_auto_mount_controller_pak, new_controller_pak, pak_directory,
+};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
@@ -60,8 +62,9 @@ pub use render::{RenderError, Renderer};
 #[cfg(any(target_os = "linux", windows))]
 pub use storage::lock_save_target;
 pub use storage::{
-    SaveHistory, SaveLock, WriteStateError, check_output_paths, create_owned_state, output_aliases,
-    previous_save_name, same_path_name, write_owned_state, write_state,
+    SaveHistory, SaveLock, WriteStateError, check_output_paths, create_output_stream,
+    create_owned_state, output_aliases, previous_save_name, same_path_name, write_owned_state,
+    write_state,
 };
 
 use pinch64_core::{

@@ -98,7 +98,8 @@ enum CartridgeAction {
     /// Reports each request's outcome, the guest time in CPU ticks and, with a
     /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
     /// request ran without halting (with --until-output: when the text
-    /// appeared), every --memory range was observable and all requested
+    /// appeared; with --until-memory: when the bytes matched without a halt),
+    /// every requested execution and memory check passed and all requested
     /// --scanout, --save-out and --pak-out files were written; otherwise 1. Reports the save board's
     /// kind and the digests of its committed bytes at boot and at the end.
     Run {
@@ -112,6 +113,11 @@ enum CartridgeAction {
         #[cfg(feature = "native-cpu")]
         #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
         engine: FieldEngine,
+        /// Require generated code to retire guest instructions during this run.
+        /// Requires --engine native. Ordinary fallback remains enabled.
+        #[cfg(feature = "native-cpu")]
+        #[arg(long)]
+        require_native_retirement: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -129,12 +135,21 @@ enum CartridgeAction {
         /// Count synchronous guest CPU exceptions and show the first per request.
         #[arg(long)]
         cpu_exceptions: bool,
+        /// Compare SP writes, AI buffer submission and playback activity per request.
+        #[arg(long)]
+        ai_activity: bool,
         /// After the last request, report the SHA-256 of this guest physical
         /// range, written PHYSICAL:LENGTH (hexadecimal with 0x, or decimal).
         /// RDRAM is read as devices see it: dirty CPU data-cache lines are
         /// not included. Repeatable.
         #[arg(long, value_name = "PHYSICAL:LENGTH", value_parser = run::parse_memory_range)]
         memory: Vec<run::MemoryRange>,
+        /// Stop after a request observes these 1–64 hexadecimal bytes at the
+        /// physical RDRAM address (PHYSICAL:HEX, e.g. 0xc00:00000001).
+        /// Reads device-visible bytes, excluding dirty CPU cache lines.
+        /// A missing marker, unobservable range or halt fails the run.
+        #[arg(long, value_name = "PHYSICAL:HEX", value_parser = run::parse_memory_objective, conflicts_with = "until_output")]
+        until_memory: Option<run::MemoryObjective>,
         /// At each VI field start, report VI registers and the digest of
         /// LENGTH physical bytes starting at VI_ORIGIN (0x hex or decimal).
         #[arg(long, value_name = "LENGTH", value_parser = run::parse_length)]
@@ -302,17 +317,32 @@ fn main() -> ExitCode {
                         sd_card_out,
                     },
                 ),
+                #[cfg(feature = "native-cpu")]
+                CartridgeAction::Run {
+                    engine: FieldEngine::Reference,
+                    require_native_retirement: true,
+                    ..
+                } => Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "--require-native-retirement requires --engine native",
+                    )
+                    .exit(),
                 CartridgeAction::Run {
                     image,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     engine,
+                    #[cfg(feature = "native-cpu")]
+                    require_native_retirement,
                     render,
                     rdp_draws,
                     replay_trace,
                     controller_polls,
                     cpu_exceptions,
+                    ai_activity,
                     memory,
+                    until_memory,
                     vi_memory,
                     scanout,
                     save,
@@ -331,12 +361,16 @@ fn main() -> ExitCode {
                     fields,
                     #[cfg(feature = "native-cpu")]
                     native_cpu: matches!(engine, FieldEngine::Native),
+                    #[cfg(feature = "native-cpu")]
+                    require_native_retirement,
                     render,
                     rdp_draws,
                     replay_trace,
                     controller_polls,
                     cpu_exceptions,
+                    ai_activity,
                     memory: &memory,
+                    until_memory: until_memory.as_ref(),
                     vi_memory,
                     scanout: scanout.as_ref(),
                     save: save.as_deref(),

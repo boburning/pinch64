@@ -70,6 +70,51 @@ pub fn new_controller_pak(serial: u64) -> crate::ControllerPak {
     card
 }
 
+/// Check the card format before automatically mounting it. The adapter still
+/// needs to verify the card's storage binding. See docs/HARDWARE_RESEARCH.md
+/// for Free64Doom's startup format behavior.
+pub fn can_auto_mount_controller_pak(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+    // libdragon verifies the ID inverse in widened arithmetic. Some standard
+    // IDs pass the wrapping check but would be reformatted by Free64Doom.
+    let checksum = u16::from_be_bytes([card[0x3c], card[0x3d]]);
+    checksum <= 0xfff2 && matches!(pak_directory(card).0, PakSpace::Formatted { .. })
+}
+
+fn valid_id(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+    let id = &card[0x20..0x40];
+    let sum = id_checksum(id);
+    // osPfsInitPak requires the memory device bit even on a checksummed ID.
+    id[25] & 1 != 0
+        && id[26] == 1
+        && id[28..30] == sum.to_be_bytes()
+        && id[30..] == 0xfff2u16.wrapping_sub(sum).to_be_bytes()
+        && [0x60, 0x80, 0xc0]
+            .iter()
+            .all(|&offset| &card[offset..offset + 32] == id)
+}
+
+fn valid_table_checksum(table: &[u8]) -> bool {
+    let checksum = table[2 * FIRST_DATA..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .fold(0u8, |sum, pair| sum.wrapping_add(pair[1]));
+    table[1] == checksum
+}
+
+// libdragon writes the alternate allocation table before updating the
+// previous copy. Either checksum can be temporarily invalid, and the
+// directory need not yet reflect the new allocation. See HARDWARE_RESEARCH.
+pub(crate) fn resumable_card(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+    valid_id(card)
+        && u16::from_be_bytes([card[0x3c], card[0x3d]]) <= 0xfff2
+        && (valid_table_checksum(&card[0x100..0x200]) || valid_table_checksum(&card[0x200..0x300]))
+}
+
+pub(crate) fn directory_entries(card: &[u8; CONTROLLER_PAK_BYTES]) -> &[[u8; 32]] {
+    card[0x300..0x500].as_chunks::<32>().0
+}
+
 /// Inspect the standard one-bank Controller Pak layout without mounting or
 /// repairing it. The notes are in physical slot order. Every slot is empty
 /// when the image is blank or the allocation cannot be validated.
@@ -84,27 +129,8 @@ pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 
     if card.iter().all(|byte| *byte == 0) {
         return (PakSpace::Blank, empty_notes);
     }
-    let id = &card[0x20..0x40];
-    let sum = id_checksum(id);
-    // osPfsInitPak requires the memory device bit even on a checksummed ID.
-    if id[25] & 1 == 0
-        || id[26] != 1
-        || id[28..30] != sum.to_be_bytes()
-        || id[30..] != 0xfff2u16.wrapping_sub(sum).to_be_bytes()
-        || [0x60, 0x80, 0xc0]
-            .iter()
-            .any(|&offset| &card[offset..offset + 32] != id)
-    {
-        return (PakSpace::Unknown, empty_notes);
-    }
-
     let table = &card[0x100..0x200];
-    let checksum = table[2 * FIRST_DATA..]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .fold(0u8, |sum, pair| sum.wrapping_add(pair[1]));
-    if table[1] != checksum || table != &card[0x200..0x300] {
+    if !valid_id(card) || !valid_table_checksum(table) || table != &card[0x200..0x300] {
         return (PakSpace::Unknown, empty_notes);
     }
 
@@ -115,7 +141,7 @@ pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 
     let mut free_notes = 0;
     let mut missing_game_code = false;
     let mut notes = empty_notes;
-    let entries = card[0x300..0x500].as_chunks::<32>().0;
+    let entries = directory_entries(card);
     for (note, entry) in notes.iter_mut().zip(entries) {
         // libreultra osPfsDeleteFile clears the directory fields but
         // leaves reserved byte 9 alone (libdragon sets it to 3).

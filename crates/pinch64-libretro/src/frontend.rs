@@ -88,10 +88,12 @@ const PROTECT_SAVES: &CStr = c"pinch64_protect_saves";
 
 const HOMEBREW_EEPROM: &CStr = c"pinch64_homebrew_eeprom";
 
-/// The core options for controller Paks, console memory and saves, with
+const STICK_DEADZONE: &CStr = c"pinch64_stick_deadzone";
+
+/// The core options for controller Paks, console memory, saves and input, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 3] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 4] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
@@ -120,6 +122,7 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 3] = [
         HOMEBREW_EEPROM,
         c"Homebrew EEPROM writes (reload game); timed|buffered",
     ),
+    (STICK_DEADZONE, c"Left stick dead zone; standard|frontend"),
 ];
 
 /// `retro_load_game_special`'s game type for the Transfer Pak subsystem.
@@ -300,6 +303,60 @@ fn option<T>(key: &CStr, parse: impl FnOnce(&[u8]) -> T) -> Option<T> {
     }
 }
 
+/// Query once per run because a frontend can clear its update flag on read.
+fn options_changed() -> bool {
+    let Some(query) = environment() else {
+        return false;
+    };
+    let mut changed = false;
+    // SAFETY: writable bool per libretro.h. No locks held across callbacks.
+    let supported = unsafe {
+        query(
+            sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE,
+            (&raw mut changed).cast(),
+        )
+    };
+    supported && changed
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum StickDeadZone {
+    #[default]
+    Standard,
+    Frontend,
+}
+
+impl StickDeadZone {
+    fn current() -> Self {
+        option(STICK_DEADZONE, |value| match value {
+            b"frontend" => Self::Frontend,
+            _ => Self::Standard,
+        })
+        .unwrap_or_default()
+    }
+
+    fn current_for_loaded_cartridge() -> Option<Self> {
+        let cartridge_loaded = matches!(frontend().content, Some(Content::Cartridge(_)));
+        cartridge_loaded.then(Self::current)
+    }
+
+    fn travel(self) -> host::StickTravel {
+        match self {
+            Self::Standard => host::StickTravel::default(),
+            Self::Frontend => host::StickTravel::new(0, 127).expect("supported stick travel"),
+        }
+    }
+
+    fn report(self) {
+        let message = match self {
+            Self::Standard => c"Pinch64: left stick dead zone standard (12)\n",
+            Self::Frontend => c"Pinch64: left stick dead zone frontend (0)\n",
+        };
+        let log = callbacks().log;
+        log_line(log, sys::retro_log_level::RETRO_LOG_INFO, message);
+    }
+}
+
 /// What a controller's Pak slot holds, as its core option chooses, or for
 /// controller 1 under the Transfer Pak subsystem, its Transfer Pak.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -317,6 +374,9 @@ enum PakChoice {
 #[derive(Clone, Copy)]
 enum PakRequest {
     Auto,
+    /// Port 1 when the frontend supplies no usable option. The legacy
+    /// card is implicit, so it cannot override a known risk to saves.
+    LegacyMemory,
     Manual(PakChoice),
 }
 
@@ -325,12 +385,23 @@ impl PakRequest {
         let automatic = host::AutoPak::for_cartridge(digest);
         std::array::from_fn(|port| match requests[port] {
             Self::Manual(choice) => choice,
+            Self::LegacyMemory => PakChoice::Memory,
             Self::Auto => match automatic[port] {
                 host::AutoPak::Empty => PakChoice::Empty,
                 host::AutoPak::ControllerSave => PakChoice::Memory,
                 host::AutoPak::OptionalRumble => PakChoice::Rumble,
             },
         })
+    }
+
+    fn protects_card(self, digest: [u8; 32]) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::LegacyMemory => {
+                host::AutoPak::for_cartridge(digest)[0] == host::AutoPak::ControllerSave
+            }
+            Self::Manual(_) => false,
+        }
     }
 
     fn report(requests: [Self; PORTS], choices: [PakChoice; PORTS], auto_cards: [bool; PORTS]) {
@@ -359,13 +430,13 @@ impl PakRequest {
 
     /// Option-aware frontends supply the advertised Auto default or a
     /// saved choice. Keep the historical layout on hosts that cannot
-    /// supply a valid value, so their controller 1 card stays accessible.
+    /// supply a valid value, subject to the same save checks as Auto.
     fn current(port: usize) -> Self {
-        Self::requested(port).unwrap_or(Self::Manual(if port == 0 {
-            PakChoice::Memory
+        Self::requested(port).unwrap_or(if port == 0 {
+            Self::LegacyMemory
         } else {
-            PakChoice::Empty
-        }))
+            Self::Manual(PakChoice::Empty)
+        })
     }
 
     // Missing or malformed replies cannot authorize live removal.
@@ -380,21 +451,10 @@ impl PakRequest {
         .flatten()
     }
 
-    fn updates() -> Option<[Option<PakChoice>; PORTS]> {
-        let query = environment()?;
-        let mut changed = false;
-        // SAFETY: writable bool per libretro.h. No locks held across callbacks.
-        let supported = unsafe {
-            query(
-                sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE,
-                (&raw mut changed).cast(),
-            )
-        };
-        (supported && changed).then(|| {
-            std::array::from_fn(|port| match Self::requested(port) {
-                Some(Self::Manual(choice)) => Some(choice),
-                Some(Self::Auto) | None => None,
-            })
+    fn live_choices() -> [Option<PakChoice>; PORTS] {
+        std::array::from_fn(|port| match Self::requested(port) {
+            Some(Self::Manual(choice)) => Some(choice),
+            Some(Self::Auto | Self::LegacyMemory) | None => None,
         })
     }
 }
@@ -547,6 +607,41 @@ impl Cadence {
 
 type Card = Box<[u8; pinch64_core::CONTROLLER_PAK_BYTES]>;
 
+fn auto_card_warning(
+    digest: [u8; 32],
+    card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
+) -> Option<&'static CStr> {
+    if !host::can_auto_mount_controller_pak(card) {
+        Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may format the card.")
+    } else if host::AutoPak::has_save_note_collision(digest, card) {
+        Some(c"Auto left the controller 1 Pak slot empty. Saving could replace another FREEDOOM note. Back up your save before selecting memory.")
+    } else {
+        None
+    }
+}
+
+// A checkpoint may be partway through a multi-write save. The boot-time
+// format check would reject those intermediate allocation tables. Check
+// the directory for a destructive name match even during such a write.
+fn check_auto_state_card(
+    digest: [u8; 32],
+    card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
+) -> Result<(), StateRefusal> {
+    if host::AutoPak::risks_format_on_restore(digest, card) {
+        return Err(StateRefusal {
+            detail: "Auto blocked a state with an unverified Controller Pak ID or no usable allocation table".into(),
+            notice: c"State not loaded. The game could format this Controller Pak. Back up your save before choosing memory and resetting.",
+        });
+    }
+    if host::AutoPak::has_save_note_collision(digest, card) {
+        return Err(StateRefusal {
+            detail: "Auto blocked a state whose Controller Pak contains a conflicting FREEDOOM note".into(),
+            notice: c"State not loaded. Saving could replace another FREEDOOM note. Back up your save before choosing memory and resetting.",
+        });
+    }
+    Ok(())
+}
+
 /// A booted cartridge and the save memory the frontend persists.
 pub(crate) struct Cartridge {
     cadence: Cadence,
@@ -578,10 +673,11 @@ pub(crate) struct Cartridge {
     // Keep the boot recommendation separate from effective slots. The
     // frontend can finish loading SRAM after a pre-run reset or snapshot.
     auto_cards: [bool; PORTS],
-    refused_card: bool,
+    card_warning: Option<(usize, &'static CStr)>,
     /// Effective slots, independent of requested options during a swap.
     pak: [PakChoice; PORTS],
     pending_paks: [Option<PakChoice>; PORTS],
+    stick_deadzone: StickDeadZone,
     motors: [Motor; PORTS],
     /// Converts guest PCM to [`CARTRIDGE_SAMPLE_RATE`] (see [`Self::audio`]).
     resampler: host::Resampler,
@@ -673,10 +769,11 @@ impl Cartridge {
             protect_saves,
             started: false,
             auto_cards: [false; PORTS],
-            refused_card: false,
+            card_warning: None,
             busy_at_restore: (0, 0),
             pak,
             pending_paks: [None; PORTS],
+            stick_deadzone: StickDeadZone::Standard,
             removed_after_restore: None,
             motors: [Motor::Off; PORTS],
             resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
@@ -696,6 +793,10 @@ impl Cartridge {
                 header.len() + machine.len() + STATE_MARGIN
             });
         cartridge
+    }
+
+    fn update_stick_deadzone(&mut self, choice: StickDeadZone) -> Option<StickDeadZone> {
+        (std::mem::replace(&mut self.stick_deadzone, choice) != choice).then_some(choice)
     }
 
     /// Write the session's state, zero-padded, into a buffer of at least
@@ -764,6 +865,13 @@ impl Cartridge {
                     notice: c"State not loaded. Protecting the cartridge clock.",
                 });
             }
+        }
+        // A state from an explicit Memory session can carry a different
+        // card even when the accessory type and the game match.
+        if self.auto_cards[0]
+            && let Some(card) = state.controller_pak()
+        {
+            check_auto_state_card(self.session.cartridge_sha256(), card)?;
         }
         self.session
             .restore_owned(state)
@@ -855,16 +963,17 @@ impl Cartridge {
     fn select_auto_cards(&mut self, requests: [PakRequest; PORTS], choices: [PakChoice; PORTS]) {
         self.auto_cards = std::array::from_fn(|port| {
             !(port == 0 && self.game_boy.is_some())
-                && matches!(requests[port], PakRequest::Auto)
                 && choices[port] == PakChoice::Memory
+                && requests[port].protects_card(self.session.cartridge_sha256())
         });
     }
 
-    // Free64Doom can format an invalid Pak before the first player input.
+    // Free64Doom can format an invalid Pak before the first player input
+    // or replace an unrelated note on a valid Pak during Save Game.
     // Validate the bytes that would actually be mounted, never just the
     // fresh placeholders published at retro_load_game.
     fn validate_auto_cards(&mut self, choices: &mut [PakChoice; PORTS]) {
-        self.refused_card = false;
+        self.card_warning = None;
         for (port, choice) in choices.iter_mut().enumerate() {
             if !self.auto_cards[port] {
                 continue;
@@ -888,20 +997,13 @@ impl Cartridge {
                     loaded.as_ref()
                 }
             };
-            // libdragon verifies the ID inverse in widened arithmetic.
-            // Some standard IDs pass the wrapping check but would be
-            // reformatted by this guest (see HARDWARE_RESEARCH.md).
-            let checksum = u16::from_be_bytes([bytes[0x3c], bytes[0x3d]]);
-            *choice = if checksum <= 0xfff2
-                && matches!(
-                    host::pak_directory(bytes).0,
-                    host::PakSpace::Formatted { .. }
-                ) {
-                PakChoice::Memory
-            } else {
-                self.refused_card = true;
-                PakChoice::Empty
-            };
+            *choice =
+                if let Some(reason) = auto_card_warning(self.session.cartridge_sha256(), bytes) {
+                    self.card_warning = Some((port, reason));
+                    PakChoice::Empty
+                } else {
+                    PakChoice::Memory
+                };
         }
     }
 
@@ -1055,10 +1157,27 @@ impl Cartridge {
                     if let Some(bytes) = removed {
                         self.save_memory.publish_pak(port, &bytes);
                     }
+                    // A successful live swap is always manual. Reset
+                    // resolves the frontend options again.
+                    self.auto_cards[port] = false;
                     self.pak[port] = next;
                 }
                 Err(host::PakChangeError::Busy) => self.pending_paks[port] = Some(next),
                 Err(_) => notice = Some(c"Pak unchanged. Reset to apply the selected Pak."),
+            }
+        }
+        // A frontend may override Auto between boot/reset and this run.
+        // Report the slot after applying its updates, including any queued
+        // insertion that can still take effect on a later SI boundary.
+        if let Some((port, warning)) = self.card_warning.take() {
+            match (self.pak[port], self.pending_paks[port]) {
+                (PakChoice::Empty, None) => return Some(warning),
+                (PakChoice::Memory, _) => {
+                    return Some(
+                        c"Controller Pak inserted manually. The game may erase saves on this card.",
+                    );
+                }
+                _ => {}
             }
         }
         notice
@@ -1655,7 +1774,9 @@ pub unsafe extern "C" fn retro_reset() {
     // Option reads and motor stops can replace the environment. Copy
     // it out of its lock afresh for each query and the later warning.
     let requests = std::array::from_fn(PakRequest::current);
+    let stick_deadzone = StickDeadZone::current_for_loaded_cartridge();
     let mut resolved = None;
+    let mut stick_report = None;
     let (rumble, interrupted) = {
         let mut state = frontend();
         // A halt already warned about losing the pending operation.
@@ -1668,6 +1789,8 @@ pub unsafe extern "C" fn retro_reset() {
                 [None; PORTS]
             }
             Some(Content::Cartridge(cartridge)) => {
+                stick_report =
+                    stick_deadzone.and_then(|choice| cartridge.update_stick_deadzone(choice));
                 // A console reset keeps the cartridge's committed save.
                 // Autosave may read frontend memory here. Any restored
                 // progress still awaiting publication must wait for retro_run.
@@ -1688,6 +1811,9 @@ pub unsafe extern "C" fn retro_reset() {
     set_rumbles(set_rumble, rumble);
     if let Some((choices, auto_cards)) = resolved {
         PakRequest::report(requests, choices, auto_cards);
+    }
+    if let Some(choice) = stick_report {
+        choice.report();
     }
     if interrupted && let Some(environment) = environment() {
         notify_warning(
@@ -1722,12 +1848,17 @@ fn requested_outputs(environment: sys::retro_environment_t) -> sys::retro_av_ena
 pub unsafe extern "C" fn retro_run() {
     pacing::observe();
     let outputs = requested_outputs(environment());
-    let updated_paks = PakRequest::updates();
+    let changed = options_changed();
+    let updated_paks = changed.then(PakRequest::live_choices);
+    let updated_deadzone = changed
+        .then(StickDeadZone::current_for_loaded_cartridge)
+        .flatten();
     #[cfg(feature = "rdp")]
     let mut renderer_refused = false;
     let mut pak_notice = None;
     let mut eeprom_notice = false;
     let mut pak_report = None;
+    let mut stick_report = None;
     let ports = read_pads().map(|pad| pad.map(retro::controller));
     // These interfaces are acquired at load and have no per-run setters.
     let Callbacks {
@@ -1742,6 +1873,12 @@ pub unsafe extern "C" fn retro_run() {
     let (audio, audio_gap, halted, fresh, rumble, notice) = {
         let mut guard = frontend();
         let state = &mut *guard;
+        // Keep option changes even while the renderer is between contexts.
+        if let Some(Content::Cartridge(cartridge)) = state.content.as_mut()
+            && let Some(choice) = updated_deadzone
+        {
+            stick_report = cartridge.update_stick_deadzone(choice);
+        }
         // A halted guest keeps presenting its last frame until reset (or, for
         // a program, a state load) resumes it.
         let mut rumble = [None; PORTS];
@@ -1785,9 +1922,6 @@ pub unsafe extern "C" fn retro_run() {
                 let before = cartridge.pak;
                 let requested = updated_paks.unwrap_or(cartridge.pending_paks);
                 pak_notice = cartridge.change_paks(updated_paks);
-                if std::mem::take(&mut cartridge.refused_card) {
-                    pak_notice = Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may format the card.");
-                }
                 if log.is_some()
                     && (updated_paks.is_some() || before != cartridge.pak || pak_notice.is_some())
                 {
@@ -1795,8 +1929,9 @@ pub unsafe extern "C" fn retro_run() {
                 }
                 // RetroPad already combines the frontend's input devices.
                 // Direct-load diagnostic programs retain raw signed bytes.
+                let travel = cartridge.stick_deadzone.travel();
                 let ports =
-                    ports.map(|port| port.map(|pad| host::gameplay_input(pad, Default::default())));
+                    ports.map(|port| port.map(|pad| travel.gameplay(pad, Default::default())));
                 let outcome = cartridge.session.run_field_with_ports(ports);
                 let started = matches!(outcome, CartridgeField::Field);
                 // Give halts, state refusals and Pak warnings priority.
@@ -1879,6 +2014,9 @@ pub unsafe extern "C" fn retro_run() {
         ))
     {
         log_line(log, sys::retro_log_level::RETRO_LOG_INFO, &line);
+    }
+    if let Some(choice) = stick_report {
+        choice.report();
     }
     if let Some(message) = pak_notice
         && let Some(environment) = environment()
@@ -2784,6 +2922,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 let protect_saves = option(PROTECT_SAVES, |v| v == b"enabled").unwrap_or(false);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
+                cartridge.stick_deadzone = StickDeadZone::current();
                 cartridge.select_auto_cards(requests, choice);
                 // With the frontend's Vulkan context, the renderer arrives
                 // at its context reset.
@@ -2805,7 +2944,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         Ok(content) => {
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
-            let (pal, rate, extended_sram, save_board_report) = match &content {
+            let (pal, rate, extended_sram, save_board_report, stick_deadzone) = match &content {
                 Content::Cartridge(cart) => {
                     let machine = cart.session.machine();
                     let report = logger
@@ -2816,9 +2955,10 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                         Some(CARTRIDGE_SAMPLE_RATE),
                         cart.save_memory.has_extended_sram(),
                         report,
+                        Some(cart.stick_deadzone),
                     )
                 }
-                Content::Program(_) => (false, None, false, None),
+                Content::Program(_) => (false, None, false, None, None),
             };
             let mut state = frontend();
             ANNOUNCED_FPS.store(0, Ordering::Relaxed);
@@ -2842,6 +2982,9 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             }
             if let Some(report) = save_board_report {
                 log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &report);
+            }
+            if let Some(choice) = stick_deadzone {
+                choice.report();
             }
             // Both the launch logs and the warning can replace or clear
             // the environment. Never call a retired frontend callback.
@@ -3081,6 +3224,103 @@ mod tests {
     }
 
     #[test]
+    fn the_legacy_card_only_inherits_verified_save_card_guards() {
+        use PakChoice::{Empty, Memory};
+        use PakRequest::Manual;
+        let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
+        let mut sha256 =
+            std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the instance lock serializes access to the frontend.
+        unsafe { retro_set_environment(Some(plain_environment)) };
+        let legacy = std::array::from_fn(PakRequest::current);
+        assert_eq!(
+            PakRequest::resolve(legacy, sha256),
+            [Memory, Empty, Empty, Empty]
+        );
+        assert!(legacy[0].protects_card(sha256));
+        assert!(!Manual(Memory).protects_card(sha256));
+        sha256[31] ^= 1;
+        assert_eq!(
+            PakRequest::resolve(legacy, sha256),
+            [Memory, Empty, Empty, Empty]
+        );
+        assert!(!legacy[0].protects_card(sha256));
+    }
+
+    #[test]
+    fn auto_distinguishes_a_note_collision_from_a_format_risk() {
+        let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
+        let sha256 =
+            std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
+        let mut card = fresh_card(0);
+        // One block on page 64 with a different note named FREEDOOMX.
+        for table in [0x100, 0x200] {
+            card[table + 0x81] = 1;
+            card[table + 1] = card[table + 1].wrapping_sub(2);
+        }
+        card[0x300..0x30a].copy_from_slice(b"P64EE5\0@\x02\x03");
+        card[0x310..0x319].copy_from_slice(&[0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26, 0x31]);
+        assert_eq!(auto_card_warning([0; 32], &card), None);
+        let warning = |card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES]| {
+            auto_card_warning(sha256, card).unwrap().to_str().unwrap()
+        };
+        assert!(warning(&card).contains("FREEDOOM"));
+        assert!(check_auto_state_card([0; 32], &card).is_ok());
+        let refusal = check_auto_state_card(sha256, &card).unwrap_err();
+        assert!(refusal.notice.to_bytes().starts_with(b"State not loaded"));
+        card[0x318] = 0;
+        card[0x300..0x304].copy_from_slice(b"\0\0\0A");
+        assert_eq!(auto_card_warning(sha256, &card), None);
+        assert!(check_auto_state_card(sha256, &card).is_ok());
+        card[0x101] ^= 1; // intermediate allocation table
+        assert!(check_auto_state_card(sha256, &card).is_ok());
+        card[0x318] = 0x31;
+        assert!(check_auto_state_card(sha256, &card).is_err());
+        assert!(warning(&card).contains("format"));
+        card[0x318] = 0;
+        card[0x201] ^= 1;
+        assert!(check_auto_state_card([0; 32], &card).is_ok());
+        let refusal = check_auto_state_card(sha256, &card).unwrap_err();
+        assert!(refusal.notice.to_str().unwrap().contains("format"));
+    }
+
+    #[test]
+    fn a_manual_override_before_the_first_run_supersedes_the_auto_warning() {
+        use PakChoice::{Empty, Memory, Rumble};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        for choice in [Memory, Rumble] {
+            let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+            let mut cart = Cartridge::new(session, [Empty; PORTS], None, false);
+            let choices = [Memory, Empty, Empty, Empty];
+            cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
+            let mut damaged = fresh_card(0);
+            damaged[..256].fill(0);
+            cart.save_memory.publish_pak(0, &damaged);
+            cart.adopt_memory(Some(choices));
+            assert_eq!(cart.pak[0], Empty);
+            assert!(cart.card_warning.is_some());
+            cart.started = true;
+            let notice = cart.change_paks(Some([Some(choice), None, None, None]));
+            assert_eq!(cart.pak[0], choice);
+            assert!(!cart.auto_cards[0]);
+            if choice == Memory {
+                assert!(
+                    notice
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .contains("inserted manually")
+                );
+                assert_eq!(cart.session.controller_pak(), Some(damaged.as_ref()));
+            } else {
+                assert_eq!(notice, None);
+            }
+            assert_eq!(cart.change_paks(None), None);
+        }
+    }
+
+    #[test]
     fn auto_rechecks_loaded_cards_before_boot_and_reset() {
         use PakChoice::{Empty, Memory};
         let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
@@ -3095,7 +3335,7 @@ mod tests {
         damaged[0x600] = 0x59;
         cart.save_memory.publish_pak(0, &damaged);
         cart.adopt_memory(None);
-        assert!(cart.refused_card);
+        assert!(cart.card_warning.is_some());
         assert!(cart.session.controller_pak().is_none());
         cart.publish_save();
         assert_eq!(cart.save_memory.pak(0), damaged);
@@ -3120,7 +3360,7 @@ mod tests {
         let valid = fresh_card(2);
         cart.save_memory.publish_pak(0, &valid);
         cart.adopt_memory(None);
-        assert!(!cart.refused_card);
+        assert!(cart.card_warning.is_none());
         assert_eq!(cart.session.controller_pak(), Some(valid.as_ref()));
         cart.started = true;
         cart.select_auto_cards([PakRequest::Manual(Empty); PORTS], [Empty; PORTS]);
@@ -3148,7 +3388,7 @@ mod tests {
             cart.reset(choices);
             assert_eq!(cart.pak[0], PakChoice::Transfer);
             assert!(cart.session.transfer_pak().is_some());
-            assert!(!cart.refused_card);
+            assert!(cart.card_warning.is_none());
         }
     }
 
