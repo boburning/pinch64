@@ -758,8 +758,9 @@ impl CartridgeSession {
 
     /// Whether local RSP windows run compiled blocks. Guest behavior is the
     /// same either way. Starts at the host default: on for x86-64 builds with
-    /// `native-rsp`, where retail runs qualified it; `PINCH64_NATIVE_RSP=0` or
-    /// `=1` overrides that.
+    /// `native-rsp`; `PINCH64_NATIVE_RSP` set to exactly `0` or `1` overrides
+    /// that. Retail runs measured blocks on Windows x86-64; other x86-64 hosts
+    /// rely on the differential and session tests.
     pub fn native_rsp(&self) -> bool {
         self.native_rsp
     }
@@ -1793,7 +1794,7 @@ impl CartridgeSession {
 
 /// The default for [`CartridgeSession::native_rsp`]. Exactly `0` or `1` in
 /// `PINCH64_NATIVE_RSP` chooses; otherwise compiled blocks run on x86-64, the
-/// only host whose retail runs qualified them.
+/// architecture with retail evidence.
 fn native_rsp_default() -> bool {
     static DEFAULT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *DEFAULT.get_or_init(|| {
@@ -1801,7 +1802,12 @@ fn native_rsp_default() -> bool {
         let enabled = match requested.as_ref().and_then(|value| value.to_str()) {
             Some("0") => false,
             Some("1") => true,
-            _ => cfg!(target_arch = "x86_64"),
+            other => {
+                if requested.is_some() {
+                    eprintln!("pinch64: ignoring PINCH64_NATIVE_RSP={other:?}; use 0 or 1");
+                }
+                cfg!(target_arch = "x86_64")
+            }
         };
         enabled && cfg!(feature = "native-rsp")
     })
@@ -1990,6 +1996,21 @@ mod tests {
             AutoPak::lookup(modified.sha256(), &catalog),
             [AutoPak::Empty; 4]
         );
+    }
+
+    #[test]
+    fn native_rsp_choice_needs_the_feature_and_survives_reset_and_restore() {
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let snapshot = session.snapshot().unwrap();
+        session.set_native_rsp(true);
+        assert_eq!(session.native_rsp(), cfg!(feature = "native-rsp"));
+        session.reset();
+        session.restore(&snapshot).unwrap();
+        assert_eq!(session.native_rsp(), cfg!(feature = "native-rsp"));
+        session.set_native_rsp(false);
+        session.reset();
+        assert!(!session.native_rsp());
     }
 
     #[test]

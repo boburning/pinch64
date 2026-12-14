@@ -21,7 +21,8 @@ sha2.workspace = true
 [features]
 native-cpu = ["pinch64-host/native-cpu"]
 # Compiled RSP blocks, as in the player frontends. Opt-in here so reference
-# builds need no Cranelift; PINCH64_NATIVE_RSP=0 turns them off at run time.
+# builds need no Cranelift. With it, blocks run by default on x86-64;
+# PINCH64_NATIVE_RSP=0 or =1 overrides that at run time.
 native-rsp = ["pinch64-host/native-rsp"]
 # Render and scan out cartridge fields with paraLLEl-RDP (Vulkan) in `cartridge run`.
 rdp = ["pinch64-host/rdp"]

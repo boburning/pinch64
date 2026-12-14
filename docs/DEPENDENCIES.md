@@ -241,11 +241,11 @@ the boundary expands enough that generated bindings would remove manual code.
   `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`; native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
   platform allocation APIs and the Wasmtime instruction-cache coherence helper.
-  Keep the notices in each published package. The libretro package tool
-  collects them from its dependency tree; four Wasmtime-repository crates
-  ship no license file, so it packages `cranelift-codegen`'s text for them. Player builds therefore carry the
-  Cranelift graph. The reference headless build uses neither the optional native crate nor the
-  Cranelift graph. No Wasmtime runtime or persistent cache is included.
+  Player builds carry the Cranelift graph. Keep the notices in each published
+  package. The libretro package tool collects them from its dependency tree;
+  four Wasmtime-repository crates ship no license file, so it packages
+  `cranelift-codegen`'s text for them. The reference headless build uses
+  neither the optional native crate nor the Cranelift graph. No Wasmtime runtime or persistent cache is included.
 - **SDL3 native build (desktop diagnostic and Qt player).**
   Both desktop frontends link a static SDL from the pinned `sdl3-src` crate.
   On Linux the [shared SDL build script](../crates/pinch64-sdl/build.rs)

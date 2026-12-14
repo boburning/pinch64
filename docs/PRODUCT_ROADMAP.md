@@ -68,8 +68,8 @@ The [December 11 assessment](audits/2026-12-11-architecture.md) adds current
 implementation evidence after the historical baseline below. Headless and SDL
 can opt in to guarded Cranelift CPU execution, while the current Qt player uses
 reference CPU execution. On x86-64, the desktop, libretro and Qt player
-builds run local RSP work as compiled Cranelift blocks by default. The SDL diagnostic can load separate Pak files for all
-four ports. Qt's current player stores cartridge progress and still needs the
+builds run local RSP work as compiled Cranelift blocks by default. The SDL
+diagnostic can load separate Pak files for all four ports. Qt's current player stores cartridge progress and still needs the
 product controller and Pak flow. The next release evidence is a recoverable
 standalone and libretro player journey within their qualified host scope.
 
