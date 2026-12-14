@@ -2128,7 +2128,7 @@ retires owes stall ticks for its accesses:
 | Uncached DPC word read | 21–22, plus one for immediate integer use |
 | Uncached LW, LWU or LWC1 from installed RDRAM without pending store service | 39 on a known row change, 31 otherwise, plus any integer load interlock |
 | Uncached store to installed RDRAM | Wait for a free slot |
-| Instruction-cache line fill on a fetch miss | 48 |
+| Instruction-cache line fill on a fetch miss | 44 |
 | Explicit instruction-cache Fill (CACHE 0x14) | 44 |
 | Data-cache load miss in installed RDRAM | 33–34 on the known row, 40–41 otherwise, plus one on picture lines for clean fills. See writeback overlap below |
 | Data-cache store miss in installed RDRAM without a dirty victim | 37–38 on the known row, 45 otherwise |
@@ -2182,10 +2182,18 @@ invalidating the other 511 instruction-cache indices, with valid or
 invalid tags. The four-instruction control took 1,022–1,023 Count.
 At two clocks per Count, the opening read plus 511 laps of nine clocks
 gives 4,600 clocks. This leaves five extra clocks per invalidation.
-Apply that cost to all supported operand aliases. Invalidating the
-executing line also incurs a separate demand fill on refetch. Its
-modeled 24 Count exceeds the observed 21–23 Count increment. The exact
-refill cost and overlap remain open.
+Apply that cost to all supported operand aliases.
+
+[Accu64 ID 39](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L440-L477)
+branches from a warm caller into each word of one instruction line,
+with both neighbors resident. The call and return take 3–4 Count warm
+and 25–26 cold. Paired differences span 21–23 Count across two NTSC
+boots. Use the nominal 22 Count (44 extra CPU clocks) once per demand
+fill. Independently, including the executing line in the 511-index
+sweep above costs 2,322 Count, also 22 more than the disjoint sweep.
+Extending this cost to sequential code, other mappings and busy
+devices is an inference. The model omits the longer samples seen
+[during AI transfers](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L324-L357).
 
 For a clean load miss, [Accu64 #789](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1083-L1113)
 measured 20–21 Count beyond a hot isolated LW. With unknown row
@@ -2432,7 +2440,7 @@ delay. The [libdragon timing comparison](https://github.com/boburning/pinch64/is
 supports the nominal domain cost for misaligned reads. Filesystem timing
 remains outside the tested tolerances.
 
-The base uncached access, instruction fetch miss and fallback data-cache fill
+The base uncached access and fallback data-cache fill
 use the interlock constants (`cycles_to_stall`) of the
 pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.h#L15-L17)
 ([use](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.c#L280-L398)).
@@ -2448,8 +2456,9 @@ the line without writing it back and owes no modeled stall.
 Create Dirty Exclusive remains untimed.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
-48 for an instruction fill and 40 for a data fill. These software estimates
-remain provisional where console measurements are unavailable.
+48 for an instruction fill (superseded here) and 40 for a data fill.
+These software estimates remain provisional where console measurements
+are unavailable.
 One observable consequence is checked privately. Retail
 libultra boots that call `osContInit` before `osCreateViManager` need guest
 time past 500 ms at that check, which one tick per retirement does not
