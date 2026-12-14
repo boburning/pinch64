@@ -338,7 +338,8 @@ impl Default for RdramInterface {
 }
 
 impl RdramInterface {
-    /// Compare this fill with the previous 2 KiB row in its bank, if known.
+    /// Compare a demand fill or word read with the previous 2 KiB row
+    /// in its bank, if known.
     pub(crate) fn read_fill(
         &mut self,
         physical: PhysicalAddress,
