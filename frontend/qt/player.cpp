@@ -596,7 +596,7 @@ QString PlayerModel::recoveryFeedback() const
     case Changed:
         return tr("The game or save files changed after selection. Choose Import cartridge save… again, "
                   "then select the save copy and game to review the replacement.");
-    case Storage: return tr("Couldn’t import the cartridge save. Check that the profile is writable and supports hard links.");
+    case Storage: return tr("Couldn’t import the cartridge save. Check profile space and permissions. Creating a missing save also requires hard link support.");
     case Unconfirmed:
         return tr("Pinch64 couldn’t confirm that the imported save was stored. Keep your copy and check the profile before playing.");
     default: return {};

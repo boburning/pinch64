@@ -3653,6 +3653,19 @@ void Workflow::importRecoverySave()
     QCOMPARE(readBytes(source.fileName()), original);
     QCOMPARE(legacyMarker.size(), 0);
     QCOMPARE(readBytes(fixture.toLocalFile()), rom);
+
+    // Reproduce the close intent left by onClosing during the worker's
+    // non-cancellable check, without depending on the filesystem latency.
+    QVERIFY(edited.open(QIODevice::WriteOnly));
+    QCOMPARE(edited.write(competing), competing.size());
+    edited.close();
+    QVERIFY(window->setProperty("closeAfterReturn", true));
+    QVERIFY(player.recoverSave(fixture, QUrl::fromLocalFile(source.fileName())));
+    QTRY_VERIFY(!window->isVisible());
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(player.recoveryFeedback().isEmpty());
+    QCOMPARE(readBytes(savePath), competing);
+    QCOMPARE(readBytes(source.fileName()), original);
 }
 
 void Workflow::endWithExternallyEditedClock()

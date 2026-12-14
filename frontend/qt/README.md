@@ -782,8 +782,8 @@ The player checks the game again, including the chosen ZIP entry, and
 checks both saves and the copy receipt if present under the writer locks.
 If a file changed, review the files and select the copy and game again.
 If another session owns the save, end it and retry the import.
-Import uses the profile save lock and
-requires hard link support just like card import. Keep the copy if storage
+Creating a missing save requires hard link support just like card import.
+Replacing an existing save uses the ordinary save writer. Keep the copy if storage
 confirmation fails and check the profile before playing.
 
 If another program replaces a cartridge save or card while you play, Pinch64

@@ -264,9 +264,14 @@ ApplicationWindow {
                 archiveDialog.open()
             else if (archiveDialog.visible)
                 archiveDialog.close()
-            if (player.pending === PlayerModel.ConfirmingRecovery)
-                recoveryConfirmDialog.open()
-            else if (recoveryConfirmDialog.visible)
+            if (player.pending === PlayerModel.ConfirmingRecovery) {
+                // Close may have been requested while the worker checked
+                // the save. A newly available choice is still cancellable.
+                if (window.closeAfterReturn)
+                    Qt.callLater(player.cancelOpen)
+                else
+                    recoveryConfirmDialog.open()
+            } else if (recoveryConfirmDialog.visible)
                 recoveryConfirmDialog.close()
             if (!window.busy) {
                 window.requestFocusRestore()
