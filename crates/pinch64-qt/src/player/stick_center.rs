@@ -5,40 +5,120 @@ use super::*;
 // SDL instance IDs identify a connection, including across moves and swaps.
 // A reconnect gets a new ID even if both controllers have the same name.
 #[derive(Default)]
-pub(super) struct Centers(Vec<(JoystickId, [i8; 2])>);
+pub(super) struct Calibration {
+    pads: Vec<(JoystickId, Correction)>,
+    sweep: Option<Sweep>,
+}
 
-impl Centers {
-    pub(super) fn remove(&mut self, id: JoystickId) {
-        self.0.retain(|(other, _)| *other != id);
+#[derive(Default, Clone, Copy)]
+struct Correction {
+    center: Option<[i8; 2]>,
+    travel: Option<Travel>,
+}
+
+// Signed endpoints in gameplay axis order. A zeroed travel is an empty sweep.
+#[derive(Default, Clone, Copy)]
+struct Travel {
+    x: [i8; 2],
+    y: [i8; 2],
+}
+
+struct Sweep {
+    id: JoystickId,
+    port: usize,
+    revision: u32,
+    travel: Travel,
+}
+
+impl Travel {
+    fn observe(&mut self, state: ControllerState) {
+        for (ends, value) in [(&mut self.x, state.x), (&mut self.y, state.y)] {
+            ends[0] = ends[0].min(value.max(-127));
+            ends[1] = ends[1].max(value);
+        }
     }
 
-    fn get(&self, pad: &Gamepad) -> Option<[i8; 2]> {
-        if self.0.is_empty() {
+    // Require deliberate half-tilt in every direction. Even after a later
+    // recenter (at most 24 units), each measured side has positive span.
+    fn missing(self) -> u8 {
+        u8::from(self.x[0] > -64)
+            | (u8::from(self.x[1] < 64) << 1)
+            | (u8::from(self.y[0] > -64) << 2)
+            | (u8::from(self.y[1] < 64) << 3)
+    }
+}
+
+impl Calibration {
+    pub(super) fn remove(&mut self, id: JoystickId) {
+        self.pads.retain(|(other, _)| *other != id);
+        if self.sweep.as_ref().is_some_and(|s| s.id == id) {
+            self.sweep = None;
+        }
+    }
+
+    fn get(&self, pad: &Gamepad) -> Option<Correction> {
+        if self.pads.is_empty() {
             return None;
         }
         let id = pad.id().ok()?;
-        self.0
+        self.pads
             .iter()
-            .find_map(|(other, center)| (*other == id).then_some(*center))
+            .find_map(|(other, setting)| (*other == id).then_some(*setting))
+    }
+
+    fn update(&mut self, id: JoystickId, edit: impl FnOnce(&mut Correction)) {
+        let mut setting = self
+            .pads
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, c)| *c)
+            .unwrap_or_default();
+        self.remove(id);
+        edit(&mut setting);
+        if setting.center.is_some() || setting.travel.is_some() {
+            self.pads.push((id, setting));
+        }
     }
 
     pub(super) fn correct(&self, pad: &Gamepad, state: &mut ControllerState) {
-        if let Some([x, y]) = self.get(pad) {
-            state.x = axis(state.x, x);
-            state.y = axis(state.y, y);
+        if let Some(c) = self.get(pad) {
+            let [x, y] = c.center.unwrap_or_default();
+            let travel = c.travel.unwrap_or(Travel {
+                x: [-127, 127],
+                y: [-127, 127],
+            });
+            state.x = axis(state.x, x, travel.x);
+            state.y = axis(state.y, y, travel.y);
         }
     }
 }
 
-// Stretch each side of rest to the original endpoint. StickTravel treats
-// -128 and -127 alike and applies the port's radial response afterwards.
-fn axis(raw: i8, center: i8) -> i8 {
-    if center == 0 {
+impl DesktopIo {
+    pub(super) fn sample_travel(&mut self, ports: &Ports, paused: bool, focused: bool) {
+        let Some(sweep) = &mut self.calibration.sweep else {
+            return;
+        };
+        if !paused || sweep.revision != self.gamepad_revision {
+            self.calibration.sweep = None;
+        } else if focused && let Some(state) = ports[sweep.port] {
+            sweep.travel.observe(state);
+        }
+    }
+}
+
+// Scale each side of rest independently before the port's radial response.
+// StickTravel treats -128 and -127 alike. Preserve untouched samples exactly.
+fn axis(raw: i8, center: i8, [min, max]: [i8; 2]) -> i8 {
+    if center == 0 && min == -127 && max == 127 {
         return raw;
     }
     let offset = i32::from(center);
-    let delta = i32::from(raw.max(-127)) - offset;
-    let span = 127 - delta.signum() * offset;
+    let delta = i32::from(raw.clamp(min, max)) - offset;
+    let span = if delta < 0 {
+        offset - i32::from(min)
+    } else {
+        i32::from(max) - offset
+    };
     (delta.signum() * ((delta.abs() * 127 + span / 2) / span)) as i8
 }
 
@@ -58,53 +138,109 @@ impl Player {
                 .is_some_and(left_stick)
     }
 
-    pub(crate) fn has_stick_center(&self, port: usize) -> bool {
-        port < gamepad::PORTS
-            && self.sdl.as_ref().is_some_and(|io| {
-                io.gamepads
-                    .as_ref()
-                    .and_then(|pads| pads.pad(port))
-                    .is_some_and(|pad| pad.connected() && io.centers.get(pad).is_some())
-            })
+    fn correction(&self, port: usize) -> Option<Correction> {
+        let io = self.sdl.as_ref()?;
+        if port >= gamepad::PORTS {
+            return None;
+        }
+        let pad = io.gamepads.as_ref()?.pad(port)?;
+        if !pad.connected() {
+            return None;
+        }
+        io.calibration.get(pad)
     }
 
-    pub(crate) fn center_stick(&mut self, port: usize, revision: u32, reset: bool) -> bool {
+    pub(crate) fn has_stick_center(&self, port: usize) -> bool {
+        self.correction(port).is_some_and(|c| c.center.is_some())
+    }
+
+    pub(crate) fn has_stick_travel(&self, port: usize) -> bool {
+        self.correction(port).is_some_and(|c| c.travel.is_some())
+    }
+
+    fn calibration_target(
+        &mut self,
+        port: usize,
+        revision: u32,
+    ) -> Option<(&mut Calibration, JoystickId, ControllerState)> {
         if port >= gamepad::PORTS || !self.window_focused {
-            return false;
+            return None;
         }
         let output = self.exchange.output.lock().unwrap();
         if output.phase != Phase::Paused || output.pending != Pending::None {
-            return false;
+            return None;
         }
         drop(output);
-        let Some(io) = self.sdl.as_mut() else {
-            return false;
-        };
+        let io = self.sdl.as_mut()?;
         io.pump_events(None, true);
         self.sampled_menu = None;
         if revision != io.gamepad_revision || io.missing & (1 << port) != 0 {
-            return false;
+            return None;
         }
-        let Some(pads) = io.gamepads.as_ref() else {
+        let pads = io.gamepads.as_ref()?;
+        let pad = pads.pad(port)?;
+        let id = pad.id().ok()?;
+        let state = pads.states()[port]?;
+        left_stick(pad).then_some((&mut io.calibration, id, state))
+    }
+
+    pub(crate) fn center_stick(&mut self, port: usize, revision: u32, reset: bool) -> bool {
+        let Some((settings, id, ControllerState { x, y, .. })) =
+            self.calibration_target(port, revision)
+        else {
             return false;
         };
-        let Some(pad) = pads.pad(port) else {
-            return false;
-        };
-        let Ok(id) = pad.id() else { return false };
-        let Some(ControllerState { x, y, .. }) = pads.states()[port] else {
-            return false;
-        };
-        // Bound each offset to the largest supported dead zone. Reject a
-        // held direction without losing the previous correction.
-        if !left_stick(pad) || (!reset && x.unsigned_abs().max(y.unsigned_abs()) > 24) {
+        if !reset && x.unsigned_abs().max(y.unsigned_abs()) > 24 {
             return false;
         }
-        io.centers.remove(id);
-        if !reset {
-            io.centers.0.push((id, [x, y]));
-        }
+        settings.update(id, |c| c.center = (!reset).then_some([x, y]));
         true
+    }
+
+    pub(crate) fn begin_stick_travel(&mut self, port: usize, revision: u32) -> bool {
+        let Some((settings, id, _)) = self.calibration_target(port, revision) else {
+            return false;
+        };
+        settings.sweep = Some(Sweep {
+            id,
+            port,
+            revision,
+            travel: Travel::default(),
+        });
+        true
+    }
+
+    pub(crate) fn cancel_stick_travel(&mut self) {
+        if let Some(io) = &mut self.sdl {
+            io.calibration.sweep = None;
+        }
+    }
+
+    pub(crate) fn clear_stick_travel(&mut self, port: usize, revision: u32) -> bool {
+        let Some((settings, id, _)) = self.calibration_target(port, revision) else {
+            return false;
+        };
+        settings.update(id, |c| c.travel = None);
+        true
+    }
+
+    pub(crate) fn apply_stick_travel(&mut self, port: usize, revision: u32) -> u8 {
+        let Some((settings, id, state)) = self.calibration_target(port, revision) else {
+            return u8::MAX;
+        };
+        let Some(sweep) = &mut settings.sweep else {
+            return u8::MAX;
+        };
+        if (sweep.id, sweep.port, sweep.revision) != (id, port, revision) {
+            return u8::MAX;
+        }
+        sweep.travel.observe(state);
+        let travel = sweep.travel;
+        let missing = travel.missing();
+        if missing == 0 {
+            settings.update(id, |c| c.travel = Some(travel));
+        }
+        missing
     }
 }
 
@@ -114,6 +250,7 @@ mod tests {
 
     #[test]
     fn off_center_axes_preserve_both_endpoints_before_port_response() {
+        let axis = |v, center| axis(v, center, [-127, 127]);
         for raw in i8::MIN..=i8::MAX {
             assert_eq!(axis(raw, 0), raw);
         }

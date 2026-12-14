@@ -1099,6 +1099,65 @@ QStringList PlayerModel::gamepadNames() const
     return names;
 }
 
+QString PlayerModel::beginStickTravel(int port, quint32 revision)
+{
+    if (!m_player || port < 0)
+        return tr("Select the controller again.");
+    const auto result = pinch_player_begin_stick_travel(m_player.get(), std::size_t(port), revision);
+    ++m_requestGeneration;
+    poll(true);
+    if (!result)
+        return tr("Check the gamepad connection and select the controller again.");
+    return {};
+}
+
+QString PlayerModel::applyStickTravel(int port, quint32 revision)
+{
+    if (!m_player || port < 0)
+        return tr("Select the controller again.");
+    const auto result = pinch_player_apply_stick_travel(m_player.get(), std::size_t(port), revision);
+    ++m_requestGeneration;
+    poll(true);
+    if (result == 255)
+        return tr("Check the gamepad connection and select the controller again.");
+    if (result) {
+        QStringList missing;
+        if (result & 1)
+            missing << tr("left");
+        if (result & 2)
+            missing << tr("right");
+        if (result & 4)
+            missing << tr("down");
+        if (result & 8)
+            missing << tr("up");
+        return tr("Move the stick farther %1, then apply again.").arg(missing.join(QStringLiteral(", ")));
+    }
+    return {};
+}
+
+QString PlayerModel::clearStickTravel(int port, quint32 revision)
+{
+    if (!m_player || port < 0)
+        return tr("Select the controller again.");
+    const auto result = pinch_player_clear_stick_travel(m_player.get(), std::size_t(port), revision);
+    ++m_requestGeneration;
+    poll(true);
+    if (!result)
+        return tr("Check the gamepad connection and select the controller again.");
+    return {};
+}
+
+void PlayerModel::cancelStickTravel()
+{
+    if (m_player)
+        pinch_player_cancel_stick_travel(m_player.get());
+}
+
+bool PlayerModel::hasStickTravel(int port) const
+{
+    return m_player && port >= 0 && pinch_player_has_stick_travel(m_player.get(), std::size_t(port));
+}
+
 bool PlayerModel::hasLeftStick(int port) const
 {
     return m_player && port >= 0 && pinch_player_has_left_stick(m_player.get(), std::size_t(port));

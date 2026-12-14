@@ -1390,6 +1390,13 @@ impl Player {
                 .as_mut()
                 .map(|io| io.pump(menu, reserve_buttons, rumble_tick, phase != Phase::Home))
                 .unwrap_or_default();
+            if let Some(io) = &mut self.sdl {
+                io.sample_travel(
+                    &ports,
+                    phase == Phase::Paused && pending == Pending::None,
+                    self.window_focused,
+                );
+            }
             self.moving_gamepad_sticks = if identifying {
                 ports.iter().enumerate().fold(0, |mask, (port, state)| {
                     // A deliberate half-stick tilt distinguishes a device
@@ -1488,7 +1495,7 @@ const KEY_ORDER: [Scancode; 18] = [
 mod stick_center;
 
 struct DesktopIo {
-    centers: stick_center::Centers,
+    calibration: stick_center::Calibration,
     audio: Option<DeviceOutput>,
     gamepads: Option<gamepad::Gamepads>,
     events: EventPump,
@@ -1526,7 +1533,7 @@ impl DesktopIo {
             .ok();
         Ok(Self {
             audio: None,
-            centers: Default::default(),
+            calibration: Default::default(),
             gamepads: gamepads.map(gamepad::Gamepads::new),
             events,
             quit_requested: false,
@@ -1548,7 +1555,7 @@ impl DesktopIo {
     }
 
     fn end_controller_session(&mut self) {
-        self.centers = Default::default();
+        self.calibration = Default::default();
         if self.missing == 0 && self.unassigned.is_empty() {
             return;
         }
@@ -1694,11 +1701,11 @@ impl DesktopIo {
                     }
                     Event::GamepadRemapped { which, .. } if gamepads.port_of(which).is_some() => {
                         // A different physical axis can now drive the same SDL control.
-                        self.centers.remove(which);
+                        self.calibration.remove(which);
                         self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
                     }
                     Event::GamepadRemoved { which, .. } => {
-                        self.centers.remove(which);
+                        self.calibration.remove(which);
                         self.unassigned.retain(|candidate| candidate.id != which);
                         if let Some(port) = gamepads.port_of(which) {
                             if in_session {
@@ -1758,7 +1765,7 @@ impl DesktopIo {
             if self.missing & (1 << port) != 0 {
                 continue;
             }
-            self.centers.correct(pad, state);
+            self.calibration.correct(pad, state);
             let pressed = |source: u8| match source {
                 14 => pad.button(Button::East),
                 15 => pad.button(Button::North),
