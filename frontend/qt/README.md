@@ -172,6 +172,15 @@ and leaves destruction/recreation evidence to the native scene graph.
 The workflow uses Qt Quick's in-process picker for synthetic accept and
 cancel actions. Exercise the packaged platform picker through native UI.
 
+For a development comparison with the reference CPU, configure a second
+build tree with `-DPINCH64_QT_NATIVE_CPU=ON -DPINCH64_QT_TESTS=ON`. Build
+and run the same workflow in that tree. This enables the experimental
+native CPU for the session worker, including reference fallback. The guest
+fixture runs a short register loop so the test can check that generated code
+actually retired instructions. Use disposable profiles for comparisons.
+Ordinary builds leave the option off. Set it explicitly to `OFF` when
+reusing a configured tree for the reference CPU.
+
 The [Windows Qt check](../../.github/workflows/windows-qt.yml) runs on
 changes to that workflow or via `gh workflow run windows-qt.yml --ref main`.
 It builds with MSVC and runs the keyboard, unsupported setup, card creation
@@ -785,6 +794,14 @@ device type, numeric vendor, device and driver IDs, raw Vulkan API and driver
 versions, and whether RDRAM is imported or mirrored. This is independent of
 Qt’s window graphics API. The player omits this object at Home and while
 waiting for renderer recovery. It never exports device or driver name strings.
+
+Only builds with the experimental CPU enabled include `session.native_cpu`.
+Compare `native_retired` and `reference_retired` for generated and fallback
+instructions. `entries` includes calls that exit before committing an
+instruction (`zero_retirement_entries`). `compiled_regions`, `compiled_bytes`
+and `compilation_ns` measure compilation, which is part of worker time.
+These totals start over on a new session, restart or successful state load.
+Pausing, canceling a restart or refusing a load preserves them.
 
 When several saves need attention, the report keeps one primary
 `failure_category`. During a game, `session.save_failures` lists each
