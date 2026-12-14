@@ -1,6 +1,38 @@
 # Qt Quick and Slint reassessment
 
-December 13, 2026, maintainer timezone. Research baseline:
+## December 14 disposition — retain Qt Quick
+
+The [Windows evidence and reproduction](../../frontend/slint-qualification/WINDOWS.md)
+supersede the deferral below. Both UIs handle this CPU-frame workload on
+hardware. Slint achieved a smaller working set and earlier window creation
+with a considerably narrower screen set. The observed desktop response
+differences are too small relative to sampling resolution to justify a
+rewrite. No experiment here requires native image sharing.
+
+The approved Qt plan below remains actionable. The existing player has
+already absorbed the Windows update workaround, staged deployment, scanout
+handoff, archive selection, controller navigation, diagnostics, settings,
+card management and save recovery. The probe still depends on the C++
+adapter and a hand-maintained unsafe ABI. The missing card serial on
+resumption illustrates a real cost to both approaches. Direct Rust access
+could remove that duplication only after service extraction, lifetime and
+shutdown tests, and replacement of the integration tests. The conditional
+migration inventory below remains substantial before Windows and Linux
+acceptance, even if the smaller stage is attractive. The [policy refresh](../../frontend/slint-qualification/DEPENDENCIES.md#windows-trial-refresh-december-14)
+also leaves adoption blocked. Retaining Qt does not depend on assuming those
+upstream issues will persist.
+
+Close the comparison under #370. Keep this commit as the reproduction
+point. After integrated verification, retire the isolated source, adapter
+and lock in one cleanup, preserving the dated results and replacing local
+reproduction links with commit links. Do not add experimental CI or port
+more screens. Reopen only for a measured unmet D13 need. M5-05 still owns
+delivered packages and notices. Android remains separate.
+
+## Historical assessment
+
+The remainder preserves the December 13 decision inputs and proposed work
+as of that date. December 13, 2026, maintainer timezone. Research baseline:
 `4db407e1ff2c94b262cd42e745048ab9657e50ae`. This assessment accompanies the
 isolated [Slint qualification experiment](../../frontend/slint-qualification/README.md)
 under [M4-09 / #370](https://github.com/boburning/pinch64/issues/370).

@@ -1,0 +1,74 @@
+{
+  "blocked_close_check": null,
+  "close_opening_check": {
+    "accepted_opens": 1,
+    "cached_pending_before_first_poll": 0,
+    "cached_phase_before_first_poll": 0,
+    "visible_immediately_after_close": true
+  },
+  "close_opening_probe": true,
+  "conflict_probe": false,
+  "error": null,
+  "events": [
+    {
+      "audio_batches": 0,
+      "audio_short_pulls": 0,
+      "center_rgba": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "copied_frame_bytes": 0,
+      "delivered_frames": 0,
+      "elapsed_ms": 786,
+      "fields": 0,
+      "fixture_sram_counter": 0,
+      "guest_device_type": 0,
+      "guest_driver_version": 0,
+      "guest_vendor_id": 0,
+      "held_key_bits": 0,
+      "input_focused": true,
+      "operation": "semantic_open",
+      "pending": 0,
+      "phase": 0,
+      "problem": 0,
+      "worker_requests": 0,
+      "worker_work_ns": 0
+    },
+    {
+      "audio_batches": 0,
+      "audio_short_pulls": 0,
+      "center_rgba": [
+        248,
+        0,
+        0,
+        255
+      ],
+      "copied_frame_bytes": 614400,
+      "delivered_frames": 1,
+      "elapsed_ms": 902,
+      "fields": 0,
+      "fixture_sram_counter": 0,
+      "guest_device_type": 0,
+      "guest_driver_version": 0,
+      "guest_vendor_id": 0,
+      "held_key_bits": 0,
+      "input_focused": false,
+      "operation": "close_opening_settled_home_before_hide",
+      "pending": 0,
+      "phase": 0,
+      "problem": 0,
+      "worker_requests": 0,
+      "worker_work_ns": 0
+    }
+  ],
+  "format": 1,
+  "headless": false,
+  "keyboard_boundary_check": null,
+  "probe": "Pinch64 Slint CPU-frame qualification",
+  "result": "passed",
+  "scope": "actual production Rust worker and paraLLEl-RDP; synthetic UI/semantic input; no physical display or audio endpoint claim",
+  "slint": "1.19.1",
+  "ui_backend": "native; requested renderer must be observed separately"
+}
