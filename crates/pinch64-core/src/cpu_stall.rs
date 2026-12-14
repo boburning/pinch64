@@ -107,8 +107,16 @@ pub(crate) const INSTRUCTION_LINE_FILL: u32 = 48;
 /// loop over 511 other indices. (2 * 2,300 - 1) / 511 = 9 clocks
 /// per lap, including the four issue clocks.
 pub(crate) const INSTRUCTION_INDEX_INVALIDATE: u32 = 9 - 4;
-/// One data-cache line fill on a load or store miss (CEN64
-/// `DCACHE_ACCESS_DELAY`, 46 - 2).
+/// Accu64 #789 measures 40–42 clocks beyond a hot LW for an
+/// isolated miss. Use the midpoint for an answered RDRAM load that
+/// does not evict a dirty line. The median increases by one clock
+/// with VI enabled in nemu64-test. Attribute the nominal difference
+/// to picture lines. This excludes issue and does not model bus grants.
+pub(crate) fn clean_read_fill(picture_line: bool) -> u32 {
+    41 + u32::from(picture_line)
+}
+
+/// Other data-cache fills (CEN64 `DCACHE_ACCESS_DELAY`, 46 - 2).
 pub(crate) const DATA_LINE_FILL: u32 = 44;
 /// Dirty victim or Hit Writeback D without invalidation. CEN64 writes
 /// the victim inside the fill's interlock. Like ares, charge it separately

@@ -2094,7 +2094,8 @@ retires owes stall ticks for its accesses:
 | Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 48 |
 | Explicit instruction-cache Fill (CACHE 0x14) | 44 |
-| Data-cache line fill on a load or store miss | 44 |
+| Data-cache load miss in installed RDRAM without a dirty victim | 41, plus one on picture lines |
+| Other data-cache fills, including store misses and dirty replacements | 44 |
 | Writing back the dirty line that a data-cache fill replaces | 44 |
 | Dirty D-cache Hit Writeback (CACHE 0x19) | 44 |
 | D-cache Hit Writeback Invalidate (CACHE 0x15) | 6 on a hit, plus 4 if dirty |
@@ -2132,6 +2133,24 @@ Apply that cost to all supported operand aliases. Invalidating the
 executing line also incurs a separate demand fill on refetch. Its
 modeled 24 Count exceeds the observed 21–23 Count increment. The exact
 refill cost and overlap remain open.
+
+For a clean load miss, [Accu64 #789](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1083-L1113)
+measured 20–21 Count beyond a hot isolated LW. Use the midpoint of
+40–42 extra CPU clocks. The [nemu64-test probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L192-L285)
+expect medians of 41 and 42 clocks including issue with VI off and
+on, respectively, and means of 42.5 and 43.25. Attribute the nominal
+one-clock increase to picture lines. [Cold-source copies](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L425-L444)
+also cost more with the horizontal window open.
+
+Sample the guest VI at issue. Require 16- or 32-bit output, nonzero
+width, an open horizontal window and a line from V_VIDEO start up to
+but excluding its end, truncating both to whole lines. This approximation
+ignores horizontal phase, actual arbitration and refresh tails. Extending
+LW timing to other load widths, regions and display modes is inferred.
+The [128-line walks](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L958-L994)
+expose a separate limitation. Ordered cold loads add about 34.5 clocks
+per line, and interleaving pages adds about six more. The model retains
+no row history and charges the existing immediate-use interlock in full.
 
 For Index Writeback Invalidate D, [Accu64 #32](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L694-L726)
 measured 2,561–2,562 Count on 512 clean lines. The [timed loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/dcache_index_program.S#L108-L117)
@@ -2259,7 +2278,7 @@ delay. The [libdragon timing comparison](https://github.com/boburning/pinch64/is
 supports the nominal domain cost for misaligned reads. Filesystem timing
 remains outside the tested tolerances.
 
-The base uncached access, instruction fetch miss and data-cache fill
+The base uncached access, instruction fetch miss and fallback data-cache fill
 use the interlock constants (`cycles_to_stall`) of the
 pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.h#L15-L17)
 ([use](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.c#L280-L398)).
@@ -2275,9 +2294,9 @@ the line without writing it back and owes no modeled stall.
 Create Dirty Exclusive remains untimed.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
-48 for an instruction fill and 40 for a data fill. Both are software models,
-so the table is a provisional nominal model rather than a hardware
-measurement. Its observable consequence is checked privately: retail
+48 for an instruction fill and 40 for a data fill. These software estimates
+remain provisional where console measurements are unavailable.
+One observable consequence is checked privately. Retail
 libultra boots that call `osContInit` before `osCreateViManager` need guest
 time past 500 ms at that check, which one tick per retirement does not
 reach.

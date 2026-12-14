@@ -114,6 +114,17 @@ impl Vi {
         self.control & 3 != 0
     }
 
+    /// Nominal scanout load on RDRAM. Use whole lines as in start_line,
+    /// independent of host rendering or the horizontal beam position.
+    pub(crate) fn picture_line(&self) -> bool {
+        let start = (self.v_video >> 17) as u16;
+        let end = (self.v_video as u16) >> 1;
+        self.control & 2 != 0 // RGBA16 or RGBA32
+            && self.width != 0
+            && (self.h_video >> 16) < (self.h_video & 0x3ff)
+            && (start..end).contains(&self.vcounter)
+    }
+
     pub(crate) fn read(&self, register: usize) -> u32 {
         match register {
             0 => self.control,

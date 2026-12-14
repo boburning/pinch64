@@ -3400,7 +3400,7 @@ impl Machine {
             && self
                 .dcache
                 .as_ref()
-                .is_some_and(|cache| cache.miss_stall(address, physical) == 0)
+                .is_some_and(|cache| cache.hit(address, physical).is_some())
         {
             return Ok(self
                 .dcache
@@ -3417,16 +3417,8 @@ impl Machine {
         } else {
             None
         };
-        if self.cpu_stall.is_some() {
-            self.stall_accrued += self
-                .dcache
-                .as_ref()
-                .map_or(cpu_stall::DATA_LINE_FILL, |cache| {
-                    cache.miss_stall(address, physical)
-                });
-        }
         let cache = self.dcache.get_or_insert_with(Box::default);
-        let (line, unanswered) = cache
+        let result = cache
             .line(
                 address,
                 physical,
@@ -3438,8 +3430,24 @@ impl Machine {
                 register_fill,
             )
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
-        if unanswered {
-            // `line` borrows the cache, so record through the RI field rather
+        if self.cpu_stall.is_some() {
+            use dcache::LineService;
+            self.stall_accrued += match result.service {
+                LineService::Hit => 0,
+                LineService::RdramFill if access == Access::Load => {
+                    let visible = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
+                    cpu_stall::clean_read_fill(visible)
+                }
+                LineService::RdramFill | LineService::RegisterOrUnansweredFill => {
+                    cpu_stall::DATA_LINE_FILL
+                }
+                LineService::WriteBackAndFill => {
+                    cpu_stall::DATA_LINE_FILL + cpu_stall::DATA_LINE_WRITE_BACK
+                }
+            };
+        }
+        if result.unanswered {
+            // The result borrows the cache, so record through the RI field rather
             // than `record_unacknowledged`. Only the RI chip map leaves an
             // access unanswered.
             self.ri
@@ -3447,7 +3455,7 @@ impl Machine {
                 .expect("an RI chip map")
                 .record_unacknowledged();
         }
-        Ok(line)
+        Ok(result.line)
     }
 
     /// Stop before a data-cache fill at `line_start` reads RDRAM, or writes

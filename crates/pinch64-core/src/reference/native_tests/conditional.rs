@@ -196,7 +196,7 @@ fn native_conditional_lookup_falls_back_for_a_needed_cache_fill() {
     assert_eq!(machine.run_native(budget(11), &mut native), load);
     assert_eq!(reference.run(budget(11)), load);
     assert_eq!(machine.observe_cpu().register(2), Some(0x82f1));
-    assert_eq!(machine.cpu_stall.unwrap().pending, 44);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 41); // clean halfword-load fill
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
