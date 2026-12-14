@@ -2129,10 +2129,10 @@ retires owes stall ticks for its accesses:
 | Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 48 |
 | Explicit instruction-cache Fill (CACHE 0x14) | 44 |
-| Data-cache load miss in installed RDRAM without a dirty victim | 33–34 on the known row, 40–41 otherwise, plus one on picture lines |
+| Data-cache load miss in installed RDRAM | 33–34 on the known row, 40–41 otherwise, plus one on picture lines for clean fills. See writeback overlap below |
 | Data-cache store miss in installed RDRAM without a dirty victim | 37–38 on the known row, 45 otherwise |
-| Other data-cache fills, including dirty replacements | 44 |
-| Writing back the dirty line that a data-cache fill replaces | 44 |
+| Data-cache store miss with a dirty victim in ordinary RDRAM | 45 within one bank, 43 across banks, plus any wait for prior service |
+| Fallback data-cache fill | 44, plus 44 for a dirty victim |
 | Dirty D-cache Hit Writeback (CACHE 0x19) | 44 |
 | D-cache Hit Writeback Invalidate (CACHE 0x15) | 6 on a hit, plus 4 if dirty |
 | D-cache Index Load Tag (CACHE 0x05) | 5 |
@@ -2208,7 +2208,7 @@ Other store widths and mixed sequences are inferred. A dense four-word
 store walk can run one Count long over the [last 56 lines](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1362-L1385).
 The picture-line estimate for loads does not apply to stores.
 
-Remember the most recent load or store fill without a dirty victim in each [1 MiB bank](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro04/04-03.html)
+Remember the most recent demand fill or replacement writeback in each [1 MiB bank](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro04/04-03.html)
 by [2 KiB row](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302#Bank_Status_Tracking).
 Use installed backing offsets and exclude chip responses above the
 eight tracked MiB. [Intervening hot loads](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1882-L1910)
@@ -2218,11 +2218,42 @@ including during the first fill's stall. Restore displaced history
 on a refused fetch along with the instruction line.
 
 After other CPU transfers to a bank, treat its row as unknown.
-Conservatively forget all banks on dirty replacements, MI Repeat,
+Conservatively forget all banks on fallback dirty replacements, MI Repeat,
 chip reprogramming and possible SP, SI, AI or PI DMA service.
-This models clean CPU demand sequences only. The history supplies
-no RI_BANK_STATUS bits. RDP traffic, scanout fetches, refresh
-contention, dirty-row timing and arbitration remain outside this model.
+The history supplies no RI_BANK_STATUS bits.
+
+**Dirty replacement and overlap.** A dirty victim and the requested
+line must both resolve in stable, identity-mapped RDRAM. Otherwise
+retain the fallback cost. The victim bytes still publish at issue.
+Model the fetched page followed by the victim page in the timing
+history. In [fixed-admission probes](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1825-L1857)
+the hot row switches from the incoming page to the victim page after
+a dirty eviction. An [intervening cold refill](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1882-L1910)
+removes the effect. A [separate age sweep](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L2365-L2400)
+retains it through the last measured gap of 193–195 Count.
+
+An [isolated SB](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L367-L385)
+normally takes the same time with a clean or dirty victim. Yet the
+[64-line placement tests](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L5-L28)
+show sustained pressure. From line 8 to 64 the same-bank pair takes
+about 1,974 Count, or 47 RCP clocks per line. Separate banks take
+1,470 Count, or 35 RCP clocks per line. Their two first lines together
+save 1–5 Count. Estimate one Count less on each separated store.
+
+Reserve the next D-cache fill from the current dirty fill's admission
+for that interval. Preserve the half CPU clock between reservations.
+Charge only the remaining wait, rounded up, before another ordinary
+fill. Cache hits and independent work can proceed. A load switching
+away from a written row takes at least 44 extra clocks including that
+wait. In [Accu64 #1362](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1987-L2002)
+the dependent bracket takes 32 Count at 26 Count separation and 24 at
+34. The warm bracket uses four CPU clocks. A 41-clock load plus the
+remaining 19 or 3 clocks accounts for both. The floor also fits
+[spaced refills](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L2092-L2115).
+The shared reservation, half-clock phase, intermediate ages and
+extrapolation to other widths and placements are inferred. This does
+not schedule publication, KSEG1 traffic, I-cache misses, explicit
+CACHE operations, DMA, scanout or refresh against that reservation.
 
 For Index Writeback Invalidate D, [Accu64 #32](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L694-L726)
 measured 2,561–2,562 Count on 512 clean lines. The [timed loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/dcache_index_program.S#L108-L117)
@@ -2356,7 +2387,7 @@ pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8
 ([use](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.c#L280-L398)).
 CEN64's pipeline restart may add about one more cycle to each, which is not
 modeled. CEN64 writes a dirty victim back inside the fill's interlock. The
-separate write-back costs follow ares, which charges a write-back apart from
+fallback write-back costs follow ares, which charges a write-back apart from
 the fill ([`cpu/dcache.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/dcache.cpp#L6-L17)),
 at CEN64's fill magnitude. The same ares
 [CACHE handler](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L220-L243)
@@ -3271,7 +3302,11 @@ The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 The shared broadcast Delay follows as a big-endian u32, with zero
-representing the initial unprogrammed phase. If chip registers differ
+representing the initial unprogrammed phase. An unanswered chip transfer
+adds `RIACK` and a zero byte. If any refill row is known, append `RIROW`,
+a zero and eight BE u16 values in bank order. Use 0xffff for unknown,
+otherwise the row index within the bank with bit 15 set for a replacement
+writeback. If chip registers differ
 from reset, the `RICH` marker and a zero precede the DeviceId, Mode and
 RefRow in chain order as BE u32 values. Nonzero RasInterval state adds
 `RIRA`, a zero byte, and the BE u32 RasInterval values of the installed
@@ -3332,6 +3367,10 @@ When any uncached RDRAM store service remains, append `STBF`, a zero
 and four one-byte remaining durations in half CPU clocks, oldest first.
 An expired entry contributes zero. Snapshots use the same four relative
 durations, including all zeros for an empty buffer.
+If a dirty replacement still reserves D-cache refill service, append
+`DRFL`, a zero and one byte of remaining half CPU clocks. Snapshots
+store the same relative duration, zero when expired. Reject reservations
+without the timing model or beyond the bound allowed by unpaid stalls.
 
 ### Cartridge SI, EEPROM and Controller Pak
 

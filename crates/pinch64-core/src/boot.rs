@@ -408,6 +408,7 @@ mod tests {
     use super::*;
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
 
+    mod dirty_refill;
     mod refill;
     mod sp_clocks;
     mod store_buffer;
@@ -2086,7 +2087,7 @@ mod tests {
             vi.write(9, horizontal);
             vi.write(10, 0x0000_01e0);
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
-            for delay in [load, 0, 45 + 1, 88] {
+            for delay in [load, 0, 45 + 1, 41] {
                 assert_eq!(run_probe(&mut machine, 1).retired, 1);
                 assert_eq!(pending_stall(&machine), delay);
             }
@@ -2109,9 +2110,9 @@ mod tests {
     }
 
     #[test]
-    fn data_cache_misses_stall_for_the_fill_and_a_dirty_victim() {
-        // The three lines share one index. A dirty conflict keeps the
-        // fallback fill and writeback instead of the clean load timing.
+    fn uncached_fetches_give_a_dirty_replacement_time_to_finish() {
+        // The three lines share one index. Each uncached instruction
+        // fetch leaves enough time for the eviction to complete.
         let program = [
             0x3c08_8000, // lui t0, $8000
             0x8d09_1000, // lw t1, $1000(t0): fill
@@ -2122,7 +2123,7 @@ mod tests {
         let mut machine = stall_probe(UNCACHED_CODE, &program);
         let start = machine.cpu.time.ticks();
         let fetch = 38;
-        let owed = [fetch, fetch + 41, fetch, fetch + 44 + 44, fetch + 41];
+        let owed = [fetch, fetch + 41, fetch, fetch + 41, fetch + 41];
         let mut elapsed = 0;
         for (index, stall) in owed.into_iter().enumerate() {
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
