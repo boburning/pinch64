@@ -354,18 +354,19 @@ impl Rsp {
         };
     }
 
-    pub(crate) fn cpu_clock_tick_due(&self, time: GuestTime) -> bool {
+    pub(crate) fn cpu_clock_active(&self) -> bool {
+        !self.halted && matches!(self.clock, ExecutionClock::CpuRetirement { .. })
+    }
+
+    pub(crate) fn cpu_clock_phase(time: GuestTime) -> bool {
         // Two RSP ticks per three nominal CPU clocks, rounded down.
-        !self.halted
-            && matches!(self.clock, ExecutionClock::CpuRetirement { .. })
-            && time.ticks() % 3 != 1
+        time.ticks() % 3 != 1
     }
 
     /// Whether CPU retirement can clock the RSP at no tick: it is halted or
     /// manually clocked, and owes no retried tick.
     pub(crate) fn cpu_clock_idle(&self) -> bool {
-        !self.cpu_clock_tick_pending()
-            && (self.halted || !matches!(self.clock, ExecutionClock::CpuRetirement { .. }))
+        !self.cpu_clock_tick_pending() && !self.cpu_clock_active()
     }
 
     pub(crate) fn cpu_clock_tick_pending(&self) -> bool {
