@@ -1327,6 +1327,16 @@ fn rsp_quad_transfers_obey_dmem_boundaries_and_vector_element_rules() {
             [0x8c04_0018, 0x8c05_001c],
             [0x1819_1aae, 0xafa0_a1a2],
         ),
+        // SRV starts at vector byte 8 + 16 - 2, wrapping to bytes 6 and 7.
+        (
+            true,
+            true,
+            0x12,
+            0,
+            8,
+            [0x8c04_0010, 0x8c05_0014],
+            [0xa6a7_1213, 0x1415_1617],
+        ),
         (
             true,
             true,
@@ -2071,16 +2081,26 @@ fn sized_vector_transfers_wrap_dmem_and_keep_the_load_store_asymmetry() {
     // SGI RSP Programmer's Guide p. 49 gives width/scale. The pinned
     // n64-systemtest vector loads/stores (196f542) cover odd byte selectors,
     // truncating loads, unaligned DMEM wrap, and wrapping store elements.
-    for (subtype, element, clipped, full, stores) in [
+    for (subtype, element, store_element, clipped, full, stores) in [
         (
             0,
             6,
+            15,
             [0xa0a1_a2a3u32, 0xa4a5_44a7, 0xa8a9_aaab, 0xacad_aeaf],
             [0x44a1_a2a3, 0xa4a5_a6a7],
             [0x1122_33af, 0x5566_7788, 0x99aa_bbcc],
         ),
         (
             1,
+            6,
+            6,
+            [0xa0a1_a2a3, 0xa4a5_4455, 0xa8a9_aaab, 0xacad_aeaf],
+            [0x4455_a2a3, 0xa4a5_a6a7],
+            [0x1122_33a6, 0xa766_7788, 0x99aa_bbcc],
+        ),
+        (
+            1,
+            15,
             15,
             [0xa0a1_a2a3, 0xa4a5_a6a7, 0xa8a9_aaab, 0xacad_ae44],
             [0x4455_a2a3, 0xa4a5_a6a7],
@@ -2089,6 +2109,7 @@ fn sized_vector_transfers_wrap_dmem_and_keep_the_load_store_asymmetry() {
         (
             2,
             14,
+            15,
             [0xa0a1_a2a3, 0xa4a5_a6a7, 0xa8a9_aaab, 0xacad_4455],
             [0x4455_6677, 0xa4a5_a6a7],
             [0x1122_33af, 0xa0a1_a288, 0x99aa_bbcc],
@@ -2096,6 +2117,7 @@ fn sized_vector_transfers_wrap_dmem_and_keep_the_load_store_asymmetry() {
         (
             3,
             11,
+            15,
             [0xa0a1_a2a3, 0xa4a5_a6a7, 0xa8a9_aa44, 0x5566_7788],
             [0x4455_6677, 0x8899_aabb],
             [0x1122_33af, 0xa0a1_a2a3, 0xa4a5_a6cc],
@@ -2129,9 +2151,9 @@ fn sized_vector_transfers_wrap_dmem_and_keep_the_load_store_asymmetry() {
         ]);
         let checkpoint = words.len() as u64;
         words.extend([
-            0xe801_2004,         // sqv v1, $40(zero)
-            0xe803_2005,         // sqv v3, $50(zero)
-            0xe902_0780 | sized, // sized store from v2[15]
+            0xe801_2004,                                // sqv v1, $40(zero)
+            0xe803_2005,                                // sqv v3, $50(zero)
+            0xe902_0000 | sized | (store_element << 7), // sized store from v2
             0x0000_000d,
         ]);
         let offsets = [0x40, 0x44, 0x48, 0x4c, 0x50, 0x54, 0x58, 0x5c, 0xffc, 0, 4];
