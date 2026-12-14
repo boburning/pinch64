@@ -3292,8 +3292,12 @@ void Workflow::createControllerCards()
     QVERIFY(QDir::match(patterns, name));
     QVERIFY(QDir::match(patterns, QStringLiteral("card.mpk")));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
-    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
-        window->requestActivate();
+    // A test display without a window manager may leave no active
+    // window after the picker closes. Let the player restore item focus.
+    QTRY_VERIFY(!picker->property("visible").toBool());
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QTRY_VERIFY(visibleFocus(importCard));
     QTRY_VERIFY(window->property("setupFeedback").toString().startsWith(QStringLiteral("Restored this game’s card.")));
     QTRY_VERIFY(resultInView(importCard));
     for (const auto &path : {active, retained}) {
