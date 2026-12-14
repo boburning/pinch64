@@ -951,9 +951,10 @@ ApplicationWindow {
                 window.revealScrollItem(homeView, recoveryNotice)
             if (window.home && focused === openButton && openError.visible)
                 window.revealScrollItem(homeView, openError)
-            // Creating a card can add a row of feedback after the Flow
-            // has been laid out. Reveal it with the action after resizing.
-            if (window.home && focused === createCardButton && setupMessage.visible)
+            // Card feedback can wrap after the Flow is laid out or after
+            // the file picker returns focus. Keep the action in view too.
+            if (window.home && (focused === createCardButton || focused === importCardButton)
+                    && setupMessage.visible)
                 window.revealScrollItem(homeView, setupMessage)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
                                 slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, openPausedButton, openBufferedButton, homeDiagnosticButton].includes(focused))
