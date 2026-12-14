@@ -568,6 +568,7 @@ bool PlayerModel::recoverCard(const QUrl &source)
     if (path.isEmpty() || !pinch_player_recover_card(m_player.get(), borrowed(m_profile.toUtf8()),
                                                    borrowed(path.toUtf8())))
         return false;
+    m_restoredCardName.clear();
     m_cardRecovery = true;
     m_recoverySourcePath = QDir::toNativeSeparators(path);
     request(true);
@@ -644,7 +645,7 @@ QString PlayerModel::cardRecoveryFeedback() const
 {
     switch (m_view.recovery) {
     case Imported:
-        return tr("Previous Controller Pak restored. Reopen the game to use this card.\n%1").arg(recoveryCardName());
+        return tr("Previous Controller Pak restored. Reopen a game that uses this card to continue.\n%1").arg(m_restoredCardName);
     case InvalidCopy:
         return tr("Choose a .mpk with its matching complete.sha256 in a Pinch64-copy- folder or a .raw in this profile’s .mpk.previous folder. "
                   "A game card also needs its original game binding.");
@@ -1278,8 +1279,12 @@ void PlayerModel::poll(bool serviceIo)
     });
     const bool quit = m_view.quitRequested;
     const bool recoverySourceCleared = !selectingSave() && !m_recoverySourcePath.isEmpty();
-    if (recoverySourceCleared)
+    if (recoverySourceCleared) {
+        // Keep only the display label for the completed card restore.
+        if (m_cardRecovery && m_view.recovery == Imported)
+            m_restoredCardName = recoveryCardName();
         m_recoverySourcePath.clear();
+    }
     if (phase() == Home && pending() == None) {
         // SDL retains its signal handlers and controller assignments after
         // Return. Pump at low frequency until the next game request.

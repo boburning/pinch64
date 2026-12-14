@@ -3492,6 +3492,31 @@ void Workflow::createControllerCards()
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), created[0]);
     }
+    // A missing card restored from Copy saves uses the same release
+    // label, even after the picker path is cleared on completion.
+    const QDir copy(profile.filePath(QStringLiteral("Pinch64-copy-1")));
+    QVERIFY(QDir().mkpath(copy.path()));
+    const auto fileName = QFileInfo(active).fileName();
+    const auto exported = copy.filePath(fileName);
+    QVERIFY(QFile::copy(active, exported));
+    QFile receipt(copy.filePath(QStringLiteral("complete.sha256")));
+    QVERIFY(receipt.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    const auto manifest = QByteArray("Pinch64 copy 2\n") + receiptEntry(created[0], fileName) + "end\n";
+    QCOMPARE(receipt.write(manifest), manifest.size());
+    receipt.close();
+    QVERIFY(QFile::remove(active));
+    QVERIFY(player.recoverCard(QUrl::fromLocalFile(exported)));
+    QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+    QVERIFY(player.restoringMissingCard());
+    QCOMPARE(player.recoveryCardName(), QStringLiteral("Game card for Free64Doom v0.23"));
+    QTRY_VERIFY(replace->isEnabled());
+    press(replace);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(player.recoverySourcePath().isEmpty());
+    QVERIFY(player.recoveryFeedback().contains(QStringLiteral("Free64Doom v0.23")));
+    QVERIFY(occupied.open(QIODevice::ReadOnly));
+    QCOMPARE(occupied.readAll(), created[0]);
+    occupied.close();
     QCOMPARE(readCard(1), created[0]);
     QCOMPARE(readCard(2), existingSecond);
     QCOMPARE(readCard(3), created[1]);
