@@ -109,7 +109,11 @@ impl Machine {
             .min(request.event_at.map_or(u64::MAX, |at| at.ticks()));
         let room = limit.saturating_sub(now.ticks() + 1);
         let budget = request.instruction_budget - retired;
-        if room.min(budget) < 64
+        // Screen by the cost of two laps before decoding. Short loops
+        // can still batch between successive VI reads. The per-lap
+        // check below includes interlocks and actual store waits.
+        let length = bytes / 4 + 2;
+        if room.min(budget) < 2 * length
             || self.cpu_stall?.count_writeback.is_some()
             || self.devices.is_some()
             || self.rsp_or_dma_active()
@@ -205,7 +209,6 @@ impl Machine {
             cache.waits = waits;
         }
         let waits = cache.waits;
-        let length = bytes / 4 + 2;
         let layout = self.rdram_map();
         let mut count = 0;
         let mut elapsed = 0;

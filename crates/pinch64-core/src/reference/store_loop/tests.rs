@@ -376,6 +376,36 @@ fn cached_store_loop_revalidates_its_body_and_load_interlocks() {
 }
 
 #[test]
+fn cached_store_loop_charges_both_load_interlocks_in_short_windows() {
+    // Two nine-instruction laps need 22 clocks. Leave an SH on the
+    // exact event tick for ordinary execution, even with budget left.
+    for (deadline, budget_left, laps) in [
+        (2 * CLOCKS, 2 * LAP, 1),
+        (2 * CLOCKS + 1, 2 * LAP, 2),
+        (4 * CLOCKS, 3 * LAP - 1, 2),
+    ] {
+        let mut batch = warm_loop(true);
+        let mut reference = copy(&batch);
+        let start = batch.cpu.time.ticks();
+        let request = RunRequest {
+            event_at: Some(GuestTime::from_ticks(start + deadline)),
+            ..budget(budget_left)
+        };
+        assert_eq!(
+            batch.run_store_loop(&request, 0, EDGE, &mut Cache::default()),
+            Some(laps * LAP)
+        );
+        assert_eq!(batch.cpu.time.ticks(), start + laps * CLOCKS);
+        assert_eq!(batch.cpu.pc, LOOP);
+        assert_eq!(
+            reference.run_integer_ir(budget(laps * LAP)).run.retired,
+            laps * LAP
+        );
+        assert_eq!(batch.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
 fn cached_store_loop_respects_an_event_before_the_delay_slot() {
     let mut batch = warm_loop(true);
     let at = GuestTime::from_ticks(batch.cpu.time.ticks() + 7 * CLOCKS - 1);
