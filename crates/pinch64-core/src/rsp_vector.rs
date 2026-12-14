@@ -36,18 +36,105 @@ fn signed(lanes: &Lanes) -> [i16; 8] {
     lanes.map(|lane| lane as i16)
 }
 
-/// One bit per lane, lane 0 in bit 0.
-#[inline]
-fn mask(lanes: [bool; 8]) -> u16 {
-    lanes
-        .iter()
-        .enumerate()
-        .fold(0, |bits, (lane, &set)| bits | u16::from(set) << lane)
-}
-
 #[inline]
 fn saturate(value: i32) -> u16 {
     value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16
+}
+
+// Lane helpers keep each operation in 16-bit lanes, as the hardware computes
+// it. Lane masks are all ones or all zeros. Written this way, a compiler can
+// keep a whole register in one host vector register.
+
+/// All ones when `condition` holds.
+#[inline(always)]
+fn all(condition: bool) -> u16 {
+    u16::from(condition).wrapping_neg()
+}
+
+/// `yes` in the lanes `mask` selects, `no` in the others.
+#[inline(always)]
+fn choose(mask: Lanes, yes: Lanes, no: Lanes) -> Lanes {
+    std::array::from_fn(|lane| yes[lane] & mask[lane] | no[lane] & !mask[lane])
+}
+
+/// One flag bit per lane mask, lane 0 in bit 0.
+#[inline(always)]
+fn flag_bits(masks: Lanes) -> u16 {
+    let bits: Lanes = std::array::from_fn(|lane| masks[lane] & 1 << lane);
+    bits.iter().fold(0, |flags, bit| flags | bit)
+}
+
+/// A lane mask for each of the low eight flag bits.
+#[inline(always)]
+fn flag_masks(flags: u16) -> Lanes {
+    std::array::from_fn(|lane| all(flags & 1 << lane != 0))
+}
+
+/// Each lane's sign as a mask.
+#[inline(always)]
+fn negative(lanes: Lanes) -> Lanes {
+    lanes.map(|lane| ((lane as i16) >> 15) as u16)
+}
+
+/// The low 16 bits of each lane product.
+#[inline(always)]
+fn product_low(left: Lanes, right: Lanes) -> Lanes {
+    std::array::from_fn(|lane| left[lane].wrapping_mul(right[lane]))
+}
+
+/// The high 16 bits of each signed lane product.
+#[inline(always)]
+fn product_high(left: Lanes, right: Lanes) -> Lanes {
+    std::array::from_fn(|lane| {
+        ((i32::from(left[lane] as i16) * i32::from(right[lane] as i16)) >> 16) as u16
+    })
+}
+
+/// The high 16 bits of each unsigned lane product.
+#[inline(always)]
+fn product_high_unsigned(left: Lanes, right: Lanes) -> Lanes {
+    std::array::from_fn(|lane| ((u32::from(left[lane]) * u32::from(right[lane])) >> 16) as u16)
+}
+
+/// The high 16 bits of signed `left` times unsigned `right`. An unsigned
+/// lane with its top bit set exceeds its signed reading by 2^16.
+#[inline(always)]
+fn product_high_signed_unsigned(left: Lanes, right: Lanes) -> Lanes {
+    let high = product_high(left, right);
+    let correction = negative(right);
+    std::array::from_fn(|lane| high[lane].wrapping_add(left[lane] & correction[lane]))
+}
+
+/// Saturate each 32-bit lane value, given as high and low halves, to i16.
+#[inline(always)]
+fn clamp_signed(high: Lanes, low: Lanes) -> Lanes {
+    let sign = negative(low);
+    let fits: Lanes = std::array::from_fn(|lane| all(high[lane] == sign[lane]));
+    let limit = negative(high).map(|lane| 0x7fff ^ lane);
+    choose(fits, low, limit)
+}
+
+/// Add a 48-bit lane value to the accumulator slices, wrapping.
+#[inline(always)]
+fn add_accumulator(accumulator: [Lanes; 3], addend: [Lanes; 3]) -> [Lanes; 3] {
+    let [high, middle, low] = accumulator;
+    let [add_high, add_middle, add_low] = addend;
+    let next_low: Lanes = std::array::from_fn(|lane| low[lane].wrapping_add(add_low[lane]));
+    // Carries as masks: subtracting all ones adds one.
+    let low_carry: Lanes = std::array::from_fn(|lane| all(next_low[lane] < low[lane]));
+    let partial: Lanes = std::array::from_fn(|lane| middle[lane].wrapping_add(add_middle[lane]));
+    let next_middle: Lanes =
+        std::array::from_fn(|lane| partial[lane].wrapping_sub(low_carry[lane]));
+    // At most one of the two middle additions carries.
+    let middle_carry: Lanes = std::array::from_fn(|lane| {
+        all(partial[lane] < middle[lane]) | all(next_middle[lane] < partial[lane])
+    });
+    let next_high = std::array::from_fn(|lane| {
+        high[lane]
+            .wrapping_add(add_high[lane])
+            .wrapping_sub(middle_carry[lane])
+    });
+    [next_high, next_middle, next_low]
 }
 
 /// The vector registers and accumulator slices as the guest's bytes.
@@ -75,23 +162,6 @@ mod guest_bytes {
     {
         Ok(<[[u8; 16]; N]>::deserialize(deserializer)?.map(|bytes| bytes_lanes(&bytes)))
     }
-}
-
-#[inline(never)]
-fn accumulate_high_product(
-    left: [i16; 8],
-    right: [i16; 8],
-    high: &mut Lanes,
-    middle: &mut Lanes,
-) -> Lanes {
-    let upper: [i32; 8] = std::array::from_fn(|lane| {
-        let prior = (i32::from(high[lane] as i16) << 16) | i32::from(middle[lane]);
-        let product = i32::from(left[lane]) * i32::from(right[lane]);
-        prior.wrapping_add(product)
-    });
-    *high = upper.map(|lane| (lane >> 16) as u16);
-    *middle = upper.map(|lane| lane as u16);
-    upper.map(saturate)
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -403,15 +473,18 @@ impl VectorUnit {
             0x28..=0x2d => {
                 let a = self.registers[vs];
                 let b = self.routed(vt, element);
-                let result = std::array::from_fn(|lane| match function {
-                    0x28 => a[lane] & b[lane],
-                    0x29 => !(a[lane] & b[lane]),
-                    0x2a => a[lane] | b[lane],
-                    0x2b => !(a[lane] | b[lane]),
-                    0x2c => a[lane] ^ b[lane],
-                    0x2d => !(a[lane] ^ b[lane]),
+                let and: Lanes = std::array::from_fn(|lane| a[lane] & b[lane]);
+                let or: Lanes = std::array::from_fn(|lane| a[lane] | b[lane]);
+                let xor: Lanes = std::array::from_fn(|lane| a[lane] ^ b[lane]);
+                let result = match function {
+                    0x28 => and,
+                    0x29 => and.map(|lane| !lane),
+                    0x2a => or,
+                    0x2b => or.map(|lane| !lane),
+                    0x2c => xor,
+                    0x2d => xor.map(|lane| !lane),
                     _ => unreachable!("qualified vector boolean function"),
-                });
+                };
                 self.accumulator[2] = result;
                 result
             }
@@ -436,15 +509,6 @@ impl VectorUnit {
         true
     }
 
-    fn source_lane(element: usize, lane: usize) -> usize {
-        match element {
-            0 | 1 => lane,
-            2 | 3 => (lane & !1) | (element & 1),
-            4..=7 => (lane & !3) | (element & 3),
-            _ => element & 7,
-        }
-    }
-
     /// VT's lanes as the element field routes them to each lane.
     #[inline(always)]
     fn routed(&self, vt: usize, element: usize) -> Lanes {
@@ -452,7 +516,8 @@ impl VectorUnit {
         match element {
             0 | 1 => *source,
             8..=15 => [source[element & 7]; 8],
-            _ => std::array::from_fn(|lane| source[Self::source_lane(element, lane)]),
+            2 | 3 => std::array::from_fn(|lane| source[(lane & !1) | (element & 1)]),
+            _ => std::array::from_fn(|lane| source[(lane & !3) | (element & 3)]),
         }
     }
 
@@ -463,43 +528,32 @@ impl VectorUnit {
     }
 
     fn multiply_fraction(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> Lanes {
-        let accumulate = function & 8 != 0;
-        let unsigned_result = function & 1 != 0;
-        let left = signed(&self.registers[vs]);
-        let right = signed(&self.routed(vt, element));
-        let [high, middle, low] = self.accumulator;
-        let mut next_low = [0; 8];
-        let upper: [i32; 8] = std::array::from_fn(|lane| {
-            let product = i32::from(left[lane]) * i32::from(right[lane]);
-            // Split before doubling: (-32768)^2 * 2 would overflow i32.
-            // VMULF/U round once. VMACF/U keep the prior low slice instead.
-            let initial = if accumulate { low[lane] } else { 0x8000 };
-            let (sum, carry) = initial.overflowing_add((product as u16) << 1);
-            next_low[lane] = sum;
-            let prior = if accumulate {
-                (i32::from(high[lane] as i16) << 16) | i32::from(middle[lane])
-            } else {
-                0
-            };
-            // Wrapping the upper 32 bits completes the 48-bit addition.
-            prior.wrapping_add((product >> 15) + i32::from(carry))
-        });
-        self.accumulator = [
-            upper.map(|lane| (lane >> 16) as u16),
-            upper.map(|lane| lane as u16),
-            next_low,
+        let left = self.registers[vs];
+        let right = self.routed(vt, element);
+        let (low, high) = (product_low(left, right), product_high(left, right));
+        // The doubled product as 48-bit slices. Doubling (-32768)^2 sets bit
+        // 31 of a positive value, so the top slice extends the undoubled sign.
+        let doubled = [
+            negative(high),
+            std::array::from_fn(|lane| high[lane] << 1 | low[lane] >> 15),
+            low.map(|lane| lane << 1),
         ];
-        upper.map(|lane| {
-            if unsigned_result {
-                match lane {
-                    ..0 => 0,
-                    0..=0x7fff => lane as u16,
-                    _ => u16::MAX,
-                }
-            } else {
-                saturate(lane)
-            }
-        })
+        // VMULF/U round once. VMACF/U add to the accumulator instead.
+        let base = if function & 8 != 0 {
+            self.accumulator
+        } else {
+            [[0; 8], [0; 8], [0x8000; 8]]
+        };
+        self.accumulator = add_accumulator(base, doubled);
+        let [high, middle, _] = self.accumulator;
+        if function & 1 == 0 {
+            return clamp_signed(high, middle);
+        }
+        // VMULU/VMACU clamp negative values to 0 and large ones to 0xffff.
+        let small: Lanes =
+            std::array::from_fn(|lane| all(high[lane] == 0 && middle[lane] < 0x8000));
+        let large = choose(negative(high), [0; 8], [u16::MAX; 8]);
+        choose(small, middle, large)
     }
 
     fn quantize(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> Lanes {
@@ -542,50 +596,35 @@ impl VectorUnit {
         let left = self.registers[vs];
         let right = self.routed(vt, element);
         // Each partial product enters the 48-bit accumulator at bit 0.
-        let product: [i32; 8] = match function & 7 {
+        let product = match function & 7 {
             // VMUDL/VMADL: the upper half of an unsigned product.
-            0x04 => std::array::from_fn(|lane| {
-                ((u32::from(left[lane]) * u32::from(right[lane])) >> 16) as i32
-            }),
-            // VMUDM/VMADM and VMUDN/VMADN multiply a signed halfword by an
-            // unsigned one, so the product fits i32.
+            0x04 => [[0; 8], [0; 8], product_high_unsigned(left, right)],
+            // VMUDM/VMADM: signed VS times unsigned VT.
             0x05 => {
-                std::array::from_fn(|lane| i32::from(left[lane] as i16) * i32::from(right[lane]))
+                let middle = product_high_signed_unsigned(left, right);
+                [negative(middle), middle, product_low(left, right)]
             }
+            // VMUDN/VMADN: unsigned VS times signed VT.
             0x06 => {
-                std::array::from_fn(|lane| i32::from(left[lane]) * i32::from(right[lane] as i16))
+                let middle = product_high_signed_unsigned(right, left);
+                [negative(middle), middle, product_low(left, right)]
             }
             _ => unreachable!("qualified vector partial product"),
         };
-        let [high, middle, low] = &mut self.accumulator;
         if !ACCUMULATE {
             // No saturation can change these slices.
-            *high = product.map(|lane| (lane >> 31) as u16);
-            *middle = product.map(|lane| (lane >> 16) as u16);
-            *low = product.map(|lane| lane as u16);
-            return if function & 7 == 0x05 { *middle } else { *low };
+            self.accumulator = product;
+            return product[if function & 7 == 0x05 { 1 } else { 2 }];
         }
-        let mut next_low = [0; 8];
-        // The upper 32 bits of the 48-bit sum, wrapped.
-        let upper: [i32; 8] = std::array::from_fn(|lane| {
-            let (sum, carry) = low[lane].overflowing_add(product[lane] as u16);
-            next_low[lane] = sum;
-            let prior = (i32::from(high[lane] as i16) << 16) | i32::from(middle[lane]);
-            prior.wrapping_add((product[lane] >> 16) + i32::from(carry))
-        });
-        *high = upper.map(|lane| (lane >> 16) as u16);
-        *middle = upper.map(|lane| lane as u16);
-        *low = next_low;
+        self.accumulator = add_accumulator(self.accumulator, product);
+        let [high, middle, low] = self.accumulator;
         if function & 7 == 0x05 {
-            upper.map(saturate)
-        } else {
-            // The low slice is valid when the high slice sign extends the middle.
-            std::array::from_fn(|lane| match upper[lane] {
-                ..-0x8000 => 0,
-                0x8000.. => u16::MAX,
-                _ => next_low[lane],
-            })
+            return clamp_signed(high, middle);
         }
+        // The low slice is valid when the high slice sign extends the middle.
+        let sign = negative(middle);
+        let fits: Lanes = std::array::from_fn(|lane| all(high[lane] == sign[lane]));
+        choose(fits, low, choose(negative(high), [0; 8], [u16::MAX; 8]))
     }
 
     fn multiply_high<const ACCUMULATE: bool>(
@@ -594,19 +633,21 @@ impl VectorUnit {
         vs: usize,
         vt: usize,
     ) -> Lanes {
-        let left = signed(&self.registers[vs]);
-        let right = signed(&self.routed(vt, element));
-        let [high, middle, low] = &mut self.accumulator;
-        if ACCUMULATE {
-            return accumulate_high_product(left, right, high, middle);
-        }
-        // The product starts at bit 16, so it cannot carry out of ACC_LO.
-        let upper: [i32; 8] =
-            std::array::from_fn(|lane| i32::from(left[lane]) * i32::from(right[lane]));
-        *high = upper.map(|lane| (lane >> 16) as u16);
-        *middle = upper.map(|lane| lane as u16);
-        *low = [0; 8];
-        upper.map(saturate)
+        let left = self.registers[vs];
+        let right = self.routed(vt, element);
+        // The product starts at bit 16, so it cannot change ACC_LO.
+        let product = [product_high(left, right), product_low(left, right)];
+        let [high, middle] = if ACCUMULATE {
+            let [high, middle, low] = self.accumulator;
+            let [high, middle, _] =
+                add_accumulator([high, middle, [0; 8]], [product[0], product[1], [0; 8]]);
+            self.accumulator = [high, middle, low];
+            [high, middle]
+        } else {
+            self.accumulator = [product[0], product[1], [0; 8]];
+            product
+        };
+        clamp_signed(high, middle)
     }
 
     fn round_accumulator(&mut self, negative: bool, element: usize, vs: usize, vt: usize) -> Lanes {
@@ -653,15 +694,15 @@ impl VectorUnit {
             0x14 => {
                 // VADDC
                 let sum: Lanes = std::array::from_fn(|lane| left[lane].wrapping_add(right[lane]));
-                let carry = mask(std::array::from_fn(|lane| sum[lane] < left[lane]));
+                let carry = flag_bits(std::array::from_fn(|lane| all(sum[lane] < left[lane])));
                 (sum, sum, carry)
             }
             0x15 => {
                 // VSUBC
                 let difference: Lanes =
                     std::array::from_fn(|lane| left[lane].wrapping_sub(right[lane]));
-                let borrow = mask(std::array::from_fn(|lane| left[lane] < right[lane]));
-                let nonzero = mask(std::array::from_fn(|lane| difference[lane] != 0));
+                let borrow = flag_bits(std::array::from_fn(|lane| all(left[lane] < right[lane])));
+                let nonzero = flag_bits(difference.map(|lane| all(lane != 0)));
                 (difference, difference, borrow | nonzero << 8)
             }
             0x10 | 0x11 => {
@@ -687,36 +728,42 @@ impl VectorUnit {
     }
 
     fn apply_sign(&mut self, element: usize, vs: usize, vt: usize) -> Lanes {
-        let signs = signed(&self.registers[vs]);
-        let values = signed(&self.routed(vt, element));
-        let raw: [i32; 8] =
-            std::array::from_fn(|lane| i32::from(signs[lane].signum()) * i32::from(values[lane]));
-        self.accumulator[2] = raw.map(|lane| lane as u16);
-        raw.map(saturate)
+        let signs = self.registers[vs];
+        let values = self.routed(vt, element);
+        let negated: Lanes = values.map(u16::wrapping_neg);
+        let zero = signs.map(|lane| all(lane == 0));
+        let raw = choose(zero, [0; 8], choose(negative(signs), negated, values));
+        self.accumulator[2] = raw;
+        // Only negating -32768 leaves i16.
+        let overflow: Lanes =
+            std::array::from_fn(|lane| all(raw[lane] == 0x8000) & negative(signs)[lane]);
+        choose(overflow, [0x7fff; 8], raw)
     }
 
     fn select(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> Lanes {
-        let left = signed(&self.registers[vs]);
-        let right = signed(&self.routed(vt, element));
-        let (vco, vcc) = (self.vco, self.vcc);
-        let flag = |bits: u16, lane: usize| bits & (1 << lane) != 0;
-        let take_left: [bool; 8] = std::array::from_fn(|lane| {
-            let (a, b) = (left[lane], right[lane]);
-            let high = flag(vco, lane + 8);
-            let low = flag(vco, lane);
-            match function {
-                0x20 => a < b || (a == b && high && low),    // VLT
-                0x21 => a == b && !high,                     // VEQ
-                0x22 => a != b || high,                      // VNE
-                0x23 => a > b || (a == b && !(high && low)), // VGE
-                0x27 => flag(vcc, lane),                     // VMRG
-                _ => unreachable!("qualified vector comparison or merge"),
-            }
-        });
-        let result =
-            std::array::from_fn(|lane| if take_left[lane] { left[lane] } else { right[lane] } as u16);
+        let left = self.registers[vs];
+        let right = self.routed(vt, element);
+        let (high, low) = (flag_masks(self.vco >> 8), flag_masks(self.vco));
+        let less: Lanes =
+            std::array::from_fn(|lane| all((left[lane] as i16) < (right[lane] as i16)));
+        let equal: Lanes = std::array::from_fn(|lane| all(left[lane] == right[lane]));
+        let both: Lanes = std::array::from_fn(|lane| high[lane] & low[lane]);
+        let take_left: Lanes = match function {
+            // VLT
+            0x20 => std::array::from_fn(|lane| less[lane] | equal[lane] & both[lane]),
+            // VEQ
+            0x21 => std::array::from_fn(|lane| equal[lane] & !high[lane]),
+            // VNE
+            0x22 => std::array::from_fn(|lane| !equal[lane] | high[lane]),
+            // VGE
+            0x23 => std::array::from_fn(|lane| !less[lane] & !(equal[lane] & both[lane])),
+            // VMRG
+            0x27 => flag_masks(self.vcc),
+            _ => unreachable!("qualified vector comparison or merge"),
+        };
+        let result = choose(take_left, left, right);
         if function != 0x27 {
-            self.vcc = mask(take_left);
+            self.vcc = flag_bits(take_left);
         }
         self.vco = 0;
         self.accumulator[2] = result;
