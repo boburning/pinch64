@@ -266,9 +266,43 @@ fn mixed_doubleword_shifts_use_the_full_source_and_exact_count_after_restore() {
 }
 
 #[test]
+fn fixed_shifts_use_sa_even_when_rs_names_a_nonzero_register() {
+    let source = 0x0123_4567_89ab_cdef;
+    for (function, sa, expected) in [
+        (0, 4, 0xffff_ffff_9abc_def0),
+        (2, 4, 0x089a_bcde),
+        (3, 16, 0x4567_89ab), // SRA shifts before truncating
+        (0x38, 4, 0x1234_5678_9abc_def0),
+        (0x3a, 4, 0x0012_3456_789a_bcde),
+        (0x3b, 4, 0x0012_3456_789a_bcde),
+        (0x3c, 4, 0x9abc_def0_0000_0000),
+        (0x3e, 4, 0x0012_3456),
+        (0x3f, 4, 0x0012_3456),
+    ] {
+        let instruction = VARIABLE | (sa << 6) | function;
+        let mut reference = load_shift(instruction, source, 7, true);
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&reference.snapshot());
+        let request = RunRequest {
+            instruction_budget: 4,
+            stop_at: Some(VirtualAddress(ENTRY + 16)),
+            event_at: None,
+        };
+        let result = ir.run_integer_ir(request);
+        assert_eq!(result.run, reference.run(request));
+        assert_eq!(result.ir_retired, 4);
+        assert_eq!(ir.state_digest(), reference.state_digest());
+        assert_result(reference, result.run, instruction, expected);
+    }
+}
+
+#[test]
 fn mixed_doubleword_shifts_preserve_malformed_field_stops() {
-    for instruction in [IMMEDIATE | (2 << 21) | 0x3a, VARIABLE | (1 << 6) | 0x14] {
-        let mut machine = load_shift(instruction, u64::MAX, 63, true);
+    for (instruction, kernel) in [
+        (IMMEDIATE | (2 << 21) | 0x3a, false),
+        (VARIABLE | (1 << 6) | 0x14, true),
+    ] {
+        let mut machine = load_shift(instruction, u64::MAX, 63, kernel);
         assert_eq!(
             machine
                 .run(RunRequest {

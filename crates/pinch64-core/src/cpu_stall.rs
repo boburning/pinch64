@@ -40,7 +40,8 @@ impl GprRead {
         let load = matches!(self, Self::Load);
         match word >> 26 {
             0 => match word & 63 {
-                0 | 2 | 3 => rs == 0,
+                0 | 2 | 3 => rs == 0 || load,
+                0x0f => load && crate::integer_ir::sync_encoding(word),
                 4 | 6 | 7 | 0x20..=0x27 | 0x2a..=0x2f => word & 0x7c0 == 0,
                 8 => load && word & 0x001f_ffc0 == 0, // JR
                 9 => load && word & 0x001f_07c0 == 0, // JALR
@@ -48,7 +49,7 @@ impl GprRead {
                     load && crate::integer_ir::HiLoOperation::decode(word).is_some()
                 }
                 0x30..=0x34 | 0x36 => load, // register trap
-                _ => crate::integer_ir::DoublewordShift::decode(word).is_some(),
+                _ => crate::integer_ir::DoublewordShift::decode(word, load).is_some(),
             },
             8..=14 | 0x18 | 0x19 => true,
             0x0f => rs == 0 || load, // LUI: extra rs is measured only after a load.
@@ -59,8 +60,7 @@ impl GprRead {
                 0x10 | 0x12 | 0x13 => rs != 31,
                 _ => false,
             },
-            4 | 5 | 0x14 | 0x15 => true,    // BEQ, BNE and likely forms
-            6 | 7 | 0x16 | 0x17 => rt == 0, // BLEZ, BGTZ and likely forms
+            4..=7 | 0x14..=0x17 => true, // branches including extra rt on BLEZ/BGTZ
             0x10 => crate::cop0::Cop0Move::decode(word).is_some(),
             0x2f => rt == 5, // CACHE Index Load Tag D
             // Integer loads and stores, including merges and LL/SC.

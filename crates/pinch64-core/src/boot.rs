@@ -1833,6 +1833,12 @@ mod tests {
             (0x8106_1000, 0x00c0_001a, 1), // DIV a2, zero
             (0x8106_1000, 0x0000_3012, 0), // MFLO a2 (rd)
             (0x810a_1000, 0x040a_0000, 1), // TLTI zero, 0 (rt encodes 10)
+            (0x8106_1000, 0x00c0_0040, 1), // SLL with rs=a2
+            (0x8106_1000, 0x00c0_007f, 1), // DSRA32 with rs=a2
+            (0x8106_1000, 0x00c0_004f, 1), // SYNC with rs=a2
+            (0x8106_1000, 0x0006_004f, 1), // SYNC with rt=a2
+            (0x8106_1000, 0x0000_304f, 0), // SYNC with rd=a2
+            (0x8106_1000, 0x5806_0001, 1), // BLEZL with rt=a2
             (0x8106_1000, 0x3cc7_0000, 1), // LUI with rs=a2
             (0x8106_1000, 0x3c07_0000, 0), // canonical LUI a3
             (0x8106_1000, 0x00e0_3013, 0), // MTLO with rd=a2

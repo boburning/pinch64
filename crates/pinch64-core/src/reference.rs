@@ -1286,10 +1286,10 @@ impl Machine {
             }
             0x04 => return self.conditional_branch(base == target, false, signed, unsupported),
             0x05 => return self.conditional_branch(base != target, false, signed, unsupported),
-            0x06 if rt == 0 => {
+            0x06 if rt == 0 || self.cop0.is_some() => {
                 return self.conditional_branch(base as i64 <= 0, false, signed, unsupported);
             }
-            0x07 if rt == 0 => {
+            0x07 if rt == 0 || self.cop0.is_some() => {
                 return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
             }
             0x08 if self.cop0.is_some() => {
@@ -1337,10 +1337,10 @@ impl Machine {
             }
             0x14 => return self.conditional_branch(base == target, true, signed, unsupported),
             0x15 => return self.conditional_branch(base != target, true, signed, unsupported),
-            0x16 if rt == 0 => {
+            0x16 if rt == 0 || self.cop0.is_some() => {
                 return self.conditional_branch(base as i64 <= 0, true, signed, unsupported);
             }
-            0x17 if rt == 0 => {
+            0x17 if rt == 0 || self.cop0.is_some() => {
                 return self.conditional_branch(base as i64 > 0, true, signed, unsupported);
             }
             0x18 if self.cop0.is_some() => {
@@ -1868,9 +1868,11 @@ impl Machine {
             return Err(unsupported);
         }
         let value = match funct {
-            0 if rs == 0 => sign_extend_word((right as u32) << shift),
-            2 if rs == 0 => sign_extend_word((right as u32) >> shift),
-            3 if rs == 0 => sign_extend_word(((right as i64) >> shift) as u32),
+            0 if rs == 0 || self.cop0.is_some() => sign_extend_word((right as u32) << shift),
+            2 if rs == 0 || self.cop0.is_some() => sign_extend_word((right as u32) >> shift),
+            3 if rs == 0 || self.cop0.is_some() => {
+                sign_extend_word(((right as i64) >> shift) as u32)
+            }
             0x04 if shift == 0 => sign_extend_word((right as u32) << word_count),
             0x06 if shift == 0 => sign_extend_word((right as u32) >> word_count),
             0x07 if shift == 0 => sign_extend_word(((right as i64) >> word_count) as u32),
@@ -1886,7 +1888,7 @@ impl Machine {
             0x0d if self.cop0.is_some() => {
                 return Ok(Self::software_exception(SoftwareException::Breakpoint));
             }
-            0x0f if instruction == 0x0000_000f && self.cop0.is_some() => {
+            0x0f if self.cop0.is_some() && crate::integer_ir::sync_encoding(instruction) => {
                 // NEC SYNC: the VR4300 already orders its CPU accesses.
                 return Ok(InstructionFlow::Sequential);
             }
@@ -1920,7 +1922,7 @@ impl Machine {
                 return Ok(Self::conditional_trap((funct & 7) as usize, left, right));
             }
             0x14 | 0x16 | 0x17 | 0x38 | 0x3a | 0x3b | 0x3c | 0x3e | 0x3f => {
-                DoublewordShift::decode(instruction)
+                DoublewordShift::decode(instruction, self.cop0.is_some())
                     .ok_or(unsupported)?
                     .evaluate(right, &self.cpu.gpr)
             }

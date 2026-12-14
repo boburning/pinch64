@@ -414,20 +414,26 @@ impl Binary {
     }
 }
 
+// The pinned CPU dependency cases use SYNC with sa=1 and extra
+// register fields. Leave other subtypes outside the supported set.
+pub(crate) fn sync_encoding(word: u32) -> bool {
+    word == 0x0000_000f || word & 0xfc00_07ff == 0x004f
+}
+
 pub(crate) struct DoublewordShift {
     operation: Binary,
     count: Operand,
 }
 
 impl DoublewordShift {
-    pub(crate) fn decode(word: u32) -> Option<Self> {
+    pub(crate) fn decode(word: u32, allow_extra_rs: bool) -> Option<Self> {
         let rs = ((word >> 21) & 31) as usize;
         let shift = u64::from((word >> 6) & 31);
         let function = word & 63;
         let count = match function {
             0x14 | 0x16 | 0x17 if shift == 0 => Operand::register(rs),
-            0x38 | 0x3a | 0x3b if rs == 0 => Operand::Constant(shift),
-            0x3c | 0x3e | 0x3f if rs == 0 => Operand::Constant(shift + 32),
+            0x38 | 0x3a | 0x3b if rs == 0 || allow_extra_rs => Operand::Constant(shift),
+            0x3c | 0x3e | 0x3f if rs == 0 || allow_extra_rs => Operand::Constant(shift + 32),
             _ => return None,
         };
         let operation = match function & 3 {
@@ -505,13 +511,13 @@ impl IntegerOp {
             0 if has_cop0 && matches!(function, 0 | 2 | 3 | 4 | 6 | 7) => {
                 let immediate_count = Operand::Constant(u64::from(shift));
                 let register_count = Operand::register(rs);
-                let (operation, count) = match (function, rs, shift) {
-                    (0, 0, _) => (Binary::WordShiftLeft, immediate_count),
-                    (2, 0, _) => (Binary::WordShiftRightLogical, immediate_count),
-                    (3, 0, _) => (Binary::WordShiftRightArithmetic, immediate_count),
-                    (4, _, 0) => (Binary::WordShiftLeft, register_count),
-                    (6, _, 0) => (Binary::WordShiftRightLogical, register_count),
-                    (7, _, 0) => (Binary::WordShiftRightArithmetic, register_count),
+                let (operation, count) = match (function, shift) {
+                    (0, _) => (Binary::WordShiftLeft, immediate_count),
+                    (2, _) => (Binary::WordShiftRightLogical, immediate_count),
+                    (3, _) => (Binary::WordShiftRightArithmetic, immediate_count),
+                    (4, 0) => (Binary::WordShiftLeft, register_count),
+                    (6, 0) => (Binary::WordShiftRightLogical, register_count),
+                    (7, 0) => (Binary::WordShiftRightArithmetic, register_count),
                     _ => return None,
                 };
                 return Some(Self(Action::Write {
@@ -551,7 +557,7 @@ impl IntegerOp {
                 0x14 | 0x16 | 0x17 | 0x38 | 0x3a | 0x3b | 0x3c | 0x3e | 0x3f
             ) && cop0.is_some_and(|cop0| !cop0.restrict_doubleword_operations()) =>
             {
-                let shift = DoublewordShift::decode(word)?;
+                let shift = DoublewordShift::decode(word, true)?;
                 return Some(Self(Action::Write {
                     output: ((word >> 11) & 31) as usize,
                     expression: Expression::simplify(
@@ -569,7 +575,7 @@ impl IntegerOp {
                     SoftwareException::Breakpoint,
                 )));
             }
-            0 if has_cop0 && word == 0x0000_000f => return Some(Self(Action::Sync)),
+            0 if has_cop0 && sync_encoding(word) => return Some(Self(Action::Sync)),
             0 if has_cop0 && matches!(function, 0x30..=0x34 | 0x36) => {
                 return Some(Self(Action::ConditionalTrap {
                     condition: (function & 7) as usize,
@@ -659,7 +665,7 @@ impl IntegerOp {
                     displacement: immediate as i16,
                 }));
             }
-            0x06 | 0x07 | 0x16 | 0x17 if rt == 0 => {
+            0x06 | 0x07 | 0x16 | 0x17 if rt == 0 || has_cop0 => {
                 return Some(Self(Action::Branch {
                     condition: Expression::simplify(
                         Binary::SignedLessThan,
