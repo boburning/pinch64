@@ -1297,7 +1297,21 @@ fn a_step_reports_why_it_stopped() {
             "screenshot changed the cartridge"
         );
         assert_eq!(refused["ok"], false, "{refused}");
-        let shot = client.ok(json!({ "op": "screenshot", "path": dir.join("draw.bmp") }));
+        // A failed export must leave the last capture available. Retrying
+        // replaces just the requested name, preserving any archived link.
+        let capture = dir.join("draw.bmp");
+        let archive = dir.join("archive.bmp");
+        let blocked = capture.with_added_extension("partial");
+        std::fs::write(&capture, b"previous capture").unwrap();
+        std::fs::hard_link(&capture, &archive).unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        let request = json!({ "op": "screenshot", "path": capture });
+        let error = client.error(request.clone());
+        assert!(error.contains("cannot save"), "{error}");
+        assert_eq!(std::fs::read(&capture).unwrap(), b"previous capture");
+        std::fs::remove_dir(blocked).unwrap();
+        let shot = client.ok(request);
+        assert_eq!(std::fs::read(archive).unwrap(), b"previous capture");
         assert_eq!(shot["image"], json!(image));
         assert_eq!(shot["timeline"], 0);
         // The middle of the picture is the guest's 5-bit red fill.

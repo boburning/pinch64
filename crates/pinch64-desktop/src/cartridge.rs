@@ -1137,8 +1137,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
                     host::check_output_paths(&protected, &[("screenshot", path)])?;
                     draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
                     let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
-                    shot.save_bmp(path)
-                        .map_err(|e| format!("cannot save {}: {e}", path.display()))
+                    crate::save_screenshot(path, &shot)
                 };
                 let next = control.serve(&mut control::View {
                     gamepads: gamepads.as_mut(),
@@ -1341,8 +1340,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
             let last = at_end || options.frames.is_some_and(|limit| run >= limit);
             if last && let Some(path) = &options.screenshot {
                 let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
-                shot.save_bmp(path)
-                    .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+                crate::save_screenshot(path, &shot)?;
                 screenshot_taken = true;
             }
             canvas.present();
