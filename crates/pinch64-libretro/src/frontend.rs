@@ -317,6 +317,9 @@ enum PakChoice {
 #[derive(Clone, Copy)]
 enum PakRequest {
     Auto,
+    /// Port 1 when the frontend supplies no usable option. The legacy
+    /// card is implicit, so it cannot override a known risk to saves.
+    LegacyMemory,
     Manual(PakChoice),
 }
 
@@ -325,12 +328,23 @@ impl PakRequest {
         let automatic = host::AutoPak::for_cartridge(digest);
         std::array::from_fn(|port| match requests[port] {
             Self::Manual(choice) => choice,
+            Self::LegacyMemory => PakChoice::Memory,
             Self::Auto => match automatic[port] {
                 host::AutoPak::Empty => PakChoice::Empty,
                 host::AutoPak::ControllerSave => PakChoice::Memory,
                 host::AutoPak::OptionalRumble => PakChoice::Rumble,
             },
         })
+    }
+
+    fn protects_card(self, digest: [u8; 32]) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::LegacyMemory => {
+                host::AutoPak::for_cartridge(digest)[0] == host::AutoPak::ControllerSave
+            }
+            Self::Manual(_) => false,
+        }
     }
 
     fn report(requests: [Self; PORTS], choices: [PakChoice; PORTS], auto_cards: [bool; PORTS]) {
@@ -359,13 +373,13 @@ impl PakRequest {
 
     /// Option-aware frontends supply the advertised Auto default or a
     /// saved choice. Keep the historical layout on hosts that cannot
-    /// supply a valid value, so their controller 1 card stays accessible.
+    /// supply a valid value, subject to the same save checks as Auto.
     fn current(port: usize) -> Self {
-        Self::requested(port).unwrap_or(Self::Manual(if port == 0 {
-            PakChoice::Memory
+        Self::requested(port).unwrap_or(if port == 0 {
+            Self::LegacyMemory
         } else {
-            PakChoice::Empty
-        }))
+            Self::Manual(PakChoice::Empty)
+        })
     }
 
     // Missing or malformed replies cannot authorize live removal.
@@ -393,7 +407,7 @@ impl PakRequest {
         (supported && changed).then(|| {
             std::array::from_fn(|port| match Self::requested(port) {
                 Some(Self::Manual(choice)) => Some(choice),
-                Some(Self::Auto) | None => None,
+                Some(Self::Auto | Self::LegacyMemory) | None => None,
             })
         })
     }
@@ -897,8 +911,8 @@ impl Cartridge {
     fn select_auto_cards(&mut self, requests: [PakRequest; PORTS], choices: [PakChoice; PORTS]) {
         self.auto_cards = std::array::from_fn(|port| {
             !(port == 0 && self.game_boy.is_some())
-                && matches!(requests[port], PakRequest::Auto)
                 && choices[port] == PakChoice::Memory
+                && requests[port].protects_card(self.session.cartridge_sha256())
         });
     }
 
@@ -3128,6 +3142,31 @@ mod tests {
         }
         sha256[31] ^= 1;
         assert_eq!(PakRequest::resolve([Auto; PORTS], sha256), [Empty; PORTS]);
+    }
+
+    #[test]
+    fn the_legacy_card_only_inherits_verified_save_card_guards() {
+        use PakChoice::{Empty, Memory};
+        use PakRequest::Manual;
+        let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
+        let mut sha256 =
+            std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the instance lock serializes access to the frontend.
+        unsafe { retro_set_environment(Some(plain_environment)) };
+        let legacy = std::array::from_fn(PakRequest::current);
+        assert_eq!(
+            PakRequest::resolve(legacy, sha256),
+            [Memory, Empty, Empty, Empty]
+        );
+        assert!(legacy[0].protects_card(sha256));
+        assert!(!Manual(Memory).protects_card(sha256));
+        sha256[31] ^= 1;
+        assert_eq!(
+            PakRequest::resolve(legacy, sha256),
+            [Memory, Empty, Empty, Empty]
+        );
+        assert!(!legacy[0].protects_card(sha256));
     }
 
     #[test]
