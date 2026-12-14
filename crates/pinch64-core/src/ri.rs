@@ -84,17 +84,22 @@ impl RdramMap {
             return None;
         }
         let id = physical.0 >> CHIP_SHIFT;
-        let chip = chips.iter().position(|&candidate| candidate == Some(id))?;
+        let first_match = |region| {
+            chips
+                .iter()
+                .position(|&candidate| candidate == Some(region))
+        };
+        let chip = first_match(id)?;
         let offset = physical.0 as usize & (CHIP_BYTES - 1);
         let end = offset.checked_add(length)?;
         if (physical.0 as usize).checked_add(length)? > REGISTER_APERTURE as usize {
             return None;
         }
         let extra_chips = end.saturating_sub(1) >> CHIP_SHIFT;
-        // The lookup already matched the first chip. Only a transfer
-        // crossing a chip boundary needs further decoding.
+        // Each region must select the next backing chip. An earlier chip
+        // with the same ID takes priority even in the middle of a span.
         for next in 1..=extra_chips {
-            if *chips.get(chip + next)? != Some(id + next as u32) {
+            if first_match(id + next as u32)? != chip + next {
                 return None;
             }
         }
@@ -923,6 +928,27 @@ mod tests {
         let span = CHIP_BYTES + 4;
         assert_eq!(layout.range(start, span), Some(backing..backing + span));
         assert_eq!(layout.range(start, span + 1), None);
+    }
+
+    #[test]
+    fn a_later_region_must_use_its_first_matching_chip_too() {
+        let stable = [CURRENT_STABLE; MAX_CHIPS];
+        let start = PhysicalAddress((CHIP_BYTES - 4) as u32);
+        let len = CHIP_BYTES + 8;
+        // Regions 0 and 1 are adjacent, but region 2 selects slot 0 over slot 3.
+        let layout = chips([Some(2), Some(0), Some(1), Some(2)], stable);
+        assert_eq!(
+            layout.range(PhysicalAddress((2 * CHIP_BYTES) as u32), 4),
+            Some(0..4)
+        );
+        assert_eq!(layout.range(start, len), None);
+
+        // A duplicate *after* the selected sequence does not break it.
+        let layout = chips([Some(0), Some(1), Some(2), Some(2)], stable);
+        assert_eq!(
+            layout.range(start, len),
+            Some(CHIP_BYTES - 4..2 * CHIP_BYTES + 4)
+        );
     }
 
     #[test]
