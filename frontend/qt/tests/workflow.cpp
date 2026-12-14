@@ -3231,13 +3231,28 @@ void Workflow::copyAndEndAfterFailedReturn()
     QCOMPARE(readBytes(exported), expectedCard);
 
     // A cartridge save cannot be restored as a Pak. Check the actual
-    // exported file, including the absence of paths and card identities.
+    // exported file, including the absence of profile and save names.
     QVERIFY(player.recoverCard(QUrl::fromLocalFile(savePath)));
     QTRY_VERIFY(player.recoveryFailed());
     const auto reportPath = profile.filePath(QStringLiteral("recovery.json"));
-    QCOMPARE(player.saveDiagnostic(QUrl::fromLocalFile(reportPath), player.diagnosticReport(window)),
-             PlayerModel::ReportSaved);
+    auto *diagnostics = item(window, "homeDiagnosticButton");
+    auto *reportPicker = window->findChild<QObject *>(QStringLiteral("reportPicker"));
+    QVERIFY(diagnostics && reportPicker);
+    QTRY_VERIFY(diagnostics->isVisible() && diagnostics->isEnabled());
+    press(diagnostics);
+    auto *preview = item(window, "reportPreview");
+    QTRY_VERIFY(preview && preview->hasActiveFocus());
+    const auto previewBytes = preview->property("text").toString().toUtf8();
+    QVERIFY(reportPicker->setProperty("selectedFile", QUrl::fromLocalFile(reportPath)));
+    press(item(window, "reportSaveButton"));
+    QTRY_VERIFY(pickerReady(window, reportPicker));
+    QVERIFY(QMetaObject::invokeMethod(reportPicker, "accept"));
+    reactivateOffscreen();
+    QTRY_VERIFY(QFile::exists(reportPath));
     const auto reportBytes = readBytes(reportPath);
+    QCOMPARE(reportBytes, previewBytes);
+    press(item(window, "reportCloseButton"));
+    QTRY_VERIFY(visibleFocus(diagnostics));
     const auto reportObject = QJsonDocument::fromJson(reportBytes).object();
     QCOMPARE(reportObject.value("outcome").toString(), QStringLiteral("error"));
     QCOMPARE(reportObject.value("failure_category").toString(), QStringLiteral("recovery_invalid_copy"));
@@ -3253,6 +3268,7 @@ void Workflow::copyAndEndAfterFailedReturn()
         QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
         QTRY_VERIFY(visibleFocus(cancel));
         QVERIFY(player.restoringMissingCard());
+        QVERIFY(!diagnostics->isVisible());
         QCOMPARE(player.recoveryCardName(), QStringLiteral("Card 1"));
         const auto *destination = item(window, "recoveryConfirmationDestination");
         QVERIFY(destination);
@@ -3268,6 +3284,7 @@ void Workflow::copyAndEndAfterFailedReturn()
     }
     QCOMPARE(readBytes(cardPath), expectedCard);
     QCOMPARE(readBytes(exported), expectedCard);
+    QVERIFY(!diagnostics->isVisible());
     const auto restored = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
     QCOMPARE(restored.value("outcome").toString(), QStringLiteral("observed"));
     QCOMPARE(restored.value("failure_category").toString(), QStringLiteral("none"));

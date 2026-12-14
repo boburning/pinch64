@@ -868,7 +868,7 @@ names to the players.
 An external edit during the check and replacement can still race the writer.
 Keep cloud sync and external save editors idle during play.
 
-In Pause or after an open failure, **Diagnostics…** previews a
+In Pause or after an open or recovery failure on Home, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure
 category. It omits game names, private paths, and game and save bytes.
