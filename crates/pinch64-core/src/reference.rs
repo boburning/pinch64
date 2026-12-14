@@ -649,7 +649,9 @@ impl Machine {
             dma |= ai.rdram_spans()[0].is_some_and(|(_, bytes, _)| bytes != 0);
             ai.advance(time.ticks(), &self.ram, layout());
         }
-        let lines = self.vi.as_mut().map_or(0, |vi| vi.advance(time.ticks()));
+        let (lines, video_read) = self.vi.as_mut().map_or((0, None), |vi| {
+            vi.advance(time.ticks(), self.cpu_stall.is_some())
+        });
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
             && pi.due(time, self.cartridge_save.as_ref())
         {
@@ -673,15 +675,19 @@ impl Machine {
             dma = true;
             rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout());
         }
-        if lines != 0
-            && let Some(ri) = self.ri.as_mut()
-        {
-            ri.refresh_lines(lines);
-        }
-        // No per-bank grants for device DMA yet. A VI horizontal edge
-        // or an EEPROM completion alone leaves refill history intact.
-        if dma && let Some(ri) = &mut self.ri {
-            ri.forget_read_rows();
+        if let Some(ri) = &mut self.ri {
+            if lines != 0 {
+                ri.refresh_lines(lines);
+            }
+            // Other DMA on this tick leaves the bus order unknown.
+            if dma {
+                ri.forget_read_rows();
+            } else if let Some(address) = video_read
+                && (address.0 as usize) < ram_bytes
+                && ri.memory_map(ram_bytes, map_time).is_identity(ram_bytes)
+            {
+                ri.video_read(address.0 as usize);
+            }
         }
         self.device_deadline = self.next_device_deadline();
         self.scheduled_device_interrupts = None;
@@ -690,13 +696,31 @@ impl Machine {
     /// The earliest tick at which SI, AI, VI or PI can be due while no CPU
     /// access reprograms them. M1 direct-load devices are always advanced.
     fn next_device_deadline(&mut self) -> u64 {
+        let video = self.vi.as_ref().map(crate::vi::Vi::next_service_tick);
+        self.device_deadline_with_vi(video)
+    }
+
+    /// Only for a proven interval with no RDRAM transfers. A VI read
+    /// changes row history, but no timer, cache contents or MMIO value.
+    fn idle_device_deadline(&mut self) -> u64 {
+        if let Some(vi) = &self.vi
+            && vi.next_line_tick() > self.device_deadline
+            && vi.next_service_tick() == self.device_deadline
+        {
+            self.device_deadline_with_vi(Some(vi.next_line_tick()))
+        } else {
+            self.device_deadline
+        }
+    }
+
+    fn device_deadline_with_vi(&mut self, video: Option<u64>) -> u64 {
         if self.devices.is_some() {
             return 0;
         }
         [
             self.cartridge_si.as_ref().and_then(Si::next_due),
             self.cartridge_ai.as_mut().and_then(Ai::next_due),
-            self.vi.as_ref().map(crate::vi::Vi::next_line_tick),
+            video,
             self.pi
                 .as_ref()
                 .filter(|_| self.cartridge.is_some())
@@ -706,6 +730,30 @@ impl Machine {
         .flatten()
         .min()
         .unwrap_or(u64::MAX)
+    }
+
+    /// The committed interval ends before any line boundary or DMA.
+    /// Consume its VI reads even if a request boundary stops us here.
+    fn finish_idle_video(&mut self) {
+        let now = self.cpu.time;
+        if now.ticks() < self.device_deadline {
+            return;
+        }
+        let vi = self.vi.as_mut().expect("VI request during idle");
+        debug_assert!(now.ticks() < vi.next_line_tick());
+        let bytes = self.ram.len();
+        let mut ri = self
+            .ri
+            .as_mut()
+            .filter(|ri| ri.memory_map(bytes, now).is_identity(bytes));
+        while let Some(address) = vi.take_read(now.ticks()) {
+            if (address.0 as usize) < bytes
+                && let Some(ri) = &mut ri
+            {
+                ri.video_read(address.0 as usize);
+            }
+        }
+        self.device_deadline = self.next_device_deadline();
     }
 
     /// Whole cached idle iterations change only time and Random.
@@ -729,11 +777,12 @@ impl Machine {
         {
             return 0;
         }
+        let device_limit = self.idle_device_deadline();
         let Some(cop0) = self.cop0.as_ref() else {
             return 0;
         };
         // The first tick at which something other than time can change.
-        let mut limit = self.device_deadline.min(cop0.next_timer_tick(now));
+        let mut limit = device_limit.min(cop0.next_timer_tick(now));
         if let Some(at) = request.event_at {
             limit = limit.min(at.ticks());
         }
@@ -783,6 +832,7 @@ impl Machine {
             .expect("checked")
             .advance_without_timer(now, ticks);
         self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + ticks + stalls);
+        self.finish_idle_video();
         self.idle_ticks_skipped += ticks;
         self.stall_ticks_skipped += stalls;
         // `due` is monotonic, so the window's last tick covers all of it.
@@ -1256,7 +1306,7 @@ impl Machine {
             || self
                 .vi
                 .as_ref()
-                .is_some_and(|vi| vi.next_line_tick() <= time.ticks())
+                .is_some_and(|vi| vi.next_service_tick() <= time.ticks())
             || self.cartridge.is_some()
                 && self
                     .pi

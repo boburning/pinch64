@@ -31,7 +31,14 @@ const BANKS: usize = MAX_CHIPS * CHIP_BYTES / BANK_BYTES;
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct BankRow {
     index: u16,
-    write_back: bool,
+    source: RowSource,
+}
+
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+enum RowSource {
+    Read,
+    WriteBack,
+    Video,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -289,7 +296,7 @@ pub(crate) struct RdramInterface {
     /// The RI's missing-ACK report for it is not modeled, so reading that
     /// report stops instead of returning the no-error value.
     unacknowledged: bool,
-    /// Last qualified CPU refill or eviction per 1 MiB bank of installed RAM.
+    /// Last qualified CPU or VI transfer per 1 MiB bank of installed RAM.
     /// Unknown after other transfers. This is not RI_BANK_STATUS.
     bank_rows: [Option<BankRow>; BANKS],
     // Two 2 MiB devices, or four with the Expansion Pak, in chain order.
@@ -354,15 +361,24 @@ impl RdramInterface {
         let index = (start % BANK_BYTES / ROW_BYTES) as u16;
         let previous = self.bank_rows[bank].replace(BankRow {
             index,
-            write_back: false,
+            source: RowSource::Read,
         })?;
-        Some(if previous.index == index {
-            RowAccess::Hit
-        } else if previous.write_back {
-            RowAccess::ChangeAfterWriteBack
+        if previous.index == index {
+            // VI displaces other pages. There is no corresponding evidence
+            // that a VI transfer primes a fast CPU fill on its own page.
+            (previous.source != RowSource::Video).then_some(RowAccess::Hit)
+        } else if previous.source == RowSource::WriteBack {
+            Some(RowAccess::ChangeAfterWriteBack)
         } else {
-            RowAccess::Change
-        })
+            Some(RowAccess::Change)
+        }
+    }
+
+    pub(crate) fn video_read(&mut self, start: usize) {
+        self.bank_rows[start / BANK_BYTES] = Some(BankRow {
+            index: (start % BANK_BYTES / ROW_BYTES) as u16,
+            source: RowSource::Video,
+        });
     }
 
     /// For identity-mapped RDRAM only. The victim page is the one left
@@ -377,7 +393,7 @@ impl RdramInterface {
         let prior = self.read_fill(incoming, start);
         self.bank_rows[old / BANK_BYTES] = Some(BankRow {
             index: (old % BANK_BYTES / ROW_BYTES) as u16,
-            write_back: true,
+            source: RowSource::WriteBack,
         });
         (prior, start / BANK_BYTES == old / BANK_BYTES)
     }
@@ -723,7 +739,12 @@ impl RdramInterface {
             hash.update(b"RIROW\0");
             for row in self.bank_rows {
                 let code = row.map_or(u16::MAX, |row| {
-                    row.index | (u16::from(row.write_back) << 15)
+                    row.index
+                        | match row.source {
+                            RowSource::Read => 0,
+                            RowSource::WriteBack => 1 << 15,
+                            RowSource::Video => 1 << 14,
+                        }
                 });
                 hash.update(code.to_be_bytes());
             }
@@ -861,16 +882,16 @@ mod tests {
         assert_eq!(ri.read_fill(PhysicalAddress(0), 0), None);
         ri.bank_rows[3] = Some(BankRow {
             index: 512,
-            write_back: true,
+            source: RowSource::WriteBack,
         });
         assert!(!ri.finish_decode());
         ri.bank_rows[3] = Some(BankRow {
             index: 511,
-            write_back: true,
+            source: RowSource::WriteBack,
         });
         ri.bank_rows[4] = Some(BankRow {
             index: 0,
-            write_back: false,
+            source: RowSource::Read,
         });
         assert!(!ri.finish_decode());
         ri.install_expansion_pak();

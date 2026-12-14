@@ -414,6 +414,7 @@ mod tests {
     mod store_buffer;
     mod store_busy;
     mod vi_handoff;
+    mod vi_reads;
 
     const BOOT_JOYBUS_EXCHANGE: [u32; 21] = [
         0x3c08_a480, // lui t0, $a480, SI

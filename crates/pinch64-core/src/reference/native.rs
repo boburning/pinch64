@@ -179,13 +179,16 @@ impl Machine {
         let start = edge.resume_pc;
         let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
         let caller_len = end.0.checked_sub(start.0)? / 4;
+        // A resident loop may span VI reads. Tighten the bound below
+        // before a region that can issue uncached stores.
+        let device_limit = self.idle_device_deadline();
         let cop0 = self.cop0.as_ref()?;
         if !start.0.is_multiple_of(4) || cop0.address_mode().0 != OperatingMode::Kernel {
             engine.stats.instruction_view += 1;
             return None;
         }
         let now = self.cpu.time;
-        let deadline = self.device_deadline.min(cop0.next_timer_tick(now));
+        let deadline = device_limit.min(cop0.next_timer_tick(now));
         let deadline = request
             .event_at
             .map_or(deadline, |at| deadline.min(at.ticks()));
@@ -324,14 +327,32 @@ impl Machine {
                 return None;
             }
         };
+        // KSEG1 stores invalidate row history. Do not move a read from
+        // before a store to after it, even on a conditional path.
+        let ticks = match &region.data {
+            RegionData::Fill(_) | RegionData::Indexed(_) | RegionData::Conditional(_) => ticks.min(
+                self.device_deadline
+                    .saturating_sub(now.ticks().saturating_add(1)),
+            ),
+            RegionData::None
+            | RegionData::Line(_)
+            | RegionData::Scan(_)
+            | RegionData::CacheMiss { .. }
+            | RegionData::Stream(_)
+            | RegionData::ReadOnly { .. } => ticks,
+        };
         // A rejoining slot retires only when taken. On cartridge even a
         // discarded slot takes a clock, including on a non-rejoining path.
         let timed = self.cpu_stall.is_some();
         let timed_head = region.annul_head_slot && timed;
         let base_retired = elapsed - u64::from(region.annul_head_slot);
         let longest = base_retired + u64::from(region.code.rejoins() || timed_head);
-        let limit = NonZeroU32::new((available / longest).min(u64::from(u32::MAX)) as u32)
-            .expect("at least one iteration fits");
+        let Some(limit) =
+            NonZeroU32::new((available.min(ticks) / longest).min(u64::from(u32::MAX)) as u32)
+        else {
+            engine.stats.observation_boundary += 1;
+            return None;
+        };
         let across = region
             .timing
             .trailing
@@ -659,6 +680,7 @@ impl Machine {
             .expect("kernel profile")
             .advance_without_timer(now, count);
         self.cpu.time = GuestTime::from_ticks(now.ticks() + count + stalls);
+        self.finish_idle_video();
         // The preceding slot can produce an FPR. Generated regions
         // contain no COP1 instructions, so a retirement breaks adjacency.
         if count != 0

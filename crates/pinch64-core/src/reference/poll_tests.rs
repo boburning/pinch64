@@ -90,6 +90,50 @@ fn warm_poll(program: [u32; 36]) -> Machine {
 }
 
 #[test]
+fn cached_poll_can_cross_video_reads_while_all_data_is_resident() {
+    let mut m = warm_poll(poll_program());
+    let mut vi = crate::vi::Vi::cartridge(false);
+    for (reg, value) in [
+        (1, 0x0fc0),
+        (2, 320),
+        (6, 525),
+        (7, 3093),
+        (8, 3093),
+        (9, 0x006c_02ec),
+        (10, 0x0002_0008),
+        (12, 0x200),
+        (13, 0x400),
+        (0, 2),
+    ] {
+        vi.write(reg, value);
+    }
+    m.vi = Some(vi);
+    m.ri = Some(Default::default());
+    let until = |tick| RunRequest {
+        event_at: Some(GuestTime::from_ticks(tick)),
+        ..budget(10_000)
+    };
+    // 32 output dots between groups means at most 247 ticks. The poll
+    // needs room for 256 ticks. Group two enters the next 2 KiB row.
+    m.run_integer_ir(until(5023));
+    assert_eq!(m.cpu.time.ticks(), 5023);
+    let mut reference = copy(&m);
+    let request = until(6000);
+    let expected = reference.run_integer_ir(request).run;
+    check_run(&mut m, request, expected);
+    assert!(m.idle_ticks_skipped() >= RETIREMENTS);
+    assert_eq!(m.state_digest(), reference.state_digest());
+    assert_eq!(
+        m.vi.unwrap().next_service_tick(),
+        reference.vi.unwrap().next_service_tick()
+    );
+    assert_eq!(
+        m.ri.unwrap().read_fill(PhysicalAddress(0x800), 0x800),
+        Some(crate::ri::RowAccess::Change)
+    );
+}
+
+#[test]
 fn cached_poll_retires_only_complete_repeats_before_an_observation() {
     let machine = warm_poll(poll_program());
     let start = machine.cpu.time.ticks();
