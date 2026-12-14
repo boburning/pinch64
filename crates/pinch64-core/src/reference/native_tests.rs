@@ -104,8 +104,8 @@ fn budget(instruction_budget: u64) -> RunRequest {
 }
 
 /// Direct calls to try_native_loop start after the runner would pay the
-/// backedge slot's wait. Stop on that boundary without issuing the load.
-fn finish_store_wait(machine: &mut Machine, clocks: u32) {
+/// backedge slot's wait. Stop there before issuing the loop head.
+fn finish_backedge_wait(machine: &mut Machine, clocks: u32) {
     assert_eq!(machine.cpu_stall.unwrap().pending, clocks);
     let at = GuestTime::from_ticks(machine.cpu.time.ticks() + u64::from(clocks));
     let event = RunRequest {
@@ -2762,58 +2762,47 @@ fn native_loop_stops_before_a_delay_slot_and_restores_without_generated_code() {
 
 #[test]
 fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
-    const COLLIDING_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 128);
-    const SECOND: VirtualAddress = VirtualAddress(LOOP_PC.0 + 32);
-    const SECOND_COLLISION: VirtualAddress = VirtualAddress(SECOND.0 + 128);
-    const THIRD_COLLISION: VirtualAddress = VirtualAddress(SECOND.0 + 256);
-    const THIRD: VirtualAddress = VirtualAddress(LOOP_PC.0 + 64);
-    const FOURTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 96);
-    const FIFTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
-    const SIXTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 48);
-    let mut payload = [0; 83];
-    payload[8..11].copy_from_slice(&[
+    // Each three-word loop has a declined counterpart 32 words later.
+    // A stride of 35 puts each pair in a distinct primary cache slot.
+    const PAIRS: usize = 12;
+    const STRIDE: usize = 35;
+    let mut payload = [0; 8 + PAIRS * STRIDE];
+    let compiled_loop = [
         0x256b_0003, // addiu t3, t3, 3
         0x1520_fffe, // bne t1, zero, loop
         0x2529_ffff, // addiu t1, t1, -1 (branch slot)
-    ]);
-    payload[40..43].copy_from_slice(&[
-        0x216b_0005, // addi t3, t3, 5 (checked arithmetic falls back)
-        0x1520_fffe, // bne t1, zero, colliding loop
-        0x2529_ffff, // addiu t1, t1, -1 (branch slot)
-    ]);
-    payload.copy_within(8..11, 16);
-    payload.copy_within(40..43, 48);
-    payload.copy_within(40..43, 80);
-    for index in [12, 20, 24, 32] {
-        payload.copy_within(8..11, index);
-        payload.copy_within(40..43, index + 32);
+    ];
+    let mut declined = compiled_loop;
+    declined[0] = 0x216b_0005; // addi t3, t3, 5 (checked arithmetic falls back)
+    let mut cases = Vec::new();
+    for i in 0..PAIRS {
+        let index = 8 + i * STRIDE;
+        payload[index..index + 3].copy_from_slice(&compiled_loop);
+        payload[index + 32..index + 35].copy_from_slice(&declined);
+        let pc = LOOP_PC.0 + (4 * i * STRIDE) as u64;
+        let count = i as u64 + 1;
+        cases.push((VirtualAddress(pc), None, 15, count));
+        cases.push((VirtualAddress(pc + 128), None, 25, count));
     }
+    // With every spare full, promoting the second loop displaces a
+    // declined plan. Reuse that spare before evicting the first loop.
+    let second = LOOP_PC.0 + (4 * STRIDE) as u64;
+    let third_collision = 8 + STRIDE + 64;
+    payload[third_collision..third_collision + 3].copy_from_slice(&declined);
+    let count = PAIRS as u64;
+    cases.extend([
+        (VirtualAddress(second), None, 15, count),
+        (VirtualAddress(second + 256), None, 25, count),
+        (LOOP_PC, None, 15, count),
+        (VirtualAddress(LOOP_PC.0 + 128), None, 25, count),
+        (LOOP_PC, Some(11), 55, count + 1),
+    ]);
     let mut machine = boot_payload(&payload);
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
 
-    // Each group collides at 32-word intervals. Re-entering SECOND swaps
-    // a declined plan into a spare. The third collision should reuse that
-    // spare, leaving the first compiled loop available for revalidation.
-    for (pc, replacement, word, compiled_regions) in [
-        (LOOP_PC, None, 15, 1),
-        (SECOND, None, 15, 2),
-        (COLLIDING_PC, None, 25, 2),
-        (SECOND_COLLISION, None, 25, 2),
-        (THIRD, None, 15, 3),
-        (VirtualAddress(THIRD.0 + 128), None, 25, 3),
-        (FOURTH, None, 15, 4),
-        (VirtualAddress(FOURTH.0 + 128), None, 25, 4),
-        (FIFTH, None, 15, 5),
-        (VirtualAddress(FIFTH.0 + 128), None, 25, 5),
-        (SIXTH, None, 15, 6),
-        (VirtualAddress(SIXTH.0 + 128), None, 25, 6),
-        (SECOND, None, 15, 6),
-        (THIRD_COLLISION, None, 25, 6),
-        (LOOP_PC, None, 15, 6),
-        (COLLIDING_PC, None, 25, 6),
-        (LOOP_PC, Some(11), 55, 7),
-    ] {
+    assert_eq!(native.displaced.len(), PAIRS);
+    for (pc, replacement, word, compiled_regions) in cases {
         for state in [&mut machine, &mut reference] {
             if let Some(immediate) = replacement {
                 state
@@ -2844,7 +2833,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
         check_prefix(&machine, finish, u64::MAX, word);
         assert_eq!(machine.state_digest(), reference.state_digest());
         let stats = native.stats();
-        let compiled = [LOOP_PC, SECOND, THIRD, FOURTH, FIFTH, SIXTH].contains(&pc);
+        let compiled = word != 25;
         assert_eq!(stats.entries > before.entries, compiled, "{stats:?}");
         assert_eq!(stats.retired > before.retired, compiled, "{stats:?}");
         assert_eq!(

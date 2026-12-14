@@ -8,7 +8,9 @@ use super::{OperatingMode, poll::Producer};
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
 use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, cpu_stall, dcache};
 
-const MAX_INSTRUCTIONS: usize = 24;
+// Keep the four-word caller plus its read-only leaf at the existing bound.
+const MAX_LEAF_WORDS: usize = 20;
+const MAX_INSTRUCTIONS: usize = 32;
 const REGION_SLOTS: usize = 32;
 mod conditional;
 mod fill;
@@ -21,9 +23,9 @@ mod stream;
 #[derive(Default)]
 pub struct NativeCpu {
     regions: [Option<CachedRegion>; REGION_SLOTS],
-    // Keep six displaced regions across collisions with loops
+    // Keep twelve displaced regions across collisions with loops
     // that cannot compile. All entries require the same live guards.
-    displaced: [Option<CachedRegion>; 6],
+    displaced: [Option<CachedRegion>; 12],
     stats: NativeCpuStats,
 }
 
@@ -246,7 +248,13 @@ impl Machine {
                     .and_then(|physical| self.icache.as_ref()?.read(address, physical))
             };
             let entry = crate::integer_ir::direct_jump_target(start, call & 0x03ff_ffff);
-            match leaf::read_words(entry, start.0..end.0, request.stop_at, leaf_words, fetch) {
+            match leaf::read_words(
+                entry,
+                start.0..end.0,
+                request.stop_at,
+                &mut leaf_words[..MAX_LEAF_WORDS],
+                fetch,
+            ) {
                 Ok(count) => leaf = Some((entry, count)),
                 Err(leaf::Refusal::InstructionView) => {
                     engine.stats.instruction_view += 1;

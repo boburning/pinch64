@@ -154,3 +154,88 @@ fn native_register_prefix_refuses_eight_writes_followed_by_a_trap() {
     assert_eq!(cop0.cause & 0x8000_007c, 0x34); // trap with BD clear
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
+
+#[test]
+fn native_register_prefix_checks_the_full_loop_word_limit() {
+    for (words, admitted, address_offset) in [(32, Some(29), 108), (33, None, 112)] {
+        let prefix_words = words - 3;
+        let mut payload = vec![
+            0x2408_0000, // addiu t0, zero, 0
+            0x2409_0002, // addiu t1, zero, 2
+            0x3c0b_8000, // lui t3, 0x8000
+            0x356b_2400, // ori t3, t3, 0x2400
+            0,
+            0,
+            0,
+            0,
+            0x0100_5021, // loop: addu t2, t0, zero
+        ];
+        payload.extend(std::iter::repeat_n(
+            0x254a_0001,
+            (prefix_words - 3) as usize,
+        )); // addiu t2, t2, 1
+        let displacement = (1 - words as i16) as u16;
+        payload.extend([
+            0x000a_5080,                           // sll t2, t2, 2
+            0x016a_6821,                           // addu t5, t3, t2
+            0x8dae_0000,                           // lw t6, 0(t5)
+            0x1509_0000 | u32::from(displacement), // bne t0, t1, loop
+            0x2508_0001,                           // addiu t0, t0, 1
+        ]);
+        let mut machine = boot_payload_at(&payload, VirtualAddress(LOOP_PC.0 - 32));
+        // The first lap reads the word immediately before the second lap's target.
+        let first = DATA + address_offset - 4;
+        for (offset, byte) in (LOADED_WORD as u32).to_be_bytes().into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(first + offset as u32), byte)
+                .unwrap();
+        }
+        // Retire an ordinary lap to fill every instruction line, including the slot.
+        assert_eq!(machine.run(budget(8 + words)).retired, 8 + words);
+        assert_eq!(machine.cpu.pc, LOOP_PC);
+
+        // At 33 words the delay slot alone opens a fifth instruction line.
+        if words == 33 {
+            super::finish_backedge_wait(&mut machine, 48);
+        }
+
+        let edge = DelaySlot {
+            branch_pc: VirtualAddress(LOOP_PC.0 + 4 * (words - 2)),
+            resume_pc: LOOP_PC,
+        };
+        let now = machine.cpu.time.ticks();
+        let mut reference = copy(&machine);
+        let mut native = NativeCpu::default();
+        assert_eq!(
+            machine.try_native_loop(&budget(100), 0, edge, &mut native),
+            admitted,
+            "{words} words"
+        );
+        let stats = native.stats();
+        assert_eq!(stats.unsupported_region, u64::from(admitted.is_none()));
+        assert_eq!(stats.side_exits, u64::from(admitted.is_some()));
+        assert_eq!(stats.retired, admitted.unwrap_or(0));
+        assert_eq!((stats.iterations, stats.reads, stats.writes), (0, 0, 0));
+        if admitted.is_none() {
+            assert_eq!(machine.state_digest(), reference.state_digest());
+            assert_eq!(
+                machine
+                    .run_native(budget(prefix_words), &mut native)
+                    .retired,
+                prefix_words
+            );
+        }
+        assert_eq!(reference.run(budget(prefix_words)).retired, prefix_words);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, VirtualAddress(LOOP_PC.0 + 4 * prefix_words));
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(cpu.time.ticks(), now + prefix_words);
+        assert_eq!(cpu.register(8), Some(1));
+        assert_eq!(
+            cpu.register(13),
+            Some(cached_address(DATA + address_offset).0)
+        );
+        assert_eq!(cpu.register(14), Some(LOADED_WORD));
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
