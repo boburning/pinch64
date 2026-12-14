@@ -35,7 +35,7 @@ ApplicationWindow {
         || pakDialog.visible || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible
         || cardFormatDialog.visible
     readonly property string cardFormatWarning: player.cardFormatRisk > 0
-        ? qsTr("Starting the game may format Card %1 on controller %2 and erase its existing saves.")
+        ? qsTr("The game may format Card %1 on controller %2 and erase its existing saves.")
             .arg(player.cards[player.cardFormatRisk - 1]).arg(player.cardFormatRisk)
         : ""
     readonly property bool primaryMissing: (player.missingGamepads & 1) !== 0

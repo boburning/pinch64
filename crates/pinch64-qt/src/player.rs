@@ -512,15 +512,15 @@ struct Output {
 }
 
 impl Output {
-    // Only the verified save-card recommendation has a known startup format
-    // hazard. Never infer damage from an in-progress write during gameplay.
-    fn startup_card_risk(&self, session: &CartridgeSession) -> u32 {
-        if session.machine().observe_cpu().time.ticks() != 0 {
-            return 0;
-        }
+    // The guest can first check a card well after the first field.
+    // Inspect new media before it runs, never infer a new hazard from
+    // an in-progress guest write on a later pause.
+    fn card_at_risk(&self, session: &CartridgeSession, inserted: Option<usize>) -> u32 {
+        let startup = session.machine().observe_cpu().time.ticks() == 0;
         let recommendations = pinch64_host::AutoPak::for_cartridge(self.save_digest);
         for (port, recommendation) in recommendations.into_iter().enumerate() {
-            if recommendation == pinch64_host::AutoPak::ControllerSave
+            if (startup || inserted == Some(port) || self.card_format_risk == port as u32 + 1)
+                && recommendation == pinch64_host::AutoPak::ControllerSave
                 && let Some(card) = card_bytes(session, port)
                 && card.iter().any(|&byte| byte != 0)
                 && !pinch64_host::can_auto_mount_controller_pak(card)
@@ -577,8 +577,8 @@ impl Output {
 
     // Only inspect the live bytes at stopped boundaries. The profile can
     // be behind guest progress, especially after a save failure.
-    fn inspect_progress(&mut self, session: &CartridgeSession) {
-        self.card_format_risk = self.startup_card_risk(session);
+    fn inspect_progress(&mut self, session: &CartridgeSession, inserted: Option<usize>) {
+        self.card_format_risk = self.card_at_risk(session, inserted);
         self.save_programming = session.machine().cartridge_save_busy();
         for port in 0..gamepad::PORTS {
             (self.space[port], self.notes[port]) = match card_bytes(session, port) {
@@ -1972,7 +1972,7 @@ impl Active {
         match outcome {
             CartridgeField::Halted(halt) => {
                 report_error!("session stopped: {halt:?}");
-                output.inspect_progress(&self.session);
+                output.inspect_progress(&self.session, None);
                 output.phase = Phase::Interrupted;
                 output.problem = Problem::GameStopped;
             }
@@ -2174,8 +2174,8 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         exchange.audio.begin_session();
                         // Publish the mounted media before the worker can run a field.
                         // A later pause request could race a save during startup.
-                        if start_paused || output.startup_card_risk(&session.session) != 0 {
-                            output.inspect_progress(&session.session);
+                        if start_paused || output.card_at_risk(&session.session, None) != 0 {
+                            output.inspect_progress(&session.session, None);
                             output.retire_frame(&session.session);
                             output.phase = Phase::Paused;
                         } else {
@@ -2199,7 +2199,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 }
                 let mut output = exchange.output.lock().unwrap();
                 if let Some(active) = &active {
-                    output.inspect_progress(&active.session);
+                    output.inspect_progress(&active.session, None);
                     output.audio_health = active.mixer.health;
                 }
                 if output.phase == Phase::Playing {
@@ -2272,7 +2272,8 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.writes = active.writes;
                 output.installed_paks = PakChoice::installed(&active.session);
                 output.cards = active.progress.cards();
-                output.inspect_progress(&active.session);
+                let inserted = (result == PakResult::Inserted).then_some(port);
+                output.inspect_progress(&active.session, inserted);
                 if matches!(result, PakResult::Inserted | PakResult::Removed) {
                     output.save_copy = None;
                 }
@@ -2298,7 +2299,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 output.retire_frame(&active.session);
                 output.save_copy = None;
                 output.pak_result = PakResult::Idle;
-                output.inspect_progress(&active.session);
+                output.inspect_progress(&active.session, None);
                 if let Some(halt) = active.session.halted() {
                     report_error!("restart game: {halt:?}");
                     output.phase = Phase::Interrupted;
@@ -2325,7 +2326,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     output.finish_state_action(result, active.session.halted().is_some());
                     if result == StateResult::Loaded {
                         output.retire_frame(&active.session);
-                        output.inspect_progress(&active.session);
+                        output.inspect_progress(&active.session, None);
                     }
                     output.pending = Pending::None;
                 }
@@ -2346,7 +2347,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.phase = Phase::Paused;
                     }
                     let game = active.as_ref().unwrap();
-                    output.inspect_progress(&game.session);
+                    output.inspect_progress(&game.session, None);
                     output.audio_health = game.mixer.health;
                     if game.save_blocked {
                         output.problem = Problem::WriteSave;
@@ -2400,7 +2401,7 @@ mod tests {
     }
 
     #[test]
-    fn card_format_warning_follows_the_mounted_card_only_at_startup() {
+    fn ordinary_pauses_do_not_infer_card_damage_from_live_guest_writes() {
         use pinch64_host::Accessory::ControllerPak;
 
         let mut output = Output::default();
@@ -2411,14 +2412,14 @@ mod tests {
             Box::new([0x59; pinch64_core::CONTROLLER_PAK_BYTES]),
         )
         .unwrap();
-        assert_eq!(output.startup_card_risk(&session), 0);
+        assert_eq!(output.card_at_risk(&session, None), 0);
         output.save_digest = save_card_game();
-        assert_eq!(output.startup_card_risk(&session), 1);
+        assert_eq!(output.card_at_risk(&session, None), 1);
         session.run_field(ControllerState::default());
-        output.inspect_progress(&session);
+        output.inspect_progress(&session, None);
         assert_eq!(output.card_format_risk, 0);
         session.reset();
-        output.inspect_progress(&session);
+        output.inspect_progress(&session, None);
         assert_eq!(output.card_format_risk, 1);
         for replacement in [
             None,
@@ -2428,9 +2429,43 @@ mod tests {
             Some(ControllerPak(pinch64_host::new_controller_pak(42))),
         ] {
             session.reset_with_accessory(replacement);
-            output.inspect_progress(&session);
+            output.inspect_progress(&session, None);
             assert_eq!(output.card_format_risk, 0);
         }
+    }
+
+    #[test]
+    fn newly_inserted_card_warning_survives_other_actions_until_removal() {
+        use pinch64_host::PakChange;
+        let mut session = CartridgeSession::boot_with_controller_pak(
+            crate::guest::rom(vec![0x1000_ffff, 0]),
+            None,
+            LaunchHardware::default(),
+            pinch64_host::new_controller_pak(42),
+        )
+        .unwrap();
+        session.run_field(ControllerState::default());
+        assert_ne!(session.machine().observe_cpu().time.ticks(), 0);
+        session.change_pak(0, PakChange::Remove).unwrap();
+        let damaged = [0x59; pinch64_core::CONTROLLER_PAK_BYTES];
+        session
+            .change_pak(0, PakChange::InsertController(&damaged))
+            .unwrap();
+        let mut output = Output::default();
+        output.inspect_progress(&session, Some(0));
+        assert_eq!(output.card_format_risk, 0); // unrelated image
+        output.save_digest = save_card_game();
+        output.inspect_progress(&session, Some(1));
+        assert_eq!(output.card_format_risk, 0); // unrelated insertion
+        output.inspect_progress(&session, Some(0));
+        assert_eq!(output.card_format_risk, 1);
+        for inserted in [None, Some(1)] {
+            output.inspect_progress(&session, inserted);
+            assert_eq!(output.card_format_risk, 1);
+        }
+        session.change_pak(0, PakChange::Remove).unwrap();
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_format_risk, 0);
     }
 
     #[test]
