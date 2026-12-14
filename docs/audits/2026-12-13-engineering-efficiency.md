@@ -284,3 +284,37 @@ These priorities preserve the Windows/Linux beta and unified
 emulation/analysis/recompilation/native ambition. Optional M6 research remains
 available when its dependencies and consumer are ready; it does not replace
 the currently missing gameplay, performance, recovery and product evidence.
+
+## Acceleration follow-through
+
+The later December 13 investigation reuses this assessment and #993's delivered
+improvements. Existing package acceptance and claims remain the tracking owners.
+The plan already permits useful M3/M4/M5 work and bounded M6 experiments before
+whole-milestone completion; another sequencing system would add no demonstrated value.
+
+The [#971 rendered Windows comparison](https://github.com/boburning/pinch64/issues/10#issuecomment-7684836210)
+reported SM64 32.0 to 36.3, MK64 42.3 to 45.4 and OoT 43.4 to 50.2 fields/s with
+matching reports. The author disclosed host contention, and the measurements do
+not establish sustained full-speed gameplay. The [real Qt worker comparison](https://github.com/boburning/pinch64/issues/11#issuecomment-7685191407)
+after #999 retained identical 925-field output and media while reducing active
+work from 18.57/18.64 to 17.14/16.28 seconds. Every run still had short audio pulls;
+the software-rendered, dummy-audio environment did not qualify native presentation
+or listening quality. These results favor continued CPU/RSP and integrated-player
+work, followed by current attribution, over universal 2×/4×/8× targets.
+
+| Next outcome | Existing ownership and decision |
+| --- | --- |
+| Sustained correct commercial play | #26/#29/#32/#10/#11/#39: keep current CPU timing, RSP execution and player owners working from the existing cohort. Pair an accepted optimization with matching guest observations and affected paced-player behavior; select a new bottleneck from current measurements. |
+| Reproducible progress and reliable qualification | #38/#454: bind conformance skips to actual inputs before reusing them. The [production memory-objective slice #1008](https://github.com/boburning/pinch64/pull/1008) consumes existing scripted sessions and the authored SRAM counter to stop on known progress and demonstrate a cold diagnostic chain. Keep ordinary player durability and private-game qualification separate. |
+| Useful advanced execution | #3/#2/#5/#6/#7/#4: preserve the [active strategy and execution-measurement claim](https://github.com/boburning/pinch64/issues/3#issuecomment-7685689339). E18 can proceed to full-machine receive-window applicability and total cost now: [#792](https://github.com/boburning/pinch64/issues/4#issuecomment-7662867680) already demonstrated two authored callers, generated callbacks and ordinary continuation. Compare the fastest qualified ordinary path, including existing idle skips, before adopting substitution. |
+| Complete player journeys | #31/#36/#370/#41: advance clean launch, input, ordinary save, cold return and installed-package evidence concurrently with correctness and performance. The diagnostic save export in #1008 does not close ordinary-save or release acceptance. |
+
+Retain larger compiled-region work where current eligibility and guard-cost
+evidence justify it. Defer adoption of persistent machine code, another compiler
+backend or a general service API without a demonstrated consumer and total-cost
+advantage. Keep whole-game native execution/export as staged objectives; the
+authored service probe does not establish whole-game automation. These decisions
+need neither a new board nor a fixed allocation by provider. Capable cloud runners
+can implement and qualify the public slices while existing local owners collect
+private gameplay and physical-device evidence. No new paid capacity, recurring
+service, review shortcut, dashboard or AI-usage savings claim follows from these data.
