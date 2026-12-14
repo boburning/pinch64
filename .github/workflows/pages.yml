@@ -9,7 +9,7 @@ on:
       - docs/compatibility.json
       - .github/workflows/pages.yml
   release:
-    types: [published, edited, unpublished, deleted]
+    types: [published, released, prereleased, edited, unpublished, deleted]
   workflow_dispatch:
 
 permissions:

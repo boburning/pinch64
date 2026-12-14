@@ -179,6 +179,19 @@ class Releases(unittest.TestCase):
                 self.assertIn("No application downloads are listed", source)
                 self.assertNotIn("/releases/download/", source)
 
+    def test_published_release_without_usable_packages_keeps_build_route(self):
+        empty = release(packages=False)
+        unmarked = release()
+        unmarked["assets"][0]["label"] = "Debug symbols"
+        unfinished = release()
+        unfinished["assets"][0]["state"] = "starter"
+        for data in (empty, unmarked, unfinished):
+            with self.subTest(assets=data["assets"]):
+                source = build.render_downloads(build.public_releases([data]))
+                links = {attrs.get("href") for tag, attrs in Elements(source).elements if tag == "a"}
+                self.assertIn(f"{build.REPO}/blob/main/frontend/qt/README.md", links)
+                self.assertFalse(any("/releases/download/" in url for url in links))
+
     def test_remote_failures_and_ambiguous_metadata_are_not_empty_states(self):
         broken = [
             {"message": "API rate limit exceeded"},

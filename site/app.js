@@ -87,6 +87,13 @@
   outcome.addEventListener("change", update);
   clear.addEventListener("click", clearAndFocus);
   emptyClear.addEventListener("click", clearAndFocus);
+  document.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const anchor = event.target.closest?.('a[href^="#observation-"]');
+    // Clicking the current fragment does not emit hashchange. It may have
+    // become hidden by filters since the last time it was followed.
+    if (anchor && anchor.getAttribute("href") === window.location.hash) revealFragment();
+  });
   window.addEventListener("hashchange", revealFragment);
   update();
   form.hidden = false;

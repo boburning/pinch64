@@ -331,7 +331,10 @@ def render_downloads(releases):
                 output.append(f'<li>{link(package["url"], package["label"], "button")}<span class="asset-meta"><code>{escape(package["name"])}</code> · {size}</span></li>')
             output.append('</ul><p>Read the release notes for tested platforms, setup and limitations.</p>')
         else:
-            output.append('<p>No application downloads are listed for this channel yet. See the release notes or build from source.</p>')
+            output.append(
+                '<p>No application downloads are listed for this channel yet. See the release notes or '
+                f'{link(f"{REPO}/blob/main/frontend/qt/README.md", "build from source")}.</p>'
+            )
         if selected is not latest:
             output.append(f'<p class="release-followup">Newer release {link(latest["url"], latest["tag"])} has no listed application packages. These downloads belong to {escape(selected["tag"])}.</p>')
         output.append('</article>')
