@@ -90,8 +90,9 @@ The version 1 `pinch64-throughput-benchmark` result includes the common guest
 progress and each build's executable SHA-256, wall-clock seconds in round
 order, best time, and rates from that best time. It also records the requested
 engine and `execution_samples` in the same round order as `wall_seconds`.
-Every execution sample retains the reported native counters, the observed
-CPU native retirement fraction and explicitly unavailable RSP coverage.
+Every execution sample retains the reported native counters, their total CPU
+retirements, the observed CPU native retirement fraction and explicitly
+unavailable RSP coverage.
 Both modes interpret build
 arguments as file paths, including bare filenames in the current directory.
 They hash the executable files outside the measured interval and require the
@@ -109,10 +110,11 @@ difference. Truncated values and paths are marked explicitly.
 
 Builds must emit equivalent version 2 JSON cartridge reports with positive
 guest-time progress. The comparison excludes executable version, host
-OS/architecture, and validated native execution measurements. Native counters
-and compilation timings can differ while guest observations match; they remain
-available separately in every JSON execution sample. Unknown or incomplete
-execution schemas fail instead of silently excluding new fields. All other
+OS/architecture, and validated native execution measurements. Native/ordinary
+attribution, compilation timings and admission counters can differ while guest
+observations match; total CPU retirements must agree across all native samples.
+The measurements remain available separately in every JSON execution sample.
+Unknown or incomplete execution schemas fail instead of silently excluding new fields. All other
 guest fields remain in the exact comparison, including unfamiliar fields.
 Older version 2 builds can omit `save.busy` or `eeprom_activity`. The
 benchmark warns on mixed availability, requires consistent presence for
@@ -149,7 +151,12 @@ native execution report; a reference selection must not report native execution.
 
 In each JSON execution sample, `stats` preserves the complete supported
 `execution` object from the headless report. It is `null` for reference reports,
-whose CPU retirement attribution is unavailable. The
+whose CPU retirement attribution is unavailable. `cpu_total_retired` is the sum
+of `native_retired` and `reference_retired`, or `null` when those counters are
+unavailable. Every native sample must report the same total across builds and
+rounds: native admission can change the distribution, but ordinary work includes
+the instructions represented by idle shortcuts. The benchmark does not infer a
+retirement total for reference reports or derive one from guest ticks. The
 `cpu_native_retirement_fraction` is `native_retired` divided by
 `native_retired + reference_retired`, or `null` when that denominator is zero.
 A native run with ordinary retirements but no generated retirements reports zero,

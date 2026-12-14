@@ -123,6 +123,7 @@ def execution_evidence(report, requested_engine):
     """Remove only the supported diagnostic schema from guest comparison."""
     stats = report.get("execution", MISSING)
     fraction = None
+    total = None
     if stats is MISSING:
         if requested_engine == "native":
             raise ValueError("native engine requested but execution evidence is missing")
@@ -152,6 +153,7 @@ def execution_evidence(report, requested_engine):
         del report["execution"]
     return {
         "stats": stats,
+        "cpu_total_retired": total,
         "cpu_native_retirement_fraction": fraction,
         "rsp_native_retirement_fraction": None,
     }
@@ -249,6 +251,7 @@ def main():
     samples = [[] for _ in executables]
     execution_samples = [[] for _ in executables]
     reference = None
+    native_retirement_total = None
     optional = {}
     for round_index in range(args.runs):
         for offset in range(count):
@@ -271,6 +274,12 @@ def main():
             try:
                 report = read_report(result.stdout)
                 execution = execution_evidence(report, engines[index])
+                total = execution["cpu_total_retired"]
+                if total is not None:
+                    if native_retirement_total is not None and total != native_retirement_total:
+                        raise ValueError("total CPU retirements differ between native samples: "
+                                         f"baseline {native_retirement_total}; current {total}")
+                    native_retirement_total = total
                 # Earlier v2 builds lack some observations. Require stable
                 # presence per executable and agreement wherever available.
                 save = report.get("save")

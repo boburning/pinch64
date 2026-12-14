@@ -123,7 +123,7 @@ class BenchmarkDiagnostics(unittest.TestCase):
     def test_native_measurement_drift_is_retained_outside_guest_comparison(self):
         baseline, candidate = native_report(), native_report()
         candidate["execution"].update(
-            native_retired=250, reference_retired=50, compilation_ns=17000,
+            native_retired=90, reference_retired=10, compilation_ns=17000,
         )
         candidate["execution"]["fallback"]["unsupported_region"] = 10
         result = self.run_comparison(baseline, candidate,
@@ -131,10 +131,25 @@ class BenchmarkDiagnostics(unittest.TestCase):
         samples = [build["execution_samples"][0] for build in result["builds"]]
         self.assertEqual(samples[0]["stats"], baseline["execution"])
         self.assertEqual(samples[1]["stats"], candidate["execution"])
+        self.assertEqual([sample["cpu_total_retired"] for sample in samples], [100, 100])
         self.assertEqual(samples[0]["cpu_native_retirement_fraction"], 0.75)
-        self.assertAlmostEqual(samples[1]["cpu_native_retirement_fraction"], 5 / 6)
+        self.assertEqual(samples[1]["cpu_native_retirement_fraction"], 0.9)
         self.assertIsNone(samples[0]["rsp_native_retirement_fraction"])
         self.assertEqual(result["builds"][0]["requested_engine"], "native")
+
+    def test_total_cpu_retirements_must_match_across_native_builds(self):
+        candidate = native_report()
+        candidate["execution"].update(native_retired=250, reference_retired=50)
+        self.assertEqual(self.run_comparison(
+            native_report(), candidate, ("--engine", "native", "--engine", "native"),
+        ), "candidate: total CPU retirements differ between native samples: baseline 100; current 300")
+
+        # A zero total is an observation, not an unavailable baseline.
+        empty = native_report()
+        empty["execution"].update(zero_retirement_entries=2, native_retired=0, reference_retired=0)
+        self.assertEqual(self.run_comparison(
+            empty, native_report(), ("--engine", "native", "--engine", "native"),
+        ), "candidate: total CPU retirements differ between native samples: baseline 0; current 100")
 
     def test_missing_reference_evidence_and_zero_native_work_are_explicit(self):
         for ordinary, fraction in ((100, 0.0), (0, None)):
@@ -148,7 +163,9 @@ class BenchmarkDiagnostics(unittest.TestCase):
                                              ("--engine", "reference", "--engine", "native"))
                 reference, native = [b["execution_samples"][0] for b in result["builds"]]
                 self.assertIsNone(reference["stats"])
+                self.assertIsNone(reference["cpu_total_retired"])
                 self.assertIsNone(reference["cpu_native_retirement_fraction"])
+                self.assertEqual(native["cpu_total_retired"], ordinary)
                 self.assertEqual(native["cpu_native_retirement_fraction"], fraction)
                 self.assertEqual(native["stats"]["zero_retirement_entries"], 2)
                 self.assertIsNone(native["rsp_native_retirement_fraction"])
@@ -261,6 +278,24 @@ class BenchmarkDiagnostics(unittest.TestCase):
         self.assertEqual([b["wall_seconds"] for b in result["builds"]], [[1, 4], [2, 3]])
         self.assertEqual([[s["stats"]["compilation_ns"] for s in b["execution_samples"]]
                           for b in result["builds"]], [[100, 400], [200, 300]])
+
+    def test_total_cpu_retirement_drift_in_a_later_round_fails_without_summary(self):
+        first, second = native_report(), native_report()
+        second["execution"].update(native_retired=76, reference_retired=25)
+        completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
+                     for value in (first, second)]
+        stdout = io.StringIO()
+        arguments = ["bench.py", "--runs", "2", "--fields", "2", "--format", "json",
+                     "--engine", "native", "probe.z64", "same"]
+        with (patch.object(sys, "argv", arguments),
+              patch.object(bench, "executable_sha256", return_value="same-hash"),
+              patch.object(bench.subprocess, "run", side_effect=completed) as run,
+              redirect_stdout(stdout), self.assertRaises(SystemExit) as error):
+            bench.main()
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(error.exception.code,
+                         "same: total CPU retirements differ between native samples: baseline 100; current 101")
 
     def test_same_executable_can_run_reference_and_native(self):
         completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")

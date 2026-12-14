@@ -956,8 +956,10 @@ preserves exact guest observations while retaining validated per-run engine
 measurements separately. Its CPU native fraction is
 `native_retired / (native_retired + reference_retired)` when available and nonzero
 in the denominator. An absent report or zero denominator is unavailable. Keep
-raw counters paired with wall samples; compile timing/counter differences cannot
-substitute for or erase a guest mismatch. Unknown execution schemas must be
+raw counters paired with wall samples. Native/ordinary attribution may differ,
+but their total must agree across all available native samples for the same
+guest work. Compile timing or admission-counter differences cannot substitute
+for or erase a guest mismatch. Unknown execution schemas must be
 reviewed before being excluded from comparison. The current cartridge report
 does not provide independent total-CPU-retirement or RSP attribution, and the
 benchmark does not fabricate them.
