@@ -1,5 +1,8 @@
 # Executed Slint qualification record
 
+See [the December 14 Windows follow-up](WINDOWS.md) for the new baseline, ABI,
+GPU observation and staged tests. The record below retains its original inputs.
+
 Recorded 2026-12-13 (America/New_York). **The bounded integration passes with
 Slint's headless software renderer and actual paraLLEl-RDP output. A native
 window and a GPU-accelerated Slint renderer remain unqualified.** This is a

@@ -158,11 +158,11 @@ fails advisory and license policy. Root `Required` excludes this workspace's
 lockfile and cannot qualify those dependencies. No graph or policy exception
 was applied to make this experiment pass.
 
-## Next native rendering trial
+## Native rendering trial
 
 The optional `native-gpu` feature enables Slint's documented FemtoVG/WGPU
 renderer while retaining the same CPU-frame input and worker. It is an explicit
-next trial, not the selected production renderer or a qualified build here:
+research configuration. See [the Windows follow-up](WINDOWS.md) for results:
 
 ```sh
 cargo build --locked --release \

@@ -84,3 +84,35 @@ Do not count all locked backends as actual PC build inputs: the all-target graph
 ## Readiness implication
 
 The isolated working experiment can inform the architecture assessment, with these limitations attached. It is not an accepted production dependency adoption. A root CI pass cannot close the separate graph's gates. Before production promotion, resolve or explicitly review the upstream maintenance dispositions, choose and record exact license terms/notices, add coverage for the owning lockfile, and qualify the intended platform package. Keeping the failed policy evidence visible is preferable to treating workspace isolation as a passing check.
+
+## Windows trial refresh, December 14
+
+The preceding review and hashes describe the December 13 inputs. At
+`32ef95eb44335745fbf3cebb93f5bb4b3d921ca0` the manifest SHA-256 is
+`de409dc3f4626441c6fedaaa088b9b35b61e39859b038d7454783ed51a2eaaa9`
+and lock SHA-256 is
+`a0092ec2fc15de19c2ba536c1bdb6633377c95020989a7c62b1e7997a1cc64db`.
+Same verified CI cargo-deny 0.22.3 and root config, RustSec
+`65a1036c9f9dd0462391d097dc7c0933d33e7e65`. Use the command above with
+`check advisories sources licenses` and each target below. All exited 5.
+
+| Target | Unmaintained errors | Source errors | License rejections |
+| --- | ---: | ---: | ---: |
+| All | 5 | 0 | 20 |
+| x86_64-pc-windows-msvc | 2 | 0 | 18 |
+| x86_64-unknown-linux-gnu | 5 | 0 | 16 |
+
+Same notices and license families as above. Windows has 0441 (build) and
+0543 (runtime), Linux also has the three D-Bus notices. Kept accessibility.
+Aligned cc, find-msvc-tools, autocfg, indexmap, cpufeatures and hybrid-array
+with main. A subsequent Cargo update dry run offered pxfm and swash changes
+with new font dependencies, no repair for these findings. No exception
+proposed for a research-only graph. Retain the distribution and upstream
+work above as prerequisites if adoption is reconsidered.
+
+The probe now calls the already locked getrandom 0.4.4 directly for the new
+card serial argument. Failure refuses Open. The native feature enables
+[Slint's versioned graphics callback](https://docs.slint.dev/latest/docs/rust/slint/enum.GraphicsAPI)
+for observation. Its weak Android feature reference adds android-build and
+the activity backend to the lock, neither to the Windows build. No shared
+device or new native image path was introduced.
