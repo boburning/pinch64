@@ -602,7 +602,10 @@ QUrl PlayerModel::profileCardFolder() const
 QString PlayerModel::cardRecoveryFileName() const
 {
     // Rust validates the source and the card binding before asking for confirmation.
-    const auto folderName = QFileInfo(m_recoverySourcePath).dir().dirName();
+    const QFileInfo source(m_recoverySourcePath);
+    if (source.fileName().endsWith(QStringLiteral(".mpk")))
+        return source.fileName();
+    const auto folderName = source.dir().dirName();
     const auto suffix = QStringLiteral(".mpk.previous");
     return folderName.endsWith(suffix) ? folderName.chopped(suffix.size()) + QStringLiteral(".mpk")
                                        : QString{};
@@ -635,7 +638,7 @@ QString PlayerModel::cardRecoveryFeedback() const
     case Imported:
         return tr("Previous Controller Pak restored. Reopen a game that uses this card to continue.");
     case InvalidCopy:
-        return tr("Choose an unchanged .raw copy inside its original .mpk.previous folder in this profile. "
+        return tr("Choose a .mpk with its matching complete.sha256 in a Pinch64-copy- folder or a .raw in this profile’s .mpk.previous folder. "
                   "A game card also needs its original game binding.");
     case Occupied:
         return tr("This card’s active file is missing or invalid. If the card is missing, use Import card… to restore a previous copy.");

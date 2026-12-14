@@ -3147,6 +3147,56 @@ void Workflow::copyAndEndAfterFailedReturn()
     QCOMPARE(readBytes(savePath), foreignSave);
     QCOMPARE(readBytes(cardPath), foreignCard);
     QCOMPARE(readBytes(fixture.toLocalFile()), rom);
+
+    // Bring the exported card back to its occupied slot without moving
+    // either file. The conflicting cartridge is a separate decision.
+    press(item(window, "gameSetupButton"));
+    auto *restore = item(window, "restoreCardButton");
+    auto *cardPicker = window->findChild<QObject *>(QStringLiteral("restoreCardPicker"));
+    auto *cancel = item(window, "cancelRecoveryButton");
+    auto *replace = item(window, "replaceRecoveryButton");
+    QVERIFY(restore && cardPicker && cancel && replace);
+    const auto exported = copy.filePath(cardName);
+    QTRY_VERIFY(restore->isVisible());
+    for (int tabs = 0; tabs < 50 && !restore->hasActiveFocus(); ++tabs)
+        QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(restore));
+    QVERIFY(cardPicker->setProperty("selectedFile", QUrl::fromLocalFile(exported)));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(pickerReady(window, cardPicker));
+    QVERIFY(QMetaObject::invokeMethod(cardPicker, "accept"));
+    reactivateOffscreen();
+    QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+    QTRY_VERIFY(visibleFocus(cancel));
+    QCOMPARE(player.recoveryCardName(), QStringLiteral("Card 1"));
+    QCOMPARE(player.recoverySourcePath(), QDir::toNativeSeparators(exported));
+    QCOMPARE(player.recoveryDestinationPath(), QDir::toNativeSeparators(cardPath));
+    QTRY_VERIFY(replace->isEnabled());
+    press(replace);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(readBytes(cardPath), expectedCard);
+    QCOMPARE(readBytes(exported), expectedCard);
+    QCOMPARE(readBytes(savePath), foreignSave);
+    const auto hash = QCryptographicHash::hash(foreignCard, QCryptographicHash::Sha256).toHex();
+    const auto prior = cardPath + QStringLiteral(".previous/pinch64-%1.raw").arg(QString::fromLatin1(hash));
+    QCOMPARE(readBytes(prior), foreignCard);
+
+    // A new boot must increment the recovered guest byte from 2 to 3.
+    QTRY_VERIFY(visibleFocus(open));
+    QVERIFY(picker->setProperty("selectedFile", fixture));
+    press(open);
+    QTRY_VERIFY(pickerReady(window, picker));
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    reactivateOffscreen();
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
+    expectedCard[0x7fe0] = 3;
+    QTRY_COMPARE(readBytes(cardPath), expectedCard);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(item(window, "returnButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(readBytes(prior), foreignCard);
 }
 
 void Workflow::createControllerCards()
