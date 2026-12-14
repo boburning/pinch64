@@ -173,6 +173,34 @@ fn near_immediate_polls_use_the_number_of_addressed_responders() {
 }
 
 #[test]
+fn two_and_three_port_reads_with_absent_pads_use_the_fitted_service() {
+    // No cohort covers these shapes. Every other READ service row fits
+    // 7,200 Count plus 9,900 per absent and 12,200 per responding addressed
+    // port within 100 Count. A two-tick read here starved a retail game's
+    // lower-priority thread. Totals add the 48,398 ticks of the 48,400-tick
+    // preparation left after the two-tick issue gap.
+    let read_at = TIMED_UPLOAD_DONE + 2;
+    for (ports, timing) in [
+        (2, &[102_398, 106_998][..]),
+        (3, &[122_198, 126_798, 131_398][..]),
+    ] {
+        for connected in 0_u8..16 {
+            let responders = (connected & ((1 << ports) - 1)).count_ones() as usize;
+            let Some(&ticks) = timing.get(responders) else {
+                continue;
+            };
+            let mut si = neutral_pads(connected);
+            let (request, reply) = padded_poll(ports, connected);
+            let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
+            complete_poll(&mut si, &mut ram, read_at + ticks, &reply);
+        }
+        // Each stays below the measured all-responding read for its ports.
+        let all_responding = [0, 0, 111_798, 135_998][ports];
+        assert!(timing.iter().all(|&ticks| ticks < all_responding));
+    }
+}
+
+#[test]
 fn identify_and_reset_use_the_number_of_addressed_responders() {
     // Accu64 #535–544 bracket RD64B to MI.SI by the number of responding
     // pads. Fresh nominal targets are measured from upload completion.
@@ -587,13 +615,6 @@ fn polls_outside_the_timed_shapes_keep_the_two_tick_interval() {
         let mut si = neutral_pads(0xf);
         let mut ram = issue_reply(&mut si, request, 0, read_at, true);
         complete_reply(&mut si, &mut ram, read_at + 2, reply);
-    }
-
-    for ports in [2, 3] {
-        let mut si = neutral_pads(1);
-        let (request, reply) = padded_poll(ports, 1);
-        let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
-        complete_reply(&mut si, &mut ram, read_at + 2, &reply);
     }
 
     let request = [1, 4, 1, 0xff, 0xff, 0xff, 0xff, 0xfe];

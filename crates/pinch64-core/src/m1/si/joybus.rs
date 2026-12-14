@@ -299,6 +299,14 @@ pub(super) fn poll_ticks(poll: PollRequest, connected: [bool; PORTS]) -> Option<
         (Some(1), 1, n) => [17_100, 19_500][n],
         (Some(1), 2, 2) => 31_700,
         (Some(1), 3, 3) => 43_800,
+        // No cohort covers two or three addressed ports with an absent pad.
+        // The READ rows above (fresh cohorts minus the preparation estimate)
+        // fit 7,200 Count plus 9,900 per absent and 12,200 per responding
+        // addressed port within 100 Count, so these use that fit.
+        (Some(1), ports @ (2 | 3), n) if n < ports => {
+            let absent = (ports - n) as u64;
+            7_200 + 9_900 * absent + 12_200 * n as u64
+        }
         (Some(1), 4, n) => [46_800, 49_000, 51_400, 53_600, 56_000][n],
         (Some(0), 1, n) => [18_100, 19_000][n],
         (Some(0), 4, n) => [50_400, 51_100, 51_800, 52_700, 53_400][n],

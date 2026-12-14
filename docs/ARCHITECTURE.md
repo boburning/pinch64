@@ -3461,7 +3461,13 @@ preparation and service times. Each packet sends one byte and all
 packets use the same opcode. READ (01) receives four bytes per port.
 INFO (00) and reset/identify (FF) receive three. The list must address
 consecutive ports from P1 with no other active channel. For two or
-three ports only READ with every addressed pad responding is timed.
+three ports only READ is timed. No cohort covers two or three ports
+with an absent pad. Every other READ service row (a fresh cohort minus the
+preparation estimate below) fits 7,200 Count plus 9,900 per absent and
+12,200 per responding addressed port within 100 Count, so those rows
+(marked *fit*) use that fit. A retail game polls two
+ports with one pad in a loop paced only by the read, and the two-tick
+fallback starved its lower-priority thread.
 A zero-port transaction uses the same schedule when every live channel
 is skipped and the packet begins with an explicit end marker (FE),
 optionally preceded by NOPs (FF) and up to four channel skips (00).
@@ -3474,7 +3480,12 @@ following nominal intervals end at the last reply beat and MI.SI.
 | --- | --- | --- | --- | --- |
 | 1 | 0 | 34,200 | 36,200 | 35,800 |
 | 1 | 1 | 39,000 | 38,000 | 37,400 |
+| 2 | 0 | 54,000 *fit* | — | — |
+| 2 | 1 | 58,600 *fit* | — | — |
 | 2 | 2 | 63,400 | — | — |
+| 3 | 0 | 73,800 *fit* | — | — |
+| 3 | 1 | 78,400 *fit* | — | — |
+| 3 | 2 | 83,000 *fit* | — | — |
 | 3 | 3 | 87,600 | — | — |
 | 4 | 0 | 93,600 | 100,800 | 100,800 |
 | 4 | 1 | 98,000 | 102,200 | 101,800 |
