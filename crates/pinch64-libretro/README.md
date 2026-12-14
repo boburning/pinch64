@@ -374,6 +374,38 @@ Pinch64 asks the frontend to warn once when loading either large board.
 The frontend controls the save path and may decline or hide the message.
 Keep 64DD media and their backups separate as well.
 
+## Android cross-build check
+
+The core with `--features rdp` cross-builds for Android with the pinned NDK
+(r30, `30.0.16248370`, from [DEPENDENCIES](../../docs/DEPENDENCIES.md)) and
+API level 26, the Android app's minimum. On a Linux host, with the
+paraLLEl-RDP submodule initialized:
+
+```bash
+ndk=/path/to/android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/bin
+rustup target add aarch64-linux-android x86_64-linux-android
+for arch in aarch64 x86_64; do
+  ARCH=$(echo "$arch" | tr a-z A-Z)
+  env "CC_${arch}_linux_android=$ndk/${arch}-linux-android26-clang" \
+      "CXX_${arch}_linux_android=$ndk/${arch}-linux-android26-clang++" \
+      "AR_${arch}_linux_android=$ndk/llvm-ar" \
+      "CARGO_TARGET_${ARCH}_LINUX_ANDROID_LINKER=$ndk/${arch}-linux-android26-clang" \
+      cargo build --locked --release --target "$arch-linux-android" \
+      -p pinch64-libretro --features rdp
+done
+```
+
+Each build writes `target/<triple>/release/libpinch64_libretro.so`.
+`pinch64-rdp` links the NDK's C++ runtime statically on Android, so the
+library needs only `libc.so`, `libdl.so` and `liblog.so`. Set
+`CXXSTDLIB=c++_shared` when linking into a module that already uses the shared
+runtime, such as a Qt for Android app. volk loads the
+Vulkan loader at run time. The load segments are 16 KiB aligned, as
+Android 15 devices with 16 KiB pages require. This is a build check only.
+Loading the core in RetroArch for Android, the Android app's own renderer
+path and device qualification remain open ([#33](https://github.com/boburning/pinch64/issues/33),
+[#12](https://github.com/boburning/pinch64/issues/12)).
+
 ## Pinned libretro interface
 
 `src/sys.rs` is generated, not hand-written. It comes from the canonical header:

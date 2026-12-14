@@ -164,18 +164,50 @@ fn main() {
         c.define("VK_USE_PLATFORM_WIN32_KHR", None);
         cxx.define("VK_USE_PLATFORM_WIN32_KHR", None);
     }
+    // A libretro core exports only C symbols, so on Android it links the
+    // NDK's C++ runtime statically and ships no libc++_shared.so. A module
+    // that already links c++_shared, such as a Qt for Android app, must not
+    // add a second runtime: setting cc's CXXSTDLIB (for example
+    // CXXSTDLIB=c++_shared) keeps cc's choice instead.
+    let static_cxx = target_os == "android" && !cxx_stdlib_overridden();
+    if static_cxx {
+        cxx.cpp_link_stdlib(None);
+    }
     c.compile("pinch64_volk");
     cxx.compile("pinch64_parallel_rdp");
 
-    // config.mk: -pthread, plus -ldl off Windows (volk loads the Vulkan loader at run time).
-    if target_os == "windows" {
-        println!("cargo:rustc-link-lib=winmm");
-    } else {
-        println!("cargo:rustc-link-lib=pthread");
-        if target_os != "android" {
+    // config.mk: -pthread, plus -ldl off Windows (volk loads the Vulkan loader
+    // at run time). Bionic has no separate pthread library; the standard
+    // library already links its libdl.
+    match target_os.as_str() {
+        "windows" => println!("cargo:rustc-link-lib=winmm"),
+        "android" => {
+            if static_cxx {
+                println!("cargo:rustc-link-lib=static:-bundle=c++_static");
+                println!("cargo:rustc-link-lib=static:-bundle=c++abi");
+            }
+        }
+        _ => {
+            println!("cargo:rustc-link-lib=pthread");
             println!("cargo:rustc-link-lib=dl");
         }
     }
+}
+
+/// Whether one of the variables cc reads for the C++ runtime is set.
+fn cxx_stdlib_overridden() -> bool {
+    let target = env::var("TARGET").unwrap_or_default();
+    [
+        format!("CXXSTDLIB_{target}"),
+        format!("CXXSTDLIB_{}", target.replace('-', "_")),
+        "TARGET_CXXSTDLIB".to_owned(),
+        "CXXSTDLIB".to_owned(),
+    ]
+    .iter()
+    .any(|name| {
+        println!("cargo:rerun-if-env-changed={name}");
+        env::var_os(name).is_some()
+    })
 }
 
 fn normalize_source(path: &Path) {
