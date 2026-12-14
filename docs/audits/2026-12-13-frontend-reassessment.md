@@ -22,19 +22,20 @@ acceptance, even if the smaller stage is attractive. The [policy refresh](../../
 also leaves adoption blocked. Retaining Qt does not depend on assuming those
 upstream issues will persist.
 
-Close the comparison under #370. Keep this commit as the reproduction
-point. After integrated verification, retire the isolated source, adapter
-and lock in one cleanup, preserving the dated results and replacing local
-reproduction links with commit links. Do not add experimental CI or port
-more screens. Reopen only for a measured unmet D13 need. M5-05 still owns
-delivered packages and notices. Android remains separate.
+The comparison under #370 is complete. After [integrated verification](https://github.com/boburning/pinch64/pull/1000#issuecomment-7706957139),
+the isolated source, adapter, build inputs and lock were retired in one cleanup.
+The [archive index](../../frontend/slint-qualification/README.md) pins each reproduction
+revision, including the [merged source](https://github.com/boburning/pinch64/tree/e6346eb3c74084f2896d1654caa9bf81a144d9de),
+and preserves the dated results. Do not add experimental CI or port more
+screens. Reopen only for a measured unmet D13 need. M5-05 still owns delivered
+packages and notices. Android remains separate.
 
 ## Historical assessment
 
 The remainder preserves the December 13 decision inputs and proposed work
 as of that date. December 13, 2026, maintainer timezone. Research baseline:
 `4db407e1ff2c94b262cd42e745048ab9657e50ae`. This assessment accompanies the
-isolated [Slint qualification experiment](../../frontend/slint-qualification/README.md)
+isolated [Slint qualification experiment](https://github.com/boburning/pinch64/blob/401eccd4dbf381abe71942bcd6537a5b1940610e/frontend/slint-qualification/README.md)
 under [M4-09 / #370](https://github.com/boburning/pinch64/issues/370).
 
 ## Decision and evidence status

@@ -2,6 +2,9 @@
 
 See [the December 14 Windows follow-up](WINDOWS.md) for the new baseline, ABI,
 GPU observation and staged tests. The record below retains its original inputs.
+The executable has since been retired; reproduce this record from the
+[December 13 source](https://github.com/boburning/pinch64/tree/401eccd4dbf381abe71942bcd6537a5b1940610e/frontend/slint-qualification)
+and its pinned instructions, not current main.
 
 Recorded 2026-12-13 (America/New_York). **The bounded integration passes with
 Slint's headless software renderer and actual paraLLEl-RDP output. A native
@@ -33,7 +36,7 @@ Optional `native-gpu` dependencies were resolved but that feature was not built.
 The Rust toolchain, CMake and native build prerequisites were provisioned in a
 disposable scratch prefix. There was no Qt SDK dependency for this binary.
 This retains a temporary C++ shim over the authoritative
-[`bridge.h`](../qt/bridge.h), plus a small reduced C ABI shared with Rust.
+[`bridge.h`](https://github.com/boburning/pinch64/blob/401eccd4dbf381abe71942bcd6537a5b1940610e/frontend/qt/bridge.h), plus a small reduced C ABI shared with Rust.
 Opaque player handles, strings and key bindings also use the existing ABI.
 The shim is experiment-only; a safe public Rust session API has not been
 extracted. The production worker owns session lifetime, renderer, save policy,
@@ -74,9 +77,9 @@ this is not an approved product visual design.
 ### Independent persistence oracle and a corrected false failure
 
 The oracle comes from the existing source, separately from the journey's
-observations: [`cartridge_profile`](../../crates/pinch64-core/src/diagnostic.rs)
+observations: [`cartridge_profile`](https://github.com/boburning/pinch64/blob/401eccd4dbf381abe71942bcd6537a5b1940610e/crates/pinch64-core/src/diagnostic.rs)
 fills missing SRAM with `0xff`, and
-[`count_sram`](../../crates/pinch64-desktop/tests/support/mod.rs) uses MIPS
+[`count_sram`](https://github.com/boburning/pinch64/blob/401eccd4dbf381abe71942bcd6537a5b1940610e/crates/pinch64-desktop/tests/support/mod.rs) uses MIPS
 `ADDIU` on the first big-endian word. Thus a fresh `0xffffffff` wraps to 0 on
 boot, becomes 1 on B, and a second process advances 1 to 2 on boot and then to
 3 on B. Every remaining byte stays `0xff` in this fixture.
@@ -109,7 +112,7 @@ show Return mask 0 instead of 131072, literal `<` setting arrow mask 1, and the
 window hiding before any current production observation.
 
 The corrected translator was checked against the supported set in
-[`keyboard.rs`](../../crates/pinch64-sdl/src/keyboard.rs): letters, digits,
+[`keyboard.rs`](https://github.com/boburning/pinch64/blob/401eccd4dbf381abe71942bcd6537a5b1940610e/crates/pinch64-sdl/src/keyboard.rs): letters, digits,
 Space, arrows and Enter. Return now maps to CR; ordinary punctuation is rejected.
 The close handler records intent and waits for a fresh production poll. It uses
 the existing cancellation for Opening/Choosing, waits through pending work,
@@ -122,7 +125,7 @@ authored fixture response to Start.
 
 ## Reproduction of the recorded commands
 
-The [README](README.md) supplies ordinary prerequisite and native-trial
+The [historical README](https://github.com/boburning/pinch64/blob/401eccd4dbf381abe71942bcd6537a5b1940610e/frontend/slint-qualification/README.md) supplies ordinary prerequisite and native-trial
 instructions. These are the commands and exact scratch paths for this run,
 from the repository root. The environment file supplies the local toolchain,
 native development prefix and `VK_DRIVER_FILES` for lavapipe; it is host setup,
