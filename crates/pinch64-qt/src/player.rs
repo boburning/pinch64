@@ -1406,7 +1406,7 @@ impl Player {
             if !active {
                 release_controls(&mut ports);
             } else if let Some(io) = &self.sdl {
-                io.map_buttons(&mut ports, &self.pad_bindings);
+                io.map_gamepad(&mut ports, &self.pad_bindings);
             }
             self.exchange.input.lock().unwrap().gamepads = ports;
 
@@ -1475,7 +1475,10 @@ const KEY_ORDER: [Scancode; 18] = [
     Scancode::Return,
 ];
 
+mod stick_center;
+
 struct DesktopIo {
+    centers: stick_center::Centers,
     audio: Option<DeviceOutput>,
     gamepads: Option<gamepad::Gamepads>,
     events: EventPump,
@@ -1513,6 +1516,7 @@ impl DesktopIo {
             .ok();
         Ok(Self {
             audio: None,
+            centers: Default::default(),
             gamepads: gamepads.map(gamepad::Gamepads::new),
             events,
             quit_requested: false,
@@ -1534,6 +1538,7 @@ impl DesktopIo {
     }
 
     fn end_controller_session(&mut self) {
+        self.centers = Default::default();
         if self.missing == 0 && self.unassigned.is_empty() {
             return;
         }
@@ -1678,6 +1683,7 @@ impl DesktopIo {
                         }
                     }
                     Event::GamepadRemoved { which, .. } => {
+                        self.centers.remove(which);
                         self.unassigned.retain(|candidate| candidate.id != which);
                         if let Some(port) = gamepads.port_of(which) {
                             if in_session {
@@ -1724,7 +1730,7 @@ impl DesktopIo {
 
     // Remap only after masking physical menu buttons. Keyboard gameplay,
     // navigation and reconnect identification keep their original meanings.
-    fn map_buttons(&self, ports: &mut Ports, bindings: &PadBindings) {
+    fn map_gamepad(&self, ports: &mut Ports, bindings: &PadBindings) {
         let Some(pads) = &self.gamepads else { return };
         const BITS: [u16; 14] = [
             0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0020, 0x0010, 0x0008,
@@ -1737,6 +1743,7 @@ impl DesktopIo {
             if self.missing & (1 << port) != 0 {
                 continue;
             }
+            self.centers.correct(pad, state);
             let pressed = |source: u8| match source {
                 14 => pad.button(Button::East),
                 15 => pad.button(Button::North),
@@ -3033,10 +3040,10 @@ mod tests {
         // SDL packs the three selected virtual axes in enumeration order.
         pads[3].set_virtual_axis(2, i16::MAX).unwrap();
         let mut mapped = io.pump(None, false, None, true).0;
-        io.map_buttons(&mut mapped, &bindings);
+        io.map_gamepad(&mut mapped, &bindings);
         assert_eq!(mapped.map(|pad| pad.unwrap().buttons), [1, 8, 0x8004, 2]);
         let mut masked = io.pump(None, true, None, true).0;
-        io.map_buttons(&mut masked, &bindings);
+        io.map_gamepad(&mut masked, &bindings);
         assert_eq!(masked[0].unwrap().buttons, 0);
 
         drop(pads);

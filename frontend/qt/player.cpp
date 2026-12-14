@@ -1025,6 +1025,24 @@ QStringList PlayerModel::gamepadNames() const
     return names;
 }
 
+bool PlayerModel::hasStickCenter(int port) const
+{
+    return m_player && port >= 0 && pinch_player_has_stick_center(m_player.get(), std::size_t(port));
+}
+
+QString PlayerModel::centerStick(int port, quint32 revision, bool reset)
+{
+    const bool accepted = m_player && port >= 0
+        && pinch_player_center_stick(m_player.get(), std::size_t(port), revision, reset);
+    ++m_requestGeneration;
+    poll(true);
+    if (!accepted)
+        return reset ? tr("Check the gamepad connection and select the controller again.")
+                     : tr("Release the left stick and try again. If the gamepad changed, select the controller again.");
+    emit gamepadsChanged();
+    return {};
+}
+
 bool PlayerModel::swapGamepads(int first, int second, quint32 revision)
 {
     if (!m_player || first < 0 || second < 0)

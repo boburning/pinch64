@@ -214,6 +214,21 @@ extern "C" fn pinch_player_gamepad_name(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_center_stick(
+    player: &mut Player,
+    port: usize,
+    revision: u32,
+    reset: bool,
+) -> bool {
+    player.center_stick(port, revision, reset)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_has_stick_center(player: &Player, port: usize) -> bool {
+    player.has_stick_center(port)
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_swap_gamepads(
     player: &mut Player,
     first: usize,
