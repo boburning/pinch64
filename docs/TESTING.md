@@ -1190,6 +1190,13 @@ must use the load's address and PC. An interior stop must prevent the
 entry. The existing budget, event and instruction checks still cover the
 whole loop.
 
+For an indexed loop combining two masked coordinates, a failed lookup
+can still retire the six register writes up to the first byte load.
+Expect both a data guard and a side exit. Check that the failed row has
+no generated memory accesses, even on a miss later in the chain. If a
+previous row completed, count its reads and store once and compare the
+store wait and next load PC against ordinary execution.
+
 The reference and mixed engines share a skip for long cached polls.
 Compare them with integer IR and single-retirement reference requests.
 Check that a warm cached LW loop with a call and overlapping stack writes

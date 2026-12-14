@@ -297,11 +297,23 @@ impl Machine {
                 let (caller, leaf) = words.split_at(caller_len as usize);
                 leaf::decode(caller, start, leaf, entry, cop0)
             } else {
-                decode_loop(words, start, end, cop0).or_else(|| register_prefix(words, start, cop0))
+                decode_loop(words, start, end, cop0)
+                    .or_else(|| register_prefix(words, start, cop0, crate::icache::LINE_BYTES / 4))
             };
-            let plan = decoded.map_or(Plan::Unsupported, |region| {
+            let mut plan = decoded.map_or(Plan::Unsupported, |region| {
                 region.compile(&mut engine.stats, words, cop0)
             });
+            // A split-coordinate lookup already has a full hit path. On
+            // a miss the same live words can still form the first address.
+            if let Plan::Ready(region) = &mut plan
+                && let RegionData::Indexed(indexed) = &mut region.data
+                && let Some(prefix) = register_prefix(words, start, cop0, 6)
+                && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0)
+            {
+                debug_assert!(region.side_exits.is_empty());
+                region.side_exits = prefix.side_exits;
+                indexed.address = Some(Box::new(prefix.code));
+            }
             if let Some(old) = region_slot.take()
                 && matches!(old.plan, Plan::Ready(_))
             {
@@ -514,7 +526,8 @@ impl Machine {
                 }
                 stalls = batch.waits;
                 let calls = u64::from(batch.progress.iterations);
-                engine.stats.entries += calls - 1;
+                let partial = matches!(batch.progress.exit, LoopExit::SideExit(_));
+                engine.stats.entries += calls + u64::from(partial) - 1;
                 engine.stats.byte_reads += calls * indexed.byte_reads();
                 engine.stats.reads += calls;
                 engine.stats.halfword_writes += calls - u64::from(pending_indexed_slot);
@@ -903,6 +916,7 @@ fn register_prefix(
     words: &[u32],
     start: VirtualAddress,
     cop0: &super::Cop0,
+    minimum: usize,
 ) -> Option<DecodedLoop> {
     let mut operations = Vec::new();
     for &word in words {
@@ -915,9 +929,8 @@ fn register_prefix(
             _ => return None,
         }
     }
-    // Require at least a line of register work to amortize a single entry.
     let count = operations.len();
-    if count < crate::icache::LINE_BYTES / 4 || count == words.len() {
+    if count < minimum || count == words.len() {
         return None;
     }
     let always = Expression::Value(Operand::Constant(1));
