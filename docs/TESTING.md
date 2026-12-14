@@ -1423,10 +1423,22 @@ both line ends. Count generated accesses in `halfword_reads` and
 `halfword_writes`.
 
 For a single cached byte store with register-only work and an ordinary
-backedge, require exactly one pointer increment after the store. Recheck
-the destination hit at each line boundary. Exercise a changing low byte,
-a deadline between branch and slot, and a store watchpoint. Check that
+backedge, require one pointer increment. A zero displacement uses the
+cursor before that increment. A displacement of −1 uses the advanced
+cursor. Reject a mismatched order. Exercise a changing low byte, a
+deadline between branch and slot, and a store watchpoint. Check that
 generated stores contribute no byte reads.
+
+For a forward copy with a store through the advanced destination, check
+the matching stride and displacement for each of SB, SH and SW. Use
+cached KSEG0 lines, unsigned byte or signed halfword/word loads and
+register updates in issue order. Recheck both line hits after a generated
+backedge. Compare the dirty bytes and full register results for distinct
+and overlapping lines, including a transform that consumes a prior store.
+A slot store can leave an interlock on either branch outcome. Exercise
+a cold line, misalignment and a watchpoint before the generated entry.
+The [streams benchmark](../tools/bench/README.md#compare-builds) combines
+a byte fill, word transform and byte copy across many lines.
 
 A loop that calls one bounded read-only leaf
 can consume up to four live cached words at invariant addresses, with call and

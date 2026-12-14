@@ -58,6 +58,26 @@ pub enum Expression {
     Binary(Binary, Operand, Operand),
 }
 
+/// An indexed store within a borrowed 16-byte line. Previous stores
+/// address the element immediately before an already advanced cursor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IndexedStore {
+    Byte,
+    PreviousByte,
+    PreviousHalfword,
+    PreviousWord,
+}
+
+impl IndexedStore {
+    pub fn stride(self) -> usize {
+        match self {
+            Self::Byte | Self::PreviousByte => 1,
+            Self::PreviousHalfword => 2,
+            Self::PreviousWord => 4,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Operation {
     Write {
@@ -77,11 +97,6 @@ pub enum Operation {
         output: usize,
         index: usize,
     },
-    /// Store the low byte at the low four bits of the current index register.
-    StoreByte {
-        source: Operand,
-        index: usize,
-    },
     /// Load a signed big-endian halfword from the indexed source line.
     /// The index is rounded down to an even offset within the line.
     LoadSignedHalfword {
@@ -99,9 +114,9 @@ pub enum Operation {
         output: usize,
         index: usize,
     },
-    /// Store the low halfword in big-endian order at the previous even
-    /// offset within the data line, wrapping at the start of the line.
-    StorePreviousHalfword {
+    /// Store in big-endian order, wrapping and aligning within the line.
+    StoreIndexed {
+        access: IndexedStore,
         source: Operand,
         index: usize,
     },
@@ -244,8 +259,7 @@ impl CompiledLoop {
                     data_span = LINE_BYTES;
                     output
                 }
-                Operation::StoreByte { source, index }
-                | Operation::StorePreviousHalfword { source, index } => {
+                Operation::StoreIndexed { source, index, .. } => {
                     validate_operand(source)?;
                     validate_operand(Operand::Register(index))?;
                     data_span = LINE_BYTES;
@@ -726,14 +740,6 @@ fn emit_operation(
             let byte = builder.ins().load(types::I8, memory, address, 0);
             (output, builder.ins().uextend(types::I64, byte))
         }
-        Operation::StoreByte { source, index } => {
-            let index = builder.use_var(registers[index]);
-            let address = emit_line_address(builder, data, index, BYTE_INDEX_MASK);
-            let value = emit_operand(builder, registers, source);
-            let byte = builder.ins().ireduce(types::I8, value);
-            builder.ins().store(memory, byte, address, 0);
-            return;
-        }
         Operation::LoadUnsignedHalfword { output, index }
         | Operation::LoadSignedHalfword { output, index } => {
             let index = builder.use_var(registers[index]);
@@ -754,14 +760,29 @@ fn emit_operation(
             let word = big_endian(builder, word);
             (output, builder.ins().sextend(types::I64, word))
         }
-        Operation::StorePreviousHalfword { source, index } => {
+        Operation::StoreIndexed {
+            access,
+            source,
+            index,
+        } => {
             let index = builder.use_var(registers[index]);
-            let previous = builder.ins().iadd_imm_s(index, -2);
-            let address = emit_line_address(builder, data, previous, HALFWORD_INDEX_MASK);
+            let index = if access == IndexedStore::Byte {
+                index
+            } else {
+                builder.ins().iadd_imm_s(index, -(access.stride() as i64))
+            };
+            let (ty, mask) = match access {
+                IndexedStore::Byte | IndexedStore::PreviousByte => (types::I8, BYTE_INDEX_MASK),
+                IndexedStore::PreviousHalfword => (types::I16, HALFWORD_INDEX_MASK),
+                IndexedStore::PreviousWord => (types::I32, WORD_INDEX_MASK),
+            };
+            let address = emit_line_address(builder, data, index, mask);
             let value = emit_operand(builder, registers, source);
-            let halfword = builder.ins().ireduce(types::I16, value);
-            let halfword = big_endian(builder, halfword);
-            builder.ins().store(memory, halfword, address, 0);
+            let mut value = builder.ins().ireduce(ty, value);
+            if ty != types::I8 {
+                value = big_endian(builder, value);
+            }
+            builder.ins().store(memory, value, address, 0);
             return;
         }
         Operation::MultiplyWord {
@@ -882,7 +903,8 @@ mod tests {
             ],
             condition: Expression::Value(Operand::Immediate(1)),
             take_when_true: true,
-            delay_slot: Operation::StoreByte {
+            delay_slot: Operation::StoreIndexed {
+                access: IndexedStore::Byte,
                 source: Operand::Register(3),
                 index: 1,
             },
@@ -945,7 +967,8 @@ mod tests {
             ],
             condition: Expression::Value(Operand::Immediate(1)),
             take_when_true: true,
-            delay_slot: Operation::StorePreviousHalfword {
+            delay_slot: Operation::StoreIndexed {
+                access: IndexedStore::PreviousHalfword,
                 source: Operand::Register(2),
                 index: 3,
             },
@@ -998,7 +1021,8 @@ mod tests {
             ],
             condition: Expression::Value(Operand::Immediate(0)),
             take_when_true: true,
-            delay_slot: Operation::StorePreviousHalfword {
+            delay_slot: Operation::StoreIndexed {
+                access: IndexedStore::PreviousHalfword,
                 source: Operand::Register(2),
                 index: 3,
             },
@@ -1033,6 +1057,39 @@ mod tests {
             assert_eq!(data.0, expected);
             assert_eq!(registers[2], 0xffff_ffff_ffff_fedc);
             assert_eq!(registers[4], 0xfedc);
+        }
+    }
+
+    #[test]
+    fn previous_stores_wrap_within_the_borrowed_line() {
+        #[repr(align(4))]
+        struct GuardedLine([u8; LINE_BYTES + 2]);
+
+        for (access, index, expected) in [
+            (IndexedStore::PreviousByte, 0, &[0x67][..]),
+            (IndexedStore::PreviousWord, 3, &[0x81, 0x23, 0x45, 0x67][..]),
+        ] {
+            let block = CompiledLoop::compile(Loop {
+                body: &[],
+                condition: Expression::Value(Operand::Immediate(0)),
+                take_when_true: true,
+                delay_slot: Operation::StoreIndexed {
+                    access,
+                    source: Operand::Immediate(0xffff_ffff_8123_4567),
+                    index: 3,
+                },
+                side_exits: &[],
+            })
+            .unwrap();
+            let mut registers = [0; REGISTER_COUNT];
+            registers[3] = index;
+            let mut data = GuardedLine([0x5a; LINE_BYTES + 2]);
+            let line = (&mut data.0[1..17]).try_into().unwrap();
+            let result = block.run(&mut registers, line, 0, NonZeroU32::MIN);
+            assert_eq!(result.iterations, 1);
+            let mut bytes = [0x5a; LINE_BYTES + 2];
+            bytes[17 - expected.len()..17].copy_from_slice(expected);
+            assert_eq!(data.0, bytes);
         }
     }
 
@@ -1117,14 +1174,16 @@ mod tests {
                 "invalid input register",
             ),
             (
-                Operation::StoreByte {
+                Operation::StoreIndexed {
+                    access: IndexedStore::Byte,
                     source: Operand::Register(REGISTER_COUNT),
                     index: 0,
                 },
                 "invalid input register",
             ),
             (
-                Operation::StoreByte {
+                Operation::StoreIndexed {
+                    access: IndexedStore::Byte,
                     source: Operand::Immediate(0),
                     index: REGISTER_COUNT,
                 },
@@ -1159,14 +1218,16 @@ mod tests {
                 "invalid input register",
             ),
             (
-                Operation::StorePreviousHalfword {
+                Operation::StoreIndexed {
+                    access: IndexedStore::PreviousHalfword,
                     source: Operand::Register(REGISTER_COUNT),
                     index: 0,
                 },
                 "invalid input register",
             ),
             (
-                Operation::StorePreviousHalfword {
+                Operation::StoreIndexed {
+                    access: IndexedStore::PreviousHalfword,
                     source: Operand::Immediate(0),
                     index: REGISTER_COUNT,
                 },
@@ -1187,11 +1248,13 @@ mod tests {
             );
         }
         for store in [
-            Operation::StoreByte {
+            Operation::StoreIndexed {
+                access: IndexedStore::Byte,
                 source: Operand::Immediate(0),
                 index: 0,
             },
-            Operation::StorePreviousHalfword {
+            Operation::StoreIndexed {
+                access: IndexedStore::PreviousHalfword,
                 source: Operand::Immediate(0),
                 index: 0,
             },
@@ -1224,7 +1287,8 @@ mod tests {
             body: &[],
             condition,
             take_when_true: true,
-            delay_slot: Operation::StoreByte {
+            delay_slot: Operation::StoreIndexed {
+                access: IndexedStore::Byte,
                 source: Operand::Immediate(0),
                 index: 0,
             },

@@ -9,6 +9,8 @@ use crate::{
 
 #[path = "native_tests/byte_update.rs"]
 mod byte_update;
+#[path = "native_tests/cache_stream.rs"]
+mod cache_stream;
 #[path = "native_tests/chain.rs"]
 mod chain;
 #[path = "native_tests/conditional.rs"]

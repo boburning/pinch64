@@ -7,6 +7,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
+- streams.z64: fills bytes, transforms words and copies bytes across warm lines.
 - mapped.z64: the compute loop, fetching and accessing data at KUSEG
   addresses through one cached TLB entry, as games such as GoldenEye do.
 - tone.z64: keeps the AI fed with a square wave by polling AI_STATUS.
@@ -45,6 +46,9 @@ def lui(rt, imm): return i_type(0x0F, 0, rt, imm)
 def ori(rt, rs, imm): return i_type(0x0D, rs, rt, imm)
 def andi(rt, rs, imm): return i_type(0x0C, rs, rt, imm)
 def addiu(rt, rs, imm): return i_type(0x09, rs, rt, imm)
+def lbu(rt, off, rs): return i_type(0x24, rs, rt, off)
+def sb(rt, off, rs): return i_type(0x28, rs, rt, off)
+def bne(rs, rt, off): return i_type(0x05, rs, rt, off)
 def lw(rt, off, rs): return i_type(0x23, rs, rt, off)
 def sw(rt, off, rs): return i_type(0x2B, rs, rt, off)
 def beq(rs, rt, off): return i_type(0x04, rs, rt, off)
@@ -105,6 +109,29 @@ def product():
              r_type(0, 0, T5, 0, 0x10), r_type(0, 0, T6, 0, 0x12),  # mfhi, mflo
              xor(T7, T5, T6), addiu(T7, T7, 17)]
     code += [beq(0, 0, loop - (len(code) + 1)), sw(T7, 12, T2)]
+    return code + [0] * 16
+
+
+def streams():
+    # Two disjoint cached buffers. Count down from 255 to zero, flip
+    # the low half of every word, then copy the result back bytewise.
+    code = program_vi() + [lui(T7, 0xA030)]
+    outer = len(code)
+    code += [lui(T2, 0x8020), addiu(T3, 0, 256)]
+    code += [addiu(T3, T3, -1), addiu(T2, T2, 1), bne(T3, 0, -3), sb(T3, -1, T2)]
+
+    code += [lui(T2, 0x8020), addiu(T5, T2, 0x400), addiu(T3, 0, 64)]
+    code += [lw(T4, 0, T2), addiu(T3, T3, -1), addiu(T5, T5, 4),
+             i_type(0x0E, T4, T4, 0xFFFF),  # xori
+             sw(T4, -4, T5), bne(T3, 0, -6), addiu(T2, T2, 4)]
+
+    code += [lui(T2, 0x8020), addiu(T5, T2, 0x400), addiu(T3, 0, 256)]
+    code += [lbu(T4, 0, T5), addiu(T2, T2, 1), addiu(T3, T3, -1),
+             addiu(T5, T5, 1), bne(T3, 0, -5), sb(T4, -1, T2)]
+
+    # Publish the first and last result words through an uncached alias.
+    code += [lw(T3, -256, T2), lw(T4, -4, T2), sw(T3, 0, T7), sw(T4, 4, T7)]
+    code += branch_back(code, outer)
     return code + [0] * 16
 
 
@@ -222,8 +249,8 @@ def main():
         sys.exit(__doc__)
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for name, build in [("compute", compute), ("product", product), ("mapped", mapped),
-                        ("tone", tone), ("idle", idle), ("rsp", rsp),
+    for name, build in [("compute", compute), ("product", product), ("streams", streams),
+                        ("mapped", mapped), ("tone", tone), ("idle", idle), ("rsp", rsp),
                         ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))

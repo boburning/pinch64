@@ -19,6 +19,7 @@ by a small original guest that programs the VI before its main loop, so
 |---|---|---|
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
+| `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Native cursor increments, interlocks and revalidation across live cache lines |
 | `mapped.z64` | The compute loop at KUSEG addresses, for both fetches and data, through one cached TLB entry | TLB translation cost, as in GoldenEye |
 | `tone.z64` | Polls AI_STATUS and queues a 1,024-frame square wave whenever the FIFO has room | Uncached register reads and device scheduling |
 | `idle.z64` | Enables VI and COP0 timer interrupts and idles in `b .`; the handler counts timer interrupts at `0x300000` and VI interrupts at `0x300004` | Interrupt delivery and idle-loop skipping |
@@ -130,6 +131,18 @@ found the marker and then halted. The benchmark reports that halt separately.
 Pass additional `cartridge run` options in the `--arg=` form, for example
 `--arg=--memory --arg=0x300000:8` on the idle image. The idle image finishes
 120 fields in well under a second, so give it `--fields 3000` or more.
+
+For `streams`, the first and last words start as `ff fe fd fc` and
+`03 02 01 00`. XOR with `0000ffff` gives the two big-endian results
+published at physical 0x300000. Check for a completed pass, then
+compare longer runs without the early stop. With native CPU selected, look
+for generated word reads and writes, byte reads and additional byte writes
+from the fill.
+
+```sh
+pinch64 cartridge run --fields 4 --engine native --format json \
+  --until-memory 0x300000:fffe02030302feff streams.z64
+```
 
 For `rsp-flag`, compare the digest of three big-endian words with
 `--memory 0x300000:12`. The first two count timer and VI interrupts as
