@@ -368,6 +368,14 @@ issue separations, the old and new pages after a long gap, and restore
 during service with a newer marker in backing RAM. Run the `remapped_victim`
 filter too for the fallback path.
 
+For indexed writeback admission run
+`cargo test --locked -p pinch64-core --lib -- index_writeback`.
+Compare matching Count phases of the [trailing dirty populations](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L150-L168)
+with a clean sixteen-index control, keeping the final CACHE at the
+same address. Check the separate 512-index loop with leading and
+spaced dirty lines. Stop before and at the next issue, restore in the
+middle of a burst and verify that a completed write is never repeated.
+
 For uncached words run
 `cargo test --locked -p pinch64-core --features native-cpu --lib -- refill store_buffer`.
 Hold an uncached word address fixed and prime the same page, the

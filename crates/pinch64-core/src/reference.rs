@@ -2412,6 +2412,11 @@ impl Machine {
                         .ok_or(unsupported)?;
                     if unanswered {
                         self.record_unacknowledged();
+                    } else if dirty
+                        && self.cpu_stall.is_some()
+                        && layout.is_identity(self.ram.len())
+                    {
+                        self.stall_accrued += self.index_writeback.post(self.cpu.time.ticks());
                     }
                 }
                 self.charge_stall(cpu_stall::data_write_back_invalidate(dirty));

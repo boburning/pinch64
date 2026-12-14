@@ -133,6 +133,7 @@ struct SnapshotState<Ram> {
     cpu_stall: Option<crate::cpu_stall::CpuStall>,
     store_buffer: [u8; 4],
     dirty_refill: u8,
+    index_writeback: u8,
 }
 
 impl<Ram: crate::snapshot::bytes::Bytes> SnapshotState<Ram> {
@@ -213,6 +214,7 @@ impl SnapshotState<Box<[u8]>> {
     fn shaped_like(&self, machine: &Machine) -> bool {
         if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall)
             || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
+            || !crate::cpu_stall::IndexWriteback::valid(self.index_writeback, self.cpu_stall)
             || self
                 .vi
                 .as_ref()
@@ -877,6 +879,7 @@ impl Machine {
             cpu_stall: self.cpu_stall,
             store_buffer: self.store_buffer.remaining(self.cpu.time.ticks()),
             dirty_refill: self.dirty_refill.remaining(self.cpu.time.ticks()),
+            index_writeback: self.index_writeback.remaining(self.cpu.time.ticks()),
         }
     }
 
@@ -937,6 +940,10 @@ impl Machine {
             crate::cpu_stall::StoreBuffer::restore(self.cpu.time.ticks(), snapshot.store_buffer);
         self.dirty_refill =
             crate::cpu_stall::DirtyRefill::restore(self.cpu.time.ticks(), snapshot.dirty_refill);
+        self.index_writeback = crate::cpu_stall::IndexWriteback::restore(
+            self.cpu.time.ticks(),
+            snapshot.index_writeback,
+        );
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
@@ -1086,6 +1093,11 @@ impl Machine {
             if dirty != 0 {
                 hash.update(b"DRFL\0");
                 hash.update([dirty]);
+            }
+            let indexed = self.index_writeback.remaining(self.cpu.time.ticks());
+            if indexed != 0 {
+                hash.update(b"IXWB\0");
+                hash.update([indexed]);
             }
         }
         if let Some(rom) = &self.pif_rom {

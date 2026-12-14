@@ -198,9 +198,60 @@ pub(crate) const DATA_INDEX_LOAD_TAG: u32 = 6 - 1;
 /// Writeback Invalidate. Accu64 #32 measures ten clocks per clean
 /// four-instruction lap. In #1418–1420 two clean hits add six Count
 /// over NOPs, plus two Count for each dirty line.
-pub(crate) fn data_write_back_invalidate(dirty: bool) -> u32 {
+pub(crate) const fn data_write_back_invalidate(dirty: bool) -> u32 {
     let clean = 10 - 4;
     if dirty { clean + 4 } else { clean }
+}
+
+/// Admission pressure between dirty Index Writeback Invalidate D
+/// operations. The line is already published. Keep only the amount of
+/// service yet to elapse, aging it across other work and idle skips.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct IndexWriteback {
+    at: u64,
+    clocks: u8,
+}
+
+impl IndexWriteback {
+    // Accu64 #1361 v4, blank H_START. From four to sixteen adjacent
+    // dirty indices, 84 additional Count over clean gives 7 + 2*84/12
+    // clocks per index. The first four dirty lines cost 10 Count over
+    // clean, four clocks beyond the uncontended cost. Thus the first
+    // three can leave 3*(21-11) - 4 clocks overlapped at admission.
+    const SERVICE: u8 = 21;
+    const OVERLAP: u8 = 26;
+    const ISSUE: u8 = 1 + data_write_back_invalidate(true) as u8;
+    const MAX_AT_ISSUE: u8 = Self::OVERLAP + Self::SERVICE - Self::ISSUE;
+
+    pub(crate) fn remaining(self, now: u64) -> u8 {
+        u64::from(self.clocks).saturating_sub(now - self.at) as u8
+    }
+
+    pub(crate) fn post(&mut self, now: u64) -> u32 {
+        let ahead = self.remaining(now);
+        debug_assert!(ahead <= Self::MAX_AT_ISSUE);
+        self.at = now;
+        self.clocks = ahead + Self::SERVICE;
+        u32::from(ahead.saturating_sub(Self::OVERLAP))
+    }
+
+    pub(crate) fn valid(clocks: u8, stall: Option<CpuStall>) -> bool {
+        let Some(stall) = stall else {
+            return clocks == 0;
+        };
+        // One tick has already elapsed at retirement. Any excess over
+        // the next issue limit must drain within the pending stall.
+        clocks < Self::MAX_AT_ISSUE + Self::SERVICE
+            && u32::from(clocks.saturating_sub(Self::MAX_AT_ISSUE)) <= stall.pending
+    }
+
+    pub(crate) fn restore(at: u64, clocks: u8) -> Self {
+        if clocks == 0 {
+            Self::default()
+        } else {
+            Self { at, clocks }
+        }
+    }
 }
 
 /// Age a relative half-clock deadline in guest time, including idle skips.
