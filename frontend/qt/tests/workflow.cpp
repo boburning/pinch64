@@ -146,6 +146,7 @@ public:
 private slots:
     void keyboardProfile();
     void playPauseAndReturn();
+    void compactCardConfirmation();
     void declaredExpansionPak();
     void titlePorts();
     void titleCardBinding();
@@ -202,6 +203,48 @@ void Workflow::keyboardProfile()
     QCOMPARE(unknown.bit(Qt::Key_X), 8);
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), future);
+}
+
+void Workflow::compactCardConfirmation()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    auto font = window->property("font").value<QFont>();
+    font.setPointSize(26);
+    QVERIFY(window->setProperty("font", font));
+    window->resize(420, 400);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    // Exercise the layout without a game or a writable card. The model
+    // has no pending warning, so the destructive action must stay disabled.
+    auto *dialog = window->findChild<QObject *>(QStringLiteral("cardFormatConfirmDialog"));
+    auto *warning = item(window, "cardConfirmationWarning");
+    auto *stay = item(window, "stayPausedButton");
+    auto *resume = item(window, "resumeAtCardRiskButton");
+    QVERIFY(dialog && warning && stay && resume);
+    QVERIFY(warning->setProperty("text", QStringLiteral(
+        "The game may format Card 1 on controller 1 and erase its existing saves.")));
+    QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+    QTRY_VERIFY(visibleFocus(stay));
+    QVERIFY(!resume->isEnabled());
+    auto *label = resume->property("contentItem").value<QQuickItem *>();
+    QVERIFY(label);
+    QTRY_VERIFY(label->property("lineCount").toInt() > 1);
+    QTRY_VERIFY(label->property("paintedWidth").toReal() <= label->width());
+    QTRY_VERIFY(label->property("paintedHeight").toReal() <= label->height());
+    QTRY_VERIFY(window->contentItem()->boundingRect().contains(stay->mapRectToScene(stay->boundingRect())));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(!dialog->property("visible").toBool());
 }
 
 void Workflow::playPauseAndReturn()
