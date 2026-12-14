@@ -1109,6 +1109,15 @@ retirement counts, delayed branch continuation, timer exception state, changed
 instructions, active SP DMA, CPU-clocked RSP effects and continuation after
 restore with ordinary execution.
 
+For callers beyond the generated region limit, the mixed engine can also
+skip repeated polling during fallback. Check that a warm cached LW loop with
+a call and overlapping stack writes restores the complete register and
+D-cache state, including dirty bits. Compare its retirement count, load and
+store interlocks, guest time and state against ordinary stepping near a
+budget or event. A changing value, a miss or a stop PC must still reach the
+ordinary path. These retirements count toward `reference_retired`. The
+oversized caller remains unsupported by the code generator.
+
 The native diagnostic discovers short loops that already took a backward edge.
 Register-only loops can leave through a forward, non-link, non-likely branch
 with its delay slot committed and its exact prefix retired. A loop with a
