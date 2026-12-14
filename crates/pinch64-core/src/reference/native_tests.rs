@@ -766,12 +766,12 @@ fn native_cache_misses_require_a_linear_cached_page() {
     let limit = std::num::NonZeroU32::new(12).unwrap();
     assert_eq!(
         machine
-            .cache_miss_prefix(0xffff_ffff_9fff_fff4, limit)
+            .cache_walk_limit(0xffff_ffff_9fff_fff4, limit, 4, false)
             .map(std::num::NonZeroU32::get),
         Some(3)
     );
     for start in [0xffff_ffff_a000_0000, 0xffff_ffff_8000_3002, 0x8000_3000] {
-        assert_eq!(machine.cache_miss_prefix(start, limit), None);
+        assert_eq!(machine.cache_walk_limit(start, limit, 4, false), None);
     }
     let cop0 = machine.cop0.as_ref().unwrap();
     for words in [
@@ -922,6 +922,165 @@ fn native_cache_miss_prefix_leaves_dirty_writeback_to_reference() {
 #[test]
 fn native_cache_miss_prefix_leaves_dirty_discard_to_reference() {
     check_native_cache_dirty_boundary(0xbd11_0000, &CACHE_PROBE_ORIGINAL, 0);
+}
+
+#[test]
+fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
+    const HIT: PhysicalAddress = PhysicalAddress(0x3030);
+    const SLOT: VirtualAddress = VirtualAddress(LOOP_PC.0 + 12);
+    const END: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+
+    for (operation, published, stall) in [
+        (0xbcd1_0000, 0x1032_5476, 0),  // HitInvalidateD
+        (0xbcd5_0000, 0x89ab_cdef, 10), // HitWritebackInvalidateD
+    ] {
+        let mut machine = boot_payload_at(
+            &[
+                0x3c02_8000, // lui v0, 0x8000
+                0x3442_2fc0, // ori v0, v0, 0x2fc0
+                0x2443_0080, // addiu v1, v0, 128 (exclusive end at 0x3040)
+                0x0040_3025, // or a2, v0, zero
+                0x3c0a_89ab, // lui t2, 0x89ab
+                0x354a_cdef, // ori t2, t2, 0xcdef
+                0xac4a_0070, // sw t2, 112(v0) (dirty the line at 0x3030)
+                0xac4a_0080, // sw t2, 128(v0) (just past the walk)
+                0x2442_0010, // loop: addiu v0, v0, 16
+                operation,   // cache operation, 0(a2)
+                0x1443_fffd, // bne v0, v1, loop
+                0x0040_3025, // or a2, v0, zero
+                0,
+            ],
+            VirtualAddress(LOOP_PC.0 - 32),
+        );
+        for (offset, byte) in CACHE_PROBE_ORIGINAL.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(HIT.0 + offset as u32), byte)
+                .unwrap();
+        }
+        assert_eq!(machine.run(budget(12)).retired, 12); // setup and the first backedge
+        let mut reference = copy(&machine);
+        let mut native = NativeCpu::default();
+        let start = machine.cpu.time.ticks();
+
+        // The first three generated iterations cover 0x2fd0 through 0x2ff0.
+        assert_eq!(
+            machine.try_native_loop(&budget(100), 0, edge, &mut native),
+            Some(12)
+        );
+        assert_eq!(reference.run(budget(12)).retired, 12);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, LOOP_PC);
+        assert_eq!(cpu.time.ticks(), start + 12);
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(cpu.register(2), Some(cached_address(0x3000).0));
+        assert_eq!(cpu.register(6), cpu.register(2));
+        assert_eq!(machine.state_digest(), reference.state_digest());
+
+        let mut mismatched = copy(&machine);
+        mismatched.device_deadline = mismatched.next_device_deadline();
+        mismatched.cpu.gpr[6] = cached_address(0x3020).0;
+        let before = mismatched.state_digest();
+        assert_eq!(
+            mismatched.try_native_loop(&budget(100), 0, edge, &mut native),
+            None
+        );
+        assert_eq!(mismatched.state_digest(), before);
+
+        // Permit only the two misses before the dirty hit for the
+        // discard walk. Writeback must stop there even with room left.
+        assert_eq!(machine.run(budget(4)), reference.run(budget(4)));
+        let limit = if stall == 0 { 8 } else { 100 };
+        assert_eq!(
+            machine.try_native_loop(&budget(limit), 0, edge, &mut native),
+            Some(8)
+        );
+        assert_eq!(reference.run(budget(8)).retired, 8);
+        let stats = native.stats();
+        assert_eq!((stats.entries, stats.iterations, stats.retired), (2, 5, 20));
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, LOOP_PC);
+        assert_eq!(cpu.time.ticks(), start + 24);
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(cpu.register(2), Some(cached_address(HIT.0).0));
+        assert_eq!(cpu.register(6), cpu.register(2));
+        assert_eq!(machine.observe_word(HIT), Some(0x1032_5476));
+        check_dirty_cache_bytes(&mut machine, HIT.0, &[0x89, 0xab, 0xcd, 0xef]);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+
+        if stall == 0 {
+            // With budget left, fall through on the first dirty hit
+            // or after both dirty lines and a final miss.
+            for (end, retired) in [(0x3040, 4), (0x3060, 12)] {
+                let mut discard = copy(&machine);
+                discard.cpu.gpr[3] = cached_address(end).0;
+                discard.device_deadline = discard.next_device_deadline();
+                let mut expected = copy(&reference);
+                expected.cpu.gpr[3] = cached_address(end).0;
+                assert_eq!(
+                    discard.try_native_loop(&budget(100), 0, edge, &mut native),
+                    Some(retired)
+                );
+                assert_eq!(expected.run(budget(retired)).retired, retired);
+                assert_eq!(discard.observe_cpu().pc, END);
+                assert_eq!(discard.observe_word(HIT), Some(published));
+                let cache = discard.dcache.as_ref().unwrap();
+                for address in [HIT, PhysicalAddress(0x3040)] {
+                    assert_eq!(
+                        cache.hit(cached_address(address.0), address).is_some(),
+                        address.0 >= end
+                    );
+                }
+                assert_eq!(discard.state_digest(), expected.state_digest());
+            }
+        }
+
+        assert_eq!(
+            machine.run_native(budget(2), &mut native),
+            reference.run(budget(2))
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, edge.branch_pc);
+        assert_eq!(cpu.time.ticks(), start + 26);
+        assert_eq!(cpu.register(2), Some(cached_address(0x3040).0));
+        assert_eq!(cpu.register(6), Some(cached_address(HIT.0).0));
+        assert_eq!(machine.cpu_stall.unwrap().pending, stall);
+        assert_eq!(machine.observe_word(HIT), Some(published));
+        assert!(
+            machine
+                .dcache
+                .as_mut()
+                .unwrap()
+                .hit_mut(cached_address(HIT.0), HIT)
+                .is_none()
+        );
+        assert_eq!(machine.state_digest(), reference.state_digest());
+
+        let step = budget(1);
+        assert_eq!(machine.run_native(step, &mut native), reference.run(step));
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, SLOT);
+        assert_eq!(cpu.register(6), Some(cached_address(HIT.0).0));
+        assert_eq!(
+            cpu.delay_slot,
+            Some(DelaySlot {
+                branch_pc: edge.branch_pc,
+                resume_pc: END,
+            })
+        );
+        assert_eq!(machine.state_digest(), reference.state_digest());
+
+        assert_eq!(machine.run_native(step, &mut native), reference.run(step));
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, END);
+        assert_eq!(cpu.delay_slot, None);
+        assert_eq!(cpu.time.ticks(), start + 28 + u64::from(stall));
+        assert_eq!(cpu.register(6), Some(cached_address(0x3040).0));
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
 }
 
 #[test]
