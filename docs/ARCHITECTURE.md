@@ -1924,7 +1924,7 @@ dependencies, load hazards, condition forwarding or faulting consumers.
 
 On cartridge, integer overflow, taken trap instructions, misaligned loads
 and load TLB misses deliver synchronously without retiring. The first
-handler instruction waits five clocks. The pinned [JustFire cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L922-L1307)
+handler instruction waits five clocks. The pinned [JustFire cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L928-L1307)
 report six, including one clock from the harness as detailed below.
 The aligned loads at virtual address zero exercise translation with an
 empty TLB here. Count alone cannot distinguish a miss from an invalid
@@ -1935,7 +1935,7 @@ do not establish a separate cold-fetch cost on faults.
 
 SYSCALL, BREAK and reserved primary opcodes 0x1c–0x1f wait four clocks.
 This extends the [0x1c measurement](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L1309-L1317)
-to its reserved block only. The [BREAK and SYSCALL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L882-L920)
+to its reserved block only. The [BREAK and SYSCALL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L892-L927)
 isolate entry from a full return. The latter still lacks one clock over
 the entire handler and return path, with no isolated cost for ERET.
 
