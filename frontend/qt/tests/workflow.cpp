@@ -3311,9 +3311,19 @@ void Workflow::createControllerCards()
     auto *feedback = item(window, "setupMessage");
     QVERIFY(open && setup && importCard && create && importSave && feedback);
     QTRY_VERIFY(visibleFocus(open));
+    // A held Return must not open the picker or activate a new focus target.
+    QTest::keyPress(window, Qt::Key_Return);
     QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(visibleFocus(setup));
-    QTest::keyClick(window, Qt::Key_Space);
+    QTest::keyRelease(window, Qt::Key_Return);
+    QVERIFY(!importCard->isVisible());
+    QTest::keyPress(window, Qt::Key_Enter, Qt::KeypadModifier);
+    for (auto type : {QEvent::KeyRelease, QEvent::KeyPress}) {
+        QKeyEvent repeat(type, Qt::Key_Enter, Qt::KeypadModifier, {}, true);
+        QGuiApplication::sendEvent(window, &repeat);
+        QVERIFY(!importCard->isVisible());
+    }
+    QTest::keyRelease(window, Qt::Key_Enter, Qt::KeypadModifier);
     QTRY_VERIFY(importCard->isVisible());
     for (int tabs = 0; tabs < 20 && !importCard->hasActiveFocus(); ++tabs)
         QTest::keyClick(window, Qt::Key_Tab);
@@ -3431,9 +3441,12 @@ void Workflow::createControllerCards()
     auto *cancel = item(window, "cancelRecoveryButton");
     auto *replace = item(window, "replaceRecoveryButton");
     QVERIFY(restore && restorePicker && confirm && cancel && replace);
-    const auto choosePrevious = [&] {
+    const auto choosePrevious = [&](bool keyboard) {
         QVERIFY(restorePicker->setProperty("selectedFile", QUrl::fromLocalFile(retained)));
-        press(restore);
+        if (keyboard)
+            QTest::keyClick(window, Qt::Key_Return);
+        else
+            press(restore);
         QTRY_VERIFY(pickerReady(window, restorePicker));
         QVERIFY(QMetaObject::invokeMethod(restorePicker, "accept"));
         QTRY_VERIFY(!restorePicker->property("visible").toBool());
@@ -3449,7 +3462,7 @@ void Workflow::createControllerCards()
         for (auto *button : {cancel, replace})
             QTRY_VERIFY(window->contentItem()->boundingRect().contains(button->mapRectToScene(button->boundingRect())));
     };
-    choosePrevious();
+    choosePrevious(false);
     auto *details = item(window, "recoveryDetails");
     auto *to = item(window, "recoveryConfirmationDestination");
     QVERIFY(details && to);
@@ -3469,7 +3482,7 @@ void Workflow::createControllerCards()
     QCOMPARE(occupied.readAll(), current);
     occupied.close();
 
-    choosePrevious();
+    choosePrevious(true);
     QTRY_VERIFY(replace->isEnabled());
     player.controllerCommand(PlayerModel::NextControl);
     QTRY_VERIFY(visibleFocus(replace));
