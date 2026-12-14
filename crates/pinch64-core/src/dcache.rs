@@ -99,6 +99,13 @@ impl Default for DataCache {
 }
 
 impl DataCache {
+    // Keep the temporary cache array out of the stack frame of every load and store.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn allocate() -> Box<Self> {
+        Box::default()
+    }
+
     fn index(address: VirtualAddress) -> usize {
         (address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
     }
