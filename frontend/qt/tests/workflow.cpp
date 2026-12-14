@@ -289,10 +289,12 @@ void Workflow::compactArchiveChoice()
     QVERIFY(row);
     auto *label = row->property("contentItem").value<QQuickItem *>();
     QVERIFY(label);
+    // Navigation includes the delegate padding, even when the last line just fits.
+    const auto rowRect = [&] { return row->mapRectToItem(games, row->boundingRect()); };
     const auto nameRect = [&] { return label->mapRectToItem(games, label->boundingRect()); };
     QTRY_VERIFY(nameRect().top() >= -0.5);
     QTRY_VERIFY(nameRect().bottom() > games->height());
-    for (int i = 0; i < 20 && nameRect().bottom() > games->height(); ++i) {
+    for (int i = 0; i < 20 && rowRect().bottom() > games->height() + 0.5; ++i) {
         const auto before = nameRect().bottom();
         QVERIFY(QMetaObject::invokeMethod(dialog, "controllerCommand", Q_ARG(QVariant, int(PlayerModel::NextControl))));
         QCOMPARE(games->property("currentIndex").toInt(), 3);
@@ -305,7 +307,7 @@ void Workflow::compactArchiveChoice()
     QTRY_COMPARE(games->property("currentIndex").toInt(), 3);
     QCOMPARE(games->property("currentItem").value<QQuickItem *>(), row);
     QTRY_VERIFY(nameRect().bottom() <= games->height());
-    for (int i = 0; i < 20 && nameRect().top() < -0.5; ++i) {
+    for (int i = 0; i < 20 && rowRect().top() < -0.5; ++i) {
         const auto before = nameRect().top();
         QTest::keyClick(window, Qt::Key_Up);
         QCOMPARE(games->property("currentIndex").toInt(), 3);
