@@ -11,7 +11,7 @@ pub(crate) struct SpLocalMemory {
     banks: Box<[u8; 2 * BANK_BYTES]>,
     /// Host bookkeeping for compiled RSP blocks; not guest state.
     #[cfg(feature = "native-rsp")]
-    #[serde(skip)]
+    #[serde(skip, default = "ImemGeneration::fresh")]
     imem: ImemGeneration,
 }
 
@@ -22,8 +22,8 @@ pub(crate) struct SpLocalMemory {
 pub(crate) struct ImemGeneration(u64);
 
 #[cfg(feature = "native-rsp")]
-impl Default for ImemGeneration {
-    fn default() -> Self {
+impl ImemGeneration {
+    fn fresh() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
@@ -53,7 +53,7 @@ impl Default for SpLocalMemory {
         Self {
             banks: Box::new([0; 2 * BANK_BYTES]),
             #[cfg(feature = "native-rsp")]
-            imem: ImemGeneration::default(),
+            imem: ImemGeneration::fresh(),
         }
     }
 }
@@ -122,6 +122,7 @@ impl SpLocalMemory {
 
     pub(crate) fn dma_beat(&mut self, address: u16) -> &mut [u8] {
         let offset = usize::from(address);
+        debug_assert!(offset.is_multiple_of(8), "an aligned SP DMA beat");
         self.touch(offset);
         &mut self.banks[offset..offset + 8]
     }
@@ -132,11 +133,12 @@ impl SpLocalMemory {
         self.imem
     }
 
-    /// Record a possible change at this bank offset.
+    /// Record a possible change at this bank offset. Callers' accesses stay
+    /// aligned within one bank, so the start offset names the bank.
     fn touch(&mut self, offset: usize) {
         #[cfg(feature = "native-rsp")]
         if offset >= BANK_BYTES {
-            self.imem = ImemGeneration::default();
+            self.imem = ImemGeneration::fresh();
         }
         #[cfg(not(feature = "native-rsp"))]
         let _ = offset;

@@ -140,7 +140,8 @@ enables it with `PINCH64_NATIVE_RSP=1`.
   IMEM words it covers and the words that stopped it, so microcode swaps keep
   the blocks of each program. A block runs only while IMEM still holds those
   words. Every IMEM write, IMEM DMA beat and restore gives SP memory a new
-  generation, so an entry compares its words again only after IMEM changed.
+  generation, so an entry compares its words again only after IMEM may have
+  changed.
   Pipeline variants share code, compiled the first time a block fits
   in a window. Past a fixed bound the cache drops all code. Each generated
   segment borrows the register file and DMEM for one synchronous call.

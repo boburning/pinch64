@@ -460,3 +460,24 @@ fn vector_words_inside_a_block_feed_native_segments_and_fill_a_slot() {
     // LQV, VMUDH, MFC2 and SQV ran inside the one block, from PC 0.
     assert_eq!((stats.runs, stats.interpreted), (1, 4), "{stats:?}");
 }
+
+#[test]
+fn a_restored_imem_runs_its_own_block() {
+    let mut rsp = Rsp::default();
+    for (index, word) in [0x2401_0001, 0x2402_0002, BREAK].into_iter().enumerate() {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word)); // addiu r1, 1; addiu r2, 2
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let saved = rsp.clone();
+    // Run the block of a replaced word, then restore the saved IMEM.
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x2401_0007));
+    let mut blocks = enabled();
+    assert_eq!(rsp.try_block(&mut blocks, 100), Some(2));
+    assert_eq!(rsp.registers[1], 7);
+    rsp.clone_from(&saved);
+    assert_eq!(rsp.try_block(&mut blocks, 100), Some(2));
+    assert_eq!(rsp.registers[1..3], [1, 2]);
+    assert_eq!(blocks.stats().builds, 2);
+}
