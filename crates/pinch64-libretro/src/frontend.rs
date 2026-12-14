@@ -567,6 +567,12 @@ fn check_auto_state_card(
     digest: [u8; 32],
     card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
 ) -> Result<(), StateRefusal> {
+    if host::AutoPak::risks_format_on_restore(digest, card) {
+        return Err(StateRefusal {
+            detail: "Auto blocked a state with an unverified Controller Pak ID or no usable allocation table".into(),
+            notice: c"State not loaded. The game could format this Controller Pak. Back up your save before choosing memory and resetting.",
+        });
+    }
     if host::AutoPak::has_save_note_collision(digest, card) {
         return Err(StateRefusal {
             detail: "Auto blocked a state whose Controller Pak contains a conflicting FREEDOOM note".into(),
@@ -3154,6 +3160,11 @@ mod tests {
         card[0x318] = 0x31;
         assert!(check_auto_state_card(sha256, &card).is_err());
         assert!(warning(&card).contains("format"));
+        card[0x318] = 0;
+        card[0x201] ^= 1;
+        assert!(check_auto_state_card([0; 32], &card).is_ok());
+        let refusal = check_auto_state_card(sha256, &card).unwrap_err();
+        assert!(refusal.notice.to_str().unwrap().contains("format"));
     }
 
     #[test]

@@ -111,9 +111,13 @@ Reported runahead, rollback and managed loads do not request this warning.
 
 If Auto mounted the Controller Pak for Free64Doom v0.23, a state made
 with a manually inserted card can bring in a conflicting FREEDOOM note.
-Pinch64 refuses that state even with save protection disabled. It checks
-note names and codes without requiring a finished card format in the middle
-of a save. A successful live Pak swap is manual. To override Auto at boot,
+Pinch64 refuses that state even with save protection disabled. It also
+refuses a state with an unverified card ID or two bad allocation table
+checksums because the game could format the card on startup. A state
+captured during a save can still load while the game updates one table
+and the other remains valid.
+
+A successful live Pak swap is manual. To override Auto at boot,
 back up the save file and state, choose **memory** and reset before loading.
 The next game save may replace the other note.
 
