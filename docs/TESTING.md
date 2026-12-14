@@ -357,6 +357,15 @@ later guest time. A polling loop can overshoot a Count target by
 up to one iteration. Compare its actual sample times when investigating
 the CPU-to-RDP ratio in nemu64-test.
 
+For instruction fetch timing run
+`cargo test --locked -p pinch64-core --lib -- demand instruction_index_invalidate explicit_instruction_cache_fill`.
+Check both opening Count phases and all eight target words against
+the [warm and cold call windows](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L440-L477).
+Keep the return delay slot resident even when it crosses a line.
+Check a sequential miss with an owed branch slot across restore and
+compare 511-index sweeps including and excluding the executing line.
+Keep explicit Fill I as a separate slope control.
+
 For clean data refills run
 `cargo test --locked -p pinch64-core --features native-cpu --lib -- refill native_stores_displace`.
 Compare the warm and cold 128-line totals against the [console bounds](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/access-state-data.json#L368-L533).

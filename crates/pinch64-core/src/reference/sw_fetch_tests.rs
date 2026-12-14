@@ -80,7 +80,7 @@ fn cartridge_uncached_sw_intersects_the_sequential_fetch_window() {
         );
         assert_eq!(
             machine.cpu_stall.unwrap().pending,
-            if overlap { 48 } else { 0 }
+            if overlap { 44 } else { 0 }
         );
         assert_eq!(machine.run(request(9, 3)), reached((8 - store) as u64));
         assert_eq!(
@@ -91,7 +91,7 @@ fn cartridge_uncached_sw_intersects_the_sequential_fetch_window() {
         assert_eq!(machine.cached_kernel_instruction(pc(8)), Some(cached));
         assert_eq!(
             machine.cpu_stall.unwrap().pending,
-            if overlap { 0 } else { 48 }
+            if overlap { 0 } else { 44 }
         );
     }
 }

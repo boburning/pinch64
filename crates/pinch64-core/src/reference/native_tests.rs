@@ -425,7 +425,7 @@ fn native_halfword_fill_uses_free_slots_and_annuls_the_final_store() {
     assert_eq!(cpu.pc, LOOP_PC);
     assert_eq!(cpu.delay_slot, None);
     assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3002));
-    assert_eq!(cpu.time.ticks(), start + 48 + 9); // cold I-cache line
+    assert_eq!(cpu.time.ticks(), start + 44 + 9); // cold I-cache line
     assert_eq!(machine.cpu_stall.unwrap().pending, 0);
     check_halfword_fill(
         &machine,
@@ -449,7 +449,7 @@ fn native_halfword_fill_uses_free_slots_and_annuls_the_final_store() {
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3006));
     assert_eq!(cpu.delay_slot, None);
-    assert_eq!(cpu.time.ticks(), start + 48 + 14);
+    assert_eq!(cpu.time.ticks(), start + 44 + 14);
     assert_eq!(machine.cpu_stall.unwrap().pending, 1); // annulled store
     assert_eq!(native.stats().halfword_writes, 2);
     assert_eq!(native.stats().retired, 8);

@@ -130,9 +130,9 @@ pub(crate) const PIF_RAM_LOAD: u32 = 2_000 - 1;
 /// Accu64 #1528: each additional explicit Fill I costs 22 Count
 /// over the NOP loop. The fixed burst overhead remains unmodeled.
 pub(crate) const EXPLICIT_INSTRUCTION_FILL: u32 = 44;
-/// One instruction-cache line fill on a fetch miss (CEN64
-/// `ICACHE_ACCESS_DELAY`, 50 - 2).
-pub(crate) const INSTRUCTION_LINE_FILL: u32 = 48;
+/// Accu64 ID 39: branching into a cold line adds about 22 Count
+/// at every word offset. #1524 finds the same cost on self-invalidation.
+pub(crate) const INSTRUCTION_LINE_FILL: u32 = 44;
 /// Accu64 #1524 measures 2,300 Count for a warm four-instruction
 /// loop over 511 other indices. (2 * 2,300 - 1) / 511 = 9 clocks
 /// per lap, including the four issue clocks.
