@@ -55,6 +55,32 @@ ApplicationWindow {
                                                          player.sessionPorts, player.sessionPaks])
     onSetupValuesChanged: setupFeedback = ""
 
+    // Activate on release, like Space. Opening a picker on press could
+    // send held-key repeats to its default action.
+    component HomeButton: PlayerButton {
+        id: actionButton
+        property int heldEnter: 0
+        down: pressed || heldEnter !== 0
+        onActiveFocusChanged: if (!activeFocus) heldEnter = 0
+        onEnabledChanged: if (!enabled) heldEnter = 0
+        Keys.onPressed: event => {
+            if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+                return
+            event.accepted = true
+            if (!event.isAutoRepeat && (event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier))
+                actionButton.heldEnter = event.key
+        }
+        Keys.onReleased: event => {
+            if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+                return
+            event.accepted = true
+            if (!event.isAutoRepeat && actionButton.heldEnter === event.key) {
+                actionButton.heldEnter = 0
+                actionButton.click()
+            }
+        }
+    }
+
     component SetupToggle: Basic.CheckBox {
         id: toggle
         Layout.fillWidth: true
@@ -1229,7 +1255,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.space
                             spacing: Theme.space
-                            PlayerButton {
+                            HomeButton {
                                 id: openButton
                                 objectName: "openGameButton"
                                 primary: true
@@ -1240,14 +1266,14 @@ ApplicationWindow {
                                 enabled: window.canOpen
                                 onClicked: gamePicker.choose(false)
                             }
-                            PlayerButton {
+                            HomeButton {
                                 id: gameSetupButton
                                 objectName: "gameSetupButton"
                                 text: window.gameSetupOpen ? qsTr("Hide game setup") : qsTr("Game setup")
                                 enabled: window.canOpen
                                 onClicked: window.gameSetupOpen = !window.gameSetupOpen
                             }
-                            PlayerButton {
+                            HomeButton {
                                 visible: player.pending === PlayerModel.Opening
                                 text: qsTr("Cancel")
                                 onClicked: player.cancelOpen()
@@ -1277,7 +1303,7 @@ ApplicationWindow {
                                     Accessible.announce(player.problem, Accessible.Polite)
                             }
                         }
-                        PlayerButton {
+                        HomeButton {
                             id: homeDiagnosticButton
                             objectName: "homeDiagnosticButton"
                             text: qsTr("Diagnostics…")
@@ -1360,14 +1386,14 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.topMargin: Theme.space
                                 spacing: Theme.space
-                                PlayerButton {
+                                HomeButton {
                                     id: saveSetupButton
                                     objectName: "saveSetupButton"
                                     text: qsTr("Save as defaults")
                                     enabled: window.canOpen && !window.player.setupWarning
                                     onClicked: window.setupFeedback = window.player.saveSetup()
                                 }
-                                PlayerButton {
+                                HomeButton {
                                     id: resetSetupButton
                                     objectName: "resetSetupButton"
                                     text: qsTr("Use built-in setup")
@@ -1377,7 +1403,7 @@ ApplicationWindow {
                                         window.setupFeedback = qsTr("Using built-in setup in this window.")
                                     }
                                 }
-                                PlayerButton {
+                                HomeButton {
                                     id: clearControllerOverridesButton
                                     objectName: "clearControllerOverridesButton"
                                     text: qsTr("Clear port overrides")
@@ -1387,7 +1413,7 @@ ApplicationWindow {
                                         ? qsTr("Controller overrides cleared. Saved game settings apply on next launch.")
                                         : qsTr("Return to Home and try again.")
                                 }
-                                PlayerButton {
+                                HomeButton {
                                     id: importCardButton
                                     objectName: "importCardButton"
                                     text: qsTr("Import card…")
@@ -1397,7 +1423,7 @@ ApplicationWindow {
                                         cardPicker.open()
                                     }
                                 }
-                                PlayerButton {
+                                HomeButton {
                                     id: createCardButton
                                     objectName: "createCardButton"
                                     text: qsTr("Create card")
@@ -1405,7 +1431,7 @@ ApplicationWindow {
                                     enabled: window.canOpen
                                     onClicked: window.setupFeedback = window.player.createCard()
                                 }
-                                PlayerButton {
+                                HomeButton {
                                     id: importSaveButton
                                     objectName: "importSaveButton"
                                     text: qsTr("Import cartridge save…")
@@ -1430,7 +1456,7 @@ ApplicationWindow {
                                         Qt.callLater(window.revealScrollItem, homeView, setupMessage)
                                     }
                                 }
-                                PlayerButton {
+                                HomeButton {
                                     id: restoreCardButton
                                     objectName: "restoreCardButton"
                                     text: qsTr("Restore previous card…")
@@ -1441,7 +1467,7 @@ ApplicationWindow {
                                         restoreCardPicker.open()
                                     }
                                 }
-                                PlayerButton {
+                                HomeButton {
                                     id: openPausedButton
                                     objectName: "openPausedButton"
                                     text: qsTr("Open paused…")
@@ -1457,7 +1483,7 @@ ApplicationWindow {
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
-                            PlayerButton {
+                            HomeButton {
                                 id: openBufferedButton
                                 objectName: "openBufferedButton"
                                 text: qsTr("Open buffered…")
