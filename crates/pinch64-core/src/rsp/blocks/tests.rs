@@ -193,7 +193,7 @@ fn compare(seed: u64, blocks: &mut Blocks) {
             random.below(60)
         };
         let time = GuestTime::from_ticks(now);
-        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut disabled());
+        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::interpreter());
         let result = candidate.run_local_clocks(time, limit, blocks);
         assert_eq!(result, expected, "seed {seed}, window {window}");
         assert_eq!(
@@ -216,12 +216,6 @@ fn compare(seed: u64, blocks: &mut Blocks) {
 fn enabled() -> Blocks {
     let mut blocks = Blocks::default();
     blocks.set_enabled(true);
-    blocks
-}
-
-fn disabled() -> Blocks {
-    let mut blocks = Blocks::default();
-    blocks.set_enabled(false);
     blocks
 }
 
@@ -281,7 +275,7 @@ fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
     for limit in [8, 9] {
         let mut raw = raw.clone();
         let mut candidate = candidate.clone();
-        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut disabled());
+        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::interpreter());
         assert_eq!(
             candidate.run_local_clocks(time, limit, &mut blocks),
             expected
@@ -289,7 +283,7 @@ fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
         assert_eq!(digest(&candidate), digest(&raw));
     }
     assert_eq!(blocks.stats().runs, 1);
-    let expected = raw.run_local_clocks_mode::<false>(time, 20, &mut disabled());
+    let expected = raw.run_local_clocks_mode::<false>(time, 20, &mut Blocks::interpreter());
     assert_eq!(candidate.run_local_clocks(time, 20, &mut blocks), expected);
     assert_eq!(digest(&candidate), digest(&raw));
     assert_eq!(candidate.pc, 28);
@@ -320,4 +314,36 @@ fn the_cache_discards_every_block_at_its_bound() {
     }
     assert_eq!(builds as usize, MAX_ENTRIES + 1);
     assert_eq!(blocks.count, 1);
+}
+
+#[test]
+fn entry_pipelines_share_code_compiled_on_first_fit() {
+    let mut rsp = Rsp::default();
+    for (index, word) in [0x0021_1021, 0x2403_0005, 0x2404_0006, BREAK]
+        .into_iter()
+        .enumerate()
+    {
+        let address = PhysicalAddress(0x0400_1004 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    // After the load at PC 0, the addu at PC 4 waits two clocks for r1.
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x8c01_0000));
+    let mut idle = rsp.clone();
+    idle.pc = 4;
+    let mut waiting = rsp.clone();
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+    assert_eq!(waiting.pc, 4);
+    assert_ne!(waiting.pipeline, idle.pipeline);
+
+    let mut blocks = enabled();
+    // Too short a window builds the entry without compiling it.
+    assert_eq!(idle.try_block(&mut blocks, 2), None);
+    assert_eq!(blocks.stats().compiled, 0);
+    let idle_clocks = idle.try_block(&mut blocks, 100).expect("fits");
+    let waiting_clocks = waiting.try_block(&mut blocks, 100).expect("fits");
+    assert_eq!((idle_clocks, waiting_clocks), (3, 5));
+    let stats = blocks.stats();
+    assert_eq!((stats.builds, stats.compiled, stats.runs), (2, 1, 2));
 }

@@ -26,8 +26,8 @@ const MAX_WORDS: usize = 48;
 /// Shorter runs stay in the interpreter, where a call would cost more.
 /// Every block takes at least this many clocks.
 const MIN_WORDS: usize = 2;
-/// Discard every entry and all code past this many entries, to bound host
-/// memory.
+/// Before each build, discard every entry and all code once entries plus
+/// compiled code reach this many, to bound host memory.
 const MAX_ENTRIES: usize = 4096;
 
 /// Host counters, not guest state.
@@ -117,6 +117,15 @@ impl Blocks {
         self.enabled = enabled;
         if !enabled {
             self.clear();
+        }
+    }
+
+    /// No blocks: the single-issue interpreter, as a test reference.
+    #[cfg(test)]
+    pub(crate) fn interpreter() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
         }
     }
 

@@ -133,12 +133,12 @@ enables it with `PINCH64_NATIVE_RSP=1`.
   gives its exact clock count and its exit pipeline for each branch outcome.
   A block runs only when all its clocks fit in the window. Otherwise the
   interpreter clocks the words one at a time.
-- **Code lifetime.** The cache keys a block by entry PC, entry pipeline and
-  the IMEM words it covers, so microcode swaps keep the blocks of each
-  program. Pipeline variants share code, compiled the first time a block
-  fits in a window. A block runs only while IMEM still holds its words. Past a fixed
-  bound the cache drops all code. Generated code borrows the register file and
-  DMEM for one synchronous call.
+- **Code lifetime.** The cache keys a block by entry PC, entry pipeline, the
+  IMEM words it covers and the words that stopped it, so microcode swaps keep
+  the blocks of each program. A block runs only while IMEM still holds those
+  words. Pipeline variants share code, compiled the first time a block fits
+  in a window. Past a fixed bound the cache drops all code. Generated code
+  borrows the register file and DMEM for one synchronous call.
 - **Evidence.** A differential test runs generated scalar microcode through
   local windows of random phase and length. After every window it compares
   the hashed RSP state with the interpreter. Adoption as a default needs a

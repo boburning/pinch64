@@ -54,7 +54,7 @@ fn compare(
 ) {
     let now = GuestTime::from_ticks(start);
     assert_eq!(
-        raw.run_local_clocks_mode::<false>(now, limit, &mut Default::default()),
+        raw.run_local_clocks_mode::<false>(now, limit, &mut crate::rsp::Blocks::interpreter()),
         expected
     );
     assert_eq!(
@@ -82,7 +82,11 @@ fn local_vector_run_admits_three_live_words() {
     assert_eq!((next, step, candidate.pc), (6, 2, 12));
     assert_eq!(lanes(&candidate, 4), [42, 0xffff_ff88]);
     assert_eq!(
-        raw.run_local_clocks_mode::<false>(GuestTime::from_ticks(30), 5, &mut Default::default()),
+        raw.run_local_clocks_mode::<false>(
+            GuestTime::from_ticks(30),
+            5,
+            &mut crate::rsp::Blocks::interpreter()
+        ),
         (5, None)
     );
     assert_eq!(digest(&raw), digest(&candidate));

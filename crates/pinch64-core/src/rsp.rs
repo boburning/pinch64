@@ -18,6 +18,13 @@ pub(crate) use blocks::Blocks;
 #[derive(Default)]
 pub(crate) struct Blocks;
 
+#[cfg(all(test, not(feature = "native-rsp")))]
+impl Blocks {
+    pub(crate) fn interpreter() -> Self {
+        Self
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RspExit {
     Halted,
