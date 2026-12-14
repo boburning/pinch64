@@ -1982,11 +1982,28 @@ Applying the load rule to MFC0 Count followed by BEQ moves the
 out of phase under this clock model. Its 50-Count case needs 16 loop
 iterations. The physical pipeline edge remains unqualified.
 
-Generated loops reserve the longest path before entry. Count only the
-load delays on the path that executes, including any prefix before a
-side exit. For a load in the backedge slot, charge elapsed delays between
-iterations. On exit, inspect the actual successor again and leave any
-last delay pending for ordinary execution.
+A cached store holds the data cache for one PClock in writeback
+([NEC §4.6.7](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=111)).
+When the next instruction accesses the data cache, add that clock
+after the store, including after any fill. The [cached word pairs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L191-L218)
+cost 160–161 Count for 64 adjacent SW to LW or SW to SW groups
+and 128–129 with an intervening NOP. The delay holds across distinct
+lines. The [byte-store pairs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L357-L385)
+show it on hits and after clean allocation.
+
+Apply the same resident kernel instruction limit as for load interlocks.
+Check the successor's alignment and cached translation with the registers
+after the store. A failed conditional store makes no data access.
+An uncached transfer uses its existing service. CACHE operations and
+unavailable instruction lines add no such wait. Extending the port
+delay to other widths, merges, linked transfers and COP1 is inferred.
+Fault timing and overlap with an instruction miss remain unqualified.
+
+Generated loops reserve the longest path before entry. Count the
+access delays on the path that executes, including any prefix before a
+side exit. For a load or cached store in the backedge slot, charge
+elapsed delays between iterations. On exit, inspect the actual
+successor again and leave any last delay pending for ordinary execution.
 
 For cold cartridge execution, integer multiplication and division stall
 the whole pipeline. [NEC Table 3-12](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=76)

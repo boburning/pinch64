@@ -20,7 +20,9 @@ const BACKEDGE: DelaySlot = DelaySlot {
 };
 
 fn boot_indexed_stream(warm_middle_lookup: bool) -> Machine {
-    boot_with_advance(warm_middle_lookup, 0x2484_0280) // addiu a0, a0, 640
+    let mut machine = boot_with_advance(warm_middle_lookup, 0x2484_0280); // addiu a0, a0, 640
+    super::finish_store_wait(&mut machine, 1);
+    machine
 }
 
 fn boot_with_advance(warm_middle_lookup: bool, advance: u32) -> Machine {
@@ -443,6 +445,8 @@ fn native_indexed_stream_declines_an_advance_that_changes_the_lookup() {
         0x2447_0001, // addiu a3, v0, 1 consumes the byte before LW
     ] {
         let mut machine = boot_with_advance(true, advance);
+        // Without the pointer advance SH misses 640 bytes before the warmed line.
+        super::finish_store_wait(&mut machine, 44 + 1);
         let before = machine.state_digest();
         let mut native = NativeCpu::default();
         assert_eq!(

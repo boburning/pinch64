@@ -1493,16 +1493,53 @@ impl Machine {
     }
 
     /// The instruction after a delay slot is at the branch's resume PC.
+    fn successor_pc(&self) -> VirtualAddress {
+        self.cpu.delay_slot.map_or_else(
+            || VirtualAddress(self.cpu.pc.0.wrapping_add(4)),
+            |slot| slot.resume_pc,
+        )
+    }
+
     fn interlocked_consumer(&self, source: cpu_stall::GprRead, gpr: usize) -> Option<u32> {
         if self.cpu_stall.is_none() || gpr == 0 {
             return None;
         }
-        let pc = self.cpu.delay_slot.map_or_else(
-            || VirtualAddress(self.cpu.pc.0.wrapping_add(4)),
-            |slot| slot.resume_pc,
-        );
-        self.cached_kernel_instruction(pc)
+        self.cached_kernel_instruction(self.successor_pc())
             .filter(|&word| source.interlocks(word, gpr))
+    }
+
+    /// Look only through a resident instruction and a successful cached
+    /// translation. No data access, exception delivery or TLB side effects.
+    fn store_interlock(&self, pc: VirtualAddress) -> u32 {
+        let Some(word) = self.cached_kernel_instruction(pc) else {
+            return 0;
+        };
+        let opcode = word >> 26;
+        let Some((access, alignment)) = cpu_stall::data_transfer(opcode) else {
+            return 0;
+        };
+        let cop0 = self.cop0.as_ref().expect("kernel instruction");
+        if (Cop1MemoryOp::decode(opcode).is_some() && !cop0.cop1_usable())
+            || (matches!(opcode, 0x38 | 0x3c) && !cop0.ll_bit)
+        {
+            return 0;
+        }
+        let base = self.cpu.gpr[(word as usize >> 21) & 31];
+        let address = VirtualAddress(base.wrapping_add_signed(i64::from(word as i16)));
+        if address.0.is_multiple_of(alignment)
+            && Self::cached_kernel_physical(cop0, address, access)
+                .is_some_and(|physical| !cop0.watch_matches(physical, access))
+        {
+            cpu_stall::DATA_CACHE_BUSY
+        } else {
+            0
+        }
+    }
+
+    fn charge_store_interlock(&mut self) {
+        if self.cpu_stall.is_some() {
+            self.stall_accrued += self.store_interlock(self.successor_pc());
+        }
     }
 
     fn charge_load_interlock(&mut self, gpr: usize) {
@@ -2976,7 +3013,7 @@ impl Machine {
                 },
             );
         } else {
-            self.write_ram_bytes(address, mapped, &bytes[lanes])?;
+            self.store_unconditional(address, mapped, &bytes[lanes])?;
         }
         Ok(InstructionFlow::Sequential)
     }
@@ -3244,7 +3281,7 @@ impl Machine {
         value: u64,
     ) -> Result<(), ExecutionExit> {
         if mapped.cached || !self.mi_repeat_active() || self.mi_upper_active() {
-            return self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
+            return self.store_unconditional(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
         }
         self.charge_stall(cpu_stall::UNCACHED_ACCESS);
         self.publish_before_any()?;
@@ -3276,6 +3313,21 @@ impl Machine {
                 access: Access::Store,
             })
         }
+    }
+
+    #[inline(always)]
+    fn store_unconditional(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        bytes: &[u8],
+    ) -> Result<(), ExecutionExit> {
+        let cached = mapped.cached;
+        self.write_ram_bytes(address, mapped, bytes)?;
+        if cached {
+            self.charge_store_interlock();
+        }
+        Ok(())
     }
 
     #[inline(always)]
@@ -3375,9 +3427,16 @@ impl Machine {
                     .expect("linked instruction requires COP0")
                     .ll_bit;
                 if linked {
+                    let cached = mapped.cached;
                     self.write_ram_bytes(address, mapped, &target.to_be_bytes()[8 - width..])?;
+                    // The successor can address memory through the result.
+                    self.write_register(register, 1);
+                    if cached {
+                        self.charge_store_interlock();
+                    }
+                    return Ok(InstructionFlow::Sequential);
                 }
-                u64::from(linked)
+                0
             }
         };
         self.write_register(register, value);

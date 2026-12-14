@@ -411,6 +411,7 @@ mod tests {
     mod refill;
     mod sp_clocks;
     mod store_buffer;
+    mod store_busy;
     mod vi_handoff;
 
     const BOOT_JOYBUS_EXCHANGE: [u32; 21] = [
@@ -1909,7 +1910,8 @@ mod tests {
         assert_eq!(machine.state_digest(), ir.state_digest());
         machine.restore(&saved);
         assert_eq!(run_probe(&mut machine, 4).retired, 4);
-        assert_eq!(machine.cpu.time.ticks(), first + 49);
+        // After the second LW, wait for its use, the store port and BEQL's input.
+        assert_eq!(machine.cpu.time.ticks(), first + 43 + 4 + 3);
         assert_eq!(machine.cpu.gpr[12], 0x0102_0304);
         assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 36));
         let report = ir.run_integer_ir(RunRequest {
@@ -2072,7 +2074,7 @@ mod tests {
                     0,           // warm the instruction line
                     0x8d00_0000, // lw zero, 0(t0)
                     0x8d00_0004, // same-line hit
-                    0xad00_0010, // store miss
+                    0xad00_0010, // store miss, then one clock for the adjacent load
                     0x8d00_2010, // dirty replacement
                 ],
             );
@@ -2084,7 +2086,7 @@ mod tests {
             vi.write(9, horizontal);
             vi.write(10, 0x0000_01e0);
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
-            for delay in [load, 0, 44, 88] {
+            for delay in [load, 0, 44 + 1, 88] {
                 assert_eq!(run_probe(&mut machine, 1).retired, 1);
                 assert_eq!(pending_stall(&machine), delay);
             }
@@ -2234,7 +2236,7 @@ mod tests {
         // Accu64 #32 and the paired 16-line probe. A dirty line every
         // 32 indices adds 32 Count to a full sweep without a dirty burst.
         for (spaced, expected) in [(false, [2561, 2562]), (true, [2593, 2594])] {
-            let mut program = vec![0]; // optional lead-in varies the Count phase
+            let mut program = vec![0];
             for index in 0..512 {
                 let access = if spaced && index % 32 == 0 {
                     0xad0a_0000 // sw t2, offset(t0)
@@ -2245,6 +2247,9 @@ mod tests {
             }
             program.push(0xbd74_0820); // cache Fill I, $820(t3) warms the timed loop
             program.resize(0x820 / 4, 0);
+            // Skip one final NOP after setup. Changing the phase before the
+            // fills instead can be absorbed by their RCP admission times.
+            program[0x814 / 4] = 0x1580_0002; // bnez t4, opening Count
             program.extend([
                 0x400e_4800, // mfc0 t6, Count
                 0,
@@ -2258,11 +2263,11 @@ mod tests {
             let mut samples = [0; 2];
             for (skip, sample) in samples.iter_mut().enumerate() {
                 let mut machine = stall_probe(CACHED_CODE, &program);
-                machine.cpu.pc = VirtualAddress(CACHED_CODE + 4 * skip as u64);
                 machine.cpu.gpr[8] = CACHED_CODE + 0x4000;
                 machine.cpu.gpr[9] = 512;
                 machine.cpu.gpr[10] = 0x1234_5678;
                 machine.cpu.gpr[11] = CACHED_CODE;
+                machine.cpu.gpr[12] = skip as u64;
                 let budget = (program.len() - skip + 511 * 4) as u64;
                 assert_eq!(run_probe(&mut machine, budget).retired, budget);
                 assert_eq!(machine.cpu.gpr[8], CACHED_CODE + 0x6000);

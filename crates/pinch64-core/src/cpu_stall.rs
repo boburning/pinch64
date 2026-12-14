@@ -21,6 +21,27 @@ pub(crate) const COP0_WRITE: u32 = 2 - 1;
 /// NEC 4.6.5 places it beyond a D-cache miss.
 pub(crate) const READ_INTERLOCK: u32 = 1;
 
+/// NEC §4.6.7. A cached store still uses the data array during WB,
+/// even after a miss. An adjacent data access waits for that port.
+pub(crate) const DATA_CACHE_BUSY: u32 = 1;
+
+/// Alignment required before the successor can use the data cache.
+/// Left/right merges translate the original byte, even when unaligned.
+pub(crate) fn data_transfer(opcode: u32) -> Option<(crate::Access, u64)> {
+    use crate::Access::{Load, Store};
+    Some(match opcode {
+        0x1a | 0x1b | 0x20 | 0x22 | 0x24 | 0x26 => (Load, 1),
+        0x21 | 0x25 => (Load, 2),
+        0x23 | 0x27 | 0x30 | 0x31 => (Load, 4),
+        0x34 | 0x35 | 0x37 => (Load, 8),
+        0x28 | 0x2a | 0x2c..=0x2e => (Store, 1),
+        0x29 => (Store, 2),
+        0x2b | 0x38 | 0x39 => (Store, 4),
+        0x3c | 0x3d | 0x3f => (Store, 8),
+        _ => return None,
+    })
+}
+
 pub(crate) enum GprRead {
     Load,
     Cop0,
@@ -64,12 +85,11 @@ impl GprRead {
             4..=7 | 0x14..=0x17 => true, // branches including extra rt on BLEZ/BGTZ
             0x10 => crate::cop0::Cop0Move::decode(word).is_some(),
             0x2f => rt == 5, // CACHE Index Load Tag D
-            // Integer loads and stores, including merges and LL/SC.
-            0x1a | 0x1b | 0x20..=0x2e | 0x30 | 0x34 | 0x37 | 0x38 | 0x3c | 0x3f => true,
             // COP1 compares only the GPR field.
             0x11 => rt == register && crate::cop1::Cop1Transfer::decode(word).is_some(),
             0x31 | 0x35 | 0x39 | 0x3d => rs == register,
-            _ => false,
+            // Integer loads and stores, including merges and LL/SC.
+            opcode => data_transfer(opcode).is_some(),
         }
     }
 }

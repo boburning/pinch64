@@ -81,29 +81,57 @@ enum Plan {
 struct Region {
     annul_head_slot: bool,
     data: RegionData,
-    loads: LoadTiming,
-    side_exits: Box<[(PrefixExit, LoadTiming)]>,
+    timing: AccessTiming,
+    side_exits: Box<[(PrefixExit, AccessTiming)]>,
     code: CompiledLoop,
 }
 
-/// One path through the verified guest words. A load in the final slot
+/// One path through the verified guest words. An access in the final slot
 /// needs the actual successor, which may be outside the region.
 #[derive(Clone, Copy, Default)]
-struct LoadTiming {
+struct AccessTiming {
     internal: u32,
-    trailing: usize,
+    trailing: Option<Producer>,
 }
 
-impl LoadTiming {
-    fn for_path(words: &[u32], cop0: &super::Cop0) -> Self {
+#[derive(Clone, Copy)]
+enum Producer {
+    Load(usize),
+    CachedStore,
+}
+
+impl Producer {
+    /// Within a guarded line or stream both data operations are cached.
+    /// The last store instead needs the live address at the selected PC.
+    fn internal_wait(self, word: u32) -> u32 {
+        match self {
+            Self::Load(reg) if cpu_stall::GprRead::Load.interlocks(word, reg) => {
+                cpu_stall::READ_INTERLOCK
+            }
+            Self::CachedStore if cpu_stall::data_transfer(word >> 26).is_some() => {
+                cpu_stall::DATA_CACHE_BUSY
+            }
+            _ => 0,
+        }
+    }
+}
+
+impl AccessTiming {
+    fn for_path(words: &[u32], cop0: &super::Cop0, data: &RegionData) -> Self {
+        let cached_stores = matches!(data, RegionData::Line(_) | RegionData::Stream(_));
         let mut timing = Self::default();
         for &word in words {
-            if timing.trailing != 0 && cpu_stall::GprRead::Load.interlocks(word, timing.trailing) {
-                timing.internal += cpu_stall::READ_INTERLOCK;
+            if let Some(producer) = timing.trailing {
+                timing.internal += producer.internal_wait(word);
             }
             timing.trailing = match IntegerOp::lower(word, Some(cop0)) {
-                Some(IntegerOp(Action::Load { output, .. })) => output,
-                _ => 0,
+                Some(IntegerOp(Action::Load { output, .. })) if output != 0 => {
+                    Some(Producer::Load(output))
+                }
+                Some(IntegerOp(Action::Store { .. })) if cached_stores => {
+                    Some(Producer::CachedStore)
+                }
+                _ => None,
             };
         }
         timing
@@ -157,6 +185,7 @@ impl Machine {
         edge: DelaySlot,
         engine: &mut NativeCpu,
     ) -> Option<u64> {
+        debug_assert!(self.cpu_stall.is_none_or(|stall| stall.pending == 0));
         // Generated accesses bypass ordinary RDP footprint checks. Let
         // ordinary execution continue until the host publishes the output.
         // A Count read in the backedge slot can also owe its head a
@@ -325,22 +354,18 @@ impl Machine {
         let longest = base_retired + u64::from(region.code.rejoins() || timed_head);
         let limit = NonZeroU32::new((available / longest).min(u64::from(u32::MAX)) as u32)
             .expect("at least one iteration fits");
-        let across = if timed
-            && region.loads.trailing != 0
-            && cpu_stall::GprRead::Load.interlocks(words[0], region.loads.trailing)
-        {
-            u64::from(cpu_stall::READ_INTERLOCK)
-        } else {
-            0
-        };
-        let load_cost = if timed {
-            u64::from(region.loads.internal) + across
+        let across = region
+            .timing
+            .trailing
+            .map_or(0, |p| u64::from(p.internal_wait(words[0])));
+        let access_cost = if timed {
+            u64::from(region.timing.internal) + across
         } else {
             0
         };
         // Owed ticks count against the deadline, never the retirement budget.
         let with_stalls = |cost: u64| {
-            let cost = cost + load_cost;
+            let cost = cost + access_cost;
             if cost == 0 {
                 Some(limit)
             } else {
@@ -413,7 +438,7 @@ impl Machine {
                         // Both loads and the multiply precede SH. The path
                         // skipping the table only pays for LH feeding SUBU.
                         tick += if loaded {
-                            base_retired + load_cost + cost
+                            base_retired + access_cost + cost
                         } else {
                             base_retired - conditional::SKIPPED
                                 + u64::from(cpu_stall::READ_INTERLOCK)
@@ -450,7 +475,7 @@ impl Machine {
                 if timed {
                     // LH feeds SUBU on every row. Only the other load
                     // (LHU before the common tail) can be skipped.
-                    let table = load_cost - u64::from(cpu_stall::READ_INTERLOCK);
+                    let table = access_cost - u64::from(cpu_stall::READ_INTERLOCK);
                     skipped_stalls = table * (calls - loads);
                 }
                 // The first entry is counted with the other regions below.
@@ -467,7 +492,8 @@ impl Machine {
                 } else {
                     limit
                 };
-                let Some(batch) = indexed.run(self, &region.code, bound, base_retired + load_cost)
+                let Some(batch) =
+                    indexed.run(self, &region.code, bound, base_retired + access_cost)
                 else {
                     engine.stats.data_guard += 1;
                     return None;
@@ -593,8 +619,8 @@ impl Machine {
         let iterations = u64::from(progress.iterations);
         let taken_slots = u64::from(progress.extra_slots);
         let mut count = base_retired * iterations + taken_slots - skipped;
-        stalls += load_cost * iterations - skipped_stalls;
-        let mut trailing = region.loads.trailing;
+        stalls += access_cost * iterations - skipped_stalls;
+        let mut trailing = region.timing.trailing;
         if timed_head {
             // Exit zero stops at the head or commits its taken slot. Later
             // exits have passed the head, including any rejoining slot.
@@ -605,11 +631,11 @@ impl Machine {
             LoopExit::BackEdge => start,
             LoopExit::Fallthrough => end,
             LoopExit::SideExit(index) => {
-                let (prefix, loads) = &region.side_exits[usize::from(index)];
+                let (prefix, timing) = &region.side_exits[usize::from(index)];
                 if timed {
-                    stalls += u64::from(loads.internal);
+                    stalls += u64::from(timing.internal);
                 }
-                trailing = loads.trailing;
+                trailing = timing.trailing;
                 if prefix.annuls_slot
                     && let Some(stall) = self.cpu_stall.as_mut()
                 {
@@ -622,17 +648,20 @@ impl Machine {
                 prefix.target
             }
         };
-        // A final load has retired but its consumer has not. Only
+        // A final access has retired but its successor has not. Only
         // interlocks between completed iterations have already elapsed.
-        if timed && trailing != 0 {
+        if timed && let Some(producer) = trailing {
             if !matches!(progress.exit, LoopExit::SideExit(_)) {
                 stalls -= across;
             }
-            if self
-                .cached_kernel_instruction(self.cpu.pc)
-                .is_some_and(|word| cpu_stall::GprRead::Load.interlocks(word, trailing))
-            {
-                self.cpu_stall.as_mut().expect("timed").pending = cpu_stall::READ_INTERLOCK;
+            let wait = match producer {
+                Producer::CachedStore => self.store_interlock(self.cpu.pc),
+                Producer::Load(_) => self
+                    .cached_kernel_instruction(self.cpu.pc)
+                    .map_or(0, |word| producer.internal_wait(word)),
+            };
+            if wait != 0 {
+                self.cpu_stall.as_mut().expect("timed").pending = wait;
             }
         }
         if pending_indexed_slot {
@@ -722,15 +751,19 @@ impl DecodedLoop {
         } else {
             (words, 0)
         };
-        let loads = LoadTiming::for_path(path, cop0);
+        let timing = AccessTiming::for_path(path, cop0, &self.data);
         let prefixes = prefixes
             .into_iter()
             .enumerate()
             .map(|(index, prefix)| {
                 let timing = if self.annul_head_slot && index == 0 {
-                    LoadTiming::default()
+                    AccessTiming::default()
                 } else {
-                    LoadTiming::for_path(&path[..usize::from(prefix.retired) - before], cop0)
+                    AccessTiming::for_path(
+                        &path[..usize::from(prefix.retired) - before],
+                        cop0,
+                        &self.data,
+                    )
                 };
                 (prefix, timing)
             })
@@ -752,7 +785,7 @@ impl DecodedLoop {
         Plan::Ready(Box::new(Region {
             annul_head_slot: self.annul_head_slot,
             data: self.data,
-            loads,
+            timing,
             side_exits: prefixes,
             code,
         }))
