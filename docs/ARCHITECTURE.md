@@ -1236,6 +1236,9 @@ this profile. Those eight words hold the IPL2 instructions that hardware
 leaves at `0xA4001000`. The X105 IPL3 decrypts its RSP code with them. See
 the [owner-approved firmware exception](DEPENDENCIES.md#ipl2-imem-residue-owner-approved-firmware-exception).
 
+The handoff also carries the [stopped VI register values](#cartridge-video-interface)
+into guest execution. The direct cartridge test profile skips this step.
+
 The handoff exposes the initialized zero word at PIF RAM offset `0x3C`.
 Guest code can set control bit 3 in that word to terminate cold boot.
 The pending SI write completes on its normal boundary, clears the command
@@ -4006,8 +4009,17 @@ and H_VIDEO, V_VIDEO and V_BURST 9:0 and 25:16. CTRL also keeps bit 16,
 libdragon's documented dedither enable, which ares drops. That readback is
 unqualified. A VI_V_CURRENT store only acknowledges the interrupt.
 VI_V_CURRENT reads the current line in bits 9:1 and the field in bit 0.
-Power-on values are zero except V_INTR, which is 0x100 as in the comparator.
-Values left by the console's earlier boot stages are not established.
+Direct cartridge tests start with zeroes except V_INTR, which is 0x100 as
+in the comparator. At the [cold IPL3 handoff](#cartridge-ipl3-handoff),
+V_INTR is 0x3ff, H_VIDEO is zero and no VI interrupt is pending, following
+[IPL1](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/pifrom.s#L86-L90).
+H_SYNC starts at 0x7ff and BURST at 1. Two direct SummerCart64 boots and a
+bootloader control on an NTSC console read those values before libdragon
+Stage 1 and again at ELF entry with output disabled
+([Accu64 startup captures](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/boot.md#L556-L584)).
+The earliest sample follows the development trampoline. Carrying those
+values back to IPL3 entry and across regions and CIC families is an
+inference. Raw power-on state and warm resets remain unqualified.
 
 The line counter follows the comparator's whole-line model in video clocks,
 48,681,818 Hz for direct tests and authenticated NTSC entry and 49,656,530 Hz
@@ -4025,8 +4037,10 @@ the comparator selects: half of V_INTR when V_SYNC or V_INTR is odd, otherwise
 by half-line and field. Line 1 lasts the H_SYNC_LEAP half chosen by the H_SYNC
 leap pattern bit for the current leap step. Other lines last H_SYNC + 1
 clocks. A duration is fixed when its line starts, so timing writes take effect
-on the next line. RI refresh coupling, the scanout fetch and analog timing are
-outside the model.
+on the next line. If cold guest code enables CTRL before setting V_SYNC,
+each line wraps to zero. The inherited H_SYNC gives 2048 clocks per line
+until changed. Writing zero explicitly still selects one clock. RI refresh
+coupling, the scanout fetch and analog timing are outside the model.
 
 `Machine::run_to_field` stops with `EventDue` just after the tick of a field
 start. RDRAM and `Machine::video_registers` then hold what a field-start
