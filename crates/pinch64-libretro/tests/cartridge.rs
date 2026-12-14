@@ -3498,19 +3498,21 @@ fn cartridge_polls_see_shaped_sticks_on_all_four_ports() {
 
 #[test]
 fn frontend_dead_zone_keeps_small_inputs_and_the_n64_gate() {
-    let mut core = Core::load_with(&port_poller(), || {
-        *STICK_OPTION.lock().unwrap() = Some(c"frontend");
-        *LEFT_STICKS.lock().unwrap() = [
-            [8 << 8, 0],
-            [0, 12 << 8],
-            [i16::MIN, 0],
-            [i16::MAX, i16::MIN],
-        ];
-    })
-    .unwrap();
-    core.run(RUNS);
+    let mut core = PakCore(
+        Core::load_with(&port_poller(), || {
+            *STICK_OPTION.lock().unwrap() = Some(c"frontend");
+            *LEFT_STICKS.lock().unwrap() = [
+                [8 << 8, 0],
+                [0, 12 << 8],
+                [i16::MIN, 0],
+                [i16::MAX, i16::MIN],
+            ];
+        })
+        .unwrap(),
+    );
+    core.0.run(RUNS);
     // Scale 8 and -12 by 85/127. Diagonal coordinates are 85/sqrt(2).
-    let reply = polled(&mut core);
+    let reply = polled(&mut core.0);
     assert_eq!(&reply[6..8], &[5, 0]);
     assert_eq!(&reply[14..16], &[0, 0xf8]);
     assert_eq!(&reply[22..24], &[0xab, 0]);
@@ -3519,25 +3521,27 @@ fn frontend_dead_zone_keeps_small_inputs_and_the_n64_gate() {
     // Reset re-reads even without an update. Only the exact value opts in.
     *STICK_OPTION.lock().unwrap() = Some(c"Frontend");
     *OPTION_UPDATE.lock().unwrap() = Some(false);
-    core.reset();
-    core.run(RUNS);
-    let reply = polled(&mut core);
+    core.0.reset();
+    core.0.run(RUNS);
+    let reply = polled(&mut core.0);
     assert_eq!(&reply[6..8], &[0, 0]);
     assert_eq!(&reply[14..16], &[0, 0]);
 }
 
 #[test]
 fn a_shared_option_update_changes_stick_travel_before_the_first_guest_poll() {
-    let mut core = Core::load_with(&port_poller(), || {
-        *STICK_OPTION.lock().unwrap() = Some(c"standard");
-        LEFT_STICKS.lock().unwrap()[0] = [12 << 8, 0];
-    })
-    .unwrap();
+    let mut core = PakCore(
+        Core::load_with(&port_poller(), || {
+            *STICK_OPTION.lock().unwrap() = Some(c"standard");
+            LEFT_STICKS.lock().unwrap()[0] = [12 << 8, 0];
+        })
+        .unwrap(),
+    );
     *STICK_OPTION.lock().unwrap() = Some(c"frontend");
     change_option(0, c"none");
-    core.run(RUNS);
+    core.0.run(RUNS);
     assert_eq!(*OPTION_UPDATE.lock().unwrap(), Some(false));
-    assert_eq!(&polled(&mut core)[6..8], &[8, 0]);
+    assert_eq!(&polled(&mut core.0)[6..8], &[8, 0]);
 }
 
 #[test]
