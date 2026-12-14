@@ -473,6 +473,26 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7696296058"
           ],
           "compared_with": "strikers-quick-match"
+        },
+        {
+          "id": "strikers-stadium-recheck",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "f251f7c791dfcb834f94dada4154d07f9277b04f",
+          "host": "Debian 13 Linux x86-64, Xeon Platinum 8573C, Rust 1.100.1 release, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, Auto expansion, fresh timed EEPROM, four joypads with Rumble Paks. Only port 1 sends input.",
+          "scenario": "Choose Quick Match and accept both teams. In retro_run calls, wait 860, Start 8, wait 90, A 8, wait 80, A 6, wait 170, A 10, wait 173. Wait another 90 calls without input.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Choose Stadium showed Random at call 1405. Audio callbacks delivered 1,121,124 stereo frames by then and 1,193,197 by call 1495. The earlier mixer timeout did not recur on this route.",
+          "limits": "The core warned of busy EEPROM at call 4. Save persistence, physical feedback, listening and sustained play were outside this check. The cause of the timing difference remains open.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7717687144"
+          ],
+          "compared_with": "strikers-highpri-timeout"
         }
       ]
     },
