@@ -4,7 +4,7 @@
 //!
 //! When the RSP's due tick is local (no SP DMA, not halted or stepped, its
 //! next issue neither COP0 nor BREAK, and no XBUS command fetch from DMEM),
-//! a reference request clocks it and following local ticks at once with
+//! reference execution (including native fallback) clocks local ticks with
 //! [`Rsp::run_local_clocks`], then lets the CPU catch up. Until the first
 //! external RSP operation, those ticks change only SP local memory and RSP
 //! state, so nothing else in the machine depends on them.
@@ -129,11 +129,11 @@ impl Machine {
         if exit.is_some() || ticks == 0 {
             // Leave a local fault and its retry to the ordinary tick.
             rsp.clone_from(lead.origin.as_ref().expect("saved above"));
-            lead.retry_at = now + SHORT_TICKS;
+            lead.retry_at = now.saturating_add(SHORT_TICKS);
             return false;
         }
         if ticks < SHORT_TICKS {
-            lead.retry_at = now + ticks + SHORT_TICKS;
+            lead.retry_at = now.saturating_add(ticks + SHORT_TICKS);
         }
         lead.origin_time = origin_time;
         lead.through = Some(origin_time + ticks);
@@ -172,7 +172,7 @@ impl Machine {
         lead.window = (span + MIN_TICKS).clamp(MIN_TICKS, MAX_TICKS);
         if polled && span < POLL_TICKS {
             lead.backoff = (2 * lead.backoff).clamp(BACKOFF_TICKS[0], BACKOFF_TICKS[1]);
-            lead.retry_at = now + lead.backoff;
+            lead.retry_at = now.saturating_add(lead.backoff);
         }
         let rsp = self.rsp.as_mut().expect("a leading RSP");
         rsp.clone_from(origin);

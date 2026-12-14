@@ -3102,6 +3102,21 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
 }
 
 #[test]
+fn native_fallback_observes_the_lockstep_rsp_at_sp_and_xbus_accesses() {
+    use crate::reference::rsp_lead_tests::{compare, compare_xbus};
+    let mut native = NativeCpu::default();
+    for observed in [0, 0x4_0010, 0x8_0000] {
+        for delay in [1, 200] {
+            compare(observed, delay, |m, request| {
+                m.run_native(request, &mut native)
+            });
+        }
+    }
+    compare_xbus(|m, request| m.run_native(request, &mut native));
+    assert_eq!(native.stats().entries, 0);
+}
+
+#[test]
 fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     const SAMPLE: PhysicalAddress = PhysicalAddress(0x0400_0850);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
@@ -3122,6 +3137,20 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 0x008d)); // clear halt/broke, mask IRQ
     assert!(!rsp.cpu_clock_idle());
 
+    // A single request can lead during fallback and enter generated
+    // code once the RSP has reached BREAK.
+    let mut uninterrupted = copy(&machine);
+    let mut lockstep = copy(&machine);
+    let mut engine = NativeCpu::default();
+    assert_eq!(
+        uninterrupted.run_native(budget(47), &mut engine),
+        lockstep.run_integer_ir(budget(47)).run
+    );
+    assert!(uninterrupted.rsp_lead.has_led());
+    assert!(engine.stats().retired > 0);
+    assert!(engine.stats().reference_retired > 0);
+    assert_eq!(uninterrupted.state_digest(), lockstep.state_digest());
+
     let now = machine.observe_cpu().time.ticks();
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
@@ -3131,7 +3160,7 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
         let request = budget(retirements);
         assert_eq!(
             machine.run_native(request, &mut native),
-            reference.run(request)
+            reference.run_integer_ir(request).run
         );
         assert_eq!(machine.observe_cpu().time.ticks(), now + elapsed);
         let rsp = machine.rsp.as_ref().unwrap();
@@ -3144,7 +3173,7 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     let request = budget(24);
     assert_eq!(
         machine.run_native(request, &mut native),
-        reference.run(request)
+        reference.run_integer_ir(request).run
     );
     let rsp = machine.rsp.as_mut().unwrap();
     assert!(rsp.cpu_clock_idle());

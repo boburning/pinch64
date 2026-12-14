@@ -58,8 +58,23 @@ fn machine(observed: u32, delay: u16) -> Machine {
     machine
 }
 
+#[test]
+fn lead_retry_can_extend_past_the_last_guest_tick() {
+    let mut candidate = machine(0, 1);
+    candidate.cpu.time = GuestTime::from_ticks(u64::MAX - 3);
+    candidate.rsp_lead.open(true, None);
+    assert!(candidate.start_rsp_lead());
+    assert_eq!(candidate.rsp_lead.through(), u64::MAX);
+    candidate.catch_up_rsp_lead(true);
+    candidate.rsp_lead.close();
+}
+
 /// The lockstep integer IR engine is the oracle for the leading reference.
-fn compare(observed: u32, delay: u16) {
+pub(super) fn compare(
+    observed: u32,
+    delay: u16,
+    mut run: impl FnMut(&mut Machine, RunRequest) -> RunReport,
+) {
     let start = machine(observed, delay).snapshot();
     let mut candidate = Machine::new(ENTRY);
     candidate.restore(&start);
@@ -70,7 +85,7 @@ fn compare(observed: u32, delay: u16) {
             request.event_at = Some(GuestTime::from_ticks(control.cpu.time.ticks() + at.ticks()));
         }
         let expected = control.run_integer_ir(request).run;
-        assert_eq!(candidate.run(request), expected, "request {index}");
+        assert_eq!(run(&mut candidate, request), expected, "request {index}");
         assert_eq!(
             candidate.state_digest(),
             control.state_digest(),
@@ -101,7 +116,7 @@ fn requests() -> Vec<RunRequest> {
 #[test]
 fn cpu_reads_and_writes_of_dmem_see_the_lockstep_rsp() {
     for delay in [1, 3, 40, 700] {
-        compare(0, delay);
+        compare(0, delay, Machine::run);
     }
 }
 
@@ -110,7 +125,7 @@ fn cpu_reads_of_sp_status_and_pc_see_the_lockstep_rsp() {
     // SP_STATUS in the 0x0404 page and SP_PC in the 0x0408 page.
     for observed in [0x4_0010, 0x8_0000] {
         for delay in [1, 200] {
-            compare(observed, delay);
+            compare(observed, delay, Machine::run);
         }
     }
 }
@@ -176,6 +191,10 @@ fn a_lead_started_inside_an_active_idle_window_is_not_projected_again() {
 /// them; each fetch must see the lockstep DMEM.
 #[test]
 fn cpu_xbus_submissions_fetch_the_lockstep_dmem() {
+    compare_xbus(Machine::run);
+}
+
+pub(super) fn compare_xbus(mut run: impl FnMut(&mut Machine, RunRequest) -> RunReport) {
     const S3: u32 = 19;
     const S4: u32 = 20;
     let itype =
@@ -239,7 +258,7 @@ fn cpu_xbus_submissions_fetch_the_lockstep_dmem() {
             };
             let expected = control.run_integer_ir(request).run;
             assert_eq!(
-                candidate.run(request),
+                run(&mut candidate, request),
                 expected,
                 "delay {delay} request {index}"
             );

@@ -168,11 +168,15 @@ impl Machine {
         engine: &mut NativeCpu,
     ) -> Option<u64> {
         debug_assert!(self.cpu_stall.is_none_or(|stall| stall.pending == 0));
+        // Generated accesses cannot replay a leading RSP or advance
+        // active RSP clocks and DMA during aggregate retirement.
         // Generated accesses bypass ordinary RDP footprint checks. Let
         // ordinary execution continue until the host publishes the output.
         // A Count read in the backedge slot can also owe its head a
         // forwarded operand before the retained register advances.
-        if self.rdp_output_deferred()
+        if self.rsp_lead.ahead_of(self.cpu.time)
+            || self.rsp_or_dma_active()
+            || self.rdp_output_deferred()
             || self
                 .cpu_stall
                 .is_some_and(|stall| stall.count_writeback.is_some())
@@ -200,10 +204,6 @@ impl Machine {
         let available = ticks.min(request.instruction_budget - retired);
         if available < caller_len
             || self.devices.is_some()
-            || self
-                .rsp
-                .as_ref()
-                .is_some_and(|rsp| !rsp.cpu_clock_idle() || rsp.dma_active())
             || request
                 .stop_at
                 .is_some_and(|pc| (start.0..end.0).contains(&pc.0))

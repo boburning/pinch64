@@ -125,9 +125,9 @@ impl Machine {
         self.reschedule_devices();
         self.idle_hint = false;
         self.rdp_defer_active = self.rdp_deferral;
-        // Integer IR stays a lockstep oracle; native code reads SP memory
-        // through its own paths.
-        self.rsp_lead.open(!INTEGER_IR && !NATIVE, request.event_at);
+        // Integer IR stays a lockstep oracle. Native requests can lead
+        // during reference fallback, with generated entry gated separately.
+        self.rsp_lead.open(!INTEGER_IR, request.event_at);
         if !self.rdp_defer_active {
             // A request with deferral disabled publishes prior output first.
             self.publish_rdp_output();
