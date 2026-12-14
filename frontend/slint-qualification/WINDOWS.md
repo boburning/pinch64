@@ -1,9 +1,10 @@
 # Native Windows follow-up, December 14, 2026
 
-Reproduce the pair at `32ef95eb44335745fbf3cebb93f5bb4b3d921ca0`,
+Original measurement inputs at `32ef95eb44335745fbf3cebb93f5bb4b3d921ca0`,
 combining draft `401eccd4` with the same worker and Qt player at
 `593eb2cd6068071122df62cd188692cb60a92277` (#1090). No changes to the
 shared code. Later occupied Pak recovery (#1092) is outside these numbers.
+Use the [repaired revision](#review-repair-and-scope) for reproduction.
 The [earlier software record](EVIDENCE.md) has different inputs.
 
 ## Reproduction
