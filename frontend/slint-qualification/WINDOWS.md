@@ -9,13 +9,17 @@ The [earlier software record](EVIDENCE.md) has different inputs.
 
 ## Reproduction
 
+The executable has since been retired. Use the [repaired source checkout](https://github.com/boburning/pinch64/tree/32de1a0b7c6630043344ad31941f4d59dc5d7933)
+for this protocol; the [archive index](README.md) distinguishes the earlier
+software runs and later merged-source verification.
+
 Use an interactive x64 VS 2022 Developer shell, Rust 1.100.1, Qt 6.12.1
 MSVC x64, CMake 3.31.12, Ninja for Qt and default VS generator inside
 Cargo. Export the tree and pinned submodule to a short local path or use
-a fresh checkout. Use [Qt build and install](../qt/README.md) with
+a fresh checkout. Use [Qt build and install](https://github.com/boburning/pinch64/blob/32de1a0b7c6630043344ad31941f4d59dc5d7933/frontend/qt/README.md) with
 `-G Ninja -DPINCH64_QT_TESTS=ON`, Release and native CPU OFF. Run
 `pinch64-workflow.exe` with both fixture variables from CTest. Use the
-[probe build](README.md#native-rendering-trial) and copy its release exe
+[probe build](https://github.com/boburning/pinch64/blob/32de1a0b7c6630043344ad31941f4d59dc5d7933/frontend/slint-qualification/README.md#native-rendering-trial) and copy its release exe
 to a separate empty stage. Launch from a third directory with only System32
 and Windows on PATH, clearing inherited Qt, QML, SDL and player overrides.
 Use QSG_INFO=1 and QT_FORCE_STDERR_LOGGING=1 for observation. Leave

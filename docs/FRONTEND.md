@@ -196,8 +196,10 @@ a second set of frontend-owned controls.
 The [December 14 follow-up](audits/2026-12-13-frontend-reassessment.md)
 recommends retaining Qt under D13. The native Windows comparison found
 no demonstrated net ownership advantage for replacing the current player.
-The isolated Slint workspace is a frozen research artifact. Keep ordinary
-product work on Qt and shared Rust services.
+The isolated Slint executable and lockfile have been retired; the
+[research archive](../frontend/slint-qualification/README.md) preserves dated
+evidence and pinned reproduction inputs. Keep ordinary product work on Qt and
+shared Rust services.
 
 Record the evaluated Qt modules, Rust bridge, native build inputs, rendering
 path, host/backend and actual results in the owning issue/PR. Continue with Qt

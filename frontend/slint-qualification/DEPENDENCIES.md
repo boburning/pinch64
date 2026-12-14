@@ -10,6 +10,12 @@ The advisory failures are upstream integration work, not a compatible lockfile r
 
 ## Reproducible checks and input identity
 
+The manifest and lock have since been retired. The checks below describe the
+[December 13 checkout](https://github.com/boburning/pinch64/tree/401eccd4dbf381abe71942bcd6537a5b1940610e);
+the [Windows refresh](#windows-trial-refresh-december-14) records its later
+inputs. Use the [archive index](README.md) to select the matching historical
+checkout. The findings and input hashes below remain as recorded.
+
 Used **cargo-deny 0.22.3**, downloading exactly the release archive named by `.github/workflows/ci.yml` and verifying its pinned SHA-256 `f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c` before execution. RustSec database revision was `9af89d8dc6de67777f9d58b78106c8add835ea2b`.
 
 Commands from the repository root, with the tool on PATH:
