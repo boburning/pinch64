@@ -90,6 +90,15 @@ impl Vi {
         vi
     }
 
+    /// IPL1 programs V_INTR and leaves H_VIDEO and the interrupt clear.
+    /// Early NTSC console captures also show BURST and H_SYNC already set
+    /// before libdragon Stage 1. See the cartridge VI architecture notes.
+    pub(crate) fn enter_cold_handoff(&mut self) {
+        self.v_intr = 0x3ff;
+        self.burst = 1;
+        self.h_sync = 0x7ff;
+    }
+
     /// Register index for the 64-byte mirrored VI register block.
     pub(crate) fn register(address: PhysicalAddress) -> Option<usize> {
         (address.0 & 0xfff0_0000 == 0x0440_0000)

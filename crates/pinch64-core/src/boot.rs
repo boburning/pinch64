@@ -347,6 +347,11 @@ impl Machine {
 
         let mut machine =
             Self::cartridge_profile(cartridge, IPL3_ENTRY, television_type == 0, save_contents);
+        machine
+            .vi
+            .as_mut()
+            .expect("cartridge VI")
+            .enter_cold_handoff();
         let si = machine.cartridge_si.as_mut().expect("cartridge SI");
         si.enter_cold_handoff(eeprom_mode);
         if cic == CartridgeCic::Nus6105 {
@@ -405,6 +410,7 @@ mod tests {
 
     mod sp_clocks;
     mod store_buffer;
+    mod vi_handoff;
 
     const BOOT_JOYBUS_EXCHANGE: [u32; 21] = [
         0x3c08_a480, // lui t0, $a480, SI
