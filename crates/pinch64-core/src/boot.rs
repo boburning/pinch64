@@ -1428,6 +1428,88 @@ mod tests {
     }
 
     #[test]
+    fn cached_integer_load_interlocks_match_the_pinned_addiu_pairs() {
+        // nemu64-test 9a8b9f7d, CPURegisterDependency. Every producer
+        // below has both an immediate consumer and an unrelated control.
+        for load in [
+            0x8106_1000,
+            0x9106_1000, // LB, LBU
+            0x8506_1000,
+            0x9506_1000, // LH, LHU
+            0x8d06_1000,
+            0x9d06_1000,
+            0xdd06_1000, // LW, LWU, LD
+            0x8906_1000,
+            0x9906_1000, // LWL, LWR
+            0x6906_1000,
+            0x6d06_1000, // LDL, LDR
+            0xc106_1000,
+            0xd106_1000, // LL, LLD
+        ] {
+            let program = [
+                0x3c08_8000, // lui t0, $8000
+                0x8d00_1000, // warm a data line
+                0,
+                load,
+                0x24c7_0000, // addiu a3, a2, 0
+                load,
+                0x24e4_0000, // addiu a0, a3, 0
+            ];
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            assert_eq!(run_probe(&mut machine, 3).retired, 3);
+            let start = machine.cpu.time.ticks();
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            assert_eq!(machine.cpu.time.ticks() - start, 3, "{load:08x}");
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            assert_eq!(machine.cpu.time.ticks() - start, 5, "{load:08x}");
+        }
+    }
+
+    #[test]
+    fn cached_integer_load_interlock_outlasts_a_miss_across_restore() {
+        let program = [
+            0x3c08_8000, // lui t0, $8000
+            0x1000_0002, // beq zero, zero, target
+            0x8d06_1000, // lw a2, $1000(t0)
+            0,
+            0x24c7_0001, // target: addiu a3, a2, 1
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.ram[0x1003] = 41;
+        assert_eq!(run_probe(&mut machine, 3).retired, 3);
+        assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 16));
+        // NEC 4.6.5: the load delay lasts one tick past the D-cache miss.
+        assert_eq!(pending_stall(&machine), 45);
+        let at = crate::GuestTime::from_ticks(machine.cpu.time.ticks() + 44);
+        let request = RunRequest {
+            instruction_budget: 1,
+            event_at: Some(at),
+            stop_at: None,
+        };
+        assert_eq!(
+            machine.run(request),
+            RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired: 0
+            }
+        );
+        assert_eq!(pending_stall(&machine), 1);
+        assert_eq!(machine.cpu.gpr[6], 41);
+        let snapshot = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.time.ticks(), at.ticks() + 2);
+        assert_eq!(machine.cpu.gpr[7], 42);
+        let finished = machine.state_digest();
+        machine.restore_owned(snapshot);
+        let report = machine.run_integer_ir(RunRequest {
+            event_at: None,
+            ..request
+        });
+        assert_eq!(report.ir_retired, 1);
+        assert_eq!(machine.state_digest(), finished);
+    }
+
+    #[test]
     fn data_cache_misses_stall_for_the_fill_and_a_dirty_victim() {
         // Pinned CEN64: a data-cache fill holds the pipeline 44 cycles. The
         // three lines share one index of the 8 KiB direct-mapped cache.

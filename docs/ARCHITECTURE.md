@@ -1861,8 +1861,27 @@ pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c9
 The read retires with its value and a pending stall. In a delay slot the
 comparison uses the branch's resume PC. Inspection requires a live I-cache
 hit through the cached kernel translation and never performs a fetch.
-Other successors, cache misses, uncached fetches and the precise interrupt
-edge remain unqualified. Direct diagnostics keep their retirement clock.
+This covers KSEG0 and valid cached 32-bit kernel TLB mappings. Other fetch
+paths, I-cache misses and the precise interrupt edge remain unqualified.
+Direct diagnostics keep their retirement clock.
+
+Cached integer loads use the same one-clock delay before an immediate
+integer ALU consumer. [NEC §4.6.5](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=110)
+places this delay one clock beyond a D-cache miss. The pinned
+[producer and control pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L8785-L8942)
+cover signed and unsigned loads, left/right merges, LL and LLD.
+The [immediate](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L8996-L9187)
+and [arithmetic, logical and shift pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L9728-L10249)
+exercise the encoded fields. A match on both fields costs one tick in
+total. A load to GPR zero or a match only on rd costs none. This model
+is limited to supported encodings. Uncached data and other consumer
+classes need separate timing evidence.
+
+Generated loops reserve the longest path before entry. Count only the
+load delays on the path that executes, including any prefix before a
+side exit. For a load in the backedge slot, charge elapsed delays between
+iterations. On exit, inspect the actual successor again and leave any
+last delay pending for ordinary execution.
 
 For cold cartridge execution, integer multiplication and division stall
 the whole pipeline. [NEC Table 3-12](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=76)

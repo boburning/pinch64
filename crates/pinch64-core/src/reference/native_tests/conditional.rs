@@ -111,7 +111,8 @@ fn check_generated_iteration(machine: &mut Machine, retired: u64, ticks: u64, re
 #[test]
 fn native_conditional_lookup_charges_multiply_and_publishes_its_result() {
     let mut machine = boot_conditional_lookup();
-    check_generated_iteration(&mut machine, 17, 21, 2);
+    // LH feeds SUBU. That clock and four multiply ticks add to 17.
+    check_generated_iteration(&mut machine, 17, 22, 2);
     // 1 - (-3) = 4. The product's signed low word is -28, so the next
     // table index is -28 + 32 = 4, and the unsigned LHU result is 0x91ef.
     let cpu = machine.observe_cpu();
@@ -123,12 +124,42 @@ fn native_conditional_lookup_charges_multiply_and_publishes_its_result() {
 }
 
 #[test]
+fn native_conditional_lookup_charges_a_table_delay_only_on_the_lookup_path() {
+    let mut warm = boot_conditional_lookup();
+    // Change the common tail to consume v0 from LHU or the skipped
+    // path's OR. Both paths still pay the first LH-to-SUBU delay.
+    let mut line: [u8; 32] = warm.ram[0x420..0x440].try_into().unwrap();
+    line[12..16].copy_from_slice(&0x2448_0001u32.to_be_bytes()); // addiu t0, v0, 1
+    warm.icache
+        .as_mut()
+        .unwrap()
+        .fill(VirtualAddress(HEAD.0 + 32), PhysicalAddress(0x420), line);
+    let mut native = NativeCpu::default();
+    for (bound, retired, clocks, result) in [(8, 17, 23, 0x91f0), (4, 11, 12, 1)] {
+        let mut machine = copy(&warm);
+        machine.device_deadline = machine.next_device_deadline();
+        machine.cpu.gpr[5] = bound;
+        let start = machine.cpu.time.ticks();
+        let mut reference = copy(&machine);
+        assert_eq!(
+            machine.try_native_loop(&budget(17), 0, BACKEDGE, &mut native),
+            Some(retired)
+        );
+        assert_eq!(reference.run(budget(retired)).retired, retired);
+        assert_eq!(machine.cpu.time.ticks(), start + clocks);
+        assert_eq!(machine.cpu.gpr[8], result);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+    assert_eq!(native.stats().compiled_regions, 1);
+}
+
+#[test]
 fn native_conditional_lookup_skips_an_invalid_table_and_preserves_hi_lo() {
     let mut machine = boot_conditional_lookup();
     machine.cpu.gpr[5] = 4; // 4 < 4 is false
     machine.cpu.gpr[14] = cached_address(TABLE + 1).0;
     machine.cpu.gpr[15] = 33; // the final backedge falls through
-    check_generated_iteration(&mut machine, 11, 11, 1);
+    check_generated_iteration(&mut machine, 11, 12, 1);
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.pc, END);
     assert_eq!(cpu.register(2), Some(0));
@@ -196,9 +227,9 @@ fn native_conditional_lookup_reserves_the_multiply_before_entry() {
     let mut machine = boot_conditional_lookup();
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
-    // All 17 retirements would fit without the four interlock ticks.
+    // 17 retirements and four multiply ticks would fit without the LH delay.
     let request = super::RunRequest {
-        event_at: Some(super::GuestTime::from_ticks(machine.cpu.time.ticks() + 19)),
+        event_at: Some(super::GuestTime::from_ticks(machine.cpu.time.ticks() + 22)),
         ..budget(100)
     };
     assert_eq!(
@@ -236,12 +267,12 @@ fn native_conditional_lookup_bypasses_a_dirty_alias_and_sets_hidden_bits() {
         partial.run_native(request, &mut native),
         reference.run(request)
     );
-    // SH retires at tick 18 after the multiply interlock. Seven of
+    // SH retires at tick 19 after the LH and multiply delays. Six of
     // the 38 store ticks have elapsed when the event arrives.
-    assert_eq!(partial.cpu_stall.unwrap().pending, 31);
+    assert_eq!(partial.cpu_stall.unwrap().pending, 32);
     assert_eq!(partial.state_digest(), reference.state_digest());
 
-    check_generated_iteration(&mut machine, 17, 59, 2);
+    check_generated_iteration(&mut machine, 17, 60, 2);
     let dst = DESTINATION + 2;
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(dst), 2),
@@ -271,9 +302,9 @@ fn native_conditional_lookup_rechecks_each_row_and_stops_at_the_first_miss() {
         let mut native = NativeCpu::default();
         let start = machine.cpu.time.ticks();
         let (retired, ticks, entries, reads) = if miss {
-            (17, 59, 1, 2)
+            (17, 60, 1, 2)
         } else {
-            (28, 108, 2, 3)
+            (28, 110, 2, 3)
         };
         assert_eq!(
             machine.try_native_loop(&budget(34), 0, BACKEDGE, &mut native),
