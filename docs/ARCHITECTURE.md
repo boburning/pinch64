@@ -2208,8 +2208,8 @@ Other store widths and mixed sequences are inferred. A dense four-word
 store walk can run one Count long over the [last 56 lines](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1362-L1385).
 The picture-line estimate for loads does not apply to stores.
 
-Remember the most recent demand fill, idle uncached word read or
-replacement writeback in each [1 MiB bank](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro04/04-03.html)
+Remember the most recent demand fill, idle uncached word read,
+replacement writeback or modeled VI read in each [1 MiB bank](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro04/04-03.html)
 by [2 KiB row](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302#Bank_Status_Tracking).
 Use installed backing offsets and exclude chip responses above the
 eight tracked MiB. [Intervening hot loads](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1882-L1910)
@@ -2306,13 +2306,16 @@ LWU and LWC1. Retain the 38-clock base stall and any wait while buffered
 stores are still in service, even after a slot frees. These reads leave
 the row unknown. Linked, merge and other widths retain their prior costs.
 
-This is a quiet-bus estimate. The
-[VI-on probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L288-L332)
-expects 36 clocks in the same 1 MiB region as the display and 32
-elsewhere. [Accu64 #1509](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c68480bb044a0002dbca/docs/qualification/memory.md#L1068-L1110)
+The [VI-on probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L288-L332)
+expects a median of 36 clocks in the same 1 MiB region as the display
+and 32 elsewhere. The two measured operations can see different row
+history. [Accu64 #1509](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1068-L1110)
 finds a first-load delay that need not repeat on subsequent reads.
-VI reads do not yet change the remembered row. Exact service after
-a dirty eviction and competing bus traffic remain unqualified.
+The nominal VI requests below can displace the CPU page. A subsequent
+CPU demand on the VI page uses the unknown-history cost. Treating a VI
+request as a fast CPU prime undershoots the [cached conflict minimum](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L209-L235).
+Exact service after a dirty eviction and competing traffic remain
+unqualified.
 
 The [VR4300 write buffer](https://hack64.net/docs/VR43XX.pdf#page=120)
 has four entries. A successful uncached store to installed RDRAM with
@@ -3329,7 +3332,7 @@ representing the initial unprogrammed phase. An unanswered chip transfer
 adds `RIACK` and a zero byte. If any refill row is known, append `RIROW`,
 a zero and eight BE u16 values in bank order. Use 0xffff for unknown,
 otherwise the row index within the bank with bit 15 set for a replacement
-writeback. If chip registers differ
+writeback or bit 14 for a VI request. If chip registers differ
 from reset, the `RICH` marker and a zero precede the DeviceId, Mode and
 RefRow in chain order as BE u32 values. Nonzero RasInterval state adds
 `RIRA`, a zero byte, and the BE u32 RasInterval values of the installed
@@ -4232,12 +4235,50 @@ lines each and two full leap patterns. The estimate excludes blank modes,
 modes that cannot reach the active start on both parities, and counters
 without a regular leap line or wrap. It has no effect on guest scheduling.
 
+**VI requests and RDRAM timing.** On the timed cartridge path latch
+RGBA16 source geometry at each line start inside V_VIDEO, with nonzero
+WIDTH and horizontal step. Treat the first group as due on that edge,
+even with H_VIDEO closed. The [vertical-window contrast](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1085-L1110)
+persists with no horizontal aperture. Place the first source pixel at
+ORIGIN plus twice the pixel offset. Use the integer part of the X offset
+and the whole source row times WIDTH. Derive that row from the Y offset
+plus the number of whole lines since V_VIDEO start times the Y step,
+in 2.10 fixed point.
+
+For each subsequent group of 16 source pixels, round its starting dot
+up from the left edge using the X step. There are four VI clocks per
+dot. Stop at the right edge or the next line, whichever comes first.
+At X_SCALE 0x200 this gives 128 video clocks, about 123 NTSC Count,
+close to the [124 Count cadence](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1304-L1331).
+Each request records only the starting address in stable identity-mapped
+RAM. CPU effects precede service on that tick. Other DMA on the same tick
+leaves history unknown. No memory bytes, renderer work, line events,
+interrupts or refresh advances arise from an in-line request.
+
+Cached idle and resident native loops may consume several requests
+together at the end of a committed interval with no competing RDRAM
+transfer. Preserve every row update through that tick. Stop before the
+next line, DMA or timer and respect all observation boundaries. Generated
+uncached stores still stop before each request to keep their row
+invalidation in order.
+
+The grouping, exact phase, effects of register writes within a line
+and extension beyond the measured NTSC layouts are estimates. No row
+traffic is inferred for 32-bit output. The separate picture-line term
+for clean loads remains. This does not model bus occupancy, filter taps
+or arbitration. The [visible ring](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L872-L903)
+shows much larger delays than page displacement alone explains.
+
 The in-memory snapshot copies the VI. The fingerprint appends a VI presence
 byte after the AI fields. When present it appends CTRL, ORIGIN, WIDTH, V_INTR,
 BURST, V_SYNC, H_SYNC, H_SYNC_LEAP, H_VIDEO, V_VIDEO, V_BURST, X_SCALE and
 Y_SCALE, then the video clock (BE u32 each). The line (BE u16), field, leap
 step and interrupt (one byte each) follow, then the video clock count at the
-next line start (BE u64). The latest field-start tick is host pacing state and
+next line start (BE u64). If another read remains on this line, append
+`VIRD`, a zero, the left edge in VI clocks (BE u64), the source byte
+address for group zero (BE u32), horizontal step, width in dots and next
+group index (BE u16 each). Validate its derived deadline on byte restore.
+The latest field-start tick is host pacing state and
 is excluded. See
 [pinned ares VI](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/vi/vi.cpp)
 and [pinned libdragon VI presets](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/vi.h).

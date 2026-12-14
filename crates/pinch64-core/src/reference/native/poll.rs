@@ -94,6 +94,7 @@ impl Machine {
         // Count follows elapsed time. Random advances only on retirement.
         self.cop0.as_mut()?.advance_without_timer(now, count);
         self.cpu.time = GuestTime::from_ticks(now.ticks() + count + elapsed_stalls);
+        self.finish_idle_video();
         if let Some(stall) = &mut self.cpu_stall {
             stall.cop1_result = None;
         }

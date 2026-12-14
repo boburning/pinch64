@@ -213,6 +213,10 @@ impl SnapshotState<Box<[u8]>> {
     fn shaped_like(&self, machine: &Machine) -> bool {
         if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall)
             || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
+            || self
+                .vi
+                .as_ref()
+                .is_some_and(|vi| !vi.valid_reads(self.cpu.time.ticks(), self.cpu_stall.is_some()))
         {
             return false;
         }
