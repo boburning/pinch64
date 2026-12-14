@@ -602,10 +602,21 @@ impl Machine {
                 batch.progress
             }
             RegionData::Stream(stream) => {
-                let Some(progress) = stream.run(self, &region.code, limit) else {
+                let Some(mut progress) = stream.run(self, &region.code, limit) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
+                // The bound already covers interlocks and every observation
+                // deadline. Cached stores cannot change the resident I-cache
+                // view. Recheck both live data cursors on each generated call.
+                while progress.exit == LoopExit::BackEdge
+                    && let Some(left) = NonZeroU32::new(limit.get() - progress.iterations)
+                    && let Some(next) = stream.run(self, &region.code, left)
+                {
+                    engine.stats.entries += 1;
+                    progress.iterations += next.iterations;
+                    progress.exit = next.exit;
+                }
                 stream.record(&mut engine.stats, u64::from(progress.iterations));
                 progress
             }
@@ -757,9 +768,8 @@ impl Machine {
         let mut observed_edge = None;
         self.cpu.pc = match progress.exit {
             LoopExit::BackEdge => {
-                // A stream stops at either line end. Offer the actual
-                // backedge again after any slot wait, so the next pair
-                // of lines can run if all live guards still pass.
+                // Retry a stream after the slot wait. Its reservation may
+                // have ended, or the next line may require ordinary access.
                 if matches!(region.data, RegionData::Stream(_)) {
                     observed_edge = Some(edge);
                 }

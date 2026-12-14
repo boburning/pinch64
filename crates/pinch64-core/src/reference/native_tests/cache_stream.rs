@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{
-    DelaySlot, ExecutionExit, LOOP_PC, Machine, NativeCpu, PhysicalAddress, RunRequest,
+    DelaySlot, ExecutionExit, LOOP_PC, Machine, NativeCpu, PhysicalAddress, RunReport, RunRequest,
     VirtualAddress, boot_payload_at, budget, cached_address, check_dirty_cache_bytes, copy,
     finish_backedge_wait,
 };
@@ -44,6 +44,11 @@ const BYTE_COPY: &[u32] = &[
     0xa0c8_ffff, // sb t0, -1(a2)
     0x9049_0000, // lbu t1, 0(v0) also uses the data port
 ];
+const BYTE_COPY_BACKEDGE: DelaySlot = DelaySlot {
+    branch_pc: VirtualAddress(LOOP_PC.0 + 16),
+    resume_pc: LOOP_PC,
+};
+const BYTE_COPY_END: VirtualAddress = VirtualAddress(LOOP_PC.0 + 24);
 
 #[test]
 fn native_cache_stream_resumes_a_byte_slot_wait_on_both_outcomes() {
@@ -52,16 +57,12 @@ fn native_cache_stream_resumes_a_byte_slot_wait_on_both_outcomes() {
     finish_backedge_wait(&mut machine, 1);
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
-    let edge = DelaySlot {
-        branch_pc: VirtualAddress(LOOP_PC.0 + 16),
-        resume_pc: LOOP_PC,
-    };
 
-    // Three more bytes fit this destination line. The fourth crosses it.
-    for (count, clocks, pc) in [(18, 20, LOOP_PC), (6, 6, VirtualAddress(LOOP_PC.0 + 24))] {
+    // Stop after three bytes at the line boundary, then run the last slot.
+    for (count, clocks, pc) in [(18, 20, LOOP_PC), (6, 6, BYTE_COPY_END)] {
         let before = machine.cpu.time.ticks();
         assert_eq!(
-            machine.try_native_loop(&budget(60), 0, edge, &mut native),
+            machine.try_native_loop(&budget(count), 0, BYTE_COPY_BACKEDGE, &mut native),
             Some(count)
         );
         assert_eq!(reference.run(budget(count)).retired, count);
@@ -76,6 +77,133 @@ fn native_cache_stream_resumes_a_byte_slot_wait_on_both_outcomes() {
     assert_eq!((stats.byte_reads, stats.byte_writes), (4, 4));
     check_dirty_cache_bytes(&mut machine, DESTINATION, &INPUT[..5]);
     assert_eq!(machine.cpu.gpr[6], cached_address(DESTINATION + 5).0);
+}
+
+#[test]
+fn native_cache_stream_batches_resident_lines_with_overlapping_cursors() {
+    let destination = SOURCE + 12;
+    let mut machine = boot(destination, 18, BYTE_COPY);
+    assert_eq!(machine.run(budget(6)).retired, 6);
+    finish_backedge_wait(&mut machine, 1);
+    let now = machine.cpu.time.ticks();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let finish = RunRequest {
+        stop_at: Some(BYTE_COPY_END),
+        ..budget(120)
+    };
+
+    // One dispatch copies 3 bytes in the first shared line, 12 across two
+    // different lines, and 2 in the second shared line.
+    assert_eq!(
+        machine.try_native_loop(&finish, 0, BYTE_COPY_BACKEDGE, &mut native),
+        Some(102)
+    );
+    assert_eq!(
+        reference.run(finish),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 102,
+        }
+    );
+    assert_eq!(
+        machine.run_native(finish, &mut native),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.cpu.time.ticks() - now, 118); // 102 issues and 16 interlocks
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(machine.cpu.pc, BYTE_COPY_END);
+    assert_eq!(machine.cpu.delay_slot, None);
+    assert_eq!(machine.cpu.gpr[2], cached_address(SOURCE + 18).0);
+    assert_eq!(machine.cpu.gpr[6], cached_address(destination + 18).0);
+    check_dirty_cache_bytes(
+        &mut machine,
+        destination,
+        &[&INPUT[..12], &INPUT[..6]].concat(),
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let stats = native.stats();
+    assert_eq!(
+        (stats.entries, stats.iterations, stats.retired),
+        (3, 17, 102)
+    );
+    assert_eq!(
+        (stats.byte_reads, stats.byte_writes, stats.data_guard),
+        (17, 17, 0)
+    );
+}
+
+#[test]
+fn native_cache_stream_keeps_completed_lines_when_the_next_source_misses() {
+    let mut machine = boot(DESTINATION, 18, BYTE_COPY);
+    let next_source = SOURCE + 16;
+    machine
+        .record_test_write(PhysicalAddress(next_source), 0xe6)
+        .unwrap();
+    assert_eq!(machine.run(budget(6)).retired, 6);
+    finish_backedge_wait(&mut machine, 1);
+    // Isolate the next source fill from the RDRAM row left open by warmup.
+    machine
+        .ri
+        .as_mut()
+        .unwrap()
+        .forget_read_row(next_source as usize);
+    let now = machine.cpu.time.ticks();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+
+    // The two warmed destination lines allow 3 + 12 bytes before the
+    // source cursor reaches the cold line.
+    assert_eq!(
+        machine.try_native_loop(&budget(120), 0, BYTE_COPY_BACKEDGE, &mut native),
+        Some(90)
+    );
+    assert_eq!(reference.run(budget(90)).retired, 90);
+    let stats = native.stats();
+    assert_eq!(
+        (stats.entries, stats.iterations, stats.retired),
+        (2, 15, 90)
+    );
+    assert_eq!(
+        (stats.byte_reads, stats.byte_writes, stats.data_guard),
+        (15, 15, 0)
+    );
+    assert_eq!(machine.cpu.time.ticks() - now, 104); // 90 issues and 14 interlocks
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    assert_eq!(machine.cpu.delay_slot, None);
+    assert_eq!(machine.cpu.gpr[2], cached_address(next_source).0);
+    assert_eq!(machine.cpu.gpr[6], cached_address(DESTINATION + 16).0);
+    assert!(
+        machine
+            .dcache
+            .as_ref()
+            .unwrap()
+            .hit(cached_address(next_source), PhysicalAddress(next_source))
+            .is_none()
+    );
+    check_dirty_cache_bytes(&mut machine, DESTINATION, &INPUT);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let load = RunRequest {
+        stop_at: Some(VirtualAddress(LOOP_PC.0 + 4)),
+        ..budget(1)
+    };
+    let loaded = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 1,
+    };
+    assert_eq!(machine.run_native(load, &mut native), loaded);
+    assert_eq!(reference.run(load), loaded);
+    assert_eq!(machine.cpu.time.ticks() - now, 106); // slot wait and load issue
+    assert_eq!(machine.cpu_stall.unwrap().pending, 41); // isolated clean byte-load fill
+    assert_eq!(machine.cpu.gpr[8], 0xe6);
+    assert_eq!(native.stats().entries, 2);
+    assert_eq!(native.stats().reference_retired, 1);
+    assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
 #[test]
