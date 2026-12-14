@@ -2130,7 +2130,8 @@ retires owes stall ticks for its accesses:
 | Instruction-cache line fill on a fetch miss | 48 |
 | Explicit instruction-cache Fill (CACHE 0x14) | 44 |
 | Data-cache load miss in installed RDRAM without a dirty victim | 33–34 on the known row, 40–41 otherwise, plus one on picture lines |
-| Other data-cache fills, including store misses and dirty replacements | 44 |
+| Data-cache store miss in installed RDRAM without a dirty victim | 37–38 on the known row, 45 otherwise |
+| Other data-cache fills, including dirty replacements | 44 |
 | Writing back the dirty line that a data-cache fill replaces | 44 |
 | Dirty D-cache Hit Writeback (CACHE 0x19) | 44 |
 | D-cache Hit Writeback Invalidate (CACHE 0x15) | 6 on a hit, plus 4 if dirty |
@@ -2196,13 +2197,24 @@ replacement of a valid clean line retains the 41-clock estimate. The
 interleaved timing does not reproduce the measured means for the
 8 KiB conflicts in nemu64-test.
 
-Remember the most recent clean load fill in each [1 MiB bank](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro04/04-03.html)
+A store that allocates a line also reads the row. In [Accu64 #1490](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L340-L384)
+an isolated byte store with a clean victim adds 45 CPU clocks both with
+and without an immediate hot load. Use 45 for unknown or changed rows.
+The [128-line store walks](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/cop1_cases.inc#L20-L36)
+take [574 more clocks than loads](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/access-state.md#L54-L61),
+about three RCP ticks per fill. Use 25 RCP ticks on the same row with
+the same rounding as loads. Apply the cache busy interlock separately.
+Other store widths and mixed sequences are inferred. A dense four-word
+store walk can run one Count long over the [last 56 lines](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1362-L1385).
+The picture-line estimate for loads does not apply to stores.
+
+Remember the most recent load or store fill without a dirty victim in each [1 MiB bank](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro04/04-03.html)
 by [2 KiB row](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302#Bank_Status_Tracking).
 Use installed backing offsets and exclude chip responses above the
 eight tracked MiB. [Intervening hot loads](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1882-L1910)
 preserve the advantage. It persists through the [longest tested gap](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1181-L1218)
 of 125–126 Count. Apply no idle expiry. Save and hash the history,
-including during the first load's stall. Restore displaced history
+including during the first fill's stall. Restore displaced history
 on a refused fetch along with the instruction line.
 
 After other CPU transfers to a bank, treat its row as unknown.

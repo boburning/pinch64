@@ -173,6 +173,162 @@ fn a_four_instruction_walk_preserves_clean_and_invalid_refill_timing() {
 }
 
 #[test]
+fn clean_store_allocation_matches_the_quiet_opcode_matrix() {
+    // Accu64 46be29eb #716–730. Target and clean donor share 128
+    // consecutive indices across one 2 KiB boundary. The extra NOPs
+    // before the measurement vary the initial CPU/RCP phase.
+    let marker = 0xc123_4567_d923_4567u64;
+    for (store, width) in [
+        (0xad0a_0000, 4), // sw t2, 0(t0)
+        (0xe50a_0000, 4), // swc1 f10, 0(t0)
+        (0xfd0a_0000, 8), // sd t2, 0(t0)
+        (0xf50a_0000, 8), // sdc1 f10, 0(t0)
+    ] {
+        for clean in [false, true] {
+            for pad in 0..3 {
+                let mut m = stall_probe(
+                    CACHED_CODE,
+                    &[
+                        0xbd74_0020, // Fill I via t3
+                        0xbd74_0040,
+                        0xbd74_0060,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0x8d80_0000, // donor: lw zero, 0(t4)
+                        0x25ad_ffff, // addiu t5, t5, -1
+                        0x15a0_fffd, // bnez t5, donor
+                        0x258c_0010, // addiu t4, t4, 16
+                        0,
+                        0,
+                        0,
+                        0,
+                        0x4002_4800, // mfc0 v0, Count
+                        0,
+                        0,
+                        0,
+                        store,
+                        0x2529_ffff, // addiu t1, t1, -1
+                        0x1520_fffd, // bnez t1, store
+                        0x2508_0010, // addiu t0, t0, 16
+                        0x0000_000f, // sync
+                    ],
+                );
+                m.cop0.as_mut().unwrap().status |= 0x2400_0000;
+                m.cop1.write_doubleword(10, true, marker);
+                m.cpu.gpr[10] = marker;
+                m.cpu.gpr[11] = CACHED_CODE;
+                m.cpu.gpr[12] = CACHED_CODE + 0x1b_e400;
+                m.cpu.gpr[13] = 128;
+                m.ram[0x1b_c400..0x1b_cc00].fill(0x55);
+                m.ram[0x1b_e400..0x1b_ec00].fill(0x79);
+                let prep = 8 + if clean { 512 } else { 0 };
+                assert_eq!(run_probe(&mut m, prep).retired, prep);
+                m.cpu.pc = VirtualAddress(CACHED_CODE + 48);
+                assert_eq!(run_probe(&mut m, 1 + pad).retired, 1 + pad);
+                for range in [5393..=5395, 517..=517] {
+                    m.cpu.pc = VirtualAddress(CACHED_CODE + 64);
+                    m.cpu.gpr[8] = CACHED_CODE + 0x1b_c400;
+                    m.cpu.gpr[9] = 128;
+                    let start = m.cpu.time.ticks();
+                    assert_eq!(run_probe(&mut m, 517).retired, 517);
+                    let elapsed = m.cpu.time.ticks() - start;
+                    assert_eq!(m.cpu.gpr[8], CACHED_CODE + 0x1b_cc00);
+                    assert!(
+                        range.contains(&elapsed),
+                        "{store:x} clean={clean} pad={pad} clocks={elapsed}"
+                    );
+                }
+                let cache = m.dcache.as_ref().unwrap();
+                for offset in (0x1b_c400..0x1b_cc00).step_by(16) {
+                    let at = PhysicalAddress(offset);
+                    let line = cache
+                        .hit(VirtualAddress(CACHED_CODE + u64::from(offset)), at)
+                        .unwrap();
+                    let data = line.read::<16>(at);
+                    assert_eq!(data[..width], marker.to_be_bytes()[8 - width..]);
+                    assert!(data[width..].iter().all(|&b| b == 0x55));
+                }
+                assert!(m.ram[0x1b_c400..0x1b_cc00].iter().all(|&b| b == 0x55));
+                assert!(m.ram[0x1b_e400..0x1b_ec00].iter().all(|&b| b == 0x79));
+            }
+        }
+    }
+}
+
+#[test]
+fn allocating_a_byte_adds_the_same_cost_with_or_without_a_gap() {
+    // Accu64 #1490 single-pair bracket. The second word is hot and
+    // independent. Use a clean donor at the same index for the cold arm.
+    let load = 0x8d8a_0000; // lw t2, 0(t4)
+    for cold in [false, true] {
+        for spaced in [false, true] {
+            let mut m = stall_probe(
+                CACHED_CODE,
+                &[
+                    0x8d60_0000, // lw zero, 0(t3)
+                    load,
+                    0,
+                    0x4002_4800, // mfc0 v0, Count
+                    0xa109_0003, // sb t1, 3(t0)
+                    if spaced { 0 } else { load },
+                    if spaced { load } else { 0 },
+                    0,
+                ],
+            );
+            m.cpu.gpr[8] = CACHED_CODE + 0x10_0000;
+            m.cpu.gpr[9] = 0x7e;
+            m.cpu.gpr[11] = m.cpu.gpr[8] + if cold { 0x2000 } else { 0 };
+            m.cpu.gpr[12] = CACHED_CODE + 0x20_0040;
+            m.ram[0x10_0003] = 0x52;
+            m.ram[0x20_0043] = 0x65;
+            assert_eq!(run_probe(&mut m, 3).retired, 3);
+            m.cpu.gpr[10] = 0;
+            let start = m.cpu.time.ticks();
+            assert_eq!(run_probe(&mut m, 5).retired, 5);
+            let expected = match (cold, spaced) {
+                (false, false) => 6,
+                (false, true) => 5,
+                (true, false) => 51,
+                (true, true) => 50,
+            };
+            assert_eq!(m.cpu.time.ticks() - start, expected);
+            assert_eq!(m.cpu.gpr[10], 0x65);
+            let at = PhysicalAddress(0x10_0000);
+            let line = m
+                .dcache
+                .as_ref()
+                .unwrap()
+                .hit(VirtualAddress(m.cpu.gpr[8]), at)
+                .unwrap();
+            assert_eq!(line.read::<4>(at), [0, 0, 0, 0x7e]);
+            assert_eq!(m.ram[0x10_0003], 0x52);
+        }
+    }
+}
+
+#[test]
+fn a_store_fill_leaves_the_page_open_for_a_load_after_restore() {
+    let mut m = stall_probe(CACHED_CODE, &[0, 0xad00_0000, 0, 0x8d0c_0010]);
+    m.cpu.gpr[8] = CACHED_CODE + 0x10_0000;
+    m.ram[0x10_0013] = 0x55;
+    assert_eq!(run_probe(&mut m, 2).retired, 2);
+    assert_eq!(pending_stall(&m), 45);
+    let saved = Snapshot::from_bytes(&m.snapshot_bytes(), &m).unwrap();
+    let finish = |m: &mut crate::Machine| {
+        assert_eq!(run_probe(m, 2).retired, 2);
+        assert!((33..=34).contains(&pending_stall(m)));
+        assert_eq!(m.cpu.gpr[12], 0x55);
+        m.state_digest()
+    };
+    let expected = finish(&mut m);
+    m.restore_owned(saved);
+    assert_eq!(finish(&mut m), expected);
+}
+
+#[test]
 fn only_a_competing_transfer_in_the_same_bank_displaces_a_read_row() {
     // Fix the final address, vary the intervening access. A D-cache
     // hit in another row leaves the primary page open (Accu64 #1362).

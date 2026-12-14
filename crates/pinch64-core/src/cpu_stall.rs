@@ -127,11 +127,18 @@ pub(crate) const INSTRUCTION_LINE_FILL: u32 = 48;
 /// loop over 511 other indices. (2 * 2,300 - 1) / 511 = 9 clocks
 /// per lap, including the four issue clocks.
 pub(crate) const INSTRUCTION_INDEX_INVALIDATE: u32 = 9 - 4;
+
+/// Admit on the nearest RCP edge, then resume on or after return.
+/// Only the phase within a three-CPU-clock period matters.
+fn refill_ticks(now: u64, rcp_clocks: u32) -> u32 {
+    let phase = (now % 3) as u32;
+    let admission = (phase * 2 + 1) / 3;
+    ((admission + rcp_clocks) * 3).div_ceil(2) - phase
+}
+
 /// Extra CPU clocks beyond issue. The quiet Accu64 #781–795 streams
-/// fit 22 RCP clocks on the same row and 27 on a change. Admit on the
-/// nearest RCP edge, then resume on or after return. Only the phase
-/// within a three-CPU-clock period matters. Unknown history keeps the
-/// isolated #789 measurement. The picture-line term is nominal.
+/// fit 22 RCP clocks on the same row and 27 on a change. Unknown history
+/// keeps the isolated #789 measurement. The picture-line term is nominal.
 pub(crate) fn clean_read_fill(
     now: u64,
     row_hit: Option<bool>,
@@ -143,14 +150,22 @@ pub(crate) fn clean_read_fill(
     let service = if let Some(hit) = row_hit
         && (hit || !replacing)
     {
-        let phase = (now % 3) as u32;
-        let admission = (phase * 2 + 1) / 3;
-        let completion = admission + if hit { 22 } else { 27 };
-        (completion * 3).div_ceil(2) - phase
+        refill_ticks(now, if hit { 22 } else { 27 })
     } else {
         41
     };
     service + u32::from(picture_line)
+}
+
+/// Accu64 #1490: a clean SB miss adds 45 clocks to both the spaced
+/// and adjacent arms. The 128-line #716–730 stores fit three more
+/// RCP ticks than loads on the same row.
+pub(crate) fn clean_store_fill(now: u64, row_hit: Option<bool>) -> u32 {
+    if row_hit == Some(true) {
+        refill_ticks(now, 25)
+    } else {
+        45
+    }
 }
 
 /// Other data-cache fills (CEN64 `DCACHE_ACCESS_DELAY`, 46 - 2).
