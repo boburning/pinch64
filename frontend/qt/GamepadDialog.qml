@@ -23,17 +23,21 @@ Dialog {
     property real selectedRevision: 0
     property int selectedAction: -1
     property bool confirmingReset: false
+    property bool measuringTravel: false
     property bool centerCaptured: false
+    property bool travelMeasured: false
     property int deadZone: 12
     property int fullTravel: 127
     property var currentSources: []
     property string feedback: ""
     readonly property bool choosingPort: selectedPort < 0
     readonly property bool choosingSource: selectedAction >= 0
-    readonly property bool choosingAction: !choosingPort && !choosingSource && !confirmingReset
+    readonly property bool choosingAction: !choosingPort && !choosingSource && !confirmingReset && !measuringTravel
     readonly property bool canEdit: player.phase === PlayerModel.Paused && player.pending === PlayerModel.None
     readonly property string connectedPad: choosingPort ? "" : player.gamepadNames[selectedPort]
-    readonly property bool showCenter: choosingAction && connectedPad.length > 0 && player.hasLeftStick(selectedPort)
+    readonly property bool hasSelectedStick: connectedPad.length > 0 && player.hasLeftStick(selectedPort)
+    readonly property bool showCalibration: choosingAction && hasSelectedStick
+    readonly property bool canCalibrate: canEdit && hasSelectedStick && selectedRevision === player.gamepadRevision
 
     objectName: "gamepadDialog"
     title: qsTr("Gamepad controls")
@@ -46,18 +50,21 @@ Dialog {
         feedback = player.padWarning
         backButton.forceActiveFocus(Qt.TabFocusReason)
     }
+    onAboutToHide: cancelTravel()
     onClosed: {
         selectedPort = -1
         selectedAction = -1
         confirmingReset = false
         centerCaptured = false
+        travelMeasured = false
         currentSources = []
         feedback = ""
         scroll.viewport.contentY = 0
     }
 
     function actions() {
-        const buttons = [captureCenterButton, clearCenterButton, deadButton, travelButton, resetStickButton]
+        const buttons = [captureCenterButton, clearCenterButton, measureTravelButton, clearTravelButton,
+            applyTravelButton, deadButton, travelButton, resetStickButton]
         for (let i = 0; i < choices.count; ++i) {
             const button = choices.itemAt(i)
             if (button)
@@ -85,31 +92,90 @@ Dialog {
     function leavePort() {
         const port = selectedPort
         selectedPort = -1
+        cancelTravel()
         selectedAction = -1
         confirmingReset = false
         centerCaptured = false
+        travelMeasured = false
         currentSources = []
         Qt.callLater(focusChoice, port)
     }
 
-    function refreshCenter() {
-        const clearFocused = clearCenterButton.activeFocus
-        centerCaptured = connectedPad.length > 0 && player.hasStickCenter(selectedPort)
-        if (clearFocused && !centerCaptured && captureCenterButton.enabled)
+    function refreshCalibration() {
+        const clearCenterFocused = clearCenterButton.activeFocus
+        const clearTravelFocused = clearTravelButton.activeFocus
+        centerCaptured = hasSelectedStick && player.hasStickCenter(selectedPort)
+        travelMeasured = hasSelectedStick && player.hasStickTravel(selectedPort)
+        if (clearCenterFocused && !centerCaptured && captureCenterButton.enabled)
             captureCenterButton.forceActiveFocus(Qt.TabFocusReason)
+        else if (clearTravelFocused && !travelMeasured && measureTravelButton.enabled)
+            measureTravelButton.forceActiveFocus(Qt.TabFocusReason)
     }
 
     function changeCenter(reset: bool) {
-        if (!canEdit || !showCenter || selectedRevision !== player.gamepadRevision || (reset && !centerCaptured))
+        if (!showCalibration || !canCalibrate || (reset && !centerCaptured))
             return
         const error = player.centerStick(selectedPort, selectedRevision, reset)
         // Polling during the request can invalidate this selection.
         if (choosingPort)
             return
-        refreshCenter()
+        refreshCalibration()
         feedback = error || (reset ? qsTr("Left stick center correction cleared.")
             : qsTr("Left stick center captured."))
         Qt.callLater(revealFocusedChoice)
+    }
+
+    function beginTravel() {
+        if (!showCalibration || !canCalibrate)
+            return
+        const port = selectedPort
+        const revision = selectedRevision
+        const error = player.beginStickTravel(port, revision)
+        // The request can poll a disconnect or close the dialog before it returns.
+        if (!opened || selectedPort !== port || selectedRevision !== revision) {
+            if (!error)
+                player.cancelStickTravel()
+            return
+        }
+        feedback = error
+        if (error)
+            return
+        measuringTravel = true
+        scroll.viewport.contentY = 0
+        applyTravelButton.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    function applyTravel() {
+        if (!measuringTravel || !canCalibrate)
+            return
+        const error = player.applyStickTravel(selectedPort, selectedRevision)
+        if (!measuringTravel)
+            return
+        feedback = error || qsTr("Left stick travel measured.")
+        if (!error) {
+            measuringTravel = false
+            refreshCalibration()
+            measureTravelButton.forceActiveFocus(Qt.TabFocusReason)
+        }
+        Qt.callLater(revealFocusedChoice)
+    }
+
+    function clearTravel() {
+        if (!showCalibration || !canCalibrate || !travelMeasured)
+            return
+        const error = player.clearStickTravel(selectedPort, selectedRevision)
+        if (choosingPort)
+            return
+        refreshCalibration()
+        feedback = error || qsTr("Left stick travel correction cleared.")
+        Qt.callLater(revealFocusedChoice)
+    }
+
+    function cancelTravel() {
+        if (!measuringTravel)
+            return
+        measuringTravel = false
+        player.cancelStickTravel()
     }
 
     function refreshStick() {
@@ -135,10 +201,10 @@ Dialog {
             selectedRevision = player.gamepadRevision
             selectedPort = index
             feedback = player.padWarning
-            refreshCenter()
+            refreshCalibration()
             refreshStick()
             refreshSources()
-            const first = showCenter ? captureCenterButton : deadButton
+            const first = showCalibration ? captureCenterButton : deadButton
             first.forceActiveFocus(Qt.TabFocusReason)
         } else if (choosingAction) {
             selectedAction = index
@@ -158,6 +224,12 @@ Dialog {
     function goBack() {
         if (choosingPort) {
             close()
+        } else if (measuringTravel) {
+            cancelTravel()
+            if (choosingPort)
+                return
+            feedback = qsTr("Left stick travel measurement canceled.")
+            measureTravelButton.forceActiveFocus(Qt.TabFocusReason)
         } else if (confirmingReset) {
             confirmingReset = false
             resetButton.forceActiveFocus(Qt.TabFocusReason)
@@ -254,8 +326,8 @@ Dialog {
                     id: centerHint
                     Layout.fillWidth: true
                     visible: editor.choosingAction && editor.connectedPad.length > 0
-                    text: !editor.showCenter ? qsTr("This gamepad does not report both left stick axes.")
-                        : qsTr("Release the left stick before capturing its center. The correction follows %1 until it disconnects or the game ends.")
+                    text: !editor.hasSelectedStick ? qsTr("This gamepad does not report both left stick axes.")
+                        : qsTr("Release the left stick before capturing its center. Center and travel corrections follow %1 until it disconnects or the game ends.")
                         .arg(editor.connectedPad)
                     textFormat: Text.PlainText
                     color: Theme.secondary
@@ -266,8 +338,8 @@ Dialog {
                     id: captureCenterButton
                     objectName: "captureStickCenter"
                     Layout.fillWidth: true
-                    visible: editor.showCenter
-                    enabled: editor.canEdit
+                    visible: editor.showCalibration
+                    enabled: editor.canCalibrate
                     text: editor.centerCaptured ? qsTr("Recapture left stick center") : qsTr("Capture left stick center")
                     wrapMode: Text.Wrap
                     Accessible.description: centerHint.text
@@ -277,14 +349,57 @@ Dialog {
                     id: clearCenterButton
                     objectName: "clearStickCenter"
                     Layout.fillWidth: true
-                    visible: editor.showCenter
-                    enabled: editor.canEdit && editor.centerCaptured
+                    visible: editor.showCalibration
+                    enabled: editor.canCalibrate && editor.centerCaptured
                     text: qsTr("Clear left stick center correction")
                     wrapMode: Text.Wrap
                     onClicked: editor.changeCenter(true)
                 }
+                MenuButton {
+                    id: measureTravelButton
+                    objectName: "measureStickTravel"
+                    Layout.fillWidth: true
+                    visible: editor.showCalibration
+                    enabled: editor.canCalibrate
+                    text: editor.travelMeasured ? qsTr("Measure left stick travel again…") : qsTr("Measure left stick travel…")
+                    wrapMode: Text.Wrap
+                    onClicked: editor.beginTravel()
+                }
+                MenuButton {
+                    id: clearTravelButton
+                    objectName: "clearStickTravel"
+                    Layout.fillWidth: true
+                    visible: editor.showCalibration
+                    enabled: editor.canCalibrate && editor.travelMeasured
+                    text: qsTr("Clear left stick travel correction")
+                    wrapMode: Text.Wrap
+                    onClicked: editor.clearTravel()
+                }
+                Label {
+                    id: measureHint
+                    Layout.fillWidth: true
+                    visible: editor.measuringTravel
+                    text: qsTr("Slowly move the left stick on %1 in a full circle along the outside edge, then apply the measurement.")
+                        .arg(editor.connectedPad)
+                    textFormat: Text.PlainText
+                    color: Theme.secondary
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                MenuButton {
+                    id: applyTravelButton
+                    objectName: "applyStickTravel"
+                    Layout.fillWidth: true
+                    visible: editor.measuringTravel
+                    enabled: editor.canCalibrate
+                    primary: true
+                    text: qsTr("Apply measurement")
+                    Accessible.description: measureHint.text
+                    onClicked: editor.applyTravel()
+                }
                 Label {
                     Layout.fillWidth: true
+                    visible: !editor.measuringTravel
                     text: editor.choosingPort ? qsTr("Dead zone, full-tilt travel, and buttons are saved per controller seat.")
                         : editor.confirmingReset ? qsTr("Restore all gamepad buttons for this controller to their defaults?")
                         : editor.choosingSource ? qsTr("Choose a gamepad control for N64 %1. Choosing one in use swaps the bindings.")
@@ -326,7 +441,7 @@ Dialog {
                 }
                 Repeater {
                     id: choices
-                    model: editor.confirmingReset ? 0 : editor.choosingPort ? editor.player.presence.length
+                    model: editor.confirmingReset || editor.measuringTravel ? 0 : editor.choosingPort ? editor.player.presence.length
                         : editor.choosingSource ? editor.sourceNames.length : editor.actionNames.length
 
                     MenuButton {
@@ -397,10 +512,12 @@ Dialog {
         }
         MenuButton {
             id: backButton
-            objectName: editor.choosingPort ? "closeGamepadDialog" : "gamepadBackButton"
+            objectName: editor.measuringTravel ? "cancelStickTravel"
+                : editor.choosingPort ? "closeGamepadDialog" : "gamepadBackButton"
             Layout.alignment: Qt.AlignRight
-            text: editor.choosingPort ? qsTr("Close") : editor.confirmingReset ? qsTr("Cancel") : qsTr("Back")
-            primary: true
+            text: editor.choosingPort ? qsTr("Close")
+                : (editor.confirmingReset || editor.measuringTravel) ? qsTr("Cancel") : qsTr("Back")
+            primary: !editor.measuringTravel
             onClicked: editor.goBack()
         }
     }

@@ -1263,6 +1263,15 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         padFocus(QStringLiteral("captureStickCenter"));
         QVERIFY(!player.hasStickCenter(1));
         player.controllerCommand(PlayerModel::NextControl);
+        padFocus(QStringLiteral("measureStickTravel"));
+        QVERIFY(!player.hasStickTravel(1));
+        player.controllerCommand(PlayerModel::ActivateControl);
+        padFocus(QStringLiteral("applyStickTravel"));
+        player.controllerCommand(PlayerModel::NextControl);
+        padFocus(QStringLiteral("cancelStickTravel"));
+        player.controllerCommand(PlayerModel::ActivateControl);
+        padFocus(QStringLiteral("measureStickTravel"));
+        player.controllerCommand(PlayerModel::NextControl);
     }
     padFocus(QStringLiteral("stickDeadZone"));
     player.controllerCommand(PlayerModel::ActivateControl);
@@ -1301,8 +1310,10 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     player.controllerCommand(PlayerModel::PreviousControl);
     player.controllerCommand(PlayerModel::PreviousControl);
     player.controllerCommand(PlayerModel::PreviousControl);
-    if (hasStick)
+    if (hasStick) {
         player.controllerCommand(PlayerModel::PreviousControl);
+        player.controllerCommand(PlayerModel::PreviousControl);
+    }
     padFocus(QStringLiteral("resetGamepadButtons"));
     player.controllerCommand(PlayerModel::ActivateControl);
     padFocus(QStringLiteral("gamepadBackButton"));
@@ -1316,8 +1327,10 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     player.controllerCommand(PlayerModel::NextControl);
     player.controllerCommand(PlayerModel::NextControl);
     player.controllerCommand(PlayerModel::NextControl);
-    if (hasStick)
+    if (hasStick) {
         player.controllerCommand(PlayerModel::NextControl);
+        player.controllerCommand(PlayerModel::NextControl);
+    }
     padFocus(QStringLiteral("resetStick"));
     player.controllerCommand(PlayerModel::ActivateControl);
     QCOMPARE(player.stickValue(1, false), 12);

@@ -430,12 +430,20 @@ on disconnect, SDL remapping or game exit. Even two identical devices
 must be centered separately after reconnecting. **Clear left stick center
 correction** removes just that correction.
 
+If full tilt is hard to reach in some directions, choose **Measure left
+stick travel…**. Slowly trace the outside edge in a full circle, then
+apply. Each direction must reach at least 64 signed units from raw zero.
+If prompted, move farther in the named directions and apply again.
+Cancel keeps the last applied measurement. Each axis scales separately
+from rest to the measured limits and clamps beyond them. Travel follows
+the same connection as center, and you can clear either independently.
+
 The dead zone and travel settings stay with the port. Press the dead zone button to cycle through 0%, 9% (default) and 19%. Increase it
 if the character moves at rest. If the stick cannot reach full tilt,
 reduce the travel threshold from 100% to 87% or 75%. These rounded
 percentages correspond to radii 0/12/24 and 127/111/95 in signed stick
 units. The guest maximum stays at 85. Restoring these defaults leaves button choices
-and any captured center intact.
+and both connection corrections intact.
 
 The profile stores these choices separately in `sticks.bin` with the
 six bytes `P64STK`, version byte 1 and four dead zone / full travel

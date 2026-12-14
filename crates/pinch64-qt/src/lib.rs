@@ -237,6 +237,43 @@ extern "C" fn pinch_player_center_stick(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_begin_stick_travel(
+    player: &mut Player,
+    port: usize,
+    revision: u32,
+) -> bool {
+    player.begin_stick_travel(port, revision)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_apply_stick_travel(
+    player: &mut Player,
+    port: usize,
+    revision: u32,
+) -> u8 {
+    player.apply_stick_travel(port, revision)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_clear_stick_travel(
+    player: &mut Player,
+    port: usize,
+    revision: u32,
+) -> bool {
+    player.clear_stick_travel(port, revision)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_cancel_stick_travel(player: &mut Player) {
+    player.cancel_stick_travel()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_has_stick_travel(player: &Player, port: usize) -> bool {
+    player.has_stick_travel(port)
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_has_left_stick(player: &Player, port: usize) -> bool {
     player.has_left_stick(port)
 }

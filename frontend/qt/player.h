@@ -219,6 +219,11 @@ public:
     Q_INVOKABLE QString diagnosticReport(QQuickWindow *window) const;
     Q_INVOKABLE ReportSave saveDiagnostic(const QUrl &file, const QString &report) const;
     Q_INVOKABLE QString centerStick(int port, quint32 revision, bool reset);
+    Q_INVOKABLE QString beginStickTravel(int port, quint32 revision);
+    Q_INVOKABLE QString applyStickTravel(int port, quint32 revision);
+    Q_INVOKABLE QString clearStickTravel(int port, quint32 revision);
+    Q_INVOKABLE void cancelStickTravel();
+    Q_INVOKABLE bool hasStickTravel(int port) const;
     Q_INVOKABLE bool hasLeftStick(int port) const;
     Q_INVOKABLE bool hasStickCenter(int port) const;
     Q_INVOKABLE bool swapGamepads(int first, int second, quint32 revision);
