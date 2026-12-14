@@ -1191,6 +1191,14 @@ must use the load's address and PC. An interior stop must prevent the
 entry. The existing budget, event and instruction checks still cover the
 whole loop.
 
+For a caller longer than 32 instructions starting with a signed word load,
+the engine can inspect just the first 16 resident instructions. The full
+caller still determines the budget and stop checks. Verify that a hit
+retires one read and the following register writes up to the next load,
+including the interlock for an immediate consumer. The remaining caller
+instructions can be absent from the I-cache. A cold first word must leave
+the guest untouched until ordinary execution performs the fill.
+
 For an indexed loop combining two masked coordinates, a failed lookup
 can still retire the six register writes up to the first byte load.
 Expect both a data guard and a side exit. Check that the failed row has
