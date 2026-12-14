@@ -214,7 +214,7 @@ impl Machine {
             #[cfg(feature = "native-cpu")]
             if NATIVE
                 && let Some(edge) = observed_edge.take()
-                && let Some(count) = self.try_native_loop(
+                && let Some((count, next_edge)) = self.run_native_region(
                     &request,
                     retired,
                     edge,
@@ -222,6 +222,7 @@ impl Machine {
                 )
             {
                 retired += count;
+                observed_edge = next_edge;
                 continue;
             }
             if !NATIVE

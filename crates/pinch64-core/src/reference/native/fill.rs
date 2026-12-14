@@ -19,6 +19,7 @@ pub(super) struct Fill {
     width: Width,
     pub(super) stores: u32,
     first_store: u64,
+    store_in_slot: bool,
 }
 
 impl Fill {
@@ -59,11 +60,61 @@ impl Fill {
             width: Width::Halfword,
             stores: 1,
             first_store: 2, // increment, then branch
+            store_in_slot: true,
         })
     }
 
-    pub(super) fn store_in_slot(&self) -> bool {
-        matches!(self.width, Width::Halfword)
+    // The ordinary side exit and its register slot precede SH. A partial
+    // iteration never writes memory. The continuing path stores once, then
+    // increments the pointer before testing the ordinary backedge.
+    pub(super) fn after_exit(ops: &mut Vec<IntegerOp>, exit: usize) -> Option<Self> {
+        let [prefix @ .., store, increment, slot] = ops.as_slice() else {
+            return None;
+        };
+        let Action::Store {
+            base: Operand::Register(base),
+            source,
+            displacement: 0,
+            width: DataWidth::Halfword,
+        } = store.0
+        else {
+            return None;
+        };
+        let Action::Write {
+            output,
+            expression:
+                Expression::Binary(Binary::WordAdd, Operand::Register(input), Operand::Constant(2)),
+        } = increment.0
+        else {
+            return None;
+        };
+        // The branch was removed, so exit indexes its always-executed slot.
+        // Commit reads the source after all register effects, even on exit.
+        if exit >= prefix.len()
+            || input != base
+            || output != base
+            || source == Operand::Register(base)
+        {
+            return None;
+        }
+        for op in prefix.iter().chain([slot]) {
+            let Action::Write { output, .. } = op.0 else {
+                return None;
+            };
+            if output == base || source == Operand::Register(output) {
+                return None;
+            }
+        }
+        let index = prefix.len();
+        ops.remove(index);
+        Some(Self {
+            base,
+            source,
+            width: Width::Halfword,
+            stores: 1,
+            first_store: index as u64 + 1, // include the removed branch
+            store_in_slot: false,
+        })
     }
 
     pub(super) fn extract(ops: &mut Vec<IntegerOp>) -> Option<Self> {
@@ -116,6 +167,7 @@ impl Fill {
                 width: Width::Word,
                 stores: count,
                 first_store: 0,
+                store_in_slot: false,
             });
         }
         let (base, step) = match slot.0 {
@@ -181,6 +233,7 @@ impl Fill {
             width,
             stores: 1,
             first_store: index as u64,
+            store_in_slot: false,
         })
     }
 
@@ -209,7 +262,7 @@ impl Fill {
                 elapsed += u64::from(last);
             }
         }
-        if self.store_in_slot() && backedge {
+        if self.store_in_slot && backedge {
             stall.pending = last;
             elapsed -= u64::from(last);
         }
@@ -227,7 +280,7 @@ impl Fill {
 
     pub(super) fn destination(&self, machine: &Machine, limit: u32) -> Option<(usize, u32)> {
         let base = machine.cpu.gpr[self.base];
-        let address = VirtualAddress(if self.store_in_slot() {
+        let address = VirtualAddress(if self.store_in_slot {
             // Guard the first address after ADDIU, including word sign extension.
             (base as i32).wrapping_add(2) as u64
         } else {

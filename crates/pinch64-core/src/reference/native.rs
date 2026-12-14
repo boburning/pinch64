@@ -160,13 +160,13 @@ struct PrefixExit {
 }
 
 impl Machine {
-    pub(super) fn try_native_loop(
+    pub(super) fn run_native_region(
         &mut self,
         request: &RunRequest,
         retired: u64,
         edge: DelaySlot,
         engine: &mut NativeCpu,
-    ) -> Option<u64> {
+    ) -> Option<(u64, Option<DelaySlot>)> {
         debug_assert!(self.cpu_stall.is_none_or(|stall| stall.pending == 0));
         // Generated accesses cannot replay a leading RSP or advance
         // active RSP clocks and DMA during aggregate retirement.
@@ -689,6 +689,7 @@ impl Machine {
             let partial = matches!(progress.exit, LoopExit::SideExit(index) if index != 0);
             stalls += iterations + u64::from(partial) - taken_slots;
         }
+        let mut observed_edge = None;
         self.cpu.pc = match progress.exit {
             LoopExit::BackEdge => start,
             LoopExit::Fallthrough => end,
@@ -707,6 +708,16 @@ impl Machine {
                 count += u64::from(prefix.retired);
                 engine.stats.reads += u64::from(prefix.reads);
                 engine.stats.side_exits += 1;
+                // A conditional fill can return to an enclosing loop. Its
+                // ordinary branch and slot both retired. Offer that edge
+                // to the dispatcher just as a stepped slot would, after
+                // the usual stop, event and instruction-view checks.
+                if matches!(region.data, RegionData::Fill(_)) && prefix.target.0 < start.0 {
+                    observed_edge = Some(DelaySlot {
+                        branch_pc: VirtualAddress(start.0 + 4 * (u64::from(prefix.retired) - 2)),
+                        resume_pc: prefix.target,
+                    });
+                }
                 prefix.target
             }
         };
@@ -756,7 +767,7 @@ impl Machine {
         engine.stats.zero_retirement_entries += u64::from(count == 0);
         engine.stats.iterations += iterations;
         engine.stats.retired += count;
-        Some(count)
+        Some((count, observed_edge))
     }
 
     // Keep any hit that can write back, publish or stall on the
@@ -1117,6 +1128,7 @@ fn decode_loop(
             },
         ));
     }
+    let mut conditional_fill = None;
     if let Some(index) = operations
         .iter()
         .position(|op| matches!(op.0, Action::Branch { .. }))
@@ -1138,7 +1150,10 @@ fn decode_loop(
         };
         let target = (start.0 + (index as u64 + 1 + u64::from(annul_head_slot)) * 4)
             .checked_add_signed(i64::from(displacement) * 4)?;
-        if target < end.0 {
+        if !likely && !annul_head_slot && !(start.0..end.0).contains(&target) {
+            conditional_fill = fill::Fill::after_exit(&mut operations, index);
+        }
+        if target < end.0 && conditional_fill.is_none() {
             return None;
         }
         let branch = SideExit {
@@ -1159,7 +1174,7 @@ fn decode_loop(
         return stream::Scan::decode(operations, condition, take_when_true, side_exits);
     }
     let fill = if !side_exits.is_empty() {
-        None
+        conditional_fill
     } else if likely {
         fill::Fill::likely_slot(&mut operations)
     } else {
