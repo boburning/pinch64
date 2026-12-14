@@ -377,6 +377,71 @@ fn pi_store(words: &mut Vec<u32>, value: u32, offset: u16, base: u32) {
     ]);
 }
 
+fn check_is_viewer_marker_continuity(command: &str, limit: [&str; 2]) {
+    const VIEWER: u32 = 8; // t0
+    let mut payload = vec![
+        0x0000_000d, // BREAK if execution starts at the segment base
+        0x3c08_b3ff, // lui t0, $b3ff: IS-Viewer registers
+        0x3c0b_a460, // lui t3, $a460 (PI)
+    ];
+    // Sixteen full sends leave 512 bytes in the 1 MiB pending capture.
+    for _ in 0..16 {
+        pi_store(&mut payload, 0xffe0, 0x14, VIEWER);
+    }
+    // A is the 512th byte of this send; the following X is dropped.
+    pi_store(&mut payload, u32::from(b'A'), 0x21c, VIEWER);
+    pi_store(&mut payload, u32::from_be_bytes(*b"X\0\0\0"), 0x220, VIEWER);
+    pi_store(&mut payload, 513, 0x14, VIEWER);
+
+    // Retire over two million instructions between sends so each is drained
+    // separately both in boot's instruction slices and in run's fields.
+    for byte in *b"BC" {
+        payload.extend([
+            0x3c0c_0010, // lui t4, $10
+            0x1580_ffff, // bnez t4, this branch
+            0x258c_ffff, // addiu t4, t4, -1 (delay slot)
+        ]);
+        pi_store(&mut payload, u32::from(byte) << 24, 0x20, VIEWER);
+        pi_store(&mut payload, 1, 0x14, VIEWER);
+    }
+    payload.extend([0x1000_ffff, 0]); // b .
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-is-viewer");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = dir.join(format!("gap-{command}.z64"));
+    std::fs::write(&image, production_ipl3_rom(&payload)).unwrap();
+
+    // The guest sends AXBC. The capture still ends in ABC, but only BC is
+    // contiguous in the stream, even though B and C arrive in separate drains.
+    for (marker, expected) in [("BC", true), ("AB", false)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", command])
+            .arg(&image)
+            .args(limit)
+            .args(["--format", "json", "--is-viewer", "--until-output", marker])
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+        let viewer = &report["is_viewer"];
+        assert_eq!(viewer["dropped"], 1, "marker {marker}");
+        assert_eq!(viewer["output_found"], expected, "marker {marker}");
+        assert_eq!(output.status.code(), Some(i32::from(!expected)));
+        assert_eq!(viewer["bytes"], (1 << 20) + 2);
+        let captured = viewer["output"].as_str().unwrap();
+        assert_eq!(captured.as_bytes().last_chunk::<3>(), Some(b"ABC"));
+    }
+}
+
+#[test]
+fn cartridge_boot_matches_is_viewer_markers_only_across_clean_drains() {
+    check_is_viewer_marker_continuity("boot", ["--instruction-budget", "6500000"]);
+}
+
+#[test]
+fn cartridge_run_matches_is_viewer_markers_only_across_clean_drains() {
+    check_is_viewer_marker_continuity("run", ["--fields", "8"]);
+}
+
 #[test]
 fn cartridge_boot_writes_the_guest_sd_card_sectors_to_a_new_image() {
     const REGISTERS: u32 = 8; // t0

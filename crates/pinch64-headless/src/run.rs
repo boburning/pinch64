@@ -15,7 +15,7 @@ pub use objective::{MemoryObjective, parse_memory_objective};
 
 use crate::Format;
 use crate::result::{Outcome, hex32, hex64, lower_hex, stop_reason};
-use pinch64_core::{AiActivity, ControllerState, IsViewerOutput, PhysicalAddress};
+use pinch64_core::{AiActivity, ControllerState, PhysicalAddress};
 use pinch64_host::script::{Script, Start};
 use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
 use sha2::{Digest, Sha256};
@@ -472,7 +472,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut halt = None;
     // Each field keeps only its digest; the latest image is kept for --scanout.
     let mut last = None;
-    let mut output = IsViewerOutput::default();
+    let mut output = crate::viewer::Transcript::default();
     let mut found_output = false;
     let mut memory_sample = None;
     // Every captured frame of the run, in order, for the whole-run digest.
@@ -528,19 +528,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 incomplete,
             }
         });
-        let drained = session.take_is_viewer_output();
-        if let Some(text) = options.until_output {
-            // Search only where the new bytes can complete a match.
-            let from = output
-                .bytes
-                .len()
-                .saturating_sub(text.len().saturating_sub(1));
-            output.bytes.extend_from_slice(&drained.bytes);
-            found_output = crate::contains_bytes(&output.bytes[from..], text.as_bytes());
-        } else {
-            output.bytes.extend_from_slice(&drained.bytes);
-        }
-        output.dropped += drained.dropped;
+        found_output = output.append(session.take_is_viewer_output(), options.until_output);
         let ticks = session.machine().observe_cpu().time.ticks();
         let vi_memory = match (options.vi_memory, &outcome) {
             (Some(length), CartridgeField::Field) => Some(ViMemory::observe(&session, length)),
