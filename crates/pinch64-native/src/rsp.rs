@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compiles a straight-line RSP scalar block on a borrowed register file and
-//! DMEM bank. The caller decodes guest words, owns timing and control flow,
+//! Compiles straight-line RSP scalar segments, one entry each, on a borrowed
+//! register file and DMEM bank. The caller decodes guest words, owns timing and control flow,
 //! and checks that the block's words are still in IMEM. The generated code
 //! runs to completion with no callbacks, guest pointers or persistent entry
 //! points.
@@ -105,14 +105,14 @@ pub enum Operation {
         width: Width,
     },
     /// Record a branch decision from the current register values.
-    /// The block result holds the last decision.
+    /// The segment's result holds its last decision.
     Decide {
         condition: Condition,
         left: u8,
         right: u8,
     },
     /// Record the current value of a register as a jump target.
-    /// The block result holds the last target.
+    /// The segment's result holds its last target.
     Target { register: u8 },
 }
 
@@ -172,10 +172,6 @@ impl CompiledBlock {
 
     pub fn code_bytes(&self) -> usize {
         self.code_bytes
-    }
-
-    pub fn segments(&self) -> usize {
-        self.entries.len()
     }
 
     /// Run one segment. Panics if `segment` is out of range.
@@ -586,6 +582,25 @@ fn big_endian(builder: &mut FunctionBuilder<'_>, value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segments_share_a_module_and_run_independently() {
+        let add = |output, value| Operation::Alu {
+            output,
+            alu: Alu::Add,
+            left: Operand::Register(output),
+            right: Operand::Immediate(value),
+        };
+        let block = CompiledBlock::compile(&[&[add(1, 5)], &[], &[add(1, 7), add(2, 1)]])
+            .expect("RSP block must compile on the test host");
+        let mut registers = [0; 32];
+        let mut dmem = [0; 4096];
+        block.run(2, &mut registers, &mut dmem);
+        block.run(0, &mut registers, &mut dmem);
+        assert_eq!(block.run(1, &mut registers, &mut dmem), Outcome::default());
+        assert_eq!(registers[1..3], [12, 1]);
+        assert!(CompiledBlock::compile(&[]).is_ok());
+    }
 
     #[test]
     fn wrapped_accesses_stay_inside_dmem_in_big_endian_order() {

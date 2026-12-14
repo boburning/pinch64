@@ -16,7 +16,8 @@
 //! its words from the entry pipeline, so it knows how many RSP clocks it
 //! takes and the exit pipeline for each branch outcome. A block runs only
 //! when all its clocks fit in the local window. Its effects reach only the
-//! RSP's registers and DMEM, which nothing else observes inside the window.
+//! RSP's scalar and vector state and DMEM, which nothing else observes inside
+//! the window.
 
 use super::NoLocalDpc;
 use super::Rsp;
@@ -45,6 +46,8 @@ pub(crate) struct Stats {
     pub(crate) builds: u64,
     /// Code compiled. Pipeline variants of a block share its code.
     pub(crate) compiled: u64,
+    /// Words blocks ran through the vector unit or the interpreter.
+    pub(crate) interpreted: u64,
     /// Times the cache was discarded at its size bound.
     pub(crate) flushes: u64,
 }
@@ -95,7 +98,7 @@ enum Step {
 }
 
 /// Code for the covered words at one PC, shared by every entry pipeline.
-/// A branch or jump is in the last native step.
+/// Any branch decision or register target is in the last native step.
 struct Plan {
     code: CompiledBlock,
     steps: Vec<Step>,
@@ -552,10 +555,12 @@ impl Rsp {
                         .run(*segment, &mut self.registers, self.memory.dmem_mut());
                 }
                 Step::Compute(word) => {
+                    blocks.stats.interpreted += 1;
                     let executed = self.vector.execute(*word);
                     debug_assert!(executed, "a supported vector word");
                 }
                 Step::Interpreted(word) => {
+                    blocks.stats.interpreted += 1;
                     let stepped = self.step(*word, &mut NoLocalDpc);
                     debug_assert!(matches!(stepped, Ok(false)), "a static word");
                 }

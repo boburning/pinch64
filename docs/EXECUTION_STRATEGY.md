@@ -127,7 +127,9 @@ enables it with `PINCH64_NATIVE_RSP=1`.
   work, DMEM loads and stores, branches and jumps run as generated code.
   Vector compute, COP2 moves, LWC2 and SWC2 run through the interpreter
   inside the block, so a block reaches past them with its precomputed
-  timing; #32 tracks lowering them too. COP0 and BREAK end a block.
+  timing; #32 tracks lowering them too. A block stops before COP0, BREAK or
+  a refused word, and before a branch whose delay slot it cannot carry; the
+  interpreter runs that word.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
   where the CPU and devices cannot observe the RSP. At build time the block
   runs the scalar pipeline model over its words from its entry pipeline. This
@@ -138,12 +140,12 @@ enables it with `PINCH64_NATIVE_RSP=1`.
   IMEM words it covers and the words that stopped it, so microcode swaps keep
   the blocks of each program. A block runs only while IMEM still holds those
   words. Pipeline variants share code, compiled the first time a block fits
-  in a window. Past a fixed bound the cache drops all code. Generated code
-  borrows the register file and DMEM for one synchronous call.
-- **Evidence.** A differential test runs generated scalar microcode through
-  local windows of random phase and length. After every window it compares
-  the hashed RSP state with the interpreter. Adoption as a default needs a
-  measured retail gain.
+  in a window. Past a fixed bound the cache drops all code. Each generated
+  segment borrows the register file and DMEM for one synchronous call.
+- **Evidence.** A differential test runs generated scalar and vector
+  microcode through local windows of random phase and length. After every
+  window it compares the hashed RSP state with the interpreter. Adoption as a
+  default needs a measured retail gain.
 
 ## Pinch64 architectural assessment
 
