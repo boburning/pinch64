@@ -55,6 +55,24 @@ class ParseTree(unittest.TestCase):
         )
 
 
+class SharedTexts(unittest.TestCase):
+    def test_borrows_the_named_crates_texts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            codegen = Path(temp, "cranelift-codegen")
+            bitset = Path(temp, "cranelift-bitset")
+            codegen.mkdir()
+            bitset.mkdir()
+            (codegen / "LICENSE").write_text("text")
+            linked = [
+                (("cranelift-bitset", "0.138.1"), ("x", bitset, False)),
+                (("cranelift-codegen", "0.138.1"), ("x", codegen, False)),
+            ]
+            self.assertEqual(
+                libretro.shared_texts("cranelift-bitset", linked), [codegen / "LICENSE"]
+            )
+            self.assertEqual(libretro.shared_texts("log", linked), [])
+
+
 class ParseFloor(unittest.TestCase):
     def test_takes_the_newest_version_numerically(self):
         dynamic = (

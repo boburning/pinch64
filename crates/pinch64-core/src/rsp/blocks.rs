@@ -75,7 +75,8 @@ struct Timed {
     sequential_pc: u16,
     /// Exit pipelines when the branch is not taken and when it is.
     pipelines: [Pipeline; 2],
-    /// The index of its code in the PC's [`Blocks::code`], once compiled.
+    /// The position of its code in the PC slot's [`Blocks::code`], once
+    /// compiled. Valid until [`Blocks::clear`], which drops this entry too.
     code: Option<usize>,
 }
 

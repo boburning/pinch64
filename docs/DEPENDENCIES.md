@@ -222,8 +222,9 @@ the boundary expands enough that generated bindings would remove manual code.
   [libc](https://github.com/rust-lang/libc) crate (MIT or Apache-2.0)
   without default features for the target's `O_NONBLOCK` value. The standard
   library opens and locks the file. This adds no package or native library.
-- **CPU and RSP compilation.** RSP blocks (`native-rsp`) are on by default
-  in the desktop, libretro and Qt player builds; CPU compilation stays opt-in.
+- **CPU and RSP compilation.** RSP blocks (`native-rsp`) are built by default
+  into the desktop, libretro and Qt player and run by default on x86-64; CPU
+  compilation stays opt-in.
   `pinch64-native` uses Cranelift's module for
   allocation, linking, finalization and executable-memory release. Pinch64
   owns the generated function's signature and borrowed register/cache inputs.
@@ -240,8 +241,9 @@ the boundary expands enough that generated bindings would remove manual code.
   `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`; native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
   platform allocation APIs and the Wasmtime instruction-cache coherence helper.
-  Keep the notices in each published package; the libretro package tool
-  collects them from its dependency tree. Player builds therefore carry the
+  Keep the notices in each published package. The libretro package tool
+  collects them from its dependency tree; four Wasmtime-repository crates
+  ship no license file, so it packages `cranelift-codegen`'s text for them. Player builds therefore carry the
   Cranelift graph. The reference headless build uses neither the optional native crate nor the
   Cranelift graph. No Wasmtime runtime or persistent cache is included.
 - **SDL3 native build (desktop diagnostic and Qt player).**

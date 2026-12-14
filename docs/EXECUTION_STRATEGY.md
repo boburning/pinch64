@@ -117,11 +117,11 @@ justified by the desire for AOT alone.
 [#32](https://github.com/boburning/pinch64/issues/32) evaluates RSP
 compilation on the same Cranelift crate as the CPU loops (`pinch64-native`,
 module `rsp`). The `native-rsp` feature is on by default in the desktop,
-libretro and Qt player builds and opt-in for headless, so reference builds
-need no Cranelift. `PINCH64_NATIVE_RSP=0` keeps a build with the feature on the
-interpreter. Guest behavior is the same either way; the
-[retail A/B](https://github.com/boburning/pinch64/issues/32) that qualified the
-default compared every field and audio digest with the switch off and on.
+libretro and Qt player builds. Headless enables it only through its own
+feature, even when a workspace build unifies it into the host, so reference
+runs interpret unless asked. Blocks run by default only on x86-64, the host
+their retail runs qualified; `PINCH64_NATIVE_RSP` set to exactly `0` or `1`
+overrides that default. Guest behavior is the same either way.
 
 - **Scope.** A block starts at a PC with no pending delay slot. It runs
   straight-line local words and may end with one branch or jump and its delay
@@ -148,8 +148,12 @@ default compared every field and audio digest with the switch off and on.
   segment borrows the register file and DMEM for one synchronous call.
 - **Evidence.** A differential test runs generated scalar and vector
   microcode through local windows of random phase and length. After every
-  window it compares the hashed RSP state with the interpreter. Adoption as a
-  default needs a measured retail gain.
+  window it compares the hashed RSP state with the interpreter. On Windows
+  x86-64, blocks made retail gameplay 9–14% faster with identical digests
+  ([#32](https://github.com/boburning/pinch64/issues/32#issuecomment-7714547195)).
+  The default was adopted after the #39 retail set ran with blocks off and on
+  ([#1140](https://github.com/boburning/pinch64/pull/1140)). Other host
+  architectures need their own retail evidence before their default changes.
 
 ## Pinch64 architectural assessment
 
