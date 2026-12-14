@@ -206,6 +206,19 @@ extern "C" fn pinch_player_change_pak(
         .is_some_and(|choice| player.request(Action::ChangePak(port, choice, card)))
 }
 
+// Display metadata only. The recovery worker validates the owner and bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_game_card_title(name: Text) -> Text {
+    let title = unsafe { name.path() }
+        .as_deref()
+        .and_then(progress::game_card_title)
+        .unwrap_or_default();
+    Text {
+        data: title.as_ptr(),
+        size: title.len(),
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn pinch_player_gamepad_name(
     player: &Player,

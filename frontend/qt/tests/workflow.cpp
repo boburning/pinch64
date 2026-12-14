@@ -3373,7 +3373,8 @@ void Workflow::createControllerCards()
     QCOMPARE(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files).size(), 4);
     // All numbered slots are full. The default picker must still offer
     // verified history and restore it to the bound game, not a free slot.
-    const QByteArray game(32, char(0x42));
+    // Known release identity only. The card and owner are test fixtures.
+    const auto game = QByteArray::fromHex("0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe");
     const auto stem = paks.filePath(QString::fromLatin1(game.toHex()));
     const auto active = stem + QStringLiteral(".mpk");
     const QDir history(active + QStringLiteral(".previous"));
@@ -3444,6 +3445,9 @@ void Workflow::createControllerCards()
         const auto *destination = item(window, "recoveryConfirmationDestination");
         const auto *source = item(window, "recoveryConfirmationSource");
         QVERIFY(destination && source);
+        const auto *card = item(window, "recoveryConfirmationCard");
+        QVERIFY(card);
+        QTRY_COMPARE(card->property("text").toString(), QStringLiteral("Game card for Free64Doom v0.23"));
         QVERIFY(destination->property("text").toString().contains(QDir::toNativeSeparators(active)));
         QVERIFY(source->property("text").toString().contains(QDir::toNativeSeparators(retained)));
         for (auto *button : {cancel, replace})
@@ -3476,6 +3480,7 @@ void Workflow::createControllerCards()
     player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_COMPARE(player.pending(), PlayerModel::None);
     QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Previous Controller Pak restored.")));
+    QVERIFY(player.recoveryFeedback().contains(QStringLiteral("Free64Doom v0.23")));
     const auto previousHash = QCryptographicHash::hash(current, QCryptographicHash::Sha256).toHex();
     QFile previous(history.filePath(QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(previousHash))));
     QVERIFY(previous.open(QIODevice::ReadOnly));

@@ -618,7 +618,15 @@ QString PlayerModel::recoveryCardName() const
         return {};
     const auto stem = QFileInfo(fileName).completeBaseName();
     const auto numbered = QStringLiteral("controller-");
-    return stem.startsWith(numbered) ? tr("Card %1").arg(stem.sliced(numbered.size())) : tr("Game card");
+    if (stem.startsWith(numbered))
+        return tr("Card %1").arg(stem.sliced(numbered.size()));
+    if (m_cardRecovery && (pending() == ConfirmingRecovery || m_view.recovery == Imported)) {
+        const auto title = pinch_game_card_title(borrowed(fileName.toUtf8()));
+        if (title.size)
+            return tr("Game card for %1").arg(QString::fromUtf8(
+                reinterpret_cast<const char *>(title.data), qsizetype(title.size)));
+    }
+    return tr("Game card");
 }
 
 QString PlayerModel::recoveryDestinationPath() const
@@ -636,7 +644,7 @@ QString PlayerModel::cardRecoveryFeedback() const
 {
     switch (m_view.recovery) {
     case Imported:
-        return tr("Previous Controller Pak restored. Reopen a game that uses this card to continue.");
+        return tr("Previous Controller Pak restored. Reopen the game to use this card.\n%1").arg(recoveryCardName());
     case InvalidCopy:
         return tr("Choose a .mpk with its matching complete.sha256 in a Pinch64-copy- folder or a .raw in this profile’s .mpk.previous folder. "
                   "A game card also needs its original game binding.");

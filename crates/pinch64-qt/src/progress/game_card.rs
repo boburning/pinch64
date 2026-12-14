@@ -37,13 +37,22 @@ pub(super) fn retained(profile: &Path, source: &Path) -> Option<(SavePaths, [u8;
     named(profile, stem)
 }
 
-pub(super) fn named(profile: &Path, stem: &str) -> Option<(SavePaths, [u8; 32])> {
+fn parse_digest(stem: &str) -> Option<[u8; 32]> {
     if !super::receipt::is_digest(stem) {
         return None;
     }
-    let digest = std::array::from_fn(|i| {
+    Some(std::array::from_fn(|i| {
         u8::from_str_radix(&stem[i * 2..i * 2 + 2], 16).expect("validated hex")
-    });
+    }))
+}
+
+pub(crate) fn game_card_title(name: &Path) -> Option<&'static str> {
+    let digest = parse_digest(name.to_str()?.strip_suffix(".mpk")?)?;
+    pinch64_host::AutoPak::game_card_title(digest)
+}
+
+pub(super) fn named(profile: &Path, stem: &str) -> Option<(SavePaths, [u8; 32])> {
+    let digest = parse_digest(stem)?;
     let paths = SavePaths::new(profile.join("paks").join(format!("{stem}.mpk")));
     Some((paths, digest))
 }

@@ -250,6 +250,12 @@ const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
 ];
 
 impl AutoPak {
+    /// Offline release label for an already verified dedicated card binding.
+    /// A label never establishes ownership or selects an accessory.
+    pub fn game_card_title(sha256: [u8; 32]) -> Option<&'static str> {
+        (sha256 == FREE64DOOM_V023).then_some("Free64Doom v0.23")
+    }
+
     /// Look up the recommendation for guest ports 1–4 by whole normalized
     /// image SHA-256. Apply it to unassigned Auto slots on present controllers.
     pub fn for_cartridge(sha256: [u8; 32]) -> [Self; 4] {
