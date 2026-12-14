@@ -174,7 +174,7 @@ The checks:
 
 `ports-report.json` in `--out` holds the checks, each pad's node and port,
 every round's received and expected states, the selected rumble port, the
-adapter requests, each pad's feedback log, the desktop's stderr and any
+last available motor check reply, each pad's feedback log, the desktop's stderr and any
 error. The tool writes it whatever stops the run, a single Ctrl+C included, and
 closes every pad it created. On the owner's PC (WSL 2,
 kernel 6.18.58.1, Ubuntu 24.04) every check passed in two runs at 6675803.

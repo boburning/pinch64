@@ -680,9 +680,13 @@ def ports(args):
         # SDL decides device order. Follow the paths observed at discovery.
         target = pads[order.index(motor)]
         session.step(30)
-        observed = observe_until(lambda o: (o["ports"][motor]["rumble"] or {}).get("on"),
-                                 f"the adapter asked port {port_number}'s pad to vibrate")
-        report["rumble"] = [p["rumble"] for p in observed["ports"]]
+
+        def target_on(observation):
+            # Keep the last reply even when the wrong controller was asked.
+            report["rumble"] = [p["rumble"] for p in observation["ports"]]
+            return (report["rumble"][motor] or {}).get("on")
+
+        observe_until(target_on, f"the adapter asked port {port_number}'s pad to vibrate")
         checks["only the selected port requested rumble"] = all(
             r is not None and r["on"] == (i == motor) and not r["refused"]
             for i, r in enumerate(report["rumble"]))
@@ -717,15 +721,6 @@ def ports(args):
         session = None
         code = desktop.process.wait(args.timeout)
         checks["clean exit"] = code == 0
-        feedback = {}
-        for pad in every:
-            with pad.lock:
-                feedback[pad.name] = list(pad.log)
-        report["force feedback"] = {name: summarize(log) for name, log in feedback.items()}
-        checks[f"port {port_number}'s pad was stopped through SDL"] = stopped_through_sdl(
-            feedback[target.name])
-        checks["no other pad was asked to vibrate"] = not any(
-            log for name, log in feedback.items() if name != target.name)
     except BaseException as error:  # the report is written, then an interrupt re-raised
         report["error"] = f"{type(error).__name__}: {error}"
         checks.setdefault("completed", False)
@@ -744,12 +739,25 @@ def ports(args):
                 step_()
             except Exception as error:
                 report.setdefault("cleanup errors", []).append(repr(error))
+                checks["session and device cleanup"] = False
         if desktop is not None:
             report["stderr"] = desktop.lines
         errors = {pad.name: pad.error for pad in every if pad.error}
         if errors:
             report["force-feedback thread errors"] = errors
             checks["force-feedback threads healthy"] = False
+        # A timeout can itself be evidence of a routing error. Include
+        # every pad's events, including cleanup, even on that path.
+        feedback = {}
+        for pad in every:
+            with pad.lock:
+                feedback[pad.name] = list(pad.log)
+        report["force feedback"] = {name: summarize(log) for name, log in feedback.items()}
+    if "error" not in report:
+        checks[f"port {port_number}'s pad was stopped through SDL"] = stopped_through_sdl(
+            feedback[target.name])
+        checks["no other pad was asked to vibrate"] = not any(
+            log for name, log in feedback.items() if name != target.name)
     passed = bool(checks) and all(checks.values())
     report["passed"] = passed
     path = os.path.join(args.out, "ports-report.json")
