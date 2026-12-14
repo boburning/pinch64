@@ -115,7 +115,13 @@ route.
   Libretro uses the frontend's existing per-content port 1 region. Qt Auto
   uses a dedicated card bound to the normalized game and card ID. It checks
   the same format on open and restart. Shared numbered cards still require
-  explicit selection. See the [Qt card guide](../frontend/qt/README.md).
+  explicit selection. With a numbered card saved as the controller 1
+  default, ordinary Qt startup could silently expose its contents to
+  formatting. On Linux, 1,280 bytes of a 32 KiB card filled with `0x59`
+  changed by the end of a 220-field run without input. Qt now pauses at
+  tick zero for this release if the mounted card contains nonzero data
+  and fails the same checks. The player can remove it or explicitly
+  accept the risk. See the [Qt card guide](../frontend/qt/README.md).
   No claim about cartridge boards, later levels, other releases or other WADs.
 - **Reproduce** the [Linux observation](https://github.com/boburning/pinch64/issues/39#issuecomment-7679100676)
   on `35edc8d`, reference CPU, libretro RDP, Mesa llvmpipe, 8 MiB, fresh

@@ -1110,6 +1110,7 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.sessionPorts != old.sessionPorts
         || m_view.sessionPaks != old.sessionPaks
         || m_view.missingSaveCard != old.missingSaveCard
+        || m_view.cardFormatRisk != old.cardFormatRisk
         || m_view.gameCardAvailable != old.gameCardAvailable
         || !std::equal(std::begin(m_view.autoPaks), std::end(m_view.autoPaks), std::begin(old.autoPaks))
         || !std::equal(std::begin(m_view.gamePaks), std::end(m_view.gamePaks), std::begin(old.gamePaks))
