@@ -688,6 +688,7 @@ static PAK_OPTION: Mutex<[Option<&'static std::ffi::CStr>; 4]> = Mutex::new([Non
 static PROTECT_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The value this frontend gives the core's Expansion Pak option, if any.
 static EXPANSION_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+static STICK_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 static EEPROM_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
@@ -876,6 +877,8 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
                 *PROTECT_OPTION.lock().unwrap()
             } else if key == c"pinch64_expansion_pak" {
                 *EXPANSION_OPTION.lock().unwrap()
+            } else if key == c"pinch64_stick_deadzone" {
+                *STICK_OPTION.lock().unwrap()
             } else if key == c"pinch64_homebrew_eeprom" {
                 *EEPROM_OPTION.lock().unwrap()
             } else {
@@ -1095,6 +1098,7 @@ impl Core {
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
         *PROTECT_OPTION.lock().unwrap() = None;
         *EXPANSION_OPTION.lock().unwrap() = None;
+        *STICK_OPTION.lock().unwrap() = None;
         *EEPROM_OPTION.lock().unwrap() = None;
         *STATE_CONTEXT.lock().unwrap() = None;
         *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
@@ -2680,6 +2684,10 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
                 "pinch64_homebrew_eeprom".to_owned(),
                 "Homebrew EEPROM writes (reload game); timed|buffered".to_owned()
             ),
+            (
+                "pinch64_stick_deadzone".to_owned(),
+                "Left stick dead zone; standard|frontend".to_owned()
+            ),
         ]
     );
 }
@@ -3489,6 +3497,54 @@ fn cartridge_polls_see_shaped_sticks_on_all_four_ports() {
 }
 
 #[test]
+fn frontend_dead_zone_keeps_small_inputs_and_the_n64_gate() {
+    let mut core = PakCore(
+        Core::load_with(&port_poller(), || {
+            *STICK_OPTION.lock().unwrap() = Some(c"frontend");
+            *LEFT_STICKS.lock().unwrap() = [
+                [8 << 8, 0],
+                [0, 12 << 8],
+                [i16::MIN, 0],
+                [i16::MAX, i16::MIN],
+            ];
+        })
+        .unwrap(),
+    );
+    core.0.run(RUNS);
+    // Scale 8 and -12 by 85/127. Diagonal coordinates are 85/sqrt(2).
+    let reply = polled(&mut core.0);
+    assert_eq!(&reply[6..8], &[5, 0]);
+    assert_eq!(&reply[14..16], &[0, 0xf8]);
+    assert_eq!(&reply[22..24], &[0xab, 0]);
+    assert_eq!(&reply[30..32], &[60, 60]);
+
+    // Reset re-reads even without an update. Only the exact value opts in.
+    *STICK_OPTION.lock().unwrap() = Some(c"Frontend");
+    *OPTION_UPDATE.lock().unwrap() = Some(false);
+    core.0.reset();
+    core.0.run(RUNS);
+    let reply = polled(&mut core.0);
+    assert_eq!(&reply[6..8], &[0, 0]);
+    assert_eq!(&reply[14..16], &[0, 0]);
+}
+
+#[test]
+fn a_shared_option_update_changes_stick_travel_before_the_first_guest_poll() {
+    let mut core = PakCore(
+        Core::load_with(&port_poller(), || {
+            *STICK_OPTION.lock().unwrap() = Some(c"standard");
+            LEFT_STICKS.lock().unwrap()[0] = [12 << 8, 0];
+        })
+        .unwrap(),
+    );
+    *STICK_OPTION.lock().unwrap() = Some(c"frontend");
+    change_option(0, c"none");
+    core.0.run(RUNS);
+    assert_eq!(*OPTION_UPDATE.lock().unwrap(), Some(false));
+    assert_eq!(&polled(&mut core.0)[6..8], &[8, 0]);
+}
+
+#[test]
 fn every_port_has_a_controller_until_the_frontend_says_otherwise() {
     {
         let _core = Core::load(&port_poller()).unwrap();
@@ -3987,6 +4043,7 @@ impl Core {
         *HELD.lock().unwrap() = [0; 4];
         *LEFT_STICKS.lock().unwrap() = [[0; 2]; 4];
         *EXPANSION_OPTION.lock().unwrap() = None;
+        *STICK_OPTION.lock().unwrap() = None;
         *EEPROM_OPTION.lock().unwrap() = None;
         *OPTION_UPDATE.lock().unwrap() = None;
         *PAK_OPTION.lock().unwrap() = [None; 4];
