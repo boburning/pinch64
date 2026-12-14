@@ -998,6 +998,44 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7670031519"
           ],
           "compared_with": "juicin-pal-ranked"
+        },
+        {
+          "id": "juicin-pal-ranked-timed",
+          "origin": "project",
+          "build": "5a70e05da8010390607535c5f436a01d3fca100d",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100. Default timed EEPROM.",
+          "scenario": "Reach the score table after game over by request 4800 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game highlighted 300 at rank 8 with 300 and 200 below it. The exported scores stayed at the original values. Only the checksum changed to 0xD6 and then 0xFF on restart. Both should have been 0x73.",
+          "limits": "Keep a separate known-good save before play. EEPROM programming time remains unverified on hardware.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7694449198"
+          ],
+          "compared_with": "juicin-pal-ranked-prepared"
+        },
+        {
+          "id": "juicin-pal-ranked-buffered",
+          "origin": "project",
+          "build": "5a70e05da8010390607535c5f436a01d3fca100d",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100. Explicit --buffered-eeprom on both runs.",
+          "scenario": "Reach the score table after game over by request 4800 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The exported table matched the displayed scores, including 300 at ranks 8 and 9 and 200 at rank 10. The checksum was valid at 0xAA. The restart reached gameplay and exported an identical image without writing any blocks.",
+          "limits": "Only the headless buffered option passed this recheck. Default timing still failed. No hardware timing comparison.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7694449198"
+          ],
+          "compared_with": "juicin-pal-ranked-timed"
         }
       ]
     },
@@ -1045,6 +1083,26 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7674595388"
           ],
           "compared_with": "superbounce-pak-write"
+        },
+        {
+          "id": "superbounce-raw-reload",
+          "origin": "project",
+          "build": "5a70e05da8010390607535c5f436a01d3fca100d",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold process with the raw 32 KiB Controller Pak on port 1. The game had saved 270 with a valid XOR checksum on page 5.",
+          "scenario": "Wait 120 requests, press Start for 6, wait 36 and check BEST.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "BEST was 0. The card stayed byte-identical. The final image matched a separate traced run on 019db1e where the guest skipped the note before reading its score page because the decoded name had a period after SUPERBOUNCE where the comparison expected a NUL byte.",
+          "limits": "This headless run used a different score from the libretro case. No console comparison or verification of a rebuilt game.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7692850814",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7694271687"
+          ],
+          "compared_with": "superbounce-pak-reload"
         },
         {
           "id": "superbounce-rumble",
