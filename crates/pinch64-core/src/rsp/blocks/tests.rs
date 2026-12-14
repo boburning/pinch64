@@ -400,6 +400,7 @@ fn interpreted_words_are_exactly_those_the_interpreter_accepts() {
     for opcode in [0x32, 0x3a] {
         for subtype in 0..32 {
             words.push(opcode << 26 | 0x0045_0000 | subtype << 11 | 0x5a5);
+            words.push(opcode << 26 | 0x03ff_0000 | subtype << 11 | 0x7ff);
         }
     }
     let rsp = Rsp::default();
@@ -414,8 +415,9 @@ fn vector_words_inside_a_block_feed_native_segments_and_fill_a_slot() {
     let words = [
         0x2401_0010, // addiu r1, r0, 16
         0xc822_2000, // lqv v2[0], 0(r1)
+        0x4a02_08c7, // vmudh v3, v1, v2
         0x4802_1000, // mfc2 r2, v2[0]
-        0x1c40_0002, // bgtz r2, to the target
+        0x1c40_0002, // bgtz r2, to the target (index 7)
         0xe822_2001, // sqv v2[0], 16(r1) in the taken slot
         BREAK,       // skipped
         0x0002_1821, // target: addu r3, r0, r2
@@ -438,13 +440,13 @@ fn vector_words_inside_a_block_feed_native_segments_and_fill_a_slot() {
     let expected = raw.run_local_clocks_mode::<false>(time, 40, &mut Blocks::interpreter());
     assert_eq!(candidate.run_local_clocks(time, 40, &mut blocks), expected);
     assert_eq!(digest(&candidate), digest(&raw));
-    assert_eq!(candidate.pc, 28);
+    assert_eq!(candidate.pc, 32);
     assert_eq!(candidate.registers[2..4], [0x1234, 0x1234]);
     assert_eq!(
         candidate.memory.read_dmem::<16>(32),
         raw.memory.read_dmem::<16>(16)
     );
     let stats = blocks.stats();
-    // LQV, MFC2 and SQV ran inside the block that starts at PC 0.
-    assert!(stats.runs >= 1 && stats.interpreted >= 3, "{stats:?}");
+    // LQV, VMUDH, MFC2 and SQV ran inside the one block, from PC 0.
+    assert_eq!((stats.runs, stats.interpreted), (1, 4), "{stats:?}");
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compiles straight-line RSP scalar segments, one entry each, on a borrowed
-//! register file and DMEM bank. The caller decodes guest words, owns timing and control flow,
+//! Compiles straight-line RSP scalar segments, one entry each, on a
+//! borrowed register file and DMEM bank. The caller decodes guest words, owns timing and control flow,
 //! and checks that the block's words are still in IMEM. The generated code
 //! runs to completion with no callbacks, guest pointers or persistent entry
 //! points.

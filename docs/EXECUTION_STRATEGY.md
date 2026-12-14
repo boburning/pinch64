@@ -125,9 +125,9 @@ enables it with `PINCH64_NATIVE_RSP=1`.
   local RSP clocks ([#32](https://github.com/boburning/pinch64/issues/32#issuecomment-7626879641)),
   so coverage must grow through control flow and vector work. Scalar ALU
   work, DMEM loads and stores, branches and jumps run as generated code.
-  Vector compute, COP2 moves, LWC2 and SWC2 run through the interpreter
-  inside the block, so a block reaches past them with its precomputed
-  timing; #32 tracks lowering them too. A block stops before COP0, BREAK or
+  Vector compute runs on the vector unit, and COP2 moves, LWC2 and SWC2
+  through the interpreter, inside the block, so a block reaches past them
+  with its precomputed timing; #32 tracks lowering them too. A block stops before COP0, BREAK or
   a refused word, and before a branch whose delay slot it cannot carry; the
   interpreter runs that word.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
