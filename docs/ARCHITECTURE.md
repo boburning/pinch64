@@ -2178,7 +2178,7 @@ exactly as a lead clocked on the CPU's thread would, and a faulting tick
 returns to the ordinary path. Short or soon-observed leads stay on the CPU's
 thread, and when the worker publishes no progress for a while (an
 oversubscribed host) the CPU clocks the lead itself and keeps leads off the
-worker for a growing back-off. Thread timing changes host time only, never
+worker for a back-off that grows while stalls recur. Thread timing changes host time only, never
 a guest result. The worker keeps a second core busy while the RSP runs.
 
 Under the CPU clock, scalar-unit interlocks use RSP ticks without issuing:

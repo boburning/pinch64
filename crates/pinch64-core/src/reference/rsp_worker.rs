@@ -36,14 +36,19 @@ const SPIN_TIME: Duration = Duration::from_micros(200);
 
 /// Spins before a waiting CPU thread starts checking the clock.
 const WAIT_SPINS: u32 = 1 << 8;
-/// A worker that publishes no progress for this long is likely descheduled
-/// on an oversubscribed host; the CPU then takes the lead back.
+/// A running worker that publishes no progress for this long is likely
+/// descheduled on an oversubscribed host; the CPU then takes the lead back.
 const STALL_TIME: Duration = Duration::from_micros(250);
+/// The same for a worker that has not started the lead, which includes
+/// waking a parked thread.
+const START_TIME: Duration = Duration::from_millis(2);
 
 const IDLE: u8 = 0;
 const POSTED: u8 = 1;
 const DONE: u8 = 2;
 const QUIT: u8 = 3;
+/// The worker took the posted lead.
+const RUNNING: u8 = 4;
 
 #[derive(Default)]
 struct Job {
@@ -171,7 +176,12 @@ impl RspWorker {
         wait.spins += 1;
         if wait.spins >= WAIT_SPINS {
             assert!(!self.handle().is_finished(), "the RSP worker stopped");
-            if wait.since.get_or_insert_with(Instant::now).elapsed() >= STALL_TIME {
+            let limit = if self.shared.state.load(Ordering::Acquire) == POSTED {
+                START_TIME
+            } else {
+                STALL_TIME
+            };
+            if wait.since.get_or_insert_with(Instant::now).elapsed() >= limit {
                 return true;
             }
         }
@@ -208,13 +218,7 @@ impl RspWorker {
 
     /// Wait for the posted lead to end and take it back.
     pub(super) fn finish(&mut self) -> Finished {
-        debug_assert!(self.posted);
-        while !self.done() {
-            if self.handle().is_finished() {
-                panic!("the RSP worker stopped");
-            }
-            std::hint::spin_loop();
-        }
+        debug_assert!(self.posted && self.done(), "callers wait for the worker");
         self.posted = false;
         let mut job = std::mem::take(&mut *self.shared.job.lock().expect("worker job"));
         self.shared.state.store(IDLE, Ordering::Release);
@@ -230,8 +234,8 @@ impl RspWorker {
 }
 
 impl Drop for RspWorker {
-    /// Stop a posted lead after its current chunk, then end and join the
-    /// thread. A worker panic was already raised on the CPU's thread.
+    /// Stop a posted or abandoned lead after its current chunk, then end and
+    /// join the thread. A panic in a lead not taken back is discarded.
     fn drop(&mut self) {
         let Some(thread) = self.thread.take() else {
             return;
@@ -253,7 +257,10 @@ fn run(shared: &Shared) {
         let mut idle_since = None;
         loop {
             match shared.state.load(Ordering::Acquire) {
-                POSTED => break,
+                POSTED => {
+                    shared.state.store(RUNNING, Ordering::Release);
+                    break;
+                }
                 QUIT => return,
                 _ => {}
             }

@@ -38,6 +38,8 @@ const WORKER_MIN_TICKS: u64 = 256;
 /// After the CPU takes back a stalled lead, leads stay off the worker for
 /// this many ticks, doubling while it keeps stalling.
 const WORKER_BACKOFF_TICKS: [u64; 2] = [1 << 20, 1 << 26];
+/// A stall this soon after the back-off ends counts as recurring.
+const RECUR_TICKS: u64 = 16 * WORKER_MAX_TICKS;
 /// The shortest lead after the CPU observed a previous one.
 const MIN_TICKS: u64 = 24;
 /// A lead shorter than this waits as long again before the next attempt,
@@ -205,17 +207,20 @@ impl Machine {
             lead.take_backs += 1;
         }
         let origin_time = lead.origin_time;
-        lead.worker_backoff =
-            (2 * lead.worker_backoff).clamp(WORKER_BACKOFF_TICKS[0], WORKER_BACKOFF_TICKS[1]);
+        // A stall within the first few leads after a back-off grows it;
+        // an occasional one (a host hiccup) starts it over.
+        let recurring = lead.worker_backoff != 0
+            && origin_time < lead.worker_retry_at.saturating_add(RECUR_TICKS);
+        lead.worker_backoff = if recurring {
+            (2 * lead.worker_backoff).min(WORKER_BACKOFF_TICKS[1])
+        } else {
+            WORKER_BACKOFF_TICKS[0]
+        };
         lead.worker_retry_at = origin_time + limit + lead.worker_backoff;
         let rsp = self.rsp.as_mut().expect("a leading RSP");
-        let origin = lead.origin.take().map_or_else(
-            || Box::new(rsp.clone()),
-            |mut origin| {
-                (*origin).clone_from(rsp);
-                origin
-            },
-        );
+        // The posted copy was the origin's box.
+        debug_assert!(lead.origin.is_none());
+        let origin = Box::new(rsp.clone());
         // The worker clocked the ticks the CPU passed, so a fault can only
         // come later; the ordinary path takes it.
         let (mut ticks, exit) = rsp.run_local_clocks(GuestTime::from_ticks(origin_time), limit);
@@ -244,7 +249,6 @@ impl Machine {
             ticks,
             fault,
         } = lead.worker.as_mut().expect("a posted lead").finish();
-        lead.worker_backoff /= 2;
         let origin_time = lead.origin_time;
         lead.through = Some(origin_time + ticks);
         // An early end at a non-local issue predicts the next one, like the
@@ -319,7 +323,9 @@ impl Machine {
         let mut to_worker = lead.use_worker
             && window >= WORKER_MIN_TICKS
             && lead.run_length >= WORKER_MIN_TICKS / 2
-            && now >= lead.worker_retry_at;
+            // A restore to an earlier time ends the back-off.
+            && (now >= lead.worker_retry_at
+                || lead.worker_retry_at - now > WORKER_BACKOFF_TICKS[1] + WORKER_MAX_TICKS);
         if to_worker && lead.worker.is_none() {
             lead.worker = RspWorker::spawn(
                 #[cfg(test)]
