@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{
-    Access, DelaySlot, ExecutionExit, LOOP_PC, Machine, NativeCpu, PhysicalAddress, RunReport,
-    RunRequest, VirtualAddress, boot_payload_at, budget, cached_address, check_dirty_cache_bytes,
-    copy,
+    Access, DelaySlot, ExecutionExit, GuestTime, LOOP_PC, Machine, NativeCpu, PhysicalAddress,
+    RunReport, RunRequest, VirtualAddress, boot_payload_at, budget, cached_address,
+    check_dirty_cache_bytes, copy,
 };
 
 const SOURCE: u32 = 0x260e;
@@ -86,6 +86,201 @@ fn check_indexed_entries(native: &NativeCpu, entries: u64) {
         (stats.byte_writes, stats.halfword_writes, stats.writes),
         (0, 0, 0)
     );
+}
+
+#[test]
+fn native_indexed_stream_commits_uncached_stores_on_both_branch_outcomes() {
+    let mut machine = boot_indexed_stream(true);
+    machine.cpu.gpr[4] |= 0x2000_0000; // KSEG1
+    for address in [SECOND_DESTINATION, LAST_DESTINATION] {
+        let halfword = address as usize / 2;
+        machine.hidden_rdram.as_mut().unwrap().values_unrecorded()[halfword..halfword + 2].fill(2);
+    }
+    let now = machine.cpu.time.ticks();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    assert_eq!(
+        machine.try_native_loop(&budget(16), 0, BACKEDGE, &mut native),
+        Some(16)
+    );
+    assert_eq!(reference.run(budget(16)).retired, 16);
+    let stats = native.stats();
+    assert_eq!((stats.entries, stats.iterations, stats.retired), (2, 2, 16));
+    assert_eq!(
+        (stats.byte_reads, stats.reads, stats.halfword_writes),
+        (2, 2, 2)
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time.ticks(), now + 16);
+    assert_eq!(cpu.pc, END);
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.register(2), Some(0x0001_abcd));
+    assert_eq!(cpu.register(3), Some(cached_address(SOURCE + 3).0));
+    assert_eq!(
+        cpu.register(4),
+        Some(cached_address(0x2e80).0 | 0x2000_0000)
+    );
+    for (address, bytes) in [
+        (SECOND_DESTINATION, [0x81, 0x23, 0x55, 0x55]),
+        (LAST_DESTINATION, [0xab, 0xcd, 0x55, 0x55]),
+    ] {
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(address), 4),
+            Some(&bytes[..])
+        );
+        let mut hidden = [0; 2];
+        assert!(machine.read_hidden_rdram_for_rdp(address, &mut hidden));
+        assert_eq!(hidden, [3, 2]);
+    }
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_indexed_stream_pays_only_interior_buffer_waits_before_exit() {
+    let mut machine = boot_indexed_stream(true);
+    // Revisit all three warmed lookups with a dirty cached alias at the
+    // first destination. Give that line a different value from the SH.
+    machine.cpu.gpr[3] = cached_address(SOURCE).0;
+    machine.cpu.gpr[4] = cached_address(DESTINATION).0 | 0x2000_0000;
+    let dst = PhysicalAddress(DESTINATION);
+    machine
+        .dcache
+        .as_mut()
+        .unwrap()
+        .hit_mut(cached_address(DESTINATION), dst)
+        .unwrap()
+        .write(dst, &[0x12, 0x34]);
+    let now = machine.cpu.time.ticks();
+    for tick in now - 4..now {
+        assert_eq!(machine.store_buffer.post(tick, 8), 0);
+    }
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    assert_eq!(
+        machine.try_native_loop(&budget(24), 0, BACKEDGE, &mut native),
+        Some(24)
+    );
+    assert_eq!(reference.run_integer_ir(budget(24)).run.retired, 24);
+    // At +7, +15, +30 the oldest SD has 14, 34, 40 half clocks
+    // left. Outside the 21-half-clock overlap that costs 0, 7, 10.
+    assert_eq!(machine.cpu.time.ticks(), now + 31);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 10);
+    assert_eq!(native.stats().halfword_writes, 3);
+    assert_eq!(machine.observe_bytes(dst, 2), Some(&[0x56, 0x78][..]));
+    check_dirty_cache_bytes(&mut machine, DESTINATION, &[0x12, 0x34]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_indexed_stream_leaves_an_unanswered_store_pending_after_a_commit() {
+    let mut machine = boot_indexed_stream(true);
+    let unanswered = Machine::BASE_RDRAM_BYTES as u32;
+    let answered = unanswered - 640;
+    assert!(
+        machine
+            .rdram_map()
+            .unanswered(PhysicalAddress(unanswered), 2)
+    );
+    machine.cpu.gpr[4] = cached_address(answered).0 | 0x2000_0000;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let now = machine.cpu.time.ticks();
+    assert_eq!(
+        machine.try_native_loop(&budget(16), 0, BACKEDGE, &mut native),
+        Some(15)
+    );
+    assert_eq!(reference.run(budget(15)).retired, 15);
+    let stats = native.stats();
+    assert_eq!((stats.entries, stats.iterations, stats.retired), (2, 2, 15));
+    assert_eq!(
+        (stats.byte_reads, stats.reads, stats.halfword_writes),
+        (2, 2, 1)
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.time.ticks(), now + 15);
+    assert_eq!(cpu.pc, SLOT);
+    assert_eq!(
+        cpu.delay_slot,
+        Some(DelaySlot {
+            branch_pc: BRANCH,
+            resume_pc: END
+        })
+    );
+    assert_eq!(cpu.register(2), Some(0x0001_abcd));
+    assert_eq!(cpu.register(3), Some(cached_address(SOURCE + 3).0));
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(answered), 2),
+        Some(&[0x81, 0x23][..])
+    );
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let finish = RunRequest {
+        stop_at: Some(END),
+        ..budget(1)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 1,
+    };
+    assert_eq!(machine.run_native(finish, &mut native), expected);
+    assert_eq!(reference.run(finish), expected);
+    assert_eq!(native.stats().halfword_writes, 1);
+    assert_eq!(machine.observe_cpu().delay_slot, None);
+    assert_eq!(machine.cpu.time.ticks(), now + 16);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 38);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_indexed_stream_checks_stop_event_and_budget_before_uncached_stores() {
+    let mut machine = boot_indexed_stream(true);
+    machine.cpu.gpr[4] |= 0x2000_0000;
+    let now = machine.cpu.time.ticks();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    for request in [
+        RunRequest {
+            stop_at: Some(SLOT),
+            ..budget(16)
+        },
+        RunRequest {
+            event_at: Some(GuestTime::from_ticks(now + 7)),
+            ..budget(16)
+        },
+        budget(7),
+    ] {
+        assert_eq!(
+            machine.try_native_loop(&request, 0, BACKEDGE, &mut native),
+            None
+        );
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+    assert_eq!(native.stats().observation_boundary, 3);
+
+    assert_eq!(
+        machine.try_native_loop(&budget(8), 0, BACKEDGE, &mut native),
+        Some(8)
+    );
+    assert_eq!(reference.run(budget(8)).retired, 8);
+    let stats = native.stats();
+    assert_eq!(
+        (stats.entries, stats.retired, stats.halfword_writes),
+        (1, 8, 1)
+    );
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    assert_eq!(machine.observe_cpu().delay_slot, None);
+    assert_eq!(machine.cpu.time.ticks(), now + 8);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(SECOND_DESTINATION), 2),
+        Some(&[0x81, 0x23][..])
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(LAST_DESTINATION), 2),
+        Some(&[0x55, 0x55][..])
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
 #[test]

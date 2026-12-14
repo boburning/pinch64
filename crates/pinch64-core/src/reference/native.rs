@@ -351,6 +351,7 @@ impl Machine {
             engine.stats.observation_boundary += 1;
             return None;
         };
+        let mut pending_indexed_slot = false;
         let mut skipped = 0;
         let mut skipped_stalls = 0;
         let mut stalls = 0;
@@ -459,13 +460,26 @@ impl Machine {
                 progress
             }
             RegionData::Indexed(indexed) => {
-                let Some(progress) = indexed.run(self, &region.code) else {
+                // The last slot can leave a pending wait. Even if no
+                // full wait fits, one iteration still fits without it.
+                let bound = if timed {
+                    with_stalls(cpu_stall::StoreBuffer::MAX_WAIT).unwrap_or(NonZeroU32::MIN)
+                } else {
+                    limit
+                };
+                let Some(batch) = indexed.run(self, &region.code, bound, base_retired + load_cost)
+                else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                engine.stats.byte_reads += indexed.byte_reads();
-                engine.stats.reads += 1;
-                progress
+                pending_indexed_slot = batch.pending_slot;
+                stalls = batch.waits;
+                let calls = u64::from(batch.progress.iterations);
+                engine.stats.entries += calls - 1;
+                engine.stats.byte_reads += calls * indexed.byte_reads();
+                engine.stats.reads += calls;
+                engine.stats.halfword_writes += calls - u64::from(pending_indexed_slot);
+                batch.progress
             }
             RegionData::Stream(stream) => {
                 let Some(progress) = stream.run(self, &region.code, limit) else {
@@ -617,7 +631,7 @@ impl Machine {
                 self.cpu_stall.as_mut().expect("timed").pending = cpu_stall::READ_INTERLOCK;
             }
         }
-        if matches!(region.data, RegionData::Indexed(_)) {
+        if pending_indexed_slot {
             // The generated branch selects the successor, but its store
             // still has to execute on either outcome, including fallthrough.
             count -= 1;
