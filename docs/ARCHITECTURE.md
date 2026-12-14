@@ -3257,9 +3257,14 @@ comparable only with each other.
 A renderer failure surfaces at the batch's publication rather than at the
 submission, so the host halts after any audio, IS-Viewer text or save writes
 the guest produced in between. Any request without deferral publishes
-deferred output on entry. A native CPU request with deferral uses ordinary
-execution while output remains deferred. Generated regions may resume after
-publication and revalidation.
+deferred output on entry. With deferral enabled, generated CPU regions
+may continue if their instructions are resident and they transfer no data
+to or from backing memory. This includes register work, data-cache hits
+and cache walks that cannot issue a writeback. A cached store may dirty a
+line on a page the RDP writes. The dirty line stays distinct from RDRAM,
+just as in ordinary execution. Misses and writebacks return to the ordinary
+footprint checks. Regions with possible uncached transfers, including
+conditional paths, remain ineligible until publication and revalidation.
 
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,
