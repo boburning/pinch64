@@ -67,7 +67,7 @@ struct NoLocalDpc;
 
 impl DpcPort for NoLocalDpc {
     fn read(&mut self, _: u32) -> Option<u32> {
-        unreachable!("local RSP slice excludes COP0 reads")
+        unreachable!("local RSP slice excludes DPC reads")
     }
 
     fn write(
@@ -77,11 +77,11 @@ impl DpcPort for NoLocalDpc {
         _: &SpLocalMemory,
         _: [Option<crate::dp::DmaSpan>; 2],
     ) -> bool {
-        unreachable!("local RSP slice excludes COP0 writes")
+        unreachable!("local RSP slice excludes DPC writes")
     }
 
     fn refuse_dma(&mut self, _: crate::dp::DmaSpan) -> bool {
-        unreachable!("local RSP slice excludes COP0 writes")
+        unreachable!("local RSP slice excludes DMA starts")
     }
 
     fn output_pending(&self) -> bool {
@@ -461,11 +461,20 @@ impl Rsp {
             && !self.dma_active()
     }
 
-    /// Whether `word` touches only the RSP's own state. COP0 accesses SP
-    /// status/DMA and the time-sensitive DPC port. BREAK can halt and
-    /// request an external interrupt.
+    /// No DMA is active during a local slice. SP register reads, DMA
+    /// address setup and semaphore effects all stay inside the saved RSP.
+    /// Length writes start DMA, and status writes can signal or halt.
+    /// Leave those, DPC moves, malformed COP0 moves and BREAK to a full tick.
     fn local_word(word: u32) -> bool {
-        !(word >> 26 == 0x10 || word >> 26 == 0 && word & 63 == 0x0d)
+        match word >> 26 {
+            0 => word & 63 != 0x0d,
+            0x10 => {
+                let register = (word >> 11) & 31;
+                let rs = (word >> 21) & 31;
+                word & 0x7ff == 0 && matches!((register, rs), (0..=7, 0) | (0 | 1 | 7, 4))
+            }
+            _ => true,
+        }
     }
 
     /// Whether [`Self::run_local_clocks`] would clock the next issue.

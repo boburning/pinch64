@@ -2561,10 +2561,15 @@ retirements, not stall ticks. Other profiles keep one tick per retirement.
 
 Reference execution, including fallback in a native request, may clock
 a CPU-clocked RSP ahead of the CPU. While
-the RSP's next issue is local (no SP DMA, not halted or stepping, neither
-COP0 nor BREAK, and no XBUS command fetch), a request clocks up to 1,536
-CPU ticks of its work at once, never past the request's event. Those ticks
-change only SP local memory and RSP state. Before the CPU accesses SP
+the RSP is running without SP DMA, single-step, a pending tick or XBUS
+command fetch, a request can clock up to 1,536 CPU ticks of local work at
+once, never past the request's event. Local issues change only SP local
+memory and RSP state. They include MFC0 from SP registers 0–7, including
+the semaphore test and set, and MTC0 to the two DMA address registers and
+the semaphore. Length writes start DMA and status writes can halt or
+signal, so both require a full tick, as do all DPC moves and BREAK.
+
+Before the CPU accesses SP
 memory, SP registers or SP_PC, or writes a DPC register, and at the end of
 every request, the RSP returns to its state at the lead's start and replays
 to the CPU's tick. Every observation, and the state between requests,
@@ -4727,8 +4732,9 @@ RSP execution or SP DMA, this path preserves the CPU's branch and delay-slot
 phases. Before the next timer, device or request boundary, a running RSP with
 no SP DMA, single-step or owed tick can advance local instructions on each
 due 2:3 clock. The CPU commits the resulting Count, Random, time and branch
-phase together. COP0 and BREAK use the ordinary tick path with the real SP
-and DPC interfaces. An unsupported local word publishes the completed CPU
+phase together. The same local SP register moves can run here. Other COP0
+moves and BREAK use the ordinary tick path with the real SP and DPC
+interfaces. An unsupported local word publishes the completed CPU
 prefix and leaves the RSP tick owed for ordinary retry. The run loop handles
 request stops, deliverable interrupts and RDP publication.
 
