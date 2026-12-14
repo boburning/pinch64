@@ -71,7 +71,10 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
         stick.set_virtual_axis(0, x * 256).unwrap();
         stick.set_virtual_axis(1, -y * 256).unwrap();
     };
-    let sweep = |player: &mut Player, stick: &Joystick, rest: [i16; 2], [left, right, down, up]| {
+    let sweep = |player: &mut Player,
+                 stick: &Joystick,
+                 rest: [i16; 2],
+                 [left, right, down, up]: [i16; 4]| {
         for axes in [
             [left, rest[1]],
             [right, rest[1]],

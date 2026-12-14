@@ -249,6 +249,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn measured_travel_scales_each_side_and_saturates() {
+        for ends in [[-64, 127], [-113, 82], [-127, 64]] {
+            for center in -24..=24 {
+                let corrected = |raw| axis(raw, center, ends);
+                assert_eq!(corrected(center), 0);
+                assert_eq!(corrected(ends[0]), -127);
+                assert_eq!(corrected(ends[1]), 127);
+                for raw in i8::MIN..i8::MAX {
+                    assert!(corrected(raw) <= corrected(raw + 1));
+                }
+            }
+        }
+        assert_eq!(axis(-30, 20, [-80, 64]), -64);
+        assert_eq!(axis(42, 20, [-80, 64]), 64);
+    }
+
+    #[test]
     fn off_center_axes_preserve_both_endpoints_before_port_response() {
         let axis = |v, center| axis(v, center, [-127, 127]);
         for raw in i8::MIN..=i8::MAX {
