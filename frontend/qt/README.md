@@ -557,8 +557,8 @@ restore that original file before retrying or use **Copy saves and end**.
 If only the active card is missing, use **Import card…**
 to select a verified generation in its original `.mpk.previous` folder.
 If the player restores this game’s card, reopen with Auto. **Import card…**
-puts an exported card into a free numbered slot. To replace an occupied
-card from **Copy saves**, use **Restore previous card…**. Whenever import
+puts an exported card into a free numbered slot. To return a verified export to its original
+card, occupied or missing, use **Restore previous card…**. Whenever import
 reports a card number, choose **No accessory** in Game setup and open
 paused to insert that card. Check the contents before letting the game
 write to it.
@@ -731,9 +731,10 @@ player and move the entire recovery folder somewhere safe first.
 Before recovery, end sessions using the same progress. For longer retention,
 back up the active file and its entire `.previous` folder. Keep the original
 folder and file names. For a cartridge, use **Import cartridge save…** as described below.
-For a missing card or a separate copy, use **Import card…**. To replace
-an existing card, choose **Game setup → Restore previous card…** instead.
-Choose the source for the card you want to replace.
+Use **Import card…** to recover a missing card from its own history or
+put a separate copy into a free numbered slot. Use **Game setup → Restore
+previous card…** to replace an existing card or return a verified export
+to its original slot even if the active card is missing.
 
 - For a previous version, open the card’s `.mpk.previous` folder in this
   profile’s `paks` folder and select a `pinch64-*.raw` file. For example,
@@ -752,13 +753,13 @@ Review the card and both paths. **Cancel** leaves the card untouched.
 card is restored byte for byte, even if the selected copy is damaged.
 For a dedicated game card, both versions must match the existing owner
 and pass the automatic mount checks. The player retains the selected copy
-in place and the displaced bytes in the card’s history folder. Later saves rotate
+in place and any displaced bytes in the card’s history folder. Later saves rotate
 that history. Controller assignments stay in place, even with all four
 slots full. If a writer is busy or either file changed, end other sessions
 and select the copy again.
 
 For **This game’s card**, keep the matching `.owner` file in place. For
-a missing card, choose a recovery file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.
+a missing card recovered with **Import card…**, choose a recovery file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.
 If the active card is missing, the player can restore the original card
 even when all four numbered slots are full. It checks the game digest,
 card ID and card format under the game card lock. After **Restored this

@@ -3231,6 +3231,8 @@ void Workflow::copyAndEndAfterFailedReturn()
         QTRY_COMPARE(destination->property("text").toString(),
                      QStringLiteral("Missing Controller Pak\n") + QDir::toNativeSeparators(cardPath));
         QVERIFY(!QFile::exists(cardPath));
+        if (restoreMissing)
+            QTRY_VERIFY(replace->isEnabled());
         press(restoreMissing ? replace : cancel);
         QTRY_COMPARE(player.pending(), PlayerModel::None);
         if (!restoreMissing)

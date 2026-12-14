@@ -170,7 +170,7 @@ public:
     {
         return m_view.recovery != NoRecovery && !selectingSave() && m_view.recovery != Imported;
     }
-    bool restoringMissingCard() const { return m_view.recovery == MissingCard; }
+    bool restoringMissingCard() const { return m_view.recovery == MissingCardRecovery; }
     bool selectingSave() const { return m_view.recovery == Selecting || restoringMissingCard(); }
     bool recoveringCard() const { return m_cardRecovery; }
     QUrl profileCardFolder() const;
@@ -254,7 +254,7 @@ private:
     static constexpr std::uint32_t GameCardBit = 1u << 6;
     static constexpr std::uint32_t GameCardOwnerBit = 1u << 7;
     QString sessionProblem() const;
-    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse, Changed, MissingCard };
+    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse, Changed, MissingCardRecovery };
     bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused, bool buffered = false);
     void poll(bool serviceIo);
     static void scheduleFrame(void *context) noexcept;
