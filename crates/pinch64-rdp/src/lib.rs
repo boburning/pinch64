@@ -1443,8 +1443,16 @@ mod frontend_device_tests {
         let handles = frontend.handles();
         assert!(!handles.device.is_null() && !handles.queue.is_null());
         let mut outputs = Vec::new();
+        let mut identities = Vec::new();
         for device in [RdpDevice::Own, frontend.device()] {
             let mut rdp = Rdp::on_device(RDRAM_BASE_BYTES, &device).unwrap();
+            // Device defaults match on this identity, so a negotiated device
+            // must report what the device's own instance reports. Only the
+            // RDRAM import may differ between the two.
+            identities.push(DeviceInfo {
+                rdram_imported: false,
+                ..rdp.device().clone()
+            });
             draw_and_show(&mut rdp);
             let scanout = rdp.scanout().unwrap();
             let mut ram = vec![0; 320 * 240 * 2];
@@ -1453,6 +1461,10 @@ mod frontend_device_tests {
         }
         assert!(outputs[0].0.chunks(2).all(|pixel| pixel == [0x07, 0xc1]));
         assert!(outputs[0] == outputs[1], "devices disagree");
+        // lavapipe exposes VK_KHR_driver_properties; a 1.1 driver without it
+        // would leave both names empty.
+        assert!(!identities[0].driver_name.is_empty(), "{:?}", identities[0]);
+        assert_eq!(identities[0], identities[1]);
     }
 
     #[test]

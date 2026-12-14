@@ -593,7 +593,14 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   Both paths are enabled by default on the qualified Windows Radeon RX 9070 XT
   configuration. Vulkan reports device `1002:7550` and AMD proprietary driver
   `26.11.2 (LLPC)` with version value `0x8001a0`. The existing eligibility
-  checks apply to every copy. Other configurations default to Vulkan.
+  checks apply to every copy. Other configurations default to Vulkan. The
+  default also applies to a libretro frontend's device on that configuration.
+  The shim reads the driver name and info through `VK_KHR_driver_properties`,
+  because Granite keeps only the driver ID on a frontend instance. In RetroArch
+  1.22.2 the frontend device reports the qualified identity. SM64, OoT and MK64
+  matched the Vulkan path at frames 600 and 2400 with no measurable ms/frame
+  difference. Copies were not counted in that run
+  ([libretro evidence](https://github.com/boburning/pinch64/pull/964#issuecomment-7684358957)).
   `PINCH64_RDP_HOST_BLOCK` and
   `PINCH64_RDP_HOST_TILE` override their paths independently. Mode `0`
   selects Vulkan, `1` enables the guarded copy, and `2` also reports its
