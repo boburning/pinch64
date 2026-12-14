@@ -39,18 +39,28 @@ struct Site {
     block: Option<Box<Block>>,
 }
 
+#[derive(Clone, Copy)]
 struct Branch {
+    // Number of words retired when the branch still owes its slot.
+    slot: usize,
     target: VirtualAddress,
     take_when_true: bool,
 }
 
+// Indexed by retired count, including an empty prefix after a backedge.
+// Each possible exit knows its paid interlocks, the producer that may
+// still interlock its successor, and any current branch decision.
+#[derive(Default)]
+struct Exit {
+    clocks: u32,
+    producer: Option<Producer>,
+    branch: Option<Branch>,
+}
+
 struct Block {
     cop1: floating::Operations,
-    branch: Option<Branch>,
     words: Box<[u32]>,
-    // At every possible exit, retain the waits already paid inside
-    // the prefix and the final access that can interlock its successor.
-    timing: Box<[(u32, Option<Producer>)]>,
+    exits: Box<[Exit]>,
     code: CompiledBlock,
 }
 
@@ -170,12 +180,12 @@ fn discover(
     let pc = machine.cpu.pc;
     let mut words = Vec::new();
     let mut steps = Vec::new();
-    let mut timing = Vec::new();
+    let mut exits = vec![Exit::default()];
     let mut clocks = 0;
     let mut cop1 = floating::Operations::default();
     let mut previous: Option<Producer> = None;
-    let mut branch = None;
-    for i in 0..MAX_WORDS {
+    while words.len() < MAX_WORDS {
+        let i = words.len();
         let at = VirtualAddress(pc.0 + i as u64 * 4);
         let Some(word) = machine.cached_kernel_instruction(at) else {
             break;
@@ -200,24 +210,50 @@ fn discover(
             {
                 let target =
                     VirtualAddress((at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4));
-                branch = Some(Branch {
+                let branch = Some(Branch {
+                    slot: i + 1,
                     target,
                     take_when_true,
                 });
                 clocks += previous.map_or(0, |p| p.internal_wait(word));
                 words.extend([word, slot]);
+                exits.extend([
+                    Exit {
+                        clocks,
+                        producer: None,
+                        branch,
+                    },
+                    Exit {
+                        clocks,
+                        producer,
+                        branch,
+                    },
+                ]);
+                let condition = lower_expression(condition);
+                // Extend short forward decisions along the resident
+                // fallthrough path. A taken exit still owns its slot.
+                if words.len() < MIN_WORDS && displacement > 1 {
+                    steps.extend([
+                        Step::Guard {
+                            condition,
+                            exit_when: take_when_true,
+                        },
+                        step,
+                    ]);
+                    previous = producer;
+                    continue;
+                }
+                // No pending interlock may cross a generated backedge.
+                let repeat_when =
+                    (target == pc && producer.is_none() && !matches!(step, Step::Effect { .. }))
+                        .then_some(take_when_true);
                 steps.extend([
                     Step::Branch {
-                        condition: lower_expression(condition),
-                        // No pending interlock may cross a generated backedge.
-                        repeat_when: (target == pc
-                            && producer.is_none()
-                            && !matches!(step, Step::Effect { .. }))
-                        .then_some(take_when_true),
+                        condition,
+                        repeat_when,
                     },
                     step,
                 ]);
-                timing.extend([(clocks, None), (clocks, producer)]);
             }
             break;
         }
@@ -227,7 +263,11 @@ fn discover(
         clocks += previous.map_or(0, |p| p.internal_wait(word));
         words.push(word);
         steps.push(step);
-        timing.push((clocks, producer));
+        exits.push(Exit {
+            clocks,
+            producer,
+            branch: None,
+        });
         previous = producer;
     }
     if words.len() < MIN_WORDS {
@@ -245,9 +285,8 @@ fn discover(
     stats.compiled_bytes += code.code_bytes() as u64;
     Some(Box::new(Block {
         cop1,
-        branch,
         words: words.into(),
-        timing: timing.into(),
+        exits: exits.into(),
         code,
     }))
 }
@@ -365,7 +404,7 @@ impl Machine {
             return None;
         }
         let full = block.words.len();
-        let elapsed = |n: usize| n as u64 + u64::from(block.timing[n - 1].0 + block.cop1.max_wait);
+        let elapsed = |n: usize| n as u64 + u64::from(block.exits[n].clocks + block.cop1.max_wait);
         let fits = |n: usize| {
             ticks >= elapsed(n)
                 && request.instruction_budget - retired >= n as u64
@@ -377,7 +416,7 @@ impl Machine {
         // would cross an observation point. No sampled condition escapes.
         let count = if fits(full) {
             full
-        } else if block.branch.is_some() && fits(full - 2) {
+        } else if block.exits[full].branch.is_some() && fits(full - 2) {
             full - 2
         } else {
             stats.observation_boundary += 1;
@@ -408,8 +447,12 @@ impl Machine {
         let completed = progress.retired;
         let prior = u64::from(progress.prior_passes);
         let total = prior * full as u64 + completed as u64;
+        let exit = &block.exits[completed];
+        let redirected = exit
+            .branch
+            .is_some_and(|b| completed > b.slot && progress.condition == b.take_when_true);
         stats.entries += 1;
-        stats.data_guard += u64::from(completed < count);
+        stats.data_guard += u64::from(completed < count && !redirected);
         stats.side_exits += u64::from(completed < full);
         if total == 0 {
             stats.zero_retirement_entries += 1;
@@ -421,19 +464,10 @@ impl Machine {
             return None;
         }
         site.misses = 0;
-        // A refusal on the first access of a later pass leaves the
-        // machine at the entry with no producer carried across the slot.
-        let (internal, producer) = if completed == 0 {
-            (0, None)
-        } else {
-            block.timing[completed - 1]
-        };
         let mut completed_slot = None;
         self.cpu.pc = VirtualAddress(pc.0 + completed as u64 * 4);
-        if let Some(branch) = &block.branch
-            && completed >= full - 1
-        {
-            let end = pc.0 + full as u64 * 4;
+        if let Some(branch) = exit.branch {
+            let end = pc.0 + (branch.slot + 1) as u64 * 4;
             let slot = DelaySlot {
                 branch_pc: VirtualAddress(end - 8),
                 resume_pc: if progress.condition == branch.take_when_true {
@@ -442,9 +476,9 @@ impl Machine {
                     VirtualAddress(end)
                 },
             };
-            if completed == full {
+            if completed > branch.slot {
                 self.cpu.pc = slot.resume_pc;
-                self.completed_slot_hint(slot, block.words[full - 1]);
+                self.completed_slot_hint(slot, block.words[branch.slot]);
                 completed_slot = Some(slot);
             } else {
                 // The conditional retired, but a refused transfer must
@@ -457,10 +491,10 @@ impl Machine {
             stats.iterations += prior + u64::from(completed == full);
         }
         let stalls = if self.cpu_stall.is_some() {
-            if let Some(producer) = producer {
+            if let Some(producer) = exit.producer {
                 self.leave_native_interlock(producer);
             }
-            prior * u64::from(block.timing[full - 1].0) + u64::from(internal) + fp.elapsed
+            prior * u64::from(block.exits[full].clocks) + u64::from(exit.clocks) + fp.elapsed
         } else {
             0
         };

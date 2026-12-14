@@ -7,6 +7,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
+- filter.z64: sums and counts interior values in rows of sixteen.
 - dot.z64: accumulates pairs of single-precision products through the data cache.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
 - streams.z64: fills bytes, transforms words and copies bytes across warm lines.
@@ -133,6 +134,21 @@ def streams():
 
     # Publish the first and last result words through an uncached alias.
     code += [lw(T3, -256, T2), lw(T4, -4, T2), sw(T3, 0, T7), sw(T4, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def filtered_sum():
+    # Number the values 1..16384 in rows of 16. Skip both endpoints
+    # of every row. Count first, then undo that count on either exit.
+    code = program_vi() + [lui(T7, 0xA030), addiu(T2, 0, 16384), addiu(T1, 0, 15)]
+    outer = len(code)
+    code += [addiu(T3, 0, 0), addiu(T5, 0, 0), addiu(T6, 0, 0)]
+    code += [andi(T4, T3, 15), beq(T4, 0, 6), addiu(T5, T5, 1),
+             beq(T4, T1, 5), addiu(T3, T3, 1),
+             addu(T6, T6, T3), bne(T3, T2, -7), NOP,
+             addiu(T3, T3, 1), bne(T3, T2, -10), addiu(T5, T5, -1)]
+    code += [sw(T5, 0, T7), sw(T6, 4, T7)]
     code += branch_back(code, outer)
     return code + [0] * 16
 
@@ -292,7 +308,8 @@ def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("product", product), ("streams", streams),
-                        ("dot", dot), ("ring", ring), ("mapped", mapped), ("tone", tone), ("idle", idle),
+                        ("filter", filtered_sum), ("dot", dot), ("ring", ring),
+                        ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))

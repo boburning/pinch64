@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Guarded prefixes with an optional final conditional branch and slot.
+//! Guarded prefixes with conditional side exits and an optional backedge.
 
 use super::{
     AbiParam, Allocation, Expression, FunctionBuilder, FunctionBuilderContext, InstBuilder, IntCC,
@@ -11,6 +11,12 @@ use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
 
 #[derive(Clone, Copy)]
 pub enum Step {
+    /// Sample before the slot, then exit on the selected outcome.
+    /// Otherwise continue into the following steps.
+    Guard {
+        condition: Expression,
+        exit_when: bool,
+    },
     /// Sample before executing the single remaining step. The core owns
     /// two successor PCs. On a direct self-edge it can authorize
     /// another pass for one of the predicate values.
@@ -46,8 +52,8 @@ pub struct BlockProgress {
     pub prior_passes: u16,
     /// Retired steps in the final pass only.
     pub retired: usize,
-    /// The predicate sampled by a retired branch, even if its slot
-    /// refused a transfer. False when the branch did not execute.
+    /// Predicate sampled by the most recently retired branch, even
+    /// when its slot refused a transfer. False before the first branch.
     pub condition: bool,
 }
 
@@ -101,6 +107,14 @@ impl CompiledBlock {
         let mut repeat = None;
         for (index, &step) in steps.iter().enumerate() {
             match step {
+                Step::Guard { condition, .. } => {
+                    if index + 2 >= steps.len()
+                        || matches!(steps[index + 1], Step::Guard { .. } | Step::Branch { .. })
+                    {
+                        return Err("a guard needs a non-branch slot and a successor".to_owned());
+                    }
+                    validate_expression(condition)?;
+                }
                 Step::Branch {
                     condition,
                     repeat_when,
@@ -177,14 +191,34 @@ impl CompiledBlock {
         let mut flag = None;
 
         for (index, &step) in steps.iter().enumerate() {
+            // A refused slot has already exited with the pending
+            // predicate. Only a completed slot can take the side exit.
+            if index >= 2
+                && let Step::Guard { exit_when, .. } = steps[index - 2]
+            {
+                let done = progress(&mut builder, prior, index, flag);
+                let test = if exit_when {
+                    IntCC::NotEqual
+                } else {
+                    IntCC::Equal
+                };
+                let leave = builder
+                    .ins()
+                    .icmp_imm_u(test, flag.expect("guard predicate"), 0);
+                let next = builder.create_block();
+                builder.ins().brif(leave, exit, &[done.into()], next, &[]);
+                builder.switch_to_block(next);
+            }
             let (output, value) = match step {
-                Step::Branch { condition, .. } => {
-                    let prefix = progress(&mut builder, prior, index, None);
-                    let take = builder.create_block();
-                    builder
-                        .ins()
-                        .brif(pass_limit, take, &[], exit, &[prefix.into()]);
-                    builder.switch_to_block(take);
+                Step::Branch { condition, .. } | Step::Guard { condition, .. } => {
+                    if matches!(step, Step::Branch { .. }) {
+                        let prefix = progress(&mut builder, prior, index, flag);
+                        let take = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(pass_limit, take, &[], exit, &[prefix.into()]);
+                        builder.switch_to_block(take);
+                    }
                     let value = emit_expression(&mut builder, &variables, condition);
                     let yes = builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
                     let bit = builder.ins().iconst(types::I32, i64::from(CONDITION));
@@ -451,6 +485,31 @@ mod tests {
                     0
                 }
             );
+        }
+    }
+
+    #[test]
+    fn a_guard_needs_a_valid_predicate_one_plain_slot_and_a_successor() {
+        let guard = |r| Step::Guard {
+            condition: Expression::Value(Register(r)),
+            exit_when: true,
+        };
+        let branch = Step::Branch {
+            condition: Expression::Value(Register(2)),
+            repeat_when: None,
+        };
+        let copy = Step::Write {
+            output: 1,
+            expression: Expression::Value(Register(2)),
+        };
+        for steps in [
+            &[guard(1)][..],
+            &[guard(1), copy],
+            &[guard(1), guard(2), copy, copy],
+            &[guard(1), branch, copy],
+            &[guard(REGISTER_COUNT), copy, copy],
+        ] {
+            assert!(CompiledBlock::compile(steps).is_err());
         }
     }
 
