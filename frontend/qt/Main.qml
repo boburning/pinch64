@@ -337,8 +337,8 @@ ApplicationWindow {
     FileDialog {
         id: cardPicker
         objectName: "cardPicker"
-        title: qsTr("Copy a 32 KiB Controller Pak into an unused card")
-        nameFilters: [qsTr("Raw Controller Paks (*.mpk *.MPK)"), qsTr("All files (*)")]
+        title: qsTr("Import a 32 KiB Controller Pak or restore a previous card")
+        nameFilters: [qsTr("Controller Paks and previous cards (*.mpk *.MPK pinch64-*.raw)"), qsTr("All files (*)")]
         onAccepted: window.setupFeedback = window.player.importCard(selectedFile)
         onVisibleChanged: if (!visible) {
             window.focusRestoreTarget = importCardButton
@@ -951,9 +951,10 @@ ApplicationWindow {
                 window.revealScrollItem(homeView, recoveryNotice)
             if (window.home && focused === openButton && openError.visible)
                 window.revealScrollItem(homeView, openError)
-            // Creating a card can add a row of feedback after the Flow
-            // has been laid out. Reveal it with the action after resizing.
-            if (window.home && focused === createCardButton && setupMessage.visible)
+            // Card feedback can wrap after the Flow is laid out or after
+            // the file picker returns focus. Keep the action in view too.
+            if (window.home && (focused === createCardButton || focused === importCardButton)
+                    && setupMessage.visible)
                 window.revealScrollItem(homeView, setupMessage)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
                                 slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, openPausedButton, openBufferedButton, homeDiagnosticButton].includes(focused))
@@ -1209,6 +1210,20 @@ ApplicationWindow {
                                         recoveryPicker.open()
                                     }
                                 }
+                                Basic.Label {
+                                    id: setupMessage
+                                    objectName: "setupMessage"
+                                    width: parent.width
+                                    visible: text.length > 0
+                                    text: window.setupFeedback
+                                    color: Theme.text
+                                    wrapMode: Text.WordWrap
+                                    Accessible.role: Accessible.Paragraph
+                                    onTextChanged: if (setupMessage.text && window.home) {
+                                        Accessible.announce(setupMessage.text, Accessible.Polite)
+                                        Qt.callLater(window.revealScrollItem, homeView, setupMessage)
+                                    }
+                                }
                                 PlayerButton {
                                     id: openPausedButton
                                     objectName: "openPausedButton"
@@ -1216,21 +1231,6 @@ ApplicationWindow {
                                     Accessible.description: qsTr("Copy saves or change Paks before the game starts.")
                                     enabled: window.canOpen
                                     onClicked: gamePicker.choose(true)
-                                }
-                            }
-                            Basic.Label {
-                                id: setupMessage
-                                objectName: "setupMessage"
-                                Layout.fillWidth: true
-                                Layout.topMargin: Theme.space
-                                visible: text.length > 0
-                                text: window.setupFeedback
-                                color: Theme.text
-                                wrapMode: Text.WordWrap
-                                Accessible.role: Accessible.Paragraph
-                                onTextChanged: if (setupMessage.text && window.home) {
-                                    Accessible.announce(setupMessage.text, Accessible.Polite)
-                                    Qt.callLater(window.revealScrollItem, homeView, setupMessage)
                                 }
                             }
                             Label {

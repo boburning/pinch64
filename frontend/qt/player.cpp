@@ -644,7 +644,7 @@ QString PlayerModel::importCard(const QUrl &source)
     switch (pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &number)) {
     case PinchCardImport::Imported:
         if (number == GameCard)
-            return tr("Restored this game’s card. Reopen the game with Auto on controller 1.");
+            return tr("Restored this game’s card. Reopen with Auto on controller 1.");
         return tr("Copied to card %1. If this card is already assigned, reopen the game. To assign it, choose Open paused, then Paks.").arg(int(number));
     case PinchCardImport::Cartridge:
         return tr("This looks like a cartridge save. Choose Import cartridge save… for a recovery copy, or select a Controller Pak file.");

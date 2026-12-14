@@ -3224,17 +3224,17 @@ void Workflow::createControllerCards()
 
     auto *viewport = item(window, "homeView");
     QVERIFY(viewport);
-    const auto resultInView = [&] {
+    const auto resultInView = [&](QQuickItem *button) {
         const auto clip = viewport->boundingRect();
-        return visibleFocus(create) && feedback->isVisible() && feedback->height() > 0
-            && clip.contains(create->mapRectToItem(viewport, create->boundingRect()))
+        return visibleFocus(button) && feedback->isVisible() && feedback->height() > 0
+            && clip.contains(button->mapRectToItem(viewport, button->boundingRect()))
             && clip.contains(feedback->mapRectToItem(viewport, feedback->boundingRect()));
     };
     QList<QByteArray> created;
     for (int slot : {1, 3}) {
         QTest::keyClick(window, Qt::Key_Space);
         QTRY_VERIFY(window->property("setupFeedback").toString().startsWith(QStringLiteral("Created card %1.").arg(slot)));
-        QTRY_VERIFY(resultInView());
+        QTRY_VERIFY(resultInView(create));
         QCOMPARE(feedback->property("text").toString(), window->property("setupFeedback").toString());
 
         const auto bytes = readCard(slot);
@@ -3260,8 +3260,53 @@ void Workflow::createControllerCards()
 
     QTest::keyClick(window, Qt::Key_Space);
     QTRY_VERIFY(window->property("setupFeedback").toString().contains(QStringLiteral("No unused card")));
-    QTRY_VERIFY(resultInView());
+    QTRY_VERIFY(resultInView(create));
     QCOMPARE(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files).size(), 4);
+    // All numbered slots are full. The default picker must still offer
+    // verified history and restore it to the bound game, not a free slot.
+    const QByteArray game(32, char(0x42));
+    const auto stem = paks.filePath(QString::fromLatin1(game.toHex()));
+    const auto active = stem + QStringLiteral(".mpk");
+    const QDir history(active + QStringLiteral(".previous"));
+    QVERIFY(QDir().mkpath(history.path()));
+    const auto digest = QCryptographicHash::hash(created[0], QCryptographicHash::Sha256).toHex();
+    const auto name = QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(digest));
+    const auto retained = history.filePath(name);
+    QVERIFY(QFile::copy(cardName(1), retained));
+    QFile owner(stem + QStringLiteral(".owner"));
+    const auto binding = QByteArray("Pinch64 game card 1\n") + game + created[0].mid(0x20, 32);
+    QVERIFY(owner.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(owner.write(binding), binding.size());
+    owner.close();
+
+    auto *picker = window->findChild<QObject *>(QStringLiteral("cardPicker"));
+    QVERIFY(picker);
+    QVERIFY(picker->setProperty("selectedFile", QUrl::fromLocalFile(retained)));
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(visibleFocus(importCard));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(pickerReady(window, picker));
+    auto *filter = picker->property("selectedNameFilter").value<QObject *>();
+    QVERIFY(filter);
+    const auto patterns = filter->property("globs").toStringList();
+    QVERIFY(QDir::match(patterns, name));
+    QVERIFY(QDir::match(patterns, QStringLiteral("card.mpk")));
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    // A test display without a window manager may leave no active
+    // window after the picker closes. Let the player restore item focus.
+    QTRY_VERIFY(!picker->property("visible").toBool());
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QTRY_VERIFY(visibleFocus(importCard));
+    QTRY_VERIFY(window->property("setupFeedback").toString().startsWith(QStringLiteral("Restored this game’s card.")));
+    QTRY_VERIFY2(resultInView(importCard), qPrintable(QStringLiteral("viewport %1, action top %2, feedback bottom %3")
+        .arg(viewport->height()).arg(importCard->mapToItem(viewport, QPointF()).y())
+        .arg(feedback->mapRectToItem(viewport, feedback->boundingRect()).bottom())));
+    for (const auto &path : {active, retained}) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), created[0]);
+    }
     QCOMPARE(readCard(1), created[0]);
     QCOMPARE(readCard(2), existingSecond);
     QCOMPARE(readCard(3), created[1]);
