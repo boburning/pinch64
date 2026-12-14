@@ -310,9 +310,12 @@ ApplicationWindow {
                 return
             }
             if (reportDialog.visible) {
-                if (!reportPicker.visible && (command === PlayerModel.TogglePause
-                    || command === PlayerModel.ActivateControl))
+                if (reportPicker.visible)
+                    return
+                if (command === PlayerModel.TogglePause)
                     reportDialog.close()
+                else
+                    window.navigateActions(command, [reportCloseButton, reportSaveButton])
                 return
             }
             if (command === PlayerModel.TogglePause) {
@@ -538,6 +541,10 @@ ApplicationWindow {
         id: reportPicker
         objectName: "reportPicker"
         title: qsTr("Save diagnostics")
+        onVisibleChanged: {
+            if (!visible && reportDialog.opened)
+                reportSaveButton.forceActiveFocus(Qt.TabFocusReason)
+        }
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("JSON files (*.json)")]
         options: FileDialog.DontConfirmOverwrite
@@ -637,6 +644,7 @@ ApplicationWindow {
                     onClicked: reportDialog.close()
                 }
                 PlayerButton {
+                    id: reportSaveButton
                     objectName: "reportSaveButton"
                     text: qsTr("Save report…")
                     primary: true
