@@ -269,6 +269,6 @@ impl Fill {
                 .fill((value as u32).to_be_bytes()),
             Width::Doubleword => bytes.as_chunks_mut::<8>().0.fill(value.to_be_bytes()),
         }
-        crate::hidden_rdram::transfer(machine.hidden_rdram.as_mut(), &machine.ram, range);
+        machine.finish_uncached_store(range);
     }
 }

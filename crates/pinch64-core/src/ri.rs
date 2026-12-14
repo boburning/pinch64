@@ -24,6 +24,15 @@ const CHIP_BYTES: usize = 1 << CHIP_SHIFT;
 const MAX_CHIPS: usize = 4;
 const BASE_CHIPS: usize = 2;
 const REGISTER_APERTURE: u32 = 0x03f0_0000;
+const BANK_BYTES: usize = 1 << 20;
+const ROW_BYTES: usize = 1 << 11;
+const BANKS: usize = MAX_CHIPS * CHIP_BYTES / BANK_BYTES;
+
+/// Restore a speculative instruction fetch's effect on refill timing.
+pub(crate) struct DisplacedRow {
+    bank: u8,
+    row: u16,
+}
 
 /// Whether a physical address lies in the RDRAM chip register aperture,
 /// whatever the RI or MI state decodes there.
@@ -267,6 +276,9 @@ pub(crate) struct RdramInterface {
     /// The RI's missing-ACK report for it is not modeled, so reading that
     /// report stops instead of returning the no-error value.
     unacknowledged: bool,
+    /// Last qualified CPU data refill per 1 MiB bank of installed RAM.
+    /// Unknown after other transfers. This is not RI_BANK_STATUS.
+    read_rows: [Option<u16>; BANKS],
     // Two 2 MiB devices, or four with the Expansion Pak, in chain order.
     // Entries past `installed` stay at reset and never respond.
     chips: [Chip; MAX_CHIPS],
@@ -298,6 +310,7 @@ impl Default for RdramInterface {
             broadcast_delay: None,
             route_chip_data: false,
             unacknowledged: false,
+            read_rows: [None; BANKS],
             chips: [Chip::default(); MAX_CHIPS],
             installed: BASE_CHIPS,
             decode: ChipDecode {
@@ -312,6 +325,34 @@ impl Default for RdramInterface {
 }
 
 impl RdramInterface {
+    /// Returns whether this demand hit the known 2 KiB row, if any.
+    pub(crate) fn read_fill(&mut self, physical: PhysicalAddress, start: usize) -> Option<bool> {
+        // Remapped chips can respond above the eight tracked MiB.
+        if physical.0 as usize >= BANK_BYTES * BANKS {
+            self.forget_read_row(start);
+            return None;
+        }
+        let bank = start / BANK_BYTES;
+        let row = (start % BANK_BYTES / ROW_BYTES) as u16;
+        self.read_rows[bank].replace(row).map(|prior| prior == row)
+    }
+
+    pub(crate) fn forget_read_row(&mut self, start: usize) -> Option<DisplacedRow> {
+        let bank = start / BANK_BYTES;
+        self.read_rows[bank].take().map(|row| DisplacedRow {
+            bank: bank as u8,
+            row,
+        })
+    }
+
+    pub(crate) fn restore_read_row(&mut self, previous: DisplacedRow) {
+        self.read_rows[usize::from(previous.bank)] = Some(previous.row);
+    }
+
+    pub(crate) fn forget_read_rows(&mut self) {
+        self.read_rows = [None; BANKS];
+    }
+
     /// Extend the chain with the Expansion Pak's two devices.
     pub(crate) fn install_expansion_pak(&mut self) {
         self.installed = MAX_CHIPS;
@@ -321,7 +362,14 @@ impl RdramInterface {
     /// Finish decoded snapshot state: refuse a chain of an unsupported size,
     /// then derive the chip decode the snapshot does not persist.
     pub(crate) fn finish_decode(&mut self) -> bool {
-        if ![BASE_CHIPS, MAX_CHIPS].contains(&self.installed) {
+        if ![BASE_CHIPS, MAX_CHIPS].contains(&self.installed)
+            || self.read_rows.iter().enumerate().any(|(bank, row)| {
+                row.is_some_and(|row| {
+                    bank * BANK_BYTES >= self.installed_bytes()
+                        || usize::from(row) >= BANK_BYTES / ROW_BYTES
+                })
+            })
+        {
             return false;
         }
         self.refresh_decode();
@@ -337,6 +385,7 @@ impl RdramInterface {
     }
 
     pub(crate) fn enable_chip_routing(&mut self) {
+        self.forget_read_rows();
         self.route_chip_data = true;
         self.refresh_decode();
     }
@@ -440,6 +489,7 @@ impl RdramInterface {
         match physical.0 & 0xfff0_001f {
             // Reset after programming Delay requires the device reset timing.
             0x0470_0000 if self.broadcast_delay.is_none() || value & 3 != 0 => {
+                self.forget_read_rows();
                 self.mode = value as u8 & 0x0f;
             }
             0x0470_0004 => self.config = value as u8 & 0x7f,
@@ -451,7 +501,10 @@ impl RdramInterface {
                     CurrentControl::Automatic
                 };
             }
-            0x0470_000c => self.select = value as u8,
+            0x0470_000c => {
+                self.forget_read_rows();
+                self.select = value as u8;
+            }
             0x0470_0010 => {
                 // Delay bytes followed by bank, enable, optimize and the four-bank mask.
                 self.refresh = value & 0x007f_ffff;
@@ -490,6 +543,7 @@ impl RdramInterface {
             return false;
         }
         self.broadcast_delay = Some(sampled & 0x3838_1838);
+        self.forget_read_rows();
         self.refresh_decode();
         true
     }
@@ -603,6 +657,7 @@ impl RdramInterface {
         } else if let Some(index) = self.selected_chip(physical) {
             self.chips[index].write(register, value);
         }
+        self.forget_read_rows();
         self.refresh_decode();
         true
     }
@@ -618,6 +673,12 @@ impl RdramInterface {
         hash.update(state);
         if self.unacknowledged {
             hash.update(b"RIACK\0");
+        }
+        if self.read_rows.iter().any(Option::is_some) {
+            hash.update(b"RIROW\0");
+            for row in self.read_rows {
+                hash.update(row.unwrap_or(u16::MAX).to_be_bytes());
+            }
         }
         let chips = self.installed_chips();
         if chips.iter().any(|&chip| chip != Chip::default()) {
@@ -734,6 +795,29 @@ mod tests {
             decoded.installed = installed;
             assert!(!decoded.finish_decode(), "{installed} chips");
         }
+    }
+
+    #[test]
+    fn refill_history_only_accepts_installed_rows_and_tracked_addresses() {
+        let mut ri = RdramInterface::default();
+        // Last row on the base machine, including a saved row number of zero.
+        assert_eq!(ri.read_fill(PhysicalAddress(0), 0), None);
+        assert_eq!(ri.read_fill(PhysicalAddress(0x3f_fff0), 0x3f_fff0), None);
+        assert!(ri.finish_decode());
+        assert_eq!(
+            ri.read_fill(PhysicalAddress(0x3f_f800), 0x3f_f800),
+            Some(true)
+        );
+        // A remapped response beyond the eight banks has no timing evidence.
+        assert_eq!(ri.read_fill(PhysicalAddress(0x80_0000), 0), None);
+        assert_eq!(ri.read_fill(PhysicalAddress(0), 0), None);
+        ri.read_rows[3] = Some(512);
+        assert!(!ri.finish_decode());
+        ri.read_rows[3] = Some(511);
+        ri.read_rows[4] = Some(0);
+        assert!(!ri.finish_decode());
+        ri.install_expansion_pak();
+        assert!(ri.finish_decode());
     }
 
     fn chips(selected: [Option<u32>; MAX_CHIPS], current: [u8; MAX_CHIPS]) -> RdramMap {

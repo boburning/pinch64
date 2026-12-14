@@ -80,7 +80,7 @@ pub(crate) struct LineAccess<'a> {
 
 pub(crate) enum LineService {
     Hit,
-    RdramFill,
+    RdramFill { start: usize, replacing: bool },
     RegisterOrUnansweredFill,
     WriteBackAndFill,
 }
@@ -175,8 +175,11 @@ impl DataCache {
             unanswered = line.write_back(index, ram, layout)? | !answered;
             service = if line.valid && line.dirty {
                 LineService::WriteBackAndFill
-            } else if fill_range.is_some() {
-                LineService::RdramFill
+            } else if let Some(range) = &fill_range {
+                LineService::RdramFill {
+                    start: range.start,
+                    replacing: line.valid,
+                }
             } else {
                 LineService::RegisterOrUnansweredFill
             };

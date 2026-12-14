@@ -408,6 +408,7 @@ mod tests {
     use super::*;
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
 
+    mod refill;
     mod sp_clocks;
     mod store_buffer;
     mod vi_handoff;
@@ -2001,7 +2002,8 @@ mod tests {
     #[test]
     fn clean_read_delay_samples_the_vi_window_at_issue() {
         // A hot countdown loop puts three independent misses just before,
-        // inside and just after a one-line picture. Shorten the leap so
+        // inside and just after a one-line picture. Use three untouched
+        // 1 MiB banks to isolate VI timing. Shorten the leap so
         // both VI transitions land inside outstanding misses.
         let program = [
             0x2409_0510, // li t1, 1296
@@ -2009,11 +2011,13 @@ mod tests {
             0x1520_fffe, // bnez t1, -2
             0,
             0x8d00_0000, // lw zero, 0(t0)
-            0x8d00_0010, // lw zero, 16(t0)
-            0x8d00_0020, // lw zero, 32(t0)
+            0x8d40_0010, // lw zero, 16(t2)
+            0x8d60_0020, // lw zero, 32(t3)
         ];
         let mut machine = stall_probe(CACHED_CODE, &program);
         machine.cpu.gpr[8] = 0xffff_ffff_8010_0000;
+        machine.cpu.gpr[10] = 0xffff_ffff_8020_0000;
+        machine.cpu.gpr[11] = 0xffff_ffff_8030_0000;
         let vi = machine.vi.as_mut().unwrap();
         vi.write(0, 2);
         vi.write(2, 320);

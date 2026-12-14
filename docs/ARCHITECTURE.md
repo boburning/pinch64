@@ -2112,7 +2112,7 @@ retires owes stall ticks for its accesses:
 | Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 48 |
 | Explicit instruction-cache Fill (CACHE 0x14) | 44 |
-| Data-cache load miss in installed RDRAM without a dirty victim | 41, plus one on picture lines |
+| Data-cache load miss in installed RDRAM without a dirty victim | 33–34 on the known row, 40–41 otherwise, plus one on picture lines |
 | Other data-cache fills, including store misses and dirty replacements | 44 |
 | Writing back the dirty line that a data-cache fill replaces | 44 |
 | Dirty D-cache Hit Writeback (CACHE 0x19) | 44 |
@@ -2153,8 +2153,8 @@ modeled 24 Count exceeds the observed 21–23 Count increment. The exact
 refill cost and overlap remain open.
 
 For a clean load miss, [Accu64 #789](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1083-L1113)
-measured 20–21 Count beyond a hot isolated LW. Use the midpoint of
-40–42 extra CPU clocks. The [nemu64-test probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L192-L285)
+measured 20–21 Count beyond a hot isolated LW. With unknown row
+history use the midpoint of 40–42 extra CPU clocks. The [nemu64-test probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L192-L285)
 expect medians of 41 and 42 clocks including issue with VI off and
 on, respectively, and means of 42.5 and 43.25. Attribute the nominal
 one-clock increase to picture lines. [Cold-source copies](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L425-L444)
@@ -2165,10 +2165,35 @@ width, an open horizontal window and a line from V_VIDEO start up to
 but excluding its end, truncating both to whole lines. This approximation
 ignores horizontal phase, actual arbitration and refresh tails. Extending
 LW timing to other load widths, regions and display modes is inferred.
+
 The [128-line walks](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L958-L994)
-expose a separate limitation. Ordered cold loads add about 34.5 clocks
-per line, and interleaving pages adds about six more. The model retains
-no row history and charges the existing immediate-use interlock in full.
+change page order or the immediate consumer alone. Their [quiet NTSC
+measurements](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/access-state.md#L69-L75)
+fit 22 RCP clocks on the same row and 27 for a row change into an
+invalid cache slot. Round the CPU issue time to the nearest RCP tick
+and completion up to a CPU tick at the 3:2 ratio. These service times,
+rounding and phase origin are inferred. Keep the full load-use interlock.
+Its effect on the next admission explains why the immediate consumer
+adds 128 clocks hot and only a few clocks cold. A row change **and**
+replacement of a valid clean line retains the 41-clock estimate. The
+interleaved timing does not reproduce the measured means for the
+8 KiB conflicts in nemu64-test.
+
+Remember the most recent clean load fill in each [1 MiB bank](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro04/04-03.html)
+by [2 KiB row](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302#Bank_Status_Tracking).
+Use installed backing offsets and exclude chip responses above the
+eight tracked MiB. [Intervening hot loads](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1882-L1910)
+preserve the advantage. It persists through the [longest tested gap](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1181-L1218)
+of 125–126 Count. Apply no idle expiry. Save and hash the history,
+including during the first load's stall. Restore displaced history
+on a refused fetch along with the instruction line.
+
+After other CPU transfers to a bank, treat its row as unknown.
+Conservatively forget all banks on dirty replacements, MI Repeat,
+chip reprogramming and possible SP, SI, AI or PI DMA service.
+This models clean CPU demand sequences only. The history supplies
+no RI_BANK_STATUS bits. RDP traffic, scanout fetches, refresh
+contention, dirty-row timing and arbitration remain outside this model.
 
 For Index Writeback Invalidate D, [Accu64 #32](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L694-L726)
 measured 2,561–2,562 Count on 512 clean lines. The [timed loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/dcache_index_program.S#L108-L117)

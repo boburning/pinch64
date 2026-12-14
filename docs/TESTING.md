@@ -346,6 +346,15 @@ the 128-opcode fetch difference, dependent and spaced load differences,
 an event before dependent use, and a DMA beat between reads. Rerun
 the cold IPL3 stops below when changing local memory timing.
 
+For clean data refills run
+`cargo test --locked -p pinch64-core --features native-cpu --lib -- refill native_stores_displace`.
+Compare the warm and cold 128-line totals against the [console bounds](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/access-state-data.json#L368-L533).
+Vary instruction placement, line order, clean victims and first use.
+Check bank independence, competing transfers, a long-gap continuation
+from bytes and refusal before retirement. The isolated Load Miss
+cases in nemu64-test separately exercise 8 KiB conflicts with VI on
+and off. The nominal model does not qualify refresh-induced tails.
+
 M3-02 can start a bounded real-native experiment on qualified semantics while
 these checks advance. Host pacing in M4-04 consumes the declared guest-time
 contract; faster host execution or a chosen presentation rate cannot qualify

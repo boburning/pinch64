@@ -295,6 +295,45 @@ fn native_word_fill_matches_uncached_stalls_and_page_crossing() {
     }
 }
 
+#[test]
+fn native_stores_displace_a_prior_read_row_like_the_reference() {
+    let mut machine = boot_payload(&[
+        0x3c04_a010, // lui a0, 0xa010
+        0x3484_1200, // ori a0, a0, 0x1200
+        0x2485_0004, // addiu a1, a0, 4
+        0x3c08_8000, // lui t0, 0x8000
+        0xbd14_0420, // Fill I at the loop head
+        0x3c09_8010, // lui t1, 0x8010
+        0x8d20_0000, // lw zero, 0(t1) opens the primary page
+        0,
+        0xac88_0000, // sw t0, 0(a0) to a different page in that bank
+        0x1485_fffe, // bne a0, a1, loop
+        0x2484_0004,
+        0x8d20_0010, // lw zero, 16(t1)
+        0,
+    ]);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 4),
+        resume_pc: LOOP_PC,
+    };
+    // Enter before the first store, with both instruction lines warm.
+    assert_eq!(
+        machine.try_native_loop(&budget(100), 0, edge, &mut native),
+        Some(6)
+    );
+    assert_eq!(native.stats().writes, 2);
+    assert_eq!(reference.run(budget(6)).retired, 6);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(
+        machine.run_native(budget(1), &mut native),
+        reference.run(budget(1))
+    );
+    assert_eq!(machine.cpu_stall.unwrap().pending, 41);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
 const HALFWORD_FILL_DATA: PhysicalAddress = PhysicalAddress(0x2ffc);
 
 fn boot_halfword_fill() -> Machine {

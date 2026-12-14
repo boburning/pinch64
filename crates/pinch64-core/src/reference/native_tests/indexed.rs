@@ -91,6 +91,13 @@ fn check_indexed_entries(native: &NativeCpu, entries: u64) {
 #[test]
 fn native_indexed_stream_commits_uncached_stores_on_both_branch_outcomes() {
     let mut machine = boot_indexed_stream(true);
+    // A known row in the destination bank distinguishes a committed
+    // direct store from a lookup that leaves the slot pending.
+    machine
+        .ri
+        .as_mut()
+        .unwrap()
+        .read_fill(PhysicalAddress(0x3400), 0x3400);
     machine.cpu.gpr[4] |= 0x2000_0000; // KSEG1
     for address in [SECOND_DESTINATION, LAST_DESTINATION] {
         let halfword = address as usize / 2;

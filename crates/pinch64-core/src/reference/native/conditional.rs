@@ -283,7 +283,7 @@ impl Lookup {
             Output::Cached(line, p) => line.write(p, &data[14..16]),
             Output::Direct(range) => {
                 machine.ram[range.clone()].copy_from_slice(&data[14..16]);
-                crate::hidden_rdram::transfer(machine.hidden_rdram.as_mut(), &machine.ram, range);
+                machine.finish_uncached_store(range);
             }
         }
         Some((progress, product.is_some()))

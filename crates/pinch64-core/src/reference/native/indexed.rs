@@ -195,7 +195,7 @@ impl Indexed {
                 break;
             };
             machine.ram[range.clone()].copy_from_slice(&data[6..8]);
-            crate::hidden_rdram::transfer(machine.hidden_rdram.as_mut(), &machine.ram, range);
+            machine.finish_uncached_store(range);
             if machine.cpu_stall.is_some() {
                 let at =
                     machine.cpu.time.ticks() + u64::from(progress.iterations) * clocks + waits - 1;
