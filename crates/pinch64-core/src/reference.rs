@@ -49,6 +49,7 @@ mod rdp_window;
 mod rsp_lead;
 #[cfg(test)]
 mod rsp_lead_tests;
+mod rsp_worker;
 #[cfg(test)]
 mod status_poll_tests;
 #[cfg(feature = "rdp-output-window")]
@@ -785,7 +786,7 @@ impl Machine {
             return Ok(false);
         }
         let local_rsp = self.rsp_or_dma_active();
-        let leading = self.rsp_lead.ahead_of(self.cpu.time);
+        let leading = self.rsp_lead_ahead_of(self.cpu.time);
         if local_rsp
             && !leading
             && !self
@@ -817,7 +818,7 @@ impl Machine {
             // The RSP already clocked these ticks.
             ticks = ticks.min(self.rsp_lead.through() - now.ticks());
         } else if local_rsp {
-            debug_assert!(!self.rsp_lead.ahead_of(now));
+            debug_assert!(!self.rsp_lead_ahead_of(now));
             let rsp = self.rsp.as_mut().expect("checked a local RSP");
             (ticks, exit) = rsp.run_local_clocks(now, ticks);
             if ticks == 0 {
@@ -1048,7 +1049,7 @@ impl Machine {
         let mut elapsed = 0;
         while elapsed < ticks {
             let remaining = ticks - elapsed;
-            if self.rsp_lead.ahead_of(self.cpu.time) {
+            if self.rsp_lead_ahead_of(self.cpu.time) {
                 // A leading RSP already clocked these ticks: pass them as
                 // projection would. A lead can also start inside the window.
                 elapsed += self.pass_rsp_lead_idle(remaining, elapsed, delay_slot);
@@ -1114,7 +1115,7 @@ impl Machine {
         delay_slot: DelaySlot,
     ) -> (u64, Option<ExecutionExit>) {
         // A lead that started inside this window already clocked its ticks.
-        if self.rsp_lead.ahead_of(self.cpu.time) {
+        if self.rsp_lead_ahead_of(self.cpu.time) {
             return (0, None);
         }
         let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.local_clock_ready()) else {

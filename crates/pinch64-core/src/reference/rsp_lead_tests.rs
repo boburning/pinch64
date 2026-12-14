@@ -59,10 +59,20 @@ fn machine(observed: u32, delay: u16) -> Machine {
 }
 
 /// The lockstep integer IR engine is the oracle for the leading reference.
+/// Leads run on the CPU's thread and on the worker thread.
+const WORKER: [bool; 2] = [false, true];
+
 fn compare(observed: u32, delay: u16) {
+    for worker in WORKER {
+        compare_with(observed, delay, worker);
+    }
+}
+
+fn compare_with(observed: u32, delay: u16, worker: bool) {
     let start = machine(observed, delay).snapshot();
     let mut candidate = Machine::new(ENTRY);
     candidate.restore(&start);
+    candidate.set_rsp_worker(worker);
     let mut control = Machine::new(ENTRY);
     control.restore(&start);
     for (index, mut request) in requests().into_iter().enumerate() {
@@ -70,15 +80,19 @@ fn compare(observed: u32, delay: u16) {
             request.event_at = Some(GuestTime::from_ticks(control.cpu.time.ticks() + at.ticks()));
         }
         let expected = control.run_integer_ir(request).run;
-        assert_eq!(candidate.run(request), expected, "request {index}");
+        assert_eq!(
+            candidate.run(request),
+            expected,
+            "worker {worker} request {index}"
+        );
         assert_eq!(
             candidate.state_digest(),
             control.state_digest(),
-            "request {index}"
+            "worker {worker} request {index}"
         );
     }
-    assert!(candidate.rsp_lead.has_led(), "the RSP led the CPU");
-    assert!(!candidate.rsp_lead.ahead_of(GuestTime::from_ticks(0)));
+    assert!(candidate.rsp_lead_has_led(), "the RSP led the CPU");
+    assert!(!candidate.rsp_lead_ahead_of(GuestTime::from_ticks(0)));
 }
 
 fn requests() -> Vec<RunRequest> {
@@ -149,9 +163,13 @@ fn a_lead_started_inside_an_active_idle_window_is_not_projected_again() {
         assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 5));
         machine.rsp = Some(rsp);
         let start = machine.snapshot();
-        for budget in [50, 400, 3000, 5000] {
+        for (budget, worker) in [50, 400, 3000, 5000]
+            .into_iter()
+            .flat_map(|budget| WORKER.map(|worker| (budget, worker)))
+        {
             let mut candidate = Machine::new(ENTRY);
             candidate.restore(&start);
+            candidate.set_rsp_worker(worker);
             let mut control = Machine::new(ENTRY);
             control.restore(&start);
             for _ in 0..2 {
@@ -165,7 +183,7 @@ fn a_lead_started_inside_an_active_idle_window_is_not_projected_again() {
                 assert_eq!(
                     candidate.state_digest(),
                     control.state_digest(),
-                    "length {length:#x} budget {budget}"
+                    "length {length:#x} budget {budget} worker {worker}"
                 );
             }
         }
@@ -227,26 +245,72 @@ fn cpu_xbus_submissions_fetch_the_lockstep_dmem() {
         machine.rsp = Some(rsp);
         machine.cpu.time = GuestTime::from_ticks(1);
         let start = machine.snapshot();
-        let mut candidate = Machine::new(ENTRY);
-        candidate.restore(&start);
-        let mut control = Machine::new(ENTRY);
-        control.restore(&start);
-        for index in 0..6 {
+        for worker in WORKER {
+            let mut candidate = Machine::new(ENTRY);
+            candidate.restore(&start);
+            candidate.set_rsp_worker(worker);
+            let mut control = Machine::new(ENTRY);
+            control.restore(&start);
+            for index in 0..6 {
+                let request = RunRequest {
+                    stop_at: None,
+                    instruction_budget: 3000,
+                    event_at: None,
+                };
+                let expected = control.run_integer_ir(request).run;
+                assert_eq!(
+                    candidate.run(request),
+                    expected,
+                    "delay {delay} worker {worker} request {index}"
+                );
+                assert_eq!(
+                    candidate.take_rdp_commands(),
+                    control.take_rdp_commands(),
+                    "delay {delay} worker {worker} request {index}"
+                );
+                assert_eq!(candidate.state_digest(), control.state_digest());
+            }
+        }
+    }
+}
+
+/// An unsupported RSP instruction inside a lead stops the request at the
+/// same tick, with the same state, as lockstep clocking.
+#[test]
+fn an_unsupported_rsp_instruction_inside_a_lead_stops_at_the_lockstep_tick() {
+    const UNSUPPORTED: u32 = 0xec00_0000;
+    for count in [0, 1, 2, 5, 40, 300, 1000, 3000] {
+        let mut microcode = vec![0x2508_0001; count]; // addiu t0, t0, 1
+        microcode.push(UNSUPPORTED);
+        let mut start = machine(0x4_0010, 3);
+        let rsp = start.rsp.as_mut().unwrap();
+        for (index, word) in microcode.into_iter().enumerate() {
+            assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+        }
+        let start = start.snapshot();
+        for worker in WORKER {
+            let mut candidate = Machine::new(ENTRY);
+            candidate.restore(&start);
+            candidate.set_rsp_worker(worker);
+            let mut control = Machine::new(ENTRY);
+            control.restore(&start);
             let request = RunRequest {
                 stop_at: None,
-                instruction_budget: 3000,
+                instruction_budget: 20_000,
                 event_at: None,
             };
             let expected = control.run_integer_ir(request).run;
+            assert!(
+                matches!(
+                    expected.exit,
+                    ExecutionExit::RspUnsupportedInstruction { .. }
+                ),
+                "{expected:?}"
+            );
             assert_eq!(
                 candidate.run(request),
                 expected,
-                "delay {delay} request {index}"
-            );
-            assert_eq!(
-                candidate.take_rdp_commands(),
-                control.take_rdp_commands(),
-                "delay {delay} request {index}"
+                "count {count} worker {worker}"
             );
             assert_eq!(candidate.state_digest(), control.state_digest());
         }

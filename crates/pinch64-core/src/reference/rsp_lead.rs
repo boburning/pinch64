@@ -19,10 +19,14 @@
 //! The lead's length and back-off are host scheduling state. They change how
 //! much work is replayed, never a guest result.
 
+use super::rsp_worker::{Finished, RspWorker};
 use crate::{GuestTime, PhysicalAddress, machine::Machine, rsp::Rsp};
 
 /// The longest lead, in CPU ticks.
 const MAX_TICKS: u64 = 1536;
+/// The longest lead on the worker, where the CPU usually replays nothing
+/// and the per-lead copy of the RSP is the cost to amortize.
+const WORKER_MAX_TICKS: u64 = 6144;
 /// The shortest lead after the CPU observed a previous one.
 const MIN_TICKS: u64 = 24;
 /// A lead shorter than this waits as long again before the next attempt,
@@ -44,6 +48,8 @@ pub(crate) struct RspLead {
     /// The RSP before the lead's first tick, at `origin_time`.
     origin: Option<Box<Rsp>>,
     origin_time: u64,
+    /// The last tick a lead on the worker would clock unless stopped.
+    end: u64,
     /// The next lead's length, adapted to how far the CPU lets leads run.
     window: u64,
     /// Whether the CPU or the request's end interrupted the last lead.
@@ -52,6 +58,12 @@ pub(crate) struct RspLead {
     retry_at: u64,
     /// The current back-off after polling observations, or zero.
     backoff: u64,
+    /// Host policy: clock leads on a worker thread.
+    use_worker: bool,
+    /// The worker, once a lead needed it. While it holds a posted lead,
+    /// `origin` is empty, the machine's RSP is still the origin and
+    /// `through` is the worker's last published progress.
+    worker: Option<Box<RspWorker>>,
 }
 
 impl RspLead {
@@ -60,7 +72,7 @@ impl RspLead {
         self.allowed = allowed;
         self.limit = event_at.map_or(u64::MAX, GuestTime::ticks);
         if self.window == 0 {
-            self.window = MAX_TICKS;
+            self.window = self.max_ticks();
         }
         self.retry_at = 0;
     }
@@ -70,21 +82,33 @@ impl RspLead {
         self.allowed = false;
     }
 
-    /// Whether the RSP has already clocked the tick at `time`.
+    pub(crate) fn set_worker(&mut self, enabled: bool) {
+        debug_assert!(self.through.is_none());
+        self.use_worker = enabled;
+        if !enabled {
+            self.worker = None;
+        }
+        self.window = self.window.min(self.max_ticks());
+    }
+
+    fn max_ticks(&self) -> u64 {
+        if self.use_worker {
+            WORKER_MAX_TICKS
+        } else {
+            MAX_TICKS
+        }
+    }
+
+    /// Whether the RSP has clocked the tick at `time`, as far as is known
+    /// without waiting for the worker: see [`Machine::start_rsp_lead`].
     #[inline]
     pub(crate) fn covers(&self, time: GuestTime) -> bool {
         self.through.is_some_and(|through| time.ticks() <= through)
     }
 
-    /// Whether the RSP has clocked a tick after `time`.
     #[inline]
-    pub(crate) fn ahead_of(&self, time: GuestTime) -> bool {
-        self.through.is_some_and(|through| time.ticks() < through)
-    }
-
-    #[cfg(test)]
-    pub(super) fn has_led(&self) -> bool {
-        self.origin.is_some()
+    pub(crate) fn posted(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.posted())
     }
 
     pub(crate) fn through(&self) -> u64 {
@@ -93,12 +117,98 @@ impl RspLead {
 }
 
 impl Machine {
+    /// Host policy: whether the reference engine may clock RSP leads on a
+    /// second host thread while the CPU runs. Guest results are the same
+    /// either way; only host time changes. Off by default.
+    pub fn set_rsp_worker(&mut self, enabled: bool) {
+        self.rsp_lead.set_worker(enabled);
+    }
+
+    /// Whether the RSP has clocked a tick after `time`. A lead on the worker
+    /// answers once the worker clocked that tick or ended before it.
+    #[inline]
+    pub(super) fn rsp_lead_ahead_of(&mut self, time: GuestTime) -> bool {
+        self.rsp_lead.through.is_some() && self.leading_rsp_ahead_of(time.ticks())
+    }
+
+    #[inline(never)]
+    fn leading_rsp_ahead_of(&mut self, tick: u64) -> bool {
+        self.rsp_lead.covers(GuestTime::from_ticks(tick + 1))
+            || self.rsp_lead.posted() && self.wait_for_rsp_lead(tick + 1)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn wait_for_rsp_lead(&mut self, tick: u64) -> bool {
+        let lead = &mut self.rsp_lead;
+        let origin = lead.origin_time;
+        let worker = lead.worker.as_ref().expect("a posted lead");
+        let mut spins = 0;
+        loop {
+            // Read completion first: progress is final once it is done.
+            let done = worker.done();
+            let through = origin + worker.progress();
+            lead.through = Some(through);
+            if tick <= through {
+                return true;
+            }
+            if done {
+                self.collect_rsp_lead();
+                return false;
+            }
+            worker.wait(&mut spins);
+        }
+    }
+
+    /// Take a finished lead back from the worker. Afterwards it is an
+    /// ordinary lead: the machine's RSP clocked through `through` and
+    /// `origin` holds its state before.
+    #[inline(never)]
+    fn collect_rsp_lead(&mut self) {
+        let lead = &mut self.rsp_lead;
+        let Finished {
+            rsp: mut other,
+            ticks,
+            fault,
+        } = lead.worker.as_mut().expect("a posted lead").finish();
+        let origin_time = lead.origin_time;
+        lead.through = Some(origin_time + ticks);
+        let rsp = self.rsp.as_mut().expect("a leading RSP");
+        if fault {
+            // Clock the ticks before the fault again here; the ordinary
+            // path takes the faulting tick.
+            (*other).clone_from(rsp);
+            let (clocked, exit) = rsp.run_local_clocks(GuestTime::from_ticks(origin_time), ticks);
+            assert!(
+                clocked == ticks && exit.is_none(),
+                "a replayed lead stops where the worker faulted"
+            );
+        } else {
+            std::mem::swap(rsp, &mut *other);
+        }
+        lead.origin = Some(other);
+    }
+
+    #[cfg(test)]
+    pub(super) fn rsp_lead_has_led(&self) -> bool {
+        self.rsp_lead.origin.is_some() || self.rsp_lead.posted()
+    }
+}
+
+impl RspLead {}
+
+impl Machine {
     /// Clock the RSP tick due at the current time and up to the lead's
     /// window of following local ticks. Returns false, with no change, when
     /// the RSP cannot lead from here.
     #[inline(never)]
     pub(super) fn start_rsp_lead(&mut self) -> bool {
         let now = self.cpu.time.ticks();
+        // A lead on the worker may cover this tick; the hot path checks
+        // only what is already known.
+        if self.rsp_lead.posted() && self.wait_for_rsp_lead(now) {
+            return true;
+        }
         let lead = &mut self.rsp_lead;
         // DPC writes catch up before an XBUS fetch reads DMEM, so refusing
         // under XBUS is a second guard, not a requirement.
@@ -113,7 +223,7 @@ impl Machine {
         };
         // A lead that ended unobserved lets the next one grow.
         if !lead.observed {
-            lead.window = (2 * lead.window).min(MAX_TICKS);
+            lead.window = (2 * lead.window).min(lead.max_ticks());
             lead.backoff = 0;
         }
         lead.observed = false;
@@ -124,6 +234,26 @@ impl Machine {
         match &mut lead.origin {
             Some(origin) => (**origin).clone_from(rsp),
             None => lead.origin = Some(Box::new(rsp.clone())),
+        }
+        if lead.use_worker && lead.worker.is_none() {
+            lead.worker = RspWorker::spawn().map(Box::new);
+            lead.use_worker = lead.worker.is_some();
+        }
+        if let Some(worker) = lead.worker.as_mut() {
+            // Clock the due tick here, so a fault in it stays on the
+            // ordinary path, then let the worker continue from it.
+            let mut copy = lead.origin.take().expect("saved above");
+            let (ticks, exit) = copy.run_local_clocks(GuestTime::from_ticks(origin_time), 1);
+            if exit.is_some() || ticks == 0 {
+                lead.origin = Some(copy);
+                lead.retry_at = now + SHORT_TICKS;
+                return false;
+            }
+            worker.post(copy, origin_time, ticks, window);
+            lead.end = origin_time + window;
+            lead.origin_time = origin_time;
+            lead.through = Some(origin_time + ticks);
+            return true;
         }
         let (ticks, exit) = rsp.run_local_clocks(GuestTime::from_ticks(origin_time), window);
         if exit.is_some() || ticks == 0 {
@@ -154,26 +284,40 @@ impl Machine {
     /// Return a leading RSP to the state it has after the CPU's current tick.
     /// `polled` marks an observation by a CPU access rather than the end of
     /// the request.
+    #[inline(never)]
     pub(super) fn catch_up_rsp_lead(&mut self, polled: bool) {
         let now = self.cpu.time.ticks();
+        // A worker stopped at the CPU's time needs no replay, but it was
+        // still cut short, which adapts later leads like a replay does.
+        let mut cut = false;
+        if self.rsp_lead.posted() {
+            let lead = &self.rsp_lead;
+            let worker = lead.worker.as_ref().expect("a posted lead");
+            worker.stop_at(now.saturating_sub(lead.origin_time));
+            self.collect_rsp_lead();
+            cut = self.rsp_lead.end > now && self.rsp_lead.through >= Some(now);
+        }
         let lead = &mut self.rsp_lead;
         // A passed lead needs no replay; clear it either way.
         let Some(through) = lead.through.take() else {
             return;
         };
-        if through <= now {
+        if through < now || through == now && !cut {
             return;
         }
-        let origin = lead.origin.as_ref().expect("a lead saves its origin");
         let span = now - lead.origin_time;
         lead.observed = true;
         // Keep later leads near the distance the CPU allowed this one, so a
         // periodically observing CPU replays little.
-        lead.window = (span + MIN_TICKS).clamp(MIN_TICKS, MAX_TICKS);
+        lead.window = (span + MIN_TICKS).clamp(MIN_TICKS, lead.max_ticks());
         if polled && span < POLL_TICKS {
             lead.backoff = (2 * lead.backoff).clamp(BACKOFF_TICKS[0], BACKOFF_TICKS[1]);
             lead.retry_at = now + lead.backoff;
         }
+        if through == now {
+            return;
+        }
+        let origin = lead.origin.as_ref().expect("a lead saves its origin");
         let rsp = self.rsp.as_mut().expect("a leading RSP");
         rsp.clone_from(origin);
         // The lead clocked at least the tick after its origin.
