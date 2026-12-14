@@ -159,21 +159,19 @@ impl Machine {
                     continue;
                 }
             }
-            // The integer IR engine steps every stall tick, so it stays an
-            // oracle for this skip.
-            // Keep the common unstalled tick out of the deadline and RSP
-            // projection path. A single owed tick always steps below.
-            if !INTEGER_IR
-                && let Some(stall) = self.cpu_stall
-                && stall.pending >= 2
+            // Test the debt once before entering either stall path. Keep
+            // integer IR stepping every tick as the oracle for the skip.
+            if let Some(stall) = self.cpu_stall
+                && stall.pending != 0
             {
-                match self.skip_stall_ticks(&request, stall.pending) {
-                    Ok(false) => {}
-                    Ok(true) => continue,
-                    Err(exit) => break exit,
+                if !INTEGER_IR && stall.pending >= 2 {
+                    match self.skip_stall_ticks(&request, stall.pending) {
+                        Ok(false) => {}
+                        Ok(true) => continue,
+                        Err(exit) => break exit,
+                    }
                 }
-            }
-            if self.advance_cpu_stall() {
+                self.advance_cpu_stall();
                 if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
                 }
