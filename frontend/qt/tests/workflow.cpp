@@ -3341,7 +3341,19 @@ void Workflow::createControllerCards()
             QTRY_VERIFY(window->contentItem()->boundingRect().contains(button->mapRectToScene(button->boundingRect())));
     };
     choosePrevious();
-    QTest::keyClick(window, Qt::Key_Escape);
+    auto *details = item(window, "recoveryDetails");
+    auto *to = item(window, "recoveryConfirmationDestination");
+    QVERIFY(details && to);
+    QTRY_VERIFY(details->height() > 0);
+    const auto endOfPath = [&] { return to->mapRectToItem(details, to->boundingRect()).bottom(); };
+    QTRY_VERIFY(endOfPath() > details->height());
+    for (int step = 0; step < 80 && endOfPath() > details->height(); ++step)
+        player.controllerCommand(PlayerModel::ScrollDown);
+    QTRY_VERIFY(endOfPath() <= details->height() + 1);
+    QVERIFY(visibleFocus(cancel));
+    player.controllerCommand(PlayerModel::ScrollUp);
+    QTRY_VERIFY(endOfPath() > details->height());
+    player.controllerCommand(PlayerModel::TogglePause);
     QTRY_COMPARE(player.pending(), PlayerModel::None);
     QTRY_VERIFY(visibleFocus(restore));
     QVERIFY(occupied.open(QIODevice::ReadOnly));
@@ -3350,7 +3362,9 @@ void Workflow::createControllerCards()
 
     choosePrevious();
     QTRY_VERIFY(replace->isEnabled());
-    press(replace);
+    player.controllerCommand(PlayerModel::NextControl);
+    QTRY_VERIFY(visibleFocus(replace));
+    player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_COMPARE(player.pending(), PlayerModel::None);
     QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Previous Controller Pak restored.")));
     const auto previousHash = QCryptographicHash::hash(current, QCryptographicHash::Sha256).toHex();
