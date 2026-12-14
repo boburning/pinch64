@@ -155,6 +155,19 @@ whole-program compiler. [The backend](../crates/pinch64-native/src/lib.rs) alrea
 keeps values in SSA and materializes results at exits. A rewrite justified by
 an assumed per-instruction full-state spill would address the wrong problem.
 
+The [straight-line block experiment](../crates/pinch64-core/src/reference/native/block.rs)
+extends this approach beyond loop shapes. It counts recurring entry PCs after
+ordinary branch slots and longer stalls, behind the existing accelerators.
+It lowers a bounded resident prefix of integer operations through the shared
+decoder, including accesses whose addresses depend on earlier loads. Each
+transfer consults the machine's live cache and protection state through a
+synchronous handler. A refusal leaves that instruction to ordinary execution.
+Generated register values are visible up to the completed prefix. Its timing
+record distinguishes elapsed waits from an interlock still owed on exit.
+Both discovery and compiled code are local to the native engine. A collision,
+cold site or exhausted compilation budget can leave the work to stepping.
+Every reuse checks the current instruction view and observation boundaries.
+
 General program discovery, persisted program knowledge, persisted native code
 and autonomous preparation are not established by this source. Existing
 [authored service experiments](https://github.com/boburning/pinch64/pull/792)

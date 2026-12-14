@@ -19,6 +19,7 @@ by a small original guest that programs the VI before its main loop, so
 |---|---|---|
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
+| `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
 | `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Native cursor increments, interlocks and revalidation across live cache lines |
 | `mapped.z64` | The compute loop at KUSEG addresses, for both fetches and data, through one cached TLB entry | TLB translation cost, as in GoldenEye |
 | `tone.z64` | Polls AI_STATUS and queues a 1,024-frame square wave whenever the FIFO has room | Uncached register reads and device scheduling |
@@ -142,6 +143,21 @@ from the fill.
 ```sh
 pinch64 cartridge run --fields 4 --engine native --format json \
   --until-memory 0x300000:fffe02030302feff streams.z64
+```
+
+For `ring`, a stride of 17 nodes visits every node once per circuit
+because 17 and 64 are coprime. Each of 64 nodes receives 256 visits
+in 16,384 steps. The reloaded counts therefore sum to
+`64 × 256 × 257 / 2 = 0x00202000`. The last value is `0x00000100`.
+Check both words with ordinary and native execution, then omit the early
+stop for a paired timing run. Inspect actual generated reads, writes and
+retirements alongside the ordinary contribution.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0020200000000100 ring.z64
+done
 ```
 
 For `rsp-flag`, compare the digest of three big-endian words with

@@ -12,6 +12,7 @@ use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, c
 const MAX_LEAF_WORDS: usize = 20;
 const MAX_INSTRUCTIONS: usize = 32;
 const REGION_SLOTS: usize = 32;
+mod block;
 mod conditional;
 mod fill;
 mod indexed;
@@ -22,6 +23,7 @@ mod stream;
 /// are serialized, and every call revalidates the live guest view.
 #[derive(Default)]
 pub struct NativeCpu {
+    blocks: block::Cache,
     regions: [Option<CachedRegion>; REGION_SLOTS],
     // Keep twelve displaced regions across collisions with loops
     // that cannot compile. All entries require the same live guards.
@@ -169,20 +171,16 @@ struct PrefixExit {
 }
 
 impl Machine {
-    pub(super) fn run_native_region(
-        &mut self,
-        request: &RunRequest,
-        retired: u64,
-        edge: DelaySlot,
-        engine: &mut NativeCpu,
-    ) -> Option<(u64, Option<DelaySlot>)> {
+    // A resident region may span VI reads. Tighten this bound before
+    // entering code that can issue uncached stores.
+    fn native_tick_limit(&self, request: &RunRequest) -> Option<u64> {
         debug_assert!(self.cpu_stall.is_none_or(|stall| stall.pending == 0));
         // A local RSP lead has already clocked the ticks through its
         // endpoint without DMA or external effects. Generated regions
         // never access SP memory or registers, or write DPC registers.
         let now = self.cpu.time;
         let leading = self.rsp_lead.ahead_of(now);
-        // A Count read in the backedge slot can also owe its head a
+        // A preceding Count read may owe the first instruction a
         // forwarded operand before the retained register advances.
         if self
             .rsp
@@ -192,20 +190,10 @@ impl Machine {
                 .cpu_stall
                 .is_some_and(|stall| stall.count_writeback.is_some())
         {
-            engine.stats.observation_boundary += 1;
             return None;
         }
-        let start = edge.resume_pc;
-        let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
-        let caller_len = end.0.checked_sub(start.0)? / 4;
-        // A resident loop may span VI reads. Tighten the bound below
-        // before a region that can issue uncached stores.
-        let device_limit = self.device_deadlines.idle;
         let cop0 = self.cop0.as_ref()?;
-        if !start.0.is_multiple_of(4) || cop0.address_mode().0 != OperatingMode::Kernel {
-            engine.stats.instruction_view += 1;
-            return None;
-        }
+        let device_limit = self.device_deadlines.idle;
         let deadline = device_limit.min(cop0.next_timer_tick(now));
         let deadline = request
             .event_at
@@ -213,11 +201,65 @@ impl Machine {
         let ticks = deadline.saturating_sub(now.ticks().saturating_add(1));
         // Bound elapsed clocks, including interlocks, before checking
         // the retirement budget. Leave the next RSP issue to step().
-        let ticks = if leading {
+        Some(if leading {
             ticks.min(self.rsp_lead.through() - now.ticks())
         } else {
             ticks
+        })
+    }
+
+    fn leave_native_interlock(&mut self, producer: Producer) {
+        let wait = match producer {
+            Producer::CachedStore => self.store_interlock(self.cpu.pc),
+            Producer::Load(_) | Producer::Cop0(_) => self
+                .cached_kernel_instruction(self.cpu.pc)
+                .map_or(0, |word| producer.internal_wait(word)),
         };
+        if wait != 0 {
+            self.cpu_stall.as_mut().expect("timed").pending = wait;
+        }
+    }
+
+    fn advance_native_time(&mut self, count: u64, stalls: u64) {
+        let now = self.cpu.time;
+        // Random advances only on retirement. Guest time also includes
+        // stalls. The next due tick still uses step().
+        self.cop0
+            .as_mut()
+            .expect("kernel profile")
+            .advance_without_timer(now, count);
+        self.cpu.time = GuestTime::from_ticks(now.ticks() + count + stalls);
+        self.finish_idle_video();
+        // The preceding slot can produce an FPR. Generated regions
+        // contain no COP1 instructions, so a retirement breaks adjacency.
+        if count != 0
+            && let Some(stall) = self.cpu_stall.as_mut()
+        {
+            stall.cop1_result = None;
+        }
+        self.stall_accrued = 0;
+    }
+
+    pub(super) fn run_native_region(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+        edge: DelaySlot,
+        engine: &mut NativeCpu,
+    ) -> Option<(u64, Option<DelaySlot>)> {
+        let now = self.cpu.time;
+        let Some(ticks) = self.native_tick_limit(request) else {
+            engine.stats.observation_boundary += 1;
+            return None;
+        };
+        let start = edge.resume_pc;
+        let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
+        let caller_len = end.0.checked_sub(start.0)? / 4;
+        let cop0 = self.cop0.as_ref()?;
+        if !start.0.is_multiple_of(4) || cop0.address_mode().0 != OperatingMode::Kernel {
+            engine.stats.instruction_view += 1;
+            return None;
+        }
         let available = ticks.min(request.instruction_budget - retired);
         if available < caller_len
             || self.devices.is_some()
@@ -758,15 +800,7 @@ impl Machine {
             if !matches!(progress.exit, LoopExit::SideExit(_)) {
                 stalls -= across;
             }
-            let wait = match producer {
-                Producer::CachedStore => self.store_interlock(self.cpu.pc),
-                Producer::Load(_) | Producer::Cop0(_) => self
-                    .cached_kernel_instruction(self.cpu.pc)
-                    .map_or(0, |word| producer.internal_wait(word)),
-            };
-            if wait != 0 {
-                self.cpu_stall.as_mut().expect("timed").pending = wait;
-            }
+            self.leave_native_interlock(producer);
         }
         if pending_indexed_slot {
             // The generated branch selects the successor, but its store
@@ -778,23 +812,8 @@ impl Machine {
             });
             self.cpu.pc = VirtualAddress(end.0 - 4);
         }
-        // Random advances only on retirement. Guest time also includes
-        // stalls. The next due tick still uses step().
-        self.cop0
-            .as_mut()
-            .expect("kernel profile")
-            .advance_without_timer(now, count);
         debug_assert!(count + stalls <= ticks);
-        self.cpu.time = GuestTime::from_ticks(now.ticks() + count + stalls);
-        self.finish_idle_video();
-        // The preceding slot can produce an FPR. Generated regions
-        // contain no COP1 instructions, so a retirement breaks adjacency.
-        if count != 0
-            && let Some(stall) = self.cpu_stall.as_mut()
-        {
-            stall.cop1_result = None;
-        }
-        self.stall_accrued = 0;
+        self.advance_native_time(count, stalls);
         engine.stats.entries += 1;
         engine.stats.zero_retirement_entries += u64::from(count == 0);
         engine.stats.iterations += iterations;
