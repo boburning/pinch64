@@ -3505,6 +3505,27 @@ void Workflow::createControllerCards()
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), created[0]);
     }
+    // Restore a missing game card directly from its own retained history.
+    QVERIFY(QFile::remove(active));
+    for (auto *action : {cancel, replace}) {
+        choosePrevious(false);
+        QVERIFY(player.restoringMissingCard());
+        QVERIFY(!QFile::exists(active));
+        QTRY_VERIFY(action->isEnabled());
+        press(action);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        if (action == cancel) {
+            QVERIFY(!QFile::exists(active));
+            QTRY_VERIFY(visibleFocus(restore));
+        }
+    }
+    QVERIFY(player.recoveryFeedback().contains(QStringLiteral("Free64Doom v0.23")));
+    for (const auto &path : {active, retained}) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), created[0]);
+    }
+
     // A missing card restored from Copy saves uses the same release
     // label, even after the picker path is cleared on completion.
     const QDir copy(profile.filePath(QStringLiteral("Pinch64-copy-1")));

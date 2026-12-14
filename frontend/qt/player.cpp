@@ -487,7 +487,7 @@ QString PlayerModel::sessionProblem() const
     if (m_view.problem == GameCardUnavailable)
         return tr("This game’s card couldn’t be used safely. It may be missing, damaged, or in use. "
                   "End any other session using it or check the original card in the profile. "
-                  "If the card is missing, use Import card to select a recovery file from its .mpk.previous folder. "
+                  "If the card is missing, use Restore previous card to select a recovery file from its .mpk.previous folder. "
                   "Choose No accessory in Game setup to play without this card. "
                   "To use saves from a numbered card, choose Open paused with No accessory and insert that card in Paks.");
     if (stateResult() == RestartFailed)
@@ -519,7 +519,7 @@ QString PlayerModel::sessionProblem() const
     case MissingSaveWithHistory:
         return tr("This game’s save is missing. Back up its .sav.previous folder in saves, then use Game setup → Import cartridge save… to restore a copy.");
     case MissingCardWithHistory:
-        return tr("A numbered card is missing. Back up its .mpk.previous folder in paks, then use Game setup → Import card… to restore a copy or choose No accessory.");
+        return tr("A numbered card is missing. Back up its .mpk.previous folder in paks, then use Game setup → Restore previous card… to restore a copy or choose No accessory.");
     case MissingCard:
         return tr("This game’s saved card is missing. Restore the original card or choose No accessory in Game setup, then change the game’s choice in Pause → Controllers.");
     case BufferedEepromUnavailable:
@@ -650,7 +650,7 @@ QString PlayerModel::cardRecoveryFeedback() const
         return tr("Choose a .mpk with its matching complete.sha256 in a Pinch64-copy- folder or a .raw in this profile’s .mpk.previous folder. "
                   "A game card also needs its original game binding.");
     case Occupied:
-        return tr("This card’s active file is missing or invalid. If the card is missing, use Import card… to restore a previous copy.");
+        return tr("This card’s active file is invalid. Back it up and move it outside the profile before restoring a previous copy.");
     case InUse:
         return tr("This card is in use. End other sessions that use it and try again.");
     case Changed:
