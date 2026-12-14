@@ -407,18 +407,20 @@ impl Rsp {
     ) -> Result<(), ExecutionExit> {
         // An interlock or a taken branch's idle cycle uses this tick.
         self.publication_owed = false;
-        let Some(mut issued) = self.pipeline.prepare(word, self.taken_slot) else {
+        let before = self.pipeline.clone();
+        if !self.pipeline.issue(word, self.taken_slot) {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
             };
             return Ok(());
-        };
+        }
+        // A refused instruction leaves the pipeline as `step` found it:
+        // its refusals all precede SP_STATUS and SP_PC writes.
         let result = self.step(word, dpc);
-        if result.is_ok() {
-            if self.halted {
-                issued.halt();
-            }
-            self.pipeline = issued;
+        match result {
+            Ok(_) if self.halted => self.pipeline.halt(),
+            Ok(_) => {}
+            Err(_) => self.pipeline.refuse(&before),
         }
         self.clock = ExecutionClock::CpuRetirement {
             tick_pending: result.is_err(),

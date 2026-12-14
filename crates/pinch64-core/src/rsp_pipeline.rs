@@ -151,38 +151,48 @@ impl Pipeline {
         cycles
     }
 
-    /// Prepare one CPU-clocked issue. Idle cycles and a paid interlock
-    /// survive a refused instruction, but issue history changes only on
-    /// success. A retry uses the live IMEM word to rebuild that history.
-    pub(crate) fn prepare(&mut self, word: u32, taken_slot: bool) -> Option<Self> {
+    /// Issue one CPU-clocked instruction in place. Return false while idle
+    /// or interlock cycles elapse. Idle cycles and a paid interlock survive
+    /// a refused instruction, but issue history changes only on success: a
+    /// caller whose instruction is refused after issuing restores the
+    /// history with [`Self::refuse`]. A retry uses the live IMEM word to
+    /// rebuild that history.
+    pub(crate) fn issue(&mut self, word: u32, taken_slot: bool) -> bool {
         if self.idle > 0 {
             self.idle -= 1;
-            return None;
+            return false;
         }
-        let mut previous = self.previous;
         let paid = std::mem::replace(&mut self.interlock_paid, true);
-        let stage = if previous[0].late_writes() == 0 && previous[1] == Stage::default() {
+        let stage = if self.previous[0].late_writes() == 0 && self.previous[1] == Stage::default() {
             // Neither recent stage can cause a register wait. The two-back
             // stage has no load to delay a store. Keep the new load and late write.
             Stage::new(Operands::decode_mode::<false>(word))
         } else {
             let operands = Operands::decode(word);
+            let mut previous = self.previous;
             let cycles = Self::interlock_with(&mut previous, operands);
             if !paid && cycles > 0 {
                 self.idle = cycles - 1;
-                return None;
+                return false;
             }
+            self.previous = previous;
             Stage::new(operands)
         };
-        Self::advance(&mut previous, stage);
+        Self::advance(&mut self.previous, stage);
         if taken_slot {
-            Self::advance(&mut previous, Stage::default());
+            Self::advance(&mut self.previous, Stage::default());
         }
-        Some(Self {
-            previous,
-            idle: u8::from(taken_slot),
-            interlock_paid: false,
-        })
+        self.idle = u8::from(taken_slot);
+        self.interlock_paid = false;
+        true
+    }
+
+    /// Undo a successful [`Self::issue`] whose instruction was refused,
+    /// given the pipeline from before it. Its interlock stays paid.
+    pub(crate) fn refuse(&mut self, before: &Self) {
+        debug_assert!(before.empty_issues_ready());
+        self.clone_from(before);
+        self.interlock_paid = true;
     }
 
     pub(crate) fn empty_issues_ready(&self) -> bool {
@@ -245,13 +255,10 @@ mod tests {
     /// Idle cycles before each word issues, for a straight-line run.
     fn issue(pipeline: &mut Pipeline, word: u32, taken_slot: bool) -> u8 {
         let mut waits = 0;
-        loop {
-            if let Some(issued) = pipeline.prepare(word, taken_slot) {
-                *pipeline = issued;
-                return waits;
-            }
+        while !pipeline.issue(word, taken_slot) {
             waits += 1;
         }
+        waits
     }
 
     fn waits(words: &[u32]) -> Vec<u8> {
@@ -309,20 +316,22 @@ mod tests {
     #[test]
     fn halting_drops_idle_cycles_and_a_new_pc_rechecks() {
         let mut pipeline = Pipeline::default();
-        pipeline = pipeline.prepare(NOP, true).unwrap();
+        assert!(pipeline.issue(NOP, true));
         pipeline.halt();
-        assert!(pipeline.prepare(NOP, false).is_some());
+        assert!(pipeline.issue(NOP, false));
 
         let mut pipeline = Pipeline::default();
-        pipeline = pipeline.prepare(LW_1, false).unwrap();
-        assert!(pipeline.prepare(ADDU_1, false).is_none());
-        assert!(pipeline.prepare(ADDU_1, false).is_none());
-        assert!(pipeline.prepare(ADDU_1, false).is_some(), "paid once");
+        assert!(pipeline.issue(LW_1, false));
+        assert!(!pipeline.issue(ADDU_1, false));
+        assert!(!pipeline.issue(ADDU_1, false));
+        // A refused instruction keeps its paid interlock but not its issue.
+        let before = pipeline.clone();
+        assert!(pipeline.issue(ADDU_1, false), "paid once");
+        pipeline.refuse(&before);
+        assert!(pipeline.issue(ADDU_1, false), "still paid after refusal");
+        pipeline.refuse(&before);
         pipeline.restart();
-        assert!(
-            pipeline.prepare(ADDU_1, false).is_none(),
-            "a new PC checks again"
-        );
+        assert!(!pipeline.issue(ADDU_1, false), "a new PC checks again");
     }
 
     #[test]
@@ -366,7 +375,7 @@ mod tests {
                 cycles += 1;
             }
         }
-        while pipeline.prepare(NOP, false).is_none() {
+        while !pipeline.issue(NOP, false) {
             cycles += 1;
         }
         assert_eq!(cycles, 4 * 7);
