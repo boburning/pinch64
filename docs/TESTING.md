@@ -713,7 +713,8 @@ or replace evidence that the selected marker represents meaningful progress.
 The optional `memory_objective` JSON member reports the `physical` address,
 `expected` and `actual` lowercase hex bytes (`actual: null` if unobservable), `matched`,
 `after_request` (counted from 1) and `ticks`. Its `status` is `matched`,
-`budget_exhausted`, `halted` or `unobservable`. Only `matched` can succeed,
+`budget_exhausted`, `halted`, `unobservable` or `interrupted`. A failed checkpoint
+with budget left retains the last sample as `interrupted`. Only `matched` can succeed,
 subject to the existing output checks. A halt fails even if the bytes also
 match. The `--fields` value is the maximum request budget; the report still
 contains the actual requests performed. The command refuses simultaneous
@@ -774,8 +775,10 @@ Choose `1 <= N < --fields`. Immediately before request N+1, the runner
 encodes the live checkpoint, decodes it and restores it in the same
 session. Blank requests count. Script indices and accumulated observations
 continue. With `--render` this exercises renderer rebuilding. The bytes
-stay in memory. SD images are excluded because the checkpoint would
-duplicate the entire card.
+stay in memory. An attached SD card keeps the same base image. Its
+changed sectors are part of the checkpoint. Large overlays increase
+memory use. Draw counts resume on the rebuilt renderer. AI submissions
+still pending at restore become unpaired as described below.
 
 The optional JSON `roundtrip` object (text line `Roundtrip`) gives
 `after_request` and `status`. A successful restore adds `bytes` and

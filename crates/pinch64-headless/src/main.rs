@@ -136,7 +136,7 @@ enum CartridgeAction {
         replay_trace: bool,
         /// Encode and restore the live session after N requests, then
         /// continue the input script. Requires N < --fields. No state file.
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), conflicts_with = "sd_card")]
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         roundtrip_after: Option<u32>,
         /// Report the last connected Joybus poll per port in each request.
         #[arg(long)]

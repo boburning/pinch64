@@ -653,6 +653,28 @@ fn cartridge_boot_writes_the_guest_sd_card_sectors_to_a_new_image() {
     assert!(written.status.success(), "{written:?}");
     let report: serde_json::Value = serde_json::from_slice(&written.stdout).unwrap();
     assert_eq!(std::fs::read(&run_out).unwrap(), expected);
+    // The immutable SD image stays attached. The changed sector must
+    // survive the codec and remain exportable after the next request.
+    let restored_out = dir.join("card-restored-out.img");
+    let _ = std::fs::remove_file(&restored_out);
+    let restored = run(&[
+        "--sd-card".as_ref(),
+        card.as_os_str(),
+        "--sd-card-out".as_ref(),
+        restored_out.as_os_str(),
+        "--roundtrip-after".as_ref(),
+        "1".as_ref(),
+    ]);
+    assert!(restored.status.success(), "{restored:?}");
+    let mut resumed: serde_json::Value = serde_json::from_slice(&restored.stdout).unwrap();
+    let checkpoint = resumed
+        .as_object_mut()
+        .unwrap()
+        .remove("roundtrip")
+        .unwrap();
+    assert_eq!(checkpoint["status"], "restored");
+    assert_eq!(resumed, report);
+    assert_eq!(std::fs::read(&restored_out).unwrap(), expected);
     let again = run(&[
         "--sd-card".as_ref(),
         card.as_os_str(),

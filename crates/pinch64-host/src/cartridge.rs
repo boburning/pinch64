@@ -1690,6 +1690,14 @@ impl CartridgeSession {
         })
     }
 
+    /// Start fresh draw counts on the attached renderer. Enable again
+    /// after a snapshot restore, which builds a new renderer.
+    pub fn enable_rdp_draws(&mut self) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.enable_draw_counts();
+        }
+    }
+
     /// Drain successful command submissions since enabling counts or the
     /// previous drain. Returns None without a live counting renderer.
     pub fn take_rdp_draws(&mut self) -> Option<crate::RdpDraws> {
