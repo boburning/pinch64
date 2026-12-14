@@ -1004,6 +1004,12 @@ impl Machine {
         match word(12) {
             Some(0) => true,
             Some(slot) if slot >> 26 == 0x37 => {
+                // The fixed cost covers only the status read. Even an
+                // unchanged LD result can interlock with the next LW.
+                let output = ((slot >> 16) & 31) as usize;
+                if cpu_stall::GprRead::Load.interlocks(load, output) {
+                    return false;
+                }
                 let stack = address(slot);
                 if !stack.is_kseg0() || !stack.0.is_multiple_of(8) {
                     return false;
@@ -1017,8 +1023,7 @@ impl Machine {
                         .as_ref()
                         .and_then(|cache| cache.hit(stack, p))
                         .is_some_and(|line| {
-                            u64::from_be_bytes(line.read(p))
-                                == self.cpu.gpr[((slot >> 16) & 31) as usize]
+                            u64::from_be_bytes(line.read(p)) == self.cpu.gpr[output]
                         })
             }
             _ => false,

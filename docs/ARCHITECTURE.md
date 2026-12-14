@@ -2356,7 +2356,9 @@ A cached kernel loop polling the low two PI or SI status bits can
 advance by whole taken iterations before the next event when the RSP
 and its DMA are idle. The uncached status load, mask, branch and NOP
 or cached doubleword load in the delay slot must leave registers and
-caches unchanged. A loop waiting for VI_CURRENT to equal an immediate
+caches unchanged. If the delay-slot load writes the base or destination
+register of the next status load, step normally to charge the extra
+load interlock. A loop waiting for VI_CURRENT to equal an immediate
 can advance under the same conditions with an uncached word load, XORI,
 branch on nonzero and NOP. The next VI line always bounds that wait,
 including when interrupts are masked. Each iteration advances time by 42
