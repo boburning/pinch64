@@ -350,6 +350,11 @@ For clean data refills run
 `cargo test --locked -p pinch64-core --features native-cpu --lib -- refill native_stores_displace`.
 Compare the warm and cold 128-line totals against the [console bounds](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/access-state-data.json#L368-L533).
 Vary instruction placement, line order, clean victims and first use.
+For SW, SD, SWC1 and SDC1, check every written lane and the rest of
+each allocated line, including unchanged RDRAM before writeback.
+Compare [isolated SB followed by a hot LW](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L367-L377)
+with and without a gap. Exercise a restore between allocation and
+a load of a different line on the same page.
 Check bank independence, competing transfers, a long-gap continuation
 from bytes and refusal before retirement. The isolated Load Miss
 cases in nemu64-test separately exercise 8 KiB conflicts with VI on

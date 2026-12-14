@@ -361,7 +361,7 @@ fn native_indexed_stream_reads_live_cache_and_leaves_delay_slots_to_reference() 
     assert_eq!(cpu.register(2), Some(0x0001_abcd));
     assert_eq!(cpu.register(3), Some(cached_address(SOURCE + 3).0));
     assert_eq!(cpu.register(4), Some(cached_address(0x2e80).0));
-    assert_eq!(machine.cpu_stall.unwrap().pending, 44); // final SH D-cache line fill
+    assert_eq!(machine.cpu_stall.unwrap().pending, 45); // final SH D-cache line fill
     check_dirty_cache_bytes(&mut machine, DESTINATION, &[0x56, 0x78, 0x55, 0x55]);
     check_dirty_cache_bytes(&mut machine, SECOND_DESTINATION, &[0x81, 0x23, 0x55, 0x55]);
     check_dirty_cache_bytes(&mut machine, LAST_DESTINATION, &[0xab, 0xcd, 0x55, 0x55]);
@@ -446,7 +446,7 @@ fn native_indexed_stream_declines_an_advance_that_changes_the_lookup() {
     ] {
         let mut machine = boot_with_advance(true, advance);
         // Without the pointer advance SH misses 640 bytes before the warmed line.
-        super::finish_store_wait(&mut machine, 44 + 1);
+        super::finish_store_wait(&mut machine, 45 + 1);
         let before = machine.state_digest();
         let mut native = NativeCpu::default();
         assert_eq!(

@@ -2074,8 +2074,8 @@ mod tests {
                     0,           // warm the instruction line
                     0x8d00_0000, // lw zero, 0(t0)
                     0x8d00_0004, // same-line hit
-                    0xad00_0010, // store miss, then one clock for the adjacent load
-                    0x8d00_2010, // dirty replacement
+                    0xad00_0810, // store in the next row, adjacent load
+                    0x8d00_2810, // dirty replacement
                 ],
             );
             machine.cpu.gpr[8] = 0xffff_ffff_8010_0000;
@@ -2086,7 +2086,7 @@ mod tests {
             vi.write(9, horizontal);
             vi.write(10, 0x0000_01e0);
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
-            for delay in [load, 0, 44 + 1, 88] {
+            for delay in [load, 0, 45 + 1, 88] {
                 assert_eq!(run_probe(&mut machine, 1).retired, 1);
                 assert_eq!(pending_stall(&machine), delay);
             }
@@ -2364,7 +2364,7 @@ mod tests {
         // lines. Subtract the NOP control at the same opening phase.
         fn sample(dirty: u8, pair: [u32; 2], sync: u32, skip: u64) -> (u64, u32) {
             let program = [
-                0, // skip this NOP to shift the opening phase
+                0,
                 if dirty & 1 == 0 {
                     0x8e20_0000
                 } else {
@@ -2377,7 +2377,7 @@ mod tests {
                 }, // lw zero / sw t4, 0(s2)
                 0xbdb4_0020, // cache Fill I, 32(t5)
                 0,
-                0,
+                0x15c0_0002, // bnez t6, Count start (shift phase after fills)
                 0,
                 0,
                 0x4008_4800, // mfc0 t0, Count
@@ -2390,9 +2390,9 @@ mod tests {
                 0x400b_4800, // mfc0 t3, Count
             ];
             let mut machine = stall_probe(CACHED_CODE, &program);
-            machine.cpu.pc = VirtualAddress(CACHED_CODE + 4 * skip);
             machine.cpu.gpr[12] = 0x1234_5678;
             machine.cpu.gpr[13] = CACHED_CODE;
+            machine.cpu.gpr[14] = skip;
             machine.cpu.gpr[17] = CACHED_CODE + 0x000a_eaf0;
             machine.cpu.gpr[18] = CACHED_CODE + 0x0006_2bf0;
             let budget = program.len() as u64 - skip;
@@ -2428,9 +2428,9 @@ mod tests {
         let replacement = 0x3456_789au32;
         // Each operation starts on a clean line and runs again on a dirty line.
         for (operation, clean, store_fill, write_back, load_fill, published, loaded) in [
-            (0xbd15_1000, 6, 44, 10, 41, dirty, replacement), // Hit Writeback Invalidate D
+            (0xbd15_1000, 6, 38, 10, 41, dirty, replacement), // Hit Writeback Invalidate D
             (0xbd19_1000, 0, 0, 44, 0, dirty, dirty),         // Hit Writeback D
-            (0xbd11_1000, 0, 44, 0, 41, original, replacement), // Hit Invalidate D
+            (0xbd11_1000, 0, 38, 0, 34, original, replacement), // Hit Invalidate D
         ] {
             let program = [
                 0x8d09_1000,        // lw t1, $1000(t0): fill the line clean

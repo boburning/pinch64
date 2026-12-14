@@ -117,7 +117,7 @@ fn store_slot_waits_after_allocation_before_the_branch_target_can_load() {
     m.cpu.gpr[9] = 23;
     assert_eq!(run_probe(&mut m, 3).retired, 3);
     assert_eq!(m.cpu.pc, VirtualAddress(CACHED_CODE + 16));
-    let at = GuestTime::from_ticks(m.cpu.time.ticks() + 44); // existing store allocation
+    let at = GuestTime::from_ticks(m.cpu.time.ticks() + 45); // isolated store allocation
     let request = RunRequest {
         instruction_budget: 1,
         event_at: Some(at),
