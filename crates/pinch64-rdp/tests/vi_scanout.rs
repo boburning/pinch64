@@ -99,6 +99,7 @@ fn expected5(color: u16) -> [u8; 3] {
 /// Compares the active window, less the unasserted edge columns, against
 /// `source(x, y)` and the canvas outside the window against black.
 fn assert_scanout(scanout: &Scanout, source: impl Fn(u32, u32) -> u16) {
+    assert_eq!(scanout.rgba.len(), 640 * 240);
     assert_eq!(
         (scanout.width, scanout.height),
         (640, 240),
@@ -194,12 +195,13 @@ fn steady_blank_type_outputs_no_image() {
     let mut rdp = renderer();
     write_pattern(&mut rdp, 240);
     program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
-    assert!(rdp.scanout().unwrap().width > 0);
+    let visible = rdp.scanout().unwrap();
     rdp.set_vi_register(ViRegister::Control, AA_REPLICATE)
         .unwrap();
     let _transition = rdp.scanout().unwrap();
     let continuation = rdp.continuation().unwrap();
     let scanout = rdp.scanout().unwrap();
+    assert_scanout(&visible, pattern);
     // "Off" may surface as no image at all (upstream returns 0x0 here) or as a
     // black canvas; framebuffer content in either form is a failure.
     let no_image = scanout.width == 0 && scanout.height == 0 && scanout.rgba.is_empty();
