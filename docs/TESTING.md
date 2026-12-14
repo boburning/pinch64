@@ -456,6 +456,15 @@ or an IPL3 authentication error exits with status 1. The command records
 the execution prefix for the supplied image and budget. Gameplay
 qualification uses separate full-machine evidence.
 
+With `--format json`, a failure before execution uses the same
+`pinch64-cartridge-startup` version 1 result as
+[cartridge run](#headless-cartridge-field-runs), with outcome `error`
+and zero requests attempted. Check the stage before retrying. A cartridge
+or SD file read failure gives `read_image`, cartridge rejection or board
+setup failure gives `boot`, and refusing an existing SD destination gives
+`output_paths`. Local details stay on stderr. Argument errors, a guest
+stop and a failed SD export after execution are outside this startup report.
+
 `--expansion-pak` installs the 8 MiB Expansion Pak on the cold launch.
 `--is-viewer` attaches an IS-Viewer 64 board to the cold launch and
 reports the guest's text after the summary (`is_viewer` in JSON). With
@@ -476,7 +485,8 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
 its SD slot. The file is only read. The report gives the number of sectors
 the guest wrote and the SHA-256 of the image with them applied (`sd_card`
 in JSON). `--sd-card-out NEW` writes that image to a file that must not
-exist yet, and is refused before the run when it does or names the input.
+exist yet. Boot refuses an existing destination before running, including
+a dangling symbolic link or the input itself.
 The output is written whatever ends the run, including an unsupported stop
 that can leave the guest's filesystem half updated; a failed write removes
 the partial file.

@@ -13,8 +13,8 @@ pub use paks::PakOptions;
 mod objective;
 pub use objective::{MemoryObjective, parse_memory_objective};
 
-use crate::Format;
-use crate::result::{Outcome, hex32, hex64, lower_hex, stop_reason};
+use crate::result::{hex32, hex64, lower_hex, stop_reason};
+use crate::{Format, StartupStage};
 use pinch64_core::{AiActivity, ControllerState, PhysicalAddress};
 use pinch64_host::script::{Script, Start};
 use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
@@ -305,39 +305,7 @@ fn replay_trace(
     )
 }
 
-#[derive(Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum StartupStage {
-    OutputPaths,
-    ReadImage,
-    ReadSave,
-    ReadPak,
-    Boot,
-    Input,
-    Renderer,
-}
-
 pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
-    // Preserve the original error for local stderr. Never embed paths, script
-    // contents or driver messages in the machine-readable result.
-    let failed = |stage: StartupStage| {
-        if matches!(options.format, Format::Json) {
-            let outcome = if matches!(stage, StartupStage::Renderer) && !cfg!(feature = "rdp") {
-                Outcome::Unsupported
-            } else {
-                Outcome::Error
-            };
-            let report = serde_json::json!({
-                "format": "pinch64-cartridge-startup",
-                "version": 1,
-                "outcome": outcome,
-                "stage": stage,
-                "requests_attempted": 0,
-            });
-            println!("{report}");
-        }
-    };
-
     let inputs: Vec<_> = [
         options.save.map(|p| ("--save", p)),
         Some(("cartridge image", options.image)),
@@ -358,20 +326,21 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     .chain(options.paks.outputs())
     .collect();
     pinch64_host::check_output_paths(&inputs, &outputs)
-        .inspect_err(|_| failed(StartupStage::OutputPaths))?;
+        .inspect_err(|_| options.format.startup_failure(StartupStage::OutputPaths))?;
     if let Some(out) = options.sd_card_out
         && out.symlink_metadata().is_ok()
     {
-        failed(StartupStage::OutputPaths);
+        options.format.startup_failure(StartupStage::OutputPaths);
         return Err(format!(
             "--sd-card-out: {} already exists; name a new file",
             out.display()
         ));
     }
     let sd_card = match options.sd_card {
-        Some(path) => {
-            Some(crate::sd_card::read(path).inspect_err(|_| failed(StartupStage::ReadImage))?)
-        }
+        Some(path) => Some(
+            crate::sd_card::read(path)
+                .inspect_err(|_| options.format.startup_failure(StartupStage::ReadImage))?,
+        ),
         None => None,
     };
     let bytes = crate::case::read_bounded(
@@ -379,12 +348,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         pinch64_core::CARTRIDGE_ROM_MAX_BYTES as u64,
         "cartridge image",
     )
-    .inspect_err(|_| failed(StartupStage::ReadImage))
+    .inspect_err(|_| options.format.startup_failure(StartupStage::ReadImage))
     .map_err(|error| error.to_string())?;
     let save = match options.save {
         Some(path) => Some(
             crate::case::read_bounded(path, SAVE_READ_LIMIT, "save file")
-                .inspect_err(|_| failed(StartupStage::ReadSave))
+                .inspect_err(|_| options.format.startup_failure(StartupStage::ReadSave))
                 .map_err(|error| error.to_string())?
                 .into_boxed_slice(),
         ),
@@ -394,10 +363,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut accessories = options
         .paks
         .read()
-        .inspect_err(|_| failed(StartupStage::ReadPak))?;
+        .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
     let mut session =
         CartridgeSession::boot_with_accessory(bytes, save, options.hardware, accessories[0].take())
-            .inspect_err(|_| failed(StartupStage::Boot))
+            .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
             .map_err(|error| format!("{}: {error}", options.image.display()))?;
     if options.sd_card.is_some() {
         session
@@ -445,7 +414,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 }
                 script
             })
-            .inspect_err(|_| failed(StartupStage::Input))?,
+            .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?,
         ),
         None => None,
     };
@@ -457,7 +426,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 options.hardware.expansion_pak,
                 options.rdp_draws,
             )
-            .inspect_err(|_| failed(StartupStage::Renderer))?,
+            .inspect_err(|_| options.format.startup_failure(StartupStage::Renderer))?,
         )
     } else {
         None

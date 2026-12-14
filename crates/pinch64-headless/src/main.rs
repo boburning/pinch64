@@ -243,6 +243,40 @@ enum Format {
     Json,
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StartupStage {
+    OutputPaths,
+    ReadImage,
+    ReadSave,
+    ReadPak,
+    Boot,
+    Input,
+    Renderer,
+}
+
+impl Format {
+    // Preserve the original error for local stderr. Never embed paths, script
+    // contents or driver messages in the machine-readable result.
+    fn startup_failure(self, stage: StartupStage) {
+        if matches!(self, Format::Json) {
+            let outcome = if matches!(stage, StartupStage::Renderer) && !cfg!(feature = "rdp") {
+                result::Outcome::Unsupported
+            } else {
+                result::Outcome::Error
+            };
+            let report = serde_json::json!({
+                "format": "pinch64-cartridge-startup",
+                "version": 1,
+                "outcome": outcome,
+                "stage": stage,
+                "requests_attempted": 0,
+            });
+            println!("{report}");
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum BootEngine {
     Reference,
@@ -408,15 +442,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn read_cartridge(path: &Path) -> Result<CartridgeImage, String> {
+fn read_cartridge(path: &Path, format: Format) -> Result<CartridgeImage, String> {
     let bytes = case::read_bounded(path, CARTRIDGE_ROM_MAX_BYTES as u64, "cartridge image")
+        .inspect_err(|_| format.startup_failure(StartupStage::ReadImage))
         .map_err(|error| error.to_string())?;
     CartridgeImage::from_bytes(bytes)
+        .inspect_err(|_| format.startup_failure(StartupStage::Boot))
         .map_err(|error| format!("cartridge image {}: {error}", path.display()))
 }
 
 fn inspect_cartridge(path: &Path) -> Result<(), String> {
-    let image = read_cartridge(path)?;
+    let image = read_cartridge(path, Format::Text)?;
     let header = image.header();
     println!("Bytes {}", image.bytes().len());
     println!("SHA-256 {}", result::lower_hex(&image.sha256()));
@@ -474,24 +510,29 @@ fn boot_cartridge(
         sd_card,
         sd_card_out,
     } = board;
-    let image = read_cartridge(path)?;
+    let image = read_cartridge(path, format)?;
     let cartridge_sha256 = result::lower_hex(&image.sha256());
     let mut machine = Machine::start_cartridge_ipl3(image)
+        .inspect_err(|_| format.startup_failure(StartupStage::Boot))
         .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
     if expansion_pak {
         machine
             .install_expansion_pak()
+            .inspect_err(|_| format.startup_failure(StartupStage::Boot))
             .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
     }
     if is_viewer {
         machine
             .attach_is_viewer()
+            .inspect_err(|_| format.startup_failure(StartupStage::Boot))
             .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
     }
     if let Some(card_path) = &sd_card {
-        let card = sd_card::read(card_path)?;
+        let card = sd_card::read(card_path)
+            .inspect_err(|_| format.startup_failure(StartupStage::ReadImage))?;
         machine
             .attach_sc64(Some(card))
+            .inspect_err(|_| format.startup_failure(StartupStage::Boot))
             .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
     }
     if let Some(out) = &sd_card_out {
@@ -500,12 +541,15 @@ fn boot_cartridge(
             .as_deref()
             .is_some_and(|card| sd_card::same_file(card, out))
         {
+            format.startup_failure(StartupStage::OutputPaths);
             return Err(format!(
                 "SD card output {} is the input image; choose a new file",
                 out.display()
             ));
         }
-        if out.exists() {
+        // create_new also refuses a dangling link at the destination.
+        if out.symlink_metadata().is_ok() {
+            format.startup_failure(StartupStage::OutputPaths);
             return Err(format!(
                 "SD card output {} already exists; choose a new file",
                 out.display()
