@@ -1174,9 +1174,17 @@ and records one byte read and one word read. When a masked coordinate
 selects another byte first, expect two byte reads and one word read.
 The one- and two-coordinate fixtures retire 13 and 17 instructions
 respectively. Check that the second masked value survives the word load
-and both coordinate updates retire. Check the pending delay slot on
-both branch outcomes. The store executes outside generated code, including
-its cache stalls or a fault attributed to the branch.
+and both coordinate updates retire.
+
+For a halfword store to aligned, answered KSEG1 RDRAM, count one more
+retirement and one halfword write per completed slot. Check the address
+after the updates, the low halfword in big-endian order, hidden bits and
+the unchanged cached alias. Recheck the lookup on each iteration. Verify
+that a full store buffer delays the next iteration and that the last wait
+remains pending on exit. Bound the batch by retirement and event limits.
+For every other destination or store width, check the pending delay slot
+on both branch outcomes. Ordinary execution must still account for cache
+stalls or a fault attributed to the branch.
 
 For an unsigned halfword scan with a leading branch-likely and ordinary
 backedge, check that only a completed iteration reads a halfword. Require a
