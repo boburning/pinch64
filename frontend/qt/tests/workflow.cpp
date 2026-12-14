@@ -1686,6 +1686,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(player.pauseOnDisconnect());
     QTRY_VERIFY(visibleFocus(clearOverrides) && fitsSetup());
     QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(item(window, "restoreCardButton")));
+    QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(visibleFocus(importButton));
     for (bool accept : {false, true}) {
         QVERIFY(importPicker->setProperty("selectedFile", importUrl));
@@ -3332,10 +3334,6 @@ void Workflow::createControllerCards()
     QVERIFY(importAction);
     QCOMPARE(importAction->text(QAccessible::Name), QStringLiteral("Import card to free slot…"));
     QVERIFY(importAction->text(QAccessible::Description).contains(QStringLiteral("different free slot")));
-    QTest::keyClick(window, Qt::Key_Backtab);
-    QTRY_VERIFY(visibleFocus(item(window, "restoreCardButton")));
-    QTest::keyClick(window, Qt::Key_Tab);
-    QTRY_VERIFY(visibleFocus(importCard));
     QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(visibleFocus(create));
     const auto *accessible = QAccessible::queryAccessibleInterface(create);
