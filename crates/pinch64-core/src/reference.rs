@@ -2206,6 +2206,9 @@ impl Machine {
                     .as_mut()
                     .expect("cache operation requires COP0")
                     .tag_lo = tag_lo;
+                if operation == 5 {
+                    self.charge_stall(cpu_stall::DATA_INDEX_LOAD_TAG);
+                }
             }
             8 | 9 => {
                 let tag_lo = self

@@ -1612,6 +1612,104 @@ mod tests {
     }
 
     #[test]
+    fn data_index_load_tag_matches_the_pinned_cached_ld_pairs() {
+        // nemu64-test 9a8b9f7d CPURegisterDependency. The second pair
+        // names A0 but emits LD A1, which matches the CACHE op field.
+        for (load, cache, clocks) in [
+            (0xdc6c_0000, 0xbc65_0000, 7), // independent
+            (0xdc65_0000, 0xbc65_0000, 8), // rt = 5
+            (0xdc6c_0000, 0xbd85_0000, 8), // rs = t4
+        ] {
+            let program = [
+                0xdc60_0000, // ld zero, 0(v1) warms the indexed line
+                0,
+                load,
+                cache,
+                0,           // separate CACHE and MFC0
+                0x4006_e000, // mfc0 a2, TagLo
+            ];
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            machine.cpu.gpr[3] = CACHED_CODE + 0x1000;
+            // The loaded address aliases the index with a different PFN.
+            machine.ram[0x1000..0x1008].copy_from_slice(&(CACHED_CODE + 0x3000).to_be_bytes());
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            let start = machine.cpu.time.ticks();
+            let mut ir = stall_probe(CACHED_CODE, &program);
+            ir.restore(&machine.snapshot());
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            assert_eq!(pending_stall(&machine), 5);
+            assert_eq!(machine.cpu.time.ticks(), start + clocks - 5);
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            assert_eq!(machine.cpu.time.ticks(), start + clocks + 2);
+            assert_eq!(machine.cpu.gpr[6], 0x1c0); // valid PFN 1
+            let report = ir.run_integer_ir(RunRequest {
+                instruction_budget: 4,
+                event_at: None,
+                stop_at: None,
+            });
+            assert_eq!(report.ir_retired, 4);
+            assert_eq!(machine.state_digest(), ir.state_digest());
+        }
+    }
+
+    #[test]
+    fn data_index_load_tag_cost_excludes_instruction_tags_and_refused_operands() {
+        let word = 0xbd05_0000; // cache Index Load Tag D, 0(t0)
+        let mut machine = stall_probe(CACHED_CODE, &[0xbd04_0000, word]);
+        machine.cpu.gpr[8] = UNCACHED_CODE;
+        let start = machine.cpu.time.ticks();
+        let report = run_probe(&mut machine, 2);
+        assert_eq!(report.exit, ExecutionExit::UnsupportedInstruction { word });
+        assert_eq!(report.retired, 1); // Index Load Tag I accepts KSEG1
+        assert_eq!(machine.cpu.time.ticks(), start + 48 + 1);
+        assert_eq!(pending_stall(&machine), 0);
+    }
+
+    #[test]
+    fn data_index_load_tag_preserves_the_dirty_line_through_a_partial_stall() {
+        let program = [
+            0xad09_1000, // sw t1, $1000(t0)
+            0,
+            0,
+            0xbd05_3000, // cache Index Load Tag D, $3000(t0)
+            0,
+            0x400a_e000, // mfc0 t2, TagLo
+            0x8d0b_1000, // lw t3, $1000(t0)
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.cpu.gpr[8] = CACHED_CODE;
+        machine.cpu.gpr[9] = 0x1234_5678;
+        machine.ram[0x1000..0x1004].fill(0);
+        assert_eq!(run_probe(&mut machine, 4).retired, 4);
+        let start = machine.cpu.time.ticks();
+        let at = crate::GuestTime::from_ticks(start + 3);
+        assert_eq!(
+            machine.run(RunRequest {
+                instruction_budget: 3,
+                event_at: Some(at),
+                stop_at: None,
+            }),
+            RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.cop0.as_ref().unwrap().tag_lo, 0x1c0);
+        assert_eq!(pending_stall(&machine), 2);
+        let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        assert_eq!(run_probe(&mut machine, 3).retired, 3);
+        assert_eq!(machine.cpu.time.ticks(), start + 8);
+        assert_eq!(machine.cpu.gpr[10], 0x1c0);
+        assert_eq!(machine.cpu.gpr[11], 0x1234_5678);
+        assert_eq!(&machine.ram[0x1000..0x1004], &[0; 4]);
+        assert_eq!(pending_stall(&machine), 0);
+        let expected = machine.state_digest();
+        machine.restore(&saved);
+        assert_eq!(run_probe(&mut machine, 3).retired, 3);
+        assert_eq!(machine.state_digest(), expected);
+    }
+
+    #[test]
     fn data_cache_hit_operations_stall_only_for_a_dirty_write_back() {
         let original = 0x1234_5678u32;
         let dirty = 0x2345_6789u32;
