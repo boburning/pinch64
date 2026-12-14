@@ -1,0 +1,44 @@
+{
+  "fixture_initial_save_byte": 255,
+  "save_bytes": 32768,
+  "counter_endian": "big",
+  "increment_arithmetic": "MIPS ADDIU modulo 2^32",
+  "remaining_bytes": 255,
+  "checks": [
+    {
+      "case": "first",
+      "expected_counter": 1,
+      "bytes": 32768,
+      "sha256": "5c74a86aa53ac33571c2d95e0beaddf1ac8c7a808c1b219abd08148039015ecd",
+      "full_bytes_match_independent_fixture_oracle": true
+    },
+    {
+      "case": "reopen",
+      "expected_counter": 3,
+      "bytes": 32768,
+      "sha256": "a391f78e848ff38f6a37ce2b16cc5529e0c8adc095351d42519ebe3c599035f6",
+      "full_bytes_match_independent_fixture_oracle": true
+    },
+    {
+      "case": "conflict_external_preserved",
+      "expected_counter": 66,
+      "bytes": 32768,
+      "sha256": "f89da7220926d453dc7d27b4fc2064e16de248c4504c0a6e8e746268bc90f29b",
+      "full_bytes_match_independent_fixture_oracle": true
+    },
+    {
+      "case": "conflict_live_progress_recovered",
+      "expected_counter": 1,
+      "bytes": 32768,
+      "sha256": "5c74a86aa53ac33571c2d95e0beaddf1ac8c7a808c1b219abd08148039015ecd",
+      "full_bytes_match_independent_fixture_oracle": true
+    },
+    {
+      "case": "staged",
+      "expected_counter": 1,
+      "bytes": 32768,
+      "sha256": "5c74a86aa53ac33571c2d95e0beaddf1ac8c7a808c1b219abd08148039015ecd",
+      "full_bytes_match_independent_fixture_oracle": true
+    }
+  ]
+}
