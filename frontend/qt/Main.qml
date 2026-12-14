@@ -744,6 +744,7 @@ ApplicationWindow {
         height: Math.min(implicitHeight, window.height - 4 * Theme.space)
         title: qsTr("Controller Pak")
         padding: 2 * Theme.space
+        verticalPadding: Theme.space
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
