@@ -12,7 +12,7 @@ fn backing_address(index: usize, tag: u32) -> PhysicalAddress {
     PhysicalAddress((tag << 12) | page_offset)
 }
 
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DataLine {
     valid: bool,
     dirty: bool,

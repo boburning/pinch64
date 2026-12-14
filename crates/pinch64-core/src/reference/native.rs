@@ -14,6 +14,7 @@ mod conditional;
 mod fill;
 mod indexed;
 mod leaf;
+mod poll;
 mod stream;
 
 /// Process-local generated code for the opt-in CPU diagnostic. No entry points
@@ -228,7 +229,7 @@ impl Machine {
         }
         if caller_len > MAX_INSTRUCTIONS as u64 {
             engine.stats.unsupported_region += 1;
-            return None;
+            return self.skip_cached_poll(request, caller_len, available);
         }
         let cache_slot = ((start.0 >> 2) as usize) % REGION_SLOTS;
         let region_slot = &mut engine.regions[cache_slot];
