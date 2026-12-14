@@ -591,10 +591,18 @@ access FCSR at control register 31. CTC1 retains only `0x0183ffff`.
 It commits FCSR before delivering FPE when a Cause bit has its
 corresponding Enable set or when unimplemented cause E is set.
 FPE enters the general vector before retirement, using the usual EPC,
-BD and EXL rules. It clears Cause.CE, as in the pinned FPE cases that
-first seed CE with a COP2 fault. The handler can read and clear FCSR.
+BD and EXL rules. The handler can read and clear FCSR.
 Reserved control registers remain outside the enabled COP1 profile.
-Pipeline-specific Cause.CE lookahead is outside the nominal clock.
+
+FPE normally clears Cause.CE, including after an earlier COP2 fault.
+The [CTC1 cycle probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs#L277-L428)
+instead observe CE=1 before MFC1 and CE=2 before MFC2 with CU2 enabled.
+On cartridge, a faulting CTC1 outside a delay slot inspects the next
+resident cached kernel instruction for those moves. It does not issue
+the move, fetch a missing line or deliver a second exception. Applying
+the observation to other register operands is an inference. Cold or
+uncached successors, other opcodes, disabled COP2, delay slots and direct
+diagnostics retain CE=0. Pipeline timing remains unqualified.
 See NEC §6.4.16, §7.2.3–4 and the
 [pinned FCSR control cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
