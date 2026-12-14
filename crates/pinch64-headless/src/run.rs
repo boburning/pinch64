@@ -77,6 +77,7 @@ pub struct RunOptions<'a> {
     pub render: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
+    pub roundtrip_after: Option<u32>,
     pub controller_polls: bool,
     pub cpu_exceptions: bool,
     pub ai_activity: bool,
@@ -311,7 +312,25 @@ fn replay_trace(
     )
 }
 
+/// Exercise the production codec without accepting external state bytes.
+/// Previous request outputs have already been drained by the caller.
+fn roundtrip(session: &mut CartridgeSession) -> Result<(usize, String), String> {
+    let snapshot = session.snapshot().ok_or("checkpoint unavailable")?;
+    let bytes = snapshot.to_bytes();
+    drop(snapshot);
+    let decoded = pinch64_host::CartridgeSnapshot::from_bytes(&bytes, session)
+        .map_err(|error| format!("decode failed: {error}"))?;
+    session
+        .restore_owned(decoded)
+        .map_err(|error| format!("restore failed: {error}"))?;
+    Ok((bytes.len(), sha256_hex(&bytes)))
+}
+
 pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
+    if options.roundtrip_after.is_some_and(|n| n >= options.fields) {
+        options.format.startup_failure(StartupStage::Input);
+        return Err("--roundtrip-after must be less than --fields".into());
+    }
     let inputs: Vec<_> = [
         options.save.map(|p| ("--save", p)),
         Some(("cartridge image", options.image)),
@@ -455,7 +474,23 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
+    let mut checkpoint = None;
     for index in 0..options.fields {
+        // Only restore if the run actually continues past this boundary.
+        // Do not consume input or count a request on a restore failure.
+        if options.roundtrip_after == Some(index) {
+            let result = roundtrip(&mut session);
+            let failed = result.is_err();
+            checkpoint = Some(result);
+            if failed {
+                break;
+            }
+            // A restore replaces the renderer and its diagnostic counters.
+            #[cfg(feature = "rdp")]
+            if options.rdp_draws {
+                session.enable_rdp_draws();
+            }
+        }
         let poll_start = options
             .controller_polls
             .then(|| session.machine().observe_cpu().time.ticks());
@@ -593,6 +628,27 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .collect();
     let input_sha256 = input_digest.map(|digest| lower_hex(&digest.finish()));
     let mut problems = Vec::new();
+    let checkpoint_report = options.roundtrip_after.map(|after_request| {
+        let mut report = serde_json::json!({"after_request": after_request});
+        match checkpoint {
+            Some(Ok((bytes, sha256))) => {
+                report["status"] = "restored".into();
+                report["bytes"] = bytes.into();
+                report["sha256"] = sha256.into();
+            }
+            Some(Err(error)) => {
+                report["status"] = "failed".into();
+                problems.push(format!("--roundtrip-after {after_request}: {error}"));
+            }
+            None => {
+                report["status"] = "not_reached".into();
+                problems.push(format!(
+                    "--roundtrip-after {after_request}: run stopped before continuation"
+                ));
+            }
+        }
+        report
+    });
     #[cfg(feature = "native-cpu")]
     if options.require_native_retirement {
         let stats = native.as_ref().expect("native engine required").stats();
@@ -608,10 +664,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             .until_memory
             .zip(memory_sample.as_ref())
             .map(|(objective, sample)| {
-                if sample.status() != "matched" {
-                    problems.push(format!("--until-memory: {}", sample.status()));
+                let status = sample.status(options.fields);
+                if status != "matched" {
+                    problems.push(format!("--until-memory: {status}"));
                 }
-                objective.json(sample)
+                objective.json(sample, options.fields)
             });
     if options.vi_memory.is_some() {
         let mut probes = fields
@@ -710,6 +767,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             println!("Cartridge SHA-256 {cartridge_sha256}");
             if let Some(sha256) = input_sha256 {
                 println!("Input SHA-256 {sha256}");
+            }
+            if let Some(report) = checkpoint_report {
+                println!("Roundtrip {report}");
             }
             match &device {
                 Some(device) => println!("Renderer paraLLEl-RDP: {device}"),
@@ -915,6 +975,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "state_digest": state_digest,
                 "expansion_pak": options.hardware.expansion_pak,
             });
+            if let Some(report) = checkpoint_report {
+                json["roundtrip"] = report;
+            }
             if let Some(sha256) = input_sha256 {
                 json["input_sha256"] = sha256.into();
             }
