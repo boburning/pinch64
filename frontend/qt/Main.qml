@@ -34,9 +34,11 @@ ApplicationWindow {
     readonly property bool pauseCovered: saveCopyPicker.visible || reportDialog.visible || controllerDialog.visible
         || pakDialog.visible || progressDialog.visible || keyboardDialog.visible || gamepadDialog.visible
         || cardFormatDialog.visible
-    readonly property string cardFormatWarning: player.cardFormatRisk > 0
-        ? qsTr("The game may format Card %1 on controller %2 and erase its existing saves.")
-            .arg(player.cards[player.cardFormatRisk - 1]).arg(player.cardFormatRisk)
+    readonly property string cardFormatWarning: player.cardRiskPort > 0
+        ? (player.cardNoteRisk
+           ? qsTr("Saving may replace another note whose name starts with FREEDOOM on Card %1 on controller %2.")
+           : qsTr("The game may format Card %1 on controller %2 and erase its existing saves."))
+            .arg(player.cards[player.cardRiskPort - 1]).arg(player.cardRiskPort)
         : ""
     readonly property bool primaryMissing: (player.missingGamepads & 1) !== 0
     readonly property string reconnectHint: qsTr("To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad.")
@@ -316,7 +318,7 @@ ApplicationWindow {
             if (command === PlayerModel.TogglePause) {
                 if (player.phase === PlayerModel.Playing)
                     player.pause()
-                else if (player.phase === PlayerModel.Paused && !player.cardFormatRisk)
+                else if (player.phase === PlayerModel.Paused && !player.cardRiskPort)
                     player.resume()
                 return
             }
@@ -1375,7 +1377,7 @@ ApplicationWindow {
             Keys.enabled: enabled && player.phase === PlayerModel.Paused && !window.busy
             Keys.onEscapePressed: (event) => {
                 event.accepted = event.modifiers === Qt.NoModifier
-                if (event.accepted && !event.isAutoRepeat && !player.cardFormatRisk)
+                if (event.accepted && !event.isAutoRepeat && !player.cardRiskPort)
                     player.resume()
             }
             contentWidth: availableWidth
@@ -1496,16 +1498,16 @@ ApplicationWindow {
                 PlayerButton {
                     id: resumeButton
                     objectName: "resumeButton"
-                    Accessible.description: player.cardFormatRisk ? cardFormatWarningLabel.text
+                    Accessible.description: player.cardRiskPort ? cardFormatWarningLabel.text
                         : window.player.bufferedEeprom ? bufferedEepromNotice.text : ""
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.space
                     visible: player.phase === PlayerModel.Paused
                     enabled: visible && !window.busy
                     primary: true
-                    text: player.cardFormatRisk ? qsTr("Review card warning…") : qsTr("Resume game")
+                    text: player.cardRiskPort ? qsTr("Review card warning…") : qsTr("Resume game")
                     onClicked: {
-                        if (player.cardFormatRisk) {
+                        if (player.cardRiskPort) {
                             cardFormatConfirmationGuard.start()
                             cardFormatDialog.open()
                         } else {
@@ -1636,7 +1638,7 @@ ApplicationWindow {
                 Label {
                     visible: player.controllerPauseAvailable
                     Layout.fillWidth: true
-                    text: resumeButton.visible && !player.cardFormatRisk
+                    text: resumeButton.visible && !player.cardRiskPort
                         ? qsTr("D-pad to move · Bottom face button to select · Back to resume")
                         : qsTr("D-pad to move · Bottom face button to select")
                     color: Theme.secondary

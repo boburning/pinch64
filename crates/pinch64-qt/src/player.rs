@@ -238,7 +238,8 @@ pub(crate) struct View {
     game_paks: [u32; gamepad::PORTS],
     missing_save_card: u32,
     game_card_available: u32,
-    card_format_risk: u32,
+    card_risk_port: u32,
+    card_note_risk: bool,
     auto_paks: [u32; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
@@ -471,6 +472,23 @@ impl PacingHealth {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum CardRisk {
+    #[default]
+    None,
+    Format(u32),
+    Note(u32),
+}
+
+impl CardRisk {
+    fn port(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Format(port) | Self::Note(port) => port,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Output {
     audio_health: AudioHealth,
@@ -493,7 +511,7 @@ struct Output {
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
     game_card_available: bool,
-    card_format_risk: u32,
+    card_risk: CardRisk,
     cards: [u8; gamepad::PORTS],
     space: [Option<PakSpace>; gamepad::PORTS],
     notes: [[PakNote; 16]; gamepad::PORTS],
@@ -515,20 +533,27 @@ impl Output {
     // The guest can first check a card well after the first field.
     // Inspect new media before it runs, never infer a new hazard from
     // an in-progress guest write on a later pause.
-    fn card_at_risk(&self, session: &CartridgeSession, inserted: Option<usize>) -> u32 {
+    fn card_at_risk(&self, session: &CartridgeSession, inserted: Option<usize>) -> CardRisk {
         let startup = session.machine().observe_cpu().time.ticks() == 0;
         let recommendations = pinch64_host::AutoPak::for_cartridge(self.save_digest);
         for (port, recommendation) in recommendations.into_iter().enumerate() {
-            if (startup || inserted == Some(port) || self.card_format_risk == port as u32 + 1)
+            if (startup || inserted == Some(port) || self.card_risk.port() == port as u32 + 1)
                 && recommendation == pinch64_host::AutoPak::ControllerSave
                 && let Some(card) = card_bytes(session, port)
                 && card.iter().any(|&byte| byte != 0)
-                && !pinch64_host::can_auto_mount_controller_pak(card)
             {
-                return port as u32 + 1;
+                if !pinch64_host::can_auto_mount_controller_pak(card) {
+                    return CardRisk::Format(port as u32 + 1);
+                }
+                // Only numbered cards are shared across games.
+                if (1..=gamepad::PORTS).contains(&usize::from(self.cards[port]))
+                    && pinch64_host::AutoPak::has_save_note_collision(self.save_digest, card)
+                {
+                    return CardRisk::Note(port as u32 + 1);
+                }
             }
         }
-        0
+        CardRisk::None
     }
 
     // One-based port for a missing recommended save card. Blank cards are
@@ -578,7 +603,7 @@ impl Output {
     // Only inspect the live bytes at stopped boundaries. The profile can
     // be behind guest progress, especially after a save failure.
     fn inspect_progress(&mut self, session: &CartridgeSession, inserted: Option<usize>) {
-        self.card_format_risk = self.card_at_risk(session, inserted);
+        self.card_risk = self.card_at_risk(session, inserted);
         self.save_programming = session.machine().cartridge_save_busy();
         for port in 0..gamepad::PORTS {
             (self.space[port], self.notes[port]) = match card_bytes(session, port) {
@@ -1006,7 +1031,7 @@ impl Player {
             (Action::ResumeForPaks, Phase::Paused, Pending::None)
                 if output.pak_result == PakResult::Busy
                     && !output.save_blocked
-                    && output.card_format_risk == 0 =>
+                    && output.card_risk == CardRisk::None =>
             {
                 Pending::Resuming
             }
@@ -1242,7 +1267,8 @@ impl Player {
                     }),
                     next_card_conflict: next_card_conflict.unwrap_or_default(),
                     game_card_available: u32::from(output.game_card_available),
-                    card_format_risk: output.card_format_risk,
+                    card_risk_port: output.card_risk.port(),
+                    card_note_risk: matches!(output.card_risk, CardRisk::Note(_)),
                     missing_save_card: output.missing_save_card(recommendations),
                     auto_paks: automatic.map(|choice| match choice {
                         PakChoice::GameCard => PakChoice::Controller as u32,
@@ -2174,7 +2200,9 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         exchange.audio.begin_session();
                         // Publish the mounted media before the worker can run a field.
                         // A later pause request could race a save during startup.
-                        if start_paused || output.card_at_risk(&session.session, None) != 0 {
+                        if start_paused
+                            || output.card_at_risk(&session.session, None) != CardRisk::None
+                        {
                             output.inspect_progress(&session.session, None);
                             output.retire_frame(&session.session);
                             output.phase = Phase::Paused;
@@ -2218,7 +2246,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 deadline = Instant::now();
                 let mut output = exchange.output.lock().unwrap();
                 output.work_budget = WorkBudget::default();
-                output.card_format_risk = 0;
+                output.card_risk = CardRisk::None;
                 output.save_programming = false;
                 output.space.fill(None);
                 output.notes = Default::default();
@@ -2412,15 +2440,15 @@ mod tests {
             Box::new([0x59; pinch64_core::CONTROLLER_PAK_BYTES]),
         )
         .unwrap();
-        assert_eq!(output.card_at_risk(&session, None), 0);
+        assert_eq!(output.card_at_risk(&session, None), CardRisk::None);
         output.save_digest = save_card_game();
-        assert_eq!(output.card_at_risk(&session, None), 1);
+        assert_eq!(output.card_at_risk(&session, None), CardRisk::Format(1));
         session.run_field(ControllerState::default());
         output.inspect_progress(&session, None);
-        assert_eq!(output.card_format_risk, 0);
+        assert_eq!(output.card_risk, CardRisk::None);
         session.reset();
         output.inspect_progress(&session, None);
-        assert_eq!(output.card_format_risk, 1);
+        assert_eq!(output.card_risk, CardRisk::Format(1));
         for replacement in [
             None,
             Some(ControllerPak(Box::new(
@@ -2430,8 +2458,46 @@ mod tests {
         ] {
             session.reset_with_accessory(replacement);
             output.inspect_progress(&session, None);
-            assert_eq!(output.card_format_risk, 0);
+            assert_eq!(output.card_risk, CardRisk::None);
         }
+    }
+
+    #[test]
+    fn conflicting_note_on_a_valid_numbered_card_requires_review() {
+        let mut card = pinch64_host::new_controller_pak(42);
+        // One block on page 64, with matching allocation tables.
+        for table in [0x100, 0x200] {
+            card[table + 0x81] = 1;
+            card[table + 1] = card[table + 1].wrapping_sub(2);
+        }
+        card[0x300..0x30a].copy_from_slice(b"P64EE5\0@\x02\x03");
+        card[0x310..0x319].copy_from_slice(&[0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26, 0x31]);
+        assert!(pinch64_host::can_auto_mount_controller_pak(&card));
+        let mut session = CartridgeSession::boot_with_controller_pak(
+            crate::guest::rom(vec![0x1000_ffff, 0]),
+            None,
+            LaunchHardware::default(),
+            card,
+        )
+        .unwrap();
+        let mut output = Output {
+            save_digest: save_card_game(),
+            ..Output::default()
+        };
+        output.cards[0] = 4;
+        assert_eq!(output.card_at_risk(&session, None), CardRisk::Note(1));
+        session.run_field(ControllerState::default());
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::None);
+        output.inspect_progress(&session, Some(0));
+        assert_eq!(output.card_risk, CardRisk::Note(1));
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::Note(1));
+        session
+            .change_pak(0, pinch64_host::PakChange::Remove)
+            .unwrap();
+        output.inspect_progress(&session, None);
+        assert_eq!(output.card_risk, CardRisk::None);
     }
 
     #[test]
@@ -2453,19 +2519,19 @@ mod tests {
             .unwrap();
         let mut output = Output::default();
         output.inspect_progress(&session, Some(0));
-        assert_eq!(output.card_format_risk, 0); // unrelated image
+        assert_eq!(output.card_risk, CardRisk::None); // unrelated image
         output.save_digest = save_card_game();
         output.inspect_progress(&session, Some(1));
-        assert_eq!(output.card_format_risk, 0); // unrelated insertion
+        assert_eq!(output.card_risk, CardRisk::None); // unrelated insertion
         output.inspect_progress(&session, Some(0));
-        assert_eq!(output.card_format_risk, 1);
+        assert_eq!(output.card_risk, CardRisk::Format(1));
         for inserted in [None, Some(1)] {
             output.inspect_progress(&session, inserted);
-            assert_eq!(output.card_format_risk, 1);
+            assert_eq!(output.card_risk, CardRisk::Format(1));
         }
         session.change_pak(0, PakChange::Remove).unwrap();
         output.inspect_progress(&session, None);
-        assert_eq!(output.card_format_risk, 0);
+        assert_eq!(output.card_risk, CardRisk::None);
     }
 
     #[test]

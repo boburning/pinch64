@@ -320,7 +320,7 @@ Dialog {
             PlayerButton {
                 id: waitButton
                 objectName: "resumeForPaks"
-                visible: pakDialog.player.pakBusy && !pakDialog.player.cardFormatRisk
+                visible: pakDialog.player.pakBusy && !pakDialog.player.cardRiskPort
                 enabled: visible && pakDialog.canChange
                 text: qsTr("Resume until idle")
                 onClicked: {

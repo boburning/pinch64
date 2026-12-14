@@ -80,6 +80,10 @@ pub fn can_auto_mount_controller_pak(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool 
     checksum <= 0xfff2 && matches!(pak_directory(card).0, PakSpace::Formatted { .. })
 }
 
+pub(crate) fn directory_entries(card: &[u8; CONTROLLER_PAK_BYTES]) -> &[[u8; 32]] {
+    card[0x300..0x500].as_chunks::<32>().0
+}
+
 /// Inspect the standard one-bank Controller Pak layout without mounting or
 /// repairing it. The notes are in physical slot order. Every slot is empty
 /// when the image is blank or the allocation cannot be validated.
@@ -125,7 +129,7 @@ pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 
     let mut free_notes = 0;
     let mut missing_game_code = false;
     let mut notes = empty_notes;
-    let entries = card[0x300..0x500].as_chunks::<32>().0;
+    let entries = directory_entries(card);
     for (note, entry) in notes.iter_mut().zip(entries) {
         // libreultra osPfsDeleteFile clears the directory fields but
         // leaves reserved byte 9 alone (libdragon sets it to 3).

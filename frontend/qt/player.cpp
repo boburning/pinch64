@@ -917,7 +917,7 @@ bool PlayerModel::pakBusy() const
 QString PlayerModel::pakFeedback() const
 {
     const auto result = PakResult(m_view.pakResult);
-    const int port = cardFormatRisk();
+    const int port = cardRiskPort();
     if (port && (result == PakResult::Inserted || result == PakResult::Removed || result == PakResult::Busy)) {
         return tr("The game may erase saves on Card %1 on controller %2. Close Paks to review the warning.")
             .arg(cards().value(port - 1)).arg(port);
@@ -1116,7 +1116,8 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.sessionPorts != old.sessionPorts
         || m_view.sessionPaks != old.sessionPaks
         || m_view.missingSaveCard != old.missingSaveCard
-        || m_view.cardFormatRisk != old.cardFormatRisk
+        || m_view.cardRiskPort != old.cardRiskPort
+        || m_view.cardNoteRisk != old.cardNoteRisk
         || m_view.gameCardAvailable != old.gameCardAvailable
         || !std::equal(std::begin(m_view.autoPaks), std::end(m_view.autoPaks), std::begin(old.autoPaks))
         || !std::equal(std::begin(m_view.gamePaks), std::end(m_view.gamePaks), std::begin(old.gamePaks))
