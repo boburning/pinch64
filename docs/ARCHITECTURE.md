@@ -2265,10 +2265,28 @@ invalid index and supported uncached aliases by inference. The
 adds 31–33 Count for 16 dirty lines 32 indices apart. Charge four more
 clocks per dirty victim, consistent with the [short controls](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L156-L168).
 Use the indexed victim's tag for publication even if the operand tag
-differs. The existing memory effect remains on issue. This models
-uncontended cost only. With all 512 lines dirty it predicts 3,585–3,586
-Count against 5,419–5,458 measured. Burst spacing, write buffer pressure
-and the visibility edge for concurrent DMA remain unqualified.
+differs. The memory effect remains on issue.
+
+For a dirty index answered by stable identity-mapped RDRAM, estimate
+overlap from the [blank-window spacing sweep](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L150-L168).
+Four adjacent dirty lines add 9–11 Count over clean, sixteen add 93–95.
+The difference of the midpoints gives an interval of 21 CPU clocks
+per line including seven for the clean instruction. Each such writeback
+adds 21 clocks of service. Wait for any earlier service beyond 26
+clocks before admitting it. Three uncontended instructions take 33
+clocks, leaving 30 clocks in service. Four more clocks on the fourth
+give the observed ten Count contrast. Age the balance through all
+elapsed guest time. This models admission only. No extra drain on SYNC,
+clean operations or accesses outside this sequence is inferred.
+
+With four, eight or sixteen intervening NOPs the predicted 16-line
+surcharges are 64, 34 and 32 Count. In the independent looped sweep
+with three other instructions per index, the leading 16 add 71–72 Count.
+This fits the [late 71–73 Count opening](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L644-L666).
+The early 102–103 Count peak remains missing. All 512 lines dirty
+predict 5,361 Count against 5,419–5,458 measured. This estimate
+does not establish a hardware queue depth, the visibility edge for DMA,
+interaction with other transfers or contention from scanout and refresh.
 
 For Hit Writeback Invalidate D, [Accu64 #1418–1420](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L99-L183)
 compared [two resident lines](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/dcache_hit_vi_work.inc#L164-L206)
@@ -3396,9 +3414,11 @@ and four one-byte remaining durations in half CPU clocks, oldest first.
 An expired entry contributes zero. Snapshots use the same four relative
 durations, including all zeros for an empty buffer.
 If a dirty replacement still reserves D-cache refill service, append
-`DRFL`, a zero and one byte of remaining half CPU clocks. Snapshots
-store the same relative duration, zero when expired. Reject reservations
-without the timing model or beyond the bound allowed by unpaid stalls.
+`DRFL`, a zero and one byte of remaining half CPU clocks. If any indexed
+writeback service remains, append `IXWB`, a zero and one byte of remaining
+whole CPU clocks. Snapshots store the same relative durations, zero
+when expired. Reject reservations without the timing model or beyond
+the bound allowed by unpaid stalls.
 
 ### Cartridge SI, EEPROM and Controller Pak
 

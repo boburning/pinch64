@@ -409,6 +409,7 @@ mod tests {
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
 
     mod dirty_refill;
+    mod index_writeback;
     mod refill;
     mod sp_clocks;
     mod store_buffer;
@@ -2234,13 +2235,13 @@ mod tests {
     }
 
     #[test]
-    fn data_index_writeback_matches_clean_and_spaced_accu64_sweeps() {
-        // Accu64 #32 and the paired 16-line probe. A dirty line every
-        // 32 indices adds 32 Count to a full sweep without a dirty burst.
-        for (spaced, expected) in [(false, [2561, 2562]), (true, [2593, 2594])] {
+    fn data_index_writeback_matches_clean_spaced_and_leading_accu64_sweeps() {
+        // Accu64 #32 and the paired 16-line probe. Same warm loop with
+        // either no dirty lines or sixteen, spaced or adjacent.
+        let sweep = |stride: u32| {
             let mut program = vec![0];
-            for index in 0..512 {
-                let access = if spaced && index % 32 == 0 {
+            for index in 0u32..512 {
+                let access = if index < 16 * stride && index.is_multiple_of(stride) {
                     0xad0a_0000 // sw t2, offset(t0)
                 } else {
                     0x8d00_0000 // lw zero, offset(t0)
@@ -2276,7 +2277,15 @@ mod tests {
                 *sample = machine.cpu.gpr[15].wrapping_sub(machine.cpu.gpr[14]) as u32;
             }
             samples.sort_unstable();
-            assert_eq!(samples, expected, "spaced={spaced}");
+            samples
+        };
+        let clean = sweep(0);
+        assert_eq!(clean, [2561, 2562]);
+        assert_eq!(sweep(32), [2593, 2594]);
+        // Compare the quiet loop with the late hardware opening,
+        // outside the large early contention peak.
+        for (dense, base) in sweep(1).into_iter().zip(clean) {
+            assert!((71..=73).contains(&(dense - base)));
         }
     }
 
