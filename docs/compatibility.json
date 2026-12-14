@@ -1410,6 +1410,55 @@
           ]
         }
       ]
+    },
+    {
+      "title": "Tetris 64",
+      "revision": "0",
+      "region": "NTSC-J",
+      "image": "Privately held retail cartridge image",
+      "sha256": null,
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "tetris64-jp-first-line",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "cad96f27b170e9bc9848856cc06a43d539918902",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with erased EEPROM and the Expansion Pak enabled. Scripted controller on port 1, no Pak, other ports empty.",
+          "scenario": "Start a game and place six pieces. Fill the last two gaps in the second row from the bottom with the square and check the board after the clear.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The row filled by request 1,562, flashed at 1,578 and cleared by 1,600. At 1,635 the four cells above had dropped one row and the nine occupied cells in the bottom row remained in place.",
+          "limits": "One unpaced headless objective. Physical controls, audio playback, real-time speed, saving and further progress remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7715728342"
+          ]
+        },
+        {
+          "id": "tetris64-jp-first-line-native",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "cad96f27b170e9bc9848856cc06a43d539918902",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 8,
+          "setup": "Cold boot with erased EEPROM and the Expansion Pak enabled. Scripted controller on port 1, no Pak, other ports empty.",
+          "scenario": "Start a game and place six pieces. Fill the last two gaps in the second row from the bottom with the square and check the board after the clear.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Controller polls, video, audio and the final state digest agreed with reference execution across 1,635 requests. Generated code retired 988,800,002 instructions and ordinary execution retired 154,840,397. Omitting the last Left press left both gaps open.",
+          "limits": "Mixed execution on one route. Agreement between engines does not establish hardware accuracy, real-time speed or full game compatibility.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7715728342"
+          ],
+          "compared_with": "tetris64-jp-first-line"
+        }
+      ]
     }
   ]
 }
