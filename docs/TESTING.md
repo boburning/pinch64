@@ -1273,6 +1273,16 @@ Restore that state and check continuation or the exact Watch exception, EPC
 and BD. Charge the load interlock into the branch once and retain the slot's
 load interlock for its actual successor. Stop both at and inside the pair.
 
+The [fallthrough tests](../crates/pinch64-core/src/reference/native_tests/fallthrough.rs)
+exercise two short forward decisions and a direct backedge in one block.
+Check each taken exit and a later pass that leaves through the second exit.
+Watch the store in its slot and then the load immediately after it in
+separate runs. Only the first trap sets BD and uses the branch EPC. Restore
+both boundaries and compare the pending interlock, time and guest state with
+ordinary execution. Change just the suffix in I-cache and check that the
+old block cannot run. The [filter workload](../tools/bench/README.md) checks
+the count and sum on paths that alternate between exits and complete passes.
+
 The [backedge tests](../crates/pinch64-core/src/reference/native_tests/hot_backedge.rs)
 use two linked nodes. Check five passes in one generated entry, including the
 final untaken branch. Verify the accumulated sum, dirty counters, internal

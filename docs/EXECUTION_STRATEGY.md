@@ -198,6 +198,16 @@ as an ordinary slot. A deadline or stop can leave the branch and slot to
 ordinary execution. Likely and linking branches and nested control flow
 remain outside this path.
 
+A short prefix with a forward conditional can continue along the resident
+fallthrough path. Generated code tests the saved predicate after the slot
+and returns immediately on a taken edge. The core uses the final retired
+position to recover the corresponding branch, slot and elapsed interlocks.
+A refused transfer immediately after an untaken pair leaves the slot
+complete. Its exception belongs to the successor. Earlier decisions cannot
+override a later branch, even after several passes around a loop. The whole
+candidate path still has to pass the instruction, stop and deadline checks
+before entry, apart from the optional final branch and slot.
+
 A direct branch back to the start of a block can stay in generated code
 when its slot leaves no producer to interlock the next pass. COP1 slots
 always return to dispatch after a complete pass. The core bounds

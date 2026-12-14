@@ -17,6 +17,8 @@ mod cache_stream;
 mod chain;
 #[path = "native_tests/conditional.rs"]
 mod conditional;
+#[path = "native_tests/fallthrough.rs"]
+mod fallthrough;
 #[path = "native_tests/halfword_copy.rs"]
 mod halfword_copy;
 #[path = "native_tests/halfword_scan.rs"]

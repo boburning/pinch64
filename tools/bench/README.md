@@ -19,6 +19,7 @@ by a small original guest that programs the VI before its main loop, so
 |---|---|---|
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
+| `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
 | `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Native cursor increments, interlocks and revalidation across live cache lines |
@@ -144,6 +145,19 @@ from the fill.
 ```sh
 pinch64 cartridge run --fields 4 --engine native --format json \
   --until-memory 0x300000:fffe02030302feff streams.z64
+```
+
+For `filter`, exclude the first and last value of each row from the
+integers 1 through 16,384. The remaining values form 7,168 pairs that
+each sum to 16,385. Expect 14,336 values totaling 117,447,680. Check
+both words before timing without the early stop. Inspect the generated
+retirements, iterations and side exits on the native path.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000380007001c00 filter.z64
+done
 ```
 
 For `dot`, each pair contributes `1.5 × 2.5 + 2 × 2.5 = 8.75`. The
