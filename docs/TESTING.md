@@ -1901,6 +1901,12 @@ Compare the cartridge wait against stepped IR at both ends of the
 MFC0-to-SUBU interlock, across Count wrap and at an enabled Compare
 interrupt. Each iteration retires five instructions and advances Random
 five times in six cartridge clocks or five direct diagnostic clocks.
+For a self-branch with a cached flag load in its slot, compare the
+[three clock phases](../crates/pinch64-core/src/reference/active_idle_tests.rs)
+with stepped execution. Check a changed flag, the annulled slot, a watched
+load, Compare, a failed RSP tick, a pending draw and resumption from each
+phase. The `rsp-flag` [benchmark guest](../tools/bench/README.md) also
+checks wakeups while the RSP runs.
 For PI and SI busy polls, compare against stepped integer IR across
 DMA completion in an uncached load stall. Check the sampled register,
 remaining stall, interrupt EPC and the first subsequent status read.

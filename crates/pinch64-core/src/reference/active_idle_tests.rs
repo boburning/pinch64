@@ -33,13 +33,17 @@ fn setup(slot: u32, microcode: &[u32]) -> Machine {
     machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
     assert_eq!(run(&mut machine, 2).retired, 2);
     assert_eq!(machine.cpu.pc, BRANCH);
+    load_rsp(&mut machine, microcode);
+    machine
+}
+
+fn load_rsp(machine: &mut Machine, microcode: &[u32]) {
     let mut rsp = Rsp::default();
     rsp.enable_cpu_clock();
     for (index, word) in microcode.iter().copied().enumerate() {
         assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
     }
     machine.rsp = Some(rsp);
-    machine
 }
 
 fn start_rsp(machine: &mut Machine, flags: u32) {
@@ -58,6 +62,166 @@ fn variants(snapshot: &crate::Snapshot) -> [Machine; 2] {
     let mut candidate = Machine::new(BRANCH);
     candidate.restore(snapshot);
     [control, candidate]
+}
+
+fn flag_wait(branch: u32, flag: u32, microcode: &[u32]) -> Machine {
+    let program: Vec<_> = [
+        branch,
+        0x8c62_fffc, // lw v0, -4(v1)
+        0x2404_0001, // addiu a0, zero, 1
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut machine = Machine::load_kernel_test_program(BRANCH_PHYSICAL, BRANCH, &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1;
+    machine.cpu.gpr[2] = flag as i32 as i64 as u64;
+    machine.cpu.gpr[3] = 0xffff_ffff_8000_2004;
+    machine.ram[0x2000..0x2004].copy_from_slice(&flag.to_be_bytes());
+    // Fill both caches before enabling timed execution.
+    assert_eq!(run_unbatched(&mut machine, request(2)).retired, 2);
+    assert_eq!(machine.cpu.pc, BRANCH);
+    machine.cpu.time = GuestTime::from_ticks(30);
+    machine.cpu_stall = Some(Default::default());
+    if !microcode.is_empty() {
+        load_rsp(&mut machine, microcode);
+        start_rsp(&mut machine, 0);
+    }
+    machine
+}
+
+#[test]
+fn cached_flag_wait_preserves_branch_load_and_interlock_at_event_and_resume() {
+    let counter = [0x2421_0001, 0x0800_0000, 0];
+    for code in [&[][..], &counter] {
+        let machine = flag_wait(0x5040_ffff, 0, code); // beql v0, zero, .
+        // Ten complete laps end at tick 60. The next LW retires at 62
+        // but the following branch cannot issue until after tick 63.
+        for (tick, retired, pc, pending) in
+            [(61, 21, SLOT, 0), (62, 22, BRANCH, 1), (63, 22, BRANCH, 0)]
+        {
+            let [mut control, mut candidate] = variants(&machine.snapshot());
+            let at = GuestTime::from_ticks(tick);
+            let req = RunRequest {
+                event_at: Some(at),
+                ..request(100)
+            };
+            let expected = RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired,
+            };
+            assert_eq!(run_unbatched(&mut control, req), expected);
+            assert_eq!(candidate.run(req), expected);
+            assert_eq!(candidate.cpu.pc, pc);
+            assert_eq!(candidate.cpu.delay_slot.is_some(), pc == SLOT);
+            assert_eq!(candidate.cpu_stall.unwrap().pending, pending);
+            assert_eq!(candidate.state_digest(), control.state_digest());
+            assert!(candidate.stall_ticks_skipped() > 0);
+            let [mut resumed, _] = variants(&candidate.snapshot());
+            assert_eq!(
+                run(&mut resumed, 11),
+                run_unbatched(&mut control, request(11))
+            );
+            assert_eq!(resumed.state_digest(), control.state_digest());
+        }
+    }
+}
+
+#[test]
+fn cached_flag_wait_reads_the_resident_signed_word_and_stops_before_stall() {
+    let mut candidate = flag_wait(0x1402_ffff, 0x8000_0001, &[]); // bne zero, v0, .
+    // A non-coherent writer has cleared backing memory.
+    candidate.ram[0x2000..0x2004].fill(0);
+    let [mut control, _] = variants(&candidate.snapshot());
+    assert_eq!(
+        run(&mut candidate, 24),
+        run_unbatched(&mut control, request(24))
+    );
+    assert_eq!(candidate.cpu.time.ticks(), 65);
+    assert_eq!(candidate.cpu.pc, BRANCH);
+    assert_eq!(candidate.cpu.gpr[2], 0xffff_ffff_8000_0001);
+    assert_eq!(candidate.cpu_stall.unwrap().pending, 1);
+    assert_eq!(candidate.state_digest(), control.state_digest());
+    assert!(candidate.idle_ticks_skipped() > 0);
+}
+
+#[test]
+fn cached_flag_wait_leaves_a_changed_load_and_annulled_slot_for_the_cpu() {
+    let mut machine = flag_wait(0x5040_ffff, 0, &[IDLE_BRANCH, 0]);
+    machine.device_deadline = machine.next_device_deadline();
+    let data = VirtualAddress(0xffff_ffff_8000_2000);
+    // A handler wrote the flag through the cached alias.
+    machine.write_word(data, 1).unwrap();
+    assert_eq!(machine.retire_active_rsp_idle(&request(20), 0), (0, None));
+    let [mut control, mut candidate] = variants(&machine.snapshot());
+    // BEQL takes the branch, LW reads one, tick 33 interlocks.
+    // The next BEQL annuls its slot at 35 without retiring it.
+    assert_eq!(
+        run(&mut candidate, 4),
+        run_unbatched(&mut control, request(4))
+    );
+    assert_eq!(candidate.cpu.gpr[2], 1);
+    assert_eq!(candidate.cpu.gpr[4], 1);
+    assert_eq!(candidate.cpu.time.ticks(), 36); // a0 written after the annul
+    assert_eq!(candidate.state_digest(), control.state_digest());
+    // A watched load must still report its fault in the delay slot.
+    machine.cop0.as_mut().unwrap().watch_lo = 0x2002;
+    machine.write_word(data, 0).unwrap();
+    assert_eq!(machine.retire_active_rsp_idle(&request(20), 0), (0, None));
+    assert_eq!(
+        run(&mut machine, 4),
+        RunReport {
+            retired: 1,
+            exit: ExecutionExit::WatchpointDelivered {
+                address: data,
+                access: Access::Load
+            },
+        }
+    );
+    assert_eq!(machine.cop0.as_ref().unwrap().epc, BRANCH);
+}
+
+#[test]
+fn cached_flag_wait_delivers_compare_after_the_owed_load_clock() {
+    let mut machine = flag_wait(0x1040_ffff, 0, &[IDLE_BRANCH, 0]); // beq v0, zero, .
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status = 0x8001;
+    cop0.compare = 31; // tick 62, as the eleventh load retires
+    let [mut control, mut candidate] = variants(&machine.snapshot());
+    let interrupt = RunReport {
+        exit: ExecutionExit::InterruptDelivered,
+        retired: 22,
+    };
+    assert_eq!(run_unbatched(&mut control, request(100)), interrupt);
+    assert_eq!(run(&mut candidate, 100), interrupt);
+    assert_eq!(candidate.cpu.time.ticks(), 63);
+    assert_eq!(candidate.cop0.as_ref().unwrap().epc, BRANCH);
+    assert_eq!(candidate.cpu_stall.unwrap().pending, 0);
+    assert_eq!(candidate.state_digest(), control.state_digest());
+}
+
+#[test]
+fn cached_flag_wait_keeps_a_faulting_rsp_tick_on_a_cpu_stall() {
+    let mut code = [0; 8];
+    code[7] = 0xfc00_0000; // Eighth RSP issue, at tick 42.
+    let machine = flag_wait(0x5440_ffff, 1, &code); // bnel v0, zero, .
+    let [mut control, mut candidate] = variants(&machine.snapshot());
+    for retired in [8, 0] {
+        let fault = RunReport {
+            exit: ExecutionExit::RspUnsupportedInstruction {
+                pc: 28,
+                word: code[7],
+            },
+            retired,
+        };
+        assert_eq!(run_unbatched(&mut control, request(40)), fault);
+        assert_eq!(run(&mut candidate, 40), fault);
+        assert_eq!(candidate.cpu.time.ticks(), 42);
+        assert!(candidate.rsp.as_ref().unwrap().cpu_clock_tick_pending());
+        assert_eq!(candidate.state_digest(), control.state_digest());
+        let [resumed, _] = variants(&candidate.snapshot());
+        candidate = resumed;
+    }
 }
 
 #[test]
@@ -262,10 +426,7 @@ fn local_rsp_prefix_preserves_all_clock_phases_and_interlock() {
         for (ticks, expected_store) in [(store_at - 1, 0), (store_at, 14)] {
             let [mut control, mut candidate] = variants(&machine.snapshot());
             candidate.device_deadline = candidate.next_device_deadline();
-            let idle = DelaySlot {
-                branch_pc: BRANCH,
-                resume_pc: BRANCH,
-            };
+            let idle = IdleLoop::nop(BRANCH);
             assert_eq!(
                 candidate.project_idle_rsp_clocks(ticks, 0, idle),
                 (ticks, None)
@@ -366,10 +527,7 @@ fn local_rsp_prefix_leaves_the_dma_shuttle_on_its_own_tick() {
     }
     start_rsp(&mut machine, 0);
     let [_, mut projected] = variants(&machine.snapshot());
-    let idle = DelaySlot {
-        branch_pc: BRANCH,
-        resume_pc: BRANCH,
-    };
+    let idle = IdleLoop::nop(BRANCH);
     assert_eq!(projected.project_idle_rsp_clocks(10, 0, idle), (7, None));
     assert_eq!(projected.cpu.time.ticks(), 37);
     assert!(!projected.rsp.as_ref().unwrap().dma_active());
@@ -464,10 +622,7 @@ fn local_rsp_prefix_carries_a_faulting_tick_through_ordinary_retry() {
         pc: 20,
         word: UNKNOWN,
     };
-    let idle = DelaySlot {
-        branch_pc: BRANCH,
-        resume_pc: BRANCH,
-    };
+    let idle = IdleLoop::nop(BRANCH);
     assert_eq!(
         candidate.project_idle_rsp_clocks(40, 0, idle),
         (9, Some(fault))

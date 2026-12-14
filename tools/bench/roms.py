@@ -15,6 +15,8 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp.z64: the tone guest with the RSP running an endless loop of scalar,
   DMEM and vector instructions, so it runs through every CPU stall.
 - rsp-compute.z64: the same RSP work alongside the cached compute loop.
+- rsp-flag.z64: the same RSP work while the CPU waits for a cached flag
+  set by each VI interrupt. Counts observed wakes at 0x300008.
 
 All program the VI (libdragon vi_ntsc_p, 640-wide 16-bit) before
 their main loop, so `pinch64 cartridge run --fields N` counts fields.
@@ -167,7 +169,7 @@ def rsp_compute():
     return start_rsp() + compute()
 
 
-def idle():
+def idle(*, signal_vi=False):
     handler = [
         mfc0(K1, 13), andi(K1, K1, 0x8000), beq(K1, 0, 11), NOP,  # Cause.IP7 (timer)?
         mfc0(K1, 11), lui(K0, 0), ori(K0, K0, 0x4000), addu(K1, K1, K0), mtc0(K1, 11),
@@ -179,14 +181,30 @@ def idle():
     ]
     assert handler[14] == lui(K0, 0xA440)  # the beq at 2 reaches the VI case
     code = program_vi(interrupt_line=2)
+    if signal_vi:
+        code += [lui(T2, 0x8020), sw(0, 0, T2), lui(T3, 0xA030), addiu(T4, 0, 0)]
+        handler.insert(-1, sw(K1, 0, T2))  # publish the VI count before ERET
     code += [lui(T0, 0xA000)]
     for i, word in enumerate(handler):
         code += store(T0, 0x180 + 4 * i, word)
     code += [lui(T0, 0xA430)] + store(T0, 0x0C, 0x0080)  # MI_MASK: set VI
     code += [mfc0(T1, 9), addiu(T1, T1, 0x4000), mtc0(T1, 11)]  # Compare = Count + 0x4000
     code += [lui(T1, 0), ori(T1, T1, 0x8401), mtc0(T1, 12)]  # Status: IE, IM2, IM7
-    code += [beq(0, 0, -1), NOP]
+    if signal_vi:
+        loop = len(code)
+        code += [
+            lw(T1, 0, T2),
+            i_type(0x14, T1, 0, -1), lw(T1, 0, T2),  # beql t1, zero, . / lw
+            addiu(T4, T4, 1), sw(T4, 8, T3), sw(0, 0, T2),
+        ]
+        code += branch_back(code, loop)
+    else:
+        code += [beq(0, 0, -1), NOP]
     return code + [0] * 16
+
+
+def rsp_flag():
+    return start_rsp() + idle(signal_vi=True)
 
 
 def image(payload):
@@ -206,7 +224,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("product", product), ("mapped", mapped),
                         ("tone", tone), ("idle", idle), ("rsp", rsp),
-                        ("rsp-compute", rsp_compute)]:
+                        ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")

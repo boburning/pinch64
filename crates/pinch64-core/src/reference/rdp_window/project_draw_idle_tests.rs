@@ -15,13 +15,15 @@ const FRAMEBUFFER: std::ops::Range<usize> = 0x3000..0x3080;
 const SECOND_RECTANGLE: [u32; 2] = [0x3600_8004, 0x0000_4000];
 
 fn setup(start: u64, slot: u32, microcode: &[u32]) -> Machine {
-    let program: Vec<_> = [IDLE_BRANCH, slot]
-        .into_iter()
-        .flat_map(u32::to_be_bytes)
-        .collect();
+    setup_pair(start, [IDLE_BRANCH, slot], microcode)
+}
+
+fn setup_pair(start: u64, pair: [u32; 2], microcode: &[u32]) -> Machine {
+    let program: Vec<_> = pair.into_iter().flat_map(u32::to_be_bytes).collect();
     let mut machine =
         Machine::load_kernel_test_program(PhysicalAddress(0x1000), BRANCH, &program).unwrap();
     machine.cop0.as_mut().unwrap().config |= 1;
+    machine.cpu.gpr[3] = 0xffff_ffff_8000_3000;
     assert_eq!(
         machine
             .run(RunRequest {
@@ -151,7 +153,7 @@ fn projection_reserves_one_retirement_and_honors_the_original_clock_cap() {
     ];
     let machine = setup(36, 0, &vectors);
     let [mut direct, _] = pair(&machine);
-    assert_eq!(direct.project_draw_idle(7, FIRST_VI_LINE), (7, false));
+    assert_eq!(direct.project_draw_idle(7, FIRST_VI_LINE), (7, 7, false));
     expect_slot(&direct);
     for (budget, elapsed) in [(8, 7), (2000, 1024)] {
         let [copy, _] = pair(&machine);
@@ -169,13 +171,31 @@ fn projection_reserves_one_retirement_and_honors_the_original_clock_cap() {
 }
 
 #[test]
+fn cached_flag_wait_counts_only_retirements_with_a_pending_draw() {
+    // Read a resident word whose backing store is an unpublished draw
+    // target. The guard also permits this cache hit when stepping.
+    let mut machine = setup_pair(36, [0x5040_ffff, 0x8c62_0000], &[IDLE_BRANCH, 0]);
+    machine.cpu_stall = Some(Default::default());
+    // 16 retirements consume 23 clocks and leave a stall. At the clock
+    // cap 341 complete laps and a branch have retired.
+    for (budget, retired, ticks, pending) in [(17, 16, 23, 1), (2000, 683, 1024, 0)] {
+        let [copy, _] = pair(&machine);
+        let [control, projected] = advance(copy, budget, retired);
+        assert_eq!(projected.cpu.time.ticks(), 36 + ticks);
+        assert_eq!(projected.cpu_stall.unwrap().pending, pending);
+        assert_eq!(control.stall_ticks_skipped(), 0);
+        assert!(projected.stall_ticks_skipped() > 0);
+    }
+}
+
+#[test]
 fn one_projected_branch_keeps_the_previous_idle_hint() {
     // From 39 the first due RSP clock is 41. The branch at 40 is the
     // only retirement that may project before that external word.
     let mut machine = setup(39, 0, &[0x4002_5800, 0]);
     machine.idle_hint = false;
     machine.stall_accrued = 27;
-    assert_eq!(machine.project_draw_idle(7, FIRST_VI_LINE), (1, false));
+    assert_eq!(machine.project_draw_idle(7, FIRST_VI_LINE), (1, 1, false));
     expect_slot(&machine);
     assert!(!machine.idle_hint);
     assert_eq!(machine.stall_accrued, 0);

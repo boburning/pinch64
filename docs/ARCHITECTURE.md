@@ -2482,6 +2482,17 @@ lead that already covers all elapsed ticks including stalls. A load
 spanning a device event still samples on issue and owes its remaining
 stall after the event.
 
+A cached kernel BEQ, BNE, BEQL or BNEL back to itself can wait on a
+word loaded in its delay slot. Both instructions must hit, the branch
+must be taken and the aligned, unwatched KSEG0 LW must hit a resident
+RDRAM data line. The branch must read the LW destination, which cannot
+be GPR 0, and the sign-extended result must already equal that register.
+The cache supplies the value even if DMA changes backing memory.
+Two retirements and one load interlock take three cartridge clocks.
+Only retirements advance Random. A stop can leave either the branch
+slot or the interlock pending.
+Keep RSP, DMA, device and interrupt service at their ordinary clocks.
+
 An explicit Fill reads a whole instruction line even for a resident tag.
 In [Accu64 #1528](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#explicit-i-cache-fill-service),
 the lower timing band rises by 24 Count per additional Fill against

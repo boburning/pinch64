@@ -35,6 +35,7 @@ mod count_wait_tests;
 mod count_write_tests;
 #[cfg(test)]
 mod fp_tests;
+mod idle;
 #[cfg(test)]
 mod integer_fault_tests;
 #[cfg(test)]
@@ -59,6 +60,7 @@ mod status_poll_tests;
 mod store_loop;
 #[cfg(test)]
 mod sw_fetch_tests;
+use idle::IdleLoop;
 #[cfg(feature = "rdp-output-window")]
 pub use rdp_window::RdpDrawProgress;
 pub(crate) use rsp_lead::RspLead;
@@ -526,7 +528,8 @@ impl Machine {
                                     .cached_kernel_instruction(slot.resume_pc)
                                     .is_some_and(|word| word >> 26 == 0x23)
                         }
-                        0 | 12 => instruction == 0,
+                        0 => instruction == 0 || instruction >> 26 == 0x23,
+                        12 => instruction == 0,
                         // A long poll can end with a register move as well
                         // as a NOP. SPECIAL leaves no Count or FPR forwarding.
                         92..=504 => instruction >> 26 == 0,
@@ -889,8 +892,10 @@ impl Machine {
             (iterations * width, false)
         } else if leading {
             return 0;
-        } else if self.cached_idle_loop(cop0, pc) {
-            (available & !1, false)
+        } else if let Some(idle) = self.cached_idle_loop(cop0, pc) {
+            let iterations = (room / idle.period()).min(budget_left / 2);
+            stalls = iterations * (idle.period() - 2);
+            (iterations * 2, false)
         } else if let Some(until) = self.count_wait_span(cop0, request) {
             // SUBU immediately consumes MFC0. Direct diagnostics have no
             // stall clock and continue to take five ticks per iteration.
@@ -1190,23 +1195,6 @@ impl Machine {
         .then_some(4)
     }
 
-    /// Both fetches are side-effect-free hits for the current kernel mapping.
-    /// RSP DMA can change backing RDRAM without modifying the cache lines.
-    fn cached_idle_loop(&self, cop0: &Cop0, pc: VirtualAddress) -> bool {
-        if cop0.address_mode().0 != OperatingMode::Kernel || !pc.0.is_multiple_of(4) {
-            return false;
-        }
-        debug_assert!(!cop0.reverse_endian());
-        let Some(icache) = self.icache.as_ref() else {
-            return false;
-        };
-        let word = |address: VirtualAddress| {
-            let physical = Self::cached_kernel_physical(cop0, address, Access::Fetch)?;
-            icache.read(address, physical)
-        };
-        word(pc) == Some(IDLE_BRANCH) && word(VirtualAddress(pc.0.wrapping_add(4))) == Some(0)
-    }
-
     /// Retire the two idle CPU instructions without fetching or decoding them.
     /// The caller has handled owed ticks, CPU stalls and pending interrupts.
     #[inline(never)]
@@ -1228,9 +1216,9 @@ impl Machine {
         let Some(cop0) = self.cop0.as_ref() else {
             return (0, None);
         };
-        if !self.cached_idle_loop(cop0, branch) {
+        let Some(idle) = self.cached_idle_loop(cop0, branch) else {
             return (0, None);
-        }
+        };
         let now = self.cpu.time;
         let rcp_interrupt_observable = cop0.rcp_interrupt_observable();
         let mut limit = self.device_deadline.min(cop0.next_timer_tick(now));
@@ -1238,6 +1226,8 @@ impl Machine {
             limit = limit.min(at.ticks());
         }
         // The run loop handles the next device, timer or request deadline.
+        // A clock cap at the remaining budget is conservative when a load
+        // interlocks and cannot consume a stall beyond the last retirement.
         let ticks = limit
             .saturating_sub(now.ticks())
             .saturating_sub(1)
@@ -1247,10 +1237,6 @@ impl Machine {
             return (0, None);
         }
 
-        let delay_slot = DelaySlot {
-            branch_pc: branch,
-            resume_pc: branch,
-        };
         self.idle_hint = true;
         self.stall_accrued = 0;
         let mut elapsed = 0;
@@ -1259,56 +1245,50 @@ impl Machine {
             if self.rsp_lead.ahead_of(self.cpu.time) {
                 // A leading RSP already clocked these ticks: pass them as
                 // projection would. A lead can also start inside the window.
-                elapsed += self.pass_rsp_lead_idle(remaining, elapsed, delay_slot);
+                elapsed += self.pass_rsp_lead_idle(remaining, elapsed, idle);
                 if elapsed == ticks {
-                    return (elapsed, None);
+                    return (idle.retired(elapsed), None);
                 }
             } else if remaining >= 3 {
-                let (projected, exit) =
-                    self.project_idle_rsp_clocks(remaining, elapsed, delay_slot);
+                let (projected, exit) = self.project_idle_rsp_clocks(remaining, elapsed, idle);
                 elapsed += projected;
                 if exit.is_some() || elapsed == ticks {
-                    return (elapsed, exit);
+                    return (idle.retired(elapsed), exit);
                 }
             }
 
             elapsed += 1;
-            self.set_idle_branch_phase(delay_slot, elapsed);
+            let retirement = idle.set_phase(self, elapsed);
             let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
             self.cpu.time = time;
-            self.advance_tick(time, true);
+            self.advance_tick(time, retirement);
             // RSP issue can assert an IRQ or schedule an earlier DP edge,
             // even when the renderer needs no immediate publication. End
             // this window before projecting past a newly scheduled device.
             match self.advance_rsp_clock() {
-                Err(exit) => return (elapsed, Some(exit)),
+                Err(exit) => return (idle.retired(elapsed), Some(exit)),
                 Ok(true)
                     if self.device_deadline < limit
                         || self.rdp_output_pending()
                         || rcp_interrupt_observable && self.rcp_interrupt_requested() =>
                 {
-                    return (elapsed, None);
+                    return (idle.retired(elapsed), None);
                 }
                 Ok(_) => {}
             }
             if !self.rsp_or_dma_active() {
-                return (elapsed, None);
+                return (idle.retired(elapsed), None);
             }
         }
-        (elapsed, None)
+        (idle.retired(elapsed), None)
     }
 
     /// Pass idle CPU ticks that a leading RSP has already clocked, inside an
     /// already-admitted idle window, up to `limit`.
-    fn pass_rsp_lead_idle(&mut self, limit: u64, elapsed: u64, delay_slot: DelaySlot) -> u64 {
+    fn pass_rsp_lead_idle(&mut self, limit: u64, elapsed: u64, idle: IdleLoop) -> u64 {
         let now = self.cpu.time;
         let passed = (self.rsp_lead.through() - now.ticks()).min(limit);
-        self.cop0
-            .as_mut()
-            .expect("cached idle requires COP0")
-            .advance_without_timer(now, passed);
-        self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + passed);
-        self.set_idle_branch_phase(delay_slot, elapsed + passed);
+        idle.advance(self, elapsed, passed);
         passed
     }
 
@@ -1320,7 +1300,7 @@ impl Machine {
         &mut self,
         limit: u64,
         elapsed: u64,
-        delay_slot: DelaySlot,
+        idle: IdleLoop,
     ) -> (u64, Option<ExecutionExit>) {
         // A lead that started inside this window already clocked its ticks.
         if self.rsp_lead.ahead_of(self.cpu.time) {
@@ -1332,29 +1312,14 @@ impl Machine {
         let now = self.cpu.time;
         let (projected, exit) = rsp.run_local_clocks(now, limit);
         if projected != 0 {
-            // Pending draws can enter this branch/NOP window straight
+            // Pending draws can enter this window straight
             // after a COP1 producer, without retiring an idle hint first.
             if let Some(stall) = self.cpu_stall.as_mut() {
                 stall.cop1_result = None;
             }
-            self.cop0
-                .as_mut()
-                .expect("cached idle requires COP0")
-                .advance_without_timer(now, projected);
-            self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + projected);
-            self.set_idle_branch_phase(delay_slot, elapsed + projected);
+            idle.advance(self, elapsed, projected);
         }
         (projected, exit)
-    }
-
-    fn set_idle_branch_phase(&mut self, delay_slot: DelaySlot, elapsed: u64) {
-        let in_slot = elapsed % 2 == 1;
-        self.cpu.pc = if in_slot {
-            VirtualAddress(delay_slot.branch_pc.0.wrapping_add(4))
-        } else {
-            delay_slot.resume_pc
-        };
-        self.cpu.delay_slot = in_slot.then_some(delay_slot);
     }
 
     /// Resolve a cached address in kernel mode without guest side effects.

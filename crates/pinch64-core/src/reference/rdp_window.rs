@@ -76,11 +76,11 @@ impl Machine {
             if PROJECT_IDLE && !std::mem::take(&mut ordinary_next) && self.cpu.delay_slot.is_none()
             {
                 let limit = (WINDOW_TICKS - elapsed).min(instruction_budget - retired - 1);
-                let (projected, fault) =
+                let (projected, issued, fault) =
                     self.project_draw_idle(limit, line.min(self.device_deadline));
                 if projected != 0 {
                     elapsed += projected;
-                    retired += projected;
+                    retired += issued;
                     if fault {
                         // The guarded loop leaves the failing SP clock owed. Host
                         // publication still occurs before ordinary execution retries it.
@@ -143,7 +143,7 @@ impl Machine {
     }
 
     #[inline(never)]
-    fn project_draw_idle(&mut self, limit: u64, deadline: u64) -> (u64, bool) {
+    fn project_draw_idle(&mut self, limit: u64, deadline: u64) -> (u64, u64, bool) {
         if limit < 3
             || self.devices.is_some()
             || self
@@ -152,10 +152,10 @@ impl Machine {
                 .is_some_and(|stall| stall.pending != 0)
             || !self.rsp.as_ref().is_some_and(Rsp::local_clock_ready)
         {
-            return (0, false);
+            return (0, 0, false);
         }
         let Some(cop0) = self.cop0.as_ref() else {
-            return (0, false);
+            return (0, 0, false);
         };
         let limit = limit.min(
             deadline
@@ -168,27 +168,21 @@ impl Machine {
             || !branch.is_kseg0()
             || cop0.tlb_shut_down()
             || cop0.interrupt_ready(self.rcp_interrupt_requested())
-            || !self.cached_idle_loop(cop0, branch)
         {
-            return (0, false);
+            return (0, 0, false);
         }
 
-        // The exact branch and NOP leave mapping, cache and renderer inputs
-        // untouched. The local SP clock path cannot begin DMA or use the DPC.
-        let slot = crate::DelaySlot {
-            branch_pc: branch,
-            resume_pc: branch,
+        // Resident CPU lines are independent of the pending renderer
+        // write set. The local SP path cannot start DMA or use the DPC.
+        let Some(idle) = self.cached_idle_loop(cop0, branch) else {
+            return (0, 0, false);
         };
-        let (projected, fault) = self.project_idle_rsp_clocks(limit, 0, slot);
-        if projected != 0 {
-            self.stall_accrued = 0;
-            // One retirement is only the branch. The NOP delay slot sets the
-            // hint on an ordinary tick, and later iterations keep it set.
-            if projected >= 2 {
-                self.idle_hint = true;
-            }
+        let (projected, fault) = self.project_idle_rsp_clocks(limit, 0, idle);
+        // Only a completed delay slot sets the hint.
+        if projected >= 2 {
+            self.idle_hint = true;
         }
-        (projected, fault.is_some())
+        (projected, idle.retired(projected), fault.is_some())
     }
 
     fn can_step_with_draw_pending(&self) -> bool {
