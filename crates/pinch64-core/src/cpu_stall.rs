@@ -16,27 +16,59 @@ pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 /// probes, even for read-only Random. Count has its own divider timing.
 pub(crate) const COP0_WRITE: u32 = 2 - 1;
 
-/// One extra clock for a dependent integer ALU op after MFC0/DMFC0 or
-/// a cached integer load. NEC 4.6.5 places it beyond a D-cache miss.
+/// One extra clock for an immediate GPR dependency after MFC0/DMFC0
+/// or a cached integer load. NEC 4.6.5 places it beyond a D-cache miss.
 pub(crate) const READ_INTERLOCK: u32 = 1;
 
-/// Compare the encoded rs and rt fields, even for an immediate operation
-/// that writes rt. Only integer arithmetic, logic and shifts are covered.
-pub(crate) fn integer_alu_matches(word: u32, register: usize) -> bool {
-    let rs = ((word >> 21) & 31) as usize;
-    let rt = ((word >> 16) & 31) as usize;
-    if register == 0 || (rs != register && rt != register) {
-        return false;
-    }
-    match word >> 26 {
-        0 => match word & 63 {
-            0 | 2 | 3 => rs == 0,
-            4 | 6 | 7 | 0x20..=0x27 | 0x2a..=0x2f => word & 0x7c0 == 0,
-            _ => crate::integer_ir::DoublewordShift::decode(word).is_some(),
-        },
-        8..=14 | 0x18 | 0x19 => true,
-        0x0f => rs == 0, // LUI
-        _ => false,
+pub(crate) enum GprRead {
+    Load,
+    Cop0,
+}
+
+impl GprRead {
+    /// nemu64-test's CPURegisterDependency probes compare instruction
+    /// fields even when they select an operation or a destination.
+    pub(crate) fn interlocks(self, word: u32, register: usize) -> bool {
+        let rs = ((word >> 21) & 31) as usize;
+        let rt = ((word >> 16) & 31) as usize;
+        if register == 0 || (rs != register && rt != register) {
+            return false;
+        }
+        // Only the integer ALU family is qualified after COP0 reads.
+        // Extending the load rule to MFC0 Count followed by BEQ moves
+        // the polling loop out of phase in Compare (signalling 2).
+        let load = matches!(self, Self::Load);
+        match word >> 26 {
+            0 => match word & 63 {
+                0 | 2 | 3 => rs == 0,
+                4 | 6 | 7 | 0x20..=0x27 | 0x2a..=0x2f => word & 0x7c0 == 0,
+                8 => load && word & 0x001f_ffc0 == 0, // JR
+                9 => load && word & 0x001f_07c0 == 0, // JALR
+                0x10..=0x13 | 0x18..=0x1f => {
+                    load && crate::integer_ir::HiLoOperation::decode(word).is_some()
+                }
+                0x30..=0x34 | 0x36 => load, // register trap
+                _ => crate::integer_ir::DoublewordShift::decode(word).is_some(),
+            },
+            8..=14 | 0x18 | 0x19 => true,
+            0x0f => rs == 0, // LUI
+            _ if !load => false,
+            // REGIMM. Of the link branches only BGEZAL accepts RA as rs.
+            1 => match rt {
+                0..=3 | 8..=12 | 14 | 0x11 => true,
+                0x10 | 0x12 | 0x13 => rs != 31,
+                _ => false,
+            },
+            4 | 5 | 0x14 | 0x15 => true,    // BEQ, BNE and likely forms
+            6 | 7 | 0x16 | 0x17 => rt == 0, // BLEZ, BGTZ and likely forms
+            0x10 => crate::cop0::Cop0Move::decode(word).is_some(),
+            // Integer loads and stores, including merges and LL/SC.
+            0x1a | 0x1b | 0x20..=0x2e | 0x30 | 0x34 | 0x37 | 0x38 | 0x3c | 0x3f => true,
+            // COP1 compares only the GPR field.
+            0x11 => rt == register && crate::cop1::Cop1Transfer::decode(word).is_some(),
+            0x31 | 0x35 | 0x39 | 0x3d => rs == register,
+            _ => false,
+        }
     }
 }
 

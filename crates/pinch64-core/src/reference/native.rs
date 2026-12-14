@@ -98,7 +98,7 @@ impl LoadTiming {
     fn for_path(words: &[u32], cop0: &super::Cop0) -> Self {
         let mut timing = Self::default();
         for &word in words {
-            if timing.trailing != 0 && cpu_stall::integer_alu_matches(word, timing.trailing) {
+            if timing.trailing != 0 && cpu_stall::GprRead::Load.interlocks(word, timing.trailing) {
                 timing.internal += cpu_stall::READ_INTERLOCK;
             }
             timing.trailing = match IntegerOp::lower(word, Some(cop0)) {
@@ -320,7 +320,7 @@ impl Machine {
             .expect("at least one iteration fits");
         let across = if timed
             && region.loads.trailing != 0
-            && cpu_stall::integer_alu_matches(words[0], region.loads.trailing)
+            && cpu_stall::GprRead::Load.interlocks(words[0], region.loads.trailing)
         {
             u64::from(cpu_stall::READ_INTERLOCK)
         } else {
@@ -578,7 +578,7 @@ impl Machine {
             }
             if self
                 .cached_kernel_instruction(self.cpu.pc)
-                .is_some_and(|word| cpu_stall::integer_alu_matches(word, trailing))
+                .is_some_and(|word| cpu_stall::GprRead::Load.interlocks(word, trailing))
             {
                 self.cpu_stall.as_mut().expect("timed").pending = cpu_stall::READ_INTERLOCK;
             }

@@ -1960,8 +1960,9 @@ fn native_leaf_allows_only_complete_divisions_before_an_event() {
     let mut reference = copy(&machine);
     let mut ir = copy(&machine);
     let mut native = NativeCpu::default();
-    // Two laps at 13 retirements including one 37-clock DIV each, then
-    // seven retirements through DIV and 13 more clocks of its interlock.
+    // Each lap takes 51 clocks (13 retirements, LW to BEQ and LW to DIV
+    // delays, 36 more for DIV). Seven retirements and both load delays
+    // in lap three leave seven clocks for the last DIV's interlock.
     let at = GuestTime::from_ticks(start + 118);
     let request = RunRequest {
         event_at: Some(at),
@@ -1974,7 +1975,7 @@ fn native_leaf_allows_only_complete_divisions_before_an_event() {
     assert_eq!(machine.run_native(request, &mut native), expected);
     assert_eq!(native.stats().retired, 13);
     assert_eq!(machine.cpu.pc, LEAF_TRAP);
-    assert_eq!(machine.cpu_stall.unwrap().pending, 23);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 29);
     assert_eq!(machine.hi_lo.hi, (-2i64) as u64);
     assert_eq!(machine.hi_lo.lo, (-4i64) as u64);
     assert_eq!(reference.run(request), expected);
@@ -1984,7 +1985,7 @@ fn native_leaf_allows_only_complete_divisions_before_an_event() {
 
     let mut restored = copy(&machine);
     assert_eq!(restored.run(budget(1)).retired, 1);
-    assert_eq!(restored.cpu.time.ticks(), start + 142);
+    assert_eq!(restored.cpu.time.ticks(), start + 148);
     assert_eq!(restored.cpu_stall.unwrap().pending, 0);
     assert_eq!(reference.run(budget(1)).retired, 1);
     assert_eq!(restored.state_digest(), reference.state_digest());
@@ -1992,13 +1993,13 @@ fn native_leaf_allows_only_complete_divisions_before_an_event() {
 
 #[test]
 fn native_leaf_trap_guard_resumes_before_teq_with_division_committed() {
-    check_leaf_trap(boot_read_only_leaf(), 7);
-    // ADDIU t5, t2, 1 consumes the dividend. Its load delay elapsed
-    // before DIV, even when TEQ exits a partial iteration.
-    check_leaf_trap(boot_dividing_leaf(0x254d_0001), 8);
-    // Replace the early branch with DIV t2, t2. Its interlock has already
-    // elapsed on a side exit that still owes the final DIV's 36 ticks.
-    check_leaf_trap(boot_dividing_leaf(0x014a_001a), 43);
+    // Seven retirements, plus LW to DIV and (except for the independent
+    // ADDIU) a delay on the first load. DIV t2, t2 costs 36 more before
+    // the final DIV, whose own 36 clocks are still pending.
+    check_leaf_trap(boot_read_only_leaf(), 9);
+    check_leaf_trap(boot_dividing_leaf(0x240d_0001), 8); // addiu t5, zero, 1
+    check_leaf_trap(boot_dividing_leaf(0x254d_0001), 9); // addiu t5, t2, 1
+    check_leaf_trap(boot_dividing_leaf(0x014a_001a), 45);
 }
 
 fn check_leaf_trap(mut machine: Machine, elapsed: u64) {
@@ -2126,7 +2127,7 @@ fn native_leaf_cache_miss_and_taken_early_branch_leave_exact_guest_state() {
     assert_eq!(cpu.pc, target);
     assert_eq!(cpu.delay_slot, None);
     assert_eq!(cpu.register(12), Some(35)); // call slot and early branch slot
-    assert_eq!(cpu.time.ticks(), reference.cpu.time.ticks() + 5);
+    assert_eq!(cpu.time.ticks(), reference.cpu.time.ticks() + 6); // LW to taken BEQ
     assert_eq!(machine.cpu_stall.unwrap().pending, 0);
     assert_eq!(native.stats().iterations, 0);
     assert_eq!(native.stats().side_exits, 1);
@@ -2142,6 +2143,15 @@ fn native_leaf_cache_miss_and_taken_early_branch_leave_exact_guest_state() {
         }
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+fn replace_loop_line(machine: &mut Machine, words: [u32; 8]) {
+    let bytes = words.map(u32::to_be_bytes);
+    machine.icache.as_mut().unwrap().fill(
+        LOOP_PC,
+        PhysicalAddress(0x420),
+        bytes.as_flattened().try_into().unwrap(),
+    );
 }
 
 #[test]
@@ -2173,12 +2183,7 @@ fn native_slot_load_tracks_the_live_successor_on_both_exits() {
             0,
             0,
         ];
-        let bytes: Vec<_> = line.into_iter().flat_map(u32::to_be_bytes).collect();
-        machine.icache.as_mut().unwrap().fill(
-            LOOP_PC,
-            PhysicalAddress(0x420),
-            bytes.try_into().unwrap(),
-        );
+        replace_loop_line(&mut machine, line);
         let start = machine.cpu.time.ticks();
         let mut reference = copy(&machine);
         let request = budget(retired);
@@ -2208,12 +2213,7 @@ fn native_slot_load_uses_the_forward_exit_instead_of_fallthrough() {
         0x256a_0001, // exit: addiu t2, t3, 1
         0,
     ];
-    let bytes: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
-    machine.icache.as_mut().unwrap().fill(
-        LOOP_PC,
-        PhysicalAddress(0x420),
-        bytes.try_into().unwrap(),
-    );
+    replace_loop_line(&mut machine, words);
     let edge = DelaySlot {
         branch_pc: VirtualAddress(LOOP_PC.0 + 12),
         resume_pc: LOOP_PC,
@@ -2228,6 +2228,84 @@ fn native_slot_load_uses_the_forward_exit_instead_of_fallthrough() {
     assert_eq!(reference.run(budget(2)).retired, 2);
     assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 24));
     assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_cached_load_consumers_budget_both_store_and_branch_delays() {
+    let mut machine = boot_loop();
+    let words = [
+        0x8d0b_0000u32, // lw t3, 0(t0)
+        0xad0b_0004,    // sw t3, 4(t0)
+        0x8d0c_0004,    // lw t4, 4(t0)
+        0x1580_fffc,    // bne t4, zero, loop
+        0x2529_ffff,    // addiu t1, t1, -1
+        0,
+        0,
+        0,
+    ];
+    replace_loop_line(&mut machine, words);
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 12),
+        resume_pc: LOOP_PC,
+    };
+    let mut native = NativeCpu::default();
+    let start = machine.cpu.time.ticks();
+    let mut reference = copy(&machine);
+    // Seven clocks per lap. Twelve available clocks can cover only
+    // one lap, then the two loads and store with their delays.
+    let at = GuestTime::from_ticks(start + 12);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(30)
+    };
+    assert_eq!(
+        machine.try_native_loop(&request, 0, edge, &mut native),
+        Some(5)
+    );
+    assert_eq!(machine.cpu.time.ticks(), start + 7);
+    assert_eq!(native.stats().reads, 2);
+    assert_eq!(native.stats().writes, 1);
+    assert_eq!(machine.run_native(request, &mut native).retired, 3);
+    assert_eq!(reference.run(request).retired, 8);
+    assert_eq!(machine.cpu.pc, edge.branch_pc);
+    assert_eq!(machine.cpu.gpr[12], 0x7fff_fffb);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_cached_load_consumers_leave_only_the_annul_pending() {
+    let mut machine = boot_loop();
+    replace_loop_line(
+        &mut machine,
+        [
+            0x2529_ffff, // addiu t1, t1, -1
+            0x8d0b_0000, // lw t3, 0(t0)
+            0x5160_fffd, // beql t3, zero, loop
+            0x254a_0001, // addiu t2, t2, 1 (annulled)
+            0,
+            0,
+            0,
+            0,
+        ],
+    );
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+    let mut native = NativeCpu::default();
+    let start = machine.cpu.time.ticks();
+    let mut reference = copy(&machine);
+    assert_eq!(
+        machine.try_native_loop(&budget(10), 0, edge, &mut native),
+        Some(3)
+    );
+    assert_eq!(native.stats().side_exits, 1);
+    assert_eq!(native.stats().reads, 1);
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 16));
+    assert_eq!(machine.cpu.time.ticks(), start + 4);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(reference.run(budget(3)).retired, 3);
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
