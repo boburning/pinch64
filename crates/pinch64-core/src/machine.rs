@@ -280,12 +280,6 @@ impl Machine {
         self.rsp_blocks.set_enabled(enabled);
     }
 
-    /// Host counters for compiled RSP blocks, kept across restores.
-    #[cfg(feature = "native-rsp")]
-    pub fn native_rsp_stats(&self) -> crate::NativeRspStats {
-        self.rsp_blocks.stats()
-    }
-
     /// The CPU's explicit fields at the current instruction boundary.
     pub fn observe_cpu(&self) -> CpuObservation {
         self.cpu

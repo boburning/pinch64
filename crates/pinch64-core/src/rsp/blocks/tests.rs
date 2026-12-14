@@ -185,9 +185,15 @@ fn compare(seed: u64, blocks: &mut Blocks) {
         if !raw.local_clock_ready() {
             break;
         }
-        let limit = random.below(60);
+        // Mostly short windows that cut blocks; sometimes long ones that
+        // fit the longest blocks.
+        let limit = if random.below(8) == 0 {
+            random.below(240)
+        } else {
+            random.below(60)
+        };
         let time = GuestTime::from_ticks(now);
-        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::default());
+        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut disabled());
         let result = candidate.run_local_clocks(time, limit, blocks);
         assert_eq!(result, expected, "seed {seed}, window {window}");
         assert_eq!(
@@ -210,6 +216,12 @@ fn compare(seed: u64, blocks: &mut Blocks) {
 fn enabled() -> Blocks {
     let mut blocks = Blocks::default();
     blocks.set_enabled(true);
+    blocks
+}
+
+fn disabled() -> Blocks {
+    let mut blocks = Blocks::default();
+    blocks.set_enabled(false);
     blocks
 }
 
@@ -269,7 +281,7 @@ fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
     for limit in [8, 9] {
         let mut raw = raw.clone();
         let mut candidate = candidate.clone();
-        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::default());
+        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut disabled());
         assert_eq!(
             candidate.run_local_clocks(time, limit, &mut blocks),
             expected
@@ -277,7 +289,7 @@ fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
         assert_eq!(digest(&candidate), digest(&raw));
     }
     assert_eq!(blocks.stats().runs, 1);
-    let expected = raw.run_local_clocks_mode::<false>(time, 20, &mut Blocks::default());
+    let expected = raw.run_local_clocks_mode::<false>(time, 20, &mut disabled());
     assert_eq!(candidate.run_local_clocks(time, 20, &mut blocks), expected);
     assert_eq!(digest(&candidate), digest(&raw));
     assert_eq!(candidate.pc, 28);
@@ -300,11 +312,11 @@ fn the_cache_discards_every_block_at_its_bound() {
     }
     let mut builds = 0;
     while blocks.stats().flushes == 0 {
-        // A different word at PC 4 each time makes a new entry at PC 0.
+        // A different stop word at PC 4 each time makes a new entry at PC 0.
         builds += 1;
-        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), builds));
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), UNKNOWN | builds));
         rsp.pc = 0;
-        rsp.try_block(&mut blocks, 0);
+        assert_eq!(rsp.try_block(&mut blocks, 2), None);
     }
     assert_eq!(builds as usize, MAX_ENTRIES + 1);
     assert_eq!(blocks.count, 1);

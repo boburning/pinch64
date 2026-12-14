@@ -124,9 +124,9 @@ enables it with `PINCH64_NATIVE_RSP=1`.
   and its delay slot. It stops before any other word, and the interpreter runs
   that word. Prepared straight-line regions covered only about 4.5% of SM64
   local RSP clocks ([#32](https://github.com/boburning/pinch64/issues/32#issuecomment-7626879641)),
-  so coverage must grow through control flow and vector work. The first slice
-  covers scalar ALU work, DMEM loads and stores, branches and jumps. The next
-  slice adds vector compute and vector loads and stores.
+  so coverage must grow through control flow and vector work. Blocks now
+  cover scalar ALU work, DMEM loads and stores, branches and jumps; #32 tracks
+  vector coverage.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
   where the CPU and devices cannot observe the RSP. At build time the block
   runs the scalar pipeline model over its words from its entry pipeline. This
@@ -135,7 +135,8 @@ enables it with `PINCH64_NATIVE_RSP=1`.
   interpreter clocks the words one at a time.
 - **Code lifetime.** The cache keys a block by entry PC, entry pipeline and
   the IMEM words it covers, so microcode swaps keep the blocks of each
-  program. A block runs only while IMEM still holds its words. Past a fixed
+  program. Pipeline variants share code, compiled the first time a block
+  fits in a window. A block runs only while IMEM still holds its words. Past a fixed
   bound the cache drops all code. Generated code borrows the register file and
   DMEM for one synchronous call.
 - **Evidence.** A differential test runs generated scalar microcode through

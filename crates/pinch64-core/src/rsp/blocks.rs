@@ -18,26 +18,31 @@
 use super::Rsp;
 use crate::rsp_pipeline::Pipeline;
 use pinch64_native::rsp::{Alu, CompiledBlock, Condition, Operand, Operation, Width};
+use std::rc::Rc;
 
-/// Words in the longest block. A longer run continues in the next block.
+/// Words a block may hold before it ends at the next word. A branch or
+/// jump found at this bound still takes its delay slot along.
 const MAX_WORDS: usize = 48;
 /// Shorter runs stay in the interpreter, where a call would cost more.
+/// Every block takes at least this many clocks.
 const MIN_WORDS: usize = 2;
-/// Discard every block past this many to bound host memory.
+/// Discard every entry and all code past this many entries, to bound host
+/// memory.
 const MAX_ENTRIES: usize = 4096;
 
 /// Host counters, not guest state.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct NativeRspStats {
-    /// Blocks run and RSP clocks they covered.
-    pub runs: u64,
-    pub clocks: u64,
-    /// Blocks built, including entries that only record a refusal.
-    pub builds: u64,
-    pub compiled: u64,
-    pub code_bytes: u64,
+pub(crate) struct Stats {
+    /// Block runs.
+    pub(crate) runs: u64,
+    /// RSP clocks those runs covered.
+    pub(crate) clocks: u64,
+    /// Entries built, including those that only record a refusal.
+    pub(crate) builds: u64,
+    /// Code compiled. Pipeline variants of a block share its code.
+    pub(crate) compiled: u64,
     /// Times the cache was discarded at its size bound.
-    pub flushes: u64,
+    pub(crate) flushes: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -52,8 +57,11 @@ enum Exit {
     Register,
 }
 
-struct Compiled {
-    code: CompiledBlock,
+/// A block's timing from one entry pipeline. Code is compiled the first
+/// time the block fits in a window.
+struct Timed {
+    /// Leading entry words the code covers.
+    covered: usize,
     /// RSP clocks from entry through the last issue, the same on both paths.
     clocks: u64,
     exit: Exit,
@@ -61,22 +69,44 @@ struct Compiled {
     sequential_pc: u16,
     /// Exit pipelines when the branch is not taken and when it is.
     pipelines: [Pipeline; 2],
+    code: Option<Rc<CompiledBlock>>,
 }
 
 struct Entry {
     pipeline: Pipeline,
+    /// The covered words, then any words that stopped the block.
     words: Box<[u32]>,
     /// `None` records that no block is worth running here.
-    block: Option<Compiled>,
+    block: Option<Timed>,
 }
 
-/// Blocks by entry PC, then by entry pipeline and IMEM words.
-#[derive(Default)]
+/// Code for the covered words at one PC, shared by every entry pipeline.
+struct Code {
+    words: Box<[u32]>,
+    code: Rc<CompiledBlock>,
+}
+
+/// Entries and code by entry PC.
 pub(crate) struct Blocks {
     enabled: bool,
     entries: Vec<Vec<Entry>>,
+    code: Vec<Vec<Code>>,
     count: usize,
-    stats: NativeRspStats,
+    stats: Stats,
+}
+
+impl Default for Blocks {
+    /// Disabled, except in unit tests: with the feature, every machine test
+    /// that clocks a local window also runs blocks.
+    fn default() -> Self {
+        Self {
+            enabled: cfg!(test),
+            entries: Vec::new(),
+            code: Vec::new(),
+            count: 0,
+            stats: Stats::default(),
+        }
+    }
 }
 
 impl Blocks {
@@ -90,13 +120,50 @@ impl Blocks {
         }
     }
 
-    pub(crate) fn stats(&self) -> NativeRspStats {
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> Stats {
         self.stats
     }
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.code.clear();
         self.count = 0;
+    }
+
+    fn reserve(&mut self) {
+        if self.count >= MAX_ENTRIES {
+            self.clear();
+            self.stats.flushes += 1;
+        }
+        if self.entries.is_empty() {
+            let slots = usize::from(Rsp::PC_MASK >> 2) + 1;
+            self.entries.resize_with(slots, Vec::new);
+            self.code.resize_with(slots, Vec::new);
+        }
+        self.count += 1;
+    }
+
+    /// The shared code for `words` at PC slot `index`, compiled on first use.
+    fn code(&mut self, index: usize, pc: u16, words: &[u32]) -> Option<Rc<CompiledBlock>> {
+        if let Some(code) = self.code[index].iter().find(|code| *code.words == *words) {
+            return Some(Rc::clone(&code.code));
+        }
+        let mut operations = Vec::new();
+        let mut word_pc = pc;
+        for &word in words {
+            let control = decode(word, word_pc, &mut operations);
+            debug_assert!(!matches!(control, Word::Stop));
+            word_pc = sequential(word_pc);
+        }
+        let code = Rc::new(CompiledBlock::compile(&operations).ok()?);
+        self.stats.compiled += 1;
+        self.count += 1;
+        self.code[index].push(Code {
+            words: words.into(),
+            code: Rc::clone(&code),
+        });
+        Some(code)
     }
 }
 
@@ -277,17 +344,16 @@ fn issue(pipeline: &mut Pipeline, word: u32, taken_slot: bool) -> u64 {
     }
 }
 
-fn build(rsp: &Rsp, pipeline: &Pipeline, stats: &mut NativeRspStats) -> Entry {
-    stats.builds += 1;
-    let mut operations = Vec::new();
+fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
     let mut words = Vec::new();
     let mut pc = rsp.pc;
     let mut exit = Exit::Sequential;
-    // The last word is a stop word, checked but not compiled.
-    let mut stopped = false;
+    // Trailing words that stopped the block, kept so that a later program
+    // that compiles further gets its own entry.
+    let mut stop_words = 0;
+    let mut operations = Vec::new();
     while words.len() < MAX_WORDS {
         let word = rsp.memory.instruction(pc);
-        let before = operations.len();
         match decode(word, pc, &mut operations) {
             Word::Plain => {
                 words.push(word);
@@ -296,60 +362,53 @@ fn build(rsp: &Rsp, pipeline: &Pipeline, stats: &mut NativeRspStats) -> Entry {
             Word::Control(control) => {
                 let slot_pc = sequential(pc);
                 let slot = rsp.memory.instruction(slot_pc);
+                words.extend([word, slot]);
                 if matches!(decode(slot, slot_pc, &mut operations), Word::Plain) {
-                    words.extend([word, slot]);
                     pc = sequential(slot_pc);
                     exit = control;
                 } else {
-                    // Leave the branch, its unsupported slot, and the
+                    // Leave the branch, its uncovered slot, and the
                     // interpreter's refusal of a branch in a slot alone.
-                    operations.truncate(before);
-                    words.push(word);
-                    stopped = true;
+                    stop_words = 2;
                 }
                 break;
             }
             Word::Stop => {
-                // Keep the stop word so a later program that compiles further
-                // gets its own entry.
                 words.push(word);
-                stopped = true;
+                stop_words = 1;
                 break;
             }
         }
     }
-    let compiled_words = words.len() - usize::from(stopped);
-    let block = (compiled_words >= MIN_WORDS)
-        .then(|| {
-            let code = CompiledBlock::compile(&operations).ok()?;
-            stats.compiled += 1;
-            stats.code_bytes += code.code_bytes() as u64;
-            let mut exit_pipeline = pipeline.clone();
-            let mut clocks = 0;
-            let last = compiled_words - 1;
-            let has_slot = !matches!(exit, Exit::Sequential);
-            let body = if has_slot { last } else { compiled_words };
-            for &word in &words[..body] {
-                clocks += issue(&mut exit_pipeline, word, false);
-            }
-            let mut pipelines = [exit_pipeline.clone(), exit_pipeline];
-            if has_slot {
-                let [not_taken, taken] = &mut pipelines;
-                let slot_clocks = issue(not_taken, words[last], false);
-                // A taken slot differs only in the idle clock after it.
-                let taken_clocks = issue(taken, words[last], true);
-                debug_assert_eq!(slot_clocks, taken_clocks);
-                clocks += slot_clocks;
-            }
-            Some(Compiled {
-                code,
-                clocks,
-                exit,
-                sequential_pc: pc,
-                pipelines,
-            })
+    let covered = words.len() - stop_words;
+    let block = if covered < MIN_WORDS {
+        None
+    } else {
+        let mut exit_pipeline = pipeline.clone();
+        let mut clocks = 0;
+        let has_slot = !matches!(exit, Exit::Sequential);
+        let body = covered - usize::from(has_slot);
+        for &word in &words[..body] {
+            clocks += issue(&mut exit_pipeline, word, false);
+        }
+        let mut pipelines = [exit_pipeline.clone(), exit_pipeline];
+        if has_slot {
+            let [not_taken, taken] = &mut pipelines;
+            let slot_clocks = issue(not_taken, words[body], false);
+            // A taken slot differs only in the idle clock after it.
+            let taken_clocks = issue(taken, words[body], true);
+            debug_assert_eq!(slot_clocks, taken_clocks);
+            clocks += slot_clocks;
+        }
+        Some(Timed {
+            covered,
+            clocks,
+            exit,
+            sequential_pc: pc,
+            pipelines,
+            code: None,
         })
-        .flatten();
+    };
     Entry {
         pipeline: pipeline.clone(),
         words: words.into_boxed_slice(),
@@ -373,40 +432,50 @@ impl Rsp {
     pub(super) fn try_block(&mut self, blocks: &mut Blocks, available: u64) -> Option<u64> {
         debug_assert!(self.resume_pc.is_none() && !self.taken_slot);
         debug_assert!(may_start(self.memory.instruction(self.pc)));
-        if !blocks.enabled {
+        if !blocks.enabled || available < MIN_WORDS as u64 {
             return None;
         }
         let index = usize::from(self.pc >> 2);
-        if blocks.entries.is_empty() {
-            blocks
-                .entries
-                .resize_with(usize::from(Self::PC_MASK >> 2) + 1, Vec::new);
-        }
-        let found = blocks.entries[index]
-            .iter()
-            .position(|entry| entry.pipeline == self.pipeline && self.holds(&entry.words));
+        let found = blocks.entries.get(index).and_then(|entries| {
+            entries
+                .iter()
+                .position(|entry| entry.pipeline == self.pipeline && self.holds(&entry.words))
+        });
         let position = match found {
             Some(position) => position,
             None => {
-                if blocks.count >= MAX_ENTRIES {
-                    blocks.clear();
-                    blocks
-                        .entries
-                        .resize_with(usize::from(Self::PC_MASK >> 2) + 1, Vec::new);
-                    blocks.stats.flushes += 1;
-                }
-                let entry = build(self, &self.pipeline, &mut blocks.stats);
-                blocks.count += 1;
-                blocks.entries[index].push(entry);
+                blocks.reserve();
+                blocks.stats.builds += 1;
+                blocks.entries[index].push(build(self, &self.pipeline));
                 blocks.entries[index].len() - 1
             }
         };
-        let block = blocks.entries[index][position].block.as_ref()?;
+        let entry = &blocks.entries[index][position];
+        let block = entry.block.as_ref()?;
         if block.clocks > available {
             return None;
         }
-        let dmem = self.memory.dmem_mut();
-        let outcome = block.code.run(&mut self.registers, dmem);
+        let code = match &block.code {
+            Some(code) => Rc::clone(code),
+            None => {
+                let words = entry.words[..block.covered].to_vec();
+                let code = blocks.code(index, self.pc, &words);
+                let block = blocks.entries[index][position].block.as_mut()?;
+                match code {
+                    Some(code) => {
+                        block.code = Some(Rc::clone(&code));
+                        code
+                    }
+                    None => {
+                        // Leave an uncompilable block to the interpreter.
+                        blocks.entries[index][position].block = None;
+                        return None;
+                    }
+                }
+            }
+        };
+        let block = blocks.entries[index][position].block.as_ref()?;
+        let outcome = code.run(&mut self.registers, self.memory.dmem_mut());
         let taken = match block.exit {
             Exit::Sequential => false,
             Exit::Branch(_) => outcome.taken,

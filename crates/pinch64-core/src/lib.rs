@@ -77,5 +77,3 @@ pub use sc64::{Sc64AttachError, SdCardImage, SdCardImageError};
 
 #[cfg(feature = "native-cpu")]
 pub use reference::native::{NativeCpu, NativeCpuStats};
-#[cfg(feature = "native-rsp")]
-pub use rsp::NativeRspStats;

@@ -136,7 +136,7 @@ impl CompiledBlock {
         let mut read = |register: u8| -> Result<(), String> {
             *reads
                 .get_mut(usize::from(register))
-                .ok_or("invalid input register")? = register != 0;
+                .ok_or("invalid input register")? |= register != 0;
             Ok(())
         };
         for operation in operations {
