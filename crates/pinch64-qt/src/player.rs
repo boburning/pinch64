@@ -135,6 +135,8 @@ pub(crate) enum Problem {
     UnreadableCardBinding,
     BufferedEepromUnavailable,
     GameCardUnavailable,
+    MissingSaveWithHistory,
+    MissingCardWithHistory,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -456,6 +456,116 @@ fn previous_cartridge_import_checks_game_digest_and_contents_before_cold_boot() 
 }
 
 #[test]
+fn missing_cartridge_save_with_history_requires_explicit_recovery() {
+    let scratch = scratch("cartridge-history-only");
+    let game = scratch.0.join("game.z64");
+    let profile = scratch.0.join("profile");
+    fs::write(&game, cartridge_bytes(0x10)).unwrap();
+    let image = open_image(&game);
+    let path = SavePaths::cartridge(&profile, &image).data;
+    let history = path.with_added_extension("previous");
+    fs::create_dir_all(&history).unwrap();
+    let expected = [0x51; 512];
+    let source = history.join(pinch64_host::previous_save_name(&expected));
+    fs::write(&source, expected).unwrap();
+
+    let open = || boot(&game, &profile, LaunchHardware::default(), NO_PAKS);
+    assert!(matches!(open(), Err(Problem::MissingSaveWithHistory)));
+    assert!(!path.exists());
+    assert_eq!(fs::read(&source).unwrap(), expected);
+
+    recover_cartridge(&profile, &game, &image, &source).unwrap();
+    let (session, _progress) = open().unwrap();
+    assert_eq!(session.save(), Some(expected.as_slice()));
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    assert_eq!(fs::read(&source).unwrap(), expected);
+}
+
+#[test]
+fn missing_numbered_card_with_history_refuses_open_and_paused_insertion() {
+    let scratch = scratch("numbered-card-history-only");
+    let game = scratch.0.join("game.z64");
+    let profile = scratch.0.join("profile");
+    fs::write(&game, cartridge_bytes(0)).unwrap();
+    let path = SavePaths::pak(&profile, 0).data;
+    let history = path.with_added_extension("previous");
+    fs::create_dir_all(&history).unwrap();
+    let expected = pinch64_host::new_controller_pak(42);
+    let source = history.join(pinch64_host::previous_save_name(expected.as_slice()));
+    fs::write(&source, expected.as_slice()).unwrap();
+
+    let open = |paks| boot(&game, &profile, LaunchHardware::default(), paks);
+    assert!(matches!(
+        open(FIRST_PAK),
+        Err(Problem::MissingCardWithHistory)
+    ));
+    assert!(!path.exists());
+    assert_eq!(fs::read(&source).unwrap(), expected.as_slice());
+
+    let (mut session, mut progress) = open(NO_PAKS).unwrap();
+    let before = session.machine().state_digest();
+    assert_eq!(
+        progress.change_pak(&mut session, 1, PakChoice::Controller, 0),
+        PakResult::Unreadable
+    );
+    assert_eq!(session.machine().state_digest(), before);
+    assert_eq!(progress.cards(), [0; PORTS]);
+    assert!(!path.exists());
+    assert_eq!(fs::read(&source).unwrap(), expected.as_slice());
+
+    let other = scratch.0.join("another.mpk");
+    fs::write(&other, [0x42; CONTROLLER_PAK_BYTES]).unwrap();
+    assert_eq!(create_card(&profile, 43), Ok(2));
+    assert_eq!(import_card(&profile, &other), Ok(3));
+    assert!(!path.exists());
+    #[cfg(unix)]
+    let selected = {
+        let alias = scratch.0.join("profile-alias");
+        std::os::unix::fs::symlink(&profile, &alias).unwrap();
+        alias.join(source.strip_prefix(&profile).unwrap())
+    };
+    #[cfg(not(unix))]
+    let selected = source.clone();
+    assert_eq!(import_card(&profile, &selected), Ok(1));
+    assert_eq!(
+        progress.change_pak(&mut session, 1, PakChoice::Controller, 0),
+        PakResult::Inserted
+    );
+    assert_eq!(session.extra_controller_pak(1), Some(expected.as_ref()));
+    assert_eq!(fs::read(&path).unwrap(), expected.as_slice());
+    assert_eq!(fs::read(&source).unwrap(), expected.as_slice());
+}
+
+#[test]
+fn another_profiles_retained_card_cannot_claim_a_missing_cards_slot() {
+    let scratch = scratch("separate-card-history");
+    let profile = scratch.0.join("Straße");
+    let other = scratch.0.join("STRASSE");
+    fs::create_dir(&profile).unwrap();
+    if let Err(error) = fs::create_dir(&other) {
+        // The volume may not support these as distinct directories.
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        return;
+    }
+    let retain = |root: &Path, byte: u8| {
+        let history = SavePaths::pak(root, 0)
+            .data
+            .with_added_extension("previous");
+        fs::create_dir_all(&history).unwrap();
+        let bytes = [byte; CONTROLLER_PAK_BYTES];
+        let source = history.join(pinch64_host::previous_save_name(&bytes));
+        fs::write(&source, bytes).unwrap();
+        source
+    };
+    let own = retain(&profile, 1);
+    let foreign = retain(&other, 2);
+    assert_eq!(import_card(&profile, &foreign), Ok(2));
+    assert!(!SavePaths::pak(&profile, 0).data.exists());
+    assert_eq!(fs::read(own).unwrap(), [1; CONTROLLER_PAK_BYTES]);
+    assert_eq!(fs::read(foreign).unwrap(), [2; CONTROLLER_PAK_BYTES]);
+}
+
+#[test]
 fn crowded_history_does_not_accumulate_every_save_in_a_session() {
     let scratch = scratch("crowded-history");
     let paths = SavePaths::pak(&scratch.0, 0);

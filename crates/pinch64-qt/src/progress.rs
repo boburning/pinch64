@@ -174,6 +174,16 @@ pub(crate) fn create_card(profile: &Path, serial: u64) -> Result<u8, ImportError
     install_card(profile, None, bytes.as_slice())
 }
 
+// A lock can outlive a failed first open. A recovery directory, even
+// an unreadable one, means we cannot assume this is a fresh slot.
+fn has_history(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path.with_added_extension("previous")) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 // Publish only into an unused, locked slot. Even a zero-length file
 // belongs to the player and must never be treated as available.
 fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u8, ImportError> {
@@ -211,6 +221,23 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
             Err(_) => return Err(ImportError::Storage),
         };
+        // Creating an unrelated card here would let the next game rotate
+        // away the missing card's history. Allow explicit recovery from
+        // this slot's own digest-checked file (validated by check_card).
+        if has_history(&paths.data).map_err(|_| ImportError::Storage)?
+            && !source.and_then(Path::parent).is_some_and(|folder| {
+                let history = paths.data.with_added_extension("previous");
+                // Require positive identity. A conservative collision check
+                // can fold distinct Windows directory names together.
+                fs::symlink_metadata(&history).is_ok_and(|m| m.is_dir())
+                    && matches!(
+                        (fs::canonicalize(folder), fs::canonicalize(&history)),
+                        (Ok(selected), Ok(own)) if selected == own
+                    )
+            })
+        {
+            continue;
+        }
         #[cfg(unix)]
         sync_media_directory_entry(&paths.data).map_err(|_| ImportError::Storage)?;
         match create_owned_state(&paths.data, bytes) {
@@ -407,8 +434,12 @@ impl Progress {
         let mut cartridge = save_paths
             .zip(capacity)
             .map(|(paths, capacity)| {
-                let file = SaveFile::open_media(paths, capacity)
-                    .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
+                let file = SaveFile::open_media(
+                    paths,
+                    capacity,
+                    Problem::MissingSaveWithHistory,
+                    |error| open_problem(error, Problem::ReadSave, Problem::GameInUse),
+                )?;
                 if file
                     .committed
                     .as_ref()
@@ -456,10 +487,7 @@ impl Progress {
                     game_card = Some(identity);
                     (GAME_CARD_INDEX, file)
                 } else {
-                    (
-                        assigned[port].unwrap_or(port),
-                        SaveFile::open_card(paths).map_err(controller_pak_open_problem)?,
-                    )
+                    (assigned[port].unwrap_or(port), SaveFile::open_card(paths)?)
                 };
                 let bytes = match file.committed.clone() {
                     Some(bytes) => bytes.try_into().map_err(|_| Problem::ReadControllerPak)?,
@@ -675,7 +703,7 @@ impl Progress {
                 }
                 let mut file = match SaveFile::open_card(paths[port].take().unwrap()) {
                     Ok(file) => file,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    Err(Problem::ControllerPakInUse) => {
                         return PakResult::Locked;
                     }
                     Err(_) => return PakResult::Unreadable,
@@ -972,14 +1000,28 @@ fn sync_media_directory_entry(path: &Path) -> io::Result<()> {
 }
 
 impl SaveFile {
-    fn open_card(paths: SavePaths) -> io::Result<Self> {
-        Self::open_media(paths, CONTROLLER_PAK_BYTES)
+    fn open_card(paths: SavePaths) -> Result<Self, Problem> {
+        Self::open_media(
+            paths,
+            CONTROLLER_PAK_BYTES,
+            Problem::MissingCardWithHistory,
+            controller_pak_open_problem,
+        )
     }
 
-    fn open_media(paths: SavePaths, capacity: usize) -> io::Result<Self> {
-        let mut file = Self::open(paths, capacity)?;
+    fn open_media(
+        paths: SavePaths,
+        capacity: usize,
+        missing: Problem,
+        storage_error: fn(io::Error) -> Problem,
+    ) -> Result<Self, Problem> {
+        let mut file = Self::open(paths, capacity).map_err(storage_error)?;
         if let Some(bytes) = &file.committed {
             file.history = SaveHistory::for_mounted_media(&file.path, bytes);
+        } else if has_history(&file.path).map_err(storage_error)? {
+            // Starting blank would let subsequent replacements prune the
+            // only recovery copy. Never guess which generation to mount.
+            return Err(missing);
         }
         Ok(file)
     }
