@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::player::{PakChoice, PakResult, Problem};
 
+pub(crate) use game_card::game_card_title;
 mod game_card;
 mod receipt;
 

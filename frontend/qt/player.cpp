@@ -568,6 +568,7 @@ bool PlayerModel::recoverCard(const QUrl &source)
     if (path.isEmpty() || !pinch_player_recover_card(m_player.get(), borrowed(m_profile.toUtf8()),
                                                    borrowed(path.toUtf8())))
         return false;
+    m_restoredCardName.clear();
     m_cardRecovery = true;
     m_recoverySourcePath = QDir::toNativeSeparators(path);
     request(true);
@@ -618,7 +619,15 @@ QString PlayerModel::recoveryCardName() const
         return {};
     const auto stem = QFileInfo(fileName).completeBaseName();
     const auto numbered = QStringLiteral("controller-");
-    return stem.startsWith(numbered) ? tr("Card %1").arg(stem.sliced(numbered.size())) : tr("Game card");
+    if (stem.startsWith(numbered))
+        return tr("Card %1").arg(stem.sliced(numbered.size()));
+    if (m_cardRecovery && (pending() == ConfirmingRecovery || m_view.recovery == Imported)) {
+        const auto title = pinch_game_card_title(borrowed(fileName.toUtf8()));
+        if (title.size)
+            return tr("Game card for %1").arg(QString::fromUtf8(
+                reinterpret_cast<const char *>(title.data), qsizetype(title.size)));
+    }
+    return tr("Game card");
 }
 
 QString PlayerModel::recoveryDestinationPath() const
@@ -636,7 +645,7 @@ QString PlayerModel::cardRecoveryFeedback() const
 {
     switch (m_view.recovery) {
     case Imported:
-        return tr("Previous Controller Pak restored. Reopen a game that uses this card to continue.");
+        return tr("Previous Controller Pak restored. Reopen a game that uses this card to continue.\n%1").arg(m_restoredCardName);
     case InvalidCopy:
         return tr("Choose a .mpk with its matching complete.sha256 in a Pinch64-copy- folder or a .raw in this profile’s .mpk.previous folder. "
                   "A game card also needs its original game binding.");
@@ -1270,8 +1279,12 @@ void PlayerModel::poll(bool serviceIo)
     });
     const bool quit = m_view.quitRequested;
     const bool recoverySourceCleared = !selectingSave() && !m_recoverySourcePath.isEmpty();
-    if (recoverySourceCleared)
+    if (recoverySourceCleared) {
+        // Keep only the display label for the completed card restore.
+        if (m_cardRecovery && m_view.recovery == Imported)
+            m_restoredCardName = recoveryCardName();
         m_recoverySourcePath.clear();
+    }
     if (phase() == Home && pending() == None) {
         // SDL retains its signal handlers and controller assignments after
         // Return. Pump at low frequency until the next game request.
@@ -1305,6 +1318,7 @@ void PlayerModel::poll(bool serviceIo)
     if (m_view.movingGamepadSticks != old.movingGamepadSticks)
         emit gamepadActivityChanged();
     if (recoverySourceCleared || m_view.recovery != old.recovery
+        || (m_cardRecovery && m_view.pending != old.pending)
         || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || std::memcmp(m_view.saveDigest, old.saveDigest, sizeof m_view.saveDigest) != 0
         || m_view.bufferedEeprom != old.bufferedEeprom

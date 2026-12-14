@@ -276,6 +276,7 @@ private:
     QString m_brand;
     QString m_gameName;
     QString m_recoverySourcePath;
+    QString m_restoredCardName;
     bool m_cardRecovery = false;
     QStringList m_archiveGames;
     QTimer m_poll;

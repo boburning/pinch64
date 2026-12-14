@@ -757,7 +757,11 @@ to its original slot even if the active card is missing.
   filename identifies the slot, so check that this profile uses that
   slot for the card you want to replace.
 
-Review the card and both paths. **Cancel** leaves the card untouched.
+Review the card and both paths. For a verified dedicated card, the player
+shows the game and release when it recognizes the exact image digest
+(currently Free64Doom v0.23). Other dedicated cards show **Game card**.
+A numbered card can hold several games and is identified by slot.
+**Cancel** leaves the card untouched.
 **Restore whole card** replaces every game’s data on the card. A numbered
 card is restored byte for byte, even if the selected copy is damaged.
 For a dedicated game card, both versions must match the existing owner
