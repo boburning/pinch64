@@ -344,8 +344,13 @@ impl Rsp {
         dram: &mut [u8],
         hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: crate::ri::RdramMap,
+        observer: Option<&mut crate::ai_activity::AiObserver>,
     ) {
-        self.dma.advance(&mut self.memory, dram, hidden, layout);
+        if let Some(offset) = self.dma.advance(&mut self.memory, dram, hidden, layout)
+            && let Some(observer) = observer
+        {
+            observer.sp_write(offset, dram);
+        }
     }
 
     pub(crate) fn enable_cpu_clock(&mut self) {

@@ -154,19 +154,18 @@ impl SpDma {
         self.active.is_some()
     }
 
+    /// Return the backing offset only for an actual eight-byte write to RDRAM.
     pub(crate) fn advance(
         &mut self,
         memory: &mut SpLocalMemory,
         dram: &mut [u8],
         hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: crate::ri::RdramMap,
-    ) {
-        let Some(active) = &mut self.active else {
-            return;
-        };
+    ) -> Option<usize> {
+        let active = self.active.as_mut()?;
         active.ticks_to_beat -= 1;
         if active.ticks_to_beat != 0 {
-            return;
+            return None;
         }
         active.ticks_to_beat = BEAT_TICKS;
         let sp = memory.dma_beat(self.current.sp);
@@ -174,10 +173,12 @@ impl SpDma {
             crate::PhysicalAddress(self.current.dram),
             BEAT_BYTES as usize,
         );
+        let mut written = None;
         match (active.direction, range) {
             (Direction::ToSp, Some(range)) => layout.copy_read(dram, range, sp),
             (Direction::ToSp, None) => sp.fill(0),
             (Direction::ToRdram, Some(range)) => {
+                written = Some(range.start);
                 dram[range.clone()].copy_from_slice(sp);
                 crate::hidden_rdram::transfer(hidden, dram, range);
             }
@@ -198,6 +199,7 @@ impl SpDma {
                 self.start(request);
             }
         }
+        written
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {

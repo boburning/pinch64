@@ -523,6 +523,118 @@ fn check_ai_pi(original: [[i16; 2]; 2], replacement: [[i16; 2]; 2]) {
 }
 
 #[test]
+fn ai_activity_pairs_only_the_latest_sp_write_with_each_submission() {
+    const BUFFER: u32 = 0x200;
+    const SIGNAL: u32 = 0x1234;
+    let mut words = vec![
+        0x3c08_a450u32, // t0 = AI registers
+        0x3c09_a404,    // t1 = SP registers
+        0x3c0a_a400,    // t2 = DMEM
+        0x3c0b_a000,    // t3 = uncached RDRAM
+        0x340c_0000 | SIGNAL,
+        0xad4c_0000, // first DMA source: signal, zero, zero, zero
+        0xad4c_0018, // second DMA source: zero, zero, signal, signal
+        0xad4c_001c,
+        0xad20_0000, // SP_MEM_ADDR = 0
+        0x340d_0000 | BUFFER,
+        0xad2d_0004, // SP_DRAM_ADDR
+        0x340e_000f,
+        0xad2e_000c, // SP_WR_LEN starts two beats from DMEM to RDRAM
+        0,
+        0,
+        0,
+    ];
+    let first_dma = words.len() as u64;
+    words.extend([
+        0x340f_0010,
+        0xad2f_0000, // SP_MEM_ADDR = 0x10
+        0xad2d_0004, // same RDRAM destination
+        0xad2e_000c, // replace both beats
+        0x340f_0003,
+        0xad0f_0010, // AI_DACRATE
+        0xad0d_0000, // AI_DRAM_ADDR
+    ]);
+    let second_dma = words.len() as u64;
+    words.extend([
+        0xad6c_0000 | (BUFFER + 4), // overwrite a silent SP frame with signal
+        0xad60_0000 | (BUFFER + 8), // overwrite a nonzero SP frame with silence
+        0x340e_0010,                // length in bytes
+    ]);
+    let before_submit = words.len() as u64;
+    words.extend([
+        0xad0e_0004, // first gated AI_LEN
+        0xad0d_0000, // same AI_DRAM_ADDR
+        0xad0e_0004, // second accepted AI_LEN
+        0x340f_0001,
+        0xad0f_0008, // AI_CONTROL starts the sample clock
+    ]);
+    let enabled = words.len() as u64;
+    // Eight frames at four NTSC video clocks each take 62 CPU ticks.
+    let last_sample = enabled + 62;
+    words.resize(last_sample as usize, 0);
+    let mut rom = vec![0; 0x1000];
+    rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+    rom.extend(words.into_iter().flat_map(u32::to_be_bytes));
+
+    for restore_before_submit in [false, true] {
+        let cart = CartridgeImage::from_bytes(rom.clone()).unwrap();
+        let mut machine = Machine::load_cartridge_test_program(cart, ENTRY).unwrap();
+        machine.enable_ai_activity();
+        tick(&mut machine, first_dma);
+        assert_eq!(machine.observe_word(PhysicalAddress(BUFFER)), Some(SIGNAL));
+        tick(&mut machine, second_dma);
+        assert_eq!(machine.observe_word(PhysicalAddress(BUFFER)), Some(0));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(BUFFER + 12)),
+            Some(SIGNAL)
+        );
+        // Draining counters before AI_LEN leaves the latest SP observations live.
+        assert_eq!(machine.take_ai_activity(), Some(AiActivity::default()));
+        tick(&mut machine, before_submit);
+        if restore_before_submit {
+            machine.restore(&machine.snapshot());
+        }
+
+        tick(&mut machine, before_submit + 1);
+        let paired = u64::from(!restore_before_submit);
+        assert_eq!(
+            machine.take_ai_activity(),
+            Some(AiActivity {
+                sp_silent_to_silent: paired,
+                sp_nonzero_to_silent: paired,
+                sp_silent_to_nonzero: paired,
+                sp_nonzero_to_nonzero: paired,
+                submitted_buffers: 1,
+                submitted_frames: 4,
+                ..Default::default()
+            })
+        );
+        tick(&mut machine, enabled);
+        assert_eq!(
+            machine.take_ai_activity(),
+            Some(AiActivity {
+                submitted_buffers: 1,
+                submitted_frames: 4,
+                ..Default::default()
+            })
+        );
+        tick(&mut machine, last_sample);
+        assert_eq!(
+            machine.audio_samples().unwrap().samples,
+            [[0, 0], [0, SIGNAL as i16]].repeat(4)
+        );
+        assert_eq!(
+            machine.take_ai_activity(),
+            Some(AiActivity {
+                silent_to_silent: 4,
+                nonzero_to_nonzero: 4,
+                ..Default::default()
+            })
+        );
+    }
+}
+
+#[test]
 fn ai_pi_and_sp_dma_share_the_same_buffer_on_one_retirement() {
     const BUFFER: u32 = 0x200;
     const ROM_SOURCE: usize = 0x1800;

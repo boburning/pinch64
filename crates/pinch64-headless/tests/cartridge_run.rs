@@ -622,8 +622,14 @@ fn a_rate_change_within_a_request_keeps_both_rates_audio() {
             // Both unchanged buffers play in one request. Each starts with one
             // silent frame followed by 63 nonzero frames. The other request
             // has no submissions or playback.
+            // The compatibility boot writes zeros through SP DMA before
+            // the payload arrives. Only the first submission pairs with it.
             let plays = u64::from(request["index"] == field["index"]);
             let expected = serde_json::json!({
+                "sp_silent_to_silent": plays,
+                "sp_silent_to_nonzero": 63 * plays,
+                "sp_nonzero_to_silent": 0,
+                "sp_nonzero_to_nonzero": 0,
                 "submitted_buffers": 2 * plays,
                 "submitted_frames": 128 * plays,
                 "silent_to_nonzero": 0,
