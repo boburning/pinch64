@@ -1397,8 +1397,8 @@ impl crate::Machine {
     /// guest runs, until a guest access could observe or change what they
     /// touch, a field starts or the host asks ([`Self::publish_rdp_output`]).
     /// Guest behavior is the same either way; only how often the host renders
-    /// changes. A native CPU request uses ordinary execution while output
-    /// remains deferred.
+    /// changes. Generated CPU regions can run during deferral if they
+    /// require no transfer to or from backing memory.
     pub fn set_rdp_deferral(&mut self, enabled: bool) {
         self.rdp_deferral = enabled;
     }

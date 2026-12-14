@@ -1,0 +1,38 @@
+{
+  "conflict_probe": false,
+  "error": "cold launch did not advance the fixture SRAM counter exactly once",
+  "events": [
+    {
+      "audio_batches": 0,
+      "audio_short_pulls": 0,
+      "center_rgba": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "copied_frame_bytes": 0,
+      "delivered_frames": 0,
+      "elapsed_ms": 13,
+      "fields": 0,
+      "fixture_sram_counter": 0,
+      "guest_device_type": 0,
+      "guest_driver_version": 0,
+      "guest_vendor_id": 0,
+      "held_key_bits": 0,
+      "input_focused": true,
+      "operation": "semantic_open",
+      "pending": 0,
+      "phase": 0,
+      "problem": 0,
+      "worker_requests": 0,
+      "worker_work_ns": 0
+    }
+  ],
+  "format": 1,
+  "headless": true,
+  "probe": "Pinch64 Slint CPU-frame qualification",
+  "result": "failed",
+  "scope": "software UI; actual production Rust worker and paraLLEl-RDP; synthetic UI/semantic input; no physical display or audio endpoint claim",
+  "slint": "1.19.1"
+}

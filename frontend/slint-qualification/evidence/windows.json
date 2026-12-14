@@ -1,0 +1,489 @@
+{
+  "qpulseA": {
+    "window_ms": 520,
+    "gpu": {
+      "0_engtype_3D": 1.027,
+      "2_engtype_Compute 0": 0.479
+    },
+    "cores": 0.1344,
+    "rss": 337.1,
+    "peak": 337.8,
+    "duration": 10.0,
+    "n": 150,
+    "colors": [
+      12536,
+      248
+    ],
+    "interval": [
+      66.69,
+      72.49,
+      72.98,
+      73.1
+    ],
+    "sample": [
+      6.01,
+      7.03,
+      7.3,
+      7.59
+    ],
+    "input": [],
+    "host_pct": 19.1
+  },
+  "qinputA": {
+    "window_ms": 521,
+    "gpu": {
+      "0_engtype_3D": 1.041,
+      "2_engtype_Compute 0": 0.316
+    },
+    "cores": 0.0995,
+    "rss": 337.4,
+    "peak": 338.0,
+    "duration": 2.828,
+    "n": 0,
+    "colors": [],
+    "interval": [],
+    "sample": [],
+    "input": [
+      19.28,
+      19.7,
+      19.7,
+      23.62
+    ],
+    "host_pct": 16.4
+  },
+  "qpulseB": {
+    "window_ms": 494,
+    "gpu": {
+      "0_engtype_3D": 1.034,
+      "2_engtype_Compute 0": 0.46
+    },
+    "cores": 0.1437,
+    "rss": 337.7,
+    "peak": 338.4,
+    "duration": 10.002,
+    "n": 150,
+    "colors": [
+      248,
+      12536
+    ],
+    "interval": [
+      66.67,
+      72.76,
+      72.88,
+      73.44
+    ],
+    "sample": [
+      6.05,
+      6.99,
+      11.48,
+      12.22
+    ],
+    "input": [],
+    "host_pct": 37.0
+  },
+  "qinputB": {
+    "window_ms": 508,
+    "gpu": {
+      "0_engtype_3D": 1.048,
+      "2_engtype_Compute 0": 0.311
+    },
+    "cores": 0.1491,
+    "rss": 337.7,
+    "peak": 338.3,
+    "duration": 2.829,
+    "n": 0,
+    "colors": [],
+    "interval": [],
+    "sample": [],
+    "input": [
+      18.9,
+      20.18,
+      20.18,
+      23.98
+    ],
+    "host_pct": 39.6
+  },
+  "qpulseC": {
+    "window_ms": 542,
+    "gpu": {
+      "0_engtype_3D": 1.037,
+      "2_engtype_Compute 0": 0.464
+    },
+    "cores": 0.1359,
+    "rss": 337.2,
+    "peak": 337.9,
+    "duration": 10.002,
+    "n": 150,
+    "colors": [
+      248,
+      12536
+    ],
+    "interval": [
+      66.65,
+      72.73,
+      72.98,
+      73.36
+    ],
+    "sample": [
+      6.03,
+      6.86,
+      7.15,
+      11.86
+    ],
+    "input": [],
+    "host_pct": 27.4
+  },
+  "qinputC": {
+    "window_ms": 590,
+    "gpu": {
+      "0_engtype_3D": 1.035,
+      "2_engtype_Compute 0": 0.324
+    },
+    "cores": 0.1776,
+    "rss": 337.2,
+    "peak": 337.8,
+    "duration": 2.815,
+    "n": 0,
+    "colors": [],
+    "interval": [],
+    "sample": [],
+    "input": [
+      17.98,
+      19.64,
+      19.64,
+      19.88
+    ],
+    "host_pct": 40.5
+  },
+  "qpulse1": {
+    "window_ms": 516,
+    "gpu": {
+      "0_engtype_3D": 1.02,
+      "2_engtype_Compute 0": 0.467
+    },
+    "cores": 0.1265,
+    "rss": 335.6,
+    "peak": 336.2,
+    "duration": 10.004,
+    "n": 150,
+    "colors": [
+      12536,
+      248
+    ],
+    "interval": [
+      66.68,
+      72.52,
+      73.01,
+      73.24
+    ],
+    "sample": [
+      6.03,
+      6.75,
+      6.9,
+      10.84
+    ],
+    "input": [],
+    "host_pct": 23.4
+  },
+  "qinput1": {
+    "window_ms": 499,
+    "gpu": {
+      "0_engtype_3D": 1.017,
+      "2_engtype_Compute 0": 0.315
+    },
+    "cores": 0.1163,
+    "rss": 338.8,
+    "peak": 339.4,
+    "duration": 2.821,
+    "n": 0,
+    "colors": [],
+    "interval": [],
+    "sample": [],
+    "input": [
+      19.1,
+      19.61,
+      19.61,
+      23.65
+    ],
+    "host_pct": 17.2
+  },
+  "spulse1": {
+    "window_ms": 349,
+    "gpu": null,
+    "cores": 0.1546,
+    "rss": 268.7,
+    "peak": 269.4,
+    "duration": 10.003,
+    "n": 151,
+    "colors": [
+      12536,
+      248
+    ],
+    "interval": [
+      66.66,
+      67.6,
+      73.02,
+      73.35
+    ],
+    "sample": [
+      6.01,
+      6.91,
+      7.16,
+      12.44
+    ],
+    "input": [],
+    "host_pct": 20.2
+  },
+  "spulse2": {
+    "window_ms": 466,
+    "gpu": {
+      "0_engtype_3D": 1.12,
+      "2_engtype_Compute 0": 0.469
+    },
+    "cores": 0.164,
+    "rss": 267.5,
+    "peak": 268.2,
+    "duration": 10.001,
+    "n": 150,
+    "colors": [
+      248,
+      12536
+    ],
+    "interval": [
+      66.69,
+      72.05,
+      73.03,
+      73.42
+    ],
+    "sample": [
+      6.08,
+      6.9,
+      11.45,
+      12.74
+    ],
+    "input": [],
+    "host_pct": 53.1
+  },
+  "sinput2": {
+    "window_ms": 436,
+    "gpu": {
+      "0_engtype_3D": 1.11,
+      "2_engtype_Compute 0": 0.313
+    },
+    "cores": 0.1332,
+    "rss": 267.5,
+    "peak": 268.2,
+    "duration": 2.815,
+    "n": 0,
+    "colors": [],
+    "interval": [],
+    "sample": [],
+    "input": [
+      17.79,
+      19.52,
+      19.52,
+      19.58
+    ],
+    "host_pct": 49.3
+  },
+  "qpulse2": {
+    "window_ms": 580,
+    "gpu": {
+      "0_engtype_3D": 1.004,
+      "2_engtype_Compute 0": 0.47
+    },
+    "cores": 0.1421,
+    "rss": 335.4,
+    "peak": 336.0,
+    "duration": 10.003,
+    "n": 151,
+    "colors": [
+      248,
+      12536
+    ],
+    "interval": [
+      66.67,
+      72.75,
+      73.23,
+      78.73
+    ],
+    "sample": [
+      6.04,
+      6.77,
+      7.12,
+      11.65
+    ],
+    "input": [],
+    "host_pct": 46.4
+  },
+  "qinput2": {
+    "window_ms": 609,
+    "gpu": {
+      "0_engtype_3D": 1.008,
+      "2_engtype_Compute 0": 0.313
+    },
+    "cores": 0.094,
+    "rss": 336.6,
+    "peak": 337.3,
+    "duration": 2.827,
+    "n": 0,
+    "colors": [],
+    "interval": [],
+    "sample": [],
+    "input": [
+      19.18,
+      19.83,
+      19.83,
+      23.64
+    ],
+    "host_pct": 37.0
+  },
+  "qpulse3": {
+    "window_ms": 549,
+    "gpu": {
+      "0_engtype_3D": 1.015,
+      "2_engtype_Compute 0": 0.46
+    },
+    "cores": 0.1109,
+    "rss": 336.7,
+    "peak": 337.3,
+    "duration": 10.001,
+    "n": 150,
+    "colors": [
+      248,
+      12536
+    ],
+    "interval": [
+      66.67,
+      72.74,
+      73.15,
+      74.63
+    ],
+    "sample": [
+      6.01,
+      6.71,
+      6.9,
+      11.63
+    ],
+    "input": [],
+    "host_pct": 23.0
+  },
+  "qinput3": {
+    "window_ms": 505,
+    "gpu": {
+      "0_engtype_3D": 1.027,
+      "2_engtype_Compute 0": 0.311
+    },
+    "cores": 0.1557,
+    "rss": 337.9,
+    "peak": 338.5,
+    "duration": 2.809,
+    "n": 0,
+    "colors": [],
+    "interval": [],
+    "sample": [],
+    "input": [
+      19.34,
+      19.7,
+      19.7,
+      19.73
+    ],
+    "host_pct": 14.5
+  },
+  "spulse3": {
+    "window_ms": 323,
+    "gpu": {
+      "0_engtype_3D": 1.084,
+      "2_engtype_Compute 0": 0.46
+    },
+    "cores": 0.1078,
+    "rss": 269.3,
+    "peak": 269.9,
+    "duration": 10.003,
+    "n": 150,
+    "colors": [
+      248,
+      12536
+    ],
+    "interval": [
+      66.67,
+      67.21,
+      72.79,
+      72.88
+    ],
+    "sample": [
+      6.0,
+      6.54,
+      6.71,
+      7.03
+    ],
+    "input": [],
+    "host_pct": 7.2
+  },
+  "sinput3": {
+    "window_ms": 305,
+    "gpu": {
+      "0_engtype_3D": 1.098,
+      "2_engtype_Compute 0": 0.312
+    },
+    "cores": 0.1554,
+    "rss": 267.0,
+    "peak": 267.6,
+    "duration": 2.815,
+    "n": 0,
+    "colors": [],
+    "interval": [],
+    "sample": [],
+    "input": [
+      17.16,
+      19.68,
+      19.68,
+      19.74
+    ],
+    "host_pct": 11.0
+  },
+  "qinput4": {
+    "window_ms": 499,
+    "gpu": {
+      "0_engtype_3D": 0.974,
+      "2_engtype_Compute 0": 0.309
+    },
+    "cores": 0.0997,
+    "rss": 335.3,
+    "peak": 336.5,
+    "duration": 3.136,
+    "n": 0,
+    "colors": [],
+    "interval": [],
+    "sample": [],
+    "input": [
+      19.01,
+      20.18,
+      20.18,
+      333.79
+    ],
+    "host_pct": 17.9
+  },
+  "sinput4": {
+    "window_ms": 343,
+    "gpu": {
+      "0_engtype_3D": 1.116,
+      "2_engtype_Compute 0": 0.315
+    },
+    "cores": 0.1499,
+    "rss": 268.8,
+    "peak": 269.5,
+    "duration": 2.815,
+    "n": 0,
+    "colors": [],
+    "interval": [],
+    "sample": [],
+    "input": [
+      16.66,
+      19.38,
+      19.38,
+      19.6
+    ],
+    "host_pct": 15.7
+  }
+}

@@ -3936,23 +3936,10 @@ fn generated_timer_callback_restores_inside_a_partially_completed_iteration() {
     assert_eq!(resumed.observe_word(RESULT), Some(72));
 }
 
-#[test]
-fn native_fill_waits_for_deferred_rdp_output_before_writing_the_color_page() {
-    use crate::{RdpOutput, RdpWrite};
-
+fn deferred_draw(program: &[u32]) -> Machine {
+    use crate::RdpOutput;
     const START: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
-    const FILL: VirtualAddress = VirtualAddress(START.0 + 8);
     const COLOR: usize = 0x10_0000;
-    const VALUE: u64 = 0x1122_3344_5566_7788;
-    let program = [
-        0xad0a_0000u32, // sw t2, DPC_START(t0)
-        0xad0b_0004,    // sw t3, DPC_END(t0)
-        0xfdac_0000,    // fill: sd t4, 0(t5)
-        0x25ce_ffff,    // addiu t6, t6, -1
-        0x15c0_fffd,    // bnez t6, fill
-        0x25ad_0008,    // addiu t5, t5, 8
-        0,
-    ];
     let commands = [
         0x3f10_000fu32,
         COLOR as u32, // 16-bit color, width 16
@@ -3975,10 +3962,8 @@ fn native_fill_waits_for_deferred_rdp_output_before_writing_the_color_page() {
     machine.cpu.gpr[8] = 0xffff_ffff_a410_0000;
     machine.cpu.gpr[10] = 0x2000;
     machine.cpu.gpr[11] = 0x2000 + 4 * commands.len() as u64;
-    machine.cpu.gpr[12] = VALUE;
-    machine.cpu.gpr[13] = 0xffff_ffff_a00f_fff8;
     machine.cpu.gpr[14] = 6;
-    for (address, words) in [(0x1000, program.as_slice()), (0x2000, commands.as_slice())] {
+    for (address, words) in [(0x1000, program), (0x2000, commands.as_slice())] {
         for (bytes, word) in machine.ram[address..]
             .as_chunks_mut::<4>()
             .0
@@ -3990,6 +3975,88 @@ fn native_fill_waits_for_deferred_rdp_output_before_writing_the_color_page() {
     }
     assert!(machine.set_rdp_output(RdpOutput::Host));
     machine.set_rdp_deferral(true);
+    machine
+}
+
+#[test]
+fn deferred_draw_allows_resident_updates_but_stops_before_backing_access() {
+    use crate::RdpWrite;
+
+    const COLOR: usize = 0x10_0000;
+    let program = [
+        0x8d89_0000, // lw t1, 0(t4) before the draw
+        0xad0a_0000, // sw t2, DPC_START(t0)
+        0xad0b_0004, // sw t3, DPC_END(t0)
+        0x8d89_0000, // loop: lw t1, 0(t4)
+        0x2529_0001, // addiu t1, t1, 1
+        0xad89_0000, // sw t1, 0(t4)
+        0x25ce_ffff, // addiu t6, t6, -1
+        0x15c0_fffb, // bnez t6, loop
+        0,
+        0x8daf_0000, // lw t7, 0(t5) via the uncached alias
+        0x8d90_0000, // lw s0, 0(t4) via the dirty line
+    ];
+    for warm in [false, true] {
+        let make = || {
+            let mut words = program;
+            if !warm {
+                words[0] = 0;
+            }
+            let mut machine = deferred_draw(&words);
+            machine.cpu.gpr[12] = 0xffff_ffff_8010_0000;
+            machine.cpu.gpr[13] = 0xffff_ffff_a010_0000;
+            machine
+        };
+        let mut machine = make();
+        let mut reference = make();
+        let mut native = NativeCpu::default();
+        let expected = RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: if warm { 39 } else { 3 },
+        };
+        assert_eq!(reference.run_integer_ir(budget(50)).run, expected);
+        assert_eq!(machine.run_native(budget(50), &mut native), expected);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        assert_eq!(machine.ram[COLOR..COLOR + 4], [0; 4]);
+        assert_eq!(native.stats().writes > 0, warm);
+        for m in [&mut machine, &mut reference] {
+            m.complete_rdp(&[RdpWrite {
+                address: COLOR as u32,
+                bytes: &[0, 0, 0, 10],
+            }])
+            .unwrap();
+        }
+        let rest = budget(41 - expected.retired);
+        assert_eq!(
+            machine.run_native(rest, &mut native),
+            reference.run_integer_ir(rest).run
+        );
+        assert_eq!(machine.cpu.gpr[15], 10);
+        assert_eq!(machine.cpu.gpr[16], if warm { 6 } else { 16 });
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
+fn native_fill_waits_for_deferred_rdp_output_before_writing_the_color_page() {
+    use crate::RdpWrite;
+
+    const START: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
+    const FILL: VirtualAddress = VirtualAddress(START.0 + 8);
+    const COLOR: usize = 0x10_0000;
+    const VALUE: u64 = 0x1122_3344_5566_7788;
+    let program = [
+        0xad0a_0000u32, // sw t2, DPC_START(t0)
+        0xad0b_0004,    // sw t3, DPC_END(t0)
+        0xfdac_0000,    // fill: sd t4, 0(t5)
+        0x25ce_ffff,    // addiu t6, t6, -1
+        0x15c0_fffd,    // bnez t6, fill
+        0x25ad_0008,    // addiu t5, t5, 8
+        0,
+    ];
+    let mut machine = deferred_draw(&program);
+    machine.cpu.gpr[12] = VALUE;
+    machine.cpu.gpr[13] = 0xffff_ffff_a00f_fff8;
     let run = RunRequest {
         stop_at: Some(VirtualAddress(FILL.0 + 16)),
         ..budget(100)

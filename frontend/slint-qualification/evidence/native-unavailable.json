@@ -1,0 +1,10 @@
+{
+  "result": "unavailable",
+  "native_command_exit": 1,
+  "native_error": "Winit could not initialize: neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set.",
+  "xvfb_error": "Cannot establish any listening sockets",
+  "capability_probe": "Ordinary AF_UNIX socket creation returned PermissionError EPERM.",
+  "fallback": "Explicit headless software backend selected in separate commands; no automatic headless fallback.",
+  "qualified": false,
+  "requested_backend": "winit-software"
+}

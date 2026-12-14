@@ -173,15 +173,12 @@ impl Machine {
         // never access SP memory or registers, or write DPC registers.
         let now = self.cpu.time;
         let leading = self.rsp_lead.ahead_of(now);
-        // Generated accesses bypass ordinary RDP footprint checks. Let
-        // ordinary execution continue until the host publishes the output.
         // A Count read in the backedge slot can also owe its head a
         // forwarded operand before the retained register advances.
         if self
             .rsp
             .as_ref()
             .is_some_and(|rsp| rsp.dma_active() || (!leading && !rsp.cpu_clock_idle()))
-            || self.rdp_output_deferred()
             || self
                 .cpu_stall
                 .is_some_and(|stall| stall.count_writeback.is_some())
@@ -369,10 +366,19 @@ impl Machine {
         // KSEG1 stores invalidate row history. Do not move a read from
         // before a store to after it, even on a conditional path.
         let ticks = match &region.data {
-            RegionData::Fill(_) | RegionData::Indexed(_) | RegionData::Conditional(_) => ticks.min(
-                self.device_deadline
-                    .saturating_sub(now.ticks().saturating_add(1)),
-            ),
+            RegionData::Fill(_) | RegionData::Indexed(_) | RegionData::Conditional(_) => {
+                // Uncached accesses bypass ordinary RDP footprint checks.
+                // All other regions require resident instructions and never
+                // transfer data to or from backing memory.
+                if self.rdp_output_deferred() {
+                    engine.stats.observation_boundary += 1;
+                    return None;
+                }
+                ticks.min(
+                    self.device_deadline
+                        .saturating_sub(now.ticks().saturating_add(1)),
+                )
+            }
             RegionData::None
             | RegionData::Line(_)
             | RegionData::Scan(_)

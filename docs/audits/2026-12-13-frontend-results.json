@@ -1,0 +1,198 @@
+{
+  "format": 1,
+  "research_base": "4db407e1ff2c94b262cd42e745048ab9657e50ae",
+  "platform": {
+    "system": "Linux",
+    "architecture": "x86_64",
+    "distribution": "Debian 13.7",
+    "rust": "1.100.1",
+    "qt": "6.12.1",
+    "guest_renderer": "Mesa lavapipe / llvmpipe LLVM 19.1.7 (256 bits), Vulkan 1.4.305",
+    "display": "No native display; Unix socket creation returns EPERM",
+    "audio": "Qt workflow SDL disk sink; staged launch SDL dummy"
+  },
+  "qt_workflow": {
+    "command": "QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ctest --test-dir target/qt-qualification --output-on-failure",
+    "ctest_tests": 1,
+    "checks_passed": 23,
+    "failed": 0,
+    "skipped": 0,
+    "elapsed_seconds": 25.18,
+    "executable_sha256": "2ac30cc137129cf3aa1b186e1755f383a979ac50ecff1dc88b75e91a528c6793",
+    "workflow_executable_sha256": "19de39441f1fc99d831529232bc1f5b5b5ba6ae65aca3c835336d03e0ee31616",
+    "executable_bytes": 21888248
+  },
+  "qt_deployment_original": {
+    "command": [
+      "$QUALIFICATION_ROOT/qt-stage/bin/pinch64",
+      "--profile",
+      "$QUALIFICATION_ROOT/qt-stage-profile-6hzigp0r",
+      "$QUALIFICATION_ROOT/pinch64/target/qt-qualification/fill-input.z64"
+    ],
+    "cwd": "$ARBITRARY_LAUNCH_DIRECTORY",
+    "profile": "$QUALIFICATION_ROOT/qt-stage-profile-6hzigp0r",
+    "fixture_sha256": "454575a400b772f6a35aad657d5dfe4fd88903879f0641c1bd5f6bbb59cf019f",
+    "native_window": false,
+    "audio": "SDL dummy; no physical endpoint",
+    "sdk_unavailable_during_launch": true,
+    "alive_at_5s": false,
+    "returncode": -6,
+    "observed_wall_seconds": 5.002,
+    "profile_files": [],
+    "stage_regular_file_bytes": 150824564,
+    "stage_regular_file_count": 144,
+    "package_caveat": "CMake deployment staging, not final distribution; translations omitted (lconvert unavailable); offscreen UI and local Mesa runtime, no clean-machine/native-display qualification."
+  },
+  "qt_deployment_headless_probe": {
+    "command": [
+      "$QUALIFICATION_ROOT/qt-stage-headless-probe/bin/pinch64",
+      "--profile",
+      "$QUALIFICATION_ROOT/qt-stage-profile-sjunep8g",
+      "$QUALIFICATION_ROOT/pinch64/target/qt-qualification/fill-input.z64"
+    ],
+    "cwd": "$ARBITRARY_LAUNCH_DIRECTORY",
+    "profile": "$QUALIFICATION_ROOT/qt-stage-profile-sjunep8g",
+    "fixture_sha256": "454575a400b772f6a35aad657d5dfe4fd88903879f0641c1bd5f6bbb59cf019f",
+    "native_window": false,
+    "audio": "SDL dummy; no physical endpoint",
+    "sdk_unavailable_during_launch": true,
+    "supplemental_test_plugin": {
+      "file": "plugins/platforms/libqoffscreen.so",
+      "bytes": 125504,
+      "sha256": "161097bf054d80a3b25d3c92ce21e71dafaa679e55a7c9778bf45a61cf950ab3"
+    },
+    "alive_at_5s": true,
+    "development_path_mappings": [],
+    "diagnostic_process_snapshot_not_comparable": [
+      "VmHWM:\t  268004 kB",
+      "VmRSS:\t  268004 kB",
+      "Threads:\t31"
+    ],
+    "exit_method": "SIGTERM handled before 8s timeout",
+    "returncode": 0,
+    "observed_wall_seconds": 5.167,
+    "profile_files": [
+      {
+        "path": "saves/454575a400b772f6a35aad657d5dfe4fd88903879f0641c1bd5f6bbb59cf019f.sav",
+        "bytes": 32768,
+        "sha256": "8aad8d140170d87a9ec2b748f22aa5b2428a2151579094da3f4693dc97863921"
+      },
+      {
+        "path": "saves/454575a400b772f6a35aad657d5dfe4fd88903879f0641c1bd5f6bbb59cf019f.lock",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ],
+    "stage_regular_file_bytes": 150950068,
+    "stage_regular_file_count": 145,
+    "package_caveat": "Separate CMake deployment copy plus SDK offscreen test plugin. Original XCB deployment cannot launch on this socket-restricted host. Translations omitted (lconvert unavailable); local Mesa runtime; no clean-machine or native-display qualification.",
+    "module_mapping_observation": "All observed Qt, QML, plugin and ICU module mappings were within the augmented stage."
+  },
+  "no_change_builds": {
+    "scope": "Serial warm no-change build observations only; developer-loop overhead, not a clean-build, equivalent-feature or runtime performance comparison. Previously cached production and experiment outputs; three jobs; neither implementation changed. No compiler was active before collection. Shared cloud host is not physically dedicated.",
+    "runs": [
+      {
+        "run": 1,
+        "frontend": "qt",
+        "wall_seconds": 0.269272,
+        "returncode": 0,
+        "command": [
+          "cmake",
+          "--build",
+          "target/qt-qualification",
+          "--parallel",
+          "3"
+        ],
+        "compile_or_link_output": [
+          "    Finished `release` profile [optimized] target(s) in 0.08s"
+        ]
+      },
+      {
+        "run": 2,
+        "frontend": "slint",
+        "wall_seconds": 0.364794,
+        "returncode": 0,
+        "command": [
+          "cargo",
+          "build",
+          "--locked",
+          "--release",
+          "--manifest-path",
+          "frontend/slint-qualification/Cargo.toml"
+        ],
+        "compile_or_link_output": [
+          "    Finished `release` profile [optimized + debuginfo] target(s) in 0.31s"
+        ]
+      },
+      {
+        "run": 3,
+        "frontend": "slint",
+        "wall_seconds": 0.264488,
+        "returncode": 0,
+        "command": [
+          "cargo",
+          "build",
+          "--locked",
+          "--release",
+          "--manifest-path",
+          "frontend/slint-qualification/Cargo.toml"
+        ],
+        "compile_or_link_output": [
+          "    Finished `release` profile [optimized + debuginfo] target(s) in 0.21s"
+        ]
+      },
+      {
+        "run": 4,
+        "frontend": "qt",
+        "wall_seconds": 0.164451,
+        "returncode": 0,
+        "command": [
+          "cmake",
+          "--build",
+          "target/qt-qualification",
+          "--parallel",
+          "3"
+        ],
+        "compile_or_link_output": [
+          "    Finished `release` profile [optimized] target(s) in 0.03s"
+        ]
+      },
+      {
+        "run": 5,
+        "frontend": "qt",
+        "wall_seconds": 0.164267,
+        "returncode": 0,
+        "command": [
+          "cmake",
+          "--build",
+          "target/qt-qualification",
+          "--parallel",
+          "3"
+        ],
+        "compile_or_link_output": [
+          "    Finished `release` profile [optimized] target(s) in 0.03s"
+        ]
+      },
+      {
+        "run": 6,
+        "frontend": "slint",
+        "wall_seconds": 0.314542,
+        "returncode": 0,
+        "command": [
+          "cargo",
+          "build",
+          "--locked",
+          "--release",
+          "--manifest-path",
+          "frontend/slint-qualification/Cargo.toml"
+        ],
+        "compile_or_link_output": [
+          "    Finished `release` profile [optimized + debuginfo] target(s) in 0.24s"
+        ]
+      }
+    ],
+    "timer": "Python monotonic elapsed around process launch/wait; supervisory overhead included. These subsecond observations do not rank toolkits.",
+    "slint_executable_sha256_at_observation": "749adac51d5fe67abdf579ac1f8d506d92f1c574689556ffad7b97aa122a344f",
+    "candidate_scope": "Before keyboard/close review repairs. Dependency graph unchanged by repairs; these observations are not retroactively measurements of the repaired executable."
+  }
+}

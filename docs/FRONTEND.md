@@ -193,6 +193,12 @@ a second set of frontend-owned controls.
 
 ## Decision checkpoint
 
+The [December 14 follow-up](audits/2026-12-13-frontend-reassessment.md)
+recommends retaining Qt under D13. The native Windows comparison found
+no demonstrated net ownership advantage for replacing the current player.
+The isolated Slint workspace is a frozen research artifact. Keep ordinary
+product work on Qt and shared Rust services.
+
 Record the evaluated Qt modules, Rust bridge, native build inputs, rendering
 path, host/backend and actual results in the owning issue/PR. Continue with Qt
 when the intended path is understandable, meets the scoped player requirements

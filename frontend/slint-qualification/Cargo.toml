@@ -1,0 +1,28 @@
+[package]
+name = "pinch64-slint-qualification"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Deliberately separate: this probe must not add Slint to ordinary builds.
+[workspace]
+
+[features]
+# A finite next native-host trial; unqualified by the headless software run.
+native-gpu = ["slint/renderer-femtovg-wgpu", "slint/unstable-wgpu-30"]
+
+[dependencies]
+getrandom = "=0.4.4"
+pinch64-qt = { path = "../../crates/pinch64-qt", features = ["player"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit-x11", "renderer-software", "accessibility"] }
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
+serde_json = "=1.0.157"
+png = "=0.18.1"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+cc = "=1.14.0"
+
+[profile.release]
+debug = 1
