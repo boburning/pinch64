@@ -651,7 +651,8 @@ return it to its original card. If that card is busy, wait for the other
 session to end and retry.
 
 **Import card to free slot…** immediately copies a raw 32 KiB Controller Pak.
-For a retained copy it tries the missing original card first. A dedicated
+When you select a copy from the original card’s history in this profile,
+Import tries that missing card first. A dedicated
 card also needs the original owner binding, matching card ID and a format
 that Auto can mount. If these checks fail or the original slot is busy or
 occupied, Import can use a free numbered slot instead. Check the result
