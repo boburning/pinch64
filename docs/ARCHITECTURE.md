@@ -2789,9 +2789,10 @@ The RSP reads these same counters through COP0 registers 13–15 at the
 shared guest time. CPU word stores to DPC_CLOCK retire without changing
 the clock origin or starting a transfer. The pinned
 [read-only clock probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp_timing/mod.rs#L90-L118)
-writes an earlier value and checks for continued progress. It uses the
-CPU bus. RSP COP0 writes to CLOCK remain unsupported. Counter state
-survives restore and depends only on guest time. Physical RDP execution
+writes an earlier value and accepts a 24-bit clock delta from 0 to 100.
+It uses the CPU bus. RSP COP0 writes to CLOCK remain unsupported.
+Counter state survives restore and depends only on guest time.
+Physical RDP execution
 latency and counter accuracy during unqualified fetch progress remain
 outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
