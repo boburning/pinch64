@@ -60,6 +60,24 @@ slot. Honor explicit choices and existing media assignments first. Unknown
 digests leave unassigned Auto slots empty. Host vibration is a separate output
 route.
 
+### VoidStrider64 v0.6a rumble
+
+- **Identity and rights.** Use the [exact v0.6a release above](#voidstrider64-v06a).
+  Only the measured digest and Pinch64 observations inform this entry.
+  The release source connects [the Z action](https://github.com/Cyd0n1a/VoidStrider64/blob/1b4994bb7c191334e009e349e9541136d39cadcf/src/main.c#L297-L308)
+  to [port 1 rumble](https://github.com/Cyd0n1a/VoidStrider64/blob/1b4994bb7c191334e009e349e9541136d39cadcf/src/input/rumble.c#L39-L43).
+- **Port 1.** On Pinch64 `4f3501e`, use the release libretro RDP core,
+  reference CPU and a C frontend with a rumble callback on Linux x86-64
+  with Mesa llvmpipe. Cold boot with fresh EEPROM, Auto 8 MiB and four
+  joypads. Give port 1 a Rumble Pak and leave ports 2–4 empty and neutral.
+  In `retro_run` calls from 1, send port 1 neutral 300, N64 B 8, neutral 60,
+  Start 8, neutral 45, N64 Z 8, neutral 50 (RetroPad Y, Start and L2).
+  Expect nine strong pulses on port 1 only, first on at 425 and last off
+  at 452. Repeat with no Pak. Both runs enter gameplay and spend the charge,
+  with no motor callbacks on the empty slot.
+- **Scope.** The accessory is optional. Physical vibration, other revisions
+  and sustained play require separate evidence.
+
 ### Driving Strikers 64 1.03
 
 - **Identity.** `release_103` asset `drivingstrikers64.z64`, 16,547,840 bytes.

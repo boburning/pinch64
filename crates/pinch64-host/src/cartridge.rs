@@ -128,16 +128,17 @@ impl LaunchHardware {
     }
 }
 
+// VoidStrider64 v0.6a.
+const VOIDSTRIDER64_V06A: [u8; 32] = [
+    0x1b, 0xe3, 0x5d, 0xc8, 0xd2, 0x7e, 0xbd, 0x80, 0x3c, 0xfe, 0xcb, 0x78, 0xe0, 0x5f, 0x17, 0xc4,
+    0xd8, 0xec, 0xb2, 0x75, 0x42, 0x93, 0x10, 0x70, 0xac, 0xb6, 0x91, 0x7f, 0x03, 0x5e, 0xad, 0x9b,
+];
+
 // Offline memory requirements v1. Each key is the full normalized
 // SHA-256 of one revision. No aliases or other hardware facts implied.
 // Provenance, rights and reproducer: HARDWARE_RESEARCH.md, "Expansion Pak requirements".
 const REQUIRED_MEMORY_V1: &[[u8; 32]] = &[
-    // VoidStrider64 v0.6a, normal boot.
-    [
-        0x1b, 0xe3, 0x5d, 0xc8, 0xd2, 0x7e, 0xbd, 0x80, 0x3c, 0xfe, 0xcb, 0x78, 0xe0, 0x5f, 0x17,
-        0xc4, 0xd8, 0xec, 0xb2, 0x75, 0x42, 0x93, 0x10, 0x70, 0xac, 0xb6, 0x91, 0x7f, 0x03, 0x5e,
-        0xad, 0x9b,
-    ],
+    VOIDSTRIDER64_V06A,
     // Legend of Blob 64 v0.0.1a, normal boot.
     [
         0xe5, 0xb7, 0x5e, 0xae, 0xfa, 0xe0, 0x5c, 0x4f, 0x9c, 0x9e, 0x51, 0x59, 0x61, 0x5c, 0xc5,
@@ -223,6 +224,15 @@ const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
         FREE64DOOM_V023,
         [
             AutoPak::ControllerSave,
+            AutoPak::Empty,
+            AutoPak::Empty,
+            AutoPak::Empty,
+        ],
+    ),
+    (
+        VOIDSTRIDER64_V06A,
+        [
+            AutoPak::OptionalRumble,
             AutoPak::Empty,
             AutoPak::Empty,
             AutoPak::Empty,
@@ -1876,6 +1886,26 @@ mod tests {
     #[test]
     fn memory_catalog_has_unique_ordered_revision_keys() {
         assert!(REQUIRED_MEMORY_V1.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn voidstrider_v06a_requires_expansion_and_offers_rumble_only_on_port_one() {
+        let digest = "1be35dc8d27ebd803cfecb78e05f17c4d8ecb27542931070acb6917f035ead9b";
+        let mut sha256 = std::array::from_fn(|index| {
+            u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap()
+        });
+        assert!(REQUIRED_MEMORY_V1.contains(&sha256));
+        assert_eq!(
+            AutoPak::for_cartridge(sha256),
+            [
+                AutoPak::OptionalRumble,
+                AutoPak::Empty,
+                AutoPak::Empty,
+                AutoPak::Empty,
+            ]
+        );
+        sha256[31] ^= 1;
+        assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::Empty; 4]);
     }
 
     #[test]
