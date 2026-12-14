@@ -414,8 +414,8 @@ impl Rsp {
             };
             return Ok(());
         }
-        // A refused instruction leaves the pipeline as `step` found it:
-        // its refusals all precede SP_STATUS and SP_PC writes.
+        // `step` changes the pipeline only by an SP_STATUS halt, which it
+        // reaches only when it succeeds, so a refusal can restore `before`.
         let result = self.step(word, dpc);
         match result {
             Ok(_) if self.halted => self.pipeline.halt(),
