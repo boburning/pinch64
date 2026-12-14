@@ -223,6 +223,8 @@ pub(crate) struct View {
     audio_unavailable: bool,
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    native_cpu_enabled: bool,
+    native_cpu: NativeActivity,
     window_guest_ns: u64,
     window_work_ns: u64,
     sustained_over_budget: bool,
@@ -449,6 +451,18 @@ struct Frame {
 
 #[derive(Default, Clone, Copy)]
 #[repr(C)]
+struct NativeActivity {
+    retired: u64,
+    reference_retired: u64,
+    entries: u64,
+    zero_retirement_entries: u64,
+    compiled_regions: u64,
+    compiled_bytes: u64,
+    compilation_ns: u64,
+}
+
+#[derive(Default, Clone, Copy)]
+#[repr(C)]
 struct PacingHealth {
     requests: u64,
     late_requests: u64,
@@ -495,6 +509,7 @@ impl CardRisk {
 struct Output {
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    native_cpu: NativeActivity,
     work_budget: WorkBudget,
     vulkan: VulkanDevice,
     phase: Phase,
@@ -596,6 +611,7 @@ impl Output {
 
     fn retire_frame(&mut self, session: &CartridgeSession) {
         self.work_budget = WorkBudget::default();
+        self.native_cpu = NativeActivity::default();
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.frame = None;
@@ -1238,6 +1254,8 @@ impl Player {
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
+                    native_cpu_enabled: cfg!(feature = "native-cpu"),
+                    native_cpu: output.native_cpu,
                     window_guest_ns: guest.as_nanos() as u64,
                     window_work_ns: work.as_nanos() as u64,
                     sustained_over_budget: output.work_budget.over_budget(),
@@ -1763,6 +1781,8 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
 struct Active {
     presence: [Presence; gamepad::PORTS],
     session: CartridgeSession,
+    #[cfg(feature = "native-cpu")]
+    native: pinch64_core::NativeCpu,
     progress: Progress,
     state: Option<(
         CartridgeSnapshot,
@@ -1850,6 +1870,8 @@ impl Active {
             Self {
                 presence,
                 session,
+                #[cfg(feature = "native-cpu")]
+                native: pinch64_core::NativeCpu::default(),
                 progress,
                 state: None,
                 pacer: Pacer::new(60.0),
@@ -1861,6 +1883,15 @@ impl Active {
             game_ports,
             usage,
         ))
+    }
+
+    // Generated code and its counters belong to a single machine timeline.
+    fn start_timeline(&mut self, exchange: &Exchange) {
+        #[cfg(feature = "native-cpu")]
+        {
+            self.native = pinch64_core::NativeCpu::default();
+        }
+        self.mixer.clear(&exchange.audio);
     }
 
     fn capture_state(&mut self) -> StateResult {
@@ -1965,6 +1996,11 @@ impl Active {
         let input = *exchange.input.lock().unwrap();
         let ports = input.gameplay(self.presence);
         let before = self.session.machine().observe_cpu().time.ticks();
+        #[cfg(feature = "native-cpu")]
+        let outcome = self
+            .session
+            .run_native_field_with_ports(ports, &mut self.native);
+        #[cfg(not(feature = "native-cpu"))]
         let outcome = self.session.run_field_with_ports(ports);
         let ticks = self.session.machine().observe_cpu().time.ticks();
         self.sync_save();
@@ -1990,6 +2026,19 @@ impl Active {
         };
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
+        #[cfg(feature = "native-cpu")]
+        {
+            let stats = self.native.stats();
+            output.native_cpu = NativeActivity {
+                retired: stats.retired,
+                reference_retired: stats.reference_retired,
+                entries: stats.entries,
+                zero_retirement_entries: stats.zero_retirement_entries,
+                compiled_regions: stats.compiled_regions,
+                compiled_bytes: stats.compiled_bytes,
+                compilation_ns: stats.compilation_ns as u64,
+            };
+        }
         output.eeprom_activity = self.session.machine().eeprom_activity().unwrap_or_default();
         output.audio_health = self.mixer.health;
         output.rumble_motors =
@@ -2323,7 +2372,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     continue;
                 }
                 active.session.reset();
-                active.mixer.clear(&exchange.audio);
+                active.start_timeline(exchange);
                 let mut output = exchange.output.lock().unwrap();
                 output.vulkan = VulkanDevice::attached(&active.session);
                 output.retire_frame(&active.session);
@@ -2348,7 +2397,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         _ => active.load_state(),
                     };
                     if result == StateResult::Loaded {
-                        active.mixer.clear(&exchange.audio);
+                        active.start_timeline(exchange);
                     }
                     let mut output = exchange.output.lock().unwrap();
                     output.vulkan = VulkanDevice::attached(&active.session);

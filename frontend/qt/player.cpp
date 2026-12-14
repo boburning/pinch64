@@ -243,6 +243,18 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("failed_write_frames"), qint64(audio.pulls.failedWriteFrames)},
             {QStringLiteral("low_at_step_start"), qint64(audio.lowAtStepStart)},
         });
+        const auto &cpu = m_view.nativeCpu;
+        if (m_view.nativeCpuEnabled) {
+            session.insert(QStringLiteral("native_cpu"), QJsonObject{
+                {QStringLiteral("native_retired"), qint64(cpu.retired)},
+                {QStringLiteral("reference_retired"), qint64(cpu.referenceRetired)},
+                {QStringLiteral("entries"), qint64(cpu.entries)},
+                {QStringLiteral("zero_retirement_entries"), qint64(cpu.zeroRetirementEntries)},
+                {QStringLiteral("compiled_regions"), qint64(cpu.compiledRegions)},
+                {QStringLiteral("compiled_bytes"), qint64(cpu.compiledBytes)},
+                {QStringLiteral("compilation_ns"), qint64(cpu.compilationNs)},
+            });
+        }
         const auto &pacing = m_view.pacingHealth;
         session.insert(QStringLiteral("worker_pacing"), QJsonObject{
             {QStringLiteral("requests"), qint64(pacing.requests)},

@@ -129,6 +129,23 @@ void verifyGuestVulkan(const QJsonObject &report)
     if (qEnvironmentVariable("PARALLEL_RDP_ALLOW_EXTERNAL_HOST") == QStringLiteral("0"))
         QCOMPARE(rdram, QStringLiteral("mirrored"));
 }
+
+void verifyNativeCpu(const QJsonValue &cpu, bool hasRun)
+{
+#ifdef PINCH64_QT_NATIVE_CPU
+    QVERIFY(cpu.isObject());
+    const auto counters = cpu.toObject();
+    for (const auto *key : {"native_retired", "reference_retired", "entries", "compiled_bytes"}) {
+        const auto count = counters.value(QLatin1StringView(key)).toInteger(-1);
+        QVERIFY2(hasRun ? count > 0 : count == 0, key);
+    }
+    const auto compilationNs = counters.value("compilation_ns").toInteger(-1);
+    QVERIFY(hasRun ? compilationNs >= 0 : compilationNs == 0);
+#else
+    Q_UNUSED(hasRun);
+    QVERIFY(cpu.isUndefined());
+#endif
+}
 }
 
 class Workflow : public QObject {
@@ -1716,6 +1733,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto expandedSession = observed.value("session").toObject();
     QCOMPARE(expandedSession.value("requested_memory_mib").toInt(), 8);
     QCOMPARE(expandedSession.value("active_memory_mib").toInt(), 8);
+    verifyNativeCpu(expandedSession.value("native_cpu"), true);
     const auto producer = expandedSession.value("audio_producer").toObject();
     QVERIFY(producer.value("batches").toInteger() > 0);
     press(item(window, "reportCloseButton"));
@@ -1742,7 +1760,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE_WITH_TIMEOUT(player.stateResult(), PlayerModel::Loaded, 15000);
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.guestTicks(), capturedTicks);
-    verifyGuestVulkan(QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object());
+    const auto restoredReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+    verifyGuestVulkan(restoredReport);
+    verifyNativeCpu(restoredReport.value("session").toObject().value("native_cpu"), false);
     press(closeProgress);
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
@@ -2399,11 +2419,14 @@ void Workflow::restartGame()
     QTRY_VERIFY_WITH_TIMEOUT(player.guestTicks() >= 100000000, 30000);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
-    const auto workerWindow = [&] {
+    const auto sessionDiagnostic = [&] {
         const auto report = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
-        return report.value("session").toObject().value("worker_window");
+        return report.value("session").toObject();
     };
-    const auto measured = workerWindow().toObject();
+    const auto pausedSession = sessionDiagnostic();
+    const auto pausedCpu = pausedSession.value("native_cpu");
+    verifyNativeCpu(pausedCpu, true);
+    const auto measured = pausedSession.value("worker_window").toObject();
     QVERIFY(measured.value("guest_ns").toInteger() >= 1000000000);
     QVERIFY(measured.value("work_ns").toInteger() > 0);
     QVERIFY(measured.value("sustained_over_budget").isBool());
@@ -2430,6 +2453,7 @@ void Workflow::restartGame()
     QCOMPARE(player.guestTicks(), pausedTicks);
     QCOMPARE(readSave(), expectedSave);
     QVERIFY(player.hasState());
+    QCOMPARE(sessionDiagnostic().value("native_cpu"), pausedCpu);
 
     // A single poll can deliver all three commands before the warning renders.
     player.controllerCommand(PlayerModel::ActivateControl);
@@ -2454,7 +2478,9 @@ void Workflow::restartGame()
     QTRY_VERIFY(visibleFocus(close));
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.pending(), PlayerModel::None);
-    QVERIFY(workerWindow().isUndefined());
+    const auto restartedSession = sessionDiagnostic();
+    QVERIFY(restartedSession.value("worker_window").isUndefined());
+    verifyNativeCpu(restartedSession.value("native_cpu"), false);
     QCOMPARE(player.guestTicks(), qulonglong(0));
     QCOMPARE(readSave(), expectedSave);
     QVERIFY(player.hasState());
@@ -2471,12 +2497,15 @@ void Workflow::restartGame()
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     const auto restartedTicks = player.guestTicks();
     QVERIFY(restartedTicks > 0);
+    const auto restartedCpu = sessionDiagnostic().value("native_cpu");
+    verifyNativeCpu(restartedCpu, true);
     press(progress);
     QTRY_VERIFY(visibleFocus(close));
     press(item(window, "loadStateButton"));
     QTRY_COMPARE(player.stateResult(), PlayerModel::ProtectProgress);
     QCOMPARE(player.guestTicks(), restartedTicks);
     QCOMPARE(readSave(), expectedSave);
+    QCOMPARE(sessionDiagnostic().value("native_cpu"), restartedCpu);
 }
 
 void Workflow::endDuringCartridgeSave()
