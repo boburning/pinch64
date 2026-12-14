@@ -50,10 +50,10 @@ jobs:
         run: >-
           cargo test --locked -p pinch64-desktop --features native-cpu
           --bin pinch64-desktop overlapping_save_writers_preserve_the_first_publication
-      - name: Check Qt profile save conflicts without the Qt SDK
+      - name: Check Qt save conflicts and recovery without the Qt SDK
         run: >-
           cargo test --locked -p pinch64-qt --features player --lib
-          progress::tests::conflicts
+          progress::tests::
       - name: Exercise a save linked across directories
         env:
           SDL_RENDER_DRIVER: software
