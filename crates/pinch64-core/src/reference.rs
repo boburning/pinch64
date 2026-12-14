@@ -1304,7 +1304,9 @@ impl Machine {
             0x0c => base & u64::from(immediate),
             0x0d => base | u64::from(immediate),
             0x0e => base ^ u64::from(immediate),
-            0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
+            // VR4300 LUI matches the immediate-only ares model even when
+            // rs participates in a load interlock. See the CPU clock notes.
+            0x0f if rs == 0 || self.cop0.is_some() => sign_extend_word(u32::from(immediate) << 16),
             0x10 => return self.cop0_instruction(instruction, rt, unsupported),
             0x11 | 0x31 | 0x35 | 0x39 | 0x3d => {
                 let cop0 = self.cop0.as_ref().ok_or(unsupported)?;

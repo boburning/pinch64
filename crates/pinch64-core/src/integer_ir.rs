@@ -225,11 +225,13 @@ pub(crate) enum HiLoOperation {
 impl HiLoOperation {
     pub(crate) fn decode(instruction: u32) -> Option<Self> {
         let function = instruction & 63;
+        // Pinned CPURegisterDependency exercises extra register fields on
+        // HI/LO moves. Their shift field remains reserved.
         match function {
-            0x10 if instruction & 0x03ff_07c0 == 0 => Some(Self::ReadHi),
-            0x12 if instruction & 0x03ff_07c0 == 0 => Some(Self::ReadLo),
-            0x11 if instruction & 0x001f_ffc0 == 0 => Some(Self::WriteHi),
-            0x13 if instruction & 0x001f_ffc0 == 0 => Some(Self::WriteLo),
+            0x10 if instruction & 0x0000_07c0 == 0 => Some(Self::ReadHi),
+            0x12 if instruction & 0x0000_07c0 == 0 => Some(Self::ReadLo),
+            0x11 if instruction & 0x0000_07c0 == 0 => Some(Self::WriteHi),
+            0x13 if instruction & 0x0000_07c0 == 0 => Some(Self::WriteLo),
             0x18 | 0x19 if instruction & 0x0000_ffc0 == 0 => Some(Self::MultiplyWord {
                 signed: function == 0x18,
             }),
@@ -685,7 +687,7 @@ impl IntegerOp {
             0x0c => (rt, Binary::And, unsigned),
             0x0d => (rt, Binary::Or, unsigned),
             0x0e => (rt, Binary::Xor, unsigned),
-            0x0f if rs == 0 => {
+            0x0f if rs == 0 || has_cop0 => {
                 return Some(Self(Action::Write {
                     output: rt,
                     expression: Expression::Value(Operand::Constant(

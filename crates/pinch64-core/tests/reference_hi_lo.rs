@@ -170,6 +170,34 @@ fn hi_lo_transfers_preserve_full_width_and_suppress_zero_writes() {
 }
 
 #[test]
+fn extra_register_fields_do_not_supply_move_values() {
+    let hi = 0x0123_4567_89ab_cdef;
+    let lo = 0xfedc_ba98_7654_3210;
+    let mut reference = load(
+        &[
+            0x0020_1011, // mthi r1, extra rd=r2 must preserve r2
+            0x0041_0013, // mtlo r2, extra rt=r1
+            0x0040_1810, // mfhi r3, extra rs=r2
+            0x0001_2012, // mflo r4, extra rt=r1
+            0x3c25_8001, // lui r5, $8001 with rs=r1
+            0x3c46_1234, // lui r6, $1234 with rs=r2
+        ],
+        [hi, lo],
+    );
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    let result = stop_ir(&mut ir, 36, 9);
+    assert_eq!(result.run, stop(&mut reference, 36, 9));
+    assert_eq!(result.run.exit, ExecutionExit::ReachedPc);
+    assert_eq!(result.ir_retired, 9);
+    assert_eq!(ir.state_digest(), reference.state_digest());
+    let cpu = reference.observe_cpu();
+    for (i, value) in (1..).zip([hi, lo, hi, lo, 0xffff_ffff_8001_0000, 0x1234_0000]) {
+        assert_eq!(cpu.register(i), Some(value));
+    }
+}
+
+#[test]
 fn reserved_encodings_and_legacy_profiles_exit_before_multiplication() {
     for (word, inputs) in [
         (0x0022_0058, [0x0000_0001_8000_0000, 2]), // reserved MULT shift

@@ -51,7 +51,7 @@ impl GprRead {
                 _ => crate::integer_ir::DoublewordShift::decode(word).is_some(),
             },
             8..=14 | 0x18 | 0x19 => true,
-            0x0f => rs == 0, // LUI
+            0x0f => rs == 0 || load, // LUI: extra rs is measured only after a load.
             _ if !load => false,
             // REGIMM. Of the link branches only BGEZAL accepts RA as rs.
             1 => match rt {
