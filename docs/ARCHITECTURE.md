@@ -1893,7 +1893,7 @@ and [arithmetic, logical and shift pairs](https://github.com/thelemmy/nemu64-tes
 exercise the encoded fields. A match on both fields costs one tick in
 total. A load to GPR zero or a match only on rd costs none. This model
 is limited to supported encodings. Uncached data needs separate timing
-evidence.
+evidence, available below for idle SP local memory.
 
 For cached integer loads the immediate consumer can also be a
 [move or HI/LO instruction](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L9188-L9726),
@@ -2047,6 +2047,8 @@ retires owes stall ticks for its accesses:
 | Access | Stall ticks |
 | --- | ---: |
 | Base uncached fetch, load or unbuffered store | 38 |
+| Uncached fetch from idle SP DMEM or IMEM | 29 |
+| Uncached load from idle SP DMEM or IMEM | 27, plus one for immediate integer use |
 | Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 48 |
 | Explicit instruction-cache Fill (CACHE 0x14) | 44 |
@@ -2057,6 +2059,26 @@ retires owes stall ticks for its accesses:
 | D-cache Index Load Tag (CACHE 0x05) | 5 |
 | I-cache Index Invalidate (CACHE 0x00) | 5 |
 | D-cache Index Writeback Invalidate (CACHE 0x01) | 6, plus 4 for a valid dirty line |
+
+The [Accu64 #1491 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L125-L157)
+measured 1,917–1,922 Count for 128 extra CPU instructions in SP DMEM
+and 1,918–1,922 in IMEM. At two clocks per Count, 1,920 implies 30
+clocks per instruction, including issue. With code in warm cached RDRAM,
+64 additional [dependent LW](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/fixture_sp_cpu_timing.S#L51-L75)
+in either bank cost 894–898 Count over arithmetic, or about 28 clocks
+per load. In [#1492](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L177-L219)
+the [intervening NOP](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/sp_cpu_issuer_body.inc)
+leaves 432–433 Count over 32 steps and 1,296–1,299 over 96 for a
+cached issuer. Both imply 27 extra clocks. The corresponding SP-issued
+intervals also include 432 and 1,296.
+
+Use that base for the local word port with the RSP halted and SP DMA
+idle at access. Reuse the cached-load interlock for immediate integer
+use when the consumer is a resident kernel instruction. Extending the
+LW result to other supported reads of that port, mirrors and other
+consumers is an inference. During RSP execution or SP DMA keep the base
+uncached cost without that interlock. The probes cover idle post-loader
+access. Contention and the full IPL3 sequence remain unqualified.
 
 The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
 measured 2,300 Count for a [warm loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L395-L424)

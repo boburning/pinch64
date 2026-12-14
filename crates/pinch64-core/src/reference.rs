@@ -19,6 +19,7 @@ use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
 use crate::ri;
+use crate::sp_memory::SpLocalMemory;
 use crate::tlb::{TlbOperation, TranslatedAddress, Translation};
 use crate::{
     Access, DelaySlot, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport,
@@ -2086,6 +2087,7 @@ impl Machine {
         };
         let mapped = self.data_address(address, bytes, Access::Load)?;
         let cached = mapped.cached;
+        let physical = mapped.physical;
         let value = match width {
             DataWidth::Byte => {
                 let [byte] = self.read_data(address, mapped)?;
@@ -2113,7 +2115,7 @@ impl Machine {
             }
             DataWidth::Doubleword => u64::from_be_bytes(self.read_data(address, mapped)?),
         };
-        if cached {
+        if cached || (SpLocalMemory::in_cpu_aperture(physical) && !self.rsp_or_dma_active()) {
             self.charge_load_interlock(output);
         }
         Ok(value)
@@ -2520,7 +2522,7 @@ impl Machine {
         let TranslatedAddress { physical, cached } =
             self.memory_lane(address, mapped, 4, access)?;
         if !cached {
-            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+            self.charge_base_read(physical);
             return self
                 .read_uncached_word(address, physical, access)
                 .map(|word| (word, None));
@@ -2654,6 +2656,13 @@ impl Machine {
             .as_ref()
             .and_then(|rsp| rsp.read_local_word(physical))
         {
+            self.charge_stall(if self.rsp_or_dma_active() {
+                cpu_stall::UNCACHED_ACCESS
+            } else if access == Access::Fetch {
+                cpu_stall::SP_LOCAL_FETCH
+            } else {
+                cpu_stall::SP_LOCAL_LOAD
+            });
             return Ok(value);
         }
         if access == Access::Load
@@ -2724,7 +2733,7 @@ impl Machine {
 
     fn uses_rcp_word_lanes(&self, physical: PhysicalAddress) -> bool {
         self.cartridge.is_some()
-            && (crate::sp_memory::SpLocalMemory::in_cpu_aperture(physical)
+            && (SpLocalMemory::in_cpu_aperture(physical)
                 || crate::rsp::Rsp::register_address(physical).is_some()
                 || matches!(physical.0 >> 20, 0x43 | 0x45..=0x48))
     }
@@ -3493,9 +3502,17 @@ impl Machine {
         let mapped = self.memory_lane(address, mapped, width, access)?;
         // Successful stores select their timing at the destination.
         if access == Access::Load && !mapped.cached {
-            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+            self.charge_base_read(mapped.physical);
         }
         Ok(mapped)
+    }
+
+    fn charge_base_read(&mut self, physical: PhysicalAddress) {
+        // SP local reads select their cost at the word port, after any
+        // leading RSP has returned to the CPU's current clock.
+        if !SpLocalMemory::in_cpu_aperture(physical) {
+            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+        }
     }
 
     /// Adds `ticks` to the stall of the instruction being executed, when the

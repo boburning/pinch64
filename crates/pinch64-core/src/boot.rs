@@ -403,6 +403,7 @@ mod tests {
     use super::*;
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
 
+    mod sp_clocks;
     mod store_buffer;
 
     const BOOT_JOYBUS_EXCHANGE: [u32; 21] = [
