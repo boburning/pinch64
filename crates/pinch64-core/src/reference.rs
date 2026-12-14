@@ -67,6 +67,13 @@ enum InstructionFlow {
     },
 }
 
+#[derive(Default)]
+struct Fetch {
+    word: u32,
+    replaced_line: Option<InstructionLine>,
+    displaced_row: Option<ri::DisplacedRow>,
+}
+
 const IDLE_BRANCH: u32 = 0x1000_ffff; // beq $zero, $zero, .
 
 impl Machine {
@@ -309,7 +316,8 @@ impl Machine {
             .checked_next()
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
-        let (instruction, replaced_line) = self.fetch_instruction(pc)?;
+        let fetch = self.fetch_instruction(pc)?;
+        let instruction = fetch.word;
         let count_writeback = self.cpu_stall.and_then(|stall| stall.count_writeback);
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
         let mut used_ir = false;
@@ -438,18 +446,21 @@ impl Machine {
         } else {
             self.execute(instruction)
         };
-        if let Some(line) = replaced_line
-            && matches!(
-                flow,
-                Err(ExecutionExit::UnsupportedInstruction { .. }
-                    | ExecutionExit::UnsupportedAddress { .. }
-                    | ExecutionExit::RdpOutputPending)
-            )
-        {
-            self.icache
-                .as_mut()
-                .expect("cache filled at fetch")
-                .restore_line(pc, line);
+        if matches!(
+            flow,
+            Err(ExecutionExit::UnsupportedInstruction { .. }
+                | ExecutionExit::UnsupportedAddress { .. }
+                | ExecutionExit::RdpOutputPending)
+        ) {
+            if let Some(line) = fetch.replaced_line {
+                self.icache
+                    .as_mut()
+                    .expect("cache filled at fetch")
+                    .restore_line(pc, line);
+            }
+            if let Some(row) = fetch.displaced_row {
+                self.ri.as_mut().expect("RI at fetch").restore_read_row(row);
+            }
         }
         let (pc, delay_slot) = match flow? {
             InstructionFlow::Sequential => match self.cpu.delay_slot {
@@ -601,6 +612,9 @@ impl Machine {
                         ri.memory_map(self.ram.len(), self.cpu.time)
                     });
                 rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout);
+                if let Some(ri) = &mut self.ri {
+                    ri.forget_read_rows();
+                }
             }
             return;
         }
@@ -617,18 +631,22 @@ impl Machine {
                 })
             })
         };
+        let mut dma = false;
         if let Some(si) = self.cartridge_si.as_mut().filter(|si| si.due(time)) {
+            dma |= si.rdram_span().is_some();
             si.advance(time, &mut self.ram, self.hidden_rdram.as_mut(), layout());
         }
         if let Some(ai) = self.cartridge_ai.as_mut()
             && ai.due(time.ticks())
         {
+            dma |= ai.rdram_spans()[0].is_some_and(|(_, bytes, _)| bytes != 0);
             ai.advance(time.ticks(), &self.ram, layout());
         }
         let lines = self.vi.as_mut().map_or(0, |vi| vi.advance(time.ticks()));
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
             && pi.due(time, self.cartridge_save.as_ref())
         {
+            dma |= !pi.dma_idle();
             pi.advance(
                 time,
                 Rdram {
@@ -645,12 +663,18 @@ impl Machine {
             );
         }
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
+            dma = true;
             rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout());
         }
         if lines != 0
             && let Some(ri) = self.ri.as_mut()
         {
             ri.refresh_lines(lines);
+        }
+        // No per-bank grants for device DMA yet. A VI horizontal edge
+        // or an EEPROM completion alone leaves refill history intact.
+        if dma && let Some(ri) = &mut self.ri {
+            ri.forget_read_rows();
         }
         self.device_deadline = self.next_device_deadline();
         self.scheduled_device_interrupts = None;
@@ -2250,8 +2274,11 @@ impl Machine {
                 return Err(unsupported);
             }
         }
-        if self.rdp_output_deferred() {
-            self.publish_before_cache_operation(address, physical, operation)?;
+        let transfer = self.cache_operation_access(address, physical, operation);
+        if self.rdp_output_deferred()
+            && let Some((range, access)) = &transfer
+        {
+            self.publish_before_access(range, *access)?;
         }
         match operation {
             0 => {
@@ -2384,23 +2411,27 @@ impl Machine {
                 }
             }
         }
+        if let Some((range, _)) = transfer
+            && let Some(ri) = &mut self.ri
+        {
+            ri.forget_read_row(range.start);
+        }
         Ok(InstructionFlow::Sequential)
     }
 
-    /// Stop before a cache operation reads or writes back RDRAM that deferred
-    /// RDP output touches.
-    #[cold]
-    fn publish_before_cache_operation(
-        &mut self,
+    /// The backing transfer, if any, for both deferred RDP publication
+    /// before a CACHE instruction and row history on success.
+    fn cache_operation_access(
+        &self,
         address: VirtualAddress,
         physical: PhysicalAddress,
         operation: usize,
-    ) -> Result<(), ExecutionExit> {
+    ) -> Option<(Range<usize>, Access)> {
         let layout = self.rdram_map();
         let data_line =
             |at: PhysicalAddress| layout.range(PhysicalAddress(at.0 & !15), dcache::LINE_BYTES);
         let dcache = self.dcache.as_deref();
-        let access = match operation {
+        match operation {
             1 => dcache
                 .and_then(|cache| cache.dirty_at_index(address))
                 .and_then(data_line)
@@ -2427,10 +2458,6 @@ impl Machine {
                 .and_then(|cache| cache.dirty_hit(address, physical))
                 .and_then(data_line)
                 .map(|range| (range, Access::Store)),
-        };
-        match access {
-            Some((range, access)) => self.publish_before_access(&range, access),
-            None => Ok(()),
         }
     }
 
@@ -2499,10 +2526,7 @@ impl Machine {
     }
 
     #[inline(always)]
-    fn fetch_instruction(
-        &mut self,
-        address: VirtualAddress,
-    ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
+    fn fetch_instruction(&mut self, address: VirtualAddress) -> Result<Fetch, ExecutionExit> {
         // Aligned kernel KSEG0 bypasses the TLB and never reverses
         // byte lanes. A resident line needs no bus access or stall.
         if address.0.is_multiple_of(4)
@@ -2517,7 +2541,10 @@ impl Machine {
                 .as_ref()
                 .and_then(|cache| cache.read(address, physical))
         {
-            return Ok((word, None));
+            return Ok(Fetch {
+                word,
+                ..Fetch::default()
+            });
         }
         self.fetch_translated_instruction(address)
     }
@@ -2525,27 +2552,40 @@ impl Machine {
     fn fetch_translated_instruction(
         &mut self,
         address: VirtualAddress,
-    ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
+    ) -> Result<Fetch, ExecutionExit> {
         let access = Access::Fetch;
         let mapped = self.access_address(address, 4, access)?;
         let TranslatedAddress { physical, cached } =
             self.memory_lane(address, mapped, 4, access)?;
         if !cached {
             self.charge_base_read(physical);
-            return self
-                .read_uncached_word(address, physical, access)
-                .map(|word| (word, None));
+            let word = self.read_uncached_word(address, physical, access)?;
+            let displaced_row = self
+                .rdram_range(physical, 4)
+                .and_then(|range| self.ri.as_mut()?.forget_read_row(range.start));
+            return Ok(Fetch {
+                word,
+                displaced_row,
+                replaced_line: None,
+            });
         }
         if let Some(word) = self
             .icache
             .as_ref()
             .and_then(|cache| cache.read(address, physical))
         {
-            return Ok((word, None));
+            return Ok(Fetch {
+                word,
+                ..Fetch::default()
+            });
         }
         let range = self.instruction_line_range(address, physical, access)?;
         self.publish_before_access(&range, Access::Load)?;
         self.charge_stall(cpu_stall::INSTRUCTION_LINE_FILL);
+        let displaced_row = self
+            .ri
+            .as_mut()
+            .and_then(|ri| ri.forget_read_row(range.start));
         let mut data = [0; LINE_BYTES];
         self.rdram_map().copy_read(&self.ram, range, &mut data);
         let word = InstructionCache::instruction(&data, physical);
@@ -2553,7 +2593,11 @@ impl Machine {
             .icache
             .get_or_insert_with(Box::default)
             .fill(address, physical, data);
-        Ok((word, Some(previous)))
+        Ok(Fetch {
+            word,
+            replaced_line: Some(previous),
+            displaced_row,
+        })
     }
 
     fn instruction_line_range(
@@ -2606,6 +2650,9 @@ impl Machine {
             self.publish_before_access(&range, Access::Load)?;
             if access == Access::Load {
                 self.charge_stall(self.store_buffer.read_wait(self.cpu.time.ticks()));
+                if let Some(ri) = &mut self.ri {
+                    ri.forget_read_row(range.start);
+                }
             }
             let mut bytes = [0; 4];
             layout.copy_read(&self.ram, range, &mut bytes);
@@ -2869,14 +2916,25 @@ impl Machine {
         }
         if let Some(si) = self.cartridge_si.as_mut() {
             let written = if let Some(register) = Si::register(physical) {
-                si.write_observed(
+                let timed = self.cpu_stall.is_some();
+                let upload =
+                    register == 0x10 && si.requested_span(register, value, timed).is_some();
+                let written = si.write_observed(
                     (register, value),
                     self.cpu.time,
                     &self.ram,
                     layout,
-                    self.cpu_stall.is_some(),
+                    timed,
                     &mut self.eeprom_activity,
-                )
+                );
+                // SI samples a successful upload on this store.
+                if written
+                    && upload
+                    && let Some(ri) = &mut self.ri
+                {
+                    ri.forget_read_rows();
+                }
+                written
             } else {
                 si.write_pif_word(physical, value, self.cpu.time, self.cpu_stall.is_some())
             };
@@ -3129,6 +3187,9 @@ impl Machine {
         if let Some(range) = layout.range(physical, bytes.len()) {
             self.publish_before_access(&range, Access::Load)?;
             self.charge_stall(self.store_buffer.read_wait(self.cpu.time.ticks()));
+            if let Some(ri) = &mut self.ri {
+                ri.forget_read_row(range.start);
+            }
             layout.copy_read(&self.ram, range, bytes);
         } else if layout.unanswered(physical, bytes.len()) {
             bytes.fill(0);
@@ -3205,6 +3266,9 @@ impl Machine {
             self.hidden_rdram.as_mut(),
             layout,
         ) {
+            if let Some(ri) = &mut self.ri {
+                ri.forget_read_rows();
+            }
             Ok(())
         } else {
             Err(ExecutionExit::UnsupportedAddress {
@@ -3233,7 +3297,7 @@ impl Machine {
             if let Some(range) = layout.range(physical, bytes.len()) {
                 self.publish_before_access(&range, Access::Store)?;
                 self.ram[range.clone()].copy_from_slice(bytes);
-                crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
+                self.finish_uncached_store(range);
                 if self.cpu_stall.is_some() {
                     self.stall_accrued +=
                         self.store_buffer.post(self.cpu.time.ticks(), bytes.len());
@@ -3246,6 +3310,17 @@ impl Machine {
             }
         }
         Ok(())
+    }
+
+    /// Publish the effects of an ordinary or generated CPU write to
+    /// installed RAM. Both scalar stores and guarded runs stay in one
+    /// 4 KiB page. The caller accounts for each store buffer admission.
+    fn finish_uncached_store(&mut self, range: Range<usize>) {
+        debug_assert_eq!(range.start >> 12, (range.end - 1) >> 12);
+        if let Some(ri) = &mut self.ri {
+            ri.forget_read_row(range.start);
+        }
+        crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
     }
 
     fn execute_linked_transfer(
@@ -3436,14 +3511,25 @@ impl Machine {
             use dcache::LineService;
             self.stall_accrued += match result.service {
                 LineService::Hit => 0,
-                LineService::RdramFill if access == Access::Load => {
+                LineService::RdramFill { start, replacing } if access == Access::Load => {
                     let visible = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
-                    cpu_stall::clean_read_fill(visible)
+                    let hit = self
+                        .ri
+                        .as_mut()
+                        .and_then(|ri| ri.read_fill(physical, start));
+                    cpu_stall::clean_read_fill(self.cpu.time.ticks(), hit, replacing, visible)
                 }
-                LineService::RdramFill | LineService::RegisterOrUnansweredFill => {
+                LineService::RdramFill { start, .. } => {
+                    if let Some(ri) = &mut self.ri {
+                        ri.forget_read_row(start);
+                    }
                     cpu_stall::DATA_LINE_FILL
                 }
+                LineService::RegisterOrUnansweredFill => cpu_stall::DATA_LINE_FILL,
                 LineService::WriteBackAndFill => {
+                    if let Some(ri) = &mut self.ri {
+                        ri.forget_read_rows();
+                    }
                     cpu_stall::DATA_LINE_FILL + cpu_stall::DATA_LINE_WRITE_BACK
                 }
             };
