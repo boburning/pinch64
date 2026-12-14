@@ -145,7 +145,13 @@ impl StoreBuffer {
     }
 
     pub(crate) fn restore(at: u64, ends: [u8; 4]) -> Self {
-        Self { at, ends }
+        // An empty queue has no time origin. In particular the untimed
+        // M1 codec can later rewind the CPU without any store state.
+        if ends == [0; 4] {
+            Self::default()
+        } else {
+            Self { at, ends }
+        }
     }
 
     pub(crate) fn valid(ends: [u8; 4], stall: Option<CpuStall>) -> bool {

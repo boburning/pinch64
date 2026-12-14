@@ -2111,10 +2111,11 @@ starts at issue or at the end of the previous service, whichever comes
 later. It occupies 11 system clocks for one through four bytes and
 12 for eight. [SysAD transfers](https://hack64.net/docs/VR43XX.pdf#page=309)
 use two data beats for eight bytes and split five through seven bytes
-into two single requests. A slot becomes available seven system clocks
-before service ends. Retain half-CPU-clock precision across stores and
-round any resulting wait up to a CPU clock. Include a split store's
-second request in the same instruction's stall.
+into two single requests. Assume each request needs its own slot.
+A slot becomes available seven system clocks before service ends.
+Retain half-CPU-clock precision across stores and round any resulting
+wait up to a CPU clock. Include a split store's second request in the
+same instruction's stall.
 
 These rates are inferred. [Accu64 #1514](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L1357-L1389)
 measured 2, 3, 5 and 40–42 CPU clocks for 1, 2, 4 and 7 SW with idle
