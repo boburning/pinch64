@@ -164,15 +164,25 @@ fn main() {
         c.define("VK_USE_PLATFORM_WIN32_KHR", None);
         cxx.define("VK_USE_PLATFORM_WIN32_KHR", None);
     }
+    if target_os == "android" {
+        // Link the NDK's C++ runtime statically, so the Android app and a
+        // libretro core need not ship libc++_shared.so beside the library.
+        cxx.cpp_link_stdlib(None);
+    }
     c.compile("pinch64_volk");
     cxx.compile("pinch64_parallel_rdp");
 
-    // config.mk: -pthread, plus -ldl off Windows (volk loads the Vulkan loader at run time).
-    if target_os == "windows" {
-        println!("cargo:rustc-link-lib=winmm");
-    } else {
-        println!("cargo:rustc-link-lib=pthread");
-        if target_os != "android" {
+    // config.mk: -pthread, plus -ldl off Windows (volk loads the Vulkan loader
+    // at run time). Bionic has no separate pthread library; the standard
+    // library already links its libdl.
+    match target_os.as_str() {
+        "windows" => println!("cargo:rustc-link-lib=winmm"),
+        "android" => {
+            println!("cargo:rustc-link-lib=c++_static");
+            println!("cargo:rustc-link-lib=c++abi");
+        }
+        _ => {
+            println!("cargo:rustc-link-lib=pthread");
             println!("cargo:rustc-link-lib=dl");
         }
     }
