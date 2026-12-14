@@ -269,11 +269,19 @@ void Workflow::compactArchiveChoice()
     QVERIFY(games->setProperty("model", QStringList{path.arg(1), path.arg(2), path.arg(3), tall, path.arg(5)}));
     QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
     QTRY_VERIFY(games->hasActiveFocus());
+    QCOMPARE(games->property("currentIndex").toInt(), -1);
+    auto *openGame = item(window, "openArchiveGame");
+    QVERIFY(openGame && !openGame->isEnabled());
     for (int i = 0; i < 3; ++i) {
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_COMPARE(games->property("currentIndex").toInt(), i);
         auto *row = games->property("currentItem").value<QQuickItem *>();
         QVERIFY(row);
+        QVERIFY(openGame->isEnabled());
+        const auto *choice = QAccessible::queryAccessibleInterface(row);
+        QVERIFY(choice);
+        QVERIFY(choice->state().selected);
+        QCOMPARE(choice->text(QAccessible::Name), QStringLiteral("%1 of 5. %2").arg(i + 1).arg(path.arg(i + 1)));
         auto *label = row->property("contentItem").value<QQuickItem *>();
         QVERIFY(label);
         QVERIFY(label->property("text").toString().contains(path.arg(i + 1)));

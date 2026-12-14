@@ -519,6 +519,15 @@ ApplicationWindow {
             Keys.onDownPressed: navigate(true)
             Keys.onUpPressed: navigate(false)
 
+            function selectRow(row: int) {
+                const first = currentIndex < 0 && row === 0
+                currentIndex = row
+                // Qt can focus the first delegate before it is selected.
+                // In that case a screen reader receives no new focus event.
+                if (first && currentItem)
+                    Accessible.announce(qsTr("Selected %1").arg(currentItem.Accessible.name), Accessible.Polite)
+            }
+
             function navigate(forward: bool) {
                 if (!count)
                     return
@@ -539,7 +548,7 @@ ApplicationWindow {
                 if (currentIndex === (forward ? count - 1 : 0))
                     return
                 if (currentIndex < 0)
-                    currentIndex = forward ? 0 : count - 1
+                    selectRow(forward ? 0 : count - 1)
                 else if (forward)
                     incrementCurrentIndex()
                 else
@@ -558,10 +567,11 @@ ApplicationWindow {
                 implicitHeight: Math.max(42, implicitContentHeight + topPadding + bottomPadding)
                 text: qsTr("%1. %2").arg(index + 1).arg(modelData)
                 highlighted: ListView.isCurrentItem
-                Accessible.name: text
+                // Only visible delegates may exist. Use the whole model for position.
+                Accessible.name: qsTr("%1 of %2. %3").arg(index + 1).arg(archiveRow.ListView.view.count).arg(modelData)
                 Accessible.selectable: true
                 Accessible.selected: highlighted
-                onClicked: archiveList.currentIndex = index
+                onClicked: archiveList.selectRow(index)
                 onDoubleClicked: player.selectGame(index)
                 // Some platform themes consume Return in the focused delegate
                 // before the list can handle it.
