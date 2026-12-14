@@ -2487,6 +2487,8 @@ word loaded in its delay slot. Both instructions must hit, the branch
 must be taken and the aligned, unwatched KSEG0 LW must hit a resident
 RDRAM data line. The branch must read the LW destination, which cannot
 be GPR 0, and the sign-extended result must already equal that register.
+The shortcut declines MI Repeat and MI Upper, preserving the pending
+draw guard even when an ordinary cached access would be legal.
 The cache supplies the value even if DMA changes backing memory.
 Two retirements and one load interlock take three cartridge clocks.
 Only retirements advance Random. A stop can leave either the branch

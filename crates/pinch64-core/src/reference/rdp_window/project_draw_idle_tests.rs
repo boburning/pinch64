@@ -171,6 +171,33 @@ fn projection_reserves_one_retirement_and_honors_the_original_clock_cap() {
 }
 
 #[test]
+fn cached_flag_wait_stops_before_the_guarded_load_during_mi_upper() {
+    let mut machine = setup_pair(36, [0x5040_ffff, 0x8c62_0000], &[IDLE_BRANCH, 0]);
+    machine.cpu_stall = Some(Default::default());
+    assert!(
+        machine
+            .mi
+            .get_or_insert_with(Default::default)
+            .write_word(PhysicalAddress(0x0430_0000), 0x2000)
+    );
+    // The pending-draw guard stops before the memory instruction even
+    // though the cached load can complete after publication.
+    for mut end in advance(machine, 17, 1) {
+        expect_slot(&end);
+        assert_eq!(end.cpu.time.ticks(), 37);
+        end.complete_rdp(&[RdpWrite {
+            address: 0x3000,
+            bytes: &[0xf8, 1, 0xf8, 1],
+        }])
+        .unwrap();
+        assert_eq!(end.run(cpu_request(1)).retired, 1);
+        assert_eq!(end.cpu.pc, BRANCH);
+        assert_eq!(end.cpu.gpr[2], 0); // still the resident data, not the draw
+        assert_eq!(end.cpu_stall.unwrap().pending, 1);
+    }
+}
+
+#[test]
 fn cached_flag_wait_counts_only_retirements_with_a_pending_draw() {
     // Read a resident word whose backing store is an unpublished draw
     // target. The guard also permits this cache hit when stepping.

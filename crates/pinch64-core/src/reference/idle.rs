@@ -98,10 +98,13 @@ impl Machine {
         // value must already equal the entire destination register, so
         // neither the condition nor the effective address can change.
         let stall = self.cpu_stall?;
+        // Keep the pending draw's memory guard even when the ordinary
+        // cached load would be legal after publication during MI Upper.
         if stall.invalidated_fetch
             || stall.count_writeback.is_some()
             || slot >> 26 != 0x23
             || self.mi_repeat_active()
+            || self.mi_upper_active()
         {
             return None;
         }
