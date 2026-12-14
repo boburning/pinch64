@@ -1862,7 +1862,22 @@ impl Machine {
             }
             Cop1TransferKind::WriteControl => {
                 if register == 31 && self.cop1.write_fcsr(self.cpu.gpr[gpr] as u32) {
-                    return Self::floating_point_exception();
+                    // The pinned CTC1 cycle probes observe the following move's
+                    // coprocessor in Cause.CE. Inspect only a resident word,
+                    // without issuing the move or triggering a second fault.
+                    let ce = if self.cpu_stall.is_some() && self.cpu.delay_slot.is_none() {
+                        match self
+                            .cached_kernel_instruction(self.successor_pc())
+                            .map(|word| word & 0xffe0_07ff)
+                        {
+                            Some(0x4400_0000) => 1,                       // MFC1
+                            Some(0x4800_0000) if cop0.cop2_usable() => 2, // MFC2
+                            _ => 0,
+                        }
+                    } else {
+                        0
+                    };
+                    return Self::floating_point_exception(ce);
                 }
             }
         }
@@ -1944,7 +1959,7 @@ impl Machine {
         self.cop1.signal_unimplemented();
         Ok(match clocks {
             Some(clocks) => self.computation_exception(clocks),
-            None => Self::floating_point_exception(),
+            None => Self::floating_point_exception(0),
         })
     }
 
@@ -2288,13 +2303,13 @@ impl Machine {
             // waits for execution and the remaining exception entry clocks.
             stall.pending = clocks + 4;
         }
-        Self::floating_point_exception()
+        Self::floating_point_exception(0)
     }
 
-    fn floating_point_exception() -> InstructionFlow {
+    fn floating_point_exception(coprocessor_error: u32) -> InstructionFlow {
         InstructionFlow::GeneralException {
             code: 15,
-            coprocessor_error: 0,
+            coprocessor_error,
             exit: ExecutionExit::FloatingPointExceptionDelivered,
         }
     }

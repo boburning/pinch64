@@ -266,6 +266,68 @@ fn cartridge_store_and_instruction_fetch_faults_leave_entry_untimed() {
 }
 
 #[test]
+fn cartridge_ctc1_fault_reports_the_resident_move_without_executing_it() {
+    const CTC1: u32 = 0x44c2_f800; // ctc1 v0, FCSR
+    const OVERFLOW: u32 = 0x4200; // cause and enable
+    for (next, status, cause) in [
+        (0x4403_0000, 0x2400_0000, 0x1000_003c), // mfc1 v1, f0
+        (0x4803_0000, 0x6400_0000, 0x2000_003c), // mfc2 v1, $0
+        (0x4803_0000, 0x2400_0000, 0x3c),        // CU2 disabled
+        (0, 0x2400_0000, 0x3c),                  // nop
+    ] {
+        let mut machine = cartridge(&[CTC1, next]);
+        machine.cpu.gpr[2] = u64::from(OVERFLOW);
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.status = status;
+        cop0.set_coprocessor_error(3);
+        let checkpoint = Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        let check = |machine: &Machine, report| {
+            assert_eq!(
+                report,
+                RunReport {
+                    exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    retired: 0
+                }
+            );
+            assert_eq!(machine.cpu.pc, GENERAL);
+            assert_eq!(machine.cpu.register(3), Some(42));
+            assert_eq!(machine.cop1.fcsr(), OVERFLOW);
+            let cop0 = machine.cop0.as_ref().unwrap();
+            assert_eq!(cop0.epc, ENTRY);
+            assert_eq!(cop0.status, status | 2);
+            assert_eq!(cop0.cause, cause);
+            machine.state_digest()
+        };
+        let report = machine.run(request(None));
+        let reference = check(&machine, report);
+        machine.restore_owned(checkpoint);
+        let report = machine.run_integer_ir(request(None));
+        assert_eq!(check(&machine, report.run), reference);
+    }
+}
+
+#[test]
+fn cartridge_ctc1_fault_does_not_fetch_a_cold_successor() {
+    let mut words = [0; 8];
+    words[7] = 0x44c2_f800; // ctc1 v0, FCSR
+    let mut machine = cartridge(&words);
+    machine.cpu.pc = VirtualAddress(ENTRY.0 + 28);
+    machine.cpu.gpr[2] = 0x4200;
+    let next = VirtualAddress(ENTRY.0 + 32);
+    machine.ram[0x420..0x424].copy_from_slice(&0x4403_0000_u32.to_be_bytes()); // mfc1 v1, f0
+    assert_eq!(machine.cached_kernel_instruction(next), None);
+    check_delivery(
+        &mut machine,
+        ExecutionExit::FloatingPointExceptionDelivered,
+        15,
+        GENERAL,
+        VirtualAddress(ENTRY.0 + 28),
+        false,
+    );
+    assert_eq!(machine.cached_kernel_instruction(next), None);
+}
+
+#[test]
 fn direct_integer_faults_keep_the_handler_on_the_next_tick() {
     for (word, exit, code, vector, _) in TIMED {
         let mut machine =
