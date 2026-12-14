@@ -13,7 +13,7 @@ const NAME: &str = "complete.sha256";
 const HEADER: &str = "Pinch64 copy 2\n";
 const END: &str = "end\n";
 // One digest-named cartridge and at most four cards.
-const LIMIT: usize = 512;
+const LIMIT: usize = 576;
 
 pub(super) fn publish<'a>(
     folder: &Path,
@@ -48,10 +48,11 @@ fn is_digest(value: &str) -> bool {
 }
 
 fn card_name(name: &str) -> bool {
-    matches!(
-        name.as_bytes(),
-        b"controller-1.mpk" | b"controller-2.mpk" | b"controller-3.mpk" | b"controller-4.mpk"
-    )
+    name.strip_suffix(".mpk").is_some_and(is_digest)
+        || matches!(
+            name.as_bytes(),
+            b"controller-1.mpk" | b"controller-2.mpk" | b"controller-3.mpk" | b"controller-4.mpk"
+        )
 }
 
 fn matches_copy(text: &str, source: &Path, bytes: &[u8]) -> Option<()> {

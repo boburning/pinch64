@@ -90,6 +90,7 @@ unsafe extern "C" fn pinch_player_open(
     recovery: Text,
     start_paused: bool,
     buffered: bool,
+    card_serial: u64,
 ) -> bool {
     let (Some(path), Some(profile)) = (unsafe { path.path() }, unsafe { profile.path() }) else {
         return false;
@@ -101,7 +102,7 @@ unsafe extern "C" fn pinch_player_open(
     } else {
         return false;
     };
-    player.open(path, profile, source, start_paused, buffered)
+    player.open(path, profile, source, start_paused, buffered, card_serial)
 }
 
 #[unsafe(no_mangle)]

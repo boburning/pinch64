@@ -290,10 +290,12 @@ Dialog {
                     readonly property bool pak: index % 2 === 1
                     readonly property int mode: pak ? controllerDialog.player.gamePaks[port]
                         : controllerDialog.player.gamePorts[port]
+                    readonly property int autoPak: controllerDialog.player.autoPaks[port]
                     readonly property var labels: pak
                         ? [qsTr("No Pak"), qsTr("Controller Pak"), qsTr("Rumble Pak"), qsTr("Use profile"),
-                           controllerDialog.player.autoPaks[port] === PlayerModel.RumblePak
-                               ? qsTr("Auto (Rumble Pak)") : qsTr("Auto (No Pak)"), qsTr("Unavailable")]
+                           autoPak === PlayerModel.ControllerPak ? qsTr("Auto (this game’s card)")
+                               : autoPak === PlayerModel.RumblePak ? qsTr("Auto (Rumble Pak)") : qsTr("Auto (No Pak)"),
+                           qsTr("Unavailable")]
                         : [qsTr("Auto"), qsTr("Connected"), qsTr("Empty"), qsTr("Use profile"), qsTr("Unavailable")]
                     readonly property string selection: pak && mode >= 6
                         ? qsTr("Card %1").arg(mode - 5) : labels[mode]

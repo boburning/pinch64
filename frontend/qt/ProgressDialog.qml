@@ -11,6 +11,7 @@ Dialog {
     readonly property bool busy: player.pending !== PlayerModel.None
     readonly property bool recover: player.stateResult === PlayerModel.RecoverRenderer
     readonly property bool canRestart: canCapture && !player.saveBlocked
+    readonly property bool hasGameCard: player.cards.includes(PlayerModel.GameCard)
     property Item restoreFocusTo: null
     property Item confirmationSource: null
     readonly property bool replacing: confirmationSource === captureButton
@@ -181,13 +182,16 @@ Dialog {
                 Label {
                     Layout.fillWidth: true
                     visible: progressDialog.player.installedPaks.includes(PlayerModel.ControllerPak)
-                    text: qsTr("Each controller’s memory card is shared across games in this profile. Initialize new cards from the game if asked.")
+                    text: progressDialog.hasGameCard
+                        ? qsTr("This game’s card is kept separately. Use Paks to select a numbered card if your earlier saves are on it.")
+                        : qsTr("Numbered cards are shared across games in this profile. Initialize new cards from the game if asked.")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                 }
                 Label {
                     Layout.fillWidth: true
-                    text: progressDialog.player.cartridgeSave ? qsTr("Use the game’s own save to keep progress after ending the session.")
+                    text: progressDialog.player.cartridgeSave || progressDialog.hasGameCard
+                        ? qsTr("Use the game’s own save to keep progress after ending the session.")
                         : qsTr("This cartridge doesn’t have an ordinary save.")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap

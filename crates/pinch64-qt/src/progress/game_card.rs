@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One title-owned Controller Pak on port 1. A numbered card has no
+//! ownership relationship with this image, even when its contents look right.
+
+use super::{Problem, SaveFile, SavePaths};
+use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
+use pinch64_host::{
+    can_auto_mount_controller_pak, check_output_paths, create_owned_state, new_controller_pak,
+};
+use pinch64_sdl::gamepad::PORTS;
+use std::{fs, io, path::Path};
+
+impl SavePaths {
+    pub(super) fn game_card(profile: &Path, image: &CartridgeImage) -> Self {
+        let save = Self::cartridge(profile, image);
+        Self::new(
+            profile
+                .join("paks")
+                .join(save.data.file_name().unwrap())
+                .with_extension("mpk"),
+        )
+    }
+}
+
+// Bind the complete normalized image identity and immutable card ID. Only
+// the raw card changes during play. Never adopt a lone file or recreate
+// either half of a damaged or interrupted publication.
+fn binding(digest: [u8; 32], card: &[u8]) -> Vec<u8> {
+    [
+        b"Pinch64 game card 1\n".as_slice(),
+        &digest,
+        &card[0x20..0x40],
+    ]
+    .concat()
+}
+
+pub(super) fn open(
+    paths: SavePaths,
+    profile: &Path,
+    cartridge: &Path,
+    digest: [u8; 32],
+    serial: u64,
+) -> Result<SaveFile, Problem> {
+    let unavailable = Problem::GameCardUnavailable;
+    let owner = paths.data.with_extension("owner");
+    let numbered: [_; PORTS] = std::array::from_fn(|card| SavePaths::pak(profile, card));
+    let mut inputs = vec![("cartridge", cartridge)];
+    for card in &numbered {
+        for path in [&card.data, &card.lock] {
+            if path.try_exists().map_err(|_| unavailable)? {
+                inputs.push(("numbered card or lock", path.as_path()));
+            }
+        }
+    }
+    check_output_paths(
+        &inputs,
+        &[
+            ("game card", &paths.data),
+            ("game card lock", &paths.lock),
+            ("game card binding", &owner),
+        ],
+    )
+    .map_err(|_| unavailable)?;
+    let mut file = SaveFile::open_card(paths).map_err(|_| unavailable)?;
+    let bound = match fs::symlink_metadata(&owner) {
+        Ok(meta) if meta.is_file() => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        _ => return Err(unavailable),
+    };
+    match (file.committed.as_deref(), bound) {
+        (None, false) => {
+            let bytes = new_controller_pak(serial);
+            #[cfg(unix)]
+            super::sync_media_directory_entry(&file.path).map_err(|_| unavailable)?;
+            create_owned_state(&file.path, bytes.as_slice()).map_err(|_| unavailable)?;
+            create_owned_state(&owner, &binding(digest, bytes.as_slice()))
+                .map_err(|_| unavailable)?;
+            file.committed = Some(bytes);
+            file.published = true;
+        }
+        (Some(bytes), true) => {
+            let card: &[u8; CONTROLLER_PAK_BYTES] = bytes.try_into().map_err(|_| unavailable)?;
+            let expected = binding(digest, bytes);
+            if super::read_file(&owner, expected.len()).map_err(|_| unavailable)? != expected
+                || !can_auto_mount_controller_pak(card)
+            {
+                return Err(unavailable);
+            }
+        }
+        _ => return Err(unavailable),
+    }
+    Ok(file)
+}

@@ -77,8 +77,9 @@ struct PinchPakNote {
     std::uint8_t extension[4];
     std::uint8_t blocks; // Zero for unused or unavailable slots.
 };
-// Bit 0 identifies cartridge progress, bits 1–4 identify profile cards and
-// bit 5 the cartridge clock's file, whose failures never block the session.
+// Bit 0 identifies cartridge progress, bits 1–4 identify numbered profile
+// cards, bit 5 the cartridge clock, and bit 6 the game's own card. Only
+// cartridge clock failures never block the session.
 struct PinchWriteStatus {
     std::uint32_t full;
     std::uint32_t unconfirmed;
@@ -120,12 +121,12 @@ struct PinchView {
     std::uint32_t gamePorts[4];
     std::uint32_t gamePaks[4];
     std::uint32_t missingSaveCard; // One-based controller number, or zero.
-    std::uint32_t autoPaks[4];
+    std::uint32_t autoPaks[4]; // Controller Pak uses the game's own card.
     std::uint32_t sessionPorts;
     std::uint32_t sessionPaks;
     std::uint32_t requestedPaks[4];
     std::uint8_t nextCardConflict[3]; // Card, first port, second port, or all zero.
-    std::uint8_t cards[4];
+    std::uint8_t cards[4]; // 0 none, 1–4 numbered, 5 the game's own card.
     std::uint8_t freePages[4]; // Free block count or PinchCardSpace status.
     std::uint8_t freeNotes[4]; // Free note slots when freePages is a count.
     PinchPakNote notes[4][16];
@@ -148,7 +149,8 @@ struct PinchView {
 };
 PinchPlayer *pinch_player_create(void *context, void (*frameReady)(void *));
 void pinch_player_destroy(PinchPlayer *);
-bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile, PinchText recovery, bool startPaused, bool buffered);
+bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile, PinchText recovery,
+                       bool startPaused, bool buffered, std::uint64_t cardSerial);
 bool pinch_player_select_game(PinchPlayer *, std::size_t row);
 bool pinch_player_cancel_open(PinchPlayer *);
 void pinch_player_archive_labels(const PinchPlayer *, void *context, void (*receive)(void *, PinchText));

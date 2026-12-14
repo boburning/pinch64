@@ -84,6 +84,8 @@ public:
     Q_ENUM(Presence)
     enum PakChoice { NoPak, ControllerPak, RumblePak, AutoPak = 4 };
     Q_ENUM(PakChoice)
+    enum Card { GameCard = 5 };
+    Q_ENUM(Card)
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)
     enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing, ChangingPak, CopyingSaves, Recovering, Restarting };
@@ -213,10 +215,12 @@ signals:
 private:
     QString savePath() const;
     QString clockPath() const;
+    QString gameCardPath() const;
     bool clockOnly() const;
     QString clockNote() const;
     QString clockConflict() const;
     static constexpr std::uint32_t ClockBit = 1u << 5;
+    static constexpr std::uint32_t GameCardBit = 1u << 6;
     QString sessionProblem() const;
     enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse };
     bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused, bool buffered = false);
