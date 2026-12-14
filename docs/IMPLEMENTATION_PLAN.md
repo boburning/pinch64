@@ -401,6 +401,11 @@ disconnect/reconnect, and demonstrate simultaneous local play through the
 supported ports. Keyboard and modern gamepads support ordinary desktop play.
 Keep ordinary mapping choices in the UI and technical timing choices internal.
 
+M4-02 keeps [physical correction and logical player/port settings](MULTIPLAYER.md#local-player-experience)
+at their declared scopes. M4-06 qualifies
+[frontend/core analog conditioning](MULTIPLAYER.md#libretro-qualification-path)
+without unintended stacked dead zones.
+
 Prefer SDL3 and OS mappings for known devices and physical positions. Keep
 independent player identity, logical port assignment and persisted media
 ownership across reconnect. Resolve ambiguity explicitly. Offer pausing
@@ -779,6 +784,15 @@ records the evidence and limitations behind this emphasis. Early-slice readiness
 does not close a package or waive its later integration evidence. M3-07 baseline
 profiling and M4-04 pacing need not wait for whole-M3 completion. Retain current
 slice ownership and integrate shared session changes through the existing claims.
+
+Prioritize ready slices by their effect on ordinary play: paced gameplay and
+continuous output (#2/#10/#11/#15), recoverable ordinary progress (#36/#370),
+real controllers and local multiplayer (#35/#13), and default launch/update
+evidence from the delivered package (#34/#38/#39/#41). Apply the
+[input ownership](MULTIPLAYER.md#local-player-experience) and
+[recovery journey](TESTING.md#ordinary-save-recovery-journey) refinements through
+those existing owners. These outcomes can advance in parallel; optional M6
+adoption work retains its scoped delivery and does not add beta prerequisites.
 
 The [December 11 architectural assessment](audits/2026-12-11-architecture.md#delivery-and-experiments)
 prioritized the failure and qualification slices of these packages. Renderer

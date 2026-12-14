@@ -1716,6 +1716,22 @@ external frontend such as RetroArch with them is not qualified yet.
   and exercise absent/identical inputs, hotplug policy, per-port Pak reads
   and writes, and rumble. Verify the poll boundary and operations without
   relying on the adapter's own mapping for expected values.
+- For physical correction and logical player/port settings, use distinguishable
+  source characteristics and different logical choices. Observe center,
+  near-dead-zone motion, cardinals, diagonals and recenter through supported
+  move, swap and reconnect operations. Confirm correction stays with the
+  identified source, logical choices retain their scope, and Pak ownership
+  stays independent. Include ambiguous identity without guessing calibration.
+  Preserve existing per-port tuning through upgrade and scoped reset; verify
+  recorded guest samples replay unchanged after host settings change.
+- For libretro, record the frontend/build, effective analog settings, callback
+  values and guest-observed results. Compare neutral frontend conditioning with
+  an explicit nonzero frontend dead zone using the qualified route with no
+  additional core dead zone. Check that intended drift suppression occurs once
+  while N64 range/gate conversion still applies. Use independent expected
+  samples around the threshold and at full cardinal/diagonal travel. A callback
+  shim establishes adapter behavior; the ordinary frontend claim needs actual
+  frontend evidence under the existing host/device scope.
 - Run independent processes with identical content, initial state and
   confirmed inputs. Compare ordered outputs, hashes and first divergent
   subsystem over pre/post-restore observations. Run the reference and actual
@@ -2172,7 +2188,7 @@ the result. Optional features add checks when claimed.
 | --- | --- |
 | Local content and write authority | Use the normal launch path for a known image, a same-image alternate byte order and an unsupported/truncated input. Verify bounded reads before allocation and that failed input retains the running session where supported. An archive or patch adds corrupt entries, cumulative expansion/work limits, cancellation and exact source/result checks. Test that read-only input and optional/unavailable library metadata cannot change saves or block a valid direct open. |
 | Optional library artwork | Apply the [artwork cases](#artwork-and-catalog-qualification) when that slice is claimed. Qualify identity/region selection, offline availability, failure/cancellation, protected user art and catalog updates without giving metadata authority over play or progress. |
-| Ordinary saves and recovery | Test asymmetric authored values for each claimed medium and foreign profile, so byte reversal, padding, Pak slot and truncation are observable. Exercise a successful cold reload, rejection, external replacement/concurrent writer protection, disk-full or interrupted commit and recovery. Verify source and previous destination retention and exact round-trip only for claimed lossless formats. Qualify frontend-owned storage on a real frontend when applicable. |
+| Ordinary saves and recovery | Test asymmetric authored values for each claimed medium and foreign profile, so byte reversal, padding, Pak slot and truncation are observable. Exercise a successful cold reload, rejection, external replacement/concurrent writer protection, disk-full or interrupted commit and the [ordinary-save recovery journey](#ordinary-save-recovery-journey). Verify source and previous destination retention and exact round-trip only for claimed lossless formats. Qualify frontend-owned storage on a real frontend when applicable. |
 | Checkpoints, movies and tools | Start from a declared boot/media set or checkpoint. Cover unfinished modeled work and compare uninterrupted with restored continuation. For a supported movie, vary an input intentionally and report the first divergent observation. Exercise relevant ports and actual input polls separately from VI and displayed frames. Verify idle/unavailable renderer paths honestly, and enforce the playback effect and persistence scope. Decoder-only success does not qualify a foreign movie or hardware playback. |
 | Host lifecycle and accessibility | Run normal Open/Play/Pause/Return plus a recoverable failure through the packaged controls. Observe focus/modal navigation with keyboard and a representative controller, including reconnect and ambiguity. Test a real assistive technology for each claimed accessibility path. For claimed display/audio modes, exercise mode/default-device changes and restore with measured pacing and clear status. A support claim requires the actual host and device capability. |
 | Diagnostic and compatibility export | Include explicit schema, scope and outcome fields. Preview and save a shareable example without private paths, credentials, raw memory, save bytes or proprietary assets. Check release notes and any offline/static view against the same evidence records. Community reports can nominate or reproduce scenarios. Independently qualified evidence carries its own provenance. |
@@ -2185,3 +2201,36 @@ meaningful invariants such as no out-of-budget allocation, no partial
 publication, and unchanged durable originals on rejection. Preserve useful
 minimized regressions with provenance. Use scheduled or hosted runs only
 when demonstrated need warrants the cost.
+
+### Ordinary-save recovery journey
+
+M4-03 owns validation and publication; M4-09 owns the standalone interaction.
+Reuse the writer, retained-copy/import fixtures and Qt workflow checks for the
+cartridge/Pak and storage scope the action claims.
+
+- Start with distinguishable current and recovery contents for the same game
+  or card. Through normal controls, cancel a selection, then recover into an
+  occupied destination. Preserve the source and previous destination, keep the
+  intended media binding, and verify the chosen guest-visible progress after a
+  cold reopen. Setup may prepare files; completing recovery must not require
+  the evaluator or test to move or rename profile files.
+- Create a conflict between confirmed live progress and externally changed
+  stored contents. Exercise the supported explicit choice while retaining both
+  versions. Include cancellation and a completed retry or export/end route.
+  An unconfirmed replacement or incomplete copy must not be reported as safely
+  saved when ending the session.
+- Change the destination after selection, and separately make the required
+  writer unavailable. Verify stale publication is refused and another writer's
+  ownership is preserved, keeping source, competing contents and recoverable live
+  progress. Retry through supported controls after the blocker ends. Reuse
+  interruption/disk-full cases for any changed publication path.
+- Have a fresh evaluator complete one representative recovery and identify the
+  game/card, selected copy and result. Record interventions and blocked choices,
+  including actual picker/focus behavior on the claimed host. Service calls
+  alone do not establish the interaction.
+
+Keep transaction variants in focused service tests and use a complete UI
+journey for interaction evidence. M5-05 repeats the applicable journey from the
+shipped package. This refines existing recovery acceptance without adding a
+media format, conversion, checkpoint-history feature or release gate. Libretro
+retains frontend-owned recovery.
