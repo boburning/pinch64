@@ -1915,6 +1915,24 @@ This extends the canonical operation in NEC U10504EJ7V0UM00, LUI, p. 457.
 instead adds the rs value. A console readback with a nonzero source
 value is still needed to distinguish these models.
 
+The same CPU profiles accept fixed shifts with an extra rs, SYNC with
+sa=1, and BLEZ, BGTZ and their likely forms with an extra rt. Pinned
+[shifts and SYNC](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L10088-L10268)
+and [branches](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L11058-L11236)
+support comparing both fields after a cached load. Existing COP0 read
+timing remains restricted to the previously supported forms.
+
+The extra fields affect that comparison only. As in
+[ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter.cpp#L30-L160),
+fixed shifts use the encoded amount, SYNC has no register effect and
+signed zero branches test rs alone with normal delay slot rules.
+These are inferred results. The probes use zero shift destinations,
+time SYNC without reading a result, and use branch offset one with a
+NOP slot. [CEN64](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/opcodes_priv.h#L111-L126)
+routes SLL and SYNC through a [shared shift handler](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/functions.c#L1374-L1387)
+that can use rs in the shift amount or write rd. Physical results for
+these extra fields remain unverified.
+
 For cached integer loads the immediate consumer can also be a
 [move or HI/LO instruction](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L9188-L9726),
 [trap or memory operation](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L10269-L10798),
