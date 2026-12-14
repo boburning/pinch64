@@ -804,7 +804,7 @@ ApplicationWindow {
                 text: reportDialog.feedback
                 color: reportDialog.saveFailed ? Theme.error : Theme.text
                 wrapMode: Text.WordWrap
-                onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                onTextChanged: if (visible) Accessible.announce(reportDialog.feedback, Accessible.Polite)
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -1846,7 +1846,7 @@ ApplicationWindow {
                         : window.player.copyFeedback
                     color: Theme.text
                     wrapMode: Text.Wrap
-                    onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                    onTextChanged: if (visible) Accessible.announce(copyFeedback.text, Accessible.Polite)
                 }
                 Label {
                     visible: player.controllerPauseAvailable
