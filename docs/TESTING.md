@@ -483,10 +483,10 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
 
 `--sd-card FILE` attaches a SummerCart64 board with that raw disk image in
 its SD slot. The file is only read. The report gives the number of sectors
-the guest wrote and the SHA-256 of the image with them applied (`sd_card`
-in JSON). `--sd-card-out NEW` writes that image to a file that must not
-exist yet. Boot refuses an existing destination before running, including
-a dangling symbolic link or the input itself.
+whose final bytes differ from the mounted image and the SHA-256 of the
+resulting image (`sd_card` in JSON). `--sd-card-out NEW` writes that image
+to a file that must not exist yet. Boot refuses an existing destination
+before running, including a dangling symbolic link or the input itself.
 Both `cartridge boot` and `cartridge run` attempt the export even after
 an unsupported stop that can leave the guest's filesystem half updated.
 When you request an export, check `sd_card.written` for its outcome.
@@ -847,7 +847,8 @@ a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
 an unconfirmed `--scanout` export because there was no scanout or a write
 or sync failed (`scanout_written` is `false`), a requested `--pak-out`
-with `written` set to `false`, or a `--save-out` file that
+with `written` set to `false`, an SD export with `sd_card.written` set to
+`false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
 (`save_written` is `false`); the reason is also written to stderr.
 
