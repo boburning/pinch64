@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Hot straight-line work split at a control transfer or an unhandled effect.
+//! Hot integer prefixes ending before an unhandled effect or after a branch slot.
 
 use super::{
-    Action, Binary, DataWidth, Expression, IntegerOp, Machine, NativeCpu, NativeCpuStats, Operand,
-    OperatingMode, Producer, RunRequest, VirtualAddress, cpu_stall, lower_expression,
-    lower_operand,
+    Action, Binary, DataWidth, DelaySlot, Expression, IntegerOp, Machine, NativeCpu,
+    NativeCpuStats, Operand, OperatingMode, Producer, RunRequest, VirtualAddress, cpu_stall,
+    lower_expression, lower_operand,
 };
 use crate::{cop0::Cop0, dcache::DataCache};
 use pinch64_native::block::{CompiledBlock, Step};
@@ -37,7 +37,13 @@ struct Site {
     block: Option<Box<Block>>,
 }
 
+struct Branch {
+    target: VirtualAddress,
+    take_when_true: bool,
+}
+
 struct Block {
+    branch: Option<Branch>,
     words: Box<[u32]>,
     // At every possible exit, retain the waits already paid inside
     // the prefix and the final access that can interlock its successor.
@@ -83,7 +89,7 @@ impl Cache {
     }
 }
 
-fn decode(word: u32, cop0: &Cop0) -> Option<(Step, Option<Producer>)> {
+fn decode(word: u32, op: IntegerOp) -> Option<(Step, Option<Producer>)> {
     let address = |base, displacement: i16| {
         lower_expression(Expression::Binary(
             Binary::DoublewordAdd,
@@ -92,7 +98,7 @@ fn decode(word: u32, cop0: &Cop0) -> Option<(Step, Option<Producer>)> {
         ))
     };
     let tag = word >> 26;
-    Some(match IntegerOp::lower(word, Some(cop0))?.0 {
+    Some(match op.0 {
         Action::Write { output, expression } => (
             Step::Write {
                 output,
@@ -143,12 +149,49 @@ fn discover(
     let mut timing = Vec::new();
     let mut clocks = 0;
     let mut previous: Option<Producer> = None;
+    let mut branch = None;
     for i in 0..MAX_WORDS {
         let at = VirtualAddress(pc.0 + i as u64 * 4);
         let Some(word) = machine.cached_kernel_instruction(at) else {
             break;
         };
-        let Some((step, producer)) = decode(word, cop0) else {
+        let Some(op) = IntegerOp::lower(word, Some(cop0)) else {
+            break;
+        };
+        if let Action::Branch {
+            condition: condition @ Expression::Binary(..),
+            take_when_true,
+            likely: false,
+            link: false,
+            displacement,
+        } = op.0
+        {
+            // Keep both paths' common slot. A missing or unsupported
+            // slot leaves the whole decision to ordinary execution.
+            if i + 2 <= MAX_WORDS
+                && let Some(slot) = machine.cached_kernel_instruction(VirtualAddress(at.0 + 4))
+                && let Some(slot_op) = IntegerOp::lower(slot, Some(cop0))
+                && let Some((step, producer)) = decode(slot, slot_op)
+            {
+                branch = Some(Branch {
+                    target: VirtualAddress(
+                        (at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4),
+                    ),
+                    take_when_true,
+                });
+                clocks += previous.map_or(0, |p| p.internal_wait(word));
+                words.extend([word, slot]);
+                steps.extend([
+                    Step::Branch {
+                        condition: lower_expression(condition),
+                    },
+                    step,
+                ]);
+                timing.extend([(clocks, None), (clocks, producer)]);
+            }
+            break;
+        }
+        let Some((step, producer)) = decode(word, op) else {
             break;
         };
         clocks += previous.map_or(0, |p| p.internal_wait(word));
@@ -171,6 +214,7 @@ fn discover(
     stats.compiled_regions += 1;
     stats.compiled_bytes += code.code_bytes() as u64;
     Some(Box::new(Block {
+        branch,
         words: words.into(),
         timing: timing.into(),
         code,
@@ -258,7 +302,7 @@ impl Machine {
         request: &RunRequest,
         retired: u64,
         engine: &mut NativeCpu,
-    ) -> Option<u64> {
+    ) -> Option<(u64, Option<DelaySlot>)> {
         let pc = self.cpu.pc;
         let (site, attempts) = engine.blocks.site(pc)?;
         let stats = &mut engine.stats;
@@ -285,22 +329,31 @@ impl Machine {
             return None;
         }
         let block = site.block.as_ref()?;
-        let count = block.words.len();
-        let elapsed = count as u64 + u64::from(block.timing[count - 1].0);
-        let end = pc.0 + count as u64 * 4;
-        if ticks < elapsed
-            || request.instruction_budget - retired < count as u64
-            || request.stop_at.is_some_and(|p| (pc.0..end).contains(&p.0))
-        {
+        let full = block.words.len();
+        let fits = |n: usize| {
+            let elapsed = n as u64 + u64::from(block.timing[n - 1].0);
+            ticks >= elapsed
+                && request.instruction_budget - retired >= n as u64
+                && !request
+                    .stop_at
+                    .is_some_and(|p| (pc.0..pc.0 + n as u64 * 4).contains(&p.0))
+        };
+        // Keep the original prefix available when the branch or slot
+        // would cross an observation point. No sampled condition escapes.
+        let count = if fits(full) {
+            full
+        } else if block.branch.is_some() && fits(full - 2) {
+            full - 2
+        } else {
             stats.observation_boundary += 1;
             return None;
-        }
+        };
         let mut live = [0; MAX_WORDS];
         if self.cached_kernel_words(pc, &mut live[..count]).is_none() {
             stats.instruction_view += 1;
             return None;
         }
-        if live[..count] != *block.words {
+        if live[..count] != block.words[..count] {
             stats.changed_code += 1;
             *site = Site::default();
             return None;
@@ -311,14 +364,15 @@ impl Machine {
             stats,
             ram: self.ram.len(),
         };
-        let completed = block.code.run(&mut self.cpu.gpr, |tag, address, value| {
-            memory.access(tag, address, value)
-        });
+        let progress = block
+            .code
+            .run(&mut self.cpu.gpr, count == full, |tag, address, value| {
+                memory.access(tag, address, value)
+            });
+        let completed = progress.retired;
         stats.entries += 1;
-        if completed < count {
-            stats.data_guard += 1;
-            stats.side_exits += 1;
-        }
+        stats.data_guard += u64::from(completed < count);
+        stats.side_exits += u64::from(completed < full);
         if completed == 0 {
             stats.zero_retirement_entries += 1;
             site.misses += 1;
@@ -330,9 +384,32 @@ impl Machine {
         }
         site.misses = 0;
         let (internal, producer) = block.timing[completed - 1];
+        let mut completed_slot = None;
+        self.cpu.pc = VirtualAddress(pc.0 + completed as u64 * 4);
+        if let Some(branch) = &block.branch
+            && completed >= full - 1
+        {
+            let end = pc.0 + full as u64 * 4;
+            let slot = DelaySlot {
+                branch_pc: VirtualAddress(end - 8),
+                resume_pc: if progress.condition == branch.take_when_true {
+                    branch.target
+                } else {
+                    VirtualAddress(end)
+                },
+            };
+            if completed == full {
+                self.cpu.pc = slot.resume_pc;
+                self.completed_slot_hint(slot, block.words[full - 1]);
+                completed_slot = Some(slot);
+            } else {
+                // The conditional retired, but a refused transfer must
+                // retry as its slot, including exception PC/BD attribution.
+                self.cpu.delay_slot = Some(slot);
+            }
+        }
         let completed = completed as u64;
         stats.retired += completed;
-        self.cpu.pc = VirtualAddress(pc.0 + completed * 4);
         let stalls = if self.cpu_stall.is_some() {
             if let Some(producer) = producer {
                 self.leave_native_interlock(producer);
@@ -343,6 +420,6 @@ impl Machine {
         };
         debug_assert!(completed + stalls <= ticks);
         self.advance_native_time(completed, stalls);
-        Some(completed)
+        Some((completed, completed_slot))
     }
 }

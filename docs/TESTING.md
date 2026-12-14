@@ -1221,6 +1221,15 @@ case. Active DMA on a prepared entry must count an observation refusal.
 The [backend tests](../crates/pinch64-native/src/block.rs) also refuse
 each transfer in turn and check which registers and handler calls are visible.
 
+The [branch slot tests](../crates/pinch64-core/src/reference/native_tests/branch_slot.rs)
+enter a conditional through a forward branch, so a loop template cannot
+satisfy the execution check. Verify both successors before and after a slot
+overwrites the tested register. A cold or watched store in the slot must leave
+the branch retired, its chosen successor pending and the transfer unperformed.
+Restore that state and check continuation or the exact Watch exception, EPC
+and BD. Charge the load interlock into the branch once and retain the slot's
+load interlock for its actual successor. Stop both at and inside the pair.
+
 When a whole loop cannot compile, the native engine can still execute
 eight or more consecutive integer register writes before a load. Check
 that one entry increments `side_exits` and `native_retired` without a

@@ -225,13 +225,15 @@ the boundary expands enough that generated bindings would remove manual code.
 - **Opt-in CPU compilation.** `pinch64-native` uses Cranelift's module for
   allocation, linking, finalization and executable-memory release. Pinch64
   owns the generated function's signature and borrowed register/cache inputs.
-  For straight-line blocks, Cranelift's platform calling convention, indirect
+  For hot blocks, Cranelift's platform calling convention, indirect
   calls and explicit stack slots let the core approve each resident data access
   at its actual address. The generated entry borrows a transfer handler and
   context synchronously. The handler receives a tag, guest address and an
   initialized 64-bit scratch value. The call must never unwind. Only scalar
   results and a completion flag return to generated code. Neither guest values
-  nor handler results provide host addresses.
+  nor handler results provide host addresses. A scalar entry argument selects
+  whether to run a terminal branch and slot. One 32-bit result carries the
+  completed count and sampled condition, including a refused slot.
   The direct Cranelift family uses published commit
   `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`; native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
