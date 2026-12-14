@@ -1755,17 +1755,18 @@ mod tests {
     }
 
     #[test]
-    fn instruction_index_invalidate_waits_before_refetching_its_own_line() {
+    fn instruction_index_invalidate_preserves_only_the_already_fetched_word() {
         let program = [
             0,
             0xbd00_0000, // cache Index Invalidate I, 0(t0)
             0x2402_0001, // addiu v0, zero, 1
-            0,
+            0x2403_0003, // addiu v1, zero, 3
         ];
         let mut machine = stall_probe(CACHED_CODE, &program);
         machine.cpu.gpr[8] = UNCACHED_CODE + 0x4000; // same index, different tag
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
         machine.ram[8..12].copy_from_slice(&0x2402_0002u32.to_be_bytes());
+        machine.ram[12..16].copy_from_slice(&0x2403_0004u32.to_be_bytes());
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
         let start = machine.cpu.time.ticks();
         let at = crate::GuestTime::from_ticks(start + 2);
@@ -1786,18 +1787,70 @@ mod tests {
         assert_eq!(pending_stall(&machine), 3);
         let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
-        assert_eq!(machine.cpu.gpr[2], 2);
+        assert_eq!(machine.cpu.gpr[2], 1); // already fetched
         assert_eq!(machine.cpu.time.ticks(), start + 6);
-        assert_eq!(pending_stall(&machine), 48); // separate demand fill
+        assert_eq!(pending_stall(&machine), 0);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.gpr[3], 4); // fresh demand fill
+        assert_eq!(pending_stall(&machine), 48);
         let expected = machine.state_digest();
         machine.restore(&saved);
         let resumed = machine.run_integer_ir(RunRequest {
-            instruction_budget: 1,
+            instruction_budget: 2,
             event_at: None,
             stop_at: None,
         });
-        assert_eq!(resumed.ir_retired, 1);
+        assert_eq!(resumed.ir_retired, 2);
         assert_eq!(machine.state_digest(), expected);
+    }
+
+    #[test]
+    fn invalidated_fetch_survives_a_refused_store_but_not_an_interrupt() {
+        let mut machine = stall_probe(
+            CACHED_CODE,
+            &[
+                0xbd00_0000, // cache Index Invalidate I, 0(t0)
+                0xad20_0000, // sw zero, 0(t1)
+            ],
+        );
+        machine.cpu.gpr[8] = CACHED_CODE;
+        machine.cpu.gpr[9] = 0xffff_ffff_a4f0_0000;
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        machine.ram[4..8].fill(0); // a refetch would retire NOP
+        for _ in 0..2 {
+            let report = run_probe(&mut machine, 1);
+            assert_eq!(report.retired, 0);
+            assert!(matches!(
+                report.exit,
+                ExecutionExit::UnsupportedAddress { .. }
+            ));
+            assert!(machine.cpu_stall.unwrap().invalidated_fetch);
+        }
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.cause |= 0x100;
+        cop0.status = 0x101;
+        assert_eq!(
+            run_probe(&mut machine, 1).exit,
+            ExecutionExit::InterruptDelivered
+        );
+        assert_eq!(
+            machine.cop0.as_ref().unwrap().epc,
+            VirtualAddress(CACHED_CODE + 4)
+        );
+        assert!(!machine.cpu_stall.unwrap().invalidated_fetch);
+    }
+
+    #[test]
+    fn invalidated_fetch_requires_a_retained_line_and_changes_the_digest() {
+        let mut machine = stall_probe(CACHED_CODE, &[0, 0]);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        let before = machine.state_digest();
+        machine.cpu_stall.as_mut().unwrap().invalidated_fetch = true;
+        assert_ne!(machine.state_digest(), before);
+        assert_eq!(
+            crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).err(),
+            Some(crate::SnapshotError::InvalidState)
+        );
     }
 
     #[test]

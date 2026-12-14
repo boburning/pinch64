@@ -224,6 +224,19 @@ impl SnapshotState<Box<[u8]>> {
         }
         if let Some(stall) = self.cpu_stall
             && (stall.cop1_result.is_some_and(|fd| fd >= 32)
+                || (stall.invalidated_fetch
+                    && (self.cpu.delay_slot.is_some()
+                        || stall.cop1_result.is_some()
+                        || stall.count_writeback.is_some()
+                        || !self
+                            .cop0
+                            .as_ref()
+                            .is_some_and(crate::cop0::Cop0::cached_kseg0)
+                        || self
+                            .icache
+                            .as_ref()
+                            .and_then(|cache| cache.invalidated_word(self.cpu.pc))
+                            .is_none()))
                 || stall
                     .count_writeback
                     .is_some_and(|r| r == 0 || r >= 32 || stall.cop1_result.is_some()))
@@ -1083,6 +1096,9 @@ impl Machine {
             if let Some(register) = stall.count_writeback {
                 hash.update(b"CTWB\0");
                 hash.update([register]);
+            }
+            if stall.invalidated_fetch {
+                hash.update(b"IFWD\0");
             }
             let stores = self.store_buffer.remaining(self.cpu.time.ticks());
             if stores != [0; 4] {

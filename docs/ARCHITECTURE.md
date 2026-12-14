@@ -876,7 +876,7 @@ in RDRAM uses the direct-mapped 16 KiB instruction cache. Its 32-byte lines
 are virtually indexed by bits 13:5 and physically tagged by bits 31:12.
 Uncached writes update RAM without changing an already cached line.
 
-On cartridge, a cached KSEG0 instruction can overlap a cold instruction
+On cartridge, a resident KSEG0 instruction can overlap a cold instruction
 fill with a write to the same line in installed, identity-mapped RDRAM.
 Take the whole instruction line before the write publishes RAM. Use the
 scheduled successor, including the target after a branch slot. A posted
@@ -893,8 +893,8 @@ execute the patch to word 8 from word 5 but see the old word from
 leave the last two words stale. The [dirty writeback probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L636-L870)
 see the patch from word 6. See NEC §4.6.3 and §4.9. This models the
 observed instruction bytes. The exact fill cycle, interrupt or DMA
-overlap, other intervening operations, translated aliases and an already
-fetched word after invalidation remain unqualified.
+overlap, other intervening operations and translated aliases remain
+unqualified.
 
 Modeled CACHE operations require word alignment and translate the operand
 as a load. A misaligned operand takes AdEL before translation or cache
@@ -914,6 +914,20 @@ changing a cache line. Cache fills for uncovered instructions or
 uncovered data accesses are reverted at
 the unsupported boundary. See NEC §5.4.6, §11.2–3 and the
 [pinned uncached-patch probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_functional.rs).
+
+On cartridge, Index Invalidate I executing from cached KSEG0 outside
+a delay slot can invalidate its own line. The next sequential word
+within that line has already been fetched. It executes once from the
+retained bytes. The invalid tag takes effect immediately and later fetches
+use the usual cache lookup. A refused step keeps the word for retry.
+Exception or interrupt entry discards it. The [pinned self-modification
+probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L875-L947)
+see the old word at 7 after invalidating at 6, the new word at 7 after
+invalidating at 5 and fresh bytes across the line boundary. Extending the
+same-index rule to an alias with a different tag is an inference. A
+retained store or writeback lacks a resident line and does not trigger
+the overlapping fill above. That combination remains unmeasured. Hit
+Invalidate, translated code and exact pipeline timing remain unqualified.
 
 MFC0 sign-extends TagLo and DMFC0 zero-extends it. MTC0 and DMTC0
 retain all 32 low bits of TagLo, following the pinned VR4300 readback test.
@@ -3471,6 +3485,10 @@ The CPU stall model then appends `CPST`, a zero, the owed stall ticks
 (BE u32), and the prior COP1 result register (one byte, 0–31 or 255 for none).
 Only a pending Count writeback appends `CTWB`, a zero, and the destination
 register (one byte, 1–31).
+A pending instruction from an invalidated line appends `IFWD` and a
+zero. The cache digest already includes its bytes. The snapshot records
+the flag and requires a retained invalid line with the preceding Index
+Invalidate I and a same-line successor.
 When any uncached RDRAM store service remains, append `STBF`, a zero
 and four one-byte remaining durations in half CPU clocks, oldest first.
 An expired entry contributes zero. Snapshots use the same four relative
