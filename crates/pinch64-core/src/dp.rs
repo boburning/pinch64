@@ -219,7 +219,7 @@ pub(crate) fn power_on_hidden_rdram(ram_bytes: usize) -> Box<[u8]> {
 pub enum RdpCompletionError {
     /// No submission is waiting for its RDRAM effects.
     NotPending,
-    /// A write reaches physical memory that no RDRAM backs at this boundary.
+    /// A write lacks contiguous RDRAM backing at this boundary.
     Unmapped { address: u32 },
     /// A hidden write starts at an odd address.
     UnalignedHidden { address: u32 },
@@ -1202,7 +1202,7 @@ impl crate::Machine {
     /// the submission. The host reads before advancing a pending draw so it
     /// retains the submitting store's input version. Guarded continuation
     /// can write unrelated pages while the draw remains pending.
-    /// Returns `false` with unspecified `output` if any byte is unbacked.
+    /// Returns `false` with unspecified `output` if the range lacks contiguous backing.
     /// Reading has no guest effect.
     pub fn read_rdram_for_rdp(&self, physical: u32, output: &mut [u8]) -> bool {
         let layout = self.rdp_rdram_map();
@@ -1239,8 +1239,8 @@ impl crate::Machine {
 
     /// Reads hidden RDRAM as the RDP sees it, one value per halfword from the
     /// halfword at even physical byte `physical` (see [`RdpHiddenWrite`]).
-    /// Returns `false`, leaving `output` unspecified, for an odd address, when any
-    /// halfword is not backed by RDRAM, or without hidden RDRAM. Reading has no
+    /// Returns `false`, leaving `output` unspecified, for an odd address, without
+    /// contiguous backing, or without hidden RDRAM. Reading has no
     /// guest effect. Unlike data bytes, hidden bits read as stored at any RDRAM
     /// current setting: how low current corrupts them is not modeled.
     pub fn read_hidden_rdram_for_rdp(&self, physical: u32, output: &mut [u8]) -> bool {

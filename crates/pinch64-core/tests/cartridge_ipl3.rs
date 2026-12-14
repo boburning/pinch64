@@ -2307,6 +2307,72 @@ fn production_ipl3_discovers_and_maps_the_expansion_pak() {
 }
 
 #[test]
+fn observe_bytes_rejects_a_span_split_by_the_first_matching_chip() {
+    let setup = [
+        0x0000_000d, // BREAK if execution starts at the segment base
+        0x3c08_a020, // uncached start of chip 1
+        0x3c09_1234,
+        0x3529_5678,
+        0xad09_0000,
+        0x3c08_a060, // uncached start of chip 3
+        0x3c09_2345,
+        0x3529_6789,
+        0xad09_fffc, // last word of chip 2
+        0x3c09_3456,
+        0x3529_789a,
+        0xad09_0000, // first word of chip 3
+    ];
+    let remap = [
+        0x3c08_a3f0, // directed RDRAM registers
+        0x3c09_1800, // DeviceId = 6 in bus byte order
+        0xad09_0804, // chip 1 moves from ID 2 to ID 6
+    ];
+    let rom = production_ipl3_rom(&[setup.as_slice(), &remap].concat());
+    let mut machine =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    machine.install_expansion_pak().unwrap();
+    let report = machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(
+            0xffff_ffff_8000_2400 + 4 * setup.len() as u64,
+        )),
+        instruction_budget: 3_000_000,
+        event_at: None,
+    });
+    assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+
+    let last_word = PhysicalAddress(0x005f_fffc);
+    let next_word = PhysicalAddress(0x0060_0000);
+    assert_eq!(
+        machine.observe_bytes(last_word, 8),
+        Some([0x23, 0x45, 0x67, 0x89, 0x34, 0x56, 0x78, 0x9a].as_slice())
+    );
+
+    assert!(machine.read_rdram_for_rdp(last_word.0, &mut [0; 8]));
+    assert!(machine.read_hidden_rdram_for_rdp(last_word.0, &mut [0; 4]));
+
+    let retired = remap.len() as u64;
+    assert_eq!(
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: retired,
+            event_at: None,
+        }),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired,
+        }
+    );
+
+    // The tail still comes from chip 2, but chip 1 now answers ID 6
+    // before chip 3. Those two words no longer share a backing slice.
+    assert_eq!(machine.observe_word(last_word), Some(0x2345_6789));
+    assert_eq!(machine.observe_word(next_word), Some(0x1234_5678));
+    assert_eq!(machine.observe_bytes(last_word, 8), None);
+    assert!(!machine.read_rdram_for_rdp(last_word.0, &mut [0; 8]));
+    assert!(!machine.read_hidden_rdram_for_rdp(last_word.0, &mut [0; 4]));
+}
+
+#[test]
 fn an_rdp_full_rdram_read_applies_low_current_to_an_interior_chip() {
     const LOW_ADDRESS: u32 = 0x0020_2000;
     const STABLE_ADDRESS: u32 = 0x0070_2000;
