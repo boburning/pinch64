@@ -103,6 +103,11 @@ because the sequence no longer describes one timeline.
 interleaved signed 16-bit little-endian stereo at the guest's rate. Device
 output is resampled to 48 kHz and steered, so it is not sample-exact.
 
+Both `--audio-dump` and `--trace` open live streams at startup. They may be
+empty or incomplete if the run fails. Starting a stream replaces an existing
+file (following a symlink to its target), so archived hard links retain the
+previous run. Replacement requires write access to the file and its parent.
+
 Headless runs use SDL's own drivers, for example:
 
 ```bash

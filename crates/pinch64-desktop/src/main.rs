@@ -304,7 +304,7 @@ fn run(options: &Options) -> Result<(), String> {
     let mut recorder = script::Recorder::new(&program_id, &start);
     let mut trace = match &options.trace {
         Some(path) => Some(std::io::BufWriter::new(
-            std::fs::File::create(path)
+            host::create_output_stream(path)
                 .map_err(|e| format!("cannot create {}: {e}", path.display()))?,
         )),
         None => None,
