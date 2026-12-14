@@ -120,10 +120,20 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
     };
     static_assert(problems.size() == MissingCardWithHistory + 1);
 
-    QFile executable(QCoreApplication::applicationFilePath());
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    const auto buildHash = executable.open(QIODevice::ReadOnly) && hash.addData(&executable)
-        ? QJsonValue(QString::fromLatin1(hash.result().toHex())) : QJsonValue();
+    // Hash only on the first report. A player update can replace the
+    // launch path while this process still runs the previous build.
+    static const auto buildHash = []() -> QJsonValue {
+#ifdef Q_OS_LINUX
+        QFile executable(QStringLiteral("/proc/self/exe"));
+#else
+        QFile executable(QCoreApplication::applicationFilePath());
+#endif
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (!executable.open(QIODevice::ReadOnly) || !hash.addData(&executable)
+            || executable.error() != QFileDevice::NoError)
+            return QJsonValue::Null;
+        return QString::fromLatin1(hash.result().toHex());
+    }();
 
     const auto *renderer = window && window->isSceneGraphInitialized()
         ? window->rendererInterface() : nullptr;
@@ -620,7 +630,7 @@ QString PlayerModel::importCard(const QUrl &source)
     const auto path = source.toLocalFile().toUtf8();
     switch (pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &number)) {
     case PinchCardImport::Imported:
-        return tr("Copied to card %1. Choose Controller Pak on port %1. For another port, choose Open paused, then Paks.").arg(int(number));
+        return tr("Copied to card %1. If this card is already assigned, reopen the game. To assign it, choose Open paused, then Paks.").arg(int(number));
     case PinchCardImport::Cartridge:
         return tr("This looks like a cartridge save. Choose Import cartridge save… for a recovery copy, or select a Controller Pak file.");
     case PinchCardImport::Invalid:

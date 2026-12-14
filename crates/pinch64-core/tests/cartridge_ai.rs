@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
-    VirtualAddress,
+    Access, AiActivity, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport,
+    RunRequest, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -366,10 +366,20 @@ fn portable_diagnostic_bitrate_keeps_its_precise_value_guard() {
 
 #[test]
 fn ai_samples_before_pi_publication_on_the_shared_retirement() {
+    check_ai_pi([[0x1234, -3], [0x7890, -5]], [[0x2345, -7], [0x4567, -9]]);
+}
+
+#[test]
+fn ai_activity_classifies_both_directions_of_a_live_overwrite() {
+    let silent = [[0; 2]; 2];
+    let signal = [[0, -3], [0x4567, 0]];
+    check_ai_pi(silent, signal);
+    check_ai_pi(signal, silent);
+}
+
+fn check_ai_pi(original: [[i16; 2]; 2], replacement: [[i16; 2]; 2]) {
     const BUFFER: u32 = 0x200;
     const ROM_SOURCE: usize = 0x1800;
-    let original = [[0x1234i16, -3i16], [0x7890, -5]];
-    let replacement = [[0x2345i16, -7i16], [0x4567, -9]];
     let bytes = |frames: [[i16; 2]; 2]| -> Vec<u8> {
         frames
             .into_iter()
@@ -429,16 +439,34 @@ fn ai_samples_before_pi_publication_on_the_shared_retirement() {
             Machine::load_cartridge_test_program(CartridgeImage::from_bytes(rom).unwrap(), ENTRY)
                 .unwrap();
         put_bytes(&mut machine, BUFFER, original_bytes.iter().copied());
+        let mut tracked = Machine::new(VirtualAddress(0));
+        tracked.restore(&machine.snapshot());
+        tracked.enable_ai_activity();
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        replay.enable_ai_activity();
+        tick(&mut replay, first_sample - 2);
+        tick(&mut tracked, first_sample - 2);
         tick(&mut machine, first_sample - 2);
+        assert_eq!(machine.state_digest(), tracked.state_digest());
+        assert_eq!(machine.take_ai_activity(), None);
+        assert_eq!(
+            tracked.take_ai_activity(),
+            Some(AiActivity {
+                submitted_buffers: 1,
+                submitted_frames: 2,
+                ..Default::default()
+            })
+        );
         assert_eq!(
             machine.observe_bytes(PhysicalAddress(BUFFER), 8),
             Some(original_bytes.as_slice())
         );
         assert!(machine.audio_samples().is_none());
 
-        let mut replay = Machine::new(VirtualAddress(0));
+        // Restore discards even matching pending observations, retaining counters.
         replay.restore(&machine.snapshot());
-        for candidate in [&mut machine, &mut replay] {
+        for candidate in [&mut machine, &mut replay, &mut tracked] {
             tick(candidate, first_sample - 1);
             assert!(candidate.audio_samples().is_none());
             let visible = if pi_lead_ticks == 0 {
@@ -465,6 +493,144 @@ fn ai_samples_before_pi_publication_on_the_shared_retirement() {
             );
         }
         assert_eq!(machine.state_digest(), replay.state_digest());
+        assert_eq!(machine.state_digest(), tracked.state_digest());
+
+        // PI one tick early replaces both frames. On the shared tick
+        // the first original sample survives. Either channel can be live.
+        let later = 1 + pi_lead_ticks;
+        let mut expected = AiActivity::default();
+        let mut resumed = AiActivity {
+            submitted_buffers: 1,
+            submitted_frames: 2,
+            ..Default::default()
+        };
+        if original == [[0; 2]; 2] {
+            expected.silent_to_nonzero = later;
+            expected.silent_to_silent = 2 - later;
+            resumed.unpaired_nonzero = later;
+        } else if replacement == [[0; 2]; 2] {
+            expected.nonzero_to_silent = later;
+            expected.nonzero_to_nonzero = 2 - later;
+            resumed.unpaired_nonzero = 2 - later;
+        } else {
+            expected.nonzero_to_nonzero = 2;
+            resumed.unpaired_nonzero = 2;
+        }
+        resumed.unpaired_silent = 2 - resumed.unpaired_nonzero;
+        assert_eq!(tracked.take_ai_activity(), Some(expected));
+        assert_eq!(replay.take_ai_activity(), Some(resumed));
+    }
+}
+
+#[test]
+fn ai_activity_pairs_only_the_latest_sp_write_with_each_submission() {
+    const BUFFER: u32 = 0x200;
+    const SIGNAL: u32 = 0x1234;
+    let mut words = vec![
+        0x3c08_a450u32, // t0 = AI registers
+        0x3c09_a404,    // t1 = SP registers
+        0x3c0a_a400,    // t2 = DMEM
+        0x3c0b_a000,    // t3 = uncached RDRAM
+        0x340c_0000 | SIGNAL,
+        0xad4c_0000, // first DMA source: signal, zero, zero, zero
+        0xad4c_0018, // second DMA source: zero, zero, signal, signal
+        0xad4c_001c,
+        0xad20_0000, // SP_MEM_ADDR = 0
+        0x340d_0000 | BUFFER,
+        0xad2d_0004, // SP_DRAM_ADDR
+        0x340e_000f,
+        0xad2e_000c, // SP_WR_LEN starts two beats from DMEM to RDRAM
+        0,
+        0,
+        0,
+    ];
+    let first_dma = words.len() as u64;
+    words.extend([
+        0x340f_0010,
+        0xad2f_0000, // SP_MEM_ADDR = 0x10
+        0xad2d_0004, // same RDRAM destination
+        0xad2e_000c, // replace both beats
+        0x340f_0003,
+        0xad0f_0010, // AI_DACRATE
+        0xad0d_0000, // AI_DRAM_ADDR
+    ]);
+    let second_dma = words.len() as u64;
+    words.extend([
+        0xad6c_0000 | (BUFFER + 4), // overwrite a silent SP frame with signal
+        0xad60_0000 | (BUFFER + 8), // overwrite a nonzero SP frame with silence
+        0x340e_0010,                // length in bytes
+    ]);
+    let before_submit = words.len() as u64;
+    words.extend([
+        0xad0e_0004, // first gated AI_LEN
+        0xad0d_0000, // same AI_DRAM_ADDR
+        0xad0e_0004, // second accepted AI_LEN
+        0x340f_0001,
+        0xad0f_0008, // AI_CONTROL starts the sample clock
+    ]);
+    let enabled = words.len() as u64;
+    // Eight frames at four NTSC video clocks each take 62 CPU ticks.
+    let last_sample = enabled + 62;
+    words.resize(last_sample as usize, 0);
+    let mut rom = vec![0; 0x1000];
+    rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+    rom.extend(words.into_iter().flat_map(u32::to_be_bytes));
+
+    for restore_before_submit in [false, true] {
+        let cart = CartridgeImage::from_bytes(rom.clone()).unwrap();
+        let mut machine = Machine::load_cartridge_test_program(cart, ENTRY).unwrap();
+        machine.enable_ai_activity();
+        tick(&mut machine, first_dma);
+        assert_eq!(machine.observe_word(PhysicalAddress(BUFFER)), Some(SIGNAL));
+        tick(&mut machine, second_dma);
+        assert_eq!(machine.observe_word(PhysicalAddress(BUFFER)), Some(0));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(BUFFER + 12)),
+            Some(SIGNAL)
+        );
+        // Draining counters before AI_LEN leaves the latest SP observations live.
+        assert_eq!(machine.take_ai_activity(), Some(AiActivity::default()));
+        tick(&mut machine, before_submit);
+        if restore_before_submit {
+            machine.restore(&machine.snapshot());
+        }
+
+        tick(&mut machine, before_submit + 1);
+        let paired = u64::from(!restore_before_submit);
+        assert_eq!(
+            machine.take_ai_activity(),
+            Some(AiActivity {
+                sp_silent_to_silent: paired,
+                sp_nonzero_to_silent: paired,
+                sp_silent_to_nonzero: paired,
+                sp_nonzero_to_nonzero: paired,
+                submitted_buffers: 1,
+                submitted_frames: 4,
+                ..Default::default()
+            })
+        );
+        tick(&mut machine, enabled);
+        assert_eq!(
+            machine.take_ai_activity(),
+            Some(AiActivity {
+                submitted_buffers: 1,
+                submitted_frames: 4,
+                ..Default::default()
+            })
+        );
+        tick(&mut machine, last_sample);
+        assert_eq!(
+            machine.audio_samples().unwrap().samples,
+            [[0, 0], [0, SIGNAL as i16]].repeat(4)
+        );
+        assert_eq!(
+            machine.take_ai_activity(),
+            Some(AiActivity {
+                silent_to_silent: 4,
+                nonzero_to_nonzero: 4,
+                ..Default::default()
+            })
+        );
     }
 }
 
@@ -603,8 +769,20 @@ fn cartridge_ai_queues_pcm_and_interrupts_on_each_buffer_start_across_restore() 
 #[test]
 fn cartridge_ai_delayed_page_carry_selects_the_next_physical_buffer() {
     let mut machine = load(0x1ff8, 0x2400, 0x4400);
+    machine.enable_ai_activity();
     tick(&mut machine, SETUP_WORDS as u64);
     finish(&mut machine, SAMPLE_TICKS, 1104);
+    // Ignore the third write to a full FIFO. Use the carried address
+    // of the queued buffer, not the original (silent) programmed one.
+    assert_eq!(
+        machine.take_ai_activity(),
+        Some(AiActivity {
+            submitted_buffers: 2,
+            submitted_frames: 4,
+            nonzero_to_nonzero: 4,
+            ..Default::default()
+        })
+    );
 }
 
 #[test]
@@ -803,7 +981,16 @@ fn empty_ai_buffer_promotes_the_queued_pcm_without_reading_rdram() {
             .flat_map(|sample| sample.to_be_bytes()),
     );
 
+    machine.enable_ai_activity();
     tick(&mut machine, 20);
+    assert_eq!(
+        machine.take_ai_activity(),
+        Some(AiActivity {
+            submitted_buffers: 2,
+            submitted_frames: 2,
+            ..Default::default()
+        })
+    );
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.register(16), Some(0x4310_0000));
     assert_eq!(cpu.register(17), Some(0));

@@ -63,6 +63,8 @@ pub enum RenderError {
     IncompleteCapture,
     /// Some base RDRAM is not backed at this boundary.
     UnmappedRdram,
+    /// A low-current target can hide a store that matches the filtered read.
+    AmbiguousRdramWrite,
     /// The machine refused the renderer's writes.
     Completion(RdpCompletionError),
     /// paraLLEl-RDP rejected a command.
@@ -77,6 +79,9 @@ impl std::fmt::Display for RenderError {
         match self {
             Self::IncompleteCapture => formatter.write_str("RDP command capture overflowed"),
             Self::UnmappedRdram => formatter.write_str("RDRAM is not fully mapped"),
+            Self::AmbiguousRdramWrite => {
+                formatter.write_str("cannot determine RDP writes to low-current RDRAM")
+            }
             Self::Completion(error) => write!(formatter, "RDP completion refused: {error:?}"),
             Self::Command(error) => write!(formatter, "RDP command rejected: {error:?}"),
             Self::Renderer(error) => write!(formatter, "paraLLEl-RDP: {error}"),
@@ -338,8 +343,11 @@ impl Renderer {
     /// completions may have written ([`Machine::take_rdram_writes_for_rdp`]),
     /// and only those are compared. Outside them, `scratch` and
     /// `hidden_scratch` already equal the mirrors.
-    fn sync(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+    /// Returns whether the read mirror differs from raw storage. Incremental
+    /// tracking is available only with stable, identity-mapped RDRAM.
+    fn sync(&mut self, machine: &mut Machine) -> Result<bool, RenderError> {
         let written = machine.take_rdram_writes_for_rdp();
+        let check_storage = written.is_none();
         let full = 0..self.rdram.len() as u32;
         let ranges = match written {
             Some(ranges) if self.synced => ranges,
@@ -356,6 +364,9 @@ impl Renderer {
                 return Err(RenderError::UnmappedRdram);
             }
         }
+        let filtered = check_storage
+            && machine.observe_bytes(pinch64_core::PhysicalAddress(0), self.scratch.len())
+                != Some(self.scratch.as_slice());
         if !std::mem::take(&mut self.synced) {
             // The renderer's contents are unknown: send everything.
             let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
@@ -371,7 +382,7 @@ impl Renderer {
             #[cfg(debug_assertions)]
             self.check_synced(machine)?;
             self.synced = true;
-            return Ok(());
+            return Ok(filtered);
         }
         let mut runs = Vec::new();
         for range in &ranges {
@@ -412,7 +423,7 @@ impl Renderer {
         #[cfg(debug_assertions)]
         self.check_synced(machine)?;
         self.synced = true;
-        Ok(())
+        Ok(filtered)
     }
 
     /// Debug builds confirm that a sync leaves the renderer and its mirrors
@@ -463,7 +474,7 @@ impl Renderer {
         let budget = draw_budget.filter(|&budget| {
             budget > 1 && (load_only || capture.draws_only()) && machine.can_extend_pending_draw()
         });
-        self.sync(machine)?;
+        let filtered = self.sync(machine)?;
         let mut targets = self.enqueue_capture(&capture)?;
         let mut progress = RdpDrawProgress::default();
         if let Some(budget) = budget.filter(|_| load_only || !targets.is_empty()) {
@@ -482,7 +493,7 @@ impl Renderer {
             }
         }
         // Unrelated DMA pages stay recorded for the next ordinary sync.
-        self.publish(machine, targets)?;
+        self.publish(machine, targets, filtered)?;
         self.publications_in_context += 1;
         if let Some(draws) = &mut self.draws {
             draws.publications += 1;
@@ -567,6 +578,7 @@ impl Renderer {
         &mut self,
         machine: &mut Machine,
         targets: Vec<Range<usize>>,
+        filtered: bool,
     ) -> Result<(), RenderError> {
         let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
         for range in &targets {
@@ -606,14 +618,29 @@ impl Renderer {
         let mut hidden_writes = Vec::new();
         for range in &targets {
             let start = range.start;
-            writes.extend(
-                changed_runs(&self.rdram[range.clone()], &self.scratch[range.clone()]).map(|run| {
-                    RdpWrite {
-                        address: (start + run.start) as u32,
-                        bytes: &self.scratch[start + run.start..start + run.end],
-                    }
-                }),
-            );
+            let before = &self.rdram[range.clone()];
+            let after = &self.scratch[range.clone()];
+            if filtered {
+                // Low current prevents deferral. Storage is still as it was at
+                // sync. An unchanged filtered byte could be untouched or a
+                // store of that same value. The target is only a bound, so
+                // neither skipping it nor writing the whole range is safe.
+                let raw = machine
+                    .observe_bytes(pinch64_core::PhysicalAddress(start as u32), range.len())
+                    .ok_or(RenderError::UnmappedRdram)?;
+                if raw
+                    .iter()
+                    .zip(before)
+                    .zip(after)
+                    .any(|((stored, input), output)| stored != input && input == output)
+                {
+                    return Err(RenderError::AmbiguousRdramWrite);
+                }
+            }
+            writes.extend(changed_runs(before, after).map(|run| RdpWrite {
+                address: (start + run.start) as u32,
+                bytes: &self.scratch[start + run.start..start + run.end],
+            }));
             let values = hidden_range(range);
             let first = values.start;
             hidden_writes.extend(

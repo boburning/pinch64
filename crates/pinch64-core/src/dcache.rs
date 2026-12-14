@@ -21,6 +21,10 @@ pub(crate) struct DataLine {
 }
 
 impl DataLine {
+    pub(crate) fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
     fn matches(&self, physical: PhysicalAddress) -> bool {
         self.valid && self.tag == physical.0 >> 12
     }
@@ -239,7 +243,7 @@ impl DataCache {
         let mut unanswered = false;
         if line.valid {
             unanswered = line.write_back(index, ram, layout)?;
-            line.valid = false;
+            line.invalidate();
             line.tag = physical.0 >> 12;
         }
         Some(unanswered)
@@ -270,7 +274,7 @@ impl DataCache {
             0
         };
         if invalidate {
-            line.valid = false;
+            line.invalidate();
         } else if write_back {
             line.dirty = false;
         }

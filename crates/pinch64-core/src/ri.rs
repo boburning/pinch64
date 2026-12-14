@@ -75,9 +75,9 @@ pub(crate) enum RdramMap {
 }
 
 impl RdramMap {
-    pub(crate) fn range(self, physical: PhysicalAddress, length: usize) -> Option<Range<usize>> {
+    pub(crate) fn range(&self, physical: PhysicalAddress, length: usize) -> Option<Range<usize>> {
         let chips = match self {
-            Self::Linear(bytes) => return Machine::ram_range(bytes, physical, length),
+            Self::Linear(bytes) => return Machine::ram_range(*bytes, physical, length),
             Self::Chips { selected, .. } => selected,
         };
         if physical.0 >= REGISTER_APERTURE {
@@ -91,13 +91,12 @@ impl RdramMap {
             return None;
         }
         let extra_chips = end.saturating_sub(1) >> CHIP_SHIFT;
-        let selected = chips.get(chip..=chip + extra_chips)?;
-        if selected
-            .iter()
-            .enumerate()
-            .any(|(offset, &candidate)| candidate != Some(id + offset as u32))
-        {
-            return None;
+        // The lookup already matched the first chip. Only a transfer
+        // crossing a chip boundary needs further decoding.
+        for next in 1..=extra_chips {
+            if *chips.get(chip + next)? != Some(id + next as u32) {
+                return None;
+            }
         }
         Some(chip * CHIP_BYTES + offset..chip * CHIP_BYTES + end)
     }
@@ -123,9 +122,12 @@ impl RdramMap {
         let Self::Chips { current, time, .. } = self else {
             return;
         };
+        // A full renderer refresh can span every installed chip. Stable
+        // endpoints alone say nothing about the devices between them.
         if output.is_empty()
-            || current[start >> CHIP_SHIFT] >= CURRENT_STABLE
-                && current[last >> CHIP_SHIFT] >= CURRENT_STABLE
+            || current[start >> CHIP_SHIFT..=last >> CHIP_SHIFT]
+                .iter()
+                .all(|&level| level >= CURRENT_STABLE)
         {
             return;
         }
@@ -905,6 +907,22 @@ mod tests {
             current,
             time: GuestTime::default(),
         }
+    }
+
+    #[test]
+    fn a_remapped_range_checks_each_chip_after_the_first_match() {
+        let layout = chips(
+            [None, Some(4), Some(5), Some(7)],
+            [CURRENT_STABLE; MAX_CHIPS],
+        );
+        // The last word of physical region 4 is backed by slot 1.
+        let start = PhysicalAddress((5 * CHIP_BYTES - 4) as u32);
+        let backing = 2 * CHIP_BYTES - 4;
+        assert_eq!(layout.range(start, 4), Some(backing..backing + 4));
+        // Region 5 follows in slot 2, but the next byte would need region 6.
+        let span = CHIP_BYTES + 4;
+        assert_eq!(layout.range(start, span), Some(backing..backing + span));
+        assert_eq!(layout.range(start, span + 1), None);
     }
 
     #[test]

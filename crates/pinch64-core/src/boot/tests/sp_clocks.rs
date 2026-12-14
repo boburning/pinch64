@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use crate::GuestTime;
+use crate::{GuestTime, RdpOutput};
 
 const DMEM: u32 = 0x0400_0000;
 const IMEM: u32 = 0x0400_1000;
@@ -176,6 +176,99 @@ fn an_active_rsp_keeps_the_base_fetch_cost_until_halt() {
     assert_eq!(run_probe(&mut machine, 1).retired, 1);
     assert!(machine.rsp.as_ref().unwrap().cpu_clock_idle());
     assert_eq!(pending_stall(&machine), 29);
+}
+
+#[test]
+fn the_rsp_can_submit_again_in_the_tail_of_a_cpu_submission() {
+    let mut machine = cpu_rsp_probe(
+        &[
+            0xac85_0000, // sw a1, DPC_START(a0)
+            0xad07_0010, // sw a3, SP_STATUS(t0): release the RSP at tick 2
+            0,
+            0,
+            0,
+            0xac86_0004, // sw a2, DPC_END(a0): submit LoadTile at tick 6
+        ],
+        &[
+            0x3401_2010, // ori r1, zero, $2010 at tick 2
+            0,           // tick 3
+            0,           // tick 5
+            0x4081_4800, // mtc0 r1, DPC_END: append LoadBlock at tick 6
+        ],
+    );
+    machine.cpu.gpr[4..9].copy_from_slice(&[
+        0xffff_ffff_a410_0000,
+        0x2000,
+        0x2008,
+        1,
+        0xffff_ffff_a404_0000,
+    ]);
+    let load_tile = [0x3400_0000_u32, 0];
+    let load_block = [0x3300_0000_u32, 0];
+    for (bytes, word) in machine.ram[0x2000..0x2010]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(load_tile.into_iter().chain(load_block))
+    {
+        *bytes = word.to_be_bytes();
+    }
+    assert!(machine.set_rdp_output(RdpOutput::Host));
+    machine.cop0.as_mut().unwrap().compare = 3;
+    let timer_and_random = |machine: &Machine| {
+        let cop0 = machine.cop0.as_ref().unwrap();
+        (cop0.cause & (1 << 15), cop0.tlb.read_word(1))
+    };
+    let drain = |machine: &mut Machine, command: [u32; 2]| {
+        let capture = machine.take_rdp_commands().unwrap();
+        assert!(!capture.incomplete);
+        assert_eq!(capture.commands.len(), 1);
+        assert_eq!(capture.commands[0].as_ref(), &command);
+    };
+    let at = GuestTime::from_ticks(6);
+    let mut request = RunRequest {
+        stop_at: Some(VirtualAddress(UNCACHED_CODE + 24)),
+        instruction_budget: 6,
+        event_at: Some(at),
+    };
+    assert_eq!(
+        machine.run(request),
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 6,
+        }
+    );
+    let held = machine.observe_cpu();
+    assert_eq!(held.time, at);
+    assert_eq!(held.pc, request.stop_at.unwrap());
+    assert_eq!(timer_and_random(&machine), (0, Some(26)));
+    drain(&mut machine, load_tile);
+    machine.complete_rdp(&[]).unwrap();
+
+    // The outstanding part of tick 6 matches Compare and clocks the RSP.
+    // That submission also takes precedence over the already-due event.
+    request.instruction_budget = 0;
+    assert_eq!(
+        machine.run(request),
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.observe_cpu(), held);
+    assert_eq!(timer_and_random(&machine), (1 << 15, Some(25)));
+    drain(&mut machine, load_block);
+    machine.complete_rdp(&[]).unwrap();
+
+    assert_eq!(
+        machine.run(request),
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.observe_cpu(), held);
+    assert_eq!(timer_and_random(&machine), (1 << 15, Some(25)));
 }
 
 #[test]

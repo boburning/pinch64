@@ -146,6 +146,7 @@ public:
 private slots:
     void keyboardProfile();
     void playPauseAndReturn();
+    void compactCardConfirmation();
     void declaredExpansionPak();
     void titlePorts();
     void titleCardBinding();
@@ -202,6 +203,48 @@ void Workflow::keyboardProfile()
     QCOMPARE(unknown.bit(Qt::Key_X), 8);
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), future);
+}
+
+void Workflow::compactCardConfirmation()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    auto font = window->property("font").value<QFont>();
+    font.setPointSize(26);
+    QVERIFY(window->setProperty("font", font));
+    window->resize(420, 400);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    // Exercise the layout without a game or a writable card. The model
+    // has no pending warning, so the destructive action must stay disabled.
+    auto *dialog = window->findChild<QObject *>(QStringLiteral("cardFormatConfirmDialog"));
+    auto *warning = item(window, "cardConfirmationWarning");
+    auto *stay = item(window, "stayPausedButton");
+    auto *resume = item(window, "resumeAtCardRiskButton");
+    QVERIFY(dialog && warning && stay && resume);
+    QVERIFY(warning->setProperty("text", QStringLiteral(
+        "The game may format Card 1 on controller 1 and erase its existing saves.")));
+    QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+    QTRY_VERIFY(visibleFocus(stay));
+    QVERIFY(!resume->isEnabled());
+    auto *label = resume->property("contentItem").value<QQuickItem *>();
+    QVERIFY(label);
+    QTRY_VERIFY(label->property("lineCount").toInt() > 1);
+    QTRY_VERIFY(label->property("paintedWidth").toReal() <= label->width());
+    QTRY_VERIFY(label->property("paintedHeight").toReal() <= label->height());
+    QTRY_VERIFY(window->contentItem()->boundingRect().contains(stay->mapRectToScene(stay->boundingRect())));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(!dialog->property("visible").toBool());
 }
 
 void Workflow::playPauseAndReturn()
@@ -602,7 +645,29 @@ void Workflow::titleCardBinding()
         report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
         QCOMPARE(report.value("failure_category").toString(), QStringLiteral("missing_card"));
         QVERIFY(!QFile::exists(cardPath));
-        QVERIFY(QFile::rename(movedCard, cardPath));
+        // Recover card 2 on port 1. Following a prompt to set up port 2
+        // would recreate the duplicate assignment checked above.
+        const QDir history(cardPath + QStringLiteral(".previous"));
+        QVERIFY(QDir().mkpath(history.path()));
+        const auto digest = QCryptographicHash::hash(original, QCryptographicHash::Sha256).toHex();
+        const auto retained = history.filePath(QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(digest)));
+        QVERIFY(QFile::rename(movedCard, retained));
+        player.openPaused(fixture);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        QCOMPARE(player.phase(), PlayerModel::Home);
+        report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
+        QCOMPARE(report.value("failure_category").toString(), QStringLiteral("missing_card_with_history"));
+
+        const auto imported = player.importCard(QUrl::fromLocalFile(retained));
+        QVERIFY2(imported.startsWith(QStringLiteral("Copied to card 2.")), qPrintable(imported));
+        QVERIFY(imported.contains(QStringLiteral("reopen the game")));
+        QVERIFY(!imported.contains(QStringLiteral("port 2")));
+        for (const auto &path : {cardPath, retained}) {
+            QFile copy(path);
+            QVERIFY(copy.open(QIODevice::ReadOnly));
+            QCOMPARE(copy.readAll(), original);
+        }
+        QVERIFY(!QFile::exists(paks.filePath(QStringLiteral("controller-1.mpk"))));
 
         player.openPaused(fixture);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
@@ -1401,6 +1466,26 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
     const auto reopenedReport = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
     QCOMPARE(reopenedReport.value("session").toObject().value("worker_pacing").toObject(), pacing);
+    auto *reportSave = item(window, "reportSaveButton");
+    auto *reportPicker = window->findChild<QObject *>(QStringLiteral("reportPicker"));
+    QVERIFY(reportSave && reportPicker);
+    player.controllerCommand(PlayerModel::NextControl);
+    QTRY_VERIFY(visibleFocus(reportSave));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(pickerReady(window, reportPicker));
+    if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
+        QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
+    } else {
+        QVERIFY(QMetaObject::invokeMethod(reportPicker, "reject"));
+    }
+    QTRY_VERIFY(!reportPicker->property("visible").toBool());
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+    QTRY_VERIFY(visibleFocus(reportSave));
+    QCOMPARE(QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object(), reopenedReport);
+    player.controllerCommand(PlayerModel::PreviousControl);
+    QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
     player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_VERIFY(visibleFocus(diagnostics));
     QCOMPARE(player.phase(), PlayerModel::Paused);

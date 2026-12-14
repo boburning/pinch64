@@ -151,7 +151,7 @@ struct SaveFile {
     _lock: SaveLock,
 }
 
-/// Import the selected raw card into the first free, unlocked profile slot.
+/// Prefer a missing card’s own slot when importing its retained bytes.
 pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportError> {
     if !source.is_absolute()
         || !fs::symlink_metadata(source).is_ok_and(|metadata| {
@@ -203,7 +203,25 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
             .map_err(|_| ImportError::Invalid)?;
     }
 
-    for (card, paths) in cards.iter().enumerate() {
+    // An explicit recovery should work with the game's existing card
+    // assignment even when a lower slot happens to be free. Only use
+    // this hint for ordering. Check ownership again under the slot lock.
+    let own_history = |paths: &SavePaths| {
+        source.and_then(Path::parent).is_some_and(|folder| {
+            let history = paths.data.with_added_extension("previous");
+            // Require positive identity. A conservative collision check
+            // can fold distinct Windows directory names together.
+            fs::symlink_metadata(&history).is_ok_and(|m| m.is_dir())
+                && matches!(
+                    (fs::canonicalize(folder), fs::canonicalize(&history)),
+                    (Ok(selected), Ok(own)) if selected == own
+                )
+        })
+    };
+    let preferred = cards.iter().position(own_history);
+    let other_slots = (0..PORTS).filter(|&index| Some(index) != preferred);
+    for card in preferred.into_iter().chain(other_slots) {
+        let paths = &cards[card];
         match fs::symlink_metadata(&paths.data) {
             Ok(_) => continue,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -224,18 +242,7 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
         // Creating an unrelated card here would let the next game rotate
         // away the missing card's history. Allow explicit recovery from
         // this slot's own digest-checked file (validated by check_card).
-        if has_history(&paths.data).map_err(|_| ImportError::Storage)?
-            && !source.and_then(Path::parent).is_some_and(|folder| {
-                let history = paths.data.with_added_extension("previous");
-                // Require positive identity. A conservative collision check
-                // can fold distinct Windows directory names together.
-                fs::symlink_metadata(&history).is_ok_and(|m| m.is_dir())
-                    && matches!(
-                        (fs::canonicalize(folder), fs::canonicalize(&history)),
-                        (Ok(selected), Ok(own)) if selected == own
-                    )
-            })
-        {
+        if has_history(&paths.data).map_err(|_| ImportError::Storage)? && !own_history(paths) {
             continue;
         }
         #[cfg(unix)]
@@ -1096,9 +1103,10 @@ impl SaveFile {
         if destination.is_none() {
             sync_media_directory_entry(&self.path)?;
         }
-        let result = self
-            .history
-            .write(&self.path, bytes, self.committed.as_deref());
+        // A new slot has a guest baseline, but no file to recover.
+        // A published file can disappear while its bytes are mounted.
+        let previous = self.committed.as_deref().filter(|_| self.published);
+        let result = self.history.write(&self.path, bytes, previous);
         // Directory sync can fail *after* publication. Compare against the
         // replacement on retry, even if the guest has since reverted its bytes.
         if !matches!(result, Err(WriteStateError::BeforeReplacement(_))) {

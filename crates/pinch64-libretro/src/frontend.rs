@@ -317,6 +317,9 @@ enum PakChoice {
 #[derive(Clone, Copy)]
 enum PakRequest {
     Auto,
+    /// Port 1 when the frontend supplies no usable option. The legacy
+    /// card is implicit, so it cannot override a known risk to saves.
+    LegacyMemory,
     Manual(PakChoice),
 }
 
@@ -325,12 +328,23 @@ impl PakRequest {
         let automatic = host::AutoPak::for_cartridge(digest);
         std::array::from_fn(|port| match requests[port] {
             Self::Manual(choice) => choice,
+            Self::LegacyMemory => PakChoice::Memory,
             Self::Auto => match automatic[port] {
                 host::AutoPak::Empty => PakChoice::Empty,
                 host::AutoPak::ControllerSave => PakChoice::Memory,
                 host::AutoPak::OptionalRumble => PakChoice::Rumble,
             },
         })
+    }
+
+    fn protects_card(self, digest: [u8; 32]) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::LegacyMemory => {
+                host::AutoPak::for_cartridge(digest)[0] == host::AutoPak::ControllerSave
+            }
+            Self::Manual(_) => false,
+        }
     }
 
     fn report(requests: [Self; PORTS], choices: [PakChoice; PORTS], auto_cards: [bool; PORTS]) {
@@ -359,13 +373,13 @@ impl PakRequest {
 
     /// Option-aware frontends supply the advertised Auto default or a
     /// saved choice. Keep the historical layout on hosts that cannot
-    /// supply a valid value, so their controller 1 card stays accessible.
+    /// supply a valid value, subject to the same save checks as Auto.
     fn current(port: usize) -> Self {
-        Self::requested(port).unwrap_or(Self::Manual(if port == 0 {
-            PakChoice::Memory
+        Self::requested(port).unwrap_or(if port == 0 {
+            Self::LegacyMemory
         } else {
-            PakChoice::Empty
-        }))
+            Self::Manual(PakChoice::Empty)
+        })
     }
 
     // Missing or malformed replies cannot authorize live removal.
@@ -393,7 +407,7 @@ impl PakRequest {
         (supported && changed).then(|| {
             std::array::from_fn(|port| match Self::requested(port) {
                 Some(Self::Manual(choice)) => Some(choice),
-                Some(Self::Auto) | None => None,
+                Some(Self::Auto | Self::LegacyMemory) | None => None,
             })
         })
     }
@@ -558,6 +572,28 @@ fn auto_card_warning(
     } else {
         None
     }
+}
+
+// A checkpoint may be partway through a multi-write save. The boot-time
+// format check would reject those intermediate allocation tables. Check
+// the directory for a destructive name match even during such a write.
+fn check_auto_state_card(
+    digest: [u8; 32],
+    card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
+) -> Result<(), StateRefusal> {
+    if host::AutoPak::risks_format_on_restore(digest, card) {
+        return Err(StateRefusal {
+            detail: "Auto blocked a state with an unverified Controller Pak ID or no usable allocation table".into(),
+            notice: c"State not loaded. The game could format this Controller Pak. Back up your save before choosing memory and resetting.",
+        });
+    }
+    if host::AutoPak::has_save_note_collision(digest, card) {
+        return Err(StateRefusal {
+            detail: "Auto blocked a state whose Controller Pak contains a conflicting FREEDOOM note".into(),
+            notice: c"State not loaded. Saving could replace another FREEDOOM note. Back up your save before choosing memory and resetting.",
+        });
+    }
+    Ok(())
 }
 
 /// A booted cartridge and the save memory the frontend persists.
@@ -778,6 +814,13 @@ impl Cartridge {
                 });
             }
         }
+        // A state from an explicit Memory session can carry a different
+        // card even when the accessory type and the game match.
+        if self.auto_cards[0]
+            && let Some(card) = state.controller_pak()
+        {
+            check_auto_state_card(self.session.cartridge_sha256(), card)?;
+        }
         self.session
             .restore_owned(state)
             .map_err(StateRefusal::other)?;
@@ -868,8 +911,8 @@ impl Cartridge {
     fn select_auto_cards(&mut self, requests: [PakRequest; PORTS], choices: [PakChoice; PORTS]) {
         self.auto_cards = std::array::from_fn(|port| {
             !(port == 0 && self.game_boy.is_some())
-                && matches!(requests[port], PakRequest::Auto)
                 && choices[port] == PakChoice::Memory
+                && requests[port].protects_card(self.session.cartridge_sha256())
         });
     }
 
@@ -1062,6 +1105,9 @@ impl Cartridge {
                     if let Some(bytes) = removed {
                         self.save_memory.publish_pak(port, &bytes);
                     }
+                    // A successful live swap is always manual. Reset
+                    // resolves the frontend options again.
+                    self.auto_cards[port] = false;
                     self.pak[port] = next;
                 }
                 Err(host::PakChangeError::Busy) => self.pending_paks[port] = Some(next),
@@ -3099,6 +3145,31 @@ mod tests {
     }
 
     #[test]
+    fn the_legacy_card_only_inherits_verified_save_card_guards() {
+        use PakChoice::{Empty, Memory};
+        use PakRequest::Manual;
+        let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
+        let mut sha256 =
+            std::array::from_fn(|i| u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap());
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the instance lock serializes access to the frontend.
+        unsafe { retro_set_environment(Some(plain_environment)) };
+        let legacy = std::array::from_fn(PakRequest::current);
+        assert_eq!(
+            PakRequest::resolve(legacy, sha256),
+            [Memory, Empty, Empty, Empty]
+        );
+        assert!(legacy[0].protects_card(sha256));
+        assert!(!Manual(Memory).protects_card(sha256));
+        sha256[31] ^= 1;
+        assert_eq!(
+            PakRequest::resolve(legacy, sha256),
+            [Memory, Empty, Empty, Empty]
+        );
+        assert!(!legacy[0].protects_card(sha256));
+    }
+
+    #[test]
     fn auto_distinguishes_a_note_collision_from_a_format_risk() {
         let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
         let sha256 =
@@ -3116,12 +3187,23 @@ mod tests {
             auto_card_warning(sha256, card).unwrap().to_str().unwrap()
         };
         assert!(warning(&card).contains("FREEDOOM"));
+        assert!(check_auto_state_card([0; 32], &card).is_ok());
+        let refusal = check_auto_state_card(sha256, &card).unwrap_err();
+        assert!(refusal.notice.to_bytes().starts_with(b"State not loaded"));
         card[0x318] = 0;
         card[0x300..0x304].copy_from_slice(b"\0\0\0A");
         assert_eq!(auto_card_warning(sha256, &card), None);
+        assert!(check_auto_state_card(sha256, &card).is_ok());
+        card[0x101] ^= 1; // intermediate allocation table
+        assert!(check_auto_state_card(sha256, &card).is_ok());
         card[0x318] = 0x31;
-        card[0x101] ^= 1;
+        assert!(check_auto_state_card(sha256, &card).is_err());
         assert!(warning(&card).contains("format"));
+        card[0x318] = 0;
+        card[0x201] ^= 1;
+        assert!(check_auto_state_card([0; 32], &card).is_ok());
+        let refusal = check_auto_state_card(sha256, &card).unwrap_err();
+        assert!(refusal.notice.to_str().unwrap().contains("format"));
     }
 
     #[test]
@@ -3142,6 +3224,7 @@ mod tests {
             cart.started = true;
             let notice = cart.change_paks(Some([Some(choice), None, None, None]));
             assert_eq!(cart.pak[0], choice);
+            assert!(!cart.auto_cards[0]);
             if choice == Memory {
                 assert!(
                     notice

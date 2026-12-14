@@ -434,6 +434,9 @@ pub(crate) struct CpuStall {
     /// MFC0 Count destination that advances by one after its immediate
     /// consumer uses the earlier sample. Survives the interlock itself.
     pub(crate) count_writeback: Option<u8>,
+    /// The next instruction was fetched before Index Invalidate I retired.
+    /// Its bytes remain in the invalid line until this instruction issues.
+    pub(crate) invalidated_fetch: bool,
 }
 
 impl CpuStall {

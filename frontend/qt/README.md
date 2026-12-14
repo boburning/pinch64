@@ -611,7 +611,9 @@ bytes without changing them or checking the contents of individual saves.
 A temporary state needs the same cards and Pak types on the same ports, with unchanged bytes to load.
 
 On Home, **Game setup → Import card…** copies one raw 32 KiB Controller
-Pak file into the first unused, unlocked card slot. Use a closed, stable
+Pak file into the first unused, unlocked card slot. A retained copy from
+a missing numbered card’s own recovery folder gets that card’s slot first
+if it is available, so existing assignments keep working. Use a closed, stable
 source such as a card from a completed recovery copy. The player copies
 the bytes exactly, including unformatted or damaged data. It does not
 validate individual notes or convert combined save files. The source and
@@ -621,7 +623,10 @@ refuses files named `<game SHA-256>.sav` and files in a
 `<game SHA-256>.sav.previous` folder as cards. Use **Import cartridge save…**
 for a cartridge recovery copy. Keep original names and folders so the
 player can identify the media and check recovery copies.
-Select it from Pause or choose Controller Pak on its matching port.
+If the restored card is already assigned, reopen the game without changing
+ports. Assigning the same card to a second connected controller will block
+the game from opening. To assign a card, choose **Open paused…**, then
+**Paks**.
 Import needs hard link support in the profile directory. On Unix the
 player also checks directory synchronization after publishing the card.
 
@@ -671,8 +676,10 @@ the version it read when you opened the game or inserted the card. A game
 can rewrite a score table in several blocks or delete a note before writing
 its replacement. The two most recent copies could both be from the middle
 of that operation. The extra copy uses the same digest naming and appears
-only when the file changes. Opening the game again or reinserting a card
-starts a new rotation from the file then on disk.
+only when the file changes. If the active file disappears during play,
+the next changed save keeps the last confirmed bytes before recreating
+the file. A new slot has no previous file to keep. Opening the game again
+or reinserting a card starts a new rotation from the file then on disk.
 
 After reopening, the first replacement keeps the outgoing file and prefers
 the most recently modified verified copy it finds.
@@ -688,8 +695,8 @@ identical to the active file may come from an interrupted replacement.
 The player only loads the active file. If a cartridge save or numbered
 card is missing but its `.previous` folder remains, the player refuses
 to start with blank media or insert that card. New cards and unrelated
-card imports skip that slot. Importing a retained card directly from
-that slot’s own folder can reuse it if no earlier slot is free.
+card imports skip that slot. Importing a verified copy from
+that slot’s own folder tries it before any lower-numbered free slot.
 Check the card number after import. To start fresh instead, close the
 player and move the entire recovery folder somewhere safe first.
 
@@ -769,6 +776,10 @@ In Pause or after an open failure, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure
 category. It omits game names, private paths, and game and save bytes.
+The first report computes the executable SHA-256 for the session. On Linux
+it reads the running executable through `/proc/self/exe`, even after an
+update replaces the player on disk. If the first read fails, the hash stays
+`null` until the player restarts.
 When a guest renderer is attached, `backend.guest_vulkan` identifies its
 device type, numeric vendor, device and driver IDs, raw Vulkan API and driver
 versions, and whether RDRAM is imported or mirrored. This is independent of

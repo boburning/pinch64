@@ -8,7 +8,9 @@ use super::{OperatingMode, poll::Producer};
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
 use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, cpu_stall, dcache};
 
-const MAX_INSTRUCTIONS: usize = 24;
+// Keep the four-word caller plus its read-only leaf at the existing bound.
+const MAX_LEAF_WORDS: usize = 20;
+const MAX_INSTRUCTIONS: usize = 32;
 const REGION_SLOTS: usize = 32;
 mod conditional;
 mod fill;
@@ -21,9 +23,9 @@ mod stream;
 #[derive(Default)]
 pub struct NativeCpu {
     regions: [Option<CachedRegion>; REGION_SLOTS],
-    // Keep five displaced regions across collisions with loops
+    // Keep twelve displaced regions across collisions with loops
     // that cannot compile. All entries require the same live guards.
-    displaced: [Option<CachedRegion>; 5],
+    displaced: [Option<CachedRegion>; 12],
     stats: NativeCpuStats,
 }
 
@@ -120,8 +122,10 @@ enum RegionData {
     None,
     Line(CacheLine),
     Scan(stream::Scan),
-    CacheMiss {
+    CacheWalk {
         base: usize,
+        next_line: Option<usize>,
+        discard_hits: bool,
     },
     Conditional(conditional::Lookup),
     Stream(stream::Stream),
@@ -207,33 +211,28 @@ impl Machine {
             engine.stats.observation_boundary += 1;
             return None;
         }
-        if caller_len > MAX_INSTRUCTIONS as u64 {
-            engine.stats.unsupported_region += 1;
-            return None;
-        }
+        // A long backedge may start with a resident word lookup followed by
+        // address arithmetic. Only inspect a bounded prefix, never its tail.
+        let wide = caller_len > MAX_INSTRUCTIONS as u64;
+        let caller_len = if wide {
+            if self
+                .cached_kernel_instruction(start)
+                .is_none_or(|word| word >> 26 != 0x23)
+            {
+                engine.stats.unsupported_region += 1;
+                return None;
+            }
+            2 * crate::icache::LINE_BYTES as u64 / 4
+        } else {
+            caller_len
+        };
         let cache_slot = ((start.0 >> 2) as usize) % REGION_SLOTS;
         let region_slot = &mut engine.regions[cache_slot];
         let mut words = [0; MAX_INSTRUCTIONS];
         let (caller_words, leaf_words) = words.split_at_mut(caller_len as usize);
-        // A 32-byte I-cache line cannot cross a translation boundary.
-        // Recheck each live virtual index and physical tag on every entry.
-        let mut remaining = &mut *caller_words;
-        let mut address = start;
-        while !remaining.is_empty() {
-            let Some(line) = Self::cached_kernel_physical(cop0, address, Access::Fetch)
-                .and_then(|physical| self.icache.as_ref()?.line_bytes(address, physical))
-            else {
-                engine.stats.instruction_view += 1;
-                return None;
-            };
-            let offset = address.0 as usize % crate::icache::LINE_BYTES;
-            let (instructions, _) = line[offset..].as_chunks::<4>();
-            let (part, rest) = remaining.split_at_mut(remaining.len().min(instructions.len()));
-            for (word, bytes) in part.iter_mut().zip(instructions) {
-                *word = u32::from_be_bytes(*bytes);
-            }
-            address.0 += part.len() as u64 * 4;
-            remaining = rest;
+        if self.cached_kernel_words(start, caller_words).is_none() {
+            engine.stats.instruction_view += 1;
+            return None;
         }
         let mut leaf = None;
         if let [call, _, _, _] = *caller_words
@@ -244,7 +243,13 @@ impl Machine {
                     .and_then(|physical| self.icache.as_ref()?.read(address, physical))
             };
             let entry = crate::integer_ir::direct_jump_target(start, call & 0x03ff_ffff);
-            match leaf::read_words(entry, start.0..end.0, request.stop_at, leaf_words, fetch) {
+            match leaf::read_words(
+                entry,
+                start.0..end.0,
+                request.stop_at,
+                &mut leaf_words[..MAX_LEAF_WORDS],
+                fetch,
+            ) {
                 Ok(count) => leaf = Some((entry, count)),
                 Err(leaf::Refusal::InstructionView) => {
                     engine.stats.instruction_view += 1;
@@ -283,15 +288,38 @@ impl Machine {
             *region_slot = None;
         }
         if !region_slot.as_ref().is_some_and(same_loop) {
-            let decoded = if let Some((entry, _)) = leaf {
+            let decoded = if wide {
+                lookup_prefix(words, start, cop0, PrefixStart::CachedWord)
+            } else if let Some((entry, _)) = leaf {
                 let (caller, leaf) = words.split_at(caller_len as usize);
                 leaf::decode(caller, start, leaf, entry, cop0)
             } else {
-                decode_loop(words, start, end, cop0)
+                decode_loop(words, start, end, cop0).or_else(|| {
+                    lookup_prefix(
+                        words,
+                        start,
+                        cop0,
+                        PrefixStart::Registers {
+                            minimum: crate::icache::LINE_BYTES / 4,
+                        },
+                    )
+                })
             };
-            let plan = decoded.map_or(Plan::Unsupported, |region| {
+            let mut plan = decoded.map_or(Plan::Unsupported, |region| {
                 region.compile(&mut engine.stats, words, cop0)
             });
+            // A split-coordinate lookup already has a full hit path. On
+            // a miss the same live words can still form the first address.
+            if let Plan::Ready(region) = &mut plan
+                && let RegionData::Indexed(indexed) = &mut region.data
+                && let Some(prefix) =
+                    lookup_prefix(words, start, cop0, PrefixStart::Registers { minimum: 6 })
+                && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0)
+            {
+                debug_assert!(region.side_exits.is_empty());
+                region.side_exits = prefix.side_exits;
+                indexed.address = Some(Box::new(prefix.code));
+            }
             if let Some(old) = region_slot.take()
                 && matches!(old.plan, Plan::Ready(_))
             {
@@ -337,7 +365,7 @@ impl Machine {
             RegionData::None
             | RegionData::Line(_)
             | RegionData::Scan(_)
-            | RegionData::CacheMiss { .. }
+            | RegionData::CacheWalk { .. }
             | RegionData::Stream(_)
             | RegionData::ReadOnly { .. } => ticks,
         };
@@ -504,7 +532,8 @@ impl Machine {
                 }
                 stalls = batch.waits;
                 let calls = u64::from(batch.progress.iterations);
-                engine.stats.entries += calls - 1;
+                let partial = matches!(batch.progress.exit, LoopExit::SideExit(_));
+                engine.stats.entries += calls + u64::from(partial) - 1;
                 engine.stats.byte_reads += calls * indexed.byte_reads();
                 engine.stats.reads += calls;
                 engine.stats.halfword_writes += calls - u64::from(pending_indexed_slot);
@@ -564,17 +593,51 @@ impl Machine {
                     return None;
                 };
                 // Every partial exit precedes the load.
-                engine.stats.halfword_reads += u64::from(progress.iterations);
+                let reads = match scan {
+                    stream::Scan::PreIncrementHalfword(_) => &mut engine.stats.halfword_reads,
+                    stream::Scan::PostIncrementWord(_) => &mut engine.stats.reads,
+                };
+                *reads += u64::from(progress.iterations);
                 progress
             }
-            RegionData::CacheMiss { base } => {
-                let Some(limit) = self.cache_miss_prefix(self.cpu.gpr[*base], limit) else {
+            RegionData::CacheWalk {
+                base,
+                next_line,
+                discard_hits,
+            } => {
+                let start = self.cpu.gpr[*base];
+                // A separate cursor increments before CACHE. The ordinary
+                // branch slot copies it to the base on every iteration.
+                let stride = if let Some(cursor) = next_line {
+                    if self.cpu.gpr[*cursor] != start {
+                        engine.stats.data_guard += 1;
+                        return None;
+                    }
+                    16
+                } else {
+                    4
+                };
+                let Some(limit) = self.cache_walk_limit(start, limit, stride, *discard_hits) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                region
-                    .code
-                    .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
+                let progress =
+                    region
+                        .code
+                        .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit);
+                // Hit Invalidate D only clears validity. No instruction
+                // in this walk can observe any intermediate cache state.
+                // Commit only iterations that ran, including fallthrough.
+                if *discard_hits && let Some(cache) = self.dcache.as_mut() {
+                    for i in 0..progress.iterations {
+                        let address = VirtualAddress(start + u64::from(i * stride));
+                        let physical = address.direct_physical(true).expect("guarded KSEG0 page");
+                        if let Some(line) = cache.hit_mut(address, physical) {
+                            line.invalidate();
+                        }
+                    }
+                }
+                progress
             }
             RegionData::None => {
                 region
@@ -696,21 +759,29 @@ impl Machine {
         Some(count)
     }
 
-    // Neither hit operation changes state on a miss. No other instruction
-    // in this loop touches the D-cache. Leave the first hit (including any
-    // publication, writeback and stalls) to the ordinary instruction path.
-    fn cache_miss_prefix(&mut self, start: u64, limit: NonZeroU32) -> Option<NonZeroU32> {
-        if !start.is_multiple_of(4)
+    // Keep any hit that can write back, publish or stall on the
+    // ordinary instruction path. The word walk also stops on any hit.
+    fn cache_walk_limit(
+        &mut self,
+        start: u64,
+        limit: NonZeroU32,
+        stride: u32,
+        discard_hits: bool,
+    ) -> Option<NonZeroU32> {
+        if !start.is_multiple_of(u64::from(stride))
             || !self.cached_kseg0(VirtualAddress(start))
             || self.mi_repeat_active()
         {
             return None;
         }
         // Stay on one direct-mapped page so ADDIU remains linear.
-        let bound = limit.get().min((4096 - (start as u32 & 4095)) / 4);
+        let bound = limit.get().min((4096 - (start as u32 & 4095)) / stride);
+        if discard_hits {
+            return NonZeroU32::new(bound);
+        }
         let mut count = 0;
         while count < bound {
-            let address = VirtualAddress(start + u64::from(count) * 4);
+            let address = VirtualAddress(start + u64::from(count * stride));
             let physical = address.direct_physical(true)?;
             if self
                 .dcache
@@ -722,7 +793,7 @@ impl Machine {
             }
             let remaining =
                 dcache::LINE_BYTES as u32 - address.0 as u32 % dcache::LINE_BYTES as u32;
-            count = bound.min(count + remaining / 4);
+            count = bound.min(count + remaining / stride);
         }
         NonZeroU32::new(count)
     }
@@ -792,6 +863,145 @@ impl DecodedLoop {
     }
 }
 
+// Compile the cursor update, branch and slot. The host handles
+// CACHE effects separately. All four guest instructions retire.
+fn extract_cache_walk(ops: &mut Vec<IntegerOp>, slot: u32) -> Option<RegionData> {
+    use Action::{Cache, Write};
+    use Expression::{Binary as Bin, Value};
+    use Operand::{Constant as C, Register as R};
+
+    let [first, second, delay] = ops.as_slice() else {
+        return None;
+    };
+    let (cache, increment, index) = if slot == 0 {
+        (first, second, 0)
+    } else {
+        (second, first, 1)
+    };
+    let Cache {
+        base: R(base),
+        displacement: 0,
+        operation: operation @ (0x11 | 0x15),
+    } = cache.0
+    else {
+        return None;
+    };
+    let Write {
+        output,
+        expression: Bin(Binary::WordAdd, R(input), C(step)),
+    } = increment.0
+    else {
+        return None;
+    };
+    if input != output {
+        return None;
+    }
+    let next_line = match (index, step, &delay.0) {
+        (0, 4, _) if input == base => None,
+        (
+            1,
+            16,
+            Write {
+                output: dst,
+                expression: Value(R(src)),
+            },
+        ) if input != base && *dst == base && *src == input => Some(input),
+        _ => return None,
+    };
+    ops.remove(index);
+    Some(RegionData::CacheWalk {
+        base,
+        next_line,
+        discard_hits: next_line.is_some() && operation == 0x11,
+    })
+}
+
+enum PrefixStart {
+    Registers { minimum: usize },
+    CachedWord,
+}
+
+/// Form the next lookup address, leaving that load to ordinary execution.
+/// A leading LW uses the entry base only once, before any register writes.
+fn lookup_prefix(
+    words: &[u32],
+    start: VirtualAddress,
+    cop0: &super::Cop0,
+    prefix: PrefixStart,
+) -> Option<DecodedLoop> {
+    let mut operations = Vec::new();
+    let (minimum, data, reads) = match prefix {
+        PrefixStart::Registers { minimum } => (minimum, RegionData::None, 0),
+        PrefixStart::CachedWord => {
+            let Action::Load {
+                output,
+                base: Operand::Register(base),
+                displacement,
+                width: DataWidth::Word,
+                unsigned: false,
+            } = IntegerOp::lower(*words.first()?, Some(cop0))?.0
+            else {
+                return None;
+            };
+            if output == 0 {
+                return None;
+            }
+            operations.push(Operation::LoadWord { output, offset: 0 });
+            let line = CacheLine {
+                base,
+                displacement,
+                span: 4,
+                reads: 1,
+                writes: 0,
+            };
+            (crate::icache::LINE_BYTES / 4, RegionData::Line(line), 1)
+        }
+    };
+    for &word in &words[operations.len()..] {
+        match IntegerOp::lower(word, Some(cop0))?.0 {
+            Action::Write { output, expression } => operations.push(Operation::Write {
+                output,
+                expression: lower_expression(expression),
+            }),
+            Action::Load { .. } => break,
+            _ => return None,
+        }
+    }
+    let count = operations.len();
+    if count < minimum || count == words.len() {
+        return None;
+    }
+    let always = Expression::Value(Operand::Constant(1));
+    let exit = SideExit {
+        operation: count - 1,
+        condition: lower_expression(always),
+        take_when_true: true,
+        slot: ExitSlot::Always,
+    };
+    // The unconditional exit commits the final write. The loop's own
+    // branch and slot are unreachable, so no whole iteration is counted.
+    operations.push(Operation::Write {
+        output: 0,
+        expression: lower_expression(always),
+    });
+    Some(DecodedLoop {
+        annul_head_slot: false,
+        operations,
+        condition: always,
+        take_when_true: false,
+        data,
+        side_exits: vec![(
+            exit,
+            PrefixExit {
+                annuls_slot: false,
+                retired: count as u8,
+                reads,
+                target: VirtualAddress(start.0 + 4 * count as u64),
+            },
+        )],
+    })
+}
+
 fn decode_loop(
     words: &[u32],
     start: VirtualAddress,
@@ -824,34 +1034,25 @@ fn decode_loop(
         .chain([slot])
         .map(|word| IntegerOp::lower(*word, Some(cop0)))
         .collect::<Option<Vec<_>>>()?;
-    // Compile only the pointer update and control flow. The entry guard
-    // proves that each omitted CACHE is a miss. All four words retire.
-    let cache_miss = if !likely
-        && *slot == 0
-        && let [cache, increment, _] = operations.as_slice()
-        && let Action::Cache {
-            base: Operand::Register(base),
-            displacement: 0,
-            operation: 0x11 | 0x15,
-        } = cache.0
-        && let Action::Write {
-            output,
-            expression:
-                Expression::Binary(Binary::WordAdd, Operand::Register(input), Operand::Constant(4)),
-        } = increment.0
-        && input == base
-        && output == base
-    {
-        operations.remove(0);
-        Some(base)
-    } else {
+    let cache_miss = if likely {
         None
+    } else {
+        extract_cache_walk(&mut operations, *slot)
     };
     let mut side_exits = Vec::new();
+    if !likely && let Some(update) = stream::Stream::update(&operations, condition, take_when_true)
+    {
+        return Some(update);
+    }
     if !likely && indexed::starts_lookup(&operations) {
         return indexed::Indexed::decode(operations, condition, take_when_true);
     }
     if !likely && let Action::Load { width, .. } = &operations[0].0 {
+        if matches!(width, DataWidth::Word)
+            && let Some(scan) = stream::Scan::word(&operations, condition, take_when_true)
+        {
+            return Some(scan);
+        }
         match width {
             DataWidth::Byte if operations.len() == 7 => {
                 return indexed::Indexed::decode(operations, condition, take_when_true);
@@ -1028,8 +1229,8 @@ fn decode_loop(
     {
         side_exits[0].0.slot = ExitSlot::Rejoin;
     }
-    let data = if let Some(base) = cache_miss {
-        RegionData::CacheMiss { base }
+    let data = if let Some(walk) = cache_miss {
+        walk
     } else if let Some(fill) = fill {
         RegionData::Fill(fill)
     } else if let Some(base) = base_register {

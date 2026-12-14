@@ -496,7 +496,7 @@ fn run(options: &Options) -> Result<(), String> {
     }
     sound.drain_if(options.frames.is_some() || ended)?;
     if let Some(path) = &options.record {
-        std::fs::write(path, recorder.finish(recorded_until.unwrap_or(fields)))
+        write_recording(path, &recorder.finish(recorded_until.unwrap_or(fields)))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     if options.screenshot.is_some() && !screenshot_taken {
@@ -577,6 +577,15 @@ fn timeline_left(options: &Options, trace: bool, scheduled: bool) -> Option<Stri
         (format!("{} and {last}", rest.join(", ")), "stop")
     };
     Some(format!("reset or state load: the {names} {verb}"))
+}
+
+fn write_recording(path: &Path, script: &str) -> Result<(), host::WriteStateError> {
+    // A writable parent alone can permit replacement of a read-only file.
+    // Keep the previous write-access check without truncating the last replay.
+    if path.try_exists()? {
+        std::fs::OpenOptions::new().write(true).open(path)?;
+    }
+    write_state(path, script.as_bytes())
 }
 
 fn save_state(session: &Session, options: &Options) -> Result<(), String> {

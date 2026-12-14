@@ -468,6 +468,86 @@ fn audio_image() -> Vec<u8> {
     image(&[code, video(), IDLE.to_vec()].concat(), &pcm_frames())
 }
 
+#[cfg(feature = "native-cpu")]
+#[test]
+fn requiring_native_retirement_fails_a_fallback_only_run() {
+    let scratch = Scratch::new("native-retirement-fallback");
+    let rom = scratch.file("audio.z64", &audio_image());
+    let args = ["--fields", "3", "--engine", "native"];
+    let (ordinary, mut baseline) = run_json(&rom, &args);
+    assert!(ordinary.status.success(), "{baseline}");
+    assert_eq!(baseline["execution"]["native_retired"], 0);
+    assert_eq!(baseline["fields"][0]["outcome"], "field");
+    assert_eq!(baseline["audio"]["frames"], 64);
+
+    let (required, mut report) = run_json(
+        &rom,
+        &[args.as_slice(), &["--require-native-retirement"]].concat(),
+    );
+    assert_eq!(required.status.code(), Some(1), "{report}");
+    let stderr = String::from_utf8_lossy(&required.stderr);
+    assert!(stderr.contains("--require-native-retirement"), "{stderr}");
+    let execution = report.as_object_mut().unwrap().remove("execution").unwrap();
+    assert_eq!(execution["engine"], "native");
+    assert_eq!(execution["native_retired"], 0);
+    assert!(execution["reference_retired"].as_u64().unwrap() > 0);
+    // Compilation timing may vary across processes.
+    baseline.as_object_mut().unwrap().remove("execution");
+    assert_eq!(report, baseline);
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn requiring_native_retirement_preserves_memory_objectives() {
+    let scratch = Scratch::new("native-retirement-objective");
+    let rom = scratch.file("green.z64", &green_image());
+    // The fill loop stores green (07c1) at the first framebuffer pixel.
+    for (marker, exit, status) in [("07c1", 0, "matched"), ("f801", 1, "budget_exhausted")] {
+        let objective = format!("0x100000:{marker}");
+        let (output, report) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "2",
+                "--engine",
+                "native",
+                "--require-native-retirement",
+                "--until-memory",
+                &objective,
+            ],
+        );
+        assert_eq!(output.status.code(), Some(exit), "{report}");
+        assert!(report["execution"]["native_retired"].as_u64().unwrap() > 0);
+        assert_eq!(report["memory_objective"]["actual"], "07c1");
+        assert_eq!(report["memory_objective"]["status"], status);
+    }
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn requiring_native_retirement_rejects_reference_execution() {
+    let scratch = Scratch::new("native-retirement-reference");
+    let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
+    for engine in [&[][..], &["--engine", "reference"][..]] {
+        let mut args = vec![
+            "cartridge",
+            "run",
+            "--format",
+            "json",
+            "--fields",
+            "1",
+            "--require-native-retirement",
+        ];
+        args.extend_from_slice(engine);
+        args.push(rom.to_str().unwrap());
+        let output = pinch64(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert!(stderr.contains("--require-native-retirement"), "{stderr}");
+    }
+}
+
 #[test]
 fn guest_audio_is_reported_per_field_and_for_the_run() {
     let scratch = Scratch::new("audio");
@@ -512,6 +592,7 @@ fn guest_audio_is_reported_per_field_and_for_the_run() {
     ]);
     assert!(text.status.success());
     let text = String::from_utf8(text.stdout).unwrap();
+    assert!(!text.contains(" ai_activity "), "{text}");
     assert!(
         text.contains(&format!("\nAudio 64 frames {}\n", sha256_hex(&expected))),
         "{text}"
@@ -586,7 +667,7 @@ fn two_rate_image() -> Vec<u8> {
 fn a_rate_change_within_a_request_keeps_both_rates_audio() {
     let scratch = Scratch::new("two-rates");
     let rom = scratch.file("rates.z64", &two_rate_image());
-    let (output, json) = run_json(&rom, &["--fields", "2"]);
+    let (output, json) = run_json(&rom, &["--fields", "2", "--replay-trace"]);
     assert!(output.status.success(), "{json}");
     let once: Vec<u8> = pcm_frames().iter().flat_map(|w| w.to_be_bytes()).collect();
     let twice = [once.clone(), once].concat();
@@ -609,6 +690,62 @@ fn a_rate_change_within_a_request_keeps_both_rates_audio() {
     assert_eq!(segments[1]["clocks_per_sample"], 2208);
     assert_eq!(segments[1]["frames"], 64);
     assert_eq!(field["audio"]["clocks_per_sample"], 2208);
+
+    let (output, mut observed) =
+        run_json(&rom, &["--fields", "2", "--replay-trace", "--ai-activity"]);
+    assert!(output.status.success(), "{observed}");
+    let expected: Vec<_> = observed["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .map(|request| {
+            // Both unchanged buffers play in one request. Each starts with one
+            // silent frame followed by 63 nonzero frames. The other request
+            // has no submissions or playback.
+            // The compatibility boot writes zeros through SP DMA before
+            // the payload arrives. Only the first submission pairs with it.
+            let plays = u64::from(request["index"] == field["index"]);
+            let expected = serde_json::json!({
+                "sp_silent_to_silent": plays,
+                "sp_silent_to_nonzero": 63 * plays,
+                "sp_nonzero_to_silent": 0,
+                "sp_nonzero_to_nonzero": 0,
+                "submitted_buffers": 2 * plays,
+                "submitted_frames": 128 * plays,
+                "silent_to_nonzero": 0,
+                "nonzero_to_silent": 0,
+                "silent_to_silent": 2 * plays,
+                "nonzero_to_nonzero": 126 * plays,
+                "unpaired_silent": 0,
+                "unpaired_nonzero": 0,
+            });
+            let activity = request
+                .as_object_mut()
+                .unwrap()
+                .remove("ai_activity")
+                .unwrap();
+            assert_eq!(activity, expected);
+            expected
+        })
+        .collect();
+    assert_eq!(observed, json);
+
+    let text = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "2",
+        "--ai-activity",
+        rom.to_str().unwrap(),
+    ]);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    let reports: Vec<Value> = text
+        .lines()
+        .filter_map(|line| line.split_once(" ai_activity "))
+        .map(|(_, activity)| serde_json::from_str(activity).unwrap())
+        .collect();
+    assert_eq!(reports, expected, "{text}");
 }
 
 #[test]
@@ -953,7 +1090,10 @@ mod rendered {
     fn rendered_fields_report_memory_and_scanout_digests() {
         let scratch = Scratch::new("render");
         let rom = scratch.file("rect.z64", &rectangle_image());
-        let picture = scratch.0.join("field.ppm");
+        // Replacing a capture must not alter an archived hard link.
+        let picture = scratch.file("field.ppm", b"P6\n1 1\n255\nabc");
+        let archived = scratch.0.join("archived.ppm");
+        std::fs::hard_link(&picture, &archived).unwrap();
         let picture_arg = picture.to_str().unwrap().to_owned();
         let (output, json) = run_json(
             &rom,
@@ -973,6 +1113,7 @@ mod rendered {
         eprintln!("renderer: {}", json["renderer"]);
         assert!(json["renderer"].is_string());
         assert_eq!(json["halt"], Value::Null);
+        assert!(std::fs::read(archived).unwrap() == b"P6\n1 1\n255\nabc");
         assert_eq!(json["scanout_written"], true);
         // The renderer's RDRAM effects are guest memory.
         let expected_digest = sha256_hex(&expected_framebuffer(true));

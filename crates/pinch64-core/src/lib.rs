@@ -7,6 +7,8 @@
 /// Build version of the shared core.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+mod ai_activity;
+pub use ai_activity::AiActivity;
 mod boot;
 mod cartridge;
 mod cop0;

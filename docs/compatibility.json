@@ -454,6 +454,25 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7680745913"
           ],
           "compared_with": "strikers-restart-timed"
+        },
+        {
+          "id": "strikers-castle-match",
+          "origin": "project",
+          "build": "ef70fbee2fb621a510fac647b3b135fe4ce03fb5",
+          "host": "Debian 13.7 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7-2+deb13u1 llvmpipe Vulkan with one LP thread",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot with fresh 512-byte EEPROM and timed writes. One SDL virtual pad on port 1, no Paks.",
+          "scenario": "Quick Match as Frozen Thunder against Flaming Wheels. Accept Random for Cobblestone Castle, drive and steer, pause and resume, then leave input neutral through regulation.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Repeated goals and restarts led to a 5–2 goal at 0:00 and Match Stats at request 12344. All 12342 fields after two initial no-field requests completed without a halt. The guest produced 9883877 stereo frames with no incomplete batches. EEPROM reported 10 accepted writes and 54 busy replies at startup.",
+          "limits": "Build predates #1025 and #1030. One match with mostly neutral input. Dummy audio, no listening or real-time check. No physical GPU, controller, Windows or title-wide qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7696296058"
+          ],
+          "compared_with": "strikers-quick-match"
         }
       ]
     },
@@ -787,6 +806,26 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7665365798",
             "https://github.com/boburning/pinch64/issues/40#issuecomment-7665356075"
           ]
+        },
+        {
+          "id": "blob-enemy-visibility-8m",
+          "origin": "project",
+          "build": "6a2b2ec82c7f4f8d1323e2d287f554f9a670b332",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp with --rdp-draws",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, port 1 connected, no Paks, erased EEPROM.",
+          "scenario": "Look for the four colored enemy spheres with neutral input and repeat the Frost route. Run 110 requests from each cold boot.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The floor, player and HUD appeared, but the enemies were invisible. All 108 neutral enemy passes set the four colors without a triangle between the first color and the following pipe sync. The Frost run also submitted no enemy triangles to the renderer.",
+          "limits": "This tests visibility separately from the earlier successful interaction. The published transforms predict clipping. No independent RSP or hardware confirmation.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7698188277",
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7665356075"
+          ],
+          "compared_with": "blob-frost-8m"
         }
       ]
     },
@@ -998,6 +1037,82 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7670031519"
           ],
           "compared_with": "juicin-pal-ranked"
+        },
+        {
+          "id": "juicin-pal-ranked-timed",
+          "origin": "project",
+          "build": "5a70e05da8010390607535c5f436a01d3fca100d",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100. Default timed EEPROM.",
+          "scenario": "Reach the score table after game over by request 4800 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "The game highlighted 300 at rank 8 with 300 and 200 below it. The exported scores stayed at the original values. Only the checksum changed to 0xD6 and then 0xFF on restart. Both should have been 0x73.",
+          "limits": "Keep a separate known-good save before play. EEPROM programming time remains unverified on hardware.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7694449198"
+          ],
+          "compared_with": "juicin-pal-ranked-prepared"
+        },
+        {
+          "id": "juicin-pal-ranked-buffered",
+          "origin": "project",
+          "build": "5a70e05da8010390607535c5f436a01d3fca100d",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Valid synthetic EEPROM with ten scores from 1000 down to 100. Explicit --buffered-eeprom on both runs.",
+          "scenario": "Reach the score table after game over by request 4800 and cold-start the exported save for 400 requests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The exported table matched the displayed scores, including 300 at ranks 8 and 9 and 200 at rank 10. The checksum was valid at 0xAA. The restart reached gameplay and exported an identical image without writing any blocks.",
+          "limits": "Only the headless buffered option passed this recheck. Default timing still failed. No hardware timing comparison.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7694449198"
+          ],
+          "compared_with": "juicin-pal-ranked-timed"
+        },
+        {
+          "id": "juicin-pal-ranked-libretro",
+          "origin": "project",
+          "build": "edd9aec037a4d05fb0277217b8a049cb12f98afd",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "libretro rdp, standalone C frontend",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Buffered writes, ten synthetic scores from 1000 down to 100 and a patterned tail in combined save RAM.",
+          "scenario": "Repeat the headless ranked route for 4800 calls. Restart in a fresh process from exported save RAM for 400 calls. Compare each video callback with the headless request at the same index.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The core reported PAL and updated 50 Hz to 49.920178 Hz at call 18. Each run started with nine black placeholders. All 4791 and 391 subsequent images respectively matched headless. The new 300 at rank 8 survived restart. All bytes beyond the 512-byte EEPROM stayed intact.",
+          "limits": "Software video callbacks. The comparison covers nonempty scanouts and exported bytes. No host pacing or listening check.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7694869803"
+          ],
+          "compared_with": "juicin-pal-ranked-buffered"
+        },
+        {
+          "id": "juicin-pal-ranked-retroarch",
+          "origin": "project",
+          "build": "edd9aec037a4d05fb0277217b8a049cb12f98afd",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "libretro rdp, RetroArch 1.20.0 b2ceb50, Xvfb",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Buffered writes, ten synthetic scores from 1000 down to 100 and a patterned tail in combined save RAM.",
+          "scenario": "Replay the ranked input with frontend Vulkan, exit normally and reopen the saved file for the startup sequence. Repeat startup on a copy with the GL frontend.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The table showed 300 at rank 8, then 300 and 200. Both Vulkan processes exported the same 296960 bytes as the C frontend. GL startup retained the file and the final 640 by 288 image matched headless.",
+          "limits": "Playback endpoints and closed files only. No internal input trace. Audio was disabled. No physical GPU or pacing qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7694869803"
+          ],
+          "compared_with": "juicin-pal-ranked-libretro"
         }
       ]
     },
@@ -1045,6 +1160,26 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7674595388"
           ],
           "compared_with": "superbounce-pak-write"
+        },
+        {
+          "id": "superbounce-raw-reload",
+          "origin": "project",
+          "build": "5a70e05da8010390607535c5f436a01d3fca100d",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold process with the raw 32 KiB Controller Pak on port 1. The game had saved 270 with a valid XOR checksum on page 5.",
+          "scenario": "Wait 120 requests, press Start for 6, wait 36 and check BEST.",
+          "level": "Gameplay demonstrated",
+          "outcome": "failed",
+          "result": "BEST was 0. The card stayed byte-identical. The final image matched a separate traced run on 019db1e where the guest skipped the note before reading its score page because the decoded name had a period after SUPERBOUNCE where the comparison expected a NUL byte.",
+          "limits": "This headless run used a different score from the libretro case. No console comparison or verification of a rebuilt game.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7692850814",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7694271687"
+          ],
+          "compared_with": "superbounce-pak-reload"
         },
         {
           "id": "superbounce-rumble",

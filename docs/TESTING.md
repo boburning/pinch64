@@ -658,7 +658,15 @@ With `--render`, paraLLEl-RDP renders guest RDP work and scans out each field
 on the first usable Vulkan device. The report then names that device and
 gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
 (`rgb_sha256`). `--scanout` writes the last scanned-out field as a binary PPM
-whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
+whose pixel bytes are exactly those digest bytes. Use a writable directory
+and a writable destination if it exists. A failed write before replacement
+keeps the previous capture. Replacement follows an existing symlink and
+leaves other hard links on the prior frame. On Unix, new captures use mode
+0600 subject to umask. Replacement copies ordinary permission bits but
+does not guarantee ownership or ACL preservation. A directory sync error
+fails the command even if the new frame is already visible.
+
+`--memory PHYSICAL:LENGTH`
 (repeatable) adds the SHA-256 of a guest physical range after the last
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
@@ -814,10 +822,11 @@ does not establish that the game issued every intended write.
 The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
 an unmatched or unobservable `--until-memory` objective,
+an unmet `--require-native-retirement` check,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
-a `--scanout` file that was not written, because no field was scanned out
-or the write failed (`scanout_written` is `false`), a requested `--pak-out`
+an unconfirmed `--scanout` export because there was no scanout or a write
+or sync failed (`scanout_written` is `false`), a requested `--pak-out`
 with `written` set to `false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
 (`save_written` is `false`); the reason is also written to stderr.
@@ -879,6 +888,39 @@ them applied) with `--sd-card`. Opt-in native runs include the
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
+
+To investigate silence, run `pinch64 cartridge run --ai-activity --fields 600
+--format json ROM.z64`. Each request gains an `ai_activity` object (also
+shown on the text field line). `submitted_buffers` counts accepted AI_LEN
+writes, including empty entries. `submitted_frames` counts their stereo
+frames. Writes ignored by a full FIFO contribute neither.
+
+At submission, the four `sp_*` counters compare the latest SP DMA write
+to each backing word with the word at AI_LEN. For example,
+`sp_nonzero_to_silent` counts nonzero SP output that is already zero at
+submission. Only writes since the last accepted submission of that word
+or the start of observation count. A restore forgets old markers. Draining
+a report keeps them. The sum can be less than `submitted_frames` when
+there is no matching write. Tracking uses one optional bit value per
+backing word (up to 2 MiB for 8 MiB of RDRAM), without retaining PCM.
+
+This is an address overlap. Boot clearing can supply an old zero, other
+writers can intervene, and equal activity need not mean identical samples.
+Look for repeated overlap in the active interval before investigating an
+RSP mixer. The counters cannot identify a task or prove which writer
+supplied the final data.
+
+Each frame sampled by AI increments one counter. `silent_to_silent`,
+`silent_to_nonzero`, `nonzero_to_silent` and `nonzero_to_nonzero` compare
+backing RDRAM at submission with the device read at playback. Silent means
+both channels are zero. A transition can reflect later writes or a change
+in what the device reads. `unpaired_silent` and `unpaired_nonzero` cover
+frames without a mapped submission observation, including buffers pending
+at enable or restore. Queued frames keep their observations across requests.
+A request with no samples can still submit work, and a buffer submitted
+earlier can play without a new submission. The six sample counters sum to
+the request's audio frame count when capture is complete. They precede
+host resampling and cannot establish audibility or identify the writer.
 
 For homebrew that declares 4 or 16 Kbit EEPROM and assumes back-to-back
 writes, `pinch64 cartridge run --buffered-eeprom` commits an accepted block
@@ -1157,6 +1199,30 @@ retirement counts, delayed branch continuation, timer exception state, changed
 instructions, active SP DMA, CPU-clocked RSP effects and continuation after
 restore with ordinary execution.
 
+When a whole loop cannot compile, the native engine can still execute
+eight or more consecutive integer register writes before a load. Check
+that one entry increments `side_exits` and `native_retired` without a
+completed iteration or generated memory access. Compare register values,
+guest time and the PC at the load with ordinary stepping. A fault there
+must use the load's address and PC. An interior stop must prevent the
+entry. The existing budget, event and instruction checks still cover the
+whole loop.
+
+For a caller longer than 32 instructions starting with a signed word load,
+the engine can inspect just the first 16 resident instructions. The full
+caller still determines the budget and stop checks. Verify that a hit
+retires one read and the following register writes up to the next load,
+including the interlock for an immediate consumer. The remaining caller
+instructions can be absent from the I-cache. A cold first word must leave
+the guest untouched until ordinary execution performs the fill.
+
+For an indexed loop combining two masked coordinates, a failed lookup
+can still retire the six register writes up to the first byte load.
+Expect both a data guard and a side exit. Check that the failed row has
+no generated memory accesses, even on a miss later in the chain. If a
+previous row completed, count its reads and store once and compare the
+store wait and next load PC against ordinary execution.
+
 The reference and mixed engines share a skip for long cached polls.
 Compare them with integer IR and single-retirement reference requests.
 Check that a warm cached LW loop with a call and overlapping stack writes
@@ -1167,12 +1233,21 @@ budget or event. A changing value, a miss or a stop PC must still reach the
 ordinary path. In mixed execution the skip counts toward `reference_retired`. The
 oversized caller remains unsupported by the code generator.
 
-For short reference loops ending in an uncached halfword store, run
+For short reference loops with an uncached halfword store at the backedge, run
 `cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with
 single-instruction integer IR execution, including the cached load interlocks,
 the last store's outstanding wait and a dirty cached alias of the destination.
+For LHU, check zero extension from a halfword offset and leave odd addresses
+to normal exception handling.
 A missed lookup leaves the entire new iteration to ordinary stepping.
-Check a stop before the store and preserve the branch's pending slot.
+Reuse a decoded body only within one request. At the same PC, change
+a load consumer and verify both the result and its interlock change.
+An unsupported replacement must leave the guest untouched.
+Check a stop before a delay-slot store and preserve the branch's pending slot.
+When SH immediately precedes the branch, check that a following ADDIU slot
+cannot change the store operands or branch decision. Saturate the write buffer
+and stop inside an admission wait. The store should have retired, with the
+branch still to execute.
 These loops write RDRAM, so they must honor the next device deadline even
 when a read-only idle loop can pass it.
 
@@ -1233,6 +1308,15 @@ the first matching line or the end of the aligned cached KSEG0 page.
 Compare a dirty hit against ordinary execution through the stall and
 restart. Only the writeback form should change RDRAM.
 
+Also test a line-aligned walk that increments a separate cursor by
+16 before CACHE and copies it to the base in the ordinary branch slot.
+Require equal pointers on entry and stop within the current 4 KiB page.
+A writeback hit must return to ordinary execution before the increment.
+For Hit Invalidate D, check that every completed iteration discards a
+matching line without publishing dirty data. Limit the budget just
+before a dirty hit and let a second run fall through on that hit with
+budget left. Check both pointers, the next PC, cache contents and RDRAM.
+
 For a forward byte copy with an unsigned byte load, advancing source,
 byte store, register update and ordinary backedge advancing the destination
 in its slot, check both live cache hits. Also check the register update
@@ -1282,6 +1366,15 @@ For every other destination or store width, check the pending delay slot
 on both branch outcomes. Ordinary execution must still account for cache
 stalls or a fault attributed to the branch.
 
+For a signed word scan, require LW at the original aligned cached KSEG0
+cursor, register operations that preserve it, and ADDIU by four in the
+ordinary backedge slot. Check the slot on both outcomes. A negative word
+in a dirty line must terminate the signed search even when backing RAM
+still holds a positive word. Count one word read per generated iteration.
+Stop at the current line even if the next line hits. Compare time, state
+and pending slot with reference and IR across an event before the final
+increment. A misaligned cursor must reach the ordinary load fault.
+
 For an unsigned halfword scan with a leading branch-likely and ordinary
 backedge, check that only a completed iteration reads a halfword. Require a
 single ADDIU by two before LHU and no other change to the source pointer.
@@ -1329,6 +1422,14 @@ field, memory, audio and machine reports and check the native attribution.
 Each adapter owns the selected engine across field requests, and snapshots
 contain guest state. The SDL diagnostic defaults to reference execution.
 Libretro uses the reference engine.
+
+For a headless qualification run, use `cartridge run --engine native
+--require-native-retirement` with the usual image and field count. This adds
+a completion check across the run. At least one generated entry must retire
+guest work, including a prefix before a side exit. Compilation and immediate
+exits alone fail with status 1 and keep the report. Other requirements still
+apply. A pass permits ordinary fallback and establishes no minimum coverage
+fraction or speed. Omit the flag to measure fallback-only workloads.
 
 To exercise real renderer output and generated CPU work in the same session,
 initialize the pinned renderer and run the directed headless fixture on a

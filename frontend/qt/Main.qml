@@ -310,9 +310,12 @@ ApplicationWindow {
                 return
             }
             if (reportDialog.visible) {
-                if (!reportPicker.visible && (command === PlayerModel.TogglePause
-                    || command === PlayerModel.ActivateControl))
+                if (reportPicker.visible)
+                    return
+                if (command === PlayerModel.TogglePause)
                     reportDialog.close()
+                else
+                    window.navigateActions(command, [reportCloseButton, reportSaveButton])
                 return
             }
             if (command === PlayerModel.TogglePause) {
@@ -538,6 +541,10 @@ ApplicationWindow {
         id: reportPicker
         objectName: "reportPicker"
         title: qsTr("Save diagnostics")
+        onVisibleChanged: {
+            if (!visible && reportDialog.opened)
+                reportSaveButton.forceActiveFocus(Qt.TabFocusReason)
+        }
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("JSON files (*.json)")]
         options: FileDialog.DontConfirmOverwrite
@@ -637,6 +644,7 @@ ApplicationWindow {
                     onClicked: reportDialog.close()
                 }
                 PlayerButton {
+                    id: reportSaveButton
                     objectName: "reportSaveButton"
                     text: qsTr("Save report…")
                     primary: true
@@ -741,8 +749,10 @@ ApplicationWindow {
         palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(450, window.width - 4 * Theme.space)
-        title: qsTr("Risk erasing Controller Pak saves?")
+        height: Math.min(implicitHeight, window.height - 4 * Theme.space)
+        title: qsTr("Controller Pak")
         padding: 2 * Theme.space
+        verticalPadding: Theme.space
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
@@ -768,35 +778,64 @@ ApplicationWindow {
             border.color: Theme.controlLine
             radius: 2 * Theme.corner
         }
-        contentItem: ColumnLayout {
-            spacing: Theme.space
-            Label {
-                Layout.fillWidth: true
-                text: cardFormatDialog.warning
-                color: Theme.error
-                wrapMode: Text.WordWrap
-                Accessible.role: Accessible.Paragraph
+        contentItem: ScrollView {
+            id: riskScroll
+            contentWidth: availableWidth
+            contentHeight: riskContent.implicitHeight + 2 * riskContent.y
+            clip: true
+
+            function revealChoice() {
+                if (stayPausedButton.activeFocus) {
+                    // Return to the warning, keeping the safe choice in view.
+                    contentItem.contentY = 0
+                    window.revealScrollItem(contentItem, stayPausedButton)
+                } else if (resumeAtCardRiskButton.activeFocus)
+                    window.revealScrollItem(contentItem, resumeAtCardRiskButton)
             }
-            PlayerButton {
-                id: stayPausedButton
-                objectName: "stayPausedButton"
-                Layout.fillWidth: true
-                primary: true
-                text: qsTr("Stay paused")
-                Accessible.description: cardFormatDialog.warning
-                onClicked: cardFormatDialog.close()
-            }
-            PlayerButton {
-                id: resumeAtCardRiskButton
-                objectName: "resumeAtCardRiskButton"
-                Layout.fillWidth: true
-                enabled: cardFormatDialog.opened && cardFormatDialog.canConfirm && !cardFormatConfirmationGuard.active
-                text: qsTr("Resume and risk erasing saves")
-                Accessible.description: cardFormatDialog.warning
-                onClicked: {
-                    if (enabled) {
-                        cardFormatDialog.close()
-                        player.resume()
+
+            onAvailableHeightChanged: Qt.callLater(revealChoice)
+            onContentHeightChanged: Qt.callLater(revealChoice)
+            ColumnLayout {
+                id: riskContent
+                x: 4
+                y: x
+                width: riskScroll.contentWidth - 2 * x
+                spacing: Theme.space
+                Label {
+                    Layout.fillWidth: true
+                    objectName: "cardConfirmationWarning"
+                    text: cardFormatDialog.warning
+                    color: Theme.error
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                PlayerButton {
+                    id: stayPausedButton
+                    objectName: "stayPausedButton"
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    onActiveFocusChanged: if (activeFocus) riskScroll.revealChoice()
+                    Layout.fillWidth: true
+                    primary: true
+                    text: qsTr("Stay paused")
+                    Accessible.description: cardFormatDialog.warning
+                    onClicked: cardFormatDialog.close()
+                }
+                PlayerButton {
+                    id: resumeAtCardRiskButton
+                    objectName: "resumeAtCardRiskButton"
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    onActiveFocusChanged: if (activeFocus) riskScroll.revealChoice()
+                    Layout.fillWidth: true
+                    enabled: cardFormatDialog.opened && cardFormatDialog.canConfirm && !cardFormatConfirmationGuard.active
+                    text: qsTr("Resume and risk erasing saves")
+                    Accessible.description: cardFormatDialog.warning
+                    onClicked: {
+                        if (enabled) {
+                            cardFormatDialog.close()
+                            player.resume()
+                        }
                     }
                 }
             }
@@ -1500,6 +1539,8 @@ ApplicationWindow {
                     objectName: "resumeButton"
                     Accessible.description: player.cardRiskPort ? cardFormatWarningLabel.text
                         : window.player.bufferedEeprom ? bufferedEepromNotice.text : ""
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.space
                     visible: player.phase === PlayerModel.Paused

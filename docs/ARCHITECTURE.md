@@ -591,10 +591,18 @@ access FCSR at control register 31. CTC1 retains only `0x0183ffff`.
 It commits FCSR before delivering FPE when a Cause bit has its
 corresponding Enable set or when unimplemented cause E is set.
 FPE enters the general vector before retirement, using the usual EPC,
-BD and EXL rules. It clears Cause.CE, as in the pinned FPE cases that
-first seed CE with a COP2 fault. The handler can read and clear FCSR.
+BD and EXL rules. The handler can read and clear FCSR.
 Reserved control registers remain outside the enabled COP1 profile.
-Pipeline-specific Cause.CE lookahead is outside the nominal clock.
+
+FPE normally clears Cause.CE, including after an earlier COP2 fault.
+The [CTC1 cycle probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs#L277-L428)
+instead observe CE=1 before MFC1 and CE=2 before MFC2 with CU2 enabled.
+On cartridge, a faulting CTC1 outside a delay slot inspects the next
+resident cached kernel instruction for those moves. It does not issue
+the move, fetch a missing line or deliver a second exception. Applying
+the observation to other register operands is an inference. Cold or
+uncached successors, other opcodes, disabled COP2, delay slots and direct
+diagnostics retain CE=0. Pipeline timing remains unqualified.
 See NEC §6.4.16, §7.2.3–4 and the
 [pinned FCSR control cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
@@ -867,6 +875,27 @@ and Table 5-6. A cacheable instruction fetch
 in RDRAM uses the direct-mapped 16 KiB instruction cache. Its 32-byte lines
 are virtually indexed by bits 13:5 and physically tagged by bits 31:12.
 Uncached writes update RAM without changing an already cached line.
+
+On cartridge, a resident KSEG0 instruction can overlap a cold instruction
+fill with a write to the same line in installed, identity-mapped RDRAM.
+Take the whole instruction line before the write publishes RAM. Use the
+scheduled successor, including the target after a branch slot. A posted
+KSEG1 SW also overlaps the line two words ahead in straight-line code
+with a resident NOP or SW in between. For a dirty KSEG0 Hit Write Back D
+or a dirty eviction by KSEG0 SW, only the immediate successor overlaps.
+A hit keeps the existing line. The miss uses the ordinary RDP read
+barrier, row update and fill charge at the writer. A stop after the
+write can see new RAM, old instructions and an outstanding stall.
+
+The [pinned uncached probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L475-L633)
+execute the patch to word 8 from word 5 but see the old word from
+6 or 7. [Eight consecutive writes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L953-L1022)
+leave the last two words stale. The [dirty writeback probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L636-L870)
+see the patch from word 6. See NEC §4.6.3 and §4.9. This models the
+observed instruction bytes. The exact fill cycle, interrupt or DMA
+overlap, other intervening operations and translated aliases remain
+unqualified.
+
 Modeled CACHE operations require word alignment and translate the operand
 as a load. A misaligned operand takes AdEL before translation or cache
 effects, using the normal BadVAddr, Context, XContext and EPC/BD rules.
@@ -885,6 +914,20 @@ changing a cache line. Cache fills for uncovered instructions or
 uncovered data accesses are reverted at
 the unsupported boundary. See NEC §5.4.6, §11.2–3 and the
 [pinned uncached-patch probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_functional.rs).
+
+On cartridge, Index Invalidate I executing from cached KSEG0 outside
+a delay slot can invalidate its own line. The next sequential word
+within that line has already been fetched. It executes once from the
+retained bytes. The invalid tag takes effect immediately and later fetches
+use the usual cache lookup. A refused step keeps the word for retry.
+Exception or interrupt entry discards it. The [pinned self-modification
+probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L875-L947)
+see the old word at 7 after invalidating at 6, the new word at 7 after
+invalidating at 5 and fresh bytes across the line boundary. Extending the
+same-index rule to an alias with a different tag is an inference. A
+retained store or writeback lacks a resident line and does not trigger
+the overlapping fill above. That combination remains unmeasured. Hit
+Invalidate, translated code and exact pipeline timing remain unqualified.
 
 MFC0 sign-extends TagLo and DMFC0 zero-extends it. MTC0 and DMTC0
 retain all 32 low bits of TagLo, following the pinned VR4300 readback test.
@@ -3451,6 +3494,10 @@ The CPU stall model then appends `CPST`, a zero, the owed stall ticks
 (BE u32), and the prior COP1 result register (one byte, 0–31 or 255 for none).
 Only a pending Count writeback appends `CTWB`, a zero, and the destination
 register (one byte, 1–31).
+A pending instruction from an invalidated line appends `IFWD` and a
+zero. The cache digest already includes its bytes. The snapshot records
+the flag and requires a retained invalid line with the preceding Index
+Invalidate I and a same-line successor.
 When any uncached RDRAM store service remains, append `STBF`, a zero
 and four one-byte remaining durations in half CPU clocks, oldest first.
 An expired entry contributes zero. Snapshots use the same four relative
@@ -4440,6 +4487,13 @@ the first and last rows intersecting the signed primitive bounds clipped to
 the scissor. Addresses wrap at the active RDRAM size. The
 [write tracker](../crates/pinch64-host/src/render.rs) owns the exact bounds;
 debug builds compare whole RDRAM and hidden RDRAM to detect escaped writes.
+
+Low chip current can make an RDRAM read differ from the stored byte.
+If such a byte lies inside a possible write span and readback equals the
+filtered input, the host cannot tell whether the renderer skipped the byte
+or wrote that same value. Publishing the whole span could overwrite untouched
+neighbors. Skipping the byte could lose a store. The session halts with
+`AmbiguousRdramWrite` before applying any part of that completion.
 
 The session loads hidden RDRAM alongside RDRAM through `Rdp::set_hidden_rdram`
 or `Rdp::write_hidden_rdram`. It returns only each value's two ninth bits to

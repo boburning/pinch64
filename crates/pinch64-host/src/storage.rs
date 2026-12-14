@@ -313,7 +313,8 @@ impl SaveHistory {
 
     /// Replace profile progress while retaining the supplied, previously confirmed
     /// raw bytes. The caller owns the profile and checks the destination under its
-    /// publication lock. Pass None when there is no prior file to preserve.
+    /// publication lock. Supply confirmed bytes even if the active file has
+    /// disappeared. Pass None for a first save with no prior file.
     pub fn write(
         &mut self,
         path: &Path,
@@ -332,7 +333,7 @@ impl SaveHistory {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        let previous = previous.filter(|old| *old != bytes && permissions.is_some());
+        let previous = previous.filter(|old| *old != bytes);
         let mut retained = None;
         let result = publish_state_file(path, bytes, permissions, |stage| {
             // Stage first. A full disk or failed flush must leave both the active

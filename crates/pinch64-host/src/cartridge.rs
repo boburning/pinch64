@@ -246,8 +246,15 @@ impl AutoPak {
         Self::lookup(sha256, AUTO_PAKS_V1)
     }
 
+    /// Refuse a checkpoint that could expose an automatic card to startup
+    /// formatting. This is narrower than checking a card for a fresh mount.
+    pub fn risks_format_on_restore(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+        sha256 == FREE64DOOM_V023 && !crate::pak_space::resumable_card(card)
+    }
+
     /// Check for a different note the game could mistake for its own save.
-    /// Call after validating the card with [crate::can_auto_mount_controller_pak].
+    /// This checks directory bytes alone, even in a mid-save checkpoint.
+    /// Before mounting at boot, also check [crate::can_auto_mount_controller_pak].
     pub fn has_save_note_collision(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
         // Free64Doom compares only the WAD stem before deleting the first
         // match. See HARDWARE_RESEARCH.md, Free64Doom v0.23. Check every
@@ -1247,6 +1254,16 @@ impl CartridgeSession {
     /// one in ports 2–4.
     pub fn transfer_pak(&self) -> Option<Option<&GameBoyCartridge>> {
         self.machine.cartridge_transfer_pak()
+    }
+
+    /// Compare backing RAM at AI submission with samples read during play.
+    pub fn enable_ai_activity(&mut self) {
+        self.machine.enable_ai_activity();
+    }
+
+    /// Drain cartridge AI observations for the previous interval.
+    pub fn take_ai_activity(&mut self) -> Option<pinch64_core::AiActivity> {
+        self.machine.take_ai_activity()
     }
 
     pub fn machine(&self) -> &Machine {

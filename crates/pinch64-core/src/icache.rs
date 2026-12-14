@@ -84,6 +84,23 @@ impl InstructionCache {
         self.lines[Self::index(address)] = line;
     }
 
+    pub(crate) fn same_index(a: VirtualAddress, b: VirtualAddress) -> bool {
+        Self::index(a) == Self::index(b)
+    }
+
+    /// Only the sequential word following an executing-line Index
+    /// Invalidate I can be pending. Retagging keeps the data array.
+    pub(crate) fn invalidated_word(&self, pc: VirtualAddress) -> Option<u32> {
+        let offset = pc.0 as usize % LINE_BYTES;
+        let line = &self.lines[Self::index(pc)];
+        if line.valid || !pc.is_kseg0() || offset == 0 || !offset.is_multiple_of(4) {
+            return None;
+        }
+        let previous = Self::instruction(&line.data, PhysicalAddress(offset as u32 - 4));
+        (previous & 0xfc1f_0000 == 0xbc00_0000)
+            .then(|| Self::instruction(&line.data, PhysicalAddress(offset as u32)))
+    }
+
     pub(crate) fn hit_invalidate(&mut self, address: VirtualAddress, physical: PhysicalAddress) {
         let line = &mut self.lines[Self::index(address)];
         if line.tag == Self::tag(physical) {
