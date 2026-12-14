@@ -360,6 +360,14 @@ from bytes and refusal before retirement. The isolated Load Miss
 cases in nemu64-test separately exercise 8 KiB conflicts with VI on
 and off. The nominal model does not qualify refresh-induced tails.
 
+The same filter covers dirty refills. Compare both directions of the
+[bank placement test](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L5-L28)
+at one, eight and 64 lines. Verify the A/B comparison with only the
+victim bank changed. Check the third-page load at 26 and 34 Count
+issue separations, the old and new pages after a long gap, and restore
+during service with a newer marker in backing RAM. Run the `remapped_victim`
+filter too for the fallback path.
+
 For the data cache busy interlock run
 `cargo test --locked -p pinch64-core --features native-cpu --lib -- store_busy native_slot_store native_adjacent_store native_halfword_copy native_indexed_stream`.
 Keep one NOP between operations in the spaced control and the same

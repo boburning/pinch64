@@ -81,6 +81,7 @@ pub(crate) struct LineAccess<'a> {
 pub(crate) enum LineService {
     Hit,
     RdramFill { start: usize, replacing: bool },
+    DirtyRdramFill { victim: PhysicalAddress },
     RegisterOrUnansweredFill,
     WriteBackAndFill,
 }
@@ -174,7 +175,13 @@ impl DataCache {
             }
             unanswered = line.write_back(index, ram, layout)? | !answered;
             service = if line.valid && line.dirty {
-                LineService::WriteBackAndFill
+                if !unanswered && fill_range.is_some() && layout.is_identity(ram.data.len()) {
+                    LineService::DirtyRdramFill {
+                        victim: backing_address(index, line.tag),
+                    }
+                } else {
+                    LineService::WriteBackAndFill
+                }
             } else if let Some(range) = &fill_range {
                 LineService::RdramFill {
                     start: range.start,
@@ -297,8 +304,47 @@ impl DataCache {
 
 #[cfg(test)]
 mod tests {
-    use super::{DataCache, LINE_BYTES};
+    use super::{DataCache, LINE_BYTES, LineService};
     use crate::{GuestTime, PhysicalAddress, VirtualAddress, hidden_rdram::Rdram, ri::RdramMap};
+
+    #[test]
+    fn a_remapped_victim_uses_the_mapped_bytes_and_fallback_timing() {
+        let address = VirtualAddress(0xffff_ffff_8000_0000);
+        let mut cache = DataCache::default();
+        let mut data = vec![0; 4 * 1024 * 1024];
+        data[0x20_2000] = 0x75;
+        let mut ram = Rdram {
+            data: &mut data,
+            hidden: None,
+        };
+        let layout = RdramMap::Chips {
+            selected: [Some(1), Some(0), None, None],
+            bus_active: true,
+            current: [31; 4],
+            time: GuestTime::from_ticks(0),
+        };
+        let old = PhysicalAddress(0);
+        let new = PhysicalAddress(0x2000);
+        let line = cache
+            .line(address, old, &mut ram, layout, None)
+            .unwrap()
+            .line;
+        line.write(old, &[0x52]);
+        let result = cache
+            .line(
+                VirtualAddress(address.0 + 0x2000),
+                new,
+                &mut ram,
+                layout,
+                None,
+            )
+            .unwrap();
+        assert!(matches!(result.service, LineService::WriteBackAndFill));
+        assert!(!result.unanswered);
+        assert_eq!(result.line.read::<1>(new), [0x75]);
+        assert_eq!(data[0x20_0000], 0x52);
+        assert_eq!(data[0], 0);
+    }
 
     #[test]
     fn dirty_writeback_requires_active_rdram_bus_for_an_unanswered_transfer() {

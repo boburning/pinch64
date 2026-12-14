@@ -132,6 +132,7 @@ struct SnapshotState<Ram> {
     ri: Option<RdramInterface>,
     cpu_stall: Option<crate::cpu_stall::CpuStall>,
     store_buffer: [u8; 4],
+    dirty_refill: u8,
 }
 
 impl<Ram: crate::snapshot::bytes::Bytes> SnapshotState<Ram> {
@@ -210,7 +211,9 @@ impl SnapshotState<Box<[u8]>> {
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
-        if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall) {
+        if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall)
+            || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
+        {
             return false;
         }
         if let Some(stall) = self.cpu_stall
@@ -869,6 +872,7 @@ impl Machine {
             ri: self.ri,
             cpu_stall: self.cpu_stall,
             store_buffer: self.store_buffer.remaining(self.cpu.time.ticks()),
+            dirty_refill: self.dirty_refill.remaining(self.cpu.time.ticks()),
         }
     }
 
@@ -927,6 +931,8 @@ impl Machine {
         self.cpu_stall = snapshot.cpu_stall;
         self.store_buffer =
             crate::cpu_stall::StoreBuffer::restore(self.cpu.time.ticks(), snapshot.store_buffer);
+        self.dirty_refill =
+            crate::cpu_stall::DirtyRefill::restore(self.cpu.time.ticks(), snapshot.dirty_refill);
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
@@ -1071,6 +1077,11 @@ impl Machine {
             if stores != [0; 4] {
                 hash.update(b"STBF\0");
                 hash.update(stores);
+            }
+            let dirty = self.dirty_refill.remaining(self.cpu.time.ticks());
+            if dirty != 0 {
+                hash.update(b"DRFL\0");
+                hash.update([dirty]);
             }
         }
         if let Some(rom) = &self.pif_rom {

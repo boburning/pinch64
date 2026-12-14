@@ -149,6 +149,7 @@ pub struct Machine {
     /// The cartridge CPU stall model, or `None` for one tick per retirement.
     pub(crate) cpu_stall: Option<crate::cpu_stall::CpuStall>,
     pub(crate) store_buffer: crate::cpu_stall::StoreBuffer,
+    pub(crate) dirty_refill: crate::cpu_stall::DirtyRefill,
     /// Stall ticks the instruction being executed has incurred so far.
     /// Scratch within one step: committed to `cpu_stall` only when the
     /// instruction retires, so it is never encoded.
@@ -236,6 +237,7 @@ impl Machine {
             ri: None,
             cpu_stall: None,
             store_buffer: crate::cpu_stall::StoreBuffer::default(),
+            dirty_refill: crate::cpu_stall::DirtyRefill::default(),
             stall_accrued: 0,
             device_deadline: 0,
             scheduled_device_interrupts: None,

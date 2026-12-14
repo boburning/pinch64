@@ -28,10 +28,23 @@ const BANK_BYTES: usize = 1 << 20;
 const ROW_BYTES: usize = 1 << 11;
 const BANKS: usize = MAX_CHIPS * CHIP_BYTES / BANK_BYTES;
 
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct BankRow {
+    index: u16,
+    write_back: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RowAccess {
+    Hit,
+    Change,
+    ChangeAfterWriteBack,
+}
+
 /// Restore a speculative instruction fetch's effect on refill timing.
 pub(crate) struct DisplacedRow {
     bank: u8,
-    row: u16,
+    row: BankRow,
 }
 
 /// Whether a physical address lies in the RDRAM chip register aperture,
@@ -276,9 +289,9 @@ pub(crate) struct RdramInterface {
     /// The RI's missing-ACK report for it is not modeled, so reading that
     /// report stops instead of returning the no-error value.
     unacknowledged: bool,
-    /// Last qualified CPU data refill per 1 MiB bank of installed RAM.
+    /// Last qualified CPU refill or eviction per 1 MiB bank of installed RAM.
     /// Unknown after other transfers. This is not RI_BANK_STATUS.
-    read_rows: [Option<u16>; BANKS],
+    bank_rows: [Option<BankRow>; BANKS],
     // Two 2 MiB devices, or four with the Expansion Pak, in chain order.
     // Entries past `installed` stay at reset and never respond.
     chips: [Chip; MAX_CHIPS],
@@ -310,7 +323,7 @@ impl Default for RdramInterface {
             broadcast_delay: None,
             route_chip_data: false,
             unacknowledged: false,
-            read_rows: [None; BANKS],
+            bank_rows: [None; BANKS],
             chips: [Chip::default(); MAX_CHIPS],
             installed: BASE_CHIPS,
             decode: ChipDecode {
@@ -325,32 +338,63 @@ impl Default for RdramInterface {
 }
 
 impl RdramInterface {
-    /// Returns whether this demand hit the known 2 KiB row, if any.
-    pub(crate) fn read_fill(&mut self, physical: PhysicalAddress, start: usize) -> Option<bool> {
+    /// Compare this fill with the previous 2 KiB row in its bank, if known.
+    pub(crate) fn read_fill(
+        &mut self,
+        physical: PhysicalAddress,
+        start: usize,
+    ) -> Option<RowAccess> {
         // Remapped chips can respond above the eight tracked MiB.
         if physical.0 as usize >= BANK_BYTES * BANKS {
             self.forget_read_row(start);
             return None;
         }
         let bank = start / BANK_BYTES;
-        let row = (start % BANK_BYTES / ROW_BYTES) as u16;
-        self.read_rows[bank].replace(row).map(|prior| prior == row)
+        let index = (start % BANK_BYTES / ROW_BYTES) as u16;
+        let previous = self.bank_rows[bank].replace(BankRow {
+            index,
+            write_back: false,
+        })?;
+        Some(if previous.index == index {
+            RowAccess::Hit
+        } else if previous.write_back {
+            RowAccess::ChangeAfterWriteBack
+        } else {
+            RowAccess::Change
+        })
+    }
+
+    /// For identity-mapped RDRAM only. The victim page is the one left
+    /// open in a shared bank. This ordering only describes timing history.
+    pub(crate) fn dirty_fill(
+        &mut self,
+        incoming: PhysicalAddress,
+        victim: PhysicalAddress,
+    ) -> (Option<RowAccess>, bool) {
+        let start = incoming.0 as usize;
+        let old = victim.0 as usize;
+        let prior = self.read_fill(incoming, start);
+        self.bank_rows[old / BANK_BYTES] = Some(BankRow {
+            index: (old % BANK_BYTES / ROW_BYTES) as u16,
+            write_back: true,
+        });
+        (prior, start / BANK_BYTES == old / BANK_BYTES)
     }
 
     pub(crate) fn forget_read_row(&mut self, start: usize) -> Option<DisplacedRow> {
         let bank = start / BANK_BYTES;
-        self.read_rows[bank].take().map(|row| DisplacedRow {
+        self.bank_rows[bank].take().map(|row| DisplacedRow {
             bank: bank as u8,
             row,
         })
     }
 
     pub(crate) fn restore_read_row(&mut self, previous: DisplacedRow) {
-        self.read_rows[usize::from(previous.bank)] = Some(previous.row);
+        self.bank_rows[usize::from(previous.bank)] = Some(previous.row);
     }
 
     pub(crate) fn forget_read_rows(&mut self) {
-        self.read_rows = [None; BANKS];
+        self.bank_rows = [None; BANKS];
     }
 
     /// Extend the chain with the Expansion Pak's two devices.
@@ -363,10 +407,10 @@ impl RdramInterface {
     /// then derive the chip decode the snapshot does not persist.
     pub(crate) fn finish_decode(&mut self) -> bool {
         if ![BASE_CHIPS, MAX_CHIPS].contains(&self.installed)
-            || self.read_rows.iter().enumerate().any(|(bank, row)| {
+            || self.bank_rows.iter().enumerate().any(|(bank, row)| {
                 row.is_some_and(|row| {
                     bank * BANK_BYTES >= self.installed_bytes()
-                        || usize::from(row) >= BANK_BYTES / ROW_BYTES
+                        || usize::from(row.index) >= BANK_BYTES / ROW_BYTES
                 })
             })
         {
@@ -674,10 +718,13 @@ impl RdramInterface {
         if self.unacknowledged {
             hash.update(b"RIACK\0");
         }
-        if self.read_rows.iter().any(Option::is_some) {
+        if self.bank_rows.iter().any(Option::is_some) {
             hash.update(b"RIROW\0");
-            for row in self.read_rows {
-                hash.update(row.unwrap_or(u16::MAX).to_be_bytes());
+            for row in self.bank_rows {
+                let code = row.map_or(u16::MAX, |row| {
+                    row.index | (u16::from(row.write_back) << 15)
+                });
+                hash.update(code.to_be_bytes());
             }
         }
         let chips = self.installed_chips();
@@ -806,15 +853,24 @@ mod tests {
         assert!(ri.finish_decode());
         assert_eq!(
             ri.read_fill(PhysicalAddress(0x3f_f800), 0x3f_f800),
-            Some(true)
+            Some(RowAccess::Hit)
         );
         // A remapped response beyond the eight banks has no timing evidence.
         assert_eq!(ri.read_fill(PhysicalAddress(0x80_0000), 0), None);
         assert_eq!(ri.read_fill(PhysicalAddress(0), 0), None);
-        ri.read_rows[3] = Some(512);
+        ri.bank_rows[3] = Some(BankRow {
+            index: 512,
+            write_back: true,
+        });
         assert!(!ri.finish_decode());
-        ri.read_rows[3] = Some(511);
-        ri.read_rows[4] = Some(0);
+        ri.bank_rows[3] = Some(BankRow {
+            index: 511,
+            write_back: true,
+        });
+        ri.bank_rows[4] = Some(BankRow {
+            index: 0,
+            write_back: false,
+        });
         assert!(!ri.finish_decode());
         ri.install_expansion_pak();
         assert!(ri.finish_decode());

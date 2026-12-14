@@ -261,14 +261,18 @@ fn clean_store_allocation_matches_the_quiet_opcode_matrix() {
 #[test]
 fn allocating_a_byte_adds_the_same_cost_with_or_without_a_gap() {
     // Accu64 #1490 single-pair bracket. The second word is hot and
-    // independent. Use a clean donor at the same index for the cold arm.
+    // independent. Use clean and dirty donors at the same index.
     let load = 0x8d8a_0000; // lw t2, 0(t4)
-    for cold in [false, true] {
+    for (offset, dirty, adjacent, gap) in [
+        (0, false, 6, 5),
+        (0x2000, false, 51, 50),
+        (0x2000, true, 51, 50),
+    ] {
         for spaced in [false, true] {
             let mut m = stall_probe(
                 CACHED_CODE,
                 &[
-                    0x8d60_0000, // lw zero, 0(t3)
+                    if dirty { 0xad69_0004 } else { 0x8d60_0000 }, // sw t1,4(t3) / lw zero,0(t3)
                     load,
                     0,
                     0x4002_4800, // mfc0 v0, Count
@@ -280,21 +284,18 @@ fn allocating_a_byte_adds_the_same_cost_with_or_without_a_gap() {
             );
             m.cpu.gpr[8] = CACHED_CODE + 0x10_0000;
             m.cpu.gpr[9] = 0x7e;
-            m.cpu.gpr[11] = m.cpu.gpr[8] + if cold { 0x2000 } else { 0 };
+            m.cpu.gpr[11] = m.cpu.gpr[8] + offset;
             m.cpu.gpr[12] = CACHED_CODE + 0x20_0040;
             m.ram[0x10_0003] = 0x52;
             m.ram[0x20_0043] = 0x65;
             assert_eq!(run_probe(&mut m, 3).retired, 3);
             m.cpu.gpr[10] = 0;
+            assert_eq!(m.ram[0x10_2007], 0);
             let start = m.cpu.time.ticks();
             assert_eq!(run_probe(&mut m, 5).retired, 5);
-            let expected = match (cold, spaced) {
-                (false, false) => 6,
-                (false, true) => 5,
-                (true, false) => 51,
-                (true, true) => 50,
-            };
+            let expected = if spaced { gap } else { adjacent };
             assert_eq!(m.cpu.time.ticks() - start, expected);
+            assert_eq!(m.ram[0x10_2007], if dirty { 0x7e } else { 0 });
             assert_eq!(m.cpu.gpr[10], 0x65);
             let at = PhysicalAddress(0x10_0000);
             let line = m

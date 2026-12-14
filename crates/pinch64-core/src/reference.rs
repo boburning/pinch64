@@ -3572,20 +3572,31 @@ impl Machine {
                 LineService::Hit => 0,
                 LineService::RdramFill { start, replacing } => {
                     // Both demand loads and allocating stores read the line.
-                    let hit = self
+                    let row = self
                         .ri
                         .as_mut()
                         .and_then(|ri| ri.read_fill(physical, start));
                     let now = self.cpu.time.ticks();
+                    let wait = self.dirty_refill.wait(now);
+                    let admission = now.saturating_add(u64::from(wait));
                     if access == Access::Store {
-                        cpu_stall::clean_store_fill(now, hit)
+                        wait + cpu_stall::clean_store_fill(admission, row)
                     } else {
                         let visible = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
-                        cpu_stall::clean_read_fill(now, hit, replacing, visible)
+                        cpu_stall::load_fill(admission, wait, row, replacing, visible)
                     }
                 }
+                LineService::DirtyRdramFill { victim } if let Some(ri) = &mut self.ri => {
+                    let (row, same_bank) = ri.dirty_fill(physical, victim);
+                    self.dirty_refill.reserve(
+                        self.cpu.time.ticks(),
+                        row,
+                        same_bank,
+                        access == Access::Store,
+                    )
+                }
                 LineService::RegisterOrUnansweredFill => cpu_stall::DATA_LINE_FILL,
-                LineService::WriteBackAndFill => {
+                LineService::WriteBackAndFill | LineService::DirtyRdramFill { .. } => {
                     if let Some(ri) = &mut self.ri {
                         ri.forget_read_rows();
                     }

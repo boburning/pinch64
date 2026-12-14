@@ -5,6 +5,8 @@
 //! (`cycles_to_stall`); see the architecture guide's CPU clock section for
 //! their provenance and status.
 
+use crate::ri::RowAccess;
+
 // NEC table 3-12 includes the producer's own tick. The whole pipeline
 // waits, including instructions independent of HI and LO.
 pub(crate) const MULTIPLY_WORD: u32 = 5 - 1;
@@ -136,23 +138,29 @@ fn refill_ticks(now: u64, rcp_clocks: u32) -> u32 {
     ((admission + rcp_clocks) * 3).div_ceil(2) - phase
 }
 
+const ROW_HIT_RCP: u32 = 22;
+const ISOLATED_STORE_FILL: u32 = 45;
+
 /// Extra CPU clocks beyond issue. The quiet Accu64 #781–795 streams
 /// fit 22 RCP clocks on the same row and 27 on a change. Unknown history
 /// keeps the isolated #789 measurement. The picture-line term is nominal.
-pub(crate) fn clean_read_fill(
-    now: u64,
-    row_hit: Option<bool>,
+pub(crate) fn load_fill(
+    admission: u64,
+    wait: u32,
+    row: Option<RowAccess>,
     replacing: bool,
     picture_line: bool,
 ) -> u32 {
     // The interleaved walks fill invalid indices. For an actual change
     // with a clean victim retain the nemu64-test conflict calibration.
-    let service = if let Some(hit) = row_hit
-        && (hit || !replacing)
-    {
-        refill_ticks(now, if hit { 22 } else { 27 })
-    } else {
-        41
+    let service = match row {
+        Some(RowAccess::Hit) => wait + refill_ticks(admission, ROW_HIT_RCP),
+        // At 26 Count separation #1362 measures 32 Count including
+        // the wait. At 34 Count and after a long gap it takes 24 Count.
+        // The four-clock warm bracket leaves a floor of 44 extra clocks.
+        Some(RowAccess::ChangeAfterWriteBack) => (wait + 41).max(2 * 24 - 4),
+        Some(RowAccess::Change) if !replacing => wait + refill_ticks(admission, 27),
+        _ => wait + 41,
     };
     service + u32::from(picture_line)
 }
@@ -160,17 +168,17 @@ pub(crate) fn clean_read_fill(
 /// Accu64 #1490: a clean SB miss adds 45 clocks to both the spaced
 /// and adjacent arms. The 128-line #716–730 stores fit three more
 /// RCP ticks than loads on the same row.
-pub(crate) fn clean_store_fill(now: u64, row_hit: Option<bool>) -> u32 {
-    if row_hit == Some(true) {
+pub(crate) fn clean_store_fill(now: u64, row: Option<RowAccess>) -> u32 {
+    if row == Some(RowAccess::Hit) {
         refill_ticks(now, 25)
     } else {
-        45
+        ISOLATED_STORE_FILL
     }
 }
 
 /// Other data-cache fills (CEN64 `DCACHE_ACCESS_DELAY`, 46 - 2).
 pub(crate) const DATA_LINE_FILL: u32 = 44;
-/// Dirty victim or Hit Writeback D without invalidation. CEN64 writes
+/// Fallback dirty victim or Hit Writeback D without invalidation. CEN64 writes
 /// the victim inside the fill's interlock. Like ares, charge it separately
 /// at CEN64's fill magnitude.
 pub(crate) const DATA_LINE_WRITE_BACK: u32 = 44;
@@ -185,6 +193,80 @@ pub(crate) const DATA_INDEX_LOAD_TAG: u32 = 6 - 1;
 pub(crate) fn data_write_back_invalidate(dirty: bool) -> u32 {
     let clean = 10 - 4;
     if dirty { clean + 4 } else { clean }
+}
+
+/// Age a relative half-clock deadline in guest time, including idle skips.
+fn elapsed_halves(start: u64, now: u64) -> u8 {
+    (now - start).saturating_mul(2).min(u64::from(u8::MAX)) as u8
+}
+
+/// A dirty replacement returns the requested bytes before the next D-cache
+/// fill can start. Only a timing reservation. Memory effects stay at issue.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct DirtyRefill {
+    at: u64,
+    halves: u8,
+}
+
+impl DirtyRefill {
+    // Accu64 #1472. Between the eighth and 64th lines the CPU takes
+    // 1974 or 1470 Count, i.e. 47 or 35 RCP clocks per replacement.
+    const SAME_BANK: u8 = 47 * 3;
+    const OTHER_BANK: u8 = 35 * 3;
+    // The next issue must have paid at least the prior load and its issue
+    // tick. Retain a possible half clock between consecutive admissions.
+    const MAX_TAIL: u8 = Self::SAME_BANK - 2 - 3 * ROW_HIT_RCP as u8;
+
+    pub(crate) fn remaining(self, now: u64) -> u8 {
+        self.halves.saturating_sub(elapsed_halves(self.at, now))
+    }
+
+    pub(crate) fn wait(self, now: u64) -> u32 {
+        u32::from(self.remaining(now).div_ceil(2))
+    }
+
+    pub(crate) fn reserve(
+        &mut self,
+        now: u64,
+        row: Option<RowAccess>,
+        same_bank: bool,
+        store: bool,
+    ) -> u32 {
+        let ahead = self.remaining(now);
+        debug_assert!(ahead <= Self::MAX_TAIL);
+        self.at = now;
+        self.halves = ahead
+            + if same_bank {
+                Self::SAME_BANK
+            } else {
+                Self::OTHER_BANK
+            };
+        let wait = u32::from(ahead.div_ceil(2));
+        let admission = now.saturating_add(u64::from(wait));
+        match (store, same_bank) {
+            (false, _) => load_fill(admission, wait, row, true, false),
+            (true, true) => wait + ISOLATED_STORE_FILL,
+            // The two separated first lines together save 1–5 Count
+            // (#1472). One Count per line also fits both later cuts.
+            (true, false) => wait + ISOLATED_STORE_FILL - 2,
+        }
+    }
+
+    pub(crate) fn valid(halves: u8, stall: Option<CpuStall>) -> bool {
+        let Some(stall) = stall else {
+            return halves == 0;
+        };
+        halves <= Self::SAME_BANK + Self::MAX_TAIL - 2
+            && u32::from(halves.saturating_sub(Self::MAX_TAIL).div_ceil(2)) <= stall.pending
+    }
+
+    pub(crate) fn restore(at: u64, halves: u8) -> Self {
+        if halves == 0 {
+            Self::default()
+        } else {
+            Self { at, halves }
+        }
+    }
 }
 
 /// CPU timing for uncached RDRAM stores. The bytes already live in RAM.
@@ -210,7 +292,7 @@ impl StoreBuffer {
     pub(crate) const MAX_WAIT: u64 = (Self::DOUBLE / 2) as u64;
 
     pub(crate) fn remaining(self, now: u64) -> [u8; 4] {
-        let elapsed = (now - self.at).saturating_mul(2).min(u64::from(u8::MAX)) as u8;
+        let elapsed = elapsed_halves(self.at, now);
         self.ends.map(|end| end.saturating_sub(elapsed))
     }
 
