@@ -106,8 +106,9 @@ Dialog {
         // Polling during the request can invalidate this selection.
         if (choosingPort)
             return
+        refreshCenter()
         feedback = error || (reset ? qsTr("Left stick center correction cleared.")
-            : qsTr("Left stick center captured for %1.").arg(connectedPad))
+            : qsTr("Left stick center captured."))
         Qt.callLater(revealFocusedChoice)
     }
 
@@ -178,8 +179,6 @@ Dialog {
             if (editor.selectedRevision !== editor.player.gamepadRevision) {
                 editor.leavePort()
                 editor.feedback = qsTr("Gamepad assignments changed. Choose a controller again.")
-            } else {
-                editor.refreshCenter()
             }
         }
     }

@@ -390,8 +390,9 @@ overrides that axis at full travel, with the same circular limit after
 combining directions. Releasing the stick to the resting zone yields zero.
 The controller chooser still detects a half tilt on the raw sample. SDL
 diagnostic inputs, recordings and direct-load libretro diagnostics retain
-their original values. Libretro cartridge gameplay uses the same radial
-limits after the frontend processes RetroPad input.
+their original values. Libretro cartridge gameplay uses the same default
+range with a [choice of dead zone](../../crates/pinch64-libretro/README.md#left-stick-dead-zone)
+after the frontend processes RetroPad input.
 
 The range follows [libdragon’s documented approximate reach for an OEM stick
 in good condition](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/include/joypad.h#L242-L275).
@@ -419,13 +420,22 @@ and button settings stay with their ports. Moves and swaps apply to the
 current connections. A disconnected seat stays reserved for **Reconnect**.
 If a device connects or disconnects during selection, choose again.
 
-In Pause, open **Gamepad controls…** and choose a controller. Press the
-dead zone button to cycle through 0%, 9% (default) and 19%. Increase it
+In Pause, open **Gamepad controls…** and choose a controller. If a connected
+gamepad drifts, let its left stick settle and choose **Capture left stick
+center**. This takes a single reading. A tilt beyond 24 signed units on
+either axis is rejected without changing an existing correction. Each
+side of the captured center scales to full travel before the port settings
+apply. The correction follows the gamepad when moved or swapped and ends
+when disconnected or when you leave the game. Even two identical devices
+must be centered separately after reconnecting. **Clear left stick center
+correction** removes just that correction.
+
+The dead zone and travel settings stay with the port. Press the dead zone button to cycle through 0%, 9% (default) and 19%. Increase it
 if the character moves at rest. If the stick cannot reach full tilt,
 reduce the travel threshold from 100% to 87% or 75%. These rounded
 percentages correspond to radii 0/12/24 and 127/111/95 in signed stick
-units. The guest maximum stays at 85. Restore default stick settings
-leaves button choices intact.
+units. The guest maximum stays at 85. Restoring these defaults leaves button choices
+and any captured center intact.
 
 The profile stores these choices separately in `sticks.bin` with the
 six bytes `P64STK`, version byte 1 and four dead zone / full travel

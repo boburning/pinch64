@@ -1039,7 +1039,6 @@ QString PlayerModel::centerStick(int port, quint32 revision, bool reset)
     if (!accepted)
         return reset ? tr("Check the gamepad connection and select the controller again.")
                      : tr("Release the left stick and try again. If the gamepad changed, select the controller again.");
-    emit gamepadsChanged();
     return {};
 }
 

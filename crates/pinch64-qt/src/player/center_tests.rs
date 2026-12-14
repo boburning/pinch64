@@ -81,6 +81,19 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
     assert_eq!(gameplay(&mut player), [neutral, neutral, None, None]);
     assert_eq!(poll(&mut player), revision);
 
+    // Repeated captures sample the uncorrected axes. A held direction
+    // cannot overwrite the previous center, even on the same connection.
+    assert!(player.center_stick(0, revision, false));
+    first_stick.set_virtual_axis(0, 25 * 256).unwrap();
+    assert!(!player.center_stick(0, revision, false));
+    first_stick.set_virtual_axis(0, DRIFT).unwrap();
+    assert_eq!(gameplay(&mut player), [neutral, neutral, None, None]);
+    assert!(!player.center_stick(4, revision, false));
+    assert!(!player.center_stick(2, revision, false));
+    set_phase(&mut player, Phase::Playing);
+    assert!(!player.center_stick(0, revision, true));
+    set_phase(&mut player, Phase::Paused);
+
     // Both centers follow their open devices through a move and a swap.
     assert!(player.swap_gamepads(0, 2, revision));
     assert_eq!(centers(&player), [false, true, true, false]);
