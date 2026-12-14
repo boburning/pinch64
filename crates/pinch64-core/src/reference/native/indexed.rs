@@ -15,8 +15,14 @@ pub(super) struct Indexed {
 
 pub(super) struct Batch {
     pub progress: LoopProgress,
-    pub pending_slot: bool,
+    pub end: BatchEnd,
     pub waits: u64,
+}
+
+pub(super) enum BatchEnd {
+    Complete,
+    LookupMiss,
+    PendingSlot,
 }
 
 impl Indexed {
@@ -170,11 +176,12 @@ impl Indexed {
         };
         let mut waits = 0;
         let mut pending = 0;
-        let mut pending_slot = false;
+        let mut end = BatchEnd::Complete;
         while progress.iterations < limit.get() {
             // KSEG1 writes bypass both caches. Even an alias cannot
             // change a guarded instruction or either cached input.
             let Some(word) = self.lookup(machine) else {
+                end = BatchEnd::LookupMiss;
                 break;
             };
             waits += u64::from(pending);
@@ -184,7 +191,7 @@ impl Indexed {
             progress.iterations += 1;
             progress.exit = step.exit;
             let Some(range) = self.destination(machine) else {
-                pending_slot = true;
+                end = BatchEnd::PendingSlot;
                 break;
             };
             machine.ram[range.clone()].copy_from_slice(&data[6..8]);
@@ -207,7 +214,7 @@ impl Indexed {
         }
         Some(Batch {
             progress,
-            pending_slot,
+            end,
             waits,
         })
     }

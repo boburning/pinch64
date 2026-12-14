@@ -472,7 +472,11 @@ impl Machine {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                pending_indexed_slot = batch.pending_slot;
+                match batch.end {
+                    indexed::BatchEnd::Complete => {}
+                    indexed::BatchEnd::LookupMiss => engine.stats.data_guard += 1,
+                    indexed::BatchEnd::PendingSlot => pending_indexed_slot = true,
+                }
                 stalls = batch.waits;
                 let calls = u64::from(batch.progress.iterations);
                 engine.stats.entries += calls - 1;

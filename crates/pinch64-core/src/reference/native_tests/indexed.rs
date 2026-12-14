@@ -173,6 +173,34 @@ fn native_indexed_stream_pays_only_interior_buffer_waits_before_exit() {
 }
 
 #[test]
+fn native_indexed_stream_reports_a_lookup_miss_after_a_committed_slot() {
+    let mut machine = boot_indexed_stream(false);
+    // Replay the warm first row. The following lookup at TABLE+516
+    // conflicts with the line warmed at TABLE+8708.
+    machine.cpu.gpr[3] = cached_address(SOURCE).0;
+    machine.cpu.gpr[4] = cached_address(DESTINATION).0 | 0x2000_0000;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    assert_eq!(
+        machine.try_native_loop(&budget(16), 0, BACKEDGE, &mut native),
+        Some(8)
+    );
+    assert_eq!(reference.run(budget(8)).retired, 8);
+    let stats = native.stats();
+    assert_eq!((stats.entries, stats.retired, stats.data_guard), (1, 8, 1));
+    assert_eq!(
+        (stats.byte_reads, stats.reads, stats.halfword_writes),
+        (1, 1, 1)
+    );
+    assert_eq!(machine.observe_cpu().pc, LOOP_PC);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(DESTINATION), 2),
+        Some(&[0x56, 0x78][..])
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_indexed_stream_leaves_an_unanswered_store_pending_after_a_commit() {
     let mut machine = boot_indexed_stream(true);
     let unanswered = Machine::BASE_RDRAM_BYTES as u32;
