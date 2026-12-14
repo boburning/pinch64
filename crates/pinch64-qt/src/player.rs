@@ -1682,6 +1682,11 @@ impl DesktopIo {
                             }
                         }
                     }
+                    Event::GamepadRemapped { which, .. } if gamepads.port_of(which).is_some() => {
+                        // A different physical axis can now drive the same SDL control.
+                        self.centers.remove(which);
+                        self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+                    }
                     Event::GamepadRemoved { which, .. } => {
                         self.centers.remove(which);
                         self.unassigned.retain(|candidate| candidate.id != which);

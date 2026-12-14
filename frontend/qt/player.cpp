@@ -1025,6 +1025,11 @@ QStringList PlayerModel::gamepadNames() const
     return names;
 }
 
+bool PlayerModel::hasLeftStick(int port) const
+{
+    return m_player && port >= 0 && pinch_player_has_left_stick(m_player.get(), std::size_t(port));
+}
+
 bool PlayerModel::hasStickCenter(int port) const
 {
     return m_player && port >= 0 && pinch_player_has_stick_center(m_player.get(), std::size_t(port));

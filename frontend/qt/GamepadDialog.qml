@@ -33,7 +33,7 @@ Dialog {
     readonly property bool choosingAction: !choosingPort && !choosingSource && !confirmingReset
     readonly property bool canEdit: player.phase === PlayerModel.Paused && player.pending === PlayerModel.None
     readonly property string connectedPad: choosingPort ? "" : player.gamepadNames[selectedPort]
-    readonly property bool showCenter: choosingAction && connectedPad.length > 0
+    readonly property bool showCenter: choosingAction && connectedPad.length > 0 && player.hasLeftStick(selectedPort)
 
     objectName: "gamepadDialog"
     title: qsTr("Gamepad controls")
@@ -253,8 +253,9 @@ Dialog {
                 Label {
                     id: centerHint
                     Layout.fillWidth: true
-                    visible: editor.showCenter
-                    text: qsTr("Release the left stick before capturing its center. The correction follows %1 until it disconnects or the game ends.")
+                    visible: editor.choosingAction && editor.connectedPad.length > 0
+                    text: !editor.showCenter ? qsTr("This gamepad does not report both left stick axes.")
+                        : qsTr("Release the left stick before capturing its center. The correction follows %1 until it disconnects or the game ends.")
                         .arg(editor.connectedPad)
                     textFormat: Text.PlainText
                     color: Theme.secondary

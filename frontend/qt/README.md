@@ -426,7 +426,7 @@ center**. This takes a single reading. A tilt beyond 24 signed units on
 either axis is rejected without changing an existing correction. Each
 side of the captured center scales to full travel before the port settings
 apply. The correction follows the gamepad when moved or swapped and ends
-when disconnected or when you leave the game. Even two identical devices
+on disconnect, SDL remapping or game exit. Even two identical devices
 must be centered separately after reconnecting. **Clear left stick center
 correction** removes just that correction.
 

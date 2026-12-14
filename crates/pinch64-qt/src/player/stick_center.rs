@@ -42,7 +42,22 @@ fn axis(raw: i8, center: i8) -> i8 {
     (delta.signum() * ((delta.abs() * 127 + span / 2) / span)) as i8
 }
 
+fn left_stick(pad: &Gamepad) -> bool {
+    use sdl3::gamepad::Axis;
+    pad.connected() && pad.has_axis(Axis::LeftX) && pad.has_axis(Axis::LeftY)
+}
+
 impl Player {
+    pub(crate) fn has_left_stick(&self, port: usize) -> bool {
+        port < gamepad::PORTS
+            && self
+                .sdl
+                .as_ref()
+                .and_then(|io| io.gamepads.as_ref())
+                .and_then(|pads| pads.pad(port))
+                .is_some_and(left_stick)
+    }
+
     pub(crate) fn has_stick_center(&self, port: usize) -> bool {
         port < gamepad::PORTS
             && self.sdl.as_ref().is_some_and(|io| {
@@ -82,7 +97,7 @@ impl Player {
         };
         // Bound each offset to the largest supported dead zone. Reject a
         // held direction without losing the previous correction.
-        if !pad.connected() || (!reset && x.unsigned_abs().max(y.unsigned_abs()) > 24) {
+        if !left_stick(pad) || (!reset && x.unsigned_abs().max(y.unsigned_abs()) > 24) {
             return false;
         }
         io.centers.remove(id);

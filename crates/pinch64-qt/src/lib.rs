@@ -224,6 +224,11 @@ extern "C" fn pinch_player_center_stick(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_has_left_stick(player: &Player, port: usize) -> bool {
+    player.has_left_stick(port)
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_has_stick_center(player: &Player, port: usize) -> bool {
     player.has_stick_center(port)
 }

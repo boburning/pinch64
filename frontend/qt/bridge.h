@@ -178,6 +178,7 @@ bool pinch_player_change_pak(PinchPlayer *, std::size_t port, std::uint32_t requ
 void pinch_player_pak(PinchPlayer *, std::size_t port, std::uint32_t requested);
 bool pinch_player_gamepad_name(const PinchPlayer *, std::size_t port, void *context, void (*receive)(void *, PinchText));
 bool pinch_player_center_stick(PinchPlayer *, std::size_t port, std::uint32_t revision, bool reset);
+bool pinch_player_has_left_stick(const PinchPlayer *, std::size_t port);
 bool pinch_player_has_stick_center(const PinchPlayer *, std::size_t port);
 bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t second, std::uint32_t revision);
 bool pinch_player_reconnect_gamepad(PinchPlayer *, std::int32_t port, std::uint32_t revision);

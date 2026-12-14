@@ -1258,6 +1258,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     player.controllerCommand(PlayerModel::NextControl);
     padFocus(QStringLiteral("gamepadPort2"));
     player.controllerCommand(PlayerModel::ActivateControl);
+    const bool hasStick = player.hasLeftStick(1);
+    if (hasStick) {
+        padFocus(QStringLiteral("captureStickCenter"));
+        QVERIFY(!player.hasStickCenter(1));
+        player.controllerCommand(PlayerModel::NextControl);
+    }
     padFocus(QStringLiteral("stickDeadZone"));
     player.controllerCommand(PlayerModel::ActivateControl);
     player.controllerCommand(PlayerModel::NextControl);
@@ -1295,6 +1301,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     player.controllerCommand(PlayerModel::PreviousControl);
     player.controllerCommand(PlayerModel::PreviousControl);
     player.controllerCommand(PlayerModel::PreviousControl);
+    if (hasStick)
+        player.controllerCommand(PlayerModel::PreviousControl);
     padFocus(QStringLiteral("resetGamepadButtons"));
     player.controllerCommand(PlayerModel::ActivateControl);
     padFocus(QStringLiteral("gamepadBackButton"));
@@ -1308,6 +1316,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     player.controllerCommand(PlayerModel::NextControl);
     player.controllerCommand(PlayerModel::NextControl);
     player.controllerCommand(PlayerModel::NextControl);
+    if (hasStick)
+        player.controllerCommand(PlayerModel::NextControl);
     padFocus(QStringLiteral("resetStick"));
     player.controllerCommand(PlayerModel::ActivateControl);
     QCOMPARE(player.stickValue(1, false), 12);

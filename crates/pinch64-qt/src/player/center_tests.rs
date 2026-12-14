@@ -161,5 +161,23 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
     drop((first, second));
     player.poll(true, |view| assert_eq!(view.missing_gamepads, 0));
     assert!((0..gamepad::PORTS).all(|port| player.gamepad_name(port).is_none()));
+    // SDL returns zero for unavailable axes too. A button-only controller
+    // has no center to capture even when the readings appear neutral.
+    let buttons = joysticks
+        .attach_virtual_joystick(
+            VirtualJoystickDescription::new()
+                .name("Button pad")
+                .joystick_type(JoystickType::Gamepad)
+                .with_buttons([Button::South]),
+        )
+        .unwrap();
+    set_phase(&mut player, Phase::Paused);
+    let revision = poll(&mut player);
+    assert!(player.gamepad_name(0).is_some());
+    assert!(!player.has_left_stick(0));
+    assert!(!player.center_stick(0, revision, false));
+    drop(buttons);
+    set_phase(&mut player, Phase::Home);
+    poll(&mut player);
     player.sdl.take().unwrap()
 }
