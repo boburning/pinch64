@@ -24,6 +24,7 @@ by a small original guest that programs the VI before its main loop, so
 | `idle.z64` | Enables VI and COP0 timer interrupts and idles in `b .`; the handler counts timer interrupts at `0x300000` and VI interrupts at `0x300004` | Interrupt delivery and idle-loop skipping |
 | `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
+| `rsp-flag.z64` | The same RSP loop while the CPU waits on a cached flag set by the VI handler | Branch, delay-slot load and interlock timing across interrupts |
 
 They need no ROM, BIOS or network, so any contributor or CI job can
 build them.
@@ -129,6 +130,17 @@ found the marker and then halted. The benchmark reports that halt separately.
 Pass additional `cartridge run` options in the `--arg=` form, for example
 `--arg=--memory --arg=0x300000:8` on the idle image. The idle image finishes
 120 fields in well under a second, so give it `--fields 3000` or more.
+
+For `rsp-flag`, compare the digest of three big-endian words with
+`--memory 0x300000:12`. The first two count timer and VI interrupts as
+in `idle`. The third counts returns from the wait after the VI handler
+sets the flag. Check that the twelfth VI interrupt wakes the CPU for
+the twelfth time before comparing throughput.
+
+```sh
+pinch64 cartridge run --fields 14 --until-memory 0x300004:0000000c0000000c \
+  --format json rsp-flag.z64
+```
 
 ### Compare CPU execution strategies
 
