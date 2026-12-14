@@ -825,7 +825,6 @@ fn decode_loop(
     // Other slots replay from the branch. On fallthrough the slot is
     // annulled, so neither path changes the loop's data guards.
     // A likely backedge can also end an ordinary straight-line body.
-    // A leading likely branch annuls its slot on the continuing path.
     let annul_head_slot = matches!(
         operations.first(),
         Some(IntegerOp(Action::Branch { likely: true, .. }))

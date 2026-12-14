@@ -916,10 +916,16 @@ mod tests {
     #[test]
     fn halfword_accesses_stay_within_unaligned_line_slices() {
         let block = CompiledLoop::compile(Loop {
-            body: &[Operation::LoadSignedHalfword {
-                output: 2,
-                index: 1,
-            }],
+            body: &[
+                Operation::LoadSignedHalfword {
+                    output: 2,
+                    index: 1,
+                },
+                Operation::LoadUnsignedHalfword {
+                    output: 4,
+                    index: 1,
+                },
+            ],
             condition: Expression::Value(Operand::Immediate(0)),
             take_when_true: true,
             delay_slot: Operation::StorePreviousHalfword {
@@ -956,6 +962,7 @@ mod tests {
             expected[15..17].copy_from_slice(&[0xfe, 0xdc]);
             assert_eq!(data.0, expected);
             assert_eq!(registers[2], 0xffff_ffff_ffff_fedc);
+            assert_eq!(registers[4], 0xfedc);
         }
     }
 
