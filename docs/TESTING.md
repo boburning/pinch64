@@ -1207,7 +1207,7 @@ budget or event. A changing value, a miss or a stop PC must still reach the
 ordinary path. In mixed execution the skip counts toward `reference_retired`. The
 oversized caller remains unsupported by the code generator.
 
-For short reference loops ending in an uncached halfword store, run
+For short reference loops with an uncached halfword store at the backedge, run
 `cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with
 single-instruction integer IR execution, including the cached load interlocks,
 the last store's outstanding wait and a dirty cached alias of the destination.
@@ -1217,7 +1217,11 @@ A missed lookup leaves the entire new iteration to ordinary stepping.
 Reuse a decoded body only within one request. At the same PC, change
 a load consumer and verify both the result and its interlock change.
 An unsupported replacement must leave the guest untouched.
-Check a stop before the store and preserve the branch's pending slot.
+Check a stop before a delay-slot store and preserve the branch's pending slot.
+When SH immediately precedes the branch, check that a following ADDIU slot
+cannot change the store operands or branch decision. Saturate the write buffer
+and stop inside an admission wait. The store should have retired, with the
+branch still to execute.
 These loops write RDRAM, so they must honor the next device deadline even
 when a read-only idle loop can pass it.
 

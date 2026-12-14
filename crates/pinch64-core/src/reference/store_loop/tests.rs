@@ -194,6 +194,116 @@ fn cached_store_loop_leaves_the_first_lap_untouched_on_an_odd_or_cold_halfword()
     }
 }
 
+const PRESTORE_LAP: u64 = 7;
+const PRESTORE_EDGE: DelaySlot = DelaySlot {
+    branch_pc: VirtualAddress(LOOP.0 + 20),
+    resume_pc: LOOP,
+};
+const UNCACHED_DESTINATION: u64 = 0xffff_ffff_a000_0000 | DESTINATION.0 as u64;
+
+fn warm_prebranch_store() -> Machine {
+    let program: Vec<_> = [
+        0x9082_0000u32, // loop: lbu v0, 0(a0)
+        0x2442_0001,    // addiu v0, v0, 1 (load interlock)
+        0x2484_0001,    // addiu a0, a0, 1
+        0x2442_0001,    // addiu v0, v0, 1
+        0xa463_0000,    // sh v1, 0(v1)
+        0x1465_fffa,    // bne v1, a1, loop
+        0x2463_0002,    // addiu v1, v1, 2
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut batch =
+        Machine::load_kernel_test_program(PhysicalAddress(0x420), LOOP, &program).unwrap();
+    batch.cop0.as_mut().unwrap().config |= 1;
+    batch.cpu_stall = Some(Default::default());
+    batch.cpu.gpr[3] = UNCACHED_DESTINATION + 0x20;
+    batch.cpu.gpr[4] = cached(SOURCE).0;
+    batch.cpu.gpr[5] = UNCACHED_DESTINATION + 4;
+    let warm = batch.run_integer_ir(budget(PRESTORE_LAP)).run;
+    assert_eq!(warm.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(warm.retired, PRESTORE_LAP);
+    assert_eq!(batch.cpu.pc, LOOP);
+
+    batch.cpu.gpr[3] = UNCACHED_DESTINATION;
+    batch.cpu.gpr[4] = cached(SOURCE).0;
+    batch.store_buffer = Default::default();
+    let start = batch.cpu.time.ticks();
+    for tick in start - 4..start {
+        assert_eq!(batch.store_buffer.post(tick, 8), 0);
+    }
+    batch
+}
+
+#[test]
+fn cached_store_loop_stops_before_a_prebranch_store_wait_crosses_an_event() {
+    let mut batch = warm_prebranch_store();
+    batch.cpu.gpr[5] = UNCACHED_DESTINATION + 12;
+    let start = batch.cpu.time.ticks();
+    let mut reference = copy(&batch);
+    let at = GuestTime::from_ticks(start + 71);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(128)
+    };
+    // Four laps take 61 ticks. The fifth fits without its store wait,
+    // but SH at +66 must stall past the event before BNE can execute.
+    assert_eq!(
+        batch.run_store_loop(&request, 0, PRESTORE_EDGE, &mut Cache::default()),
+        Some(4 * PRESTORE_LAP)
+    );
+    assert_eq!(batch.cpu.time.ticks(), start + 61);
+    assert_eq!(
+        reference
+            .run_integer_ir(budget(4 * PRESTORE_LAP))
+            .run
+            .retired,
+        4 * PRESTORE_LAP
+    );
+    assert_eq!(batch.state_digest(), reference.state_digest());
+    let expected = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 5,
+    };
+    assert_eq!(batch.run(request), expected);
+    assert_eq!(reference.run_integer_ir(request).run, expected);
+    assert_eq!(batch.cpu.pc, PRESTORE_EDGE.branch_pc);
+    assert!(batch.cpu_stall.unwrap().pending > 0);
+    assert_eq!(batch.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn cached_store_loop_finishes_a_prebranch_store_before_an_aliasing_slot() {
+    let mut batch = warm_prebranch_store();
+    let start = batch.cpu.time.ticks();
+    let mut reference = copy(&batch);
+
+    assert_eq!(
+        batch.run_store_loop(&budget(128), 0, PRESTORE_EDGE, &mut Cache::default()),
+        Some(3 * PRESTORE_LAP)
+    );
+    assert_eq!(
+        reference.run_integer_ir(budget(3 * PRESTORE_LAP)).run,
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 3 * PRESTORE_LAP,
+        }
+    );
+    assert_eq!(batch.state_digest(), reference.state_digest());
+
+    // SH and BNE see the old v1. The final slot still increments it.
+    assert_eq!(batch.cpu.pc, VirtualAddress(LOOP.0 + 28));
+    assert_eq!(batch.cpu.gpr[3], UNCACHED_DESTINATION + 6);
+    assert_eq!(
+        batch.observe_bytes(DESTINATION, 6),
+        Some(&[0x27, 0, 0x27, 2, 0x27, 4][..])
+    );
+    // Each lap has one load interlock. The second and third SH owe 9 and 10 ticks.
+    assert_eq!(batch.cpu.time.ticks(), start + 3 * (PRESTORE_LAP + 1) + 19);
+    assert_eq!(batch.cpu_stall.unwrap().pending, 0);
+}
+
 #[test]
 fn cached_store_loop_leaves_a_lookup_miss_after_a_committed_slot() {
     let mut batch = warm_loop(false);
