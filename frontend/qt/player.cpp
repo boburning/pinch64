@@ -487,6 +487,7 @@ QString PlayerModel::sessionProblem() const
     if (m_view.problem == GameCardUnavailable)
         return tr("This game’s card couldn’t be used safely. It may be missing, damaged, or in use. "
                   "End any other session using it or check the original card in the profile. "
+                  "If the card is missing, use Import card to select a recovery file from its .mpk.previous folder. "
                   "Choose No accessory in Game setup to play without this card. "
                   "To use saves from a numbered card, choose Open paused with No accessory and insert that card in Paks.");
     if (stateResult() == RestartFailed)
@@ -642,6 +643,8 @@ QString PlayerModel::importCard(const QUrl &source)
     const auto path = source.toLocalFile().toUtf8();
     switch (pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &number)) {
     case PinchCardImport::Imported:
+        if (number == GameCard)
+            return tr("Restored this game’s card. Reopen the game with Auto on controller 1.");
         return tr("Copied to card %1. If this card is already assigned, reopen the game. To assign it, choose Open paused, then Paks.").arg(int(number));
     case PinchCardImport::Cartridge:
         return tr("This looks like a cartridge save. Choose Import cartridge save… for a recovery copy, or select a Controller Pak file.");
@@ -650,6 +653,8 @@ QString PlayerModel::importCard(const QUrl &source)
     case PinchCardImport::Full:
         return tr("No unused card is available. Close other sessions or use another profile.");
     case PinchCardImport::Unconfirmed:
+        if (number == GameCard)
+            return tr("Restored this game’s card, but saving couldn’t be confirmed. Check the profile before trying again.");
         return tr("Copied to card %1, but saving couldn’t be confirmed. Check the profile before trying again.").arg(int(number));
     case PinchCardImport::Storage:
         break;

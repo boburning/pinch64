@@ -209,3 +209,87 @@ fn reinsert_only_the_original_dedicated_card_without_recreating_it() {
     assert_eq!(progress.cards(), [5, 0, 0, 0]);
     assert_eq!(*session.controller_pak().unwrap(), original);
 }
+
+#[test]
+fn retained_game_card_recovers_its_own_binding_with_all_numbered_slots_full() {
+    let root = scratch("recover-auto-card");
+    let profile = root.0.join("profile");
+    let game = root.0.join("image.z64");
+    fs::write(&game, cartridge_bytes(0)).unwrap();
+    for i in 1..=4 {
+        assert_eq!(create_card(&profile, u64::from(i)), Ok(i));
+    }
+    let launch = || boot(&game, &profile, LaunchHardware::default(), AUTO);
+    drop(launch().unwrap());
+    let paths = SavePaths::game_card(&profile, &open_image(&game));
+    let owner = paths.data.with_extension("owner");
+    let binding = fs::read(&owner).unwrap();
+    let bytes = fs::read(&paths.data).unwrap();
+    let history = paths.data.with_added_extension("previous");
+    fs::create_dir(&history).unwrap();
+    let source = history.join(pinch64_host::previous_save_name(&bytes));
+    fs::rename(&paths.data, &source).unwrap();
+    assert!(matches!(launch(), Err(Problem::GameCardUnavailable)));
+    assert_eq!(import_card(&profile, &source), Ok(5));
+    assert_eq!(fs::read(&owner).unwrap(), binding);
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    let (session, progress) = launch().unwrap();
+    assert_eq!(progress.cards(), [5, 0, 0, 0]);
+    assert_eq!(session.controller_pak().unwrap().as_slice(), bytes);
+    for index in 0..4 {
+        assert_eq!(
+            fs::read(SavePaths::pak(&profile, index).data).unwrap(),
+            pinch64_host::new_controller_pak(index as u64 + 1).as_slice()
+        );
+    }
+}
+
+#[test]
+fn only_a_safe_generation_in_the_bound_cards_own_history_can_restore_it() {
+    let root = scratch("retained-owner");
+    let profile = root.0.join("profile");
+    let game = root.0.join("image.z64");
+    fs::write(&game, cartridge_bytes(0)).unwrap();
+    drop(boot(&game, &profile, LaunchHardware::default(), AUTO).unwrap());
+    let paths = SavePaths::game_card(&profile, &open_image(&game));
+    let owner = paths.data.with_extension("owner");
+    let binding = fs::read(&owner).unwrap();
+    let bytes = fs::read(&paths.data).unwrap();
+    let history = paths.data.with_added_extension("previous");
+    let retain = |folder: &Path, card: &[u8]| {
+        fs::create_dir_all(folder).unwrap();
+        let path = folder.join(pinch64_host::previous_save_name(card));
+        fs::write(&path, card).unwrap();
+        path
+    };
+    let source = retain(&history, &bytes);
+    fs::remove_file(&paths.data).unwrap();
+    let other = root.0.join("other").join(history.file_name().unwrap());
+    assert_eq!(import_card(&profile, &retain(&other, &bytes)), Ok(1));
+    assert!(!paths.data.exists());
+    let lock = paths.open_lock().unwrap();
+    assert_eq!(import_card(&profile, &source), Ok(2));
+    drop(lock);
+    assert!(!paths.data.exists());
+    fs::remove_file(&owner).unwrap();
+    assert_eq!(import_card(&profile, &source), Ok(3));
+    assert!(!owner.exists());
+    fs::write(&owner, &binding).unwrap();
+    let unrelated = pinch64_host::new_controller_pak(73);
+    assert_eq!(
+        import_card(&profile, &retain(&history, unrelated.as_slice())),
+        Ok(4)
+    );
+    assert!(!paths.data.exists());
+    let mut damaged = bytes.clone();
+    damaged[0x60] ^= 1;
+    assert_eq!(
+        import_card(&profile, &retain(&history, &damaged)),
+        Err(ImportError::Full)
+    );
+    assert!(!paths.data.exists());
+    fs::write(&paths.data, []).unwrap();
+    assert_eq!(import_card(&profile, &source), Err(ImportError::Full));
+    assert_eq!(fs::metadata(&paths.data).unwrap().len(), 0);
+    assert_eq!(fs::read(owner).unwrap(), binding);
+}

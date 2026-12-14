@@ -26,6 +26,36 @@ impl SavePaths {
     }
 }
 
+/// Derive only a candidate. The caller must verify the history directory
+/// belongs to this profile and check the surviving owner under the card lock.
+pub(super) fn retained(profile: &Path, source: &Path) -> Option<(SavePaths, [u8; 32])> {
+    let stem = source
+        .parent()?
+        .file_name()?
+        .to_str()?
+        .strip_suffix(".mpk.previous")?;
+    if !super::receipt::is_digest(stem) {
+        return None;
+    }
+    let digest = std::array::from_fn(|i| {
+        u8::from_str_radix(&stem[i * 2..i * 2 + 2], 16).expect("validated hex")
+    });
+    let paths = SavePaths::new(profile.join("paks").join(format!("{stem}.mpk")));
+    Some((paths, digest))
+}
+
+pub(super) fn can_recover(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) -> bool {
+    let Ok(card) = <&[u8; CONTROLLER_PAK_BYTES]>::try_from(bytes) else {
+        return false;
+    };
+    let owner = paths.data.with_extension("owner");
+    let expected = binding(digest, bytes);
+    fs::symlink_metadata(&owner).is_ok_and(|m| m.is_file())
+        && super::read_file(&owner, expected.len()).is_ok_and(|b| b == expected)
+        && can_auto_mount_controller_pak(card)
+        && !pinch64_host::AutoPak::has_save_note_collision(digest, card)
+}
+
 // Bind the complete normalized image identity and immutable card ID. Only
 // the raw card changes during play. Never adopt a lone file or recreate
 // either half of a damaged or interrupted publication.

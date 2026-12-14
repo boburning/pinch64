@@ -220,20 +220,36 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
     };
     let preferred = cards.iter().position(own_history);
     let other_slots = (0..PORTS).filter(|&index| Some(index) != preferred);
-    for card in preferred.into_iter().chain(other_slots) {
-        let paths = &cards[card];
+    let numbered = preferred
+        .into_iter()
+        .chain(other_slots)
+        .map(|card| (card, &cards[card], None));
+    let game = source.and_then(|path| game_card::retained(profile, path));
+    let dedicated = game
+        .as_ref()
+        .filter(|(paths, _)| own_history(paths))
+        .map(|(paths, digest)| (GAME_CARD_INDEX, paths, Some(*digest)));
+    for (card, paths, game_digest) in dedicated.into_iter().chain(numbered) {
         match fs::symlink_metadata(&paths.data) {
             Ok(_) => continue,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(ImportError::Storage),
         }
-        let other_files: Vec<_> = profile_files
+        let mut other_files: Vec<_> = profile_files
             .iter()
             .copied()
             .filter(|(_, path)| *path != paths.lock.as_path())
             .collect();
-        check_output_paths(&other_files, &[("Controller Pak lock", &paths.lock)])
-            .map_err(|_| ImportError::Storage)?;
+        if let Some(selected) = source {
+            other_files.push(("selected card", selected));
+        }
+        let owner = paths.data.with_extension("owner");
+        let outputs = [
+            ("Controller Pak lock", paths.lock.as_path()),
+            ("game card binding", owner.as_path()),
+        ];
+        let count = if game_digest.is_some() { 2 } else { 1 };
+        check_output_paths(&other_files, &outputs[..count]).map_err(|_| ImportError::Storage)?;
         let _lock = match paths.open_lock() {
             Ok(lock) => lock,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
@@ -242,7 +258,12 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
         // Creating an unrelated card here would let the next game rotate
         // away the missing card's history. Allow explicit recovery from
         // this slot's own digest-checked file (validated by check_card).
-        if has_history(&paths.data).map_err(|_| ImportError::Storage)? && !own_history(paths) {
+        if let Some(digest) = game_digest {
+            if !own_history(paths) || !game_card::can_recover(paths, digest, bytes) {
+                continue;
+            }
+        } else if has_history(&paths.data).map_err(|_| ImportError::Storage)? && !own_history(paths)
+        {
             continue;
         }
         #[cfg(unix)]

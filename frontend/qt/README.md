@@ -544,10 +544,13 @@ including after an interrupted creation, or if only previous saves remain.
 Close any other session using the card. Keep a backup of the entire folder
 before restoring a matching pair. If the owner file changes during play,
 restore that original file before retrying or use **Copy saves and end**.
-To recover a raw card from **Copy saves**
-or a previous generation, import it into a free numbered slot. Choose
-**No accessory** in Game setup and open paused to insert the recovered
-card. Check the contents before letting the game write to it.
+If only the active card is missing, use **Import card… → All files**
+to select a verified generation in its original `.mpk.previous` folder.
+If the player restores this game’s card, reopen with Auto. A raw card
+from **Copy saves** goes into a free numbered slot. Whenever import
+reports a card number, choose **No accessory** in Game setup and open
+paused to insert that card. Check the contents before letting the game
+write to it.
 
 For a game that expects an initialized card, choose **Game setup → Create card**
 and select Controller Pak on the matching port before opening the game.
@@ -623,7 +626,9 @@ bytes without changing them or checking the contents of individual saves.
 A temporary state needs the same cards and Pak types on the same ports, with unchanged bytes to load.
 
 On Home, **Game setup → Import card…** copies one raw 32 KiB Controller
-Pak file into the first unused, unlocked card slot. A retained copy from
+Pak file. It first tries to restore a missing card from its own recovery
+folder. Otherwise it uses the first unused, unlocked numbered slot.
+A retained copy from
 a missing numbered card’s own recovery folder gets that card’s slot first
 if it is available, so existing assignments keep working. Use a closed, stable
 source such as a card from a completed recovery copy. The player copies
@@ -715,10 +720,19 @@ player and move the entire recovery folder somewhere safe first.
 Before recovery, close both players. Copy any active file and the entire
 `.previous` folder somewhere safe. Keep the original folder and file
 names. For a cartridge, use **Import cartridge save…** as described below.
-For a card, use **Import card…** with **All files** to copy it into an
-unused slot. The player checks the SHA-256 against the filename inside
-the `.mpk.previous` folder. Restoring a card
-affects every game on it. Keep separate copies for longer history or
+For a card, use **Import card…** with **All files**. The player checks
+the SHA-256 against the filename inside the `.mpk.previous` folder.
+
+For **This game’s card**, keep the matching `.owner` file in place. Choose
+a recovery file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.
+If the active card is missing, the player can restore the original card
+even when all four numbered slots are full. It checks the game digest,
+card ID and card format under the game card lock. After **Restored this
+game’s card**, reopen with controller 1 set to Auto. If the message names
+a numbered card instead, the dedicated card was unchanged. Follow the
+numbered card instructions above to use that copy.
+
+Restoring a card affects every game on it. Keep separate copies for longer history or
 before starting a game that might format a card.
 
 Save errors and conflicts stay visible during fullscreen play. Pause to
