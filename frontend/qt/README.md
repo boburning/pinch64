@@ -564,7 +564,7 @@ including after an interrupted creation, or if only previous saves remain.
 Close any other session using the card. Keep a backup of the entire folder
 before restoring a matching pair. If the owner file changes during play,
 restore that original file before retrying or use **Copy saves and end**.
-If only the active card is missing, use **Import card…**
+If only the active card is missing, use **Restore previous card…**
 to select a verified generation in its original `.mpk.previous` folder.
 If the player restores this game’s card, reopen with Auto. **Import card…**
 puts an exported card into a free numbered slot. To return a verified export to its original
@@ -741,10 +741,10 @@ player and move the entire recovery folder somewhere safe first.
 Before recovery, end sessions using the same progress. For longer retention,
 back up the active file and its entire `.previous` folder. Keep the original
 folder and file names. For a cartridge, use **Import cartridge save…** as described below.
-Use **Import card…** to recover a missing card from its own history or
-put a separate copy into a free numbered slot. Use **Game setup → Restore
-previous card…** to replace an existing card or return a verified export
-to its original slot even if the active card is missing.
+Use **Game setup → Restore previous card…** to return a previous version
+or verified export to its original card, even if the active file is missing.
+If that card is busy, Restore stops without using another slot.
+**Import card…** can put a copy in a different free numbered slot.
 
 - For a previous version, open the card’s `.mpk.previous` folder in this
   profile’s `paks` folder and select a `pinch64-*.raw` file. For example,
@@ -773,12 +773,13 @@ slots full. If a writer is busy or either file changed, end other sessions
 and select the copy again.
 
 For **This game’s card**, keep the matching `.owner` file in place. For
-a missing card recovered with **Import card…**, choose a recovery file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.
+a missing card, choose **Restore previous card…** and select a recovery
+file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.
 If the active card is missing, the player can restore the original card
 even when all four numbered slots are full. It checks the game digest,
-card ID and card format under the game card lock. After **Restored this
-game’s card**, reopen with controller 1 set to Auto. If the message names
-a numbered card instead, the dedicated card was unchanged. Follow the
+card ID and card format under the game card lock. After restoration,
+reopen with controller 1 set to Auto. If you used **Import card…** and
+the message names a numbered card, the dedicated card was unchanged. Follow the
 numbered card instructions above to use that copy.
 
 Restoring a card affects every game on it. Keep separate copies for longer history or

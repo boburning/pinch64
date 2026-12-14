@@ -469,8 +469,8 @@ pub(crate) fn recover_cartridge(
     }
 }
 
-/// Restore the card named by the history folder or export. Only a receipt-verified
-/// export can re-create a missing file here. Import handles retained raw copies.
+/// Restore the exact card named by local history or a verified export,
+/// whether the active file is present or missing.
 /// Importing a copy into a free slot is an independent action.
 pub(crate) fn recover_card(
     profile: &Path,
@@ -577,9 +577,6 @@ pub(crate) fn recover_card(
         return replace_occupied(paths, source, CONTROLLER_PAK_BYTES, confirmed, |stored| {
             select(Some(stored))
         });
-    }
-    if !exported {
-        return Err(RecoveryError::Occupied);
     }
 
     // Never choose another slot. Bind absence to the actual profile directory

@@ -71,7 +71,7 @@ fn numbered_restore_keeps_its_slot_and_cold_loads_the_selected_raw_card() {
 }
 
 #[test]
-fn confirmation_cannot_follow_changed_files_or_recreate_a_missing_card() {
+fn confirmation_cannot_follow_changed_files() {
     let root = scratch("restore-changed");
     let profile = &root.0;
     let paths = SavePaths::pak(profile, 0);
@@ -104,14 +104,54 @@ fn confirmation_cannot_follow_changed_files_or_recreate_a_missing_card() {
     assert_eq!(fs::read(&paths.data).unwrap(), b"short");
     fs::remove_file(&paths.data).unwrap();
     assert_eq!(commit(), Err(RecoveryError::Changed));
-    assert_eq!(
-        recover_card(profile, &source, None),
-        Err(RecoveryError::Occupied)
-    );
+    assert!(prompt(profile, &source).missing_card());
     assert!(!paths.data.exists());
     assert!(!previous(&paths, &stored).exists());
     assert_eq!(fs::read(&source).unwrap(), selected);
     assert!(!SavePaths::pak(profile, 1).data.exists());
+}
+
+#[test]
+fn missing_numbered_card_restores_only_its_own_retained_history() {
+    let root = scratch("restore-missing-numbered-history");
+    let profile = &root.0;
+    let paths = SavePaths::pak(profile, 2);
+    let selected = vec![0xc7; CONTROLLER_PAK_BYTES];
+    let older = vec![0x32; CONTROLLER_PAK_BYTES];
+    let source = retain(&paths, &selected);
+    let older_source = retain(&paths, &older);
+    let sibling = SavePaths::pak(profile, 1);
+    fs::write(&sibling.data, &older).unwrap();
+
+    let missing = prompt(profile, &source);
+    assert!(missing.missing_card());
+    assert!(!paths.data.exists());
+    let commit = || recover_card(profile, &source, Some(&missing));
+
+    fs::write(&paths.data, &older).unwrap();
+    assert_eq!(commit(), Err(RecoveryError::Changed));
+    assert_eq!(fs::read(&paths.data).unwrap(), older);
+    fs::remove_file(&paths.data).unwrap();
+
+    let lock = paths.open_lock().unwrap();
+    assert_eq!(
+        recover_card(profile, &source, None),
+        Err(RecoveryError::InUse)
+    );
+    assert_eq!(commit(), Err(RecoveryError::InUse));
+    assert!(!paths.data.exists());
+    drop(lock);
+
+    commit().unwrap();
+    assert_eq!(fs::read(&paths.data).unwrap(), selected);
+    assert_eq!(fs::read(&source).unwrap(), selected);
+    assert_eq!(fs::read(&older_source).unwrap(), older);
+    assert_eq!(fs::read(&sibling.data).unwrap(), older);
+    for index in [0, 3] {
+        let other = SavePaths::pak(profile, index);
+        assert!(!other.data.exists());
+        assert!(!other.lock.exists());
+    }
 }
 
 #[test]
@@ -197,7 +237,7 @@ fn matching_names_outside_the_profile_and_aliased_files_are_not_choices() {
 }
 
 #[test]
-fn dedicated_restore_requires_two_mountable_cards_and_the_surviving_owner() {
+fn dedicated_restore_requires_mountable_cards_and_the_surviving_owner() {
     let root = scratch("restore-game-card");
     let profile = root.0.join("profile");
     let game = root.0.join("image.z64");
@@ -243,6 +283,22 @@ fn dedicated_restore_requires_two_mountable_cards_and_the_surviving_owner() {
     }
 
     recover_card(&profile, &source, Some(&prompt(&profile, &source))).unwrap();
+    assert_eq!(fs::read(&paths.data).unwrap(), selected);
+    fs::remove_file(&paths.data).unwrap();
+    let missing = prompt(&profile, &source);
+    assert!(missing.missing_card());
+    let recreate = || recover_card(&profile, &source, Some(&missing));
+    fs::remove_file(&owner).unwrap();
+    assert_eq!(recreate(), Err(RecoveryError::Invalid));
+    assert!(!paths.data.exists());
+    assert!(!owner.exists());
+    fs::write(&owner, &wrong).unwrap();
+    assert_eq!(recreate(), Err(RecoveryError::Invalid));
+    assert!(!paths.data.exists());
+    assert_eq!(fs::read(&owner).unwrap(), wrong);
+    fs::write(&owner, &binding).unwrap();
+    recreate().unwrap();
+
     assert_eq!(fs::read(&source).unwrap(), selected);
     assert_eq!(fs::read(previous(&paths, &stored)).unwrap(), stored);
     assert_eq!(fs::read(&owner).unwrap(), binding);
