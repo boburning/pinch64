@@ -459,7 +459,10 @@ qualification uses separate full-machine evidence.
 reports the guest's text after the summary (`is_viewer` in JSON). With
 `--until-output TEXT` the command runs in slices of at most 1,000,000
 instructions, and exits 0 only when the captured text contains `TEXT`
-before the budget or another stop. The board itself is covered by the
+before the budget or another stop. Both boot and field runs can match a
+marker across reads, but never across bytes the board dropped. The reported
+text concatenates the retained bytes, so use `output_found` for the marker
+result when `dropped` is nonzero. The board itself is covered by the
 `cartridge_is_viewer` tests.
 
 ```sh
@@ -856,9 +859,9 @@ extent to 8 MiB. Actual upload and readback ranges depend on the
 [renderer integration](ARCHITECTURE.md#cartridge-host-session).
 With `--is-viewer` the report ends with the guest's text (`is_viewer` in
 JSON: `output`, `bytes`, `dropped`). `--until-output TEXT` stops after the
-field request in which the text first appears (`output_found`). Finding it is
-then the completion condition. A missing marker exits 1. A halt in the
-same request as a found marker is reported without failing the run on its own.
+field request in which the text first appears without a gap in the capture
+(`output_found`). A missing marker exits 1. A halt in the same request as a
+found marker is reported without failing the run on its own.
 
 ```sh
 cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \

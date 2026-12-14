@@ -6,11 +6,12 @@ mod case;
 mod result;
 mod run;
 mod sd_card;
+mod viewer;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pinch64_core::{
-    CARTRIDGE_ROM_MAX_BYTES, CartridgeCic, CartridgeImage, ExecutionExit, IsViewerOutput, Machine,
-    RunReport, RunRequest, VirtualAddress,
+    CARTRIDGE_ROM_MAX_BYTES, CartridgeCic, CartridgeImage, ExecutionExit, Machine, RunReport,
+    RunRequest, VirtualAddress,
 };
 use result::Budgets;
 use std::path::{Path, PathBuf};
@@ -81,7 +82,7 @@ enum CartridgeAction {
         /// applied to this new file. It never replaces the --sd-card file.
         #[arg(long, value_name = "FILE", requires = "sd_card")]
         sd_card_out: Option<PathBuf>,
-        /// Stop successfully once the IS-Viewer text contains this string.
+        /// Stop when this string appears in uninterrupted IS-Viewer output.
         ///
         /// Checked between slices of at most 1,000,000 instructions, so
         /// the run can retire up to one slice past the text.
@@ -163,7 +164,7 @@ enum CartridgeAction {
         /// Attach an IS-Viewer 64 board and report the text the guest sends.
         #[arg(long)]
         is_viewer: bool,
-        /// Stop after the field request in which the IS-Viewer text first
+        /// Stop after the field request in which uninterrupted IS-Viewer output first
         /// contains this string. The run then succeeds only if it appeared.
         #[arg(long, value_name = "TEXT", requires = "is_viewer")]
         until_output: Option<String>,
@@ -523,8 +524,8 @@ fn boot_cartridge(
     let mut ir_retired = matches!(engine, BootEngine::IntegerIr).then_some(0);
     #[cfg(feature = "native-cpu")]
     let mut native = matches!(engine, BootEngine::Native).then(pinch64_core::NativeCpu::default);
-    let mut output = IsViewerOutput::default();
-    let mut found_output = false;
+    let mut output = viewer::Transcript::default();
+    let mut found_output;
     // Always issue one request so that a zero budget still checks the stop PC.
     loop {
         let request = RunRequest {
@@ -546,19 +547,10 @@ fn boot_cartridge(
         };
         report.retired += step.retired;
         report.exit = step.exit;
-        let drained = machine.take_is_viewer_output();
-        if let Some(text) = &limits.until_output {
-            // Only the new bytes and an overlap can complete a first match.
-            let overlap = output
-                .bytes
-                .len()
-                .saturating_sub(text.len().saturating_sub(1));
-            output.bytes.extend_from_slice(&drained.bytes);
-            found_output = contains_bytes(&output.bytes[overlap..], text.as_bytes());
-        } else {
-            output.bytes.extend_from_slice(&drained.bytes);
-        }
-        output.dropped += drained.dropped;
+        found_output = output.append(
+            machine.take_is_viewer_output(),
+            limits.until_output.as_deref(),
+        );
         if found_output
             || step.exit != ExecutionExit::BudgetExhausted
             || report.retired >= limits.instruction_budget
@@ -658,13 +650,6 @@ fn boot_cartridge(
     } else {
         ExitCode::FAILURE
     })
-}
-
-pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    needle.is_empty()
-        || haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
 }
 
 fn run_cases(
