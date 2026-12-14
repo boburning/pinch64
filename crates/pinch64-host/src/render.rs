@@ -105,10 +105,8 @@ pub struct Renderer {
     /// The machine's RDRAM at the latest sync, then the readback.
     scratch: Vec<u8>,
     /// The machine's hidden RDRAM at the latest sync, then the raw readback,
-    /// then the masked readback once the machine has it.
+    /// then the two-bit values for publication.
     hidden_scratch: Vec<u8>,
-    /// The readback with only the two ninth bits of each halfword.
-    hidden_masked: Vec<u8>,
     /// Whether `rdram` and `hidden` match the renderer, `scratch` and
     /// `hidden_scratch` match them, and the machine matches them outside the
     /// pages it has not yet reported as written. The incremental sync relies
@@ -175,7 +173,6 @@ impl Renderer {
             hidden: vec![0; bytes / 2],
             scratch: vec![0; bytes],
             hidden_scratch: vec![0; bytes / 2],
-            hidden_masked: vec![0; bytes / 2],
             synced: false,
             targets: WriteTargets::default(),
             draws: None,
@@ -592,20 +589,24 @@ impl Renderer {
             self.rdp
                 .read_hidden_rdram(values.start, &mut self.hidden_scratch[values.clone()])
                 .map_err(RenderError::Renderer)?;
-            // A halfword has two ninth bits, so only those are returned, and
-            // any wider value is replaced in the renderer below. This is a
-            // safeguard: paraLLEl-RDP's I4 store writes back the alpha it
-            // loaded from hidden RDRAM, or 0 in COPY mode, so no wider value
-            // is expected.
-            for (masked, &raw) in self.hidden_masked[values.clone()]
-                .iter_mut()
-                .zip(&self.hidden_scratch[values])
-            {
-                *masked = raw & 0b11;
-            }
         }
         #[cfg(debug_assertions)]
         self.check_targets(&targets)?;
+        // Keep only the two ninth bits per halfword. Normally every byte
+        // already fits. Repair wider values in both scratch and the renderer
+        // before completion, since the next sync skips unchanged pages.
+        for range in &targets {
+            let values = hidden_range(range);
+            let readback = &mut self.hidden_scratch[values.clone()];
+            if readback.iter().fold(0, |bits, value| bits | value) > 0b11 {
+                for value in &mut *readback {
+                    *value &= 0b11;
+                }
+                self.rdp
+                    .write_hidden_rdram(values.start, readback)
+                    .map_err(RenderError::Renderer)?;
+            }
+        }
         // The machine's own bound decides when deferred output is observed,
         // so it must contain everything read back here.
         debug_assert!(
@@ -644,25 +645,13 @@ impl Renderer {
             let values = hidden_range(range);
             let first = values.start;
             hidden_writes.extend(
-                changed_runs(&self.hidden[values.clone()], &self.hidden_masked[values]).map(
+                changed_runs(&self.hidden[values.clone()], &self.hidden_scratch[values]).map(
                     |run| RdpHiddenWrite {
                         address: 2 * (first + run.start) as u32,
-                        values: &self.hidden_masked[first + run.start..first + run.end],
+                        values: &self.hidden_scratch[first + run.start..first + run.end],
                     },
                 ),
             );
-        }
-        for range in &targets {
-            let values = hidden_range(range);
-            let masked = &self.hidden_masked[values.clone()];
-            if self.hidden_scratch[values.clone()] != *masked {
-                // Completions are not reported as written, so the next sync
-                // would not replace a wider value: replace it now, before the
-                // machine completes, so a failure leaves the submission pending.
-                self.rdp
-                    .write_hidden_rdram(values.start, masked)
-                    .map_err(RenderError::Renderer)?;
-            }
         }
         // Only loads change TMEM and each reads RDRAM, so every change ends a
         // submission here: returning it keeps the machine's record current.
@@ -683,8 +672,7 @@ impl Renderer {
         for range in &targets {
             self.rdram[range.clone()].copy_from_slice(&self.scratch[range.clone()]);
             let values = hidden_range(range);
-            self.hidden[values.clone()].copy_from_slice(&self.hidden_masked[values.clone()]);
-            self.hidden_scratch[values.clone()].copy_from_slice(&self.hidden_masked[values]);
+            self.hidden[values.clone()].copy_from_slice(&self.hidden_scratch[values]);
         }
         self.synced = true;
         Ok(())
@@ -1304,6 +1292,90 @@ mod tests {
             renderer.rdp.read_hidden_rdram(address, &mut value).unwrap();
             assert_eq!(value, [expected]);
         }
+    }
+
+    #[test]
+    fn publish_normalizes_wide_hidden_readback() {
+        use pinch64_core::{
+            CartridgeImage, ExecutionExit, PhysicalAddress, RdpOutput, RunRequest, VirtualAddress,
+        };
+
+        const BASE: usize = 0x0010_0000;
+        const LIST: u32 = 0x500;
+        let commands: [[u32; 2]; 5] = [
+            [0x3f10_0003, BASE as u32], // RGBA16, four pixels wide
+            [0x2d00_0000, 0x0001_0004], // 4×1 scissor
+            [0x2f30_0000, 0],           // Fill cycle
+            [0x3700_0000, 0],
+            [0x3600_c000, 0], // Fill the four pixels in row zero
+        ];
+        let end = LIST + 8 * commands.len() as u32;
+        let words: [u32; 7] = [
+            0x3c08_a010, // t0 = uncached BASE
+            0xa100_0008, // sb zero, 8(t0): clear the neighbor's even ninth bit
+            0x3c08_a410, // t0 = DPC
+            0x3409_0000 | LIST,
+            0xad09_0000, // sw t1, DPC_START
+            0x3409_0000 | end,
+            0xad09_0004, // sw t1, DPC_END
+        ];
+        let mut rom = vec![0; 0x1000];
+        rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        rom.extend(words.into_iter().flat_map(u32::to_be_bytes));
+        let mut machine = Machine::load_cartridge_test_program(
+            CartridgeImage::from_bytes(rom).unwrap(),
+            VirtualAddress(0xffff_ffff_b000_1000),
+        )
+        .unwrap();
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        for (offset, byte) in commands
+            .into_iter()
+            .flatten()
+            .flat_map(u32::to_be_bytes)
+            .enumerate()
+        {
+            machine
+                .record_test_write(PhysicalAddress(LIST + offset as u32), byte)
+                .unwrap();
+        }
+        let report = machine.run(RunRequest {
+            stop_at: None,
+            event_at: None,
+            instruction_budget: words.len() as u64,
+        });
+        assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+        assert!(!machine.take_rdp_commands().unwrap().incomplete);
+
+        let mut renderer = Renderer::new().unwrap();
+        let filtered = renderer.sync(&mut machine).unwrap();
+        let mut values = [0xff; 5];
+        assert!(machine.read_hidden_rdram_for_rdp(BASE as u32, &mut values));
+        assert_eq!(values, [3, 3, 3, 3, 1]);
+
+        // Inject the draw's hidden readback. The wider values exercise both a
+        // changed pair of ninth bits and a pair that already matches the machine.
+        renderer
+            .rdp
+            .write_hidden_rdram(BASE / 2, &[0xfe, 0, 0x83, 3])
+            .unwrap();
+        renderer
+            .rdp
+            .read_hidden_rdram(BASE / 2, &mut values)
+            .unwrap();
+        assert_eq!(values, [0xfe, 0, 0x83, 3, 1]);
+
+        let target = BASE..BASE + 8;
+        renderer
+            .publish(&mut machine, vec![target], filtered)
+            .unwrap();
+        assert!(!machine.rdp_output_pending());
+        assert!(machine.read_hidden_rdram_for_rdp(BASE as u32, &mut values));
+        assert_eq!(values, [2, 0, 3, 3, 1]);
+        renderer
+            .rdp
+            .read_hidden_rdram(BASE / 2, &mut values)
+            .unwrap();
+        assert_eq!(values, [2, 0, 3, 3, 1]);
     }
 
     #[test]
