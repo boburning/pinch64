@@ -80,9 +80,12 @@ To save a controller or Pak choice for one game, pause it, open
 has two buttons. Cycle the connection through Auto, Connected, Empty
 and Use profile. Cycle the accessory through No Pak, Controller Pak,
 Rumble Pak, Auto and Use profile. **Auto** shows the recommendation for
-that port. It selects a Rumble Pak for [Driving Strikers 64 release_103](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
-and no Pak for other images, even if the profile supplies a card. The card
-file stays intact. For example, choose Controller Pak for a
+that port. It selects a Rumble Pak on port 1 for VoidStrider64 v0.6a
+and on all four ports for Driving Strikers 64 release_103. These
+[recommendations](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
+match exact releases. Free64Doom v0.23 gets its own save card on port 1.
+A per-game Auto choice leaves other slots empty even if the profile
+supplies a card. The card file stays intact. Choose Controller Pak for a
 game that stores progress on a card and Rumble Pak for a different game.
 **Use profile** clears just that choice. The running game, mounted cards
 and temporary state stay unchanged. End the session and open the game
