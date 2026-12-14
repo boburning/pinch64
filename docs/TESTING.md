@@ -1211,6 +1211,8 @@ For short reference loops ending in an uncached halfword store, run
 `cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with
 single-instruction integer IR execution, including the cached load interlocks,
 the last store's outstanding wait and a dirty cached alias of the destination.
+For LHU, check zero extension from a halfword offset and leave odd addresses
+to normal exception handling.
 A missed lookup leaves the entire new iteration to ordinary stepping.
 Reuse a decoded body only within one request. At the same PC, change
 a load consumer and verify both the result and its interlock change.
