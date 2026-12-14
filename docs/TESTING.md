@@ -652,8 +652,10 @@ gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
 whose pixel bytes are exactly those digest bytes. Use a writable directory
 and a writable destination if it exists. A failed write before replacement
 keeps the previous capture. Replacement follows an existing symlink and
-leaves other hard links on the prior frame. A directory sync error fails
-the command even if the new frame is already visible.
+leaves other hard links on the prior frame. On Unix, new captures use mode
+0600 subject to umask. Replacement copies ordinary permission bits but
+does not guarantee ownership or ACL preservation. A directory sync error
+fails the command even if the new frame is already visible.
 
 `--memory PHYSICAL:LENGTH`
 (repeatable) adds the SHA-256 of a guest physical range after the last
@@ -814,8 +816,8 @@ an unmatched or unobservable `--until-memory` objective,
 an unmet `--require-native-retirement` check,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
-a `--scanout` file that was not written, because no field was scanned out
-or the write failed (`scanout_written` is `false`), a requested `--pak-out`
+an unconfirmed `--scanout` export because there was no scanout or a write
+or sync failed (`scanout_written` is `false`), a requested `--pak-out`
 with `written` set to `false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
 (`save_written` is `false`); the reason is also written to stderr.
