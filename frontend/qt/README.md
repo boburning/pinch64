@@ -544,10 +544,13 @@ including after an interrupted creation, or if only previous saves remain.
 Close any other session using the card. Keep a backup of the entire folder
 before restoring a matching pair. If the owner file changes during play,
 restore that original file before retrying or use **Copy saves and end**.
-To recover a raw card from **Copy saves**
-or a previous generation, import it into a free numbered slot. Choose
-**No accessory** in Game setup and open paused to insert the recovered
-card. Check the contents before letting the game write to it.
+If only the active card is missing, use **Import card… → All files**
+to select a verified generation in its original `.mpk.previous` folder.
+If the player restores this game’s card, reopen with Auto. A raw card
+from **Copy saves** goes into a free numbered slot. Whenever import
+reports a card number, choose **No accessory** in Game setup and open
+paused to insert that card. Check the contents before letting the game
+write to it.
 
 For a game that expects an initialized card, choose **Game setup → Create card**
 and select Controller Pak on the matching port before opening the game.
