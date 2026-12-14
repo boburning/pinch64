@@ -764,6 +764,45 @@ fn byteswapped(z64: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn a_recording_stage_collision_keeps_the_previous_script() {
+    let dir = out_dir("desktop-cartridge-blocked-recording");
+    let z64 = image();
+    let rom = dir.join("counter.z64");
+    std::fs::write(&rom, &z64).unwrap();
+    let input = dir.join("input.script");
+    std::fs::write(&input, "0 0x8800 32 -16\n2 0x4021 0 127\n").unwrap();
+    let record = dir.join("recorded.script");
+    let previous = b"0 0x1000 0 0\nend 1\n";
+    std::fs::write(&record, previous).unwrap();
+    let partial = record.with_added_extension("partial");
+    std::fs::create_dir(&partial).unwrap();
+    let args = [
+        "--cartridge".as_ref(),
+        "--input".as_ref(),
+        input.as_os_str(),
+        "--record".as_ref(),
+        record.as_os_str(),
+        rom.as_os_str(),
+    ];
+
+    let stderr = expect(&dir, &args, false);
+    assert!(
+        stderr.contains(&format!("cannot write {}:", record.display())),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(&record).unwrap(), previous);
+
+    std::fs::remove_dir(&partial).unwrap();
+    expect(&dir, &args, true);
+    let program = pinch64_host::sha256_hex(&z64);
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        format!("program {program}\nstart boot\n0 0x8800 32 -16\n2 0x4021 0 127\nend 3\n")
+    );
+    assert!(!partial.exists());
+}
+
+#[test]
 fn a_recording_replays_from_its_save_on_any_dump_order() {
     let dir = out_dir("desktop-cartridge-replay");
     let z64 = image();

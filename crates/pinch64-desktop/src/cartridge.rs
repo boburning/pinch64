@@ -1440,7 +1440,8 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
         failures.push(e);
     }
     if let Some(path) = &options.record
-        && let Err(e) = std::fs::write(path, recorder.finish(recorded_until.unwrap_or(run)))
+        && let Err(e) =
+            crate::write_recording(path, &recorder.finish(recorded_until.unwrap_or(run)))
     {
         failures.push(format!("cannot write {}: {e}", path.display()));
     }
