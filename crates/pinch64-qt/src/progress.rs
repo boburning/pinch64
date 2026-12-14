@@ -390,8 +390,16 @@ impl Progress {
                 .validate()
                 .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
         }
-        for paths in pak_paths.iter().flatten() {
-            paths.validate().map_err(controller_pak_open_problem)?;
+        for (choice, paths) in paks.iter().zip(&pak_paths) {
+            if let Some(paths) = paths {
+                paths.validate().map_err(|error| {
+                    if *choice == PakChoice::GameCard {
+                        Problem::GameCardUnavailable
+                    } else {
+                        controller_pak_open_problem(error)
+                    }
+                })?;
+            }
         }
 
         let mut cartridge = save_paths
@@ -1047,6 +1055,7 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     mod conflicts;
+    mod game_card;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     mod interruption;
     #[cfg(unix)]

@@ -70,12 +70,23 @@ pub(super) fn open(
     };
     match (file.committed.as_deref(), bound) {
         (None, false) => {
+            // A previous generation is evidence of an existing save even
+            // when both live files are gone. A lock alone can be left by
+            // a failed first open before anything was published.
+            if !matches!(
+                fs::symlink_metadata(file.path.with_added_extension("previous")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound
+            ) {
+                return Err(unavailable);
+            }
             let bytes = new_controller_pak(serial);
             #[cfg(unix)]
             super::sync_media_directory_entry(&file.path).map_err(|_| unavailable)?;
             create_owned_state(&file.path, bytes.as_slice()).map_err(|_| unavailable)?;
             create_owned_state(&owner, &binding(digest, bytes.as_slice()))
                 .map_err(|_| unavailable)?;
+            file.history =
+                pinch64_host::SaveHistory::for_mounted_media(&file.path, bytes.as_slice());
             file.committed = Some(bytes);
             file.published = true;
         }
