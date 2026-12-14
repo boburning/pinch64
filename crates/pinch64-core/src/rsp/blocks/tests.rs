@@ -210,7 +210,17 @@ fn compare(seed: u64, blocks: &mut Blocks) {
     let mut raw = program(&mut random);
     let mut candidate = raw.clone();
     let mut now = random.below(3) + 30;
+    let mut saved = raw.clone();
     for window in 0..40 {
+        match random.below(12) {
+            // Restore an earlier state, as a lead does, with its own IMEM.
+            0 => {
+                raw.clone_from(&saved);
+                candidate.clone_from(&saved);
+            }
+            1 => saved.clone_from(&raw),
+            _ => {}
+        }
         if random.below(12) == 0 {
             // A CPU or DMA write replaces a word between windows.
             let index = random.below(u64::from(PROGRAM_WORDS)) as u32;

@@ -6,24 +6,55 @@ const BANK_BYTES: usize = 0x1000;
 
 /// The two SP local-memory banks in guest byte order, with DMEM first.
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct SpLocalMemory(
-    #[serde(with = "crate::snapshot::bytes")] Box<[u8; 2 * BANK_BYTES]>,
-);
+pub(crate) struct SpLocalMemory {
+    #[serde(with = "crate::snapshot::bytes")]
+    banks: Box<[u8; 2 * BANK_BYTES]>,
+    /// Host bookkeeping for compiled RSP blocks; not guest state.
+    #[cfg(feature = "native-rsp")]
+    #[serde(skip)]
+    imem: ImemGeneration,
+}
+
+/// Names one IMEM content. Every IMEM change takes a value no memory has
+/// held, so an equal generation means equal IMEM, also across clones.
+#[cfg(feature = "native-rsp")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ImemGeneration(u64);
+
+#[cfg(feature = "native-rsp")]
+impl Default for ImemGeneration {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
 
 impl Clone for SpLocalMemory {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self {
+            banks: self.banks.clone(),
+            #[cfg(feature = "native-rsp")]
+            imem: self.imem,
+        }
     }
 
     // Copy into the existing banks instead of allocating new ones.
     fn clone_from(&mut self, source: &Self) {
-        self.0.copy_from_slice(source.0.as_slice());
+        self.banks.copy_from_slice(source.banks.as_slice());
+        #[cfg(feature = "native-rsp")]
+        {
+            self.imem = source.imem;
+        }
     }
 }
 
 impl Default for SpLocalMemory {
     fn default() -> Self {
-        Self(Box::new([0; 2 * BANK_BYTES]))
+        Self {
+            banks: Box::new([0; 2 * BANK_BYTES]),
+            #[cfg(feature = "native-rsp")]
+            imem: ImemGeneration::default(),
+        }
     }
 }
 
@@ -44,7 +75,7 @@ impl SpLocalMemory {
 
     pub(crate) fn read_word(&self, address: PhysicalAddress) -> Option<u32> {
         let offset = Self::offset(address)?;
-        let bytes = self.0[offset..offset + 4]
+        let bytes = self.banks[offset..offset + 4]
             .try_into()
             .expect("aligned SP word");
         Some(u32::from_be_bytes(bytes))
@@ -54,13 +85,14 @@ impl SpLocalMemory {
         let Some(offset) = Self::offset(address) else {
             return false;
         };
-        self.0[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
+        self.touch(offset);
+        self.banks[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
         true
     }
 
     pub(crate) fn instruction(&self, pc: u16) -> u32 {
         let offset = BANK_BYTES + usize::from(pc);
-        let bytes = self.0[offset..offset + 4]
+        let bytes = self.banks[offset..offset + 4]
             .try_into()
             .expect("aligned RSP PC");
         u32::from_be_bytes(bytes)
@@ -70,28 +102,85 @@ impl SpLocalMemory {
     // within DMEM. CPU accesses use the separately decoded aperture above.
     pub(crate) fn read_dmem<const WIDTH: usize>(&self, address: u32) -> [u8; WIDTH] {
         let start = address as usize & (BANK_BYTES - 1);
-        std::array::from_fn(|offset| self.0[(start + offset) & (BANK_BYTES - 1)])
+        std::array::from_fn(|offset| self.banks[(start + offset) & (BANK_BYTES - 1)])
     }
 
     pub(crate) fn write_dmem(&mut self, address: u32, bytes: &[u8]) {
         let start = address as usize & (BANK_BYTES - 1);
         for (offset, byte) in bytes.iter().enumerate() {
-            self.0[(start + offset) & (BANK_BYTES - 1)] = *byte;
+            self.banks[(start + offset) & (BANK_BYTES - 1)] = *byte;
         }
     }
 
     /// The DMEM bank, for compiled RSP blocks.
     #[cfg(feature = "native-rsp")]
     pub(crate) fn dmem_mut(&mut self) -> &mut [u8; BANK_BYTES] {
-        (&mut self.0[..BANK_BYTES]).try_into().expect("DMEM bank")
+        (&mut self.banks[..BANK_BYTES])
+            .try_into()
+            .expect("DMEM bank")
     }
 
     pub(crate) fn dma_beat(&mut self, address: u16) -> &mut [u8] {
         let offset = usize::from(address);
-        &mut self.0[offset..offset + 8]
+        self.touch(offset);
+        &mut self.banks[offset..offset + 8]
+    }
+
+    /// The current IMEM content's generation.
+    #[cfg(feature = "native-rsp")]
+    pub(crate) fn imem_generation(&self) -> ImemGeneration {
+        self.imem
+    }
+
+    /// Record a possible change at this bank offset.
+    fn touch(&mut self, offset: usize) {
+        #[cfg(feature = "native-rsp")]
+        if offset >= BANK_BYTES {
+            self.imem = ImemGeneration::default();
+        }
+        #[cfg(not(feature = "native-rsp"))]
+        let _ = offset;
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
-        self.0.as_slice()
+        self.banks.as_slice()
+    }
+}
+
+#[cfg(all(test, feature = "native-rsp"))]
+mod tests {
+    use super::SpLocalMemory;
+    use crate::PhysicalAddress;
+
+    #[test]
+    fn imem_generation_changes_with_imem_and_follows_copies() {
+        let mut memory = SpLocalMemory::default();
+        let start = memory.imem_generation();
+        assert!(memory.write_word(PhysicalAddress(0x0400_0ffc), 1));
+        memory.write_dmem(0, &[1]);
+        memory.dma_beat(0x0ff8).fill(2);
+        assert_eq!(memory.imem_generation(), start, "DMEM only");
+
+        assert!(memory.write_word(PhysicalAddress(0x0400_1000), 1));
+        let written = memory.imem_generation();
+        assert_ne!(written, start);
+        memory.dma_beat(0x1ff8).fill(2);
+        let beat = memory.imem_generation();
+        assert_ne!(beat, written);
+
+        let copy = memory.clone();
+        assert_eq!(copy.imem_generation(), beat);
+        let mut other = SpLocalMemory::default();
+        assert_ne!(other.imem_generation(), beat, "fresh memory");
+        other.clone_from(&memory);
+        assert_eq!(other.imem_generation(), beat);
+        assert!(other.write_word(PhysicalAddress(0x0400_1000), 3));
+        assert_ne!(other.imem_generation(), memory.imem_generation());
+
+        let bytes = postcard::to_allocvec(&memory).expect("serializes");
+        assert_eq!(bytes, postcard::to_allocvec(memory.bytes()).expect("bytes"));
+        let restored: SpLocalMemory = postcard::from_bytes(&bytes).expect("restores");
+        assert_eq!(restored.bytes(), memory.bytes());
+        assert_ne!(restored.imem_generation(), beat, "restores take a new one");
     }
 }

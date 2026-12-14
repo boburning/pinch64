@@ -22,6 +22,7 @@
 use super::NoLocalDpc;
 use super::Rsp;
 use crate::rsp_pipeline::Pipeline;
+use crate::sp_memory::ImemGeneration;
 use pinch64_native::rsp::{Alu, CompiledBlock, Condition, Operand, Operation, Outcome, Width};
 use std::rc::Rc;
 
@@ -83,6 +84,8 @@ struct Entry {
     pipeline: Pipeline,
     /// The covered words, then any words that stopped the block.
     words: Box<[u32]>,
+    /// The IMEM generation at which IMEM last held the words.
+    held: ImemGeneration,
     /// `None` records that no block is worth running here.
     block: Option<Timed>,
 }
@@ -483,6 +486,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
     Entry {
         pipeline: pipeline.clone(),
         words: words.into_boxed_slice(),
+        held: rsp.memory.imem_generation(),
         block,
     }
 }
@@ -507,10 +511,20 @@ impl Rsp {
             return None;
         }
         let index = usize::from(self.pc >> 2);
-        let found = blocks.entries.get(index).and_then(|entries| {
-            entries
-                .iter()
-                .position(|entry| entry.pipeline == self.pipeline && self.holds(&entry.words))
+        let generation = self.memory.imem_generation();
+        let found = blocks.entries.get_mut(index).and_then(|entries| {
+            entries.iter_mut().position(|entry| {
+                if entry.pipeline != self.pipeline {
+                    return false;
+                }
+                if entry.held != generation {
+                    if !self.holds(&entry.words) {
+                        return false;
+                    }
+                    entry.held = generation;
+                }
+                true
+            })
         });
         let position = match found {
             Some(position) => position,
