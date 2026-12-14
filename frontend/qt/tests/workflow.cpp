@@ -2655,6 +2655,13 @@ void Workflow::rejectedEepromWrite()
     QTRY_VERIFY(visibleFocus(resume));
     QCOMPARE(player.guestTicks(), qulonglong(0));
     QVERIFY(player.bufferedEeprom());
+    auto *notice = item(window, "bufferedEepromNotice");
+    QVERIFY(notice && notice->isVisible());
+    const auto *action = QAccessible::queryAccessibleInterface(resume);
+    QVERIFY(action);
+    const auto advice = notice->property("text").toString();
+    QVERIFY(advice.contains(QStringLiteral("same save file")));
+    QCOMPARE(action->text(QAccessible::Description), advice);
     QVERIFY(activity(diagnostic()).value("buffered").toBool());
     press(resume);
     QTRY_VERIFY_WITH_TIMEOUT(player.guestTicks() >= 1000000, 15000);
@@ -2679,6 +2686,8 @@ void Workflow::rejectedEepromWrite()
     QVERIFY(!activity(diagnostic()).contains("buffered"));
     player.pause();
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(!notice->isVisible());
+    QVERIFY(!action->text(QAccessible::Description).contains(advice));
     press(item(window, "returnButton"));
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
 
