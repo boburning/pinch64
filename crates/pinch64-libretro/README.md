@@ -68,6 +68,29 @@ explicitly. If progress appears missing, close RetroArch and check both
 names in the configured save directory. Keep both originals and try the
 original selection with a copy of the earlier save in an isolated directory.
 
+### Leave a controller port empty
+
+A connected controller at rest can still give the game access to its
+Controller Pak. To leave the port empty, select **None** as the controller
+device for that port. The Pak option controls the accessory separately.
+
+**Back up the save directory with RetroArch closed before testing port
+changes.** A loaded remap can override even `--nodevice`. On Linux
+RetroArch 1.20.0, a core remap enabling all four controllers let the game
+write to all four cards despite `--nodevice=1 --nodevice=3`. Setting the
+devices only in the global configuration also left all four connected.
+
+For a repeatable test on that build, use a separate profile and a copy of
+the save. With four users and default port assignments, choose one route:
+
+- Set `auto_remaps_enable = "false"` in the test configuration and pass
+  `--nodevice=1 --nodevice=3` to leave ports 1 and 3 empty.
+- With automatic remaps enabled, use a core remap named
+  `Pinch64/Pinch64.rmp` under the remapping directory. Set
+  `input_libretro_device_p1` through `input_libretro_device_p4` to
+  `"0"`, `"1"`, `"0"`, `"1"` respectively. Check the verbose log for
+  the remap RetroArch actually loaded.
+
 ## Adapter behavior
 
 The guest machine, guest time and snapshot contents belong to `pinch64-core`.
