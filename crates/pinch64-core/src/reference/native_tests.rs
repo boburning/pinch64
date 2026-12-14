@@ -7,6 +7,8 @@ use crate::{
     RunReport, RunRequest, SoftwareException, TlbFault, VirtualAddress,
 };
 
+#[path = "native_tests/byte_update.rs"]
+mod byte_update;
 #[path = "native_tests/chain.rs"]
 mod chain;
 #[path = "native_tests/conditional.rs"]

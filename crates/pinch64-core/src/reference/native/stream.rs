@@ -6,8 +6,8 @@ use super::*;
 use pinch64_native::LoopProgress;
 
 pub(super) struct Stream {
-    source: Option<usize>,
-    destination: usize,
+    source: Option<Expression>,
+    destination: Expression,
     width: Width,
 }
 
@@ -77,7 +77,85 @@ impl Stream {
             data: RegionData::Stream(Self {
                 width: Width::Byte,
                 source: None,
-                destination,
+                destination: Expression::Value(Operand::Register(destination)),
+            }),
+            side_exits: Vec::new(),
+        })
+    }
+
+    /// Form a fresh address before each in-place byte update. The cursor
+    /// advances before the branch, but its slot still stores via the old sum.
+    pub(super) fn update(
+        ops: &[IntegerOp],
+        condition: Expression,
+        take_when_true: bool,
+    ) -> Option<DecodedLoop> {
+        use Operand::Register;
+        let [address, load, advance, change, slot] = ops else {
+            return None;
+        };
+        let Action::Write {
+            output: temp,
+            expression: sum @ Expression::Binary(Binary::WordAdd, Register(base), Register(index)),
+        } = address.0
+        else {
+            return None;
+        };
+        let Action::Load {
+            output: value,
+            base: Register(input),
+            displacement: 0,
+            width: DataWidth::Byte,
+            unsigned: true,
+        } = load.0
+        else {
+            return None;
+        };
+        let Action::Store {
+            source: Register(stored),
+            base: Register(output),
+            displacement: 0,
+            width: DataWidth::Byte,
+        } = slot.0
+        else {
+            return None;
+        };
+        // Only the cursor can change the sum on the next iteration. ADDU
+        // wraps by a byte at a time, so the live-line bound also covers wrap.
+        if input != temp
+            || output != temp
+            || stored != value
+            || base == index
+            || temp == value
+            || [base, index].contains(&temp)
+            || [base, index].contains(&value)
+        {
+            return None;
+        }
+        Some(DecodedLoop {
+            annul_head_slot: false,
+            operations: vec![
+                Operation::Write {
+                    output: temp,
+                    expression: lower_expression(sum),
+                },
+                Operation::LoadByte {
+                    output: value,
+                    index: temp,
+                },
+                increment(advance, index, 1)?,
+                increment(change, value, 1)?,
+                Operation::StoreByte {
+                    source: lower_operand(Register(value)),
+                    index: temp,
+                },
+            ],
+            condition,
+            take_when_true,
+            data: RegionData::Stream(Self {
+                width: Width::Byte,
+                source: Some(sum),
+                destination: sum,
             }),
             side_exits: Vec::new(),
         })
@@ -162,8 +240,8 @@ impl Stream {
             take_when_true,
             data: RegionData::Stream(Self {
                 width: Width::Byte,
-                source: Some(source),
-                destination,
+                source: Some(Expression::Value(Operand::Register(source))),
+                destination: Expression::Value(Operand::Register(destination)),
             }),
             side_exits: Vec::new(),
         })
@@ -228,8 +306,8 @@ impl Stream {
             condition,
             take_when_true,
             data: RegionData::Stream(Self {
-                source: Some(source),
-                destination,
+                source: Some(Expression::Value(Operand::Register(source))),
+                destination: Expression::Value(Operand::Register(destination)),
                 width: Width::Halfword,
             }),
             side_exits: Vec::new(),
@@ -262,8 +340,8 @@ impl Stream {
             return None;
         }
         let layout = machine.rdram_map();
-        let span = |reg: usize, access| {
-            let address = VirtualAddress(machine.cpu.gpr[reg]);
+        let span = |start: Expression, access| {
+            let address = VirtualAddress(start.evaluate(&machine.cpu.gpr));
             // KSEG0 keeps ADDIU +2 followed by SH -2 linear even at the
             // last halfword. A mapped address could cross the signed word boundary.
             if matches!(self.width, Width::Halfword)

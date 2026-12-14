@@ -927,6 +927,10 @@ fn decode_loop(
         extract_cache_walk(&mut operations, *slot)
     };
     let mut side_exits = Vec::new();
+    if !likely && let Some(update) = stream::Stream::update(&operations, condition, take_when_true)
+    {
+        return Some(update);
+    }
     if !likely && indexed::starts_lookup(&operations) {
         return indexed::Indexed::decode(operations, condition, take_when_true);
     }
