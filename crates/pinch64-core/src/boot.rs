@@ -754,10 +754,12 @@ mod tests {
             );
         }
         // Recording the unanswered access is part of the guest state. The
-        // same zero load from the absent slot or from zeroed chip 0 differs
-        // only by it once t0 is overwritten.
-        let mut recorded = handoff_with_probe(&[LOAD, ABSENT]);
-        let mut skipped = handoff_with_probe(&[LOAD, ABSENT]);
+        // same zero byte load differs only by it once t0 is overwritten.
+        // Use LB here because an installed word and a missing word now
+        // have different service times.
+        let byte_load = 0x8103_0004;
+        let mut recorded = handoff_with_probe(&[byte_load, ABSENT]);
+        let mut skipped = handoff_with_probe(&[byte_load, ABSENT]);
         recorded.cpu.gpr[8] = 0xffff_ffff_a040_0000;
         skipped.cpu.gpr[8] = 0xffff_ffff_a000_0000;
         for machine in [&mut recorded, &mut skipped] {
@@ -2627,8 +2629,8 @@ mod tests {
             assert_eq!(machine.cpu.register(2), Some(0x0102_0304));
             assert_eq!(machine.ram[target.clone()], before);
             assert!(machine.rsp.as_ref().unwrap().dma_active());
-            // Both the uncached fetch and load owe 38 PClocks in this model.
-            assert_eq!(pending_stall(&machine), 76);
+            // Uncached fetch owes 38 ticks and the RDRAM word load owes 31.
+            assert_eq!(pending_stall(&machine), 69);
             let mut restored = Machine::new(VirtualAddress(0));
             restored.restore(&machine.snapshot());
 
@@ -2651,7 +2653,7 @@ mod tests {
             assert_eq!(machine.cpu.time, at);
             assert_eq!(machine.cpu.pc, VirtualAddress(UNCACHED_CODE + 4));
             assert_eq!(machine.cpu.register(3), Some(0));
-            assert_eq!(pending_stall(&machine), 75);
+            assert_eq!(pending_stall(&machine), 68);
             assert_eq!(machine.ram[target.clone()], after);
             assert!(!machine.rsp.as_ref().unwrap().dma_active());
 
@@ -2673,12 +2675,12 @@ mod tests {
                 }
             );
             for candidate in [&machine, &restored, &uninterrupted] {
-                assert_eq!(candidate.cpu.time.ticks(), start + 1 + 76 + 1);
+                assert_eq!(candidate.cpu.time.ticks(), start + 1 + 69 + 1);
                 assert_eq!(candidate.cpu.register(2), Some(0x0102_0304));
                 assert_eq!(candidate.cpu.register(3), Some(0x1020_3040));
                 assert_eq!(candidate.ram[target.clone()], after);
                 assert!(!candidate.rsp.as_ref().unwrap().dma_active());
-                assert_eq!(pending_stall(candidate), 76);
+                assert_eq!(pending_stall(candidate), 69);
             }
             assert_eq!(machine.state_digest(), restored.state_digest());
             assert_eq!(machine.state_digest(), uninterrupted.state_digest());

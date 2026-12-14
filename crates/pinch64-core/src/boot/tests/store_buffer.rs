@@ -21,6 +21,44 @@ fn warmed(words: &[u32]) -> Machine {
 }
 
 #[test]
+fn dependent_kseg1_word_ring_matches_the_console_count_bracket() {
+    // Accu64 #918. The final OR consumes the last result, so all 64
+    // loads have a dependent successor. Include the NOPs and SYNC.
+    let mut words = vec![0x4007_4800, 0, 0];
+    words.extend([0x8e73_0000; 64]); // lw s3, 0(s3)
+    words.extend([0x0260_4025, 0x0000_000f, 0x4009_4800]);
+    let mut machine = warmed(&words);
+    for i in 0..64 {
+        let offset = START + 16 * i;
+        let next = 0xa000_0000 | (START + 16 * ((i + 1) % 64)) as u32;
+        machine.ram[offset..offset + 4].copy_from_slice(&next.to_be_bytes());
+    }
+    assert_eq!(run_probe(&mut machine, 70).retired, 70);
+    assert_eq!(machine.cpu.gpr[8], UNCACHED_CODE + START as u64);
+    let count = (machine.cpu.gpr[9] as u32).wrapping_sub(machine.cpu.gpr[7] as u32);
+    assert!((1058..=1101).contains(&count), "{count} Count");
+}
+
+#[test]
+fn uncached_word_reads_pay_for_service_and_a_resident_consumer() {
+    // nemu64-test 9a8b9f7d LoadFromUncachedVIDisabled uses LW zero.
+    // Accu64 #918 measures about 33 clocks per dependent LW.
+    for (load, next, clocks) in [
+        (0x8e60_0000, 0, 32),           // lw zero, 0(s3)
+        (0x8e62_0000, 0, 32),           // lw v0, 0(s3)
+        (0x8e62_0000, 0x8c43_0000, 33), // lw v0 followed by lw v1, 0(v0)
+        (0x9e62_0000, 0, 32),           // lwu v0, 0(s3)
+        (0xc262_0000, 0, 39),           // ll keeps its original cost
+    ] {
+        let mut machine = warmed(&[load, next]);
+        machine.ram[START..START + 4].copy_from_slice(&0xa000_4000u32.to_be_bytes());
+        let start = machine.cpu.time.ticks();
+        assert_eq!(run_probe(&mut machine, 2).retired, 2);
+        assert_eq!(machine.cpu.time.ticks() - start, clocks + 1);
+    }
+}
+
+#[test]
 fn up_to_four_stores_of_each_width_issue_in_consecutive_clocks() {
     // nemu64-test 9a8b9f7d UncachedWriteBufferTest repeats one address.
     for store in [0xa275_0000, 0xa675_0000, SW, 0xfe75_0000] {
