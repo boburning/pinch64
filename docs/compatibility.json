@@ -806,6 +806,26 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7665365798",
             "https://github.com/boburning/pinch64/issues/40#issuecomment-7665356075"
           ]
+        },
+        {
+          "id": "blob-enemy-visibility-8m",
+          "origin": "project",
+          "build": "6a2b2ec82c7f4f8d1323e2d287f554f9a670b332",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp with --rdp-draws",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, port 1 connected, no Paks, erased EEPROM.",
+          "scenario": "Look for the four colored enemy spheres with neutral input and repeat the Frost route. Run 110 requests from each cold boot.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The floor, player and HUD appeared, but the enemies were invisible. All 108 neutral enemy passes set the four colors without a triangle between the first color and the following pipe sync. The Frost run also submitted no enemy triangles to the renderer.",
+          "limits": "This tests visibility separately from the earlier successful interaction. The published transforms predict clipping. No independent RSP or hardware confirmation.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7698188277",
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7665356075"
+          ],
+          "compared_with": "blob-frost-8m"
         }
       ]
     },
