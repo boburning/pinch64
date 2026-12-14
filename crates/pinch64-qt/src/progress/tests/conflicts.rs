@@ -21,6 +21,7 @@ fn dirty_media_preserve_external_changes_and_retry_after_the_files_are_moved() {
         .unwrap();
     progress.sync(&session).unwrap();
     assert_eq!(fs::read(&save_path).unwrap(), original_save);
+    assert!(!save_path.with_added_extension("previous").exists());
     assert!(!first_pak_path.exists());
     assert!(!fourth_pak_path.exists());
 
@@ -669,4 +670,42 @@ fn a_multi_block_save_keeps_the_cartridge_from_open_until_reopen() {
         assert_eq!(fs::read_dir(&history).unwrap().count(), 3);
     }
     assert!(!first.exists());
+}
+
+#[test]
+fn changed_progress_recovers_the_mounted_bytes_when_the_live_file_disappears() {
+    let scratch = scratch("missing-at-publication");
+    let game = scratch.0.join("game.z64");
+    let profile = scratch.0.join("profile");
+    fs::write(&game, cartridge_bytes(0x30)).unwrap();
+    let path = SavePaths::cartridge(&profile, &open_image(&game)).data;
+    let history = path.with_added_extension("previous");
+    let original = vec![0x11; 32 * 1024];
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &original).unwrap();
+    let (mut session, mut progress) =
+        boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
+    fs::remove_file(&path).unwrap();
+    for byte in 2..=6 {
+        let next = vec![byte; original.len()];
+        session
+            .reset_with_save(next.clone().into_boxed_slice())
+            .unwrap();
+        if byte == 2 {
+            // An obstruction must block recreation until retention succeeds.
+            fs::write(&history, b"occupied").unwrap();
+            let failure = progress.sync(&session).unwrap_err();
+            assert!(matches!(
+                failure.write,
+                Some(WriteStateError::BeforeReplacement(_))
+            ));
+            assert!(!path.exists());
+            assert_eq!(fs::read(&history).unwrap(), b"occupied");
+            fs::remove_file(&history).unwrap();
+        }
+        progress.sync(&session).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), next);
+    }
+    let retained = history.join(pinch64_host::previous_save_name(&original));
+    assert_eq!(fs::read(retained).unwrap(), original);
 }

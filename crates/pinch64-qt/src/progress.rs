@@ -1096,9 +1096,10 @@ impl SaveFile {
         if destination.is_none() {
             sync_media_directory_entry(&self.path)?;
         }
-        let result = self
-            .history
-            .write(&self.path, bytes, self.committed.as_deref());
+        // A new slot has a guest baseline, but no file to recover.
+        // A published file can disappear while its bytes are mounted.
+        let previous = self.committed.as_deref().filter(|_| self.published);
+        let result = self.history.write(&self.path, bytes, previous);
         // Directory sync can fail *after* publication. Compare against the
         // replacement on retry, even if the guest has since reverted its bytes.
         if !matches!(result, Err(WriteStateError::BeforeReplacement(_))) {

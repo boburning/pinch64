@@ -671,8 +671,10 @@ the version it read when you opened the game or inserted the card. A game
 can rewrite a score table in several blocks or delete a note before writing
 its replacement. The two most recent copies could both be from the middle
 of that operation. The extra copy uses the same digest naming and appears
-only when the file changes. Opening the game again or reinserting a card
-starts a new rotation from the file then on disk.
+only when the file changes. If the active file disappears during play,
+the next changed save keeps the last confirmed bytes before recreating
+the file. A new slot has no previous file to keep. Opening the game again
+or reinserting a card starts a new rotation from the file then on disk.
 
 After reopening, the first replacement keeps the outgoing file and prefers
 the most recently modified verified copy it finds.
