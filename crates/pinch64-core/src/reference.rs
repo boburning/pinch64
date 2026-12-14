@@ -132,54 +132,21 @@ impl Machine {
             // A request with deferral disabled publishes prior output first.
             self.publish_rdp_output();
         }
+        if let Err(exit) = self.resume_cpu_tick(&request) {
+            return self.finish_cpu_request(exit, 0, 0);
+        }
         let exit = loop {
+            debug_assert!(
+                !self
+                    .rsp
+                    .as_ref()
+                    .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending)
+            );
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;
             }
-            if self
-                .dp
-                .as_mut()
-                .is_some_and(crate::dp::Dpc::finish_applied_output)
-            {
-                // The deferred rest of the submitting store's tick. Its RSP tick
-                // can submit again, so check for that before anything else.
-                self.advance_tick(self.cpu.time, true);
-                if let Err(exit) = self.advance_rsp_clock() {
-                    break exit;
-                }
-                continue;
-            }
-            // A move refused only for publication belongs to the tick that
-            // reached the boundary, as it does without deferral.
-            let publication_owed = self
-                .rsp
-                .as_ref()
-                .is_some_and(crate::rsp::Rsp::publication_owed);
-            debug_assert!(
-                !publication_owed
-                    || self
-                        .rsp
-                        .as_ref()
-                        .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending),
-                "an owed publication retries a pending RSP tick before the boundary"
-            );
-            if !publication_owed && let Some(exit) = request.boundary(&self.cpu, retired) {
+            if let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;
-            }
-            if self
-                .rsp
-                .as_ref()
-                .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending)
-                && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
-            {
-                if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
-                    break self.rsp_exit(exit);
-                }
-                // The retry may submit RDP work before another CPU instruction,
-                // and a boundary it owed comes next.
-                if publication_owed || self.rdp_output_pending() {
-                    continue;
-                }
             }
             // Test the debt once before entering either stall path. Keep
             // integer IR stepping every tick as the oracle for the skip.
@@ -298,6 +265,54 @@ impl Machine {
                 break exit;
             }
         };
+        self.finish_cpu_request(exit, retired, ir_retired)
+    }
+
+    // Only the host can apply RDP output. A failed RSP tick always exits
+    // the request, so a retry can only be needed here, never on an
+    // ordinary retirement or stall backedge.
+    fn resume_cpu_tick(&mut self, request: &RunRequest) -> Result<(), ExecutionExit> {
+        if self.rdp_output_pending() {
+            return Err(ExecutionExit::RdpOutputPending);
+        }
+        if self
+            .dp
+            .as_mut()
+            .is_some_and(crate::dp::Dpc::finish_applied_output)
+        {
+            self.advance_tick(self.cpu.time, true);
+            self.advance_rsp_clock()?;
+            // The submitting store's tail can itself submit more work.
+            if self.rdp_output_pending() {
+                return Err(ExecutionExit::RdpOutputPending);
+            }
+        }
+        if let Some(rsp) = &self.rsp {
+            debug_assert!(!rsp.publication_owed() || rsp.cpu_clock_tick_pending());
+            if !rsp.cpu_clock_tick_pending() {
+                return Ok(());
+            }
+            // A move refused only for publication belongs to the tick
+            // that reached the boundary. Other retries follow it.
+            if !rsp.publication_owed()
+                && let Some(exit) = request.boundary(&self.cpu, 0)
+            {
+                return Err(exit);
+            }
+            let (rsp, mut dpc) = self.rsp_with_dpc().expect("pending RSP tick");
+            if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
+                return Err(self.rsp_exit(exit));
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_cpu_request(
+        &mut self,
+        exit: ExecutionExit,
+        retired: u64,
+        ir_retired: u64,
+    ) -> IntegerIrReport {
         self.catch_up_rsp_lead(false);
         self.rsp_lead.close();
         // Other entry points do not check deferred output.
