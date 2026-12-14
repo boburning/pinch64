@@ -2739,7 +2739,18 @@ as for a Domain 1 ROM read, whose unaligned shapes the hardware transfer
 captures above qualify, dropping the same trailing bytes. Those captures
 are Domain 1 only: no hardware capture covers an unaligned SRAM read, so this
 follows the ares model and the shared PI buffer, not an SRAM measurement.
-PI_RD_LEN (RDRAM to SRAM) still requires eight-byte-aligned RDRAM.
+PI_RD_LEN (RDRAM to SRAM or FlashRAM) accepts halfword-aligned RDRAM and
+reads each halfword from the next RDRAM address, as the pinned
+[ares `PI::dmaRead`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp#L1-L14)
+and Mupen64Plus SRAM and FlashRAM DMA reads do. A retail game sends its
+128-byte FlashRAM page from RDRAM low bits `0b100`, which supports that
+shape and nothing more general. No hardware capture covers this direction,
+and the pinned libdragon `dma_write_raw_async` documentation calls RDRAM
+to PI transfers well-defined only for eight-byte-aligned RDRAM. Pinch64
+splits such a transfer at eight-byte and row boundaries (ares has no
+buffers here); the split decides when each part reaches the device and
+what a cancel keeps, not the total duration. Open-bus and SummerCart64
+write transfers still require eight-byte-aligned RDRAM.
 Following the pinned ares RAM device, the board answers throughout Domain 2
 Address 2 (`0x08000000–0x0FFFFFFF`) and an address beyond its 32 KiB
 selects the aliased byte (offset modulo 32 KiB). A DMA that crosses the
@@ -2843,7 +2854,8 @@ selects no flash there, so its wiring can yield the open-bus pattern.
 Neither result implies a present EverDrive at `0x0804002c`. Other modes,
 Macronix, in-array stores and DMA retain their existing limits.
 
-Flash DMA requires even lengths and eight-byte-aligned RDRAM. It
+Flash DMA requires even lengths. Flash-to-RDRAM DMA also requires
+eight-byte-aligned RDRAM; RDRAM-to-Flash follows the SRAM rule above. It
 can read the eight-byte ID at `0x08000000` in a single PI page, read
 selected array bytes or write within the 128-byte page buffer. An array
 read selects a 32 KiB region at the initial PI address and each new PI

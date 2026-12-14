@@ -349,6 +349,49 @@ fn flash_page_dma_precedes_programming_and_status_survives_restore() {
 }
 
 #[test]
+fn flash_page_dma_reads_unaligned_rdram_linearly() {
+    // A retail game sends its 128-byte page from RDRAM low bits 0b100.
+    // Following the pinned ares `PI::dmaRead`, each halfword comes from the
+    // next RDRAM address; no hardware capture covers this direction. The
+    // second start leaves four bytes before an RDRAM row boundary.
+    for dram in [0x7f6c, 0x7ffc, 0x7f62] {
+        let mut program = setup();
+        command(&mut program, 0xb400_0000); // Load Byte Page mode
+        start_dma(&mut program, dram, FLASH, 128, PI_READ_LENGTH);
+        program.resize(program.len() + 2_000, 0);
+        program.extend([
+            0x8d52_0000, // lw s2, PI_DRAM_ADDR(t2)
+            0x8d53_0004, // lw s3, PI_CART_ADDR(t2)
+            0x8d54_0010, // lw s4, PI_STATUS(t2)
+        ]);
+        command(&mut program, 0xa500_0005); // Program page 5
+        program.resize(program.len() + 30_000, 0);
+        let mut machine = load(&program, Box::new([0xff; SAVE_BYTES]));
+        let page: [u8; 128] = std::array::from_fn(|i| (i as u8).wrapping_mul(7) ^ 0x5a);
+        for (index, byte) in page.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(dram + index as u32), byte)
+                .unwrap();
+        }
+        run(&mut machine, program.len() as u64);
+        assert!(!machine.cartridge_save_busy());
+        let flash = machine.cartridge_flashram().unwrap();
+        assert_eq!(flash[5 * 128..6 * 128], page, "from {dram:#x}");
+        assert!(flash[..5 * 128].iter().all(|&byte| byte == 0xff));
+        assert!(flash[6 * 128..].iter().all(|&byte| byte == 0xff));
+        // Address cursors as in the pinned Mupen64Plus `dma_pi_read`:
+        // RDRAM rounds up to eight bytes, and the interrupt is raised.
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(18),
+            Some(u64::from((dram + 128).next_multiple_of(8)))
+        );
+        assert_eq!(cpu.register(19), Some(u64::from(FLASH + 128)));
+        assert_eq!(cpu.register(20), Some(8), "PI_STATUS interrupt only");
+    }
+}
+
+#[test]
 fn flash_erase_is_busy_from_confirmation_until_commit() {
     let mut program = setup();
     command(&mut program, 0x3c00_0000); // Chip erase setup

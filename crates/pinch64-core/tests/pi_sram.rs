@@ -748,7 +748,6 @@ fn pi_cancel_keeps_visible_sram_and_discarded_cache_data_stays_private() {
 #[test]
 fn pi_sram_rejects_unqualified_requests_without_starting_dma() {
     for (dram, cart, count, pgs) in [
-        (0x502, 0x100, 135, 5),
         (0x500, 0x100, 134, 5),
         // 64 KiB pages: no address strobe where the request crosses the end
         // of the chip, so the bus there is unmodeled.
@@ -1025,10 +1024,38 @@ fn sram_reads_to_unaligned_rdram_mask_bytes_like_rom_reads() {
 }
 
 #[test]
-fn unaligned_sram_writes_and_odd_reads_stay_refused() {
-    // RDRAM-to-SRAM from unaligned RDRAM is unqualified, and save reads keep
-    // even lengths.
-    for (dram, length, register) in [(0x0010_0004, 16, 0x08), (0x0010_0004, 15, 0x0c)] {
+fn sram_writes_read_unaligned_rdram_linearly() {
+    // Following the pinned ares `PI::dmaRead`, each halfword comes from the
+    // next RDRAM address, as for the FlashRAM page a retail game sends from
+    // RDRAM low bits 0b100. No hardware capture covers this direction. The
+    // 0x7fc start splits the first buffer at an RDRAM row boundary.
+    for dram in [0x0010_0004, 0x0010_07fc, 0x0010_0002] {
+        let mut program = sram_to_rdram(13, 0x0800_0100, dram, 136);
+        program[14] = 0xae08_0008; // sw t0, PI_RD_LEN (RDRAM to cartridge)
+        let mut machine = Machine::load_cartridge_test_program_with_sram(
+            image(&program),
+            ENTRY,
+            Box::new([0xe7; SRAM_BYTES]),
+        )
+        .unwrap();
+        let payload: [u8; 136] = std::array::from_fn(|i| (0x40 + i) as u8);
+        for (index, byte) in payload.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(dram + index as u32), byte)
+                .unwrap();
+        }
+        run(&mut machine, 2_000);
+        let sram = machine.cartridge_sram().unwrap();
+        assert_eq!(&sram[0x100..0x188], &payload, "from {dram:#x}");
+        assert!(sram[..0x100].iter().all(|&byte| byte == 0xe7));
+        assert!(sram[0x188..].iter().all(|&byte| byte == 0xe7));
+    }
+}
+
+#[test]
+fn odd_sram_transfers_stay_refused() {
+    // Save transfers keep even lengths in both directions.
+    for (dram, length, register) in [(0x0010_0004, 15, 0x08), (0x0010_0004, 15, 0x0c)] {
         let mut program = sram_to_rdram(13, 0x0800_0000, dram, length);
         program[14] = 0xae08_0000 | register;
         let mut machine = Machine::load_cartridge_test_program_with_sram(

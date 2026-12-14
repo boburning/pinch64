@@ -1973,7 +1973,7 @@ fn saving_probe(revert: bool) -> Vec<u8> {
             0x1580_fffe, // bnez t4, loop
             0,
         ]);
-        code.extend(copy(SAVED_AT + 8)); // PI DMA needs 8-byte-aligned RDRAM
+        code.extend(copy(SAVED_AT + 8)); // keep the PI DMA source eight-byte aligned
     }
     code.extend([0x1000_ffff, 0]); // idle
     code.resize(((SAVED_AT - 0x400) / 4) as usize, 0);
