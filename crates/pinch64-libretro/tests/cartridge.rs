@@ -2816,16 +2816,50 @@ fn a_rumble_pak_vibrates_controller_1_while_the_guest_runs_its_motor() {
 }
 
 #[test]
-fn a_refused_start_does_not_flood_an_unsupported_controller() {
+fn reset_balances_a_refused_rumble_start_once() {
     let core = load_with_pak(Some(c"rumble"), &rumbler());
     *REFUSE_RUMBLE.lock().unwrap() = Some(ON);
     core.0.run(RUNS * 2);
-    let core = returns(core, retro_reset);
     assert_eq!(rumble_calls(), [ON]);
+    *REFUSE_RUMBLE.lock().unwrap() = Some(OFF);
+    let core = returns(core, retro_reset);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    // The guest's new motor start succeeds while the frontend still refuses stops.
+    core.0.run(RUNS * 2);
+    assert_eq!(rumble_calls(), [ON, OFF, ON]);
     *REFUSE_RUMBLE.lock().unwrap() = None;
-    core.0.run(RUNS);
     let _core = returns(core, retro_deinit);
-    assert_eq!(rumble_calls(), [ON, ON, OFF]);
+    assert_eq!(rumble_calls(), [ON, OFF, ON, OFF]);
+}
+
+#[test]
+fn disconnecting_port_2_balances_a_refused_rumble_start_once() {
+    let core = load_with_paks([None, Some(c"rumble"), None, None], &rumbler_2());
+    *REFUSE_RUMBLE.lock().unwrap() = Some(ON_2);
+    core.0.run(RUNS * 2);
+    assert_eq!(rumble_calls(), [ON_2]);
+
+    *REFUSE_RUMBLE.lock().unwrap() = Some(OFF_2);
+    // SAFETY: the frontend repeats its device choice while content is loaded.
+    unsafe {
+        retro_set_controller_port_device(1, DEVICE_NONE);
+        retro_set_controller_port_device(1, DEVICE_NONE);
+    }
+    assert_eq!(rumble_calls(), [ON_2, OFF_2]);
+    core.0.run(RUNS * 2);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2]);
+
+    // SAFETY: content is still loaded when the frontend reconnects port 2.
+    unsafe { retro_set_controller_port_device(1, DEVICE_JOYPAD) };
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2]);
+
+    core.0.reset();
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, ON_2]);
+    *REFUSE_RUMBLE.lock().unwrap() = None;
+    let _core = returns(core, retro_unload_game);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, ON_2, OFF_2]);
 }
 
 #[test]

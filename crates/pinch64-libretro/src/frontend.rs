@@ -470,18 +470,32 @@ enum Motor {
     RefusedStart,
 }
 
+#[derive(Clone, Copy)]
+enum MotorCommand {
+    Start,
+    Stop,
+    // A frontend can report failure after actually starting its device.
+    // Balance that attempt once, even on pads that reject every call.
+    StopOnce,
+}
+
 impl Motor {
-    fn request(&mut self, on: bool) -> Option<bool> {
+    fn request(&mut self, on: bool) -> Option<MotorCommand> {
         match (*self, on) {
-            (Self::Off, true) => *self = Self::PendingStart,
-            (Self::On, false) => *self = Self::Off,
-            (Self::PendingStart | Self::RefusedStart, false) => {
-                *self = Self::Off;
-                return None;
+            (Self::Off, true) => {
+                *self = Self::PendingStart;
+                Some(MotorCommand::Start)
             }
-            _ => return None,
+            (motor, false) => {
+                *self = Self::Off;
+                match motor {
+                    Self::On => Some(MotorCommand::Stop),
+                    Self::RefusedStart => Some(MotorCommand::StopOnce),
+                    Self::Off | Self::PendingStart => None,
+                }
+            }
+            _ => None,
         }
-        Some(on)
     }
 }
 
@@ -492,12 +506,13 @@ const PORTS: usize = 4;
 // Each port's Controller Pak has a region in save memory.
 const _: () = assert!(PORTS == save::PAKS);
 
-/// Apply each port's vibration change: `Some(on)` where it changed. Called
+/// Apply the requested vibration commands. Call the frontend
 /// with no lock held.
-fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PORTS]) {
+fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<MotorCommand>; PORTS]) {
     let Some(set) = rumble else { return };
     for (port, change) in changes.into_iter().enumerate() {
-        let Some(on) = change else { continue };
+        let Some(command) = change else { continue };
+        let on = matches!(command, MotorCommand::Start);
         if on {
             // An earlier callback can disconnect and reconnect this port.
             // Only dispatch a start that is still pending.
@@ -523,7 +538,13 @@ fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PO
         // the callback. A running motor still needs a stop on the next run,
         // reset or unload. After teardown there is no interface to retry on.
         if !honored && let Some(Content::Cartridge(cartridge)) = frontend().content.as_mut() {
-            cartridge.motors[port] = if on { Motor::RefusedStart } else { Motor::On };
+            let motor = &mut cartridge.motors[port];
+            match command {
+                // A reentrant disconnect may already have stopped this port.
+                MotorCommand::Start if matches!(motor, Motor::On) => *motor = Motor::RefusedStart,
+                MotorCommand::Stop => *motor = Motor::On,
+                MotorCommand::Start | MotorCommand::StopOnce => {}
+            }
         }
     }
 }
@@ -1214,7 +1235,7 @@ impl Cartridge {
 
     /// Request each motor transition and retry any outstanding stops.
     /// A halted guest asks every motor to stop.
-    fn rumble_change(&mut self, halted: bool) -> [Option<bool>; PORTS] {
+    fn rumble_change(&mut self, halted: bool) -> [Option<MotorCommand>; PORTS] {
         std::array::from_fn(|port| {
             let motor = if port == 0 {
                 self.session.rumble()
@@ -1683,7 +1704,7 @@ pub unsafe extern "C" fn retro_deinit() {
 }
 
 /// Drop the content; a stop for each controller it left vibrating.
-fn unload(state: &mut Frontend) -> [Option<bool>; PORTS] {
+fn unload(state: &mut Frontend) -> [Option<MotorCommand>; PORTS] {
     ANNOUNCED_FPS.store(0, Ordering::Relaxed);
     ANNOUNCED_PAL.store(false, Ordering::Relaxed);
     state.state_notice = None;
