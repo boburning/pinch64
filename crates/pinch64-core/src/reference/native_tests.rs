@@ -378,11 +378,15 @@ fn boot_halfword_fill() -> Machine {
         0xa445_0000, // sh a1, 0(v0) (taken only)
         0,
     ]);
+    seed_halfword_fill(&mut machine);
+    machine
+}
+
+fn seed_halfword_fill(machine: &mut Machine) {
     machine.ram[0x2ffc..0x3008].copy_from_slice(&[
         0x12, 0x34, 0x23, 0x44, 0x34, 0x54, 0x45, 0x64, 0x56, 0x74, 0x67, 0x84,
     ]);
     machine.hidden_rdram.as_mut().unwrap().values_unrecorded()[0x17fe..0x1804].fill(2);
-    machine
 }
 
 fn check_halfword_fill(machine: &Machine, bytes: [u8; 12], expected_hidden: [u8; 6]) {
@@ -518,6 +522,194 @@ fn native_halfword_fill_falls_back_before_a_watched_delay_slot_store() {
         [2, 3, 2, 2, 2, 2],
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+const CONDITIONAL_FILL_WORDS: [u32; 8] = [
+    0x0002_2600, // sll a0, v0, 24
+    0x0004_2603, // sra a0, a0, 24 (sign-extend the low byte)
+    0x0481_fffa, // bgez a0, early_exit
+    0x0002_3040, // sll a2, v0, 1
+    0xa469_0000, // sh t1, 0(v1)
+    0x2463_0002, // addiu v1, v1, 2
+    0x1465_fff9, // bne v1, a1, loop
+    0x30c2_00ff, // andi v0, a2, 255
+];
+const CONDITIONAL_FILL_BASE: u64 = 0xffff_ffff_a000_3000;
+
+fn boot_conditional_halfword_fill(seed: u8) -> Machine {
+    let mut payload = vec![
+        0x3c03_a000,                   // lui v1, 0xa000
+        0x3463_3000,                   // ori v1, v1, 0x3000
+        0x2465_0004,                   // addiu a1, v1, 4 (exclusive end)
+        0x2409_a567,                   // addiu t1, zero, -23193
+        0x2402_0000 | u32::from(seed), // addiu v0, zero, seed
+        0,                             // early exit target
+        0,
+        0,
+    ];
+    payload.extend(CONDITIONAL_FILL_WORDS);
+    let mut machine = boot_payload(&payload);
+    let line = machine.ram[0x420..0x440].try_into().unwrap();
+    machine
+        .icache
+        .as_mut()
+        .unwrap()
+        .fill(LOOP_PC, PhysicalAddress(0x420), line);
+    seed_halfword_fill(&mut machine);
+    machine
+}
+
+#[test]
+fn native_conditional_halfword_fill_reaches_both_exits() {
+    for (seed, target, retired, byte, signed_byte, shifted, early) in [
+        (0xd0, LOOP_PC.0 - 12, 20, 0x40, 0x40, 0x80, 1),
+        (0xd2, LOOP_PC.0 + 32, 16, 0x48, (-92_i64) as u64, 0x148, 0),
+    ] {
+        let mut machine = boot_conditional_halfword_fill(seed);
+        // Let the early exit compete with a third store. With the short end
+        // pointer both cases would instead finish after two stores.
+        machine.cpu.gpr[5] += early * 2;
+        let mut reference = copy(&machine);
+        let mut native = NativeCpu::default();
+        let request = RunRequest {
+            stop_at: Some(VirtualAddress(target)),
+            ..budget(100)
+        };
+        let expected = RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired,
+        };
+        assert_eq!(reference.run_integer_ir(request).run, expected);
+        assert_eq!(machine.run_native(request, &mut native), expected);
+        let stats = native.stats();
+        assert_eq!(stats.halfword_writes, 1, "{stats:?}");
+        assert_eq!(stats.side_exits, early, "{stats:?}");
+        assert_eq!(stats.retired, retired - 8, "{stats:?}");
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(byte));
+        assert_eq!(cpu.register(3), Some(CONDITIONAL_FILL_BASE + 4));
+        assert_eq!(cpu.register(4), Some(signed_byte));
+        assert_eq!(cpu.register(6), Some(shifted));
+        assert_eq!(cpu.delay_slot, None);
+        check_halfword_fill(
+            &machine,
+            [
+                0x12, 0x34, 0x23, 0x44, 0xa5, 0x67, 0xa5, 0x67, 0x56, 0x74, 0x67, 0x84,
+            ],
+            [2, 2, 3, 3, 2, 2],
+        );
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
+fn native_conditional_halfword_fill_resumes_a_partial_store_wait() {
+    let mut machine = boot_conditional_halfword_fill(0xff);
+    machine.cpu.gpr[5] = CONDITIONAL_FILL_BASE + 8;
+    let start = machine.cpu.time.ticks();
+    for tick in start - 4..start {
+        assert_eq!(machine.store_buffer.post(tick, 8), 0);
+    }
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    // The first SH issues at clock 4. The generated SH issues at 12
+    // and waits 10 clocks. The third SH issues at 30 and also waits 10.
+    let at = GuestTime::from_ticks(start + 39);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(100)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 21,
+    };
+    assert_eq!(reference.run_integer_ir(request).run, expected);
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    let stats = native.stats();
+    assert_eq!(stats.halfword_writes, 1, "{stats:?}");
+    assert_eq!(stats.retired, 8, "{stats:?}");
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 20));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 2);
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0x23, 0x44, 0xa5, 0x67, 0xa5, 0x67, 0xa5, 0x67, 0x67, 0x84,
+        ],
+        [2, 2, 3, 3, 3, 2],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let mut restored = copy(&machine);
+    let finish = RunRequest {
+        stop_at: Some(VirtualAddress(LOOP_PC.0 + 32)),
+        ..budget(100)
+    };
+    let complete = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 11,
+    };
+    assert_eq!(restored.run_integer_ir(finish).run, complete);
+    assert_eq!(machine.run_native(finish, &mut native), complete);
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0x23, 0x44, 0xa5, 0x67, 0xa5, 0x67, 0xa5, 0x67, 0xa5, 0x67,
+        ],
+        [2, 2, 3, 3, 3, 3],
+    );
+    assert_eq!(machine.state_digest(), restored.state_digest());
+}
+
+#[test]
+fn native_conditional_halfword_fill_falls_back_before_a_watched_store() {
+    let mut machine = boot_conditional_halfword_fill(0xff);
+    machine.cpu.gpr[3] -= 2; // the first store writes the preceding page
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.status &= !7;
+    cop0.watch_lo = 0x3001;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::WatchpointDelivered {
+            address: VirtualAddress(CONDITIONAL_FILL_BASE),
+            access: Access::Store,
+        },
+        retired: 12, // one full iteration and the four instructions before SH
+    };
+    assert_eq!(reference.run_integer_ir(budget(100)).run, expected);
+    assert_eq!(machine.run_native(budget(100), &mut native), expected);
+    let stats = native.stats();
+    assert_eq!(stats.data_guard, 1, "{stats:?}");
+    assert_eq!(stats.halfword_writes, 0, "{stats:?}");
+    let exception = machine.exception_registers().unwrap();
+    assert_eq!(exception.epc, VirtualAddress(LOOP_PC.0 + 16));
+    assert_eq!(exception.cause & 0x8000_007c, 0x0000_005c);
+    check_halfword_fill(
+        &machine,
+        [
+            0x12, 0x34, 0xa5, 0x67, 0x34, 0x54, 0x45, 0x64, 0x56, 0x74, 0x67, 0x84,
+        ],
+        [2, 3, 2, 2, 2, 2],
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_conditional_halfword_fill_rejects_unsafe_slots_and_exit_targets() {
+    let machine = boot_conditional_halfword_fill(0);
+    let cop0 = machine.cop0.as_ref().unwrap();
+    for (index, replacement) in [
+        (3, 0x0002_4840), // sll t1, v0, 1 changes the stored value
+        (3, 0x0002_1840), // sll v1, v0, 1 changes the destination
+        (7, 0x30c9_00ff), // andi t1, a2, 255 changes the next stored value
+        (7, 0x30c3_00ff), // andi v1, a2, 255 changes the next destination
+        (2, 0x0481_0002), // bgez a0 enters the increment after skipping SH
+    ] {
+        let mut words = CONDITIONAL_FILL_WORDS;
+        words[index] = replacement;
+        let end = VirtualAddress(LOOP_PC.0 + 32);
+        assert!(super::decode_loop(&words, LOOP_PC, end, cop0).is_none());
+    }
 }
 
 #[test]

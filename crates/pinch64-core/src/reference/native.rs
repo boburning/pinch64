@@ -1117,6 +1117,7 @@ fn decode_loop(
             },
         ));
     }
+    let mut conditional_fill = None;
     if let Some(index) = operations
         .iter()
         .position(|op| matches!(op.0, Action::Branch { .. }))
@@ -1138,7 +1139,10 @@ fn decode_loop(
         };
         let target = (start.0 + (index as u64 + 1 + u64::from(annul_head_slot)) * 4)
             .checked_add_signed(i64::from(displacement) * 4)?;
-        if target < end.0 {
+        if !likely && !annul_head_slot && !(start.0..end.0).contains(&target) {
+            conditional_fill = fill::Fill::after_exit(&mut operations, index);
+        }
+        if target < end.0 && conditional_fill.is_none() {
             return None;
         }
         let branch = SideExit {
@@ -1159,7 +1163,7 @@ fn decode_loop(
         return stream::Scan::decode(operations, condition, take_when_true, side_exits);
     }
     let fill = if !side_exits.is_empty() {
-        None
+        conditional_fill
     } else if likely {
         fill::Fill::likely_slot(&mut operations)
     } else {

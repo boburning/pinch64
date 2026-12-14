@@ -1293,6 +1293,15 @@ A halfword fill can advance the pointer by two with ADDIU before a
 likely backedge and store an invariant halfword at the new address in the
 slot. A fallthrough retires the increment and branch but annuls the store.
 A budget ending on a taken slot must retain its pending memory stall.
+
+An ordinary backedge can instead follow an invariant SH and ADDIU by
+two. In this form an earlier ordinary branch exits outside the loop,
+including to a lower address. Both slots and the prefix use only
+register writes and leave the store value and pointer unchanged.
+Check that an early exit executes its slot but issues no store or
+increment for that iteration. Compare complete iterations against the
+reference at the original store issue clocks, including a full buffer.
+
 Leave any iteration that straddles a page or deadline to ordinary execution.
 Generated code computes the register effects and iteration count. The native runner writes the completed prefix, including
 hidden bits, within one page. Headless counts these stores in `native_retired`
