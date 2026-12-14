@@ -210,7 +210,10 @@ impl SnapshotState<Box<[u8]>> {
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
         if let Some(stall) = self.cpu_stall
-            && stall.cop1_result.is_some_and(|fd| fd >= 32)
+            && (stall.cop1_result.is_some_and(|fd| fd >= 32)
+                || stall
+                    .count_writeback
+                    .is_some_and(|r| r == 0 || r >= 32 || stall.cop1_result.is_some()))
         {
             return false;
         }
@@ -1053,6 +1056,10 @@ impl Machine {
             hash.update(b"CPST\0");
             hash.update(stall.pending.to_be_bytes());
             hash.update([stall.cop1_result.unwrap_or(0xff)]);
+            if let Some(register) = stall.count_writeback {
+                hash.update(b"CTWB\0");
+                hash.update([register]);
+            }
         }
         if let Some(rom) = &self.pif_rom {
             hash.update(rom.as_slice());

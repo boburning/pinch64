@@ -125,6 +125,9 @@ pub(crate) struct CpuStall {
     pub(crate) pending: u32,
     /// Encoded fd from the immediately preceding retiring computation.
     pub(crate) cop1_result: Option<u8>,
+    /// MFC0 Count destination that advances by one after its immediate
+    /// consumer uses the earlier sample. Survives the interlock itself.
+    pub(crate) count_writeback: Option<u8>,
 }
 
 impl CpuStall {

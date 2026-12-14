@@ -762,7 +762,8 @@ pipeline overlap or the precise hardware interrupt edge at a write.
 MFC0 reads Count and
 Compare with sign extension and DMFC0 zero-extends each 32-bit value.
 MTC0 and DMTC0 write the low word. Count is sampled before the instruction
-retires. An increment to Compare latches Cause.IP7. A Count write
+retires. A cartridge MFC0 can retain a later value after an immediate
+integer consumer as described below. An increment to Compare latches Cause.IP7. A Count write
 neither raises nor clears the latch. A Compare write clears it. This gives ordered timer observation
 for the test clock. MTC0 Status accepts IE, EXL, ERL and the eight mask
 bits for interrupt controls in this profile. Between instructions, after
@@ -1865,6 +1866,23 @@ This covers KSEG0 and valid cached 32-bit kernel TLB mappings. Other fetch
 paths, I-cache misses and the precise interrupt edge remain unqualified.
 Direct diagnostics keep their retirement clock.
 
+For MFC0 Count, the immediate integer consumer sees the issue sample.
+If the divider advances at the next tick and the consumer leaves the
+read's destination intact, the register then holds the later sample.
+In [Accu64 #1361](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L444-L460),
+[sixteen immediate SUBU consumers](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/dcache_index_spacing_program.S#L377-L407)
+took 83 clocks against 67 with intervening instructions. On opening
+half one the final subtraction saw +39 Count and the retained register
+gave +40. The OR and SUBU pair in the cache controls below also exposes
+the two samples. Applying this distinction to other interlocked integer
+operations is inferred. DMFC0 still supplies one value.
+
+Model the retained change at retirement of the immediate consumer.
+The pending register survives stops, stalls and snapshots, and blocks
+native entry until ordinary execution handles the consumer. A pipeline
+flush before that retirement discards the pending change. These
+intermediate visibility and interrupt choices remain unqualified.
+
 Cached integer loads use the same one-clock delay before an immediate
 integer ALU consumer. [NEC §4.6.5](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=110)
 places this delay one clock beyond a D-cache miss. The pinned
@@ -2074,12 +2092,11 @@ if dirty. Replacing the following NOP with SYNC left the contrast
 unchanged. A tag miss still owes no stall by assumption. These controls
 do not measure misses, dense bursts or Hit Writeback without invalidation.
 
-The comparison isolates the CACHE cost. The current MFC0 Count to OR
-dependency gives four Count for the NOP control in both phases and the
-same value to both consumers. The console distinguished opening halves
-and measured four or three Count. Two subsequent uncached stores and
+The comparison isolates the CACHE cost. Using the earlier operand for
+OR and the retained Count for SUBU distinguishes the four and three
+Count NOP controls. Two subsequent uncached stores and
 SYNC added only one or two Count on the console. The model still charges
-both uncached accesses in full. Forwarding and store overlap remain open.
+both uncached accesses in full. Store overlap remains open.
 
 A cached kernel loop polling the low two PI or SI status bits can
 advance by whole taken iterations before the next event when the RSP
@@ -3093,6 +3110,8 @@ flags (one byte each), the image's SHA-256, the number of written sectors
 ascending order.
 The CPU stall model then appends `CPST`, a zero, the owed stall ticks
 (BE u32), and the prior COP1 result register (one byte, 0–31 or 255 for none).
+Only a pending Count writeback appends `CTWB`, a zero, and the destination
+register (one byte, 1–31).
 
 ### Cartridge SI, EEPROM and Controller Pak
 

@@ -158,7 +158,13 @@ impl Machine {
     ) -> Option<u64> {
         // Generated accesses bypass ordinary RDP footprint checks. Let
         // ordinary execution continue until the host publishes the output.
-        if self.rdp_output_deferred() {
+        // A Count read in the backedge slot can also owe its head a
+        // forwarded operand before the retained register advances.
+        if self.rdp_output_deferred()
+            || self
+                .cpu_stall
+                .is_some_and(|stall| stall.count_writeback.is_some())
+        {
             engine.stats.observation_boundary += 1;
             return None;
         }

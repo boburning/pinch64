@@ -1259,6 +1259,190 @@ mod tests {
     }
 
     #[test]
+    fn count_operand_matches_both_halves_of_the_register_only_probe() {
+        // Accu64 #1361. Bracket sixteen identical four-word groups with
+        // adjacent Count reads so the endpoint halves are observable.
+        for (spaced, half, raw, operand, clocks) in [
+            (false, 0, 39, 39, 83),
+            (false, 1, 40, 39, 83),
+            (true, 0, 31, 31, 67),
+            (true, 1, 32, 32, 67),
+        ] {
+            let mut program = vec![0; 16];
+            for (index, word) in program[..9].iter_mut().enumerate() {
+                *word = 0xbe34_0040 + 32 * index as u32; // Fill I via s1
+            }
+            program[12 - half] = 0x4080_4800; // mtc0 zero, Count
+            program.extend([0x4008_4800, 0x4009_4800, 0]); // t0, t1, NOP
+            for _ in 0..16 {
+                program.push(0x400a_4800); // mfc0 t2, Count
+                let subu = 0x0148_5823; // subu t3, t2, t0
+                program.extend(if spaced {
+                    [0x25, 0x25, subu]
+                } else {
+                    [subu, 0x25, 0x25]
+                });
+            }
+            program.extend([0x400c_4800, 0x400d_4800]); // t4, t5
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            machine.cpu.gpr[17] = CACHED_CODE;
+            let budget = program.len() as u64;
+            assert_eq!(run_probe(&mut machine, budget).retired, budget);
+            let gpr = machine.cpu.gpr;
+            assert_eq!(gpr[9] - gpr[8], half as u64);
+            assert_eq!(
+                2 * (gpr[12] - gpr[8]) + (gpr[13] - gpr[12]) - half as u64,
+                clocks
+            );
+            assert_eq!(gpr[11], operand);
+            assert_eq!(gpr[10] - gpr[8], raw, "spaced={spaced} half={half}");
+        }
+    }
+
+    #[test]
+    fn count_operand_survives_the_interlock_and_restores_before_or() {
+        // Accu64 #1418 uses OR to copy the earlier operand and SUBU
+        // to recover the half from the retained MFC0 destination.
+        let program = [
+            0,
+            0x408f_4800, // mtc0 t7, Count
+            0,
+            0,
+            0x4008_4800, // mfc0 t0, Count just before the first increment
+            0x0100_4825, // or t1, t0, zero
+            0x0109_5023, // subu t2, t0, t1
+            0x0100_5825, // or t3, t0, zero
+        ];
+        for (seed, retained) in [
+            (0x7fff_ffff, 0xffff_ffff_8000_0000),
+            (0xffff_ffff_ffff_ffff, 0),
+        ] {
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            machine.cpu.gpr[15] = seed;
+            assert_eq!(run_probe(&mut machine, 5).retired, 5);
+            assert_eq!(pending_stall(&machine), 1);
+            let at = crate::GuestTime::from_ticks(machine.cpu.time.ticks() + 1);
+            let request = RunRequest {
+                event_at: Some(at),
+                stop_at: None,
+                instruction_budget: 3,
+            };
+            assert_eq!(
+                machine.run(request),
+                RunReport {
+                    exit: ExecutionExit::EventDue { at },
+                    retired: 0
+                }
+            );
+            assert_eq!(pending_stall(&machine), 0);
+            let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+            assert_eq!(run_probe(&mut machine, 3).retired, 3);
+            assert_eq!(&machine.cpu.gpr[8..12], &[retained, seed, 1, retained]);
+            assert_eq!(machine.cpu.time.ticks(), at.ticks() + 3);
+            let expected = machine.state_digest();
+            machine.restore(&saved);
+            let report = machine.run_integer_ir(RunRequest {
+                event_at: None,
+                ..request
+            });
+            assert_eq!(report.ir_retired, 3);
+            assert_eq!(machine.state_digest(), expected);
+        }
+    }
+
+    #[test]
+    fn count_operand_in_a_backedge_slot_follows_the_branch_target() {
+        let program = [
+            0,
+            0x0008_4825, // or t1, zero, t0
+            0x408f_4800, // mtc0 t7, Count
+            0,
+            0x1000_fffc, // beq zero, zero, back to OR
+            0x4008_4800, // mfc0 t0, Count
+            0,
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.cpu.gpr[15] = 64;
+        let initial = machine.snapshot();
+        assert_eq!(run_probe(&mut machine, 6).retired, 6);
+        assert_eq!(pending_stall(&machine), 1);
+        assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 4));
+        let pending = machine.snapshot_bytes();
+        let digest = machine.state_digest();
+        machine.cpu_stall.as_mut().unwrap().count_writeback = None;
+        assert_ne!(machine.state_digest(), digest);
+        let saved = crate::Snapshot::from_bytes(&pending, &machine).unwrap();
+        machine.restore(&saved);
+        assert_eq!(machine.state_digest(), digest);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(&machine.cpu.gpr[8..10], &[65, 64]);
+
+        let expected = machine.state_digest();
+        let request = RunRequest {
+            instruction_budget: 7,
+            event_at: None,
+            stop_at: None,
+        };
+        machine.restore(&initial);
+        assert_eq!(machine.run_integer_ir(request).run.retired, 7);
+        assert_eq!(machine.state_digest(), expected);
+        #[cfg(feature = "native-cpu")]
+        {
+            machine.restore(&initial);
+            let mut native = crate::NativeCpu::default();
+            assert_eq!(machine.run_native(request, &mut native).retired, 7);
+            assert_eq!(machine.state_digest(), expected);
+        }
+    }
+
+    #[test]
+    fn count_operand_snapshot_rejects_an_invalid_destination() {
+        let mut machine = stall_probe(CACHED_CODE, &[0]);
+        for register in [0, 32] {
+            machine.cpu_stall.as_mut().unwrap().count_writeback = Some(register);
+            assert_eq!(
+                crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).err(),
+                Some(crate::SnapshotError::InvalidState)
+            );
+        }
+    }
+
+    #[test]
+    fn count_operand_is_flushed_if_compare_preempts_the_consumer() {
+        let mut machine = stall_probe(
+            CACHED_CODE,
+            &[
+                0,
+                0x408f_4800, // mtc0 t7, Count
+                0,
+                0,
+                0x4008_4800, // mfc0 t0, Count
+                0x2509_0001, // addiu t1, t0, 1
+            ],
+        );
+        machine.cpu.gpr[15] = 64;
+        assert_eq!(run_probe(&mut machine, 4).retired, 4);
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.compare = 65;
+        cop0.status |= 0x8001;
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu_stall.unwrap().count_writeback, Some(8));
+        assert_eq!(
+            run_probe(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::InterruptDelivered,
+                retired: 0,
+            }
+        );
+        assert_eq!(
+            machine.cop0.as_ref().unwrap().epc,
+            VirtualAddress(CACHED_CODE + 20)
+        );
+        assert_eq!(machine.cpu.gpr[8], 64);
+        assert_eq!(machine.cpu_stall.unwrap().count_writeback, None);
+    }
+
+    #[test]
     fn count_sees_two_clocks_per_cop0_write_and_one_per_read() {
         // nemu64-test 9a8b9f7d, SingleInstructionCPUTiming. Two writes
         // between the samples keep both reads on the same Count phase.
@@ -2009,7 +2193,7 @@ mod tests {
     fn data_cache_hit_writeback_invalidate_matches_paired_console_controls() {
         // Accu64 #1418–1420 use the same Count reads and two resident
         // lines. Subtract the NOP control at the same opening phase.
-        fn elapsed(dirty: u8, pair: [u32; 2], sync: u32, skip: u64) -> u32 {
+        fn sample(dirty: u8, pair: [u32; 2], sync: u32, skip: u64) -> (u64, u32) {
             let program = [
                 0, // skip this NOP to shift the opening phase
                 if dirty & 1 == 0 {
@@ -2044,22 +2228,27 @@ mod tests {
             machine.cpu.gpr[18] = CACHED_CODE + 0x0006_2bf0;
             let budget = program.len() as u64 - skip;
             assert_eq!(run_probe(&mut machine, budget).retired, budget);
-            machine.cpu.gpr[11].wrapping_sub(machine.cpu.gpr[8]) as u32
+            let elapsed = machine.cpu.gpr[11].wrapping_sub(machine.cpu.gpr[8]) as u32;
+            (machine.cpu.gpr[10], elapsed)
         }
 
         // Hit Writeback Invalidate D, 0(s1) and 0(s2)
         let pair = [0xbe35_0000, 0xbe55_0000];
         for (mask, extra_count) in [(0, 6), (1, 8), (2, 8), (3, 10)] {
-            for skip in 0..=1 {
-                let control = elapsed(mask, [0, 0], 0, skip);
+            let mut controls = [(0, 0); 2];
+            for (skip, row) in controls.iter_mut().enumerate() {
+                let (half, control) = sample(mask, [0, 0], 0, skip as u64);
+                *row = (half, control);
                 for sync in [0, 0x0000_000f] {
                     assert_eq!(
-                        elapsed(mask, pair, sync, skip),
-                        control + extra_count,
+                        sample(mask, pair, sync, skip as u64),
+                        (half, control + extra_count),
                         "mask={mask}, skip={skip}, sync={sync}"
                     );
                 }
             }
+            controls.sort_unstable();
+            assert_eq!(controls, [(0, 4), (1, 3)]);
         }
     }
 

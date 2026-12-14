@@ -352,8 +352,8 @@ fn projected_branch_consumes_a_prior_fpr_dependency() {
     let mut machine = setup(36, 0, &[0; 8]);
     // A one-clock MOV.D to f2 has retired as the draw becomes pending.
     machine.cpu_stall = Some(crate::cpu_stall::CpuStall {
-        pending: 0,
         cop1_result: Some(2),
+        ..Default::default()
     });
     for end in advance(machine, 8, 7) {
         assert_eq!(end.cpu_stall.unwrap().cop1_result, None);
