@@ -7,6 +7,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
+- dot.z64: accumulates pairs of single-precision products through the data cache.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
 - streams.z64: fills bytes, transforms words and copies bytes across warm lines.
 - mapped.z64: the compute loop, fetching and accessing data at KUSEG
@@ -132,6 +133,25 @@ def streams():
 
     # Publish the first and last result words through an uncached alias.
     code += [lw(T3, -256, T2), lw(T4, -4, T2), sw(T3, 0, T7), sw(T4, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def dot():
+    # Accumulate 8,192 pairs of exact single-precision products. The first
+    # factor alternates between 1.5 and 2, so the multiply latency changes.
+    code = program_vi() + [lui(T1, 0x2400), mtc0(T1, 12),  # CU1 and FR
+                           lui(T2, 0x8020), lui(T7, 0xA030)]
+    code += store(T2, 0, 0x3FC00000) + store(T2, 4, 0x40000000)
+    code += store(T2, 8, 0x40200000)  # 2.5
+    outer = len(code)
+    code += [addu(T4, T2, 0), addiu(T3, 0, 16384), sw(0, 12, T2),
+             i_type(0x31, T2, 6, 12)]  # lwc1 f6, 12(t2)
+    code += [i_type(0x31, T4, 2, 0), i_type(0x31, T2, 4, 8),
+             0x46041202, 0x46083180,  # mul.s f8, f2, f4 / add.s f6, f6, f8
+             i_type(0x39, T2, 6, 12), i_type(0x31, T2, 6, 12),  # store and reload the sum
+             addiu(T3, T3, -1), bne(T3, 0, -8), i_type(0x0E, T4, T4, 4)]  # xori
+    code += [i_type(0x39, T7, 6, 0), i_type(0x39, T7, 8, 4)]  # sum, last product
     code += branch_back(code, outer)
     return code + [0] * 16
 
@@ -272,7 +292,7 @@ def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("product", product), ("streams", streams),
-                        ("ring", ring), ("mapped", mapped), ("tone", tone), ("idle", idle),
+                        ("dot", dot), ("ring", ring), ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))

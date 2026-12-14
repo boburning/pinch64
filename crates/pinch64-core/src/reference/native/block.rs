@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Hot integer prefixes ending before an unhandled effect or after a branch slot.
+//! Hot prefixes ending before an unhandled effect or after a branch slot.
+
+mod floating;
 
 use super::{
     Action, Binary, DataWidth, DelaySlot, Expression, IntegerOp, Machine, NativeCpu,
     NativeCpuStats, Operand, OperatingMode, Producer, RunRequest, VirtualAddress, cpu_stall,
     lower_expression, lower_operand,
 };
-use crate::{cop0::Cop0, dcache::DataCache};
+use crate::{cop0::Cop0, cop1::Cop1MemoryOp, dcache::DataCache};
 use pinch64_native::block::{CompiledBlock, Step};
 use std::time::Instant;
 
@@ -43,6 +45,7 @@ struct Branch {
 }
 
 struct Block {
+    cop1: floating::Operations,
     branch: Option<Branch>,
     words: Box<[u32]>,
     // At every possible exit, retain the waits already paid inside
@@ -89,7 +92,12 @@ impl Cache {
     }
 }
 
-fn decode(word: u32, op: IntegerOp) -> Option<(Step, Option<Producer>)> {
+fn decode(
+    word: u32,
+    op: IntegerOp,
+    index: usize,
+    cop1: &mut floating::Operations,
+) -> Option<(Step, Option<Producer>)> {
     let address = |base, displacement: i16| {
         lower_expression(Expression::Binary(
             Binary::DoublewordAdd,
@@ -99,6 +107,22 @@ fn decode(word: u32, op: IntegerOp) -> Option<(Step, Option<Producer>)> {
     };
     let tag = word >> 26;
     Some(match op.0 {
+        Action::Cop1Binary(operation) => (cop1.binary(index, word, operation), None),
+        Action::Cop1Memory {
+            operation,
+            register,
+            base,
+            displacement,
+        } => {
+            let (call, producer) = match operation {
+                Cop1MemoryOp::LoadWord => (floating::Call::Load(register), None),
+                Cop1MemoryOp::StoreWord => {
+                    (floating::Call::Store(register), Some(Producer::CachedStore))
+                }
+                _ => return None,
+            };
+            (cop1.push(call, address(base, displacement)), producer)
+        }
         Action::Write { output, expression } => (
             Step::Write {
                 output,
@@ -148,6 +172,7 @@ fn discover(
     let mut steps = Vec::new();
     let mut timing = Vec::new();
     let mut clocks = 0;
+    let mut cop1 = floating::Operations::default();
     let mut previous: Option<Producer> = None;
     let mut branch = None;
     for i in 0..MAX_WORDS {
@@ -171,7 +196,7 @@ fn discover(
             if i + 2 <= MAX_WORDS
                 && let Some(slot) = machine.cached_kernel_instruction(VirtualAddress(at.0 + 4))
                 && let Some(slot_op) = IntegerOp::lower(slot, Some(cop0))
-                && let Some((step, producer)) = decode(slot, slot_op)
+                && let Some((step, producer)) = decode(slot, slot_op, i + 1, &mut cop1)
             {
                 let target =
                     VirtualAddress((at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4));
@@ -185,7 +210,10 @@ fn discover(
                     Step::Branch {
                         condition: lower_expression(condition),
                         // No pending interlock may cross a generated backedge.
-                        repeat_when: (target == pc && producer.is_none()).then_some(take_when_true),
+                        repeat_when: (target == pc
+                            && producer.is_none()
+                            && !matches!(step, Step::Effect { .. }))
+                        .then_some(take_when_true),
                     },
                     step,
                 ]);
@@ -193,7 +221,7 @@ fn discover(
             }
             break;
         }
-        let Some((step, producer)) = decode(word, op) else {
+        let Some((step, producer)) = decode(word, op, i, &mut cop1) else {
             break;
         };
         clocks += previous.map_or(0, |p| p.internal_wait(word));
@@ -216,6 +244,7 @@ fn discover(
     stats.compiled_regions += 1;
     stats.compiled_bytes += code.code_bytes() as u64;
     Some(Box::new(Block {
+        cop1,
         branch,
         words: words.into(),
         timing: timing.into(),
@@ -265,7 +294,7 @@ impl Memory<'_> {
                     u64::from(half)
                 }
             }
-            0x23 | 0x27 => {
+            0x23 | 0x27 | 0x31 => {
                 stats.reads += 1;
                 let word = u32::from_be_bytes(line.read(physical));
                 if opcode == 0x23 {
@@ -274,7 +303,7 @@ impl Memory<'_> {
                     u64::from(word)
                 }
             }
-            0x28 | 0x29 | 0x2b => {
+            0x28 | 0x29 | 0x2b | 0x39 => {
                 let width = match opcode {
                     0x28 => {
                         stats.byte_writes += 1;
@@ -331,10 +360,14 @@ impl Machine {
             return None;
         }
         let block = site.block.as_ref()?;
+        if block.cop1.required() && !cop0.cop1_usable() {
+            stats.unsupported_region += 1;
+            return None;
+        }
         let full = block.words.len();
+        let elapsed = |n: usize| n as u64 + u64::from(block.timing[n - 1].0 + block.cop1.max_wait);
         let fits = |n: usize| {
-            let elapsed = n as u64 + u64::from(block.timing[n - 1].0);
-            ticks >= elapsed
+            ticks >= elapsed(n)
                 && request.instruction_budget - retired >= n as u64
                 && !request
                     .stop_at
@@ -360,29 +393,18 @@ impl Machine {
             *site = Site::default();
             return None;
         }
-        // Only register writes and checked D-cache hits can precede a
+        // Only register effects and checked D-cache hits can precede a
         // repeated branch. They leave the verified I-cache view and all
         // deadlines intact. Every transfer still checks its live address.
         let passes = if count != full {
             0
         } else if block.code.repeats() {
-            let elapsed = full as u64 + u64::from(block.timing[full - 1].0);
             let room = (request.instruction_budget - retired) / full as u64;
-            u16::try_from(room.min(ticks / elapsed)).unwrap_or(u16::MAX)
+            u16::try_from(room.min(ticks / elapsed(full))).unwrap_or(u16::MAX)
         } else {
             1
         };
-        let mut memory = Memory {
-            cop0,
-            cache: self.dcache.as_mut()?,
-            stats,
-            ram: self.ram.len(),
-        };
-        let progress = block
-            .code
-            .run(&mut self.cpu.gpr, passes, |tag, address, value| {
-                memory.access(tag, address, value)
-            });
+        let (progress, fp) = block.run(self, stats, passes)?;
         let completed = progress.retired;
         let prior = u64::from(progress.prior_passes);
         let total = prior * full as u64 + completed as u64;
@@ -438,12 +460,15 @@ impl Machine {
             if let Some(producer) = producer {
                 self.leave_native_interlock(producer);
             }
-            prior * u64::from(block.timing[full - 1].0) + u64::from(internal)
+            prior * u64::from(block.timing[full - 1].0) + u64::from(internal) + fp.elapsed
         } else {
             0
         };
         debug_assert!(total + stalls <= ticks);
         self.advance_native_time(total, stalls);
+        if let (Some(stall), Some(last)) = (&mut self.cpu_stall, fp.last) {
+            *stall = last;
+        }
         Some((total, completed_slot))
     }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Integer prefixes with an optional final conditional branch and slot.
+//! Guarded prefixes with an optional final conditional branch and slot.
 
 use super::{
     AbiParam, Allocation, Expression, FunctionBuilder, FunctionBuilderContext, InstBuilder, IntCC,
@@ -27,6 +27,9 @@ pub enum Step {
         address: Expression,
         tag: u32,
     },
+    /// A synchronous core operation with no GPR output. The handler
+    /// receives its argument in the same position as a transfer address.
+    Effect { argument: Expression, tag: u32 },
     Store {
         source: Operand,
         address: Expression,
@@ -117,6 +120,7 @@ impl CompiledBlock {
                     validate_operand(Operand::Register(output))?;
                     validate_expression(expression)?;
                 }
+                Step::Effect { argument, .. } => validate_expression(argument)?,
                 Step::Store {
                     source, address, ..
                 } => {
@@ -192,7 +196,12 @@ impl CompiledBlock {
                     output,
                     emit_expression(&mut builder, &variables, expression),
                 ),
-                Step::Load { address, tag, .. } | Step::Store { address, tag, .. } => {
+                Step::Load { address, tag, .. }
+                | Step::Store { address, tag, .. }
+                | Step::Effect {
+                    argument: address,
+                    tag,
+                } => {
                     let address = emit_expression(&mut builder, &variables, address);
                     let tag = builder.ins().iconst(types::I32, i64::from(tag));
                     let operand = match step {
@@ -462,6 +471,10 @@ mod tests {
             Step::Load {
                 output: 1,
                 address: Expression::Value(Register(invalid)),
+                tag: 0,
+            },
+            Step::Effect {
+                argument: Expression::Value(Register(invalid)),
                 tag: 0,
             },
             Step::Store {

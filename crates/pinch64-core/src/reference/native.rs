@@ -230,8 +230,8 @@ impl Machine {
             .advance_without_timer(now, count);
         self.cpu.time = GuestTime::from_ticks(now.ticks() + count + stalls);
         self.finish_idle_video();
-        // The preceding slot can produce an FPR. Generated regions
-        // contain no COP1 instructions, so a retirement breaks adjacency.
+        // Any retirement supersedes the previous FPR producer. A hot
+        // block ending with a computation publishes its new producer next.
         if count != 0
             && let Some(stall) = self.cpu_stall.as_mut()
         {

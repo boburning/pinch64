@@ -163,8 +163,9 @@ extends this approach beyond loop shapes. It counts recurring entry PCs after
 completed branch slots and longer stalls, behind the existing accelerators.
 The stall check can identify an entry even when a request or a restore
 resumes partway through the wait. All outstanding clocks are still due.
-It lowers a bounded resident prefix of integer operations through the shared
-decoder, including accesses whose addresses depend on earlier loads. Each
+It lowers a bounded resident prefix through the shared decoder, including
+integer operations, selected COP1 operations and memory accesses whose
+addresses depend on earlier loads. Each
 transfer consults the machine's live cache and protection state through a
 synchronous handler. A refusal leaves that instruction to ordinary execution.
 Generated register values are visible up to the completed prefix. Its timing
@@ -172,6 +173,17 @@ record distinguishes elapsed waits from an interlock still owed on exit.
 Both discovery and compiled code are local to the native engine. A collision,
 cold site or exhausted compilation budget can leave the work to stepping.
 Every reuse checks the current instruction view and observation boundaries.
+
+[COP1 effects](../crates/pinch64-core/src/reference/native/block/floating.rs)
+include LWC1, SWC1 and binary ADD, SUB, MUL and DIV in single and double
+precision. Discovery retains the decoded operations. Entry checks usability
+and takes the current register mode. The generated code owns sequencing,
+address calculations and exits. The synchronous handler uses the core's
+floating-point arithmetic and live FCSR, so native retirement here includes
+software arithmetic calls. A trap leaves the destination unchanged and
+restores the previous FCSR before ordinary delivery. The core reserves the
+longest allowed waits, charges the actual operand-dependent clocks and
+preserves a final result's remaining wait and register dependency.
 
 A block can end with a dynamic conditional branch and its shared slot. The
 backend samples the condition before the slot can change either input. The
@@ -184,7 +196,8 @@ ordinary execution. Likely and linking branches and nested control flow
 remain outside this path.
 
 A direct branch back to the start of a block can stay in generated code
-when its slot leaves no producer to interlock the next pass. The core bounds
+when its slot leaves no producer to interlock the next pass. COP1 slots
+always return to dispatch after a complete pass. The core bounds
 the pass count by retirements and elapsed clocks through the next permitted
 boundary. The same resident instructions and stop checks apply to each pass.
 Every data transfer still consults live state. The return distinguishes
