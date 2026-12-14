@@ -1922,13 +1922,25 @@ next issue under this model. See NEC §7.5.6, Figure 7-9 and the
 This does not model physical pipeline visibility, extra FR=0 alias
 dependencies, load hazards, condition forwarding or faulting consumers.
 
+On cartridge an unusable COP1 or COP2 delivers CpU without retiring.
+The first handler instruction waits four clocks. In the pinned JustFire
+harness, the opening Count read and call with its slot consume three
+clocks and the harness subtracts two. The published five therefore leave
+four for entry. See the [COP1 cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L1318-L1786)
+and [MFC2](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L2259-L2265).
+The COP2 timing applies the MFC2 observation to the same unusable path.
+No operand access or floating execution cost precedes this wait.
+
 For a COP1 computation or comparison that raises FPE on cartridge,
 commit the exception registers, FCSR cause and vector PC at the existing
 exception boundary. The destination stays unchanged and the instruction
 does not retire. Before the handler can issue, the CPU owes the operation
 clocks plus four ticks. Devices and Count advance during this wait, and
-the remaining ticks survive a snapshot. CTC1 and unknown functions outside
-the computation decoder retain their existing untimed exception entry.
+the remaining ticks survive a snapshot. For Unimplemented Operation in
+the [pinned decode cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L1787-L2245),
+an undefined function in S, D, W or L costs one clock plus four. Arithmetic
+or conversion with an invalid W or L source format costs two plus four.
+CTC1, reserved selectors and W/L comparisons retain untimed exception entry.
 
 The [JustFire loop](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L294-L325)
 samples Count before JALR and its NOP, then [samples again at the vector](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/exception_handler.rs#L90-L112).
@@ -3802,9 +3814,8 @@ on each of ports 2–4. `run_field_with_ports` accepts explicit occupancy for
 all four ports. `set_extra_accessory` sets the slots for ports 2–4 between
 requests, and a reset keeps every port's accessory, a Rumble Pak's motor
 stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
-software and coprocessor exceptions) continue inside the request. Only
-COP1 computation and comparison faults delay handler issue as described
-above. A delivery with no retirement
+software and coprocessor exceptions) continue inside the request. The
+coprocessor faults described above delay handler issue. A delivery with no retirement
 since request start or the previous delivery spends one budget slot, so
 exception-only execution can exhaust the request. Renderer publications
 spend no guest budget. Consecutive deliveries that retire nothing,
