@@ -376,7 +376,7 @@ fn cached_store_loop_revalidates_its_body_and_load_interlocks() {
 }
 
 #[test]
-fn short_store_windows_charge_both_load_interlocks_before_the_slot() {
+fn cached_store_loop_charges_both_load_interlocks_in_short_windows() {
     // Two nine-instruction laps need 22 clocks. Leave an SH on the
     // exact event tick for ordinary execution, even with budget left.
     for (deadline, budget_left, laps) in [
