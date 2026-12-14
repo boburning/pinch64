@@ -321,3 +321,31 @@ fn an_unsupported_rsp_instruction_inside_a_lead_stops_at_the_lockstep_tick() {
         }
     }
 }
+
+/// A worker that stalls (as on an oversubscribed host) has its leads taken
+/// back to the CPU's thread with the same results.
+#[test]
+fn stalled_worker_leads_return_to_the_cpu_thread() {
+    for (observed, delay) in [(0, 700), (0x4_0010, 200), (0x8_0000, 40)] {
+        let start = machine(observed, delay).snapshot();
+        let mut candidate = Machine::new(ENTRY);
+        candidate.restore(&start);
+        candidate.rsp_lead.slow_worker = true;
+        candidate.set_rsp_worker(true);
+        let mut control = Machine::new(ENTRY);
+        control.restore(&start);
+        for (index, mut request) in requests().into_iter().enumerate() {
+            if let Some(at) = request.event_at {
+                request.event_at =
+                    Some(GuestTime::from_ticks(control.cpu.time.ticks() + at.ticks()));
+            }
+            let expected = control.run_integer_ir(request).run;
+            assert_eq!(candidate.run(request), expected, "request {index}");
+            assert_eq!(candidate.state_digest(), control.state_digest());
+        }
+        assert!(
+            candidate.rsp_lead.take_backs > 0,
+            "a stalled lead was taken back"
+        );
+    }
+}

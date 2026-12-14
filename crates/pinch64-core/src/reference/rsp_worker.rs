@@ -34,9 +34,11 @@ const CHUNK_TICKS: u64 = 128;
 /// (and busy) while the RSP runs.
 const SPIN_TIME: Duration = Duration::from_micros(200);
 
-/// Spins before a waiting CPU thread starts yielding its time slice, in
-/// case the worker shares a core.
-const WAIT_SPINS: u32 = 1 << 12;
+/// Spins before a waiting CPU thread starts checking the clock.
+const WAIT_SPINS: u32 = 1 << 8;
+/// A worker that publishes no progress for this long is likely descheduled
+/// on an oversubscribed host; the CPU then takes the lead back.
+const STALL_TIME: Duration = Duration::from_micros(250);
 
 const IDLE: u8 = 0;
 const POSTED: u8 = 1;
@@ -64,6 +66,9 @@ struct Shared {
     stop: AtomicU64,
     parked: AtomicBool,
     job: Mutex<Job>,
+    /// Tests: sleep before each chunk, as a descheduled worker would.
+    #[cfg(test)]
+    slow: AtomicBool,
 }
 
 /// The finished lead, back on the CPU's thread.
@@ -77,11 +82,23 @@ pub(super) struct RspWorker {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
     posted: bool,
+    /// An abandoned lead is still running or unclaimed.
+    orphan: bool,
+}
+
+/// The CPU thread's wait for the worker's progress.
+#[derive(Default)]
+pub(super) struct Wait {
+    spins: u32,
+    progress: u64,
+    since: Option<Instant>,
 }
 
 impl RspWorker {
-    pub(super) fn spawn() -> Option<Self> {
+    pub(super) fn spawn(#[cfg(test)] slow: bool) -> Option<Self> {
         let shared = Arc::<Shared>::default();
+        #[cfg(test)]
+        shared.slow.store(slow, Ordering::Relaxed);
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("pinch64-rsp".into())
@@ -91,6 +108,7 @@ impl RspWorker {
             shared,
             thread: Some(thread),
             posted: false,
+            orphan: false,
         })
     }
 
@@ -102,7 +120,7 @@ impl RspWorker {
     /// Continue the lead of `rsp`, which has clocked `ticks` CPU ticks after
     /// `origin`, up to `window` ticks in all.
     pub(super) fn post(&mut self, rsp: Box<Rsp>, origin: u64, ticks: u64, window: u64) {
-        debug_assert!(!self.posted && ticks <= window);
+        debug_assert!(!self.posted && !self.orphan && ticks <= window);
         let shared = &self.shared;
         *shared.job.lock().expect("worker job") = Job {
             rsp: Some(rsp),
@@ -140,23 +158,62 @@ impl RspWorker {
         self.shared.stop.fetch_min(ticks, Ordering::AcqRel);
     }
 
-    /// One step of the CPU thread's wait for the worker.
-    pub(super) fn wait(&self, spins: &mut u32) {
-        *spins += 1;
-        if *spins < WAIT_SPINS {
-            std::hint::spin_loop();
-        } else {
-            assert!(!self.handle().is_finished(), "the RSP worker stopped");
-            std::thread::yield_now();
+    /// One step of the CPU thread's wait for the worker. Returns true when
+    /// the worker has published no progress for [`STALL_TIME`].
+    pub(super) fn stalled(&self, wait: &mut Wait) -> bool {
+        let progress = self.progress();
+        if progress != wait.progress {
+            *wait = Wait {
+                progress,
+                ..Wait::default()
+            };
         }
+        wait.spins += 1;
+        if wait.spins >= WAIT_SPINS {
+            assert!(!self.handle().is_finished(), "the RSP worker stopped");
+            if wait.since.get_or_insert_with(Instant::now).elapsed() >= STALL_TIME {
+                return true;
+            }
+        }
+        std::hint::spin_loop();
+        false
+    }
+
+    /// Give up the posted lead: the worker stops after its current chunk
+    /// and its result is discarded by [`Self::reclaim`].
+    pub(super) fn abandon(&mut self) {
+        debug_assert!(self.posted);
+        self.stop_at(0);
+        self.posted = false;
+        self.orphan = true;
+    }
+
+    /// Whether the worker can take a lead, discarding an abandoned one that
+    /// has finished.
+    pub(super) fn reclaim(&mut self) -> bool {
+        if !self.orphan {
+            return true;
+        }
+        if !self.done() {
+            return false;
+        }
+        self.orphan = false;
+        let mut job = std::mem::take(&mut *self.shared.job.lock().expect("worker job"));
+        self.shared.state.store(IDLE, Ordering::Release);
+        if let Some(payload) = job.panic.take() {
+            resume_unwind(payload);
+        }
+        true
     }
 
     /// Wait for the posted lead to end and take it back.
     pub(super) fn finish(&mut self) -> Finished {
         debug_assert!(self.posted);
-        let mut spins = 0;
         while !self.done() {
-            self.wait(&mut spins);
+            if self.handle().is_finished() {
+                panic!("the RSP worker stopped");
+            }
+            std::hint::spin_loop();
         }
         self.posted = false;
         let mut job = std::mem::take(&mut *self.shared.job.lock().expect("worker job"));
@@ -179,7 +236,7 @@ impl Drop for RspWorker {
         let Some(thread) = self.thread.take() else {
             return;
         };
-        if self.posted {
+        if self.posted || self.orphan {
             self.stop_at(0);
             while !self.done() && !thread.is_finished() {
                 std::thread::yield_now();
@@ -224,6 +281,10 @@ fn run(shared: &Shared) {
                 let stop = shared.stop.load(Ordering::Acquire);
                 if ticks >= stop {
                     break;
+                }
+                #[cfg(test)]
+                if shared.slow.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
                 }
                 let limit = (stop - ticks).min(chunk);
                 chunk = (2 * chunk).min(CHUNK_TICKS);

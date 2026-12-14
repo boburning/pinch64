@@ -24,7 +24,7 @@
 //! The lead's length, back-off and thread are host scheduling state. They
 //! change how much work is replayed and where, never a guest result.
 
-use super::rsp_worker::{Finished, RspWorker};
+use super::rsp_worker::{Finished, RspWorker, Wait};
 use crate::{GuestTime, PhysicalAddress, machine::Machine, rsp::Rsp};
 
 /// The longest lead, in CPU ticks.
@@ -35,6 +35,9 @@ const WORKER_MAX_TICKS: u64 = 6144;
 /// A shorter lead, or one expected to end sooner, stays on the CPU's
 /// thread: the copy and handoff would cost more than the overlap saves.
 const WORKER_MIN_TICKS: u64 = 256;
+/// After the CPU takes back a stalled lead, leads stay off the worker for
+/// this many ticks, doubling while it keeps stalling.
+const WORKER_BACKOFF_TICKS: [u64; 2] = [1 << 20, 1 << 26];
 /// The shortest lead after the CPU observed a previous one.
 const MIN_TICKS: u64 = 24;
 /// A lead shorter than this waits as long again before the next attempt,
@@ -73,10 +76,21 @@ pub(crate) struct RspLead {
     /// `through` is the worker's last published progress.
     worker: Option<Box<RspWorker>>,
     /// The length of the last lead that ended at a non-local issue, or
-    /// `u64::MAX` when the last lead ran to its end or was observed.
+    /// `u64::MAX` when it ran to its end or, on the worker, was stopped for
+    /// an observation. A lead on the CPU's thread cannot tell an early end
+    /// from an observation after it and keeps its length.
     run_length: u64,
+    /// No lead goes to the worker before this tick.
+    worker_retry_at: u64,
+    /// The current back-off after stalled worker leads, or zero.
+    worker_backoff: u64,
     #[cfg(test)]
     pub(super) posts: u64,
+    #[cfg(test)]
+    pub(super) take_backs: u64,
+    /// Tests: spawn a worker that stalls before every chunk.
+    #[cfg(test)]
+    pub(super) slow_worker: bool,
 }
 
 impl RspLead {
@@ -157,7 +171,7 @@ impl Machine {
         let lead = &mut self.rsp_lead;
         let origin = lead.origin_time;
         let worker = lead.worker.as_ref().expect("a posted lead");
-        let mut spins = 0;
+        let mut wait = Wait::default();
         loop {
             // Read completion first: progress is final once it is done.
             let done = worker.done();
@@ -170,8 +184,53 @@ impl Machine {
                 self.collect_rsp_lead();
                 return false;
             }
-            worker.wait(&mut spins);
+            if worker.stalled(&mut wait) {
+                let window = lead.end - origin;
+                self.take_back_rsp_lead(window);
+                return self.rsp_lead.covers(GuestTime::from_ticks(tick));
+            }
         }
+    }
+
+    /// Clock a stalled worker's lead here instead, up to `limit` ticks after
+    /// its origin, and keep later leads off the worker for a while. The
+    /// machine's RSP is still the origin.
+    #[cold]
+    #[inline(never)]
+    fn take_back_rsp_lead(&mut self, limit: u64) {
+        let lead = &mut self.rsp_lead;
+        lead.worker.as_mut().expect("a posted lead").abandon();
+        #[cfg(test)]
+        {
+            lead.take_backs += 1;
+        }
+        let origin_time = lead.origin_time;
+        lead.worker_backoff =
+            (2 * lead.worker_backoff).clamp(WORKER_BACKOFF_TICKS[0], WORKER_BACKOFF_TICKS[1]);
+        lead.worker_retry_at = origin_time + limit + lead.worker_backoff;
+        let rsp = self.rsp.as_mut().expect("a leading RSP");
+        let origin = lead.origin.take().map_or_else(
+            || Box::new(rsp.clone()),
+            |mut origin| {
+                (*origin).clone_from(rsp);
+                origin
+            },
+        );
+        // The worker clocked the ticks the CPU passed, so a fault can only
+        // come later; the ordinary path takes it.
+        let (mut ticks, exit) = rsp.run_local_clocks(GuestTime::from_ticks(origin_time), limit);
+        if exit.is_some() {
+            ticks -= 1;
+            rsp.clone_from(&origin);
+            let (clocked, exit) = rsp.run_local_clocks(GuestTime::from_ticks(origin_time), ticks);
+            assert!(
+                clocked == ticks && exit.is_none(),
+                "a replayed lead stops before its fault"
+            );
+        }
+        lead.run_length = if ticks < limit { ticks } else { u64::MAX };
+        lead.through = Some(origin_time + ticks);
+        lead.origin = Some(origin);
     }
 
     /// Take a finished lead back from the worker. Afterwards it is an
@@ -185,10 +244,13 @@ impl Machine {
             ticks,
             fault,
         } = lead.worker.as_mut().expect("a posted lead").finish();
+        lead.worker_backoff /= 2;
         let origin_time = lead.origin_time;
         lead.through = Some(origin_time + ticks);
         // An early end at a non-local issue predicts the next one, like the
-        // CPU-thread path; a stop for an observation is undone below.
+        // CPU-thread path. A stop for an observation is undone in
+        // `catch_up_rsp_lead`, whose polling back-off also replaces this
+        // throttle (a stop this short is a poll) or whose request ends.
         let short = !fault && origin_time + ticks < lead.end;
         lead.run_length = if short { ticks } else { u64::MAX };
         if short && ticks < SHORT_TICKS {
@@ -249,17 +311,26 @@ impl Machine {
         debug_assert!(now != 0, "the first RSP tick follows a CPU tick");
         // The due tick is the first of the lead.
         let origin_time = now - 1;
-        let window = lead.window.min(lead.limit.saturating_sub(origin_time));
+        let mut window = lead.window.min(lead.limit.saturating_sub(origin_time));
         match &mut lead.origin {
             Some(origin) => (**origin).clone_from(rsp),
             None => lead.origin = Some(Box::new(rsp.clone())),
         }
-        let to_worker = lead.use_worker
+        let mut to_worker = lead.use_worker
             && window >= WORKER_MIN_TICKS
-            && lead.run_length >= WORKER_MIN_TICKS / 2;
+            && lead.run_length >= WORKER_MIN_TICKS / 2
+            && now >= lead.worker_retry_at;
         if to_worker && lead.worker.is_none() {
-            lead.worker = RspWorker::spawn().map(Box::new);
+            lead.worker = RspWorker::spawn(
+                #[cfg(test)]
+                lead.slow_worker,
+            )
+            .map(Box::new);
             lead.use_worker = lead.worker.is_some();
+        }
+        to_worker &= lead.worker.as_mut().is_some_and(|worker| worker.reclaim());
+        if !to_worker {
+            window = window.min(MAX_TICKS);
         }
         if let Some(worker) = lead.worker.as_mut().filter(|_| to_worker) {
             // Clock the due tick here, so a fault in it stays on the
@@ -320,9 +391,22 @@ impl Machine {
         let posted = self.rsp_lead.posted();
         if posted {
             let lead = &self.rsp_lead;
+            let span = now.saturating_sub(lead.origin_time);
             let worker = lead.worker.as_ref().expect("a posted lead");
-            worker.stop_at(now.saturating_sub(lead.origin_time));
-            self.collect_rsp_lead();
+            worker.stop_at(span);
+            let mut wait = Wait::default();
+            let mut stalled = false;
+            while !worker.done() {
+                if worker.stalled(&mut wait) {
+                    stalled = true;
+                    break;
+                }
+            }
+            if stalled {
+                self.take_back_rsp_lead(span);
+            } else {
+                self.collect_rsp_lead();
+            }
             let lead = &mut self.rsp_lead;
             cut = lead.end > now && lead.through >= Some(now);
             if cut {
