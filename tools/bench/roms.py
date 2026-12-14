@@ -7,7 +7,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
-- mapped.z64: the same loop, fetching and accessing data at KUSEG
+- mapped.z64: the compute loop, fetching and accessing data at KUSEG
   addresses through one cached TLB entry, as games such as GoldenEye do.
 - tone.z64: keeps the AI fed with a square wave by polling AI_STATUS.
 - idle.z64: enables VI and COP0 timer interrupts and idles in `b .`;
