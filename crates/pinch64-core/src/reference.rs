@@ -56,6 +56,7 @@ mod rsp_lead;
 mod rsp_lead_tests;
 #[cfg(test)]
 mod status_poll_tests;
+mod store_loop;
 #[cfg(feature = "rdp-output-window")]
 pub use rdp_window::RdpDrawProgress;
 pub(crate) use rsp_lead::RspLead;
@@ -113,7 +114,6 @@ impl Machine {
         request: RunRequest,
         #[cfg(feature = "native-cpu")] mut native: Option<&mut native::NativeCpu>,
     ) -> IntegerIrReport {
-        #[cfg(feature = "native-cpu")]
         let mut observed_edge = None;
         let mut retired = 0;
         let mut ir_retired = 0;
@@ -236,10 +236,7 @@ impl Machine {
                         retired += skipped;
                         // A NOP prefix may end at a stop or inside the loop.
                         // The observed backedge then no longer describes entry.
-                        #[cfg(feature = "native-cpu")]
-                        {
-                            observed_edge = None;
-                        }
+                        observed_edge = None;
                         continue;
                     }
                 }
@@ -257,14 +254,19 @@ impl Machine {
                 retired += count;
                 continue;
             }
-            #[cfg(feature = "native-cpu")]
-            let prior_slot = if NATIVE { self.cpu.delay_slot } else { None };
+            if !NATIVE
+                && let Some(edge) = observed_edge.take()
+                && let Some(count) = self.run_store_loop(&request, retired, edge)
+            {
+                retired += count;
+                continue;
+            }
+            let prior_slot = self.cpu.delay_slot;
             match self.step::<INTEGER_IR, false>() {
                 Ok(used_ir) => {
                     retired += 1;
                     ir_retired += u64::from(used_ir);
-                    #[cfg(feature = "native-cpu")]
-                    if NATIVE {
+                    if !INTEGER_IR {
                         observed_edge = prior_slot.filter(|slot| {
                             self.cpu.delay_slot.is_none()
                                 && self.cpu.pc == slot.resume_pc

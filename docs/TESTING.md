@@ -1139,6 +1139,15 @@ budget or event. A changing value, a miss or a stop PC must still reach the
 ordinary path. In mixed execution the skip counts toward `reference_retired`. The
 oversized caller remains unsupported by the code generator.
 
+For short reference loops ending in an uncached halfword store, run
+`cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with
+single-instruction integer IR execution, including the cached load interlocks,
+the last store's outstanding wait and a dirty cached alias of the destination.
+A missed lookup leaves the entire new iteration to ordinary stepping.
+Check a stop before the store and preserve the branch's pending slot.
+These loops write RDRAM, so they must honor the next device deadline even
+when a read-only idle loop can pass it.
+
 The native diagnostic discovers short loops that already took a backward edge.
 Register-only loops can leave through a forward, non-link, non-likely branch
 with its delay slot committed and its exact prefix retired. A loop with a

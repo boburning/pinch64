@@ -450,6 +450,7 @@ impl DoublewordShift {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Expression {
     Value(Operand),
     Binary(Binary, Operand, Operand),
@@ -474,7 +475,7 @@ impl Expression {
         }
     }
 
-    fn evaluate(self, registers: &[u64; 32]) -> u64 {
+    pub(crate) fn evaluate(self, registers: &[u64; 32]) -> u64 {
         match self {
             Self::Value(operand) => operand.evaluate(registers),
             Self::Binary(operation, left, right) => {
