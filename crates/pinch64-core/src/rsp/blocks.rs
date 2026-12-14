@@ -23,7 +23,6 @@ use super::NoLocalDpc;
 use super::Rsp;
 use crate::rsp_pipeline::Pipeline;
 use pinch64_native::rsp::{Alu, CompiledBlock, Condition, Operand, Operation, Outcome, Width};
-use std::rc::Rc;
 
 /// Words a block may hold before it ends at the next word. A branch or
 /// jump found at this bound still takes its delay slot along.
@@ -76,7 +75,8 @@ struct Timed {
     sequential_pc: u16,
     /// Exit pipelines when the branch is not taken and when it is.
     pipelines: [Pipeline; 2],
-    plan: Option<Rc<Plan>>,
+    /// The index of its code in the PC's [`Blocks::code`], once compiled.
+    code: Option<usize>,
 }
 
 struct Entry {
@@ -106,7 +106,7 @@ struct Plan {
 
 struct Code {
     words: Box<[u32]>,
-    plan: Rc<Plan>,
+    plan: Plan,
 }
 
 /// Entries and code by entry PC.
@@ -176,10 +176,14 @@ impl Blocks {
         self.count += 1;
     }
 
-    /// The shared plan for `words` at PC slot `index`, compiled on first use.
-    fn plan(&mut self, index: usize, pc: u16, words: &[u32]) -> Option<Rc<Plan>> {
-        if let Some(code) = self.code[index].iter().find(|code| *code.words == *words) {
-            return Some(Rc::clone(&code.plan));
+    /// The position in `code[index]` of the shared plan for `words` at PC
+    /// slot `index`, compiled on first use. Positions last until [`Self::clear`].
+    fn plan(&mut self, index: usize, pc: u16, words: &[u32]) -> Option<usize> {
+        if let Some(found) = self.code[index]
+            .iter()
+            .position(|code| *code.words == *words)
+        {
+            return Some(found);
         }
         let mut steps = Vec::new();
         let mut segments = Vec::new();
@@ -209,14 +213,13 @@ impl Blocks {
         }
         let segments: Vec<&[Operation]> = segments.iter().map(Vec::as_slice).collect();
         let code = CompiledBlock::compile(&segments).ok()?;
-        let plan = Rc::new(Plan { code, steps });
         self.stats.compiled += 1;
         self.count += 1;
         self.code[index].push(Code {
             words: words.into(),
-            plan: Rc::clone(&plan),
+            plan: Plan { code, steps },
         });
-        Some(plan)
+        Some(self.code[index].len() - 1)
     }
 }
 
@@ -477,7 +480,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
             exit,
             sequential_pc: pc,
             pipelines,
-            plan: None,
+            code: None,
         })
     };
     Entry {
@@ -526,16 +529,16 @@ impl Rsp {
         if block.clocks > available {
             return None;
         }
-        let plan = match &block.plan {
-            Some(plan) => Rc::clone(plan),
+        let code = match block.code {
+            Some(code) => code,
             None => {
                 let words = entry.words[..block.covered].to_vec();
-                let plan = blocks.plan(index, self.pc, &words);
+                let code = blocks.plan(index, self.pc, &words);
                 let block = blocks.entries[index][position].block.as_mut()?;
-                match plan {
-                    Some(plan) => {
-                        block.plan = Some(Rc::clone(&plan));
-                        plan
+                match code {
+                    Some(code) => {
+                        block.code = Some(code);
+                        code
                     }
                     None => {
                         // Leave an uncompilable block to the interpreter.
@@ -546,6 +549,7 @@ impl Rsp {
             }
         };
         let block = blocks.entries[index][position].block.as_ref()?;
+        let plan = &blocks.code[index][code].plan;
         let mut outcome = Outcome::default();
         for step in &plan.steps {
             match step {

@@ -116,8 +116,12 @@ justified by the desire for AOT alone.
 
 [#32](https://github.com/boburning/pinch64/issues/32) evaluates RSP
 compilation on the same Cranelift crate as the CPU loops (`pinch64-native`,
-module `rsp`). It is behind the opt-in `native-rsp` feature, and a run
-enables it with `PINCH64_NATIVE_RSP=1`.
+module `rsp`). The `native-rsp` feature is on by default in the desktop,
+libretro and Qt player builds and opt-in for headless, so reference builds
+need no Cranelift. `PINCH64_NATIVE_RSP=0` keeps a build with the feature on the
+interpreter. Guest behavior is the same either way; the
+[retail A/B](https://github.com/boburning/pinch64/issues/32) that qualified the
+default compared every field and audio digest with the switch off and on.
 
 - **Scope.** A block starts at a PC with no pending delay slot. It runs
   straight-line local words and may end with one branch or jump and its delay

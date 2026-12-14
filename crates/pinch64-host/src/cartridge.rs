@@ -1774,13 +1774,13 @@ impl CartridgeSession {
     }
 }
 
-/// `PINCH64_NATIVE_RSP=1` runs local RSP windows as compiled blocks. The
-/// experiment stays opt-in until it is qualified on retail workloads.
+/// Builds with `native-rsp` run local RSP windows as compiled blocks unless
+/// `PINCH64_NATIVE_RSP=0`, which keeps them on the interpreter for diagnosis.
 #[cfg(feature = "native-rsp")]
 fn native_rsp_requested() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *REQUESTED
-        .get_or_init(|| std::env::var_os("PINCH64_NATIVE_RSP").is_some_and(|value| value == "1"))
+        .get_or_init(|| std::env::var_os("PINCH64_NATIVE_RSP").is_none_or(|value| value != "0"))
 }
 
 #[cfg(test)]
