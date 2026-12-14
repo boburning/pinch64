@@ -308,8 +308,13 @@ the boundary expands enough that generated bindings would remove manual code.
   crate builds and tests on Linux without an Android SDK.
 - **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
-- **Build scripts (core and headless graph).** `libc`, `proc-macro2`, `quote`,
+- **Build scripts (core and headless graph).** `cpufeatures`, `libc`, `proc-macro2`, `quote`,
   `serde`, `serde_core`, `serde_json`, `zmij` and `rustc_apfloat` have build scripts. Each was inspected:
+  - On AArch64, x86 and x86-64, `cpufeatures` queries the configured `rustc`
+    with `--print target-features` for a built-in Linux triple of that
+    architecture. It writes `feature_cfg.rs` in the build output directory
+    so feature names unknown to the compiler use runtime detection. The
+    query needs neither the Linux standard library nor a target linker.
   - `quote`, `zmij`, `serde` and `serde_core` query the compiler version.
     `serde`, `serde_core` and `serde_json` also generate a Rust `private.rs`,
     and `serde_json` a `private_test.rs`, in their build output directory.
