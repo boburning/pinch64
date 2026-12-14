@@ -281,6 +281,7 @@ void Workflow::compactArchiveChoice()
         const auto *choice = QAccessible::queryAccessibleInterface(row);
         QVERIFY(choice);
         QVERIFY(choice->state().selected);
+        QCOMPARE(choice->childCount(), 0);
         QCOMPARE(choice->text(QAccessible::Name), QStringLiteral("%1 of 5. %2").arg(i + 1).arg(path.arg(i + 1)));
         auto *label = row->property("contentItem").value<QQuickItem *>();
         QVERIFY(label);

@@ -578,6 +578,9 @@ ApplicationWindow {
                 Keys.onReturnPressed: event => { if (!event.isAutoRepeat && highlighted) player.selectGame(index) }
                 Keys.onEnterPressed: event => { if (!event.isAutoRepeat && highlighted) player.selectGame(index) }
                 contentItem: Label {
+                    // The delegate already names the choice. Exposing this label
+                    // also makes screen readers read unrelated rows as dialog text.
+                    Accessible.ignored: true
                     text: archiveRow.text
                     color: Theme.text
                     font.weight: Font.Medium
