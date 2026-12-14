@@ -2462,17 +2462,25 @@ For example, active DPC stretched the seven-store observation to 55–88
 clocks. Other uncached destinations retain their former timing.
 
 A cached kernel loop polling the low two PI or SI status bits can
-advance by whole taken iterations before the next event when the RSP
-and its DMA are idle. The uncached status load, mask, branch and NOP
-or cached doubleword load in the delay slot must leave registers and
-caches unchanged. If the delay-slot load writes the base or destination
-register of the next status load, step normally to charge the extra
-load interlock. A loop waiting for VI_CURRENT to equal an immediate
-can advance under the same conditions with an uncached word load, XORI,
-branch on nonzero and NOP. The next VI line always bounds that wait,
-including when interrupts are masked. Each iteration advances time by 42
-ticks and Random by four retirements. A load spanning a device event
-still samples on issue and owes its remaining stall after the event.
+advance by whole taken iterations before the next event. The uncached
+status load, mask, branch and NOP or cached doubleword load in the
+delay slot must leave registers and caches unchanged. If the delay-slot
+load writes the base or destination register of the next status load,
+step normally to charge the extra load interlock. A loop waiting for
+VI_CURRENT to equal an immediate can advance under the same conditions
+with an uncached word load, XORI, branch on nonzero and NOP. The next
+VI line always bounds that wait, including when interrupts are masked.
+Each iteration advances time by 42 ticks and Random by four retirements.
+
+A full AI FIFO can hold a cached kernel loop at the uncached AI_STATUS
+load, BLTZ and NOP. The complete sign-extended word must match the
+destination register. Each iteration advances time by 41 ticks and
+Random by three retirements. The next audio sample bounds the wait.
+
+These status waits require an idle RSP and no SP DMA, or a local RSP
+lead that already covers all elapsed ticks including stalls. A load
+spanning a device event still samples on issue and owes its remaining
+stall after the event.
 
 An explicit Fill reads a whole instruction line even for a resident tag.
 In [Accu64 #1528](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#explicit-i-cache-fill-service),

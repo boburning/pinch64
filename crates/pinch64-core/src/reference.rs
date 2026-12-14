@@ -191,7 +191,11 @@ impl Machine {
             }
             if !INTEGER_IR && self.idle_hint && self.cpu.delay_slot.is_none() {
                 self.idle_hint = false;
-                if self.rsp_or_dma_active() {
+                // A leading RSP has already clocked a bounded window for
+                // a status poll. Self-branches keep their projection path.
+                if self.rsp_or_dma_active()
+                    && (observed_edge.is_none() || !self.rsp_lead.ahead_of(self.cpu.time))
+                {
                     let (count, exit) = self.retire_active_rsp_idle(&request, retired);
                     retired += count;
                     if let Some(exit) = exit {
@@ -516,6 +520,12 @@ impl Machine {
                                     .is_some_and(|word| word >> 26 == 0x03)
                         }
                         8 => instruction == 0 || instruction >> 26 == 0x37,
+                        4 => {
+                            instruction == 0
+                                && self
+                                    .cached_kernel_instruction(slot.resume_pc)
+                                    .is_some_and(|word| word >> 26 == 0x23)
+                        }
                         0 | 12 => instruction == 0,
                         // A long poll can end with a register move as well
                         // as a NOP. SPECIAL leaves no Count or FPR forwarding.
@@ -833,9 +843,10 @@ impl Machine {
     #[cold]
     #[inline(never)]
     fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) -> u64 {
-        debug_assert!(!self.rsp_or_dma_active());
         let pc = self.cpu.pc;
         let now = self.cpu.time;
+        let leading = self.rsp_lead.ahead_of(now);
+        debug_assert!(!self.rsp_or_dma_active() || leading);
         // Recomputed after the latest full tick; zero means not yet known.
         if self.device_deadline == 0
             || self.devices.is_some()
@@ -864,7 +875,21 @@ impl Machine {
         let room = limit.saturating_sub(now.ticks() + 1);
         let available = room.min(budget_left);
         let mut stalls = 0;
-        let (ticks, advance_pc) = if self.cached_idle_loop(cop0, pc) {
+        let (ticks, advance_pc) = if let Some(width) = self.fixed_status_poll_len(cop0, request) {
+            // The uncached LW interlocks the CPU. A local RSP lead
+            // covers elapsed clocks, including the load's stall.
+            let room = if leading {
+                room.min(self.rsp_lead.through() - now.ticks())
+            } else {
+                room
+            };
+            let cost = u64::from(cpu_stall::UNCACHED_ACCESS);
+            let iterations = (room / (width + cost)).min(budget_left / width);
+            stalls = iterations * cost;
+            (iterations * width, false)
+        } else if leading {
+            return 0;
+        } else if self.cached_idle_loop(cop0, pc) {
             (available & !1, false)
         } else if let Some(until) = self.count_wait_span(cop0, request) {
             // SUBU immediately consumes MFC0. Direct diagnostics have no
@@ -877,13 +902,6 @@ impl Machine {
             let iterations = (room.min(until) / (5 + cost)).min(budget_left / 5);
             stalls = iterations * cost;
             (iterations * 5, false)
-        } else if self.fixed_status_poll(cop0, request) {
-            // An iteration retires four instructions but the uncached LW
-            // also interlocks the CPU. Leave any partial iteration to step.
-            let cost = u64::from(cpu_stall::UNCACHED_ACCESS);
-            let iterations = (room / (4 + cost)).min(budget_left / 4);
-            stalls = iterations * cost;
-            (iterations * 4, false)
         } else if let Some((retired, waits)) = self.cached_poll_cost(request, available) {
             let iterations = available / (retired + waits);
             stalls = waits * iterations;
@@ -1064,12 +1082,14 @@ impl Machine {
         Some(cop0.ticks_until_count(now, bound - elapsed))
     }
 
+    /// Return the instructions per iteration for a stable status poll.
+    /// LW AI_STATUS / BLTZ r,-2 / NOP, or
     /// LW status / ANDI r,r,3 / BNE r,zero,-3 / NOP or cached LD.
     /// Or LW VI_CURRENT / XORI r,r,line / BNE r,zero,-3 / NOP.
     /// These registers are side-effect free and stay constant until
     /// the scheduled device deadline. Require the whole register file to
     /// be unchanged after each iteration, including the delay-slot load.
-    fn fixed_status_poll(&self, cop0: &Cop0, request: &RunRequest) -> bool {
+    fn fixed_status_poll_len(&self, cop0: &Cop0, request: &RunRequest) -> Option<u64> {
         let pc = self.cpu.pc;
         if self.cpu_stall.is_none()
             || cop0.address_mode().0 != OperatingMode::Kernel
@@ -1079,7 +1099,7 @@ impl Machine {
             || self.mi_repeat_active()
             || self.mi_upper_active()
         {
-            return false;
+            return None;
         }
         let word = |offset| {
             let address = VirtualAddress(pc.0.wrapping_add(offset));
@@ -1090,35 +1110,45 @@ impl Machine {
                 .as_ref()?
                 .read(address, address.direct_physical(true)?)
         };
-        let Some(load) = word(0) else { return false };
+        let load = word(0)?;
         let r = (load >> 16) & 31;
-        if load >> 26 != 0x23
-            || r == 0
-            || (load >> 21) & 31 == r
-            || word(8) != Some(0x1400_fffd | r << 21)
-        {
-            return false;
+        if load >> 26 != 0x23 || r == 0 || (load >> 21) & 31 == r {
+            return None;
         }
         let address = |op: u32| {
             VirtualAddress(
                 self.cpu.gpr[((op >> 21) & 31) as usize].wrapping_add_signed(i64::from(op as i16)),
             )
         };
-        let Some(test) = word(4) else { return false };
+        let test = word(4)?;
         let operands = r << 21 | r << 16;
         let physical = address(load).kseg1_physical();
+        if physical == Some(PhysicalAddress(0x0450_000c)) {
+            // LW sign-extends the full FIFO bit. Sample again after
+            // each AI deadline, even if the interrupt is masked.
+            let status = self.cartridge_ai.as_ref()?.read(0x0c)?;
+            return (test == 0x0400_fffe | (r << 21)
+                && word(8) == Some(0)
+                && (status as i32) < 0
+                && sign_extend_word(status) == self.cpu.gpr[r as usize])
+                .then_some(3);
+        }
+        if word(8) != Some(0x1400_fffd | r << 21) {
+            return None;
+        }
         if physical == Some(PhysicalAddress(0x0440_0010)) {
             // VI_CURRENT is a half-line count with field parity in bit 0.
             // The next VI line bounds the skip even with interrupts masked.
-            return test & 0xffff_0000 == 0x3800_0000 | operands
+            return (test & 0xffff_0000 == 0x3800_0000 | operands
                 && word(12) == Some(0)
                 && self.vi.as_ref().is_some_and(|vi| {
                     let result = vi.read(4) ^ (test & 0xffff);
                     result != 0 && u64::from(result) == self.cpu.gpr[r as usize]
-                });
+                }))
+            .then_some(4);
         }
         if test != 0x3000_0003 | operands {
-            return false;
+            return None;
         }
         let status = match physical {
             Some(p @ PhysicalAddress(0x0460_0010)) if self.cartridge.is_some() => {
@@ -1130,7 +1160,7 @@ impl Machine {
             _ => None,
         };
         if !status.is_some_and(|s| s & 3 != 0 && u64::from(s & 3) == self.cpu.gpr[r as usize]) {
-            return false;
+            return None;
         }
         match word(12) {
             Some(0) => true,
@@ -1139,15 +1169,13 @@ impl Machine {
                 // unchanged LD result can interlock with the next LW.
                 let output = ((slot >> 16) & 31) as usize;
                 if cpu_stall::GprRead::Load.interlocks(load, output) {
-                    return false;
+                    return None;
                 }
                 let stack = address(slot);
                 if !stack.is_kseg0() || !stack.0.is_multiple_of(8) {
-                    return false;
+                    return None;
                 }
-                let Some(p) = stack.direct_physical(true) else {
-                    return false;
-                };
+                let p = stack.direct_physical(true)?;
                 self.rdram_map().range(p, 8).is_some()
                     && self
                         .dcache
@@ -1159,6 +1187,7 @@ impl Machine {
             }
             _ => false,
         }
+        .then_some(4)
     }
 
     /// Both fetches are side-effect-free hits for the current kernel mapping.

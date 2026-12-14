@@ -1904,6 +1904,12 @@ five times in six cartridge clocks or five direct diagnostic clocks.
 For PI and SI busy polls, compare against stepped integer IR across
 DMA completion in an uncached load stall. Check the sampled register,
 remaining stall, interrupt EPC and the first subsequent status read.
+For a full AI FIFO, sample across the last frame of the first buffer
+and check when the branch first sees space. Repeat with a local RSP
+and place BREAK during an outstanding load. Compare state before and
+after its tick, including the remaining stall. The `tone` and `rsp`
+[benchmark guests](../tools/bench/README.md) exercise sustained waits
+without and with local RSP work.
 The shortcut can also advance a prefix of cached KSEG0 NOPs at a loop head. Check
 the exact PC at stops inside the prefix and keep the next device access
 and branch in ordinary execution. The native engine can use these
