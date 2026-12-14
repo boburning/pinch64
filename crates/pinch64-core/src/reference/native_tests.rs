@@ -1012,28 +1012,30 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
         assert_eq!(machine.state_digest(), reference.state_digest());
 
         if stall == 0 {
-            // End the loop on the first dirty hit, with ample budget.
-            // Invalidation must include that last slot's iteration.
-            let mut discard = copy(&machine);
-            discard.device_deadline = discard.next_device_deadline();
-            let mut expected = copy(&reference);
-            assert_eq!(
-                discard.try_native_loop(&budget(100), 0, edge, &mut native),
-                Some(4)
-            );
-            assert_eq!(expected.run(budget(4)).retired, 4);
-            assert_eq!(discard.observe_cpu().pc, END);
-            assert_eq!(discard.observe_word(HIT), Some(published));
-            assert!(
-                discard
-                    .dcache
-                    .as_ref()
-                    .unwrap()
-                    .hit(cached_address(HIT.0), HIT)
-                    .is_none()
-            );
-            check_dirty_cache_bytes(&mut discard, 0x3040, &[0x89, 0xab, 0xcd, 0xef]);
-            assert_eq!(discard.state_digest(), expected.state_digest());
+            // With budget left, fall through on the first dirty hit
+            // or after both dirty lines and a final miss.
+            for (end, retired) in [(0x3040, 4), (0x3060, 12)] {
+                let mut discard = copy(&machine);
+                discard.cpu.gpr[3] = cached_address(end).0;
+                discard.device_deadline = discard.next_device_deadline();
+                let mut expected = copy(&reference);
+                expected.cpu.gpr[3] = cached_address(end).0;
+                assert_eq!(
+                    discard.try_native_loop(&budget(100), 0, edge, &mut native),
+                    Some(retired)
+                );
+                assert_eq!(expected.run(budget(retired)).retired, retired);
+                assert_eq!(discard.observe_cpu().pc, END);
+                assert_eq!(discard.observe_word(HIT), Some(published));
+                let cache = discard.dcache.as_ref().unwrap();
+                for address in [HIT, PhysicalAddress(0x3040)] {
+                    assert_eq!(
+                        cache.hit(cached_address(address.0), address).is_some(),
+                        address.0 >= end
+                    );
+                }
+                assert_eq!(discard.state_digest(), expected.state_digest());
+            }
         }
 
         assert_eq!(
