@@ -398,6 +398,30 @@ impl RdramInterface {
         self.unacknowledged = true;
     }
 
+    /// Nominal refresh at VI HSYNC (N64brew RI r5302). Accu64 #1230
+    /// observes alternating BANK even without scanout. In #1231 the
+    /// addressed RefRow bank agrees when the bracketing RI reads agree.
+    /// No data-bus delay or row-number progression is modeled here.
+    pub(crate) fn refresh_lines(&mut self, lines: u64) {
+        const ENABLE: u32 = 1 << 17;
+        const BANK: u32 = 1 << 16;
+        const REF_ROW_BANK: u32 = 1 << 19;
+        if self.refresh & ENABLE == 0 {
+            return;
+        }
+        if lines & 1 != 0 {
+            self.refresh ^= BANK;
+        }
+        if self.chip_bus_active() {
+            let bank = (self.refresh & BANK) << 3;
+            for chip in &mut self.chips[..self.installed] {
+                if chip.enabled() {
+                    chip.refresh_row = (chip.refresh_row & !REF_ROW_BANK) | bank;
+                }
+            }
+        }
+    }
+
     pub(crate) fn read_word(&self, physical: PhysicalAddress) -> Option<u32> {
         let value = match physical.0 & 0xfff0_001f {
             0x0470_0008 if self.unacknowledged => return None,

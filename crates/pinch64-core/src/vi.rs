@@ -10,8 +10,8 @@
 use crate::{PhysicalAddress, m1};
 use sha2::{Digest, Sha256};
 
-/// Video clocks a blank VI waits between counter checks in the comparator.
-/// ares calls this interval arbitrary; real VI clocking while blank is not modeled.
+/// Initial horizontal interval, also used for the unprogrammed blank
+/// diagnostic VI. Matches H_SYNC = 0x7ff at the IPL3 handoff.
 const BLANK_STEP: u64 = 0x800;
 /// Power-on VI_V_INTR in the comparator. Hardware cold values are unqualified.
 const RESET_V_INTR: u16 = 0x100;
@@ -175,18 +175,25 @@ impl Vi {
     }
 
     /// Start every line due at or before `tick`, after that tick's instruction.
-    pub(crate) fn advance(&mut self, tick: u64) {
+    /// RI refresh follows these horizontal boundaries even with output off.
+    pub(crate) fn advance(&mut self, tick: u64) -> u64 {
+        let mut lines = 0;
         while self.next_tick <= tick {
             let duration = self.start_line(tick);
             self.schedule(duration);
+            lines += 1;
         }
+        lines
     }
 
     /// Process one line start and return its duration in video clocks.
     fn start_line(&mut self, tick: u64) -> u64 {
         if !self.active() {
             self.vcounter = 0;
-            return BLANK_STEP;
+            return match self.h_sync & 0xfff {
+                0 => BLANK_STEP,
+                total => u64::from(total) + 1,
+            };
         }
         self.vcounter = (self.vcounter + 1) & 0x1ff;
         let progressive = self.v_sync & 1 != 0;

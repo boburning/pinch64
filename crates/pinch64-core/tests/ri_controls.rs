@@ -144,6 +144,44 @@ fn ri_refresh_reads_programmed_fields_through_mirrors_and_replays() {
 }
 
 #[test]
+fn automatic_refresh_keeps_ticking_while_the_vi_beam_is_stopped() {
+    // Accu64 #1230 sees alternating BANK with VI_CONTROL zero at both
+    // H_SYNC values. Compare the nominal line cadence, including a CPU
+    // read on each edge before the device update. Real polls can see
+    // longer intervals.
+    for total in [1023, 2047] {
+        let mut words = vec![
+            0x3c08_a470, // RI
+            0x3c09_a440, // VI
+            0x340a_0000 | total,
+            0xad2a_001c, // VI_H_SYNC
+            0x3c0a_001e,
+            0x354a_3634,
+            0xad0a_0010, // RI_REFRESH with EN, OPT and bank 0
+        ];
+        let edges: [u64; 9] = std::array::from_fn(|index| {
+            let clocks = 2048 + index as u64 * u64::from(total + 1);
+            (clocks * 93_750_000).div_ceil(48_681_818)
+        });
+        for edge in edges {
+            words.resize(edge as usize - 1, 0);
+            words.extend([0x8d02_0010, 0x8d03_0030]); // RI_REFRESH and mirror
+        }
+        let mut machine = load(&words);
+        let mut before = 0x001e_3634;
+        for edge in edges {
+            let budget = edge + 1 - machine.observe_cpu().time.ticks();
+            assert_eq!(run(&mut machine, budget).retired, budget);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(2), Some(before), "before {edge}");
+            before ^= 1 << 16;
+            assert_eq!(cpu.register(3), Some(before), "after {edge}");
+            assert_eq!(machine.video_registers().unwrap()[4], 0);
+        }
+    }
+}
+
+#[test]
 fn current_load_reads_mode_and_select_bits_through_ri_mirrors() {
     // N64brew RI rev. 5302 and pinned ares describe the mixed readback.
     let prefix = [
@@ -284,6 +322,78 @@ const DELAY_SETUP: [u32; 14] = [
     0x3c0c_1808, // half-rotated Delay word at the VR4300 bus boundary
     0x358c_2838,
 ];
+
+#[test]
+fn refresh_bank_and_addressed_ref_row_pause_and_resume_together() {
+    // Accu64 #1231. Observe the first enabled chip through MI Upper,
+    // running a progressive beam with both display windows closed.
+    let mut words = DELAY_SETUP.to_vec();
+    words.extend([
+        0xad4c_0008, // broadcast Delay
+        0x3c0d_0600,
+        0x35ad_0300,
+        0xad4d_0014, // mark the row-number bits separately from BANK
+        0x3c0d_4600,
+        0xad4d_000c, // enable the chips
+        0x3c0e_a3f0, // first chip
+        0x3c0f_a440, // VI
+        0x240d_020d,
+        0xaded_0018, // VI_V_SYNC = 525
+        0x240d_03ff,
+        0xaded_001c, // VI_H_SYNC = 1023
+        0x3c0d_03ff,
+        0x35ad_03ff,
+        0xaded_0020, // VI_LEAP
+        0x240d_0002,
+        0xaded_0000, // VI_CONTROL
+        0x3c0d_001a,
+        0x35ad_3634,
+        0xad0d_0010, // automatic refresh, OPT clear
+        0x240b_2000,
+        0xad2b_0000, // set MI Upper
+    ]);
+    words.resize(4100, 0);
+    words.extend([
+        0x8d02_0010, // first refresh
+        0x8dc3_0014, // addressed REF_ROW
+        0x3c0b_0002,
+        0x004b_6026, // xor t4, v0, t3: clear EN only
+        0xad0c_0010,
+    ]);
+    let paused_at = words.len();
+    words.resize(6100, 0); // just past the first disabled HSYNC
+    words.extend([0x8d10_0010, 0x8dd1_0014]);
+    words.resize(48_100, 0); // hold through 22,000 Count
+    words.extend([
+        0x8d04_0010,
+        0x8dc5_0014,
+        0xad02_0010, // restore EN
+    ]);
+    // One horizontal period later. The beam continued during the hold.
+    words.resize(50_072, 0);
+    words.extend([0x8d06_0010, 0x8dc7_0014]);
+    let mut machine = load(&words);
+    let first = paused_at as u64;
+    let remaining = (words.len() - paused_at) as u64;
+    assert_eq!(run(&mut machine, first).retired, first);
+    let paused = pinch64_core::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+    let finish = |machine: &mut Machine| {
+        assert_eq!(run(machine, remaining).retired, remaining);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(0x001b_3634));
+        assert_eq!(cpu.register(3), Some(0x0608_0300));
+        assert_eq!(cpu.register(16), Some(0x0019_3634));
+        assert_eq!(cpu.register(17), cpu.register(3));
+        assert_eq!(cpu.register(4), cpu.register(16));
+        assert_eq!(cpu.register(5), cpu.register(3));
+        assert_eq!(cpu.register(6), Some(0x001a_3634));
+        assert_eq!(cpu.register(7), Some(0x0600_0300));
+        machine.state_digest()
+    };
+    let end = finish(&mut machine);
+    machine.restore(&paused);
+    assert_eq!(finish(&mut machine), end);
+}
 
 #[test]
 fn delay_broadcast_programs_the_cold_bus_and_consumes_repeat_after_restore() {
