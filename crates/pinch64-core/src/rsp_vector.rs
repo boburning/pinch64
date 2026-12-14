@@ -41,8 +41,8 @@ fn saturate(value: i32) -> u16 {
     value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16
 }
 
-// Lane helpers keep each operation in 16-bit lanes, as the hardware computes
-// it. Lane masks are all ones or all zeros. Written this way, a compiler can
+// Lane helpers keep each operation in 16-bit lanes, with the 48-bit
+// accumulator as three slices. Lane masks are all ones or all zeros. Written this way, a compiler can
 // keep a whole register in one host vector register.
 
 /// All ones when `condition` holds.
@@ -530,13 +530,13 @@ impl VectorUnit {
     fn multiply_fraction(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> Lanes {
         let left = self.registers[vs];
         let right = self.routed(vt, element);
-        let (low, high) = (product_low(left, right), product_high(left, right));
+        let (upper, lower) = (product_high(left, right), product_low(left, right));
         // The doubled product as 48-bit slices. Doubling (-32768)^2 sets bit
         // 31 of a positive value, so the top slice extends the undoubled sign.
         let doubled = [
-            negative(high),
-            std::array::from_fn(|lane| high[lane] << 1 | low[lane] >> 15),
-            low.map(|lane| lane << 1),
+            negative(upper),
+            std::array::from_fn(|lane| upper[lane] << 1 | lower[lane] >> 15),
+            lower.map(|lane| lane << 1),
         ];
         // VMULF/U round once. VMACF/U add to the accumulator instead.
         let base = if function & 8 != 0 {
@@ -636,28 +636,33 @@ impl VectorUnit {
         let left = self.registers[vs];
         let right = self.routed(vt, element);
         // The product starts at bit 16, so it cannot change ACC_LO.
-        let product = [product_high(left, right), product_low(left, right)];
+        let (upper, lower) = (product_high(left, right), product_low(left, right));
         let [high, middle] = if ACCUMULATE {
             let [high, middle, low] = self.accumulator;
-            let [high, middle, _] =
-                add_accumulator([high, middle, [0; 8]], [product[0], product[1], [0; 8]]);
+            let [high, middle, _] = add_accumulator([high, middle, [0; 8]], [upper, lower, [0; 8]]);
             self.accumulator = [high, middle, low];
             [high, middle]
         } else {
-            self.accumulator = [product[0], product[1], [0; 8]];
-            product
+            self.accumulator = [upper, lower, [0; 8]];
+            [upper, lower]
         };
         clamp_signed(high, middle)
     }
 
-    fn round_accumulator(&mut self, negative: bool, element: usize, vs: usize, vt: usize) -> Lanes {
+    fn round_accumulator(
+        &mut self,
+        toward_negative: bool,
+        element: usize,
+        vs: usize,
+        vt: usize,
+    ) -> Lanes {
         let source = signed(&self.routed(vt, element));
         // The encoded VS field selects a shift without reading a register.
         let shift = (vs & 1) * 16;
         let mut result = [0; 8];
         for lane in 0..8 {
             let prior = Self::read_accumulator_lane(&self.accumulator, lane);
-            let accumulator = if (prior < 0) == negative {
+            let accumulator = if (prior < 0) == toward_negative {
                 Self::wrap_accumulator(prior + (i64::from(source[lane]) << shift))
             } else {
                 prior
@@ -732,11 +737,11 @@ impl VectorUnit {
         let values = self.routed(vt, element);
         let negated: Lanes = values.map(u16::wrapping_neg);
         let zero = signs.map(|lane| all(lane == 0));
-        let raw = choose(zero, [0; 8], choose(negative(signs), negated, values));
+        let minus = negative(signs);
+        let raw = choose(zero, [0; 8], choose(minus, negated, values));
         self.accumulator[2] = raw;
         // Only negating -32768 leaves i16.
-        let overflow: Lanes =
-            std::array::from_fn(|lane| all(raw[lane] == 0x8000) & negative(signs)[lane]);
+        let overflow: Lanes = std::array::from_fn(|lane| all(raw[lane] == 0x8000) & minus[lane]);
         choose(overflow, [0x7fff; 8], raw)
     }
 
