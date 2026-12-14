@@ -104,19 +104,20 @@ WSL 2, the udev rule and `modules-load.d` take effect only with systemd enabled
 ## Run
 
 ```bash
-cargo build --locked --release -p pinch64-desktop
-# Writes the Rumble Pak probe image to target/tmp/desktop-cartridge-rumble/rumble.z64.
-cargo test --locked -p pinch64-desktop --test cartridge a_rumble_pak_runs_its_motor
+cargo build --locked --release -p pinch64-desktop --bin pinch64-desktop --example four-port-probe
+target/release/examples/four-port-probe --rumble-port 1 > target/rumble1.z64
+target/release/examples/four-port-probe > target/still.z64
 python3 -I tools/virtual-gamepad/vpad.py verify \
     --desktop target/release/pinch64-desktop \
-    --rumble-image target/tmp/desktop-cartridge-rumble/rumble.z64
+    --rumble-image target/rumble1.z64
 ```
 
 Run it from the repository root: the `--program` and `--out` defaults are
 relative paths. Debug builds run the guest too slowly for the default `--hold`.
-The rumble probe is the hand-assembled guest from `tests/cartridge.rs`
-(libdragon's compatibility IPL3, then a controller status and a motor-start
-write). The same test also writes `still.z64`, which leaves the motor off.
+The [authored probe](../../crates/pinch64-desktop/tests/support/probe.rs)
+starts the selected motor and polls all four controllers. On the selected
+port, pressing N64 A + Start together with no other buttons stops the motor
+until reboot. The no-argument probe (`target/still.z64`) never starts it.
 Passing it as `--rumble-image` is a negative control: the four vibration checks
 must fail.
 
@@ -132,7 +133,7 @@ observations before each step. It imports the control client from
 ```bash
 python3 -I tools/virtual-gamepad/vpad.py ports \
     --desktop target/release/pinch64-desktop \
-    --image target/tmp/desktop-cartridge-rumble/rumble.z64
+    --image target/rumble1.z64
 ```
 
 The image above starts the motor on controller 1. To check another
@@ -140,11 +141,11 @@ port, generate the matching probes and select the same port for the guest
 and the adapter. Keep separate reports for each run.
 
 ```bash
-cargo test --locked -p pinch64-desktop --test control secondary_rumble_requests_reach_only_the_addressed_virtual_pad
 for port in 2 3 4; do
+    target/release/examples/four-port-probe --rumble-port "$port" > "target/rumble$port.z64" || exit 1
     python3 -I tools/virtual-gamepad/vpad.py ports \
         --desktop target/release/pinch64-desktop --rumble-port "$port" \
-        --image "target/tmp/desktop-control-port-rumble/rumble$port.z64" \
+        --image "target/rumble$port.z64" \
         --out "target/virtual-gamepad/port-$port" || exit 1
 done
 ```

@@ -1199,7 +1199,6 @@ fn secondary_rumble_requests_reach_only_the_addressed_virtual_pad() {
     let dir = out_dir("desktop-control-port-rumble");
     for rumble_port in 2..=4 {
         let channel = rumble_port - 1;
-        // Desktop::launch leaves the generated cartridge for vpad.py ports.
         let desktop = Desktop::launch(
             &dir,
             &format!("rumble{rumble_port}"),
@@ -1232,6 +1231,18 @@ fn secondary_rumble_requests_reach_only_the_addressed_virtual_pad() {
                     "Rumble Pak in port {rumble_port}: {field}"
                 );
             }
+        }
+        // A + Start on a sibling must not stop this motor. Stop through
+        // the guest on the selected port while every pad stays connected.
+        client.ok(json!({"op":"set", "pads":{"p1":{"buttons":["south", "start"]}}}));
+        assert_eq!(client.step(2)["fields"][1]["rumble"][channel]["on"], true);
+        let pad = format!("p{rumble_port}");
+        client.ok(json!({"op":"set", "pads":{(pad):{"buttons":["south", "start"]}}}));
+        let stopped = client.step(2);
+        let motors = stopped["fields"][1]["rumble"].as_array().unwrap();
+        assert_eq!(motors.len(), 4);
+        for motor in motors {
+            assert_eq!(motor["on"], false, "{stopped}");
         }
         let log = desktop.quit(&mut client);
         assert_eq!(log.matches("cannot vibrate").count(), 1, "{log}");
