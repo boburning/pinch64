@@ -587,15 +587,17 @@ fn save_screenshot(path: &Path, shot: &sdl3::surface::SurfaceRef) -> Result<(), 
 fn encode_bmp(shot: &sdl3::surface::SurfaceRef) -> Result<Vec<u8>, String> {
     use std::io::Seek;
 
-    // SDL rewinds to fill the header, then returns to the end. Even
-    // padded rows fit in four bytes per pixel. Allow a file header,
-    // a V5 DIB header and a full 256-entry palette. BMP sizes are u32.
-    let capacity = shot
+    // SDL multiplies pitch by height as a signed int. Bound both the
+    // source pitch and any conversion to padded 24-bit or 32-bit rows.
+    let size = shot
         .width()
-        .checked_mul(shot.height())
-        .and_then(|pixels| pixels.checked_mul(4))
-        .and_then(|size| size.checked_add(14 + 124 + 256 * 4))
-        .ok_or("screenshot too large for BMP")? as usize;
+        .checked_mul(4)
+        .and_then(|row| row.max(shot.pitch()).checked_mul(shot.height()))
+        .filter(|&size| size <= i32::MAX as u32)
+        .ok_or("screenshot too large for BMP")?;
+    // Allow a file header, a V5 DIB header and a full 256-entry palette.
+    // SDL rewinds to fill the header, then returns to the end.
+    let capacity = size as usize + 14 + 124 + 256 * 4;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(capacity)

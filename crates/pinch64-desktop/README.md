@@ -65,7 +65,10 @@ recording; a run that ends otherwise, or runs no field, says it took none. Use
 
 Both final and control screenshots encode the BMP in memory (about four
 bytes per window pixel), then sync a sibling file before replacing the
-destination. A failure before replacement leaves the old capture intact.
+destination. This requires write access to the containing directory.
+An existing symlink to a file updates its target. New files on Unix
+use mode 0600 subject to the umask. A failure before replacement
+leaves the old capture intact.
 Other hard links keep the old image. On Unix a directory sync error means
 the new capture is visible but its durability is uncertain.
 
