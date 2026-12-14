@@ -1216,7 +1216,7 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
         assert_eq!(machine.state_digest(), reference.state_digest());
 
         let mut mismatched = copy(&machine);
-        mismatched.device_deadline = mismatched.next_device_deadline();
+        mismatched.device_deadlines = mismatched.next_device_deadlines();
         mismatched.cpu.gpr[6] = cached_address(0x3020).0;
         let before = mismatched.state_digest();
         assert_eq!(
@@ -1252,7 +1252,7 @@ fn native_cache_line_walk_bounds_discard_and_stops_before_writeback() {
             for (end, retired) in [(0x3040, 4), (0x3060, 12)] {
                 let mut discard = copy(&machine);
                 discard.cpu.gpr[3] = cached_address(end).0;
-                discard.device_deadline = discard.next_device_deadline();
+                discard.device_deadlines = discard.next_device_deadlines();
                 let mut expected = copy(&reference);
                 expected.cpu.gpr[3] = cached_address(end).0;
                 assert_eq!(
@@ -2680,7 +2680,7 @@ fn native_slot_store_uses_the_actual_data_successor_on_both_exits() {
         (0x8da0_0004, 12, 14, 0), // t5 points to an uncached alias
     ] {
         let mut machine = copy(&warm);
-        machine.device_deadline = machine.next_device_deadline();
+        machine.device_deadlines = machine.next_device_deadlines();
         machine.cpu.gpr[9] = 3;
         machine.cpu.gpr[13] = 0xffff_ffff_a000_2000;
         replace_loop_line(
@@ -2764,7 +2764,7 @@ fn native_slot_load_tracks_the_live_successor_on_both_exits() {
         let mut machine = copy(&warm);
         // Restore discards the host deadline. Recompute it before
         // exercising a generated entry without a warm-up retirement.
-        machine.device_deadline = machine.next_device_deadline();
+        machine.device_deadlines = machine.next_device_deadlines();
         machine.cpu.gpr[9] = 3;
         let line = [
             dependent,

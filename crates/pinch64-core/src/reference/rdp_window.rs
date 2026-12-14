@@ -51,7 +51,7 @@ impl Machine {
             return RdpDrawProgress::default();
         };
         let line = vi.next_line_tick();
-        self.device_deadline = self.next_device_deadline();
+        self.device_deadlines = self.next_device_deadlines();
         self.idle_hint = false;
         let mut window = DrawWindow {
             targets,
@@ -69,7 +69,7 @@ impl Machine {
                 break;
             };
             if retired + 1 >= instruction_budget
-                || next_tick.ticks() >= line.min(self.device_deadline)
+                || next_tick.ticks() >= line.min(self.device_deadlines.next)
             {
                 break;
             }
@@ -77,7 +77,7 @@ impl Machine {
             {
                 let limit = (WINDOW_TICKS - elapsed).min(instruction_budget - retired - 1);
                 let (projected, issued, fault) =
-                    self.project_draw_idle(limit, line.min(self.device_deadline));
+                    self.project_draw_idle(limit, line.min(self.device_deadlines.next));
                 if projected != 0 {
                     elapsed += projected;
                     retired += issued;

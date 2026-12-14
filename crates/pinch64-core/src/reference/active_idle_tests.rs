@@ -148,7 +148,7 @@ fn cached_flag_wait_reads_the_resident_signed_word_and_stops_before_stall() {
 #[test]
 fn cached_flag_wait_leaves_a_changed_load_and_annulled_slot_for_the_cpu() {
     let mut machine = flag_wait(0x5040_ffff, 0, &[IDLE_BRANCH, 0]);
-    machine.device_deadline = machine.next_device_deadline();
+    machine.device_deadlines = machine.next_device_deadlines();
     let data = VirtualAddress(0xffff_ffff_8000_2000);
     // A handler wrote the flag through the cached alias.
     machine.write_word(data, 1).unwrap();
@@ -232,7 +232,7 @@ fn cached_idle_pair_is_admitted_up_to_the_next_count_match() {
     let cop0 = candidate.cop0.as_mut().unwrap();
     cop0.status = 0x8001; // IE and IM7.
     cop0.compare = (start / 2 + 4) as u32;
-    candidate.device_deadline = candidate.next_device_deadline();
+    candidate.device_deadlines = candidate.next_device_deadlines();
     let [mut control, _] = variants(&candidate.snapshot());
 
     assert_eq!(candidate.retire_active_rsp_idle(&request(20), 0), (7, None));
@@ -397,7 +397,7 @@ fn active_idle_declines_a_real_delay_slot_effect() {
     let mut machine = setup(0x2442_0001, &[IDLE_BRANCH, 0]); // addiu v0, v0, 1
     start_rsp(&mut machine, 0);
     let [mut control, mut candidate] = variants(&machine.snapshot());
-    candidate.device_deadline = candidate.next_device_deadline();
+    candidate.device_deadlines = candidate.next_device_deadlines();
     assert_eq!(candidate.retire_active_rsp_idle(&request(20), 0), (0, None));
     assert_eq!(
         run_unbatched(&mut control, request(20)),
@@ -425,7 +425,7 @@ fn local_rsp_prefix_preserves_all_clock_phases_and_interlock() {
 
         for (ticks, expected_store) in [(store_at - 1, 0), (store_at, 14)] {
             let [mut control, mut candidate] = variants(&machine.snapshot());
-            candidate.device_deadline = candidate.next_device_deadline();
+            candidate.device_deadlines = candidate.next_device_deadlines();
             let idle = IdleLoop::nop(BRANCH);
             assert_eq!(
                 candidate.project_idle_rsp_clocks(ticks, 0, idle),
@@ -453,7 +453,7 @@ fn local_rsp_prefix_preserves_all_clock_phases_and_interlock() {
         }
 
         let [mut control, mut candidate] = variants(&machine.snapshot());
-        candidate.device_deadline = candidate.next_device_deadline();
+        candidate.device_deadlines = candidate.next_device_deadlines();
         assert_eq!(
             candidate.retire_active_rsp_idle(&request(break_at + 8), 0),
             (break_at, None)
@@ -477,7 +477,7 @@ fn local_rsp_prefix_stops_for_count_and_restores_the_pending_branch_slot() {
     cop0.compare = 19; // At CPU tick 38.
     start_rsp(&mut machine, 0);
     let [mut control, mut candidate] = variants(&machine.snapshot());
-    candidate.device_deadline = candidate.next_device_deadline();
+    candidate.device_deadlines = candidate.next_device_deadlines();
     assert_eq!(candidate.retire_active_rsp_idle(&request(50), 0), (7, None));
     assert_eq!(run_unbatched(&mut control, request(7)).retired, 7);
     assert_eq!(candidate.cpu.time.ticks(), 37);
@@ -539,7 +539,7 @@ fn local_rsp_prefix_leaves_the_dma_shuttle_on_its_own_tick() {
     ] {
         let [mut control, mut candidate] = variants(&machine.snapshot());
         let request = request(pclocks);
-        candidate.device_deadline = candidate.next_device_deadline();
+        candidate.device_deadlines = candidate.next_device_deadlines();
         assert_eq!(
             candidate.retire_active_rsp_idle(&request, 0),
             (pclocks, None)
@@ -617,7 +617,7 @@ fn local_rsp_prefix_carries_a_faulting_tick_through_ordinary_retry() {
     start_rsp(&mut machine, 0);
 
     let [mut control, mut candidate] = variants(&machine.snapshot());
-    candidate.device_deadline = candidate.next_device_deadline();
+    candidate.device_deadlines = candidate.next_device_deadlines();
     let fault = ExecutionExit::RspUnsupportedInstruction {
         pc: 20,
         word: UNKNOWN,

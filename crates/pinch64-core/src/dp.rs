@@ -1380,7 +1380,7 @@ impl crate::Machine {
             rsp,
             DpcBus {
                 dp: self.dp.as_mut(),
-                device_deadline: &mut self.device_deadline,
+                device_deadlines: &mut self.device_deadlines,
                 ram: &self.ram,
                 ri: self.ri.as_ref(),
                 time: self.cpu.time,
@@ -1507,7 +1507,7 @@ impl DeviceDma<'_> {
 /// The machine-owned DPC as the RSP reaches it, with RDRAM for command fetches.
 pub(crate) struct DpcBus<'a> {
     dp: Option<&'a mut Dpc>,
-    device_deadline: &'a mut u64,
+    device_deadlines: &'a mut crate::machine::DeviceDeadlines,
     ram: &'a [u8],
     ri: Option<&'a crate::ri::RdramInterface>,
     time: GuestTime,
@@ -1555,7 +1555,10 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
             deferral.as_ref(),
         );
         if accepted && let Some(due) = dp.next_due() {
-            *self.device_deadline = (*self.device_deadline).min(due);
+            // A texture completion can follow the next VI read but
+            // precede the end of an otherwise skippable interval.
+            self.device_deadlines.next = self.device_deadlines.next.min(due);
+            self.device_deadlines.idle = self.device_deadlines.idle.min(due);
         }
         accepted
     }

@@ -105,7 +105,8 @@ impl Machine {
         // The store touches RAM. Even VI reads that cannot interrupt
         // the CPU can change page timing and must run in order.
         let limit = self
-            .device_deadline
+            .device_deadlines
+            .next
             .min(cop0.next_timer_tick(now))
             .min(request.event_at.map_or(u64::MAX, |at| at.ticks()));
         let room = limit.saturating_sub(now.ticks() + 1);
