@@ -6,7 +6,24 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "native-rsp")]
+mod blocks;
 mod local_vector_runs;
+
+#[cfg(feature = "native-rsp")]
+pub(crate) use blocks::Blocks;
+
+/// Without `native-rsp`, local windows always interpret.
+#[cfg(not(feature = "native-rsp"))]
+#[derive(Default)]
+pub(crate) struct Blocks;
+
+#[cfg(all(test, not(feature = "native-rsp")))]
+impl Blocks {
+    pub(crate) fn interpreter() -> Self {
+        Self
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RspExit {
@@ -461,8 +478,9 @@ impl Rsp {
         &mut self,
         now: GuestTime,
         limit: u64,
+        blocks: &mut Blocks,
     ) -> (u64, Option<ExecutionExit>) {
-        self.run_local_clocks_mode::<true>(now, limit)
+        self.run_local_clocks_mode::<true>(now, limit, blocks)
     }
 
     // Tests also instantiate the ordinary single-issue path.
@@ -470,6 +488,7 @@ impl Rsp {
         &mut self,
         now: GuestTime,
         limit: u64,
+        #[cfg_attr(not(feature = "native-rsp"), allow(unused_variables))] blocks: &mut Blocks,
     ) -> (u64, Option<ExecutionExit>) {
         debug_assert!(self.local_clock_ready());
         let first_phase = (now.ticks() % 3 + 1) % 3;
@@ -477,6 +496,14 @@ impl Rsp {
         let mut step = if first_phase == 0 { 2 } else { 1 };
         while next <= limit {
             let mut word = self.memory.instruction(self.pc);
+            #[cfg(feature = "native-rsp")]
+            if blocks::may_start(word) && self.resume_pc.is_none() && !self.taken_slot {
+                let available = clocks_until(limit, next, step);
+                if let Some(clocks) = self.try_block(blocks, available) {
+                    advance_clocks(&mut next, &mut step, clocks);
+                    continue;
+                }
+            }
             if BATCH_VECTORS
                 && local_vector_runs::vector_compute(word)
                 && limit - next >= 3
@@ -856,5 +883,22 @@ impl Rsp {
             hash.update(b"SPCK\0");
             hash.update([u8::from(tick_pending)]);
         }
+    }
+}
+
+/// RSP clocks due at CPU ticks `next`, `next + step`, `next + 3`, ... up to
+/// `limit`. The following clock is 1 or 2 CPU ticks away. After each pair
+/// the same phase repeats 3 CPU ticks later.
+fn clocks_until(limit: u64, next: u64, step: u64) -> u64 {
+    let remaining = limit - next;
+    2 * (remaining / 3) + 1 + u64::from(remaining % 3 >= step)
+}
+
+/// Move `next` and `step` past `clocks` RSP clocks.
+fn advance_clocks(next: &mut u64, step: &mut u64, clocks: u64) {
+    *next += 3 * (clocks / 2);
+    if !clocks.is_multiple_of(2) {
+        *next += *step;
+        *step = 3 - *step;
     }
 }

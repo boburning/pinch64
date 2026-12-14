@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Compiled blocks against the interpreter on generated scalar microcode:
+//! the full hashed RSP state and each window's result must match.
+
+use super::{Blocks, MAX_ENTRIES};
+use crate::rsp::{NoLocalDpc, Rsp};
+use crate::{GuestTime, PhysicalAddress};
+use sha2::{Digest, Sha256};
+
+const VMUDH: u32 = 0x4a02_08c7; // vmudh v3, v1, v2
+const MTC0_SEMAPHORE: u32 = 0x4080_3800;
+const BREAK: u32 = 0x0000_000d;
+const UNKNOWN: u32 = 0xfc00_0000;
+const PROGRAM_WORDS: u32 = 48;
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        // SplitMix64.
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
+    }
+
+    fn pick<T: Copy>(&mut self, values: &[T]) -> T {
+        values[self.below(values.len() as u64) as usize]
+    }
+
+    /// Mostly a few registers, so results feed loads, stores and branches.
+    fn register(&mut self) -> u32 {
+        if self.below(8) == 0 {
+            self.below(32) as u32
+        } else {
+            self.pick(&[0, 1, 2, 3, 4, 5, 31])
+        }
+    }
+}
+
+fn r_type(rs: u32, rt: u32, rd: u32, shift: u32, function: u32) -> u32 {
+    rs << 21 | rt << 16 | rd << 11 | shift << 6 | function
+}
+
+fn i_type(opcode: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
+    opcode << 26 | rs << 21 | rt << 16 | (immediate & 0xffff)
+}
+
+fn word(random: &mut Random, index: u32) -> u32 {
+    let (rs, rt, rd) = (random.register(), random.register(), random.register());
+    let small_offset = (random.below(17) as i32 - 8) as u32;
+    match random.below(40) {
+        0..=9 => {
+            let function = random.pick(&[
+                0x00, 0x02, 0x03, 0x04, 0x06, 0x07, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+                0x2a, 0x2b,
+            ]);
+            let shifts_by_immediate = matches!(function, 0x00 | 0x02 | 0x03);
+            // Rarely set a field the interpreter refuses.
+            let invalid = random.below(30) == 0;
+            let shift = if shifts_by_immediate || invalid {
+                random.below(32) as u32
+            } else {
+                0
+            };
+            let rs = if shifts_by_immediate && !invalid {
+                0
+            } else {
+                rs
+            };
+            r_type(rs, rt, rd, shift, function)
+        }
+        10..=17 => {
+            let opcode = random.pick(&[8, 9, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]);
+            let rs = if opcode == 0x0f && random.below(10) != 0 {
+                0
+            } else {
+                rs
+            };
+            i_type(opcode, rs, rt, random.next() as u32)
+        }
+        18..=26 => {
+            let opcode = random.pick(&[0x20, 0x21, 0x23, 0x24, 0x25, 0x27, 0x28, 0x29, 0x2b, 0x22]);
+            let offset = if random.below(2) == 0 {
+                random.next() as u32
+            } else {
+                random.below(16) as u32
+            };
+            i_type(opcode, random.pick(&[0, 1, 2, 6, 7]), rt, offset)
+        }
+        27..=31 => {
+            let (opcode, rt) = random.pick(&[
+                (1, 0),
+                (1, 1),
+                (1, 16),
+                (1, 17),
+                (4, rt),
+                (5, rt),
+                (6, 0),
+                (7, 0),
+                (6, 3),
+                (1, 5),
+            ]);
+            i_type(opcode, rs, rt, small_offset)
+        }
+        32 | 33 => {
+            let target = (index as i64 + random.below(17) as i64 - 8).rem_euclid(1024) as u32;
+            (2 + random.below(2) as u32) << 26 | target
+        }
+        34 => {
+            // JR, JALR, or one with nonzero reserved bits.
+            let function = 8 + random.below(2) as u32;
+            let rd = if function == 9 { rd } else { 0 };
+            let reserved = if random.below(10) == 0 { 1 << 6 } else { 0 };
+            r_type(random.pick(&[6, 7, 31]), 0, rd, 0, function) | reserved
+        }
+        35 | 36 => VMUDH,
+        37 => MTC0_SEMAPHORE,
+        38 => {
+            if random.below(4) == 0 {
+                BREAK
+            } else {
+                UNKNOWN
+            }
+        }
+        _ => 0, // NOP
+    }
+}
+
+fn digest(rsp: &Rsp) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    rsp.hash_state(&mut hash);
+    hash.finalize().into()
+}
+
+fn program(random: &mut Random) -> Rsp {
+    let mut rsp = Rsp::default();
+    for index in 0..PROGRAM_WORDS {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index);
+        assert!(rsp.write_local_word(address, word(random, index)));
+    }
+    for index in 0..1024 {
+        if random.below(4) == 0 {
+            let address = PhysicalAddress(0x0400_0000 + 4 * index);
+            assert!(rsp.write_local_word(address, random.next() as u32));
+        }
+    }
+    for register in &mut rsp.registers[1..] {
+        *register = random.next() as u32;
+    }
+    // Jump registers point into the program; bases sit near the DMEM wrap.
+    rsp.registers[6] = 4 * random.below(u64::from(PROGRAM_WORDS)) as u32;
+    rsp.registers[7] = 0xff8 + random.below(16) as u32;
+    rsp.registers[31] = 4 * random.below(u64::from(PROGRAM_WORDS)) as u32;
+    rsp.vector.write_scalar(1, 0, 7);
+    rsp.vector.write_scalar(2, 0, (-3_i32) as u32);
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    rsp
+}
+
+/// Run one program through local windows of random phase and length on
+/// both paths, stepping the ordinary tick at each stop.
+fn compare(seed: u64, blocks: &mut Blocks) {
+    let mut random = Random(seed);
+    let mut raw = program(&mut random);
+    let mut candidate = raw.clone();
+    let mut now = random.below(3) + 30;
+    for window in 0..40 {
+        if random.below(12) == 0 {
+            // A CPU or DMA write replaces a word between windows.
+            let index = random.below(u64::from(PROGRAM_WORDS)) as u32;
+            let replacement = word(&mut random, index);
+            for rsp in [&mut raw, &mut candidate] {
+                let address = PhysicalAddress(0x0400_1000 + 4 * index);
+                assert!(rsp.write_local_word(address, replacement));
+            }
+        }
+        if !raw.local_clock_ready() {
+            break;
+        }
+        // Mostly short windows that cut blocks; sometimes long ones that
+        // fit the longest blocks.
+        let limit = if random.below(8) == 0 {
+            random.below(240)
+        } else {
+            random.below(60)
+        };
+        let time = GuestTime::from_ticks(now);
+        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::interpreter());
+        let result = candidate.run_local_clocks(time, limit, blocks);
+        assert_eq!(result, expected, "seed {seed}, window {window}");
+        assert_eq!(
+            digest(&candidate),
+            digest(&raw),
+            "seed {seed}, window {window}"
+        );
+        now += expected.0;
+        if expected.0 < limit || expected.1.is_some() {
+            // The ordinary tick issues the stop word, retries a refusal, or
+            // runs the CPU-clocked interlock path.
+            let expected = raw.cpu_clock_tick(&mut NoLocalDpc);
+            assert_eq!(candidate.cpu_clock_tick(&mut NoLocalDpc), expected);
+            assert_eq!(digest(&candidate), digest(&raw), "seed {seed}");
+            now += 1;
+        }
+    }
+}
+
+fn enabled() -> Blocks {
+    let mut blocks = Blocks::default();
+    blocks.set_enabled(true);
+    blocks
+}
+
+#[test]
+fn compiled_blocks_match_the_interpreter_on_generated_scalar_microcode() {
+    // One cache for every program, so blocks at the same PC and pipeline
+    // must also be told apart by their IMEM words.
+    let mut blocks = enabled();
+    for seed in 0..300 {
+        compare(seed, &mut blocks);
+    }
+    let stats = blocks.stats();
+    assert!(stats.compiled > 100, "{stats:?}");
+    assert!(stats.runs > 1000, "{stats:?}");
+}
+
+/// A longer run, e.g. `PINCH64_RSP_BLOCK_SEEDS=100000`.
+#[test]
+#[ignore = "long differential run"]
+fn compiled_blocks_match_the_interpreter_on_many_seeds() {
+    let seeds = std::env::var("PINCH64_RSP_BLOCK_SEEDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(20_000);
+    let mut blocks = enabled();
+    for seed in 0..seeds {
+        compare(seed, &mut blocks);
+    }
+    eprintln!("{:?}", blocks.stats());
+}
+
+#[test]
+fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
+    let words = [
+        0x8c01_0000, // lw r1, 0(r0)
+        0x0021_1021, // addu r2, r1, r1: two clocks wait for the load
+        0x1042_0003, // beq r2, r2, to the target
+        0x2403_0005, // addiu r3, r0, 5 (taken slot, then an idle clock)
+        0x2404_0006, // skipped
+        0x2404_0007, // skipped
+        0x2405_0008, // target
+        BREAK,
+    ];
+    let mut raw = Rsp::default();
+    for (index, word) in words.into_iter().enumerate() {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(raw.write_local_word(address, word));
+    }
+    assert!(raw.write_local_word(PhysicalAddress(0x0400_0000), 0x0102_0304));
+    raw.enable_cpu_clock();
+    assert!(raw.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut candidate = raw.clone();
+    let mut blocks = enabled();
+    let time = GuestTime::from_ticks(30);
+    // The block takes six clocks (four issues, two interlock clocks), due at
+    // ticks 32, 33, 35, 36, 38 and 39. A window through 38 is too short.
+    for limit in [8, 9] {
+        let mut raw = raw.clone();
+        let mut candidate = candidate.clone();
+        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::interpreter());
+        assert_eq!(
+            candidate.run_local_clocks(time, limit, &mut blocks),
+            expected
+        );
+        assert_eq!(digest(&candidate), digest(&raw));
+    }
+    assert_eq!(blocks.stats().runs, 1);
+    let expected = raw.run_local_clocks_mode::<false>(time, 20, &mut Blocks::interpreter());
+    assert_eq!(candidate.run_local_clocks(time, 20, &mut blocks), expected);
+    assert_eq!(digest(&candidate), digest(&raw));
+    assert_eq!(candidate.pc, 28);
+    assert_eq!(
+        candidate.registers[1..6],
+        [0x0102_0304, 0x0204_0608, 5, 0, 8]
+    );
+    assert_eq!(blocks.stats().runs, 2);
+    assert_eq!(blocks.stats().clocks, 12);
+}
+
+#[test]
+fn the_cache_discards_every_block_at_its_bound() {
+    let mut blocks = enabled();
+    let mut random = Random(7);
+    let mut rsp = program(&mut random);
+    for index in 0..PROGRAM_WORDS {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index);
+        assert!(rsp.write_local_word(address, 0)); // NOP
+    }
+    let mut builds = 0;
+    while blocks.stats().flushes == 0 {
+        // A different stop word at PC 4 each time makes a new entry at PC 0.
+        builds += 1;
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), UNKNOWN | builds));
+        rsp.pc = 0;
+        assert_eq!(rsp.try_block(&mut blocks, 2), None);
+    }
+    assert_eq!(builds as usize, MAX_ENTRIES + 1);
+    assert_eq!(blocks.count, 1);
+}
+
+#[test]
+fn entry_pipelines_share_code_compiled_on_first_fit() {
+    let mut rsp = Rsp::default();
+    for (index, word) in [0x0021_1021, 0x2403_0005, 0x2404_0006, BREAK]
+        .into_iter()
+        .enumerate()
+    {
+        let address = PhysicalAddress(0x0400_1004 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    // After the load at PC 0, the addu at PC 4 waits two clocks for r1.
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x8c01_0000));
+    let mut idle = rsp.clone();
+    idle.pc = 4;
+    let mut waiting = rsp.clone();
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+    assert_eq!(waiting.pc, 4);
+    assert_ne!(waiting.pipeline, idle.pipeline);
+
+    let mut blocks = enabled();
+    // Too short a window builds the entry without compiling it.
+    assert_eq!(idle.try_block(&mut blocks, 2), None);
+    assert_eq!(blocks.stats().compiled, 0);
+    let idle_clocks = idle.try_block(&mut blocks, 100).expect("fits");
+    let waiting_clocks = waiting.try_block(&mut blocks, 100).expect("fits");
+    assert_eq!((idle_clocks, waiting_clocks), (3, 5));
+    let stats = blocks.stats();
+    assert_eq!((stats.builds, stats.compiled, stats.runs), (2, 1, 2));
+}

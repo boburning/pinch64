@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Compiled RSP blocks for local clock windows (feature `native-rsp`).
+//!
+//! A block starts at a PC with no pending delay slot and runs straight-line
+//! scalar words, optionally ending with a branch or jump and its delay
+//! slot. It stops before any word the compiler does not cover, so that word
+//! runs in the interpreter. The block keeps the IMEM words it was built
+//! from and runs only while IMEM still holds them, so microcode swaps keep
+//! each program's blocks.
+//!
+//! Timing is exact and static: the block runs the scalar [`Pipeline`] over
+//! its words from the entry pipeline, so it knows how many RSP clocks it
+//! takes and the exit pipeline for each branch outcome. A block runs only
+//! when all its clocks fit in the local window. Its effects reach only the
+//! RSP's registers and DMEM, which nothing else observes inside the window.
+
+use super::Rsp;
+use crate::rsp_pipeline::Pipeline;
+use pinch64_native::rsp::{Alu, CompiledBlock, Condition, Operand, Operation, Width};
+use std::rc::Rc;
+
+/// Words a block may hold before it ends at the next word. A branch or
+/// jump found at this bound still takes its delay slot along.
+const MAX_WORDS: usize = 48;
+/// Shorter runs stay in the interpreter, where a call would cost more.
+/// Every block takes at least this many clocks.
+const MIN_WORDS: usize = 2;
+/// Before each build, discard every entry and all code once entries plus
+/// compiled code reach this many, to bound host memory.
+const MAX_ENTRIES: usize = 4096;
+
+/// Host counters, not guest state.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Stats {
+    /// Block runs.
+    pub(crate) runs: u64,
+    /// RSP clocks those runs covered.
+    pub(crate) clocks: u64,
+    /// Entries built, including those that only record a refusal.
+    pub(crate) builds: u64,
+    /// Code compiled. Pipeline variants of a block share its code.
+    pub(crate) compiled: u64,
+    /// Times the cache was discarded at its size bound.
+    pub(crate) flushes: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Exit {
+    /// Continue at the next word.
+    Sequential,
+    /// A conditional branch to this PC.
+    Branch(u16),
+    /// An unconditional jump to this PC.
+    Jump(u16),
+    /// A jump to the recorded register value.
+    Register,
+}
+
+/// A block's timing from one entry pipeline. Code is compiled the first
+/// time the block fits in a window.
+struct Timed {
+    /// Leading entry words the code covers.
+    covered: usize,
+    /// RSP clocks from entry through the last issue, the same on both paths.
+    clocks: u64,
+    exit: Exit,
+    /// The next sequential PC: after the delay slot, or after the last word.
+    sequential_pc: u16,
+    /// Exit pipelines when the branch is not taken and when it is.
+    pipelines: [Pipeline; 2],
+    code: Option<Rc<CompiledBlock>>,
+}
+
+struct Entry {
+    pipeline: Pipeline,
+    /// The covered words, then any words that stopped the block.
+    words: Box<[u32]>,
+    /// `None` records that no block is worth running here.
+    block: Option<Timed>,
+}
+
+/// Code for the covered words at one PC, shared by every entry pipeline.
+struct Code {
+    words: Box<[u32]>,
+    code: Rc<CompiledBlock>,
+}
+
+/// Entries and code by entry PC.
+pub(crate) struct Blocks {
+    enabled: bool,
+    entries: Vec<Vec<Entry>>,
+    code: Vec<Vec<Code>>,
+    count: usize,
+    stats: Stats,
+}
+
+impl Default for Blocks {
+    /// Disabled, except in unit tests: with the feature, every machine test
+    /// that clocks a local window also runs blocks.
+    fn default() -> Self {
+        Self {
+            enabled: cfg!(test),
+            entries: Vec::new(),
+            code: Vec::new(),
+            count: 0,
+            stats: Stats::default(),
+        }
+    }
+}
+
+impl Blocks {
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled == enabled {
+            return;
+        }
+        self.enabled = enabled;
+        if !enabled {
+            self.clear();
+        }
+    }
+
+    /// No blocks: the single-issue interpreter, as a test reference.
+    #[cfg(test)]
+    pub(crate) fn interpreter() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> Stats {
+        self.stats
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.code.clear();
+        self.count = 0;
+    }
+
+    fn reserve(&mut self) {
+        if self.count >= MAX_ENTRIES {
+            self.clear();
+            self.stats.flushes += 1;
+        }
+        if self.entries.is_empty() {
+            let slots = usize::from(Rsp::PC_MASK >> 2) + 1;
+            self.entries.resize_with(slots, Vec::new);
+            self.code.resize_with(slots, Vec::new);
+        }
+        self.count += 1;
+    }
+
+    /// The shared code for `words` at PC slot `index`, compiled on first use.
+    fn code(&mut self, index: usize, pc: u16, words: &[u32]) -> Option<Rc<CompiledBlock>> {
+        if let Some(code) = self.code[index].iter().find(|code| *code.words == *words) {
+            return Some(Rc::clone(&code.code));
+        }
+        let mut operations = Vec::new();
+        let mut word_pc = pc;
+        for &word in words {
+            let control = decode(word, word_pc, &mut operations);
+            debug_assert!(!matches!(control, Word::Stop));
+            word_pc = sequential(word_pc);
+        }
+        let code = Rc::new(CompiledBlock::compile(&operations).ok()?);
+        self.stats.compiled += 1;
+        self.count += 1;
+        self.code[index].push(Code {
+            words: words.into(),
+            code: Rc::clone(&code),
+        });
+        Some(code)
+    }
+}
+
+/// How one IMEM word enters a block.
+enum Word {
+    Plain,
+    /// A branch or jump; its delay slot follows.
+    Control(Exit),
+    /// Not compiled. The block ends before it.
+    Stop,
+}
+
+fn sequential(pc: u16) -> u16 {
+    pc.wrapping_add(4) & Rsp::PC_MASK
+}
+
+/// Append the operations for `word` at `pc` and classify it. Mirrors
+/// [`Rsp::step`] for every covered encoding; anything else stops.
+fn decode(word: u32, pc: u16, operations: &mut Vec<Operation>) -> Word {
+    let opcode = word >> 26;
+    let rs = ((word >> 21) & 31) as u8;
+    let rt = ((word >> 16) & 31) as u8;
+    let rd = ((word >> 11) & 31) as u8;
+    let shift = (word >> 6) & 31;
+    let immediate = u32::from(word as u16);
+    let offset = word as i16;
+    let slot_pc = sequential(pc);
+    let link_pc = u32::from(sequential(slot_pc));
+    let alu = |output, alu, left, right| Operation::Alu {
+        output,
+        alu,
+        left,
+        right,
+    };
+    let register = Operand::Register;
+    let immediate_operand = Operand::Immediate;
+    let link = |output| alu(output, Alu::Or, register(0), immediate_operand(link_pc));
+    let load = |width, signed| Operation::Load {
+        output: rt,
+        base: rs,
+        offset,
+        width,
+        signed,
+    };
+    let store = |width| Operation::Store {
+        source: rt,
+        base: rs,
+        offset,
+        width,
+    };
+    let operation = match opcode {
+        0 => {
+            let rs_is_zero = rs == 0;
+            let function = word & 63;
+            match function {
+                0x08 if word & 0x001f_ffc0 == 0 => {
+                    operations.push(Operation::Target { register: rs });
+                    return Word::Control(Exit::Register);
+                }
+                0x09 if word & 0x001f_07c0 == 0 => {
+                    // The target reads RS before the link can overwrite it.
+                    operations.extend([Operation::Target { register: rs }, link(rd)]);
+                    return Word::Control(Exit::Register);
+                }
+                0x00 | 0x02 | 0x03 if rs_is_zero => {
+                    let operation = match function {
+                        0x00 => Alu::ShiftLeft,
+                        0x02 => Alu::ShiftRightLogical,
+                        _ => Alu::ShiftRightArithmetic,
+                    };
+                    alu(rd, operation, register(rt), immediate_operand(shift))
+                }
+                0x04 | 0x06 | 0x07 if shift == 0 => {
+                    let operation = match function {
+                        0x04 => Alu::ShiftLeft,
+                        0x06 => Alu::ShiftRightLogical,
+                        _ => Alu::ShiftRightArithmetic,
+                    };
+                    alu(rd, operation, register(rt), register(rs))
+                }
+                0x20..=0x27 | 0x2a | 0x2b if shift == 0 => {
+                    let operation = match function {
+                        0x20 | 0x21 => Alu::Add,
+                        0x22 | 0x23 => Alu::Subtract,
+                        0x24 => Alu::And,
+                        0x25 => Alu::Or,
+                        0x26 => Alu::Xor,
+                        0x27 => Alu::Nor,
+                        0x2a => Alu::SignedLessThan,
+                        _ => Alu::UnsignedLessThan,
+                    };
+                    alu(rd, operation, register(rs), register(rt))
+                }
+                _ => return Word::Stop,
+            }
+        }
+        2 | 3 => {
+            if opcode == 3 {
+                operations.push(link(31));
+            }
+            return Word::Control(Exit::Jump((word << 2) as u16 & Rsp::PC_MASK));
+        }
+        1 | 4..=7 => {
+            let condition = match (opcode, rt) {
+                (1, 0 | 16) => Condition::LessThanZero,
+                (1, 1 | 17) => Condition::GreaterEqualZero,
+                (4, _) => Condition::Equal,
+                (5, _) => Condition::NotEqual,
+                (6, 0) => Condition::LessEqualZero,
+                (7, 0) => Condition::GreaterThanZero,
+                _ => return Word::Stop,
+            };
+            // The decision reads its registers before the link.
+            operations.push(Operation::Decide {
+                condition,
+                left: rs,
+                right: if opcode >= 4 { rt } else { 0 },
+            });
+            if opcode == 1 && rt >= 16 {
+                operations.push(link(31));
+            }
+            let target = slot_pc.wrapping_add((i32::from(offset) * 4) as u16) & Rsp::PC_MASK;
+            return Word::Control(Exit::Branch(target));
+        }
+        8 | 9 => alu(
+            rt,
+            Alu::Add,
+            register(rs),
+            immediate_operand(offset as i32 as u32),
+        ),
+        0x0a => alu(
+            rt,
+            Alu::SignedLessThan,
+            register(rs),
+            immediate_operand(offset as i32 as u32),
+        ),
+        0x0b => alu(
+            rt,
+            Alu::UnsignedLessThan,
+            register(rs),
+            immediate_operand(offset as i32 as u32),
+        ),
+        0x0c => alu(rt, Alu::And, register(rs), immediate_operand(immediate)),
+        0x0d => alu(rt, Alu::Or, register(rs), immediate_operand(immediate)),
+        0x0e => alu(rt, Alu::Xor, register(rs), immediate_operand(immediate)),
+        0x0f if rs == 0 => alu(rt, Alu::Or, register(0), immediate_operand(immediate << 16)),
+        0x20 => load(Width::Byte, true),
+        0x21 => load(Width::Halfword, true),
+        0x23 | 0x27 => load(Width::Word, false),
+        0x24 => load(Width::Byte, false),
+        0x25 => load(Width::Halfword, false),
+        0x28 => store(Width::Byte),
+        0x29 => store(Width::Halfword),
+        0x2b => store(Width::Word),
+        _ => return Word::Stop,
+    };
+    operations.push(operation);
+    Word::Plain
+}
+
+/// Whether a block could start with `word`: a quick filter that keeps
+/// uncovered words, such as vector work, away from the cache lookup.
+#[inline]
+pub(super) fn may_start(word: u32) -> bool {
+    !matches!(word >> 26, 0x10..=0x1f | 0x30..)
+}
+
+/// Issue `word` from `pipeline` as the CPU-retirement clock would,
+/// returning the clocks it took.
+fn issue(pipeline: &mut Pipeline, word: u32, taken_slot: bool) -> u64 {
+    let mut clocks = 1;
+    loop {
+        if let Some(issued) = pipeline.prepare(word, taken_slot) {
+            *pipeline = issued;
+            return clocks;
+        }
+        clocks += 1;
+    }
+}
+
+fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
+    let mut words = Vec::new();
+    let mut pc = rsp.pc;
+    let mut exit = Exit::Sequential;
+    // Trailing words that stopped the block, kept so that a later program
+    // that compiles further gets its own entry.
+    let mut stop_words = 0;
+    let mut operations = Vec::new();
+    while words.len() < MAX_WORDS {
+        let word = rsp.memory.instruction(pc);
+        match decode(word, pc, &mut operations) {
+            Word::Plain => {
+                words.push(word);
+                pc = sequential(pc);
+            }
+            Word::Control(control) => {
+                let slot_pc = sequential(pc);
+                let slot = rsp.memory.instruction(slot_pc);
+                words.extend([word, slot]);
+                if matches!(decode(slot, slot_pc, &mut operations), Word::Plain) {
+                    pc = sequential(slot_pc);
+                    exit = control;
+                } else {
+                    // Leave the branch, its uncovered slot, and the
+                    // interpreter's refusal of a branch in a slot alone.
+                    stop_words = 2;
+                }
+                break;
+            }
+            Word::Stop => {
+                words.push(word);
+                stop_words = 1;
+                break;
+            }
+        }
+    }
+    let covered = words.len() - stop_words;
+    let block = if covered < MIN_WORDS {
+        None
+    } else {
+        let mut exit_pipeline = pipeline.clone();
+        let mut clocks = 0;
+        let has_slot = !matches!(exit, Exit::Sequential);
+        let body = covered - usize::from(has_slot);
+        for &word in &words[..body] {
+            clocks += issue(&mut exit_pipeline, word, false);
+        }
+        let mut pipelines = [exit_pipeline.clone(), exit_pipeline];
+        if has_slot {
+            let [not_taken, taken] = &mut pipelines;
+            let slot_clocks = issue(not_taken, words[body], false);
+            // A taken slot differs only in the idle clock after it.
+            let taken_clocks = issue(taken, words[body], true);
+            debug_assert_eq!(slot_clocks, taken_clocks);
+            clocks += slot_clocks;
+        }
+        Some(Timed {
+            covered,
+            clocks,
+            exit,
+            sequential_pc: pc,
+            pipelines,
+            code: None,
+        })
+    };
+    Entry {
+        pipeline: pipeline.clone(),
+        words: words.into_boxed_slice(),
+        block,
+    }
+}
+
+impl Rsp {
+    fn holds(&self, words: &[u32]) -> bool {
+        let mut pc = self.pc;
+        words.iter().all(|&word| {
+            let held = self.memory.instruction(pc) == word;
+            pc = sequential(pc);
+            held
+        })
+    }
+
+    /// Run the block at the PC if one exists and its clocks fit in
+    /// `available`. Returns the clocks it took. The caller established that
+    /// no delay slot is pending and the window is local.
+    pub(super) fn try_block(&mut self, blocks: &mut Blocks, available: u64) -> Option<u64> {
+        debug_assert!(self.resume_pc.is_none() && !self.taken_slot);
+        debug_assert!(may_start(self.memory.instruction(self.pc)));
+        if !blocks.enabled || available < MIN_WORDS as u64 {
+            return None;
+        }
+        let index = usize::from(self.pc >> 2);
+        let found = blocks.entries.get(index).and_then(|entries| {
+            entries
+                .iter()
+                .position(|entry| entry.pipeline == self.pipeline && self.holds(&entry.words))
+        });
+        let position = match found {
+            Some(position) => position,
+            None => {
+                blocks.reserve();
+                blocks.stats.builds += 1;
+                blocks.entries[index].push(build(self, &self.pipeline));
+                blocks.entries[index].len() - 1
+            }
+        };
+        let entry = &blocks.entries[index][position];
+        let block = entry.block.as_ref()?;
+        if block.clocks > available {
+            return None;
+        }
+        let code = match &block.code {
+            Some(code) => Rc::clone(code),
+            None => {
+                let words = entry.words[..block.covered].to_vec();
+                let code = blocks.code(index, self.pc, &words);
+                let block = blocks.entries[index][position].block.as_mut()?;
+                match code {
+                    Some(code) => {
+                        block.code = Some(Rc::clone(&code));
+                        code
+                    }
+                    None => {
+                        // Leave an uncompilable block to the interpreter.
+                        blocks.entries[index][position].block = None;
+                        return None;
+                    }
+                }
+            }
+        };
+        let block = blocks.entries[index][position].block.as_ref()?;
+        let outcome = code.run(&mut self.registers, self.memory.dmem_mut());
+        let taken = match block.exit {
+            Exit::Sequential => false,
+            Exit::Branch(_) => outcome.taken,
+            Exit::Jump(_) | Exit::Register => true,
+        };
+        self.pc = match block.exit {
+            _ if !taken => block.sequential_pc,
+            Exit::Branch(target) | Exit::Jump(target) => target,
+            _ => outcome.target as u16 & Self::PC_MASK,
+        };
+        self.pipeline
+            .clone_from(&block.pipelines[usize::from(taken)]);
+        self.publication_owed = false;
+        blocks.stats.runs += 1;
+        blocks.stats.clocks += block.clocks;
+        Some(block.clocks)
+    }
+}
+
+#[cfg(test)]
+mod tests;
