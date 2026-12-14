@@ -2574,7 +2574,7 @@ impl Machine {
                         .write_indexed_tag(address, tag, valid);
                 } else {
                     self.dcache
-                        .get_or_insert_with(Box::default)
+                        .get_or_insert_with(dcache::DataCache::allocate)
                         .write_indexed_tag(address, tag, valid);
                 }
             }
@@ -2582,7 +2582,7 @@ impl Machine {
                 self.data_line_range(address, physical, Access::Store)?;
                 if self
                     .dcache
-                    .get_or_insert_with(Box::default)
+                    .get_or_insert_with(dcache::DataCache::allocate)
                     .create_dirty_exclusive(
                         address,
                         physical,
@@ -3821,7 +3821,7 @@ impl Machine {
         } else {
             None
         };
-        let cache = self.dcache.get_or_insert_with(Box::default);
+        let cache = self.dcache.get_or_insert_with(dcache::DataCache::allocate);
         let result = cache
             .line(
                 address,
