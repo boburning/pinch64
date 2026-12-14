@@ -236,6 +236,8 @@ pub(crate) struct View {
     audio_unavailable: bool,
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    input_digest_enabled: bool,
+    input_digest: [u8; 32],
     native_cpu_enabled: bool,
     native_cpu: NativeActivity,
     window_guest_ns: u64,
@@ -527,6 +529,7 @@ impl CardRisk {
 struct Output {
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    input_digest: Option<pinch64_host::InputDigest>,
     native_cpu: NativeActivity,
     work_budget: WorkBudget,
     vulkan: VulkanDevice,
@@ -1290,6 +1293,8 @@ impl Player {
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
+                    input_digest_enabled: output.input_digest.is_some(),
+                    input_digest: output.input_digest.clone().map_or([0; 32], |d| d.finish()),
                     native_cpu_enabled: cfg!(feature = "native-cpu"),
                     native_cpu: output.native_cpu,
                     window_guest_ns: guest.as_nanos() as u64,
@@ -2081,6 +2086,9 @@ impl Active {
         };
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
+        if let Some(digest) = &mut output.input_digest {
+            digest.record(&ports);
+        }
         #[cfg(feature = "native-cpu")]
         {
             let stats = self.native.stats();
@@ -2409,6 +2417,9 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 }
                 match result {
                     Ok(((mut session, game_ports, usage), start_paused)) => {
+                        if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
+                            output.input_digest = Some(pinch64_host::InputDigest::default());
+                        }
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;

@@ -931,6 +931,15 @@ shorten the wait and host scheduling can extend it. Paused idle time and
 opening a game are excluded. Totals last until the session ends. These
 worker deadlines do not measure display presentation or input latency.
 
+For a paired run, set `PINCH64_INPUT_DIGEST=1` before opening the game.
+The diagnostic report then includes `session.input_sha256` for the
+effective four-port inputs sampled by the worker after mapping. It covers
+the same requests as `worker_pacing.requests`, including across resets and
+state loads. Paused idle time and UI events add no samples. Open a new
+session to start over. See [headless comparisons](../../docs/TESTING.md)
+for the matching `--input-digest` format. This fingerprint can identify
+known input sequences. Leave it off for ordinary reports.
+
 The optional `worker_window` reports the last complete interval in the
 current run. It counts whole requests until `guest_ns` reaches one second
 of guest time, even if no image arrives. Its `work_ns` uses the same step

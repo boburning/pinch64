@@ -115,6 +115,8 @@ struct PinchView {
     bool audioUnavailable;
     PinchAudioHealth audioHealth;
     PinchPacingHealth pacingHealth;
+    bool inputDigestEnabled;
+    std::uint8_t inputDigest[32];
     bool nativeCpuEnabled;
     PinchNativeCpu nativeCpu;
     std::uint64_t windowGuestNs;

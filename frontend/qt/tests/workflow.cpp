@@ -14,6 +14,7 @@
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -178,6 +179,7 @@ public:
 
 private slots:
     void keyboardProfile();
+    void requestInputDigest();
     void playPauseAndReturn();
     void compactCardConfirmation();
     void compactArchiveChoice();
@@ -501,6 +503,55 @@ void Workflow::declaredExpansionPak()
     QVERIFY(!reopened.expansionConflict());
     reopened.endSession();
     QTRY_COMPARE(reopened.phase(), PlayerModel::Home);
+}
+
+void Workflow::requestInputDigest()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    const auto previous = qgetenv("PINCH64_INPUT_DIGEST");
+    const auto restore = qScopeGuard([previous] {
+        if (previous.isNull())
+            qunsetenv("PINCH64_INPUT_DIGEST");
+        else
+            qputenv("PINCH64_INPUT_DIGEST", previous);
+    });
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+    const auto game = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    for (bool enabled : {false, true}) {
+        qputenv("PINCH64_INPUT_DIGEST", enabled ? "1" : "0");
+        PlayerModel player(profile.path(), {});
+        for (int port = 0; port < 4; ++port)
+            player.setPresence(port, PlayerModel::Empty);
+        player.openPaused(game);
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+        const auto session = [&] {
+            const auto report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
+            return report.value("session").toObject();
+        };
+        const auto initial = session();
+        QCOMPARE(initial.contains("input_sha256"), enabled);
+        if (enabled)
+            QCOMPARE(initial.value("input_sha256").toString(),
+                QString::fromLatin1(QCryptographicHash::hash({}, QCryptographicHash::Sha256).toHex()));
+        player.resume();
+        QTRY_VERIFY_WITH_TIMEOUT(player.guestTicks() > 0, 15000);
+        player.pause();
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+        const auto paused = session();
+        const auto requests = paused.value("worker_pacing").toObject().value("requests").toInteger();
+        QVERIFY(requests > 0);
+        QCOMPARE(paused.contains("input_sha256"), enabled);
+        if (enabled) {
+            const QByteArray samples(requests * 20, '\0');
+            QCOMPARE(paused.value("input_sha256").toString(),
+                QString::fromLatin1(QCryptographicHash::hash(samples, QCryptographicHash::Sha256).toHex()));
+        }
+        player.endSession();
+        QTRY_COMPARE(player.phase(), PlayerModel::Home);
+        QVERIFY(!session().contains("input_sha256"));
+    }
 }
 
 void Workflow::titlePorts()

@@ -207,6 +207,9 @@ enum CartridgeAction {
         /// at 2000-01-01 unless the boot names one.
         #[arg(long, value_name = "SCRIPT")]
         input: Option<PathBuf>,
+        /// Report the SHA-256 of the controller states supplied to each request.
+        #[arg(long)]
+        input_digest: bool,
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -394,6 +397,7 @@ fn main() -> ExitCode {
                     is_viewer,
                     until_output,
                     input,
+                    input_digest,
                     sd_card,
                     sd_card_out,
                     format,
@@ -430,6 +434,7 @@ fn main() -> ExitCode {
                     },
                     until_output: until_output.as_deref(),
                     input: input.as_deref(),
+                    input_digest,
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     format,

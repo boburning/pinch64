@@ -758,6 +758,20 @@ the trace, including on blank or halted requests. Text mode prefixes each
 row with `Trace `. Hashing state on every request costs time. Leave tracing
 off when measuring throughput.
 
+Use `--input-digest` to compare the controller states delivered to the
+worker across runs. Text reports `Input SHA-256` and JSON adds
+`input_sha256`. Hash the requests in order, including those that produce
+no field or halt. Each contributes 20 bytes, five per port from 1 to 4.
+An empty port contributes five zero bytes. A connected pad contributes
+`01`, the two button bytes (high first), then X and Y as signed two’s
+complement bytes. There is no header or padding. Zero requests give the
+SHA-256 of the empty string.
+
+Compare fresh runs with matching media, settings, initial state and request
+counts. The [Qt player](../frontend/qt/README.md) can report the same digest
+with `PINCH64_INPUT_DIGEST=1`. A match establishes the sampled input
+sequence only. Check guest polls and outputs separately.
+
 Use `--controller-polls` with `--input` or the default controller to see
 which requests sampled a connected pad. Each request, including `no_field`
 and `halted`, then has `polls` in port order 1–4. Each entry is `null` if

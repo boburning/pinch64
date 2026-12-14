@@ -255,6 +255,10 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
                 {QStringLiteral("compilation_ns"), qint64(cpu.compilationNs)},
             });
         }
+        if (m_view.inputDigestEnabled) {
+            const QByteArray digest(reinterpret_cast<const char *>(m_view.inputDigest), 32);
+            session.insert(QStringLiteral("input_sha256"), QString::fromLatin1(digest.toHex()));
+        }
         const auto &pacing = m_view.pacingHealth;
         session.insert(QStringLiteral("worker_pacing"), QJsonObject{
             {QStringLiteral("requests"), qint64(pacing.requests)},

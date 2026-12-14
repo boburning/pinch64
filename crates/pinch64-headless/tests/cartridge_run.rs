@@ -324,6 +324,7 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     assert_eq!(json["renderer"], Value::Null);
     assert_eq!(json["halt"], Value::Null);
     assert!(json.get("paks").is_none());
+    assert!(json.get("input_sha256").is_none());
     assert_eq!(
         json["cartridge_sha256"],
         sha256_hex(&green_image()).as_str()
@@ -488,10 +489,26 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
 
     let (output, mut observed) = run_json(
         &rom,
-        &["--fields", "3", "--vi-memory", "4", "--replay-trace"],
+        &[
+            "--fields",
+            "3",
+            "--vi-memory",
+            "4",
+            "--replay-trace",
+            "--input-digest",
+        ],
     );
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("no VI field started"));
+    let input = observed
+        .as_object_mut()
+        .unwrap()
+        .remove("input_sha256")
+        .unwrap();
+    // Only the halted request used input: controller 1 was neutral, 2–4 empty.
+    let mut ports = [0; 20];
+    ports[0] = 1;
+    assert_eq!(input, sha256_hex(&ports).as_str());
     let trace = observed["fields"][0]
         .as_object_mut()
         .unwrap()
@@ -537,18 +554,93 @@ fn a_blank_vi_reports_no_field_in_text() {
         format!("Memory 0x00000400+0x8 {}", sha256_hex(&idle))
     );
     assert!(lines[6].starts_with("State digest "));
+    assert!(!lines.iter().any(|line| line.starts_with("Input SHA-256 ")));
 
     let (output, json) = run_json(
         &rom,
-        &["--fields", "1", "--vi-memory", "4", "--replay-trace"],
+        &[
+            "--fields",
+            "1",
+            "--vi-memory",
+            "4",
+            "--replay-trace",
+            "--input-digest",
+        ],
     );
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["fields"][0]["outcome"], "no_field");
     assert!(json["fields"][0].get("vi_memory").is_none());
+    let mut ports = [0; 20];
+    ports[0] = 1;
+    assert_eq!(json["input_sha256"], sha256_hex(&ports).as_str());
     assert_eq!(
         json["fields"][0]["replay_trace"],
         format!("0 {} - -", json["state_digest"].as_str().unwrap())
     );
+}
+
+#[test]
+fn input_digest_covers_scripted_requests_in_order_until_an_early_stop() {
+    let scratch = Scratch::new("input-digest");
+    // This guest programs the VI and never polls the controllers.
+    let code = [video(), IDLE.to_vec()].concat();
+    let rom = scratch.file("vi.z64", &image(&code, &[]));
+    let input = scratch.file(
+        "input.script",
+        b"0 none\n0 port 2 0x1234 -2 9\n0 port 4 0x0000 0 0\n\
+          1 0x0000 0 0\n1 port 2 none\n1 port 3 0xabcd 127 -128\nend 2\n",
+    );
+    let args = [
+        "--fields",
+        "2",
+        "--input",
+        input.to_str().unwrap(),
+        "--input-digest",
+    ];
+    let first = [
+        0, 0, 0, 0, 0, // port 1 is empty
+        1, 0x12, 0x34, 0xfe, 9, // port 2 is active
+        0, 0, 0, 0, 0, // port 3 is empty
+        1, 0, 0, 0, 0, // port 4 is neutral
+    ];
+    let second = [
+        1, 0, 0, 0, 0, // port 1 is neutral
+        0, 0, 0, 0, 0, // port 2 disconnected
+        1, 0xab, 0xcd, 127, 0x80, // port 3 is active
+        1, 0, 0, 0, 0, // port 4 stays neutral
+    ];
+    let (output, full) = run_json(&rom, &args);
+    assert!(output.status.success(), "{full}");
+    let fields = full["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(fields.iter().all(|field| field["outcome"] == "field"));
+    let expected = sha256_hex(&[first, second].concat());
+    assert_eq!(full["input_sha256"], expected.as_str());
+
+    // The IPL3 copies the VI setup's first instruction to 0x400 before
+    // the first request ends.
+    let (output, early) = run_json(
+        &rom,
+        &[args.as_slice(), &["--until-memory", "0x400:3c08a440"]].concat(),
+    );
+    assert!(output.status.success(), "{early}");
+    assert_eq!(early["requested_fields"], 2);
+    assert_eq!(early["fields"].as_array().unwrap().len(), 1);
+    assert_eq!(early["fields"][0]["outcome"], "field");
+    assert_eq!(early["input_sha256"], sha256_hex(&first).as_str());
+
+    let output = pinch64(
+        &[
+            ["cartridge", "run"].as_slice(),
+            args.as_slice(),
+            &[rom.to_str().unwrap()],
+        ]
+        .concat(),
+    );
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let expected_line = format!("Input SHA-256 {expected}");
+    assert!(text.lines().any(|line| line == expected_line), "{text}");
 }
 
 /// 64 stereo frames: left counts up from 0, right is its negation scaled.
