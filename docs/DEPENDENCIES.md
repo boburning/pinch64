@@ -597,7 +597,9 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   default also applies to a libretro frontend's device on that configuration.
   The shim reads the driver name and info through `VK_KHR_driver_properties`,
   because Granite keeps only the driver ID on a frontend instance. In RetroArch
-  1.22.2, SM64, OoT and MK64 drew pixel-identical frames at the same speed
+  1.22.2 the frontend device reports the qualified identity. SM64, OoT and MK64
+  matched the Vulkan path at frames 600 and 2400 with no measurable ms/frame
+  difference. Copies were not counted in that run
   ([libretro evidence](https://github.com/boburning/pinch64/pull/964#issuecomment-7684358957)).
   `PINCH64_RDP_HOST_BLOCK` and
   `PINCH64_RDP_HOST_TILE` override their paths independently. Mode `0`
