@@ -2307,6 +2307,58 @@ fn production_ipl3_discovers_and_maps_the_expansion_pak() {
 }
 
 #[test]
+fn an_rdp_full_rdram_read_applies_low_current_to_an_interior_chip() {
+    const LOW_ADDRESS: u32 = 0x0020_2000;
+    const STABLE_ADDRESS: u32 = 0x0070_2000;
+    const LOW_WORD: u32 = 0x1234_5678;
+    const STABLE_WORD: u32 = 0x89ab_cdef;
+    let payload = [
+        0x0000_000d, // BREAK if execution starts at the segment base
+        0x3c08_a020, // t0 = chip ID 2's uncached RAM
+        0x3c09_1234,
+        0x3529_5678,
+        0xad09_2000, // store the word before lowering current
+        0x3c08_a070, // t0 = uncached RAM on the last chip
+        0x3c09_89ab,
+        0x3529_cdef,
+        0xad09_2000, // store a stable control word
+        0x3c08_a3f0, // t0 = chip registers
+        0x3c09_46c0,
+        0x3529_c040, // enabled, manual CCI 8 (inverted pins, RDRAM rev. 5944)
+        0xad09_080c, // write Mode for chip ID 2 only
+    ];
+    let end = VirtualAddress(0xffff_ffff_8000_2400 + 4 * payload.len() as u64);
+    let rom = production_ipl3_rom(&payload);
+    let mut machine =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    machine.install_expansion_pak().unwrap();
+    let report = machine.run(RunRequest {
+        stop_at: Some(end),
+        instruction_budget: 3_000_000,
+        event_at: None,
+    });
+    assert_eq!(report.exit, ExecutionExit::ReachedPc, "{report:?}");
+
+    // Raw inspection still sees the stored word. At CCI 8, the RDP reads
+    // zero from that chip whether it reads the word or refreshes its mirror.
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(LOW_ADDRESS)),
+        Some(LOW_WORD)
+    );
+    let mut narrow = [0xff; 4];
+    assert!(machine.read_rdram_for_rdp(LOW_ADDRESS, &mut narrow));
+    assert_eq!(narrow, [0; 4]);
+
+    let mut full = vec![0; 8 * 1024 * 1024];
+    assert!(machine.read_rdram_for_rdp(0, &mut full));
+    assert_eq!(&full[LOW_ADDRESS as usize..][..4], &narrow);
+    assert_eq!(
+        &full[STABLE_ADDRESS as usize..][..4],
+        &STABLE_WORD.to_be_bytes()
+    );
+}
+
+#[test]
 fn expansion_pak_needs_a_cold_cartridge_machine() {
     let mut machine = Machine::new(VirtualAddress(0xffff_ffff_a000_0000));
     assert_eq!(

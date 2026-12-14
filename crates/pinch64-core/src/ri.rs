@@ -123,9 +123,12 @@ impl RdramMap {
         let Self::Chips { current, time, .. } = self else {
             return;
         };
+        // A full renderer refresh can span every installed chip. Stable
+        // endpoints alone say nothing about the devices between them.
         if output.is_empty()
-            || current[start >> CHIP_SHIFT] >= CURRENT_STABLE
-                && current[last >> CHIP_SHIFT] >= CURRENT_STABLE
+            || current[start >> CHIP_SHIFT..=last >> CHIP_SHIFT]
+                .iter()
+                .all(|&level| level >= CURRENT_STABLE)
         {
             return;
         }
