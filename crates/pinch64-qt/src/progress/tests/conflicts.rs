@@ -709,3 +709,53 @@ fn changed_progress_recovers_the_mounted_bytes_when_the_live_file_disappears() {
     let retained = history.join(pinch64_host::previous_save_name(&original));
     assert_eq!(fs::read(retained).unwrap(), original);
 }
+
+#[test]
+fn recovering_a_numbered_card_reopens_its_slot_even_with_lower_slots_free() {
+    let scratch = scratch("recover-fourth-card");
+    let game = scratch.0.join("game.z64");
+    let profile = scratch.0.join("profile");
+    fs::write(&game, cartridge_bytes(0)).unwrap();
+    let mut paks = NO_PAKS;
+    paks[3] = PakChoice::Controller;
+    let open = || boot(&game, &profile, LaunchHardware::default(), paks);
+
+    let fourth = SavePaths::pak(&profile, 3);
+    let history = fourth.data.with_added_extension("previous");
+    fs::create_dir_all(&history).unwrap();
+    let expected = pinch64_host::new_controller_pak(64);
+    let source = history.join(pinch64_host::previous_save_name(expected.as_slice()));
+    fs::write(&source, expected.as_slice()).unwrap();
+    assert!(matches!(open(), Err(Problem::MissingCardWithHistory)));
+
+    let number = import_card(&profile, &source).unwrap();
+    let (session, _) = open().expect("same game and controller settings after import");
+    assert_eq!(number, 4);
+    assert_eq!(session.extra_controller_pak(3), Some(expected.as_ref()));
+    assert_eq!(fs::read(&source).unwrap(), expected.as_slice());
+    assert_eq!(fs::read(&fourth.data).unwrap(), expected.as_slice());
+    for slot in 0..3 {
+        assert!(!SavePaths::pak(&profile, slot).data.exists());
+    }
+}
+
+#[test]
+fn importing_a_retained_card_skips_its_busy_or_occupied_slot() {
+    let scratch = scratch("retained-card-unavailable");
+    let profile = scratch.0.join("profile");
+    let fourth = SavePaths::pak(&profile, 3);
+    let history = fourth.data.with_added_extension("previous");
+    fs::create_dir_all(&history).unwrap();
+    let bytes = pinch64_host::new_controller_pak(65);
+    let source = history.join(pinch64_host::previous_save_name(bytes.as_slice()));
+    fs::write(&source, bytes.as_slice()).unwrap();
+    let lock = fourth.open_lock().unwrap();
+    assert_eq!(import_card(&profile, &source), Ok(1));
+    assert!(!fourth.data.exists());
+    drop(lock);
+    let current = pinch64_host::new_controller_pak(66);
+    fs::write(&fourth.data, current.as_slice()).unwrap();
+    assert_eq!(import_card(&profile, &source), Ok(2));
+    assert_eq!(fs::read(&fourth.data).unwrap(), current.as_slice());
+    assert_eq!(fs::read(&source).unwrap(), bytes.as_slice());
+}

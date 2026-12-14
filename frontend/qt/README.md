@@ -611,7 +611,9 @@ bytes without changing them or checking the contents of individual saves.
 A temporary state needs the same cards and Pak types on the same ports, with unchanged bytes to load.
 
 On Home, **Game setup → Import card…** copies one raw 32 KiB Controller
-Pak file into the first unused, unlocked card slot. Use a closed, stable
+Pak file into the first unused, unlocked card slot. A retained copy from
+a missing numbered card’s own recovery folder gets that card’s slot first
+if it is available, so existing assignments keep working. Use a closed, stable
 source such as a card from a completed recovery copy. The player copies
 the bytes exactly, including unformatted or damaged data. It does not
 validate individual notes or convert combined save files. The source and
@@ -690,8 +692,8 @@ identical to the active file may come from an interrupted replacement.
 The player only loads the active file. If a cartridge save or numbered
 card is missing but its `.previous` folder remains, the player refuses
 to start with blank media or insert that card. New cards and unrelated
-card imports skip that slot. Importing a retained card directly from
-that slot’s own folder can reuse it if no earlier slot is free.
+card imports skip that slot. Importing a verified copy from
+that slot’s own folder tries it before any lower-numbered free slot.
 Check the card number after import. To start fresh instead, close the
 player and move the entire recovery folder somewhere safe first.
 
