@@ -560,6 +560,22 @@ fn auto_card_warning(
     }
 }
 
+// A checkpoint may be partway through a multi-write save. The boot-time
+// format check would reject those intermediate allocation tables. Check
+// the directory for a destructive name match even during such a write.
+fn check_auto_state_card(
+    digest: [u8; 32],
+    card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
+) -> Result<(), StateRefusal> {
+    if host::AutoPak::has_save_note_collision(digest, card) {
+        return Err(StateRefusal {
+            detail: "Auto blocked a state whose Controller Pak contains a conflicting FREEDOOM note".into(),
+            notice: c"State not loaded. Saving could replace another FREEDOOM note. Back up your save before choosing memory and resetting.",
+        });
+    }
+    Ok(())
+}
+
 /// A booted cartridge and the save memory the frontend persists.
 pub(crate) struct Cartridge {
     cadence: Cadence,
@@ -777,6 +793,13 @@ impl Cartridge {
                     notice: c"State not loaded. Protecting the cartridge clock.",
                 });
             }
+        }
+        // A state from an explicit Memory session can carry a different
+        // card even when the accessory type and the game match.
+        if self.auto_cards[0]
+            && let Some(card) = state.controller_pak()
+        {
+            check_auto_state_card(self.session.cartridge_sha256(), card)?;
         }
         self.session
             .restore_owned(state)
@@ -1062,6 +1085,9 @@ impl Cartridge {
                     if let Some(bytes) = removed {
                         self.save_memory.publish_pak(port, &bytes);
                     }
+                    // A successful live swap is always manual. Reset
+                    // resolves the frontend options again.
+                    self.auto_cards[port] = false;
                     self.pak[port] = next;
                 }
                 Err(host::PakChangeError::Busy) => self.pending_paks[port] = Some(next),
@@ -3116,11 +3142,17 @@ mod tests {
             auto_card_warning(sha256, card).unwrap().to_str().unwrap()
         };
         assert!(warning(&card).contains("FREEDOOM"));
+        assert!(check_auto_state_card([0; 32], &card).is_ok());
+        let refusal = check_auto_state_card(sha256, &card).unwrap_err();
+        assert!(refusal.notice.to_bytes().starts_with(b"State not loaded"));
         card[0x318] = 0;
         card[0x300..0x304].copy_from_slice(b"\0\0\0A");
         assert_eq!(auto_card_warning(sha256, &card), None);
+        assert!(check_auto_state_card(sha256, &card).is_ok());
+        card[0x101] ^= 1; // intermediate allocation table
+        assert!(check_auto_state_card(sha256, &card).is_ok());
         card[0x318] = 0x31;
-        card[0x101] ^= 1;
+        assert!(check_auto_state_card(sha256, &card).is_err());
         assert!(warning(&card).contains("format"));
     }
 
@@ -3142,6 +3174,7 @@ mod tests {
             cart.started = true;
             let notice = cart.change_paks(Some([Some(choice), None, None, None]));
             assert_eq!(cart.pak[0], choice);
+            assert!(!cart.auto_cards[0]);
             if choice == Memory {
                 assert!(
                     notice
