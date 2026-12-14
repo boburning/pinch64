@@ -310,7 +310,6 @@ impl Machine {
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
         let (instruction, replaced_line) = self.fetch_instruction(pc)?;
-        let prior_slot = self.cpu.delay_slot;
         let count_writeback = self.cpu_stall.and_then(|stall| stall.count_writeback);
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
         let mut used_ir = false;
@@ -453,7 +452,7 @@ impl Machine {
                 .restore_line(pc, line);
         }
         let (pc, delay_slot) = match flow? {
-            InstructionFlow::Sequential => match prior_slot {
+            InstructionFlow::Sequential => match self.cpu.delay_slot {
                 Some(slot) => {
                     // Probe self-branches, status and Count waits, and padded
                     // loops beyond the native 24-word region limit.
