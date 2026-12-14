@@ -1301,6 +1301,94 @@
           ]
         }
       ]
+    },
+    {
+      "title": "Super Mario 64",
+      "revision": "0",
+      "region": "NTSC-U",
+      "image": "Privately held retail cartridge image",
+      "sha256": null,
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "sm64-us-first-star",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "8bea619435ce4c66cfc6221fdc910a57f808b86d",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with erased EEPROM and the Expansion Pak enabled. Scripted controller on port 1, no Pak, other ports empty.",
+          "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp’s Gate, return to the castle and choose Save and Continue.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Completed 10,511 requests with 10,504 video fields and 5,593,926 stereo frames. The two checksummed copies of file A agreed on one star and two coins.",
+          "limits": "One unpaced headless objective. The save was exported explicitly. Physical controls, audio playback, real-time speed and further progress remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7708822635"
+          ]
+        },
+        {
+          "id": "sm64-us-first-star-native",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "136517d250319a379ed192530a02d07040f8495f",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 8,
+          "setup": "Cold boot with erased EEPROM and the Expansion Pak enabled. Scripted controller on port 1, no Pak, other ports empty.",
+          "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp’s Gate, return to the castle and choose Save and Continue.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Controller polls, RGB and PCM observations agreed with reference execution across 10,511 requests. The final state digest, EEPROM export and image also matched. Generated code retired 64,383,999 instructions and ordinary execution accounted for 11,133,292,618.",
+          "limits": "Mixed execution on a single route with substantial fallback. No conclusion about real-time speed, further progress or independent hardware accuracy.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7709247686"
+          ],
+          "compared_with": "sm64-us-first-star"
+        },
+        {
+          "id": "sm64-us-first-star-windows",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "136517d250319a379ed192530a02d07040f8495f",
+          "host": "Windows 11 x86-64, Ryzen 7 5700X, MSVC release, RX 9070 XT, AMD 26.11.2, Vulkan 1.4.359, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 8,
+          "setup": "Cold boot with erased EEPROM and the Expansion Pak enabled. Scripted controller on port 1, no Pak, other ports empty.",
+          "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp’s Gate, return to the castle and choose Save and Continue.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Controller polls, RGB and PCM observations agreed with the Linux run across 10,511 requests. The final state digest, EEPROM export and image also matched. Generated code retired 64,383,999 instructions and ordinary execution accounted for 11,133,292,618.",
+          "limits": "One unpaced route. Physical controls, display, audio playback, sustained real-time speed and further progress remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7710722403"
+          ],
+          "compared_with": "sm64-us-first-star-native"
+        },
+        {
+          "id": "sm64-us-first-star-reload",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "136517d250319a379ed192530a02d07040f8495f",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 8,
+          "setup": "Cold boot from the exported 512-byte EEPROM or the no-save control. Expansion Pak enabled, scripted controller on port 1, no Pak, other ports empty.",
+          "scenario": "Select file A with identical input in two fresh processes. Check the loaded star count after 2,490 requests.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "The game loaded one star with the saved board and zero with the no-save board. Both EEPROM images remained unchanged. Generated code retired 32,677,262 instructions with the saved board and 32,677,052 with the control.",
+          "limits": "Explicit headless EEPROM delivery. Desktop autosave, further play and checkpoint exchange were outside this test.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7708822635"
+          ]
+        }
+      ]
     }
   ]
 }
