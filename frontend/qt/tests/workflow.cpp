@@ -3328,6 +3328,14 @@ void Workflow::createControllerCards()
     for (int tabs = 0; tabs < 20 && !importCard->hasActiveFocus(); ++tabs)
         QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(visibleFocus(importCard));
+    const auto *importAction = QAccessible::queryAccessibleInterface(importCard);
+    QVERIFY(importAction);
+    QCOMPARE(importAction->text(QAccessible::Name), QStringLiteral("Import card to free slot…"));
+    QVERIFY(importAction->text(QAccessible::Description).contains(QStringLiteral("different free slot")));
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(visibleFocus(item(window, "restoreCardButton")));
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(importCard));
     QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(visibleFocus(create));
     const auto *accessible = QAccessible::queryAccessibleInterface(create);
@@ -3401,6 +3409,8 @@ void Workflow::createControllerCards()
 
     auto *picker = window->findChild<QObject *>(QStringLiteral("cardPicker"));
     QVERIFY(picker);
+    QCOMPARE(picker->property("acceptLabel").toString(), QStringLiteral("Copy to free slot"));
+    QVERIFY(!picker->property("title").toString().contains(QStringLiteral("restore"), Qt::CaseInsensitive));
     QVERIFY(picker->setProperty("selectedFile", QUrl::fromLocalFile(retained)));
     QTest::keyClick(window, Qt::Key_Backtab);
     QTRY_VERIFY(visibleFocus(importCard));

@@ -381,7 +381,8 @@ ApplicationWindow {
     FileDialog {
         id: cardPicker
         objectName: "cardPicker"
-        title: qsTr("Import a 32 KiB Controller Pak or restore a previous card")
+        title: qsTr("Copy a 32 KiB Controller Pak to a free slot")
+        acceptLabel: qsTr("Copy to free slot")
         nameFilters: [qsTr("Controller Paks and previous cards (*.mpk *.MPK pinch64-*.raw)"), qsTr("All files (*)")]
         onAccepted: window.setupFeedback = window.player.importCard(selectedFile)
         onVisibleChanged: if (!visible) {
@@ -1188,7 +1189,7 @@ ApplicationWindow {
                     && setupMessage.visible)
                 window.revealScrollItem(homeView, setupMessage)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
-                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, restoreCardButton, openPausedButton, openBufferedButton, homeDiagnosticButton].includes(focused))
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, restoreCardButton, importCardButton, createCardButton, importSaveButton, openPausedButton, openBufferedButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -1414,9 +1415,21 @@ ApplicationWindow {
                                         : qsTr("Return to Home and try again.")
                                 }
                                 HomeButton {
+                                    id: restoreCardButton
+                                    objectName: "restoreCardButton"
+                                    text: qsTr("Restore previous card…")
+                                    Accessible.description: qsTr("Choose a .mpk from Copy saves or a .raw from this card’s history. Review the original slot before replacing every save on the card.")
+                                    enabled: window.canOpen
+                                    onClicked: {
+                                        window.setupFeedback = ""
+                                        restoreCardPicker.open()
+                                    }
+                                }
+                                HomeButton {
                                     id: importCardButton
                                     objectName: "importCardButton"
-                                    text: qsTr("Import card…")
+                                    text: qsTr("Import card to free slot…")
+                                    Accessible.description: qsTr("Copy a card immediately. The player can use a different free slot. To keep the original slot, choose Restore previous card.")
                                     enabled: window.canOpen
                                     onClicked: {
                                         window.setupFeedback = ""
@@ -1454,17 +1467,6 @@ ApplicationWindow {
                                     onTextChanged: if (setupMessage.text && window.home) {
                                         Accessible.announce(setupMessage.text, Accessible.Polite)
                                         Qt.callLater(window.revealScrollItem, homeView, setupMessage)
-                                    }
-                                }
-                                HomeButton {
-                                    id: restoreCardButton
-                                    objectName: "restoreCardButton"
-                                    text: qsTr("Restore previous card…")
-                                    Accessible.description: qsTr("Choose a .mpk from Copy saves or a .raw from the card’s .mpk.previous folder. Restoring it replaces every save on that card.")
-                                    enabled: window.canOpen
-                                    onClicked: {
-                                        window.setupFeedback = ""
-                                        restoreCardPicker.open()
                                     }
                                 }
                                 HomeButton {
