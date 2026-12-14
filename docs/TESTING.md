@@ -1240,6 +1240,16 @@ case. Active DMA on a prepared entry must count an observation refusal.
 The [backend tests](../crates/pinch64-native/src/block.rs) also refuse
 each transfer in turn and check which registers and handler calls are visible.
 
+The [COP1 block tests](../crates/pinch64-core/src/reference/native_tests/hot_cop1.rs)
+change CU1, FR and rounding mode after compilation. Check the raw paired
+register halves, dirty word, Inexact cause and flag, and a dependent ADD
+that reads the same result twice but stalls only once. Compare elapsed and
+outstanding clocks separately. Observe a watched store after arithmetic,
+an unimplemented input and an enabled divide-by-zero in a slot. The failed
+operation leaves both FCSR and destination unchanged until ordinary delivery.
+Check the restored exception PC, BD and handler wait. Bound a mixed-latency
+backedge by an event and verify both engines on the [dot workload](../tools/bench/README.md).
+
 The [branch slot tests](../crates/pinch64-core/src/reference/native_tests/branch_slot.rs)
 enter a conditional through a forward branch, so a loop template cannot
 satisfy the execution check. Verify both successors before and after a slot

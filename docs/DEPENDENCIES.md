@@ -228,8 +228,10 @@ the boundary expands enough that generated bindings would remove manual code.
   For hot blocks, Cranelift's platform calling convention, indirect
   calls and explicit stack slots let the core approve each resident data access
   at its actual address. The generated entry borrows a transfer handler and
-  context synchronously. The handler receives a tag, guest address and an
-  initialized 64-bit scratch value. The call must never unwind. Only scalar
+  context synchronously. The handler receives a tag, a guest address
+  (zero for arithmetic) and an initialized 64-bit scratch value. A COP1
+  tag indexes a decoded operation in this block. Pinch64 retains its existing
+  software arithmetic and exception semantics. The call must never unwind. Only scalar
   results and a completion flag return to generated code. Neither guest values
   nor handler results provide host addresses. A scalar entry argument bounds
   complete passes through a terminal branch and slot. Zero stops before the

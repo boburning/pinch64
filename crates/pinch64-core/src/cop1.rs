@@ -30,6 +30,26 @@ pub(crate) struct Cop1Binary {
 }
 
 impl Cop1Binary {
+    #[cfg(feature = "native-cpu")]
+    pub(crate) fn max_clocks(&self) -> u32 {
+        self.operation.long_clocks(self.single)
+    }
+
+    /// Leave a faulting operation to ordinary exception delivery. Binary
+    /// arithmetic only commits the destination on success. FCSR causes
+    /// and flags can change even on a trap, so restore them before retry.
+    #[cfg(feature = "native-cpu")]
+    pub(crate) fn try_retire(&self, cop1: &mut Cop1, full: bool) -> Option<u32> {
+        let old = cop1.fcsr;
+        match self.execute(cop1, full) {
+            Computation::Complete { clocks } => Some(clocks),
+            Computation::Exception { .. } => {
+                cop1.fcsr = old;
+                None
+            }
+        }
+    }
+
     pub(crate) fn decode(instruction: u32) -> Option<Self> {
         let single = match instruction & 0xffe0_003c {
             0x4600_0000 => true,
@@ -51,7 +71,7 @@ impl Cop1Binary {
         })
     }
 
-    pub(crate) fn execute(self, cop1: &mut Cop1, full: bool) -> Computation {
+    pub(crate) fn execute(&self, cop1: &mut Cop1, full: bool) -> Computation {
         cop1.binary_operation(
             self.destination,
             self.left,
@@ -280,6 +300,16 @@ enum BinaryOperation {
 }
 
 impl BinaryOperation {
+    fn long_clocks(self, single: bool) -> u32 {
+        match self {
+            BinaryOperation::Add | BinaryOperation::Subtract => 3,
+            BinaryOperation::Multiply if single => 5,
+            BinaryOperation::Multiply => 8,
+            BinaryOperation::Divide if single => 29,
+            BinaryOperation::Divide => 58,
+        }
+    }
+
     fn round<F: Float>(self, left: F, right: F, mode: Round) -> StatusAnd<F> {
         match self {
             Self::Add => left.add_r(right, mode),
@@ -787,13 +817,7 @@ impl Cop1 {
         let clocks = if short(left) || short(right) {
             2
         } else {
-            match operation {
-                BinaryOperation::Add | BinaryOperation::Subtract => 3,
-                BinaryOperation::Multiply if single => 5,
-                BinaryOperation::Multiply => 8,
-                BinaryOperation::Divide if single => 29,
-                BinaryOperation::Divide => 58,
-            }
+            operation.long_clocks(single)
         };
         if self.write_computation_result(destination, &format, round, result) {
             Computation::Exception { clocks }

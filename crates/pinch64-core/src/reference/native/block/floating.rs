@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Synchronous effects of the guest's already decoded COP1 operations.
+
+use super::{Block, Machine, Memory, NativeCpuStats, Step};
+use crate::{cop1::Cop1Binary, cpu_stall::CpuStall};
+use pinch64_native::{Expression, Operand, block::BlockProgress};
+
+// Integer transfers use their six-bit opcode as a tag. Later tags
+// refer to the COP1 operations in this block, never to host addresses.
+const FIRST: u32 = 64;
+
+#[derive(Default)]
+pub(super) struct Operations {
+    calls: Vec<Call>,
+    pub(super) max_wait: u32,
+}
+
+pub(super) enum Call {
+    Load(usize),
+    Store(usize),
+    Binary {
+        index: usize,
+        word: u32,
+        operation: Cop1Binary,
+    },
+}
+
+impl Operations {
+    pub(super) fn required(&self) -> bool {
+        !self.calls.is_empty()
+    }
+
+    pub(super) fn push(&mut self, call: Call, argument: Expression) -> Step {
+        let tag = FIRST + self.calls.len() as u32;
+        self.calls.push(call);
+        Step::Effect { argument, tag }
+    }
+
+    pub(super) fn binary(&mut self, index: usize, word: u32, operation: Cop1Binary) -> Step {
+        // Reserve the longest execution minus the issue clock, plus
+        // one possible interlock. Charge actual waits only at exit.
+        self.max_wait += operation.max_clocks();
+        self.push(
+            Call::Binary {
+                index,
+                word,
+                operation,
+            },
+            Expression::Value(Operand::Immediate(0)),
+        )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Timing {
+    pub(super) elapsed: u64,
+    pub(super) last: Option<CpuStall>,
+}
+
+impl Block {
+    pub(super) fn run(
+        &self,
+        machine: &mut Machine,
+        stats: &mut NativeCpuStats,
+        passes: u16,
+    ) -> Option<(BlockProgress, Timing)> {
+        let cop0 = machine.cop0.as_ref()?;
+        let mut memory = Memory {
+            cop0,
+            cache: machine.dcache.as_mut()?,
+            stats,
+            ram: machine.ram.len(),
+        };
+        let registers = &mut machine.cpu.gpr;
+        if !self.cop1.required() {
+            let progress = self.code.run(registers, passes, |tag, address, value| {
+                memory.access(tag, address, value)
+            });
+            return Some((progress, Timing::default()));
+        }
+
+        let full = cop0.full_fpr_width();
+        let cop1 = &mut machine.cop1;
+        let mut stall = machine.cpu_stall.unwrap_or_default();
+        let mut elapsed = 0;
+        // Only the immediately following position consumes a result.
+        // A repeated pass always crossed a branch and a non-COP1 slot.
+        let mut through = 0;
+        let progress = self.code.run(registers, passes, |tag, address, value| {
+            let Some(index) = tag.checked_sub(FIRST) else {
+                return memory.access(tag, address, value);
+            };
+            match self.cop1.calls.get(index as usize)? {
+                Call::Load(ft) => {
+                    let word = memory.access(0x31, address, 0)?;
+                    cop1.write_word(*ft, full, word as u32);
+                }
+                Call::Store(ft) => {
+                    let word = cop1.read_word(*ft, full);
+                    memory.access(0x39, address, u64::from(word))?;
+                }
+                Call::Binary {
+                    index,
+                    word,
+                    operation,
+                } => {
+                    let clocks = operation.try_retire(cop1, full)?;
+                    if through != *index {
+                        stall.cop1_result = None;
+                    }
+                    stall.retire(*word, clocks - 1);
+                    elapsed += u64::from(stall.pending);
+                    through = *index + 1;
+                }
+            }
+            Some(0)
+        });
+
+        // Even if the next transfer refused, a computation ending
+        // the retired prefix still owes its clocks to the next issue.
+        let last = (through != 0 && through == progress.retired).then_some(stall);
+        elapsed -= last.map_or(0, |s| u64::from(s.pending));
+        Some((progress, Timing { elapsed, last }))
+    }
+}
