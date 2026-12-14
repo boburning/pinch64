@@ -119,14 +119,15 @@ compilation on the same Cranelift crate as the CPU loops (`pinch64-native`,
 module `rsp`). It is behind the opt-in `native-rsp` feature, and a run
 enables it with `PINCH64_NATIVE_RSP=1`.
 
-- **Scope.** A block starts at a PC with no pending delay slot. It runs the
-  straight-line words the compiler covers and may end with one branch or jump
-  and its delay slot. It stops before any other word, and the interpreter runs
-  that word. Prepared straight-line regions covered only about 4.5% of SM64
+- **Scope.** A block starts at a PC with no pending delay slot. It runs
+  straight-line local words and may end with one branch or jump and its delay
+  slot. Prepared straight-line regions covered only about 4.5% of SM64
   local RSP clocks ([#32](https://github.com/boburning/pinch64/issues/32#issuecomment-7626879641)),
-  so coverage must grow through control flow and vector work. Blocks now
-  cover scalar ALU work, DMEM loads and stores, branches and jumps; #32 tracks
-  vector coverage.
+  so coverage must grow through control flow and vector work. Scalar ALU
+  work, DMEM loads and stores, branches and jumps run as generated code.
+  Vector compute, COP2 moves, LWC2 and SWC2 run through the interpreter
+  inside the block, so a block reaches past them with its precomputed
+  timing; #32 tracks lowering them too. COP0 and BREAK end a block.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
   where the CPU and devices cannot observe the RSP. At build time the block
   runs the scalar pipeline model over its words from its entry pipeline. This

@@ -3,9 +3,12 @@
 //! Compiled RSP blocks for local clock windows (feature `native-rsp`).
 //!
 //! A block starts at a PC with no pending delay slot and runs straight-line
-//! scalar words, optionally ending with a branch or jump and its delay
-//! slot. It stops before any word the compiler does not cover, so that word
-//! runs in the interpreter. The block keeps the IMEM words it was built
+//! local words, optionally ending with a branch or jump and its delay slot.
+//! Scalar ALU work, DMEM loads and stores, branches and jumps run as
+//! generated code. Vector compute, COP2 moves, LWC2 and SWC2 run through the
+//! vector unit and the interpreter between generated steps, with the block's
+//! precomputed timing. A block stops before COP0, BREAK or a refused word,
+//! which the interpreter runs. The block keeps the IMEM words it was built
 //! from and runs only while IMEM still holds them, so microcode swaps keep
 //! each program's blocks.
 //!
@@ -15,9 +18,10 @@
 //! when all its clocks fit in the local window. Its effects reach only the
 //! RSP's registers and DMEM, which nothing else observes inside the window.
 
+use super::NoLocalDpc;
 use super::Rsp;
 use crate::rsp_pipeline::Pipeline;
-use pinch64_native::rsp::{Alu, CompiledBlock, Condition, Operand, Operation, Width};
+use pinch64_native::rsp::{Alu, CompiledBlock, Condition, Operand, Operation, Outcome, Width};
 use std::rc::Rc;
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -69,7 +73,7 @@ struct Timed {
     sequential_pc: u16,
     /// Exit pipelines when the branch is not taken and when it is.
     pipelines: [Pipeline; 2],
-    code: Option<Rc<CompiledBlock>>,
+    plan: Option<Rc<Plan>>,
 }
 
 struct Entry {
@@ -80,10 +84,26 @@ struct Entry {
     block: Option<Timed>,
 }
 
+/// One step of a block's code.
+enum Step {
+    /// A generated segment of the plan's code.
+    Native(usize),
+    /// Vector compute, which touches only the vector unit.
+    Compute(u32),
+    /// A word the interpreter runs inside the block: COP2 moves, LWC2, SWC2.
+    Interpreted(u32),
+}
+
 /// Code for the covered words at one PC, shared by every entry pipeline.
+/// A branch or jump is in the last native step.
+struct Plan {
+    code: CompiledBlock,
+    steps: Vec<Step>,
+}
+
 struct Code {
     words: Box<[u32]>,
-    code: Rc<CompiledBlock>,
+    plan: Rc<Plan>,
 }
 
 /// Entries and code by entry PC.
@@ -153,26 +173,47 @@ impl Blocks {
         self.count += 1;
     }
 
-    /// The shared code for `words` at PC slot `index`, compiled on first use.
-    fn code(&mut self, index: usize, pc: u16, words: &[u32]) -> Option<Rc<CompiledBlock>> {
+    /// The shared plan for `words` at PC slot `index`, compiled on first use.
+    fn plan(&mut self, index: usize, pc: u16, words: &[u32]) -> Option<Rc<Plan>> {
         if let Some(code) = self.code[index].iter().find(|code| *code.words == *words) {
-            return Some(Rc::clone(&code.code));
+            return Some(Rc::clone(&code.plan));
         }
+        let mut steps = Vec::new();
+        let mut segments = Vec::new();
         let mut operations = Vec::new();
         let mut word_pc = pc;
         for &word in words {
-            let control = decode(word, word_pc, &mut operations);
-            debug_assert!(!matches!(control, Word::Stop));
+            match decode(word, word_pc, &mut operations) {
+                Word::Plain | Word::Control(_) => {}
+                Word::Interpreted => {
+                    if !operations.is_empty() {
+                        steps.push(Step::Native(segments.len()));
+                        segments.push(std::mem::take(&mut operations));
+                    }
+                    steps.push(if super::local_vector_runs::vector_compute(word) {
+                        Step::Compute(word)
+                    } else {
+                        Step::Interpreted(word)
+                    });
+                }
+                Word::Stop => unreachable!("a covered word"),
+            }
             word_pc = sequential(word_pc);
         }
-        let code = Rc::new(CompiledBlock::compile(&operations).ok()?);
+        if !operations.is_empty() {
+            steps.push(Step::Native(segments.len()));
+            segments.push(operations);
+        }
+        let segments: Vec<&[Operation]> = segments.iter().map(Vec::as_slice).collect();
+        let code = CompiledBlock::compile(&segments).ok()?;
+        let plan = Rc::new(Plan { code, steps });
         self.stats.compiled += 1;
         self.count += 1;
         self.code[index].push(Code {
             words: words.into(),
-            code: Rc::clone(&code),
+            plan: Rc::clone(&plan),
         });
-        Some(code)
+        Some(plan)
     }
 }
 
@@ -181,8 +222,21 @@ enum Word {
     Plain,
     /// A branch or jump; its delay slot follows.
     Control(Exit),
-    /// Not compiled. The block ends before it.
+    /// Run by the interpreter inside the block.
+    Interpreted,
+    /// Not covered. The block ends before it.
     Stop,
+}
+
+/// Whether [`Rsp::step`] runs `word` without refusal when it is local and
+/// not single-stepped: COP2 moves and vector work, LWC2 and SWC2.
+fn interpreted(word: u32) -> bool {
+    let rs = (word >> 21) & 31;
+    match word >> 26 {
+        0x12 => rs & 16 != 0 || (word & 0x7f == 0 && matches!(rs, 0 | 2 | 4 | 6)),
+        0x32 | 0x3a => (word >> 11) & 31 <= 11,
+        _ => false,
+    }
 }
 
 fn sequential(pc: u16) -> u16 {
@@ -327,17 +381,19 @@ fn decode(word: u32, pc: u16, operations: &mut Vec<Operation>) -> Word {
         0x28 => store(Width::Byte),
         0x29 => store(Width::Halfword),
         0x2b => store(Width::Word),
+        _ if interpreted(word) => return Word::Interpreted,
         _ => return Word::Stop,
     };
     operations.push(operation);
     Word::Plain
 }
 
-/// Whether a block could start with `word`: a quick filter that keeps
-/// uncovered words, such as vector work, away from the cache lookup.
+/// Whether a block could start with `word`: a quick filter that keeps COP0
+/// and BREAK away from the cache lookup, and leaves runs that start with
+/// vector compute to the cheaper vector runs.
 #[inline]
 pub(super) fn may_start(word: u32) -> bool {
-    !matches!(word >> 26, 0x10..=0x1f | 0x30..)
+    Rsp::local_word(word) && !super::local_vector_runs::vector_compute(word)
 }
 
 /// Issue `word` from `pipeline` as the CPU-retirement clock would,
@@ -364,7 +420,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
     while words.len() < MAX_WORDS {
         let word = rsp.memory.instruction(pc);
         match decode(word, pc, &mut operations) {
-            Word::Plain => {
+            Word::Plain | Word::Interpreted => {
                 words.push(word);
                 pc = sequential(pc);
             }
@@ -372,7 +428,10 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
                 let slot_pc = sequential(pc);
                 let slot = rsp.memory.instruction(slot_pc);
                 words.extend([word, slot]);
-                if matches!(decode(slot, slot_pc, &mut operations), Word::Plain) {
+                if matches!(
+                    decode(slot, slot_pc, &mut operations),
+                    Word::Plain | Word::Interpreted
+                ) {
                     pc = sequential(slot_pc);
                     exit = control;
                 } else {
@@ -415,7 +474,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
             exit,
             sequential_pc: pc,
             pipelines,
-            code: None,
+            plan: None,
         })
     };
     Entry {
@@ -464,16 +523,16 @@ impl Rsp {
         if block.clocks > available {
             return None;
         }
-        let code = match &block.code {
-            Some(code) => Rc::clone(code),
+        let plan = match &block.plan {
+            Some(plan) => Rc::clone(plan),
             None => {
                 let words = entry.words[..block.covered].to_vec();
-                let code = blocks.code(index, self.pc, &words);
+                let plan = blocks.plan(index, self.pc, &words);
                 let block = blocks.entries[index][position].block.as_mut()?;
-                match code {
-                    Some(code) => {
-                        block.code = Some(Rc::clone(&code));
-                        code
+                match plan {
+                    Some(plan) => {
+                        block.plan = Some(Rc::clone(&plan));
+                        plan
                     }
                     None => {
                         // Leave an uncompilable block to the interpreter.
@@ -484,7 +543,24 @@ impl Rsp {
             }
         };
         let block = blocks.entries[index][position].block.as_ref()?;
-        let outcome = code.run(&mut self.registers, self.memory.dmem_mut());
+        let mut outcome = Outcome::default();
+        for step in &plan.steps {
+            match step {
+                Step::Native(segment) => {
+                    outcome = plan
+                        .code
+                        .run(*segment, &mut self.registers, self.memory.dmem_mut());
+                }
+                Step::Compute(word) => {
+                    let executed = self.vector.execute(*word);
+                    debug_assert!(executed, "a supported vector word");
+                }
+                Step::Interpreted(word) => {
+                    let stepped = self.step(*word, &mut NoLocalDpc);
+                    debug_assert!(matches!(stepped, Ok(false)), "a static word");
+                }
+            }
+        }
         let taken = match block.exit {
             Exit::Sequential => false,
             Exit::Branch(_) => outcome.taken,
@@ -495,6 +571,8 @@ impl Rsp {
             Exit::Branch(target) | Exit::Jump(target) => target,
             _ => outcome.target as u16 & Self::PC_MASK,
         };
+        self.resume_pc = None;
+        self.taken_slot = false;
         self.pipeline
             .clone_from(&block.pipelines[usize::from(taken)]);
         self.publication_owed = false;

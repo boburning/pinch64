@@ -55,7 +55,7 @@ fn i_type(opcode: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
 fn word(random: &mut Random, index: u32) -> u32 {
     let (rs, rt, rd) = (random.register(), random.register(), random.register());
     let small_offset = (random.below(17) as i32 - 8) as u32;
-    match random.below(40) {
+    match random.below(52) {
         0..=9 => {
             let function = random.pick(&[
                 0x00, 0x02, 0x03, 0x04, 0x06, 0x07, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
@@ -129,7 +129,42 @@ fn word(random: &mut Random, index: u32) -> u32 {
                 UNKNOWN
             }
         }
+        40..=51 => vector_word(random),
         _ => 0, // NOP
+    }
+}
+
+/// COP2 compute and moves, LWC2 and SWC2, with some refused encodings.
+fn vector_word(random: &mut Random) -> u32 {
+    let field = |random: &mut Random| random.below(32) as u32;
+    let (vt, vs, vd) = (field(random), field(random), field(random));
+    match random.below(10) {
+        0..=4 => {
+            let element = random.below(16) as u32;
+            0x4a00_0000 | element << 21 | vt << 16 | vs << 11 | vd << 6 | random.below(64) as u32
+        }
+        5 | 6 => {
+            // MFC2, CFC2, MTC2, CTC2; rarely a refused move.
+            let rs = random.pick(&[0, 2, 4, 6, 0, 2, 4, 6, 1, 5]);
+            let low = if random.below(20) == 0 { 1 } else { 0 };
+            0x4800_0000
+                | rs << 21
+                | random.register() << 16
+                | vs << 11
+                | (random.below(16) as u32) << 7
+                | low
+        }
+        _ => {
+            let opcode = random.pick(&[0x32, 0x3a]);
+            let subtype = random.below(13) as u32;
+            let base = random.pick(&[0, 1, 2, 6, 7]);
+            opcode << 26
+                | base << 21
+                | vt << 16
+                | subtype << 11
+                | (random.below(16) as u32) << 7
+                | random.below(128) as u32
+        }
     }
 }
 
@@ -158,8 +193,11 @@ fn program(random: &mut Random) -> Rsp {
     rsp.registers[6] = 4 * random.below(u64::from(PROGRAM_WORDS)) as u32;
     rsp.registers[7] = 0xff8 + random.below(16) as u32;
     rsp.registers[31] = 4 * random.below(u64::from(PROGRAM_WORDS)) as u32;
-    rsp.vector.write_scalar(1, 0, 7);
-    rsp.vector.write_scalar(2, 0, (-3_i32) as u32);
+    for vector in 0..32 {
+        for byte in (0..16).step_by(2) {
+            rsp.vector.write_scalar(vector, byte, random.next() as u32);
+        }
+    }
     rsp.enable_cpu_clock();
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
     rsp
