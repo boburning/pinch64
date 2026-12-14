@@ -1800,6 +1800,130 @@ mod tests {
     }
 
     #[test]
+    fn data_index_writeback_matches_clean_and_spaced_accu64_sweeps() {
+        // Accu64 #32 and the paired 16-line probe. A dirty line every
+        // 32 indices adds 32 Count to a full sweep without a dirty burst.
+        for (spaced, expected) in [(false, [2561, 2562]), (true, [2593, 2594])] {
+            let mut program = vec![0]; // optional lead-in varies the Count phase
+            for index in 0..512 {
+                let access = if spaced && index % 32 == 0 {
+                    0xad0a_0000 // sw t2, offset(t0)
+                } else {
+                    0x8d00_0000 // lw zero, offset(t0)
+                };
+                program.push(access | (index * 16));
+            }
+            program.push(0xbd74_0820); // cache Fill I, $820(t3) warms the timed loop
+            program.resize(0x820 / 4, 0);
+            program.extend([
+                0x400e_4800, // mfc0 t6, Count
+                0,
+                0,
+                0xbd01_0000, // cache Index Writeback Invalidate D, 0(t0)
+                0x2529_ffff, // addiu t1, t1, -1
+                0x1520_fffd, // bnez t1, loop
+                0x2508_0010, // addiu t0, t0, 16
+                0x400f_4800, // mfc0 t7, Count
+            ]);
+            let mut samples = [0; 2];
+            for (skip, sample) in samples.iter_mut().enumerate() {
+                let mut machine = stall_probe(CACHED_CODE, &program);
+                machine.cpu.pc = VirtualAddress(CACHED_CODE + 4 * skip as u64);
+                machine.cpu.gpr[8] = CACHED_CODE + 0x4000;
+                machine.cpu.gpr[9] = 512;
+                machine.cpu.gpr[10] = 0x1234_5678;
+                machine.cpu.gpr[11] = CACHED_CODE;
+                let budget = (program.len() - skip + 511 * 4) as u64;
+                assert_eq!(run_probe(&mut machine, budget).retired, budget);
+                assert_eq!(machine.cpu.gpr[8], CACHED_CODE + 0x6000);
+                *sample = machine.cpu.gpr[15].wrapping_sub(machine.cpu.gpr[14]) as u32;
+            }
+            samples.sort_unstable();
+            assert_eq!(samples, expected, "spaced={spaced}");
+        }
+    }
+
+    #[test]
+    fn data_index_writeback_stalls_after_publishing_the_dirty_victim_once() {
+        let program = [
+            0xad09_0000, // sw t1, 0(t0)
+            0,
+            0,
+            0xbd61_0000, // cache Index Writeback Invalidate D, 0(t3)
+            0xbd61_0000, // same index, now invalid
+            0x8d0a_0000, // lw t2, 0(t0)
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.cpu.gpr[8] = CACHED_CODE + 0x4000;
+        machine.cpu.gpr[9] = 0x1234_5678;
+        machine.cpu.gpr[11] = UNCACHED_CODE + 0x6000;
+        machine.ram[0x4000..0x4010].fill(0x55);
+        machine.ram[0x6000..0x6010].fill(0x66);
+        assert_eq!(run_probe(&mut machine, 3).retired, 3);
+        machine.ram[0x400c..0x4010].fill(0x77);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(&machine.ram[0x4000..0x4004], &0x1234_5678u32.to_be_bytes());
+        assert_eq!(&machine.ram[0x4004..0x4010], &[0x55; 12]);
+        assert_eq!(&machine.ram[0x6000..0x6010], &[0x66; 16]);
+        assert_eq!(pending_stall(&machine), 10);
+        let start = machine.cpu.time.ticks();
+        let at = crate::GuestTime::from_ticks(start + 7);
+        let request = RunRequest {
+            instruction_budget: 2,
+            event_at: Some(at),
+            stop_at: None,
+        };
+        assert_eq!(
+            machine.run(request),
+            RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired: 0,
+            }
+        );
+        assert_eq!(pending_stall(&machine), 3);
+        machine.ram[0x4000..0x4004].fill(0x33);
+        let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(pending_stall(&machine), 6);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.time.ticks(), start + 18);
+        assert_eq!(machine.cpu.gpr[10], 0x3333_3333);
+        assert_eq!(pending_stall(&machine), 44); // refill
+        let expected = machine.state_digest();
+        machine.restore(&saved);
+        let resumed = machine.run_integer_ir(RunRequest {
+            event_at: None,
+            ..request
+        });
+        assert_eq!(resumed.ir_retired, 2);
+        assert_eq!(machine.state_digest(), expected);
+    }
+
+    #[test]
+    fn data_index_writeback_refused_before_any_effect_owes_no_clocks() {
+        let word = 0xbd01_0000;
+        let mut machine = stall_probe(
+            CACHED_CODE,
+            &[
+                0xad09_0000, // sw t1, 0(t0)
+                0x408a_e000, // mtc0 t2, TagLo
+                0,
+                0xbd09_0000, // cache Index Store Tag D, 0(t0)
+                word,
+            ],
+        );
+        machine.cpu.gpr[8] = CACHED_CODE + 0x4000;
+        machine.cpu.gpr[9] = 0x1234_5678;
+        machine.cpu.gpr[10] = 0x0100_00c0; // dirty tag points outside RDRAM
+        assert_eq!(run_probe(&mut machine, 4).retired, 4);
+        let before = machine.state_digest();
+        let report = run_probe(&mut machine, 1);
+        assert_eq!(report.exit, ExecutionExit::UnsupportedInstruction { word });
+        assert_eq!(report.retired, 0);
+        assert_eq!(machine.state_digest(), before);
+    }
+
+    #[test]
     fn data_cache_hit_operations_stall_only_for_a_dirty_write_back() {
         let original = 0x1234_5678u32;
         let dirty = 0x2345_6789u32;
