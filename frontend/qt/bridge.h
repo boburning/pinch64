@@ -104,6 +104,9 @@ struct PinchView {
     bool audioUnavailable;
     PinchAudioHealth audioHealth;
     PinchPacingHealth pacingHealth;
+    std::uint64_t windowGuestNs;
+    std::uint64_t windowWorkNs;
+    bool sustainedOverBudget;
     PinchVulkanDevice vulkan;
     bool frameChanged;
     bool pauseOnDisconnect;

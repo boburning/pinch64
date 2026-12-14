@@ -14,6 +14,61 @@ pub fn pace_for(elapsed: u64) -> Duration {
     Duration::from_secs_f64(elapsed as f64 / GUEST_TICKS_PER_SECOND as f64)
 }
 
+/// Observes sustained worker cost relative to elapsed guest time. Feed
+/// complete requests from a single uninterrupted run, excluding scheduler
+/// waits. This measures neither presentation nor the cause of slow work.
+#[derive(Default)]
+pub struct WorkBudget {
+    guest: Duration,
+    work: Duration,
+    last: Option<(Duration, Duration)>,
+    streak: u8,
+    over: bool,
+}
+
+impl WorkBudget {
+    /// Include the whole request in the current window. A request with no
+    /// guest progress breaks the observation instead of inventing a period.
+    pub fn observe(&mut self, guest: Duration, work: Duration) -> bool {
+        if guest.is_zero() {
+            *self = Self::default();
+            return false;
+        }
+        self.guest = self.guest.saturating_add(guest);
+        self.work = self.work.saturating_add(work);
+        if self.guest >= Duration::from_secs(1) {
+            let guest = std::mem::take(&mut self.guest);
+            let work = std::mem::take(&mut self.work);
+            self.last = Some((guest, work));
+            // Require headroom above noise to enter, then a longer run
+            // within budget to recover. One long request votes only once.
+            let change = if self.over {
+                work <= guest
+            } else {
+                work.as_nanos() * 10 > guest.as_nanos() * 11
+            };
+            self.streak = if change { self.streak + 1 } else { 0 };
+            let required = if self.over { 5 } else { 3 };
+            if self.streak == required {
+                self.over = !self.over;
+                self.streak = 0;
+            }
+        }
+        self.over
+    }
+
+    /// The most recent complete window as (guest time, worker time).
+    pub fn last_window(&self) -> Option<(Duration, Duration)> {
+        self.last
+    }
+
+    /// Three consecutive windows above 110% of budget trigger the signal.
+    /// Five consecutive windows at or below 100% clear it.
+    pub fn over_budget(&self) -> bool {
+        self.over
+    }
+}
+
 /// Result of one host scheduling decision, before any wait.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PaceDecision {

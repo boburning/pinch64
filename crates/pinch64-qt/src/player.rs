@@ -14,7 +14,8 @@ pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
     CartridgeField, CartridgeSession, CartridgeSnapshot, ExpansionPakUse, LaunchHardware,
-    PaceDecision, Pacer, PakNote, PakSpace, RdpError, Renderer, pace_for, pak_directory,
+    PaceDecision, Pacer, PakNote, PakSpace, RdpError, Renderer, WorkBudget, pace_for,
+    pak_directory,
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
@@ -219,6 +220,9 @@ pub(crate) struct View {
     audio_unavailable: bool,
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    window_guest_ns: u64,
+    window_work_ns: u64,
+    sustained_over_budget: bool,
     vulkan: VulkanDevice,
     frame_changed: bool,
     pause_on_disconnect: bool,
@@ -466,6 +470,7 @@ impl PacingHealth {
 struct Output {
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    work_budget: WorkBudget,
     vulkan: VulkanDevice,
     phase: Phase,
     pending: Pending,
@@ -525,6 +530,7 @@ impl Output {
             self.phase = Phase::Paused;
             self.problem = Problem::None;
         } else if halted {
+            self.work_budget = WorkBudget::default();
             self.phase = Phase::Interrupted;
             self.problem = Problem::GameStopped;
         }
@@ -536,6 +542,7 @@ impl Output {
     }
 
     fn retire_frame(&mut self, session: &CartridgeSession) {
+        self.work_budget = WorkBudget::default();
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.frame = None;
@@ -1150,6 +1157,7 @@ impl Player {
             } else {
                 None
             };
+            let (guest, work) = output.work_budget.last_window().unwrap_or_default();
             let frame = output.frame.take();
             (
                 View {
@@ -1172,6 +1180,9 @@ impl Player {
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
+                    window_guest_ns: guest.as_nanos() as u64,
+                    window_work_ns: work.as_nanos() as u64,
+                    sustained_over_budget: output.work_budget.over_budget(),
                     vulkan: output.vulkan,
                     frame_changed: std::mem::take(&mut output.frame_changed),
                     pause_on_disconnect: self.pause_on_disconnect,
@@ -1892,7 +1903,8 @@ impl Active {
         let ticks = self.session.machine().observe_cpu().time.ticks();
         self.sync_save();
         let batches = self.session.take_audio();
-        if matches!(outcome, CartridgeField::Halted(_)) {
+        let halted = matches!(outcome, CartridgeField::Halted(_));
+        if halted {
             self.mixer.clear(&exchange.audio);
         } else {
             self.mixer.deliver(&exchange.audio, &batches);
@@ -1914,10 +1926,8 @@ impl Active {
         output.guest_ticks = ticks;
         output.eeprom_activity = self.session.machine().eeprom_activity().unwrap_or_default();
         output.audio_health = self.mixer.health;
-        output.rumble_motors = std::array::from_fn(|port| {
-            !matches!(outcome, CartridgeField::Halted(_))
-                && motor(&self.session, port) == Some(true)
-        });
+        output.rumble_motors =
+            std::array::from_fn(|port| !halted && motor(&self.session, port) == Some(true));
         output.save_blocked = self.save_blocked;
         output.conflicts = self.conflicts;
         output.writes = self.writes;
@@ -1938,10 +1948,15 @@ impl Active {
         // Publish the final step even if the guest halted. Keep the Qt
         // notification outside the lock and charge it against any wait.
         let end = Instant::now();
-        let decision = self.pacer.advance_at(pace_for(ticks - before), end);
-        output
-            .pacing_health
-            .step(decision, end.duration_since(start));
+        let period = pace_for(ticks - before);
+        let decision = self.pacer.advance_at(period, end);
+        let work = end.duration_since(start);
+        output.pacing_health.step(decision, work);
+        if ticks == before || halted {
+            output.work_budget = WorkBudget::default();
+        } else {
+            output.work_budget.observe(period, work);
+        }
         drop(output);
         if delivered_field {
             frame_ready.notify();
@@ -2163,6 +2178,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 }
                 deadline = Instant::now();
                 let mut output = exchange.output.lock().unwrap();
+                output.work_budget = WorkBudget::default();
                 output.save_programming = false;
                 output.space.fill(None);
                 output.notes = Default::default();
@@ -3040,6 +3056,34 @@ mod tests {
             assert!(!player.request(Action::Restart));
             assert!(player.exchange.output.lock().unwrap().pending == pending);
         }
+    }
+
+    #[test]
+    fn renderer_halt_clears_worker_pressure_without_retiring_the_frame() {
+        let mut output = Output {
+            phase: Phase::Paused,
+            frame: Some(Frame {
+                width: 1,
+                height: 1,
+                pixels: vec![[0; 4]],
+            }),
+            ..Output::default()
+        };
+        for _ in 0..3 {
+            output
+                .work_budget
+                .observe(Duration::from_secs(1), Duration::from_secs(2));
+        }
+        output.finish_state_action(StateResult::Captured, false);
+        assert!(output.work_budget.over_budget());
+        output.finish_state_action(StateResult::RecoverRenderer, true);
+        assert!(output.phase == Phase::Interrupted);
+        assert!(output.work_budget.last_window().is_none());
+        assert!(!output.work_budget.over_budget());
+        output.finish_state_action(StateResult::Recovered, false);
+        assert!(output.phase == Phase::Paused);
+        assert!(output.work_budget.last_window().is_none());
+        assert!(output.frame.is_some());
     }
 
     #[test]
