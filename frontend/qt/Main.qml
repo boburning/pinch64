@@ -1412,17 +1412,6 @@ ApplicationWindow {
                                         recoveryPicker.open()
                                     }
                                 }
-                                PlayerButton {
-                                    id: restoreCardButton
-                                    objectName: "restoreCardButton"
-                                    text: qsTr("Restore previous card…")
-                                    Accessible.description: qsTr("Choose a .raw copy from the card’s .mpk.previous folder. Restoring it replaces every save on that card.")
-                                    enabled: window.canOpen
-                                    onClicked: {
-                                        window.setupFeedback = ""
-                                        restoreCardPicker.open()
-                                    }
-                                }
                                 Basic.Label {
                                     id: setupMessage
                                     objectName: "setupMessage"
@@ -1435,6 +1424,17 @@ ApplicationWindow {
                                     onTextChanged: if (setupMessage.text && window.home) {
                                         Accessible.announce(setupMessage.text, Accessible.Polite)
                                         Qt.callLater(window.revealScrollItem, homeView, setupMessage)
+                                    }
+                                }
+                                PlayerButton {
+                                    id: restoreCardButton
+                                    objectName: "restoreCardButton"
+                                    text: qsTr("Restore previous card…")
+                                    Accessible.description: qsTr("Choose a .raw copy from the card’s .mpk.previous folder. Restoring it replaces every save on that card.")
+                                    enabled: window.canOpen
+                                    onClicked: {
+                                        window.setupFeedback = ""
+                                        restoreCardPicker.open()
                                     }
                                 }
                                 PlayerButton {
