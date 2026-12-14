@@ -239,3 +239,157 @@ fn native_register_prefix_checks_the_full_loop_word_limit() {
         assert_eq!(machine.state_digest(), reference.state_digest());
     }
 }
+
+const WIDE_WORDS: u64 = 40;
+const WIDE_BACKEDGE: DelaySlot = DelaySlot {
+    branch_pc: VirtualAddress(LOOP_PC.0 + 4 * (WIDE_WORDS - 2)),
+    resume_pc: LOOP_PC,
+};
+const WIDE_LOAD_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 44);
+const WIDE_SECOND_DATA: u32 = DATA + 52;
+const WIDE_SECOND_WORD: u32 = 0x1234_5678;
+
+fn boot_wide_lookup() -> Machine {
+    let mut payload = vec![
+        0x3c08_8000, // lui t0, 0x8000
+        0x3508_2404, // ori t0, t0, 0x2404
+        0x2509_0004, // addiu t1, t0, 4
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x8d02_fffc, // loop: lw v0, -4(t0)
+        0x0040_202a, // slt a0, v0, zero (immediate load consumer)
+        0x0004_2880, // sll a1, a0, 2
+        0x24a5_0010, // addiu a1, a1, 16
+    ];
+    payload.extend([0x24a5_0004; 6]); // addiu a1, a1, 4
+    payload.extend([
+        0x0105_3021, // addu a2, t0, a1
+        0x8cc3_0000, // lw v1, 0(a2)
+    ]);
+    payload.resize(8 + WIDE_WORDS as usize - 2, 0);
+    payload.extend([
+        0x1509_ffd9, // bne t0, t1, loop
+        0x2508_0004, // addiu t0, t0, 4
+    ]);
+
+    let mut machine = boot_payload_at(&payload, VirtualAddress(LOOP_PC.0 - 32));
+    for (address, word) in [
+        (DATA + 4, LOADED_WORD as u32),
+        (WIDE_SECOND_DATA, WIDE_SECOND_WORD),
+    ] {
+        for (offset, byte) in word.to_be_bytes().into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(address + offset as u32), byte)
+                .unwrap();
+        }
+    }
+    // The first lap reads DATA, warming DATA + 4 for the taken edge.
+    assert_eq!(machine.run(budget(8 + WIDE_WORDS)).retired, 8 + WIDE_WORDS);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+
+    // Leave only the first two caller lines resident, including the next LW.
+    for offset in [64, 96, 128] {
+        let address = VirtualAddress(LOOP_PC.0 + offset);
+        machine
+            .icache
+            .as_mut()
+            .unwrap()
+            .hit_invalidate(address, address.direct_physical(true).unwrap());
+        assert_eq!(machine.cached_kernel_instruction(address), None);
+    }
+    assert_eq!(machine.cached_kernel_words(LOOP_PC, &mut [0; 16]), Some(()));
+    machine
+}
+
+#[test]
+fn native_wide_register_prefix_retires_a_signed_load_and_ten_register_writes() {
+    let mut machine = boot_wide_lookup();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    let now = machine.cpu.time.ticks();
+    assert_eq!(
+        machine.try_native_loop(&budget(100), 0, WIDE_BACKEDGE, &mut native),
+        Some(11)
+    );
+    assert_eq!(reference.run(budget(11)).retired, 11);
+    let stats = native.stats();
+    assert_eq!(
+        (
+            stats.entries,
+            stats.side_exits,
+            stats.iterations,
+            stats.retired
+        ),
+        (1, 1, 0, 11)
+    );
+    assert_eq!((stats.reads, stats.writes), (1, 0));
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, WIDE_LOAD_PC);
+    assert_eq!(cpu.time.ticks(), now + 12); // eleven retirements and the LW-to-SLT interlock
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.register(2), Some(LOADED_WORD));
+    assert_eq!(cpu.register(3), Some(0));
+    assert_eq!(cpu.register(4), Some(1));
+    assert_eq!(cpu.register(5), Some(44));
+    assert_eq!(cpu.register(6), Some(cached_address(WIDE_SECOND_DATA).0));
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let load = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 1,
+    };
+    assert_eq!(machine.run_native(budget(1), &mut native), load);
+    assert_eq!(reference.run(budget(1)), load);
+    assert_eq!(
+        machine.observe_cpu().register(3),
+        Some(u64::from(WIDE_SECOND_WORD))
+    );
+    assert_eq!(
+        (native.stats().reads, native.stats().reference_retired),
+        (1, 1)
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_wide_register_prefix_declines_a_cold_first_load_before_retirement() {
+    let mut machine = boot_wide_lookup();
+    let source = PhysicalAddress(DATA + 4);
+    machine
+        .dcache
+        .as_mut()
+        .unwrap()
+        .hit_mut(cached_address(source.0), source)
+        .unwrap()
+        .invalidate();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    assert_eq!(
+        machine.try_native_loop(&budget(100), 0, WIDE_BACKEDGE, &mut native),
+        None
+    );
+    let stats = native.stats();
+    assert_eq!(
+        (stats.data_guard, stats.entries, stats.retired, stats.reads),
+        (1, 0, 0, 0)
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let load = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 1,
+    };
+    assert_eq!(machine.run_native(budget(1), &mut native), load);
+    assert_eq!(reference.run(budget(1)), load);
+    assert_eq!(machine.observe_cpu().register(2), Some(LOADED_WORD));
+    assert!(machine.cpu_stall.unwrap().pending > 1); // ordinary D-cache fill
+    assert_eq!(
+        (native.stats().reads, native.stats().reference_retired),
+        (0, 1)
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}

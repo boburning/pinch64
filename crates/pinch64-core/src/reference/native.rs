@@ -211,10 +211,21 @@ impl Machine {
             engine.stats.observation_boundary += 1;
             return None;
         }
-        if caller_len > MAX_INSTRUCTIONS as u64 {
-            engine.stats.unsupported_region += 1;
-            return None;
-        }
+        // A long backedge may start with a resident word lookup followed by
+        // address arithmetic. Only inspect a bounded prefix, never its tail.
+        let wide = caller_len > MAX_INSTRUCTIONS as u64;
+        let caller_len = if wide {
+            if self
+                .cached_kernel_instruction(start)
+                .is_none_or(|word| word >> 26 != 0x23)
+            {
+                engine.stats.unsupported_region += 1;
+                return None;
+            }
+            2 * crate::icache::LINE_BYTES as u64 / 4
+        } else {
+            caller_len
+        };
         let cache_slot = ((start.0 >> 2) as usize) % REGION_SLOTS;
         let region_slot = &mut engine.regions[cache_slot];
         let mut words = [0; MAX_INSTRUCTIONS];
@@ -277,12 +288,22 @@ impl Machine {
             *region_slot = None;
         }
         if !region_slot.as_ref().is_some_and(same_loop) {
-            let decoded = if let Some((entry, _)) = leaf {
+            let decoded = if wide {
+                lookup_prefix(words, start, cop0, PrefixStart::CachedWord)
+            } else if let Some((entry, _)) = leaf {
                 let (caller, leaf) = words.split_at(caller_len as usize);
                 leaf::decode(caller, start, leaf, entry, cop0)
             } else {
-                decode_loop(words, start, end, cop0)
-                    .or_else(|| register_prefix(words, start, cop0, crate::icache::LINE_BYTES / 4))
+                decode_loop(words, start, end, cop0).or_else(|| {
+                    lookup_prefix(
+                        words,
+                        start,
+                        cop0,
+                        PrefixStart::Registers {
+                            minimum: crate::icache::LINE_BYTES / 4,
+                        },
+                    )
+                })
             };
             let mut plan = decoded.map_or(Plan::Unsupported, |region| {
                 region.compile(&mut engine.stats, words, cop0)
@@ -291,7 +312,8 @@ impl Machine {
             // a miss the same live words can still form the first address.
             if let Plan::Ready(region) = &mut plan
                 && let RegionData::Indexed(indexed) = &mut region.data
-                && let Some(prefix) = register_prefix(words, start, cop0, 6)
+                && let Some(prefix) =
+                    lookup_prefix(words, start, cop0, PrefixStart::Registers { minimum: 6 })
                 && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0)
             {
                 debug_assert!(region.side_exits.is_empty());
@@ -894,16 +916,48 @@ fn extract_cache_walk(ops: &mut Vec<IntegerOp>, slot: u32) -> Option<RegionData>
     })
 }
 
-/// A loop with a computed lookup can spend most of its time forming the
-/// address. Leave the load and all subsequent effects to ordinary execution.
-fn register_prefix(
+enum PrefixStart {
+    Registers { minimum: usize },
+    CachedWord,
+}
+
+/// Form the next lookup address, leaving that load to ordinary execution.
+/// A leading LW uses the entry base only once, before any register writes.
+fn lookup_prefix(
     words: &[u32],
     start: VirtualAddress,
     cop0: &super::Cop0,
-    minimum: usize,
+    prefix: PrefixStart,
 ) -> Option<DecodedLoop> {
     let mut operations = Vec::new();
-    for &word in words {
+    let (minimum, data, reads) = match prefix {
+        PrefixStart::Registers { minimum } => (minimum, RegionData::None, 0),
+        PrefixStart::CachedWord => {
+            let Action::Load {
+                output,
+                base: Operand::Register(base),
+                displacement,
+                width: DataWidth::Word,
+                unsigned: false,
+            } = IntegerOp::lower(*words.first()?, Some(cop0))?.0
+            else {
+                return None;
+            };
+            if output == 0 {
+                return None;
+            }
+            operations.push(Operation::LoadWord { output, offset: 0 });
+            let line = CacheLine {
+                base,
+                displacement,
+                span: 4,
+                reads: 1,
+                writes: 0,
+            };
+            (crate::icache::LINE_BYTES / 4, RegionData::Line(line), 1)
+        }
+    };
+    for &word in &words[operations.len()..] {
         match IntegerOp::lower(word, Some(cop0))?.0 {
             Action::Write { output, expression } => operations.push(Operation::Write {
                 output,
@@ -935,13 +989,13 @@ fn register_prefix(
         operations,
         condition: always,
         take_when_true: false,
-        data: RegionData::None,
+        data,
         side_exits: vec![(
             exit,
             PrefixExit {
                 annuls_slot: false,
                 retired: count as u8,
-                reads: 0,
+                reads,
                 target: VirtualAddress(start.0 + 4 * count as u64),
             },
         )],
