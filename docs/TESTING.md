@@ -1300,6 +1300,15 @@ For every other destination or store width, check the pending delay slot
 on both branch outcomes. Ordinary execution must still account for cache
 stalls or a fault attributed to the branch.
 
+For a signed word scan, require LW at the original aligned cached KSEG0
+cursor, register operations that preserve it, and ADDIU by four in the
+ordinary backedge slot. Check the slot on both outcomes. A negative word
+in a dirty line must terminate the signed search even when backing RAM
+still holds a positive word. Count one word read per generated iteration.
+Stop at the current line even if the next line hits. Compare time, state
+and pending slot with reference and IR across an event before the final
+increment. A misaligned cursor must reach the ordinary load fault.
+
 For an unsigned halfword scan with a leading branch-likely and ordinary
 backedge, check that only a completed iteration reads a halfword. Require a
 single ADDIU by two before LHU and no other change to the source pointer.
