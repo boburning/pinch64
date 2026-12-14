@@ -352,8 +352,7 @@ fn native_hot_block_refuses_active_dma_even_when_interrupts_are_masked() {
     assert_eq!(engine.stats().entries, before);
 }
 
-#[test]
-fn native_hot_block_after_a_divide_can_run_with_no_room_for_new_code() {
+fn boot_divide() -> Machine {
     // The branch returns to DIVU, which the loop compiler and straight-line
     // decoder both decline. Only the 36 clocks following DIVU identify the
     // six register writes as a recurring entry point.
@@ -378,6 +377,12 @@ fn native_hot_block_after_a_divide_can_run_with_no_room_for_new_code() {
     ];
     let mut machine = boot_payload_at(&payload, VirtualAddress(LOOP_PC.0 - 32));
     assert_eq!(machine.run(budget(8)).retired, 8);
+    machine
+}
+
+#[test]
+fn native_hot_block_after_a_divide_can_run_with_no_room_for_new_code() {
+    let mut machine = boot_divide();
     let mut reference = copy(&machine);
     let mut cold = copy(&machine);
     let mut engine = NativeCpu::default();
@@ -409,4 +414,49 @@ fn native_hot_block_after_a_divide_can_run_with_no_room_for_new_code() {
     assert!(engine.stats().retired > before.retired);
     assert_eq!(machine.cpu.time.ticks() - now, 16 * (9 + 36));
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_hot_block_resumes_after_an_event_inside_a_divide() {
+    let mut machine = boot_divide();
+    let mut engine = NativeCpu::default();
+    assert_eq!(
+        machine.run_native(budget(9 * 8192), &mut engine).retired,
+        9 * 8192
+    );
+    assert!(engine.stats().retired >= 6);
+    let mut reference = copy(&machine);
+    let start = machine.cpu.time.ticks();
+    // One retirement and 17 of the 36 wait clocks. The six writes
+    // following the divide cannot start in this request.
+    let at = super::GuestTime::from_ticks(start + 18);
+    let event = super::RunRequest {
+        event_at: Some(at),
+        ..budget(9)
+    };
+    let before = engine.stats();
+    let report = machine.run_native(event, &mut engine);
+    assert_eq!(
+        report,
+        super::RunReport {
+            exit: super::ExecutionExit::EventDue { at },
+            retired: 1,
+        }
+    );
+    assert_eq!(report, reference.run(event));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 19);
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 4));
+    assert_eq!(engine.stats().retired, before.retired);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    // A restored machine also has the wait debt. No host hint is
+    // carried from the first request into this one.
+    let mut restored = copy(&machine);
+    let expected = reference.run(budget(6));
+    assert_eq!(restored.run_native(budget(6), &mut engine), expected);
+    assert_eq!(restored.cpu.time.ticks(), start + 43);
+    assert_eq!(restored.cpu.gpr[8], 8193);
+    assert_eq!(restored.cpu.gpr[13], 8213);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+    assert_eq!(engine.stats().retired - before.retired, 6);
 }

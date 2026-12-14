@@ -12,8 +12,12 @@ use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
 #[derive(Clone, Copy)]
 pub enum Step {
     /// Sample before executing the single remaining step. The core owns
-    /// the polarity and the two successor PCs.
-    Branch { condition: Expression },
+    /// two successor PCs. On a direct self-edge it can authorize
+    /// another pass for one of the predicate values.
+    Branch {
+        condition: Expression,
+        repeat_when: Option<bool>,
+    },
     Write {
         output: usize,
         expression: Expression,
@@ -35,6 +39,9 @@ type Entry<F> = unsafe extern "C" fn(*mut u64, &mut F, Transfer<F>, u32) -> u32;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct BlockProgress {
+    /// Complete passes before the final (possibly empty) prefix.
+    pub prior_passes: u16,
+    /// Retired steps in the final pass only.
     pub retired: usize,
     /// The predicate sampled by a retired branch, even if its slot
     /// refused a transfer. False when the branch did not execute.
@@ -43,10 +50,20 @@ pub struct BlockProgress {
 
 // The low bits count at most 32 retirements. Keep the sampled predicate
 // in the same scalar return value through a possible slot side exit.
-const CONDITION: u32 = 1 << 16;
+// The upper half counts earlier passes. A refused first transfer
+// after several complete passes is distinct from a full final pass.
+const CONDITION: u32 = 1 << 15;
 
-fn progress(builder: &mut FunctionBuilder, retired: usize, flag: Option<Value>) -> Value {
-    let count = builder.ins().iconst(types::I32, retired as i64);
+fn progress(
+    builder: &mut FunctionBuilder,
+    prior: Option<Value>,
+    retired: usize,
+    flag: Option<Value>,
+) -> Value {
+    let count = match prior {
+        Some(high) => builder.ins().bor_imm_u(high, retired as i64),
+        None => builder.ins().iconst(types::I32, retired as i64),
+    };
     match flag {
         Some(bit) => builder.ins().bor(count, bit),
         None => count,
@@ -70,6 +87,7 @@ pub struct CompiledBlock {
     _allocation: Allocation,
     entry: *const u8,
     code_bytes: usize,
+    repeats: bool,
 }
 
 impl CompiledBlock {
@@ -77,9 +95,14 @@ impl CompiledBlock {
         if steps.is_empty() || steps.len() > 32 {
             return Err("invalid block length".to_owned());
         }
+        let mut repeat = None;
         for (index, &step) in steps.iter().enumerate() {
             match step {
-                Step::Branch { condition } => {
+                Step::Branch {
+                    condition,
+                    repeat_when,
+                } => {
+                    repeat = repeat_when;
                     if index + 2 != steps.len() {
                         return Err("a terminal branch needs exactly one slot".to_owned());
                     }
@@ -133,19 +156,30 @@ impl CompiledBlock {
         let retired = builder.append_block_param(exit, types::I32);
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
-        let [registers, memory, handler, include_branch] =
+        let [registers, memory, handler, pass_limit] =
             builder.block_params(entry).try_into().expect("signature");
         let variables = register_variables(&mut builder, registers, false);
+        // The guest GPR variables are live across the backedge. Keep
+        // the counter separate from the predicate sampled before the slot.
+        let header = repeat.map(|when| {
+            let block = builder.create_block();
+            let pass = builder.append_block_param(block, types::I32);
+            let zero = builder.ins().iconst(types::I32, 0);
+            builder.ins().jump(block, &[zero.into()]);
+            builder.switch_to_block(block);
+            (block, pass, when)
+        });
+        let prior = header.map(|(_, pass, _)| builder.ins().ishl_imm_u(pass, 16));
         let mut flag = None;
 
         for (index, &step) in steps.iter().enumerate() {
             let (output, value) = match step {
-                Step::Branch { condition } => {
-                    let prefix = progress(&mut builder, index, None);
+                Step::Branch { condition, .. } => {
+                    let prefix = progress(&mut builder, prior, index, None);
                     let take = builder.create_block();
                     builder
                         .ins()
-                        .brif(include_branch, take, &[], exit, &[prefix.into()]);
+                        .brif(pass_limit, take, &[], exit, &[prefix.into()]);
                     builder.switch_to_block(take);
                     let value = emit_expression(&mut builder, &variables, condition);
                     let yes = builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
@@ -175,7 +209,7 @@ impl CompiledBlock {
                         &[memory, tag, address, scratch],
                     );
                     let ok = builder.inst_results(call)[0];
-                    let completed = progress(&mut builder, index, flag);
+                    let completed = progress(&mut builder, prior, index, flag);
                     let next = builder.create_block();
                     builder.ins().brif(ok, next, &[], exit, &[completed.into()]);
                     builder.switch_to_block(next);
@@ -195,8 +229,23 @@ impl CompiledBlock {
                 );
             }
         }
-        let completed = progress(&mut builder, steps.len(), flag);
-        builder.ins().jump(exit, &[completed.into()]);
+        let completed = progress(&mut builder, prior, steps.len(), flag);
+        if let Some((block, pass, when)) = header {
+            let next = builder.ins().iadd_imm_u(pass, 1);
+            let room = builder
+                .ins()
+                .icmp(IntCC::UnsignedLessThan, next, pass_limit);
+            let test = if when { IntCC::NotEqual } else { IntCC::Equal };
+            let back = builder
+                .ins()
+                .icmp_imm_u(test, flag.expect("terminal condition"), 0);
+            let again = builder.ins().band(room, back);
+            builder
+                .ins()
+                .brif(again, block, &[next.into()], exit, &[completed.into()]);
+        } else {
+            builder.ins().jump(exit, &[completed.into()]);
+        }
         builder.switch_to_block(exit);
         builder.ins().return_(&[retired]);
         builder.seal_all_blocks();
@@ -206,6 +255,7 @@ impl CompiledBlock {
             _allocation: allocation,
             entry,
             code_bytes,
+            repeats: repeat.is_some(),
         })
     }
 
@@ -213,14 +263,20 @@ impl CompiledBlock {
         self.code_bytes
     }
 
-    /// Return the completed prefix, excluding a refused transfer. When
-    /// `include_branch` is false stop before an optional terminal branch.
+    /// Whether the last branch can return directly to the first step.
+    pub fn repeats(&self) -> bool {
+        self.repeats
+    }
+
+    /// Return earlier passes and the completed prefix, excluding a refused
+    /// transfer. A zero pass limit stops before an optional terminal branch.
+    /// A self-edge may run up to `pass_limit` complete passes.
     /// The handler must return None before any effect if it cannot perform the
     /// access. It runs through the platform C ABI and must not unwind.
     pub fn run<F>(
         &self,
         registers: &mut [u64; REGISTER_COUNT],
-        include_branch: bool,
+        pass_limit: u16,
         mut memory: F,
     ) -> BlockProgress
     where
@@ -237,11 +293,12 @@ impl CompiledBlock {
                 registers.as_mut_ptr(),
                 &mut memory,
                 transfer::<F>,
-                u32::from(include_branch),
+                u32::from(pass_limit),
             )
         };
         BlockProgress {
-            retired: (result & !CONDITION) as usize,
+            prior_passes: (result >> 16) as u16,
+            retired: (result & (CONDITION - 1)) as usize,
             condition: result & CONDITION != 0,
         }
     }
@@ -257,6 +314,7 @@ mod tests {
     fn sample_the_full_predicate_before_the_slot_and_keep_it_across_refusal() {
         let branch = Step::Branch {
             condition: Expression::Value(Register(3)),
+            repeat_when: None,
         };
         let slot = Step::Load {
             output: 3,
@@ -274,7 +332,7 @@ mod tests {
                 registers[2] = 42;
                 registers[3] = predicate;
                 let mut calls = Vec::new();
-                let done = code.run(&mut registers, active, |tag, address, _| {
+                let done = code.run(&mut registers, u16::from(active), |tag, address, _| {
                     calls.push((tag, address));
                     reply
                 });
@@ -283,12 +341,50 @@ mod tests {
                 assert_eq!(
                     done,
                     BlockProgress {
+                        prior_passes: 0,
                         retired,
                         condition: active && predicate != 0
                     }
                 );
                 assert_eq!(registers[3], reply.unwrap_or(predicate));
             }
+        }
+    }
+
+    #[test]
+    fn repeat_uses_the_pre_slot_predicate_and_stops_at_the_pass_limit() {
+        let code = CompiledBlock::compile(&[
+            Step::Write {
+                output: 1,
+                expression: Expression::Binary(Binary::DoublewordAdd, Register(1), Immediate(1)),
+            },
+            Step::Branch {
+                condition: Expression::Value(Register(2)),
+                repeat_when: Some(true),
+            },
+            Step::Write {
+                output: 2,
+                expression: Expression::Value(Register(3)),
+            },
+        ])
+        .unwrap();
+        // Clearing the predicate in the first slot still allows pass two.
+        // With the predicate held high the pass count must never wrap.
+        for (limit, slot, count, prefix, condition) in [
+            (0, 0, 1, 1, false),
+            (1, 0, 1, 3, true),
+            (10, 0, 2, 3, false),
+            (u16::MAX, 1, 65535, 3, true),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[2] = 1;
+            registers[3] = slot;
+            let done = code.run(&mut registers, limit, |_, _, _| None);
+            assert_eq!(registers[1], count);
+            assert_eq!(registers[2], if limit == 0 { 1 } else { slot });
+            assert_eq!(u64::from(done.prior_passes), count - 1);
+            assert_eq!(done.retired, prefix);
+            assert_eq!(done.condition, condition);
         }
     }
 
@@ -327,7 +423,7 @@ mod tests {
         for stop in [1, 2, 3, 4] {
             let mut registers = [0; REGISTER_COUNT];
             let mut calls = Vec::new();
-            let done = code.run(&mut registers, true, |tag, address, value| {
+            let done = code.run(&mut registers, 1, |tag, address, value| {
                 calls.push((tag, address, value));
                 (tag < stop).then_some(0x7fff_ffff)
             });

@@ -1225,6 +1225,8 @@ due. After a successful store, the next cached load must see the new value.
 Exercise signed and unsigned widths, reads into register zero, watchpoints,
 changed and missing instructions, exception delivery, DMA and exact deadline
 edges. A branch back to DIVU isolates discovery after its 36 wait clocks.
+Split that wait with an event, restore and check that the generated successor
+runs only after paying the remaining 19 clocks.
 Exhaust the block budget before and after training that site. Check ordinary
 execution in the cold case and continued generated retirement in the warm
 case. Active DMA on a prepared entry must count an observation refusal.
@@ -1239,6 +1241,15 @@ the branch retired, its chosen successor pending and the transfer unperformed.
 Restore that state and check continuation or the exact Watch exception, EPC
 and BD. Charge the load interlock into the branch once and retain the slot's
 load interlock for its actual successor. Stop both at and inside the pair.
+
+The [backedge tests](../crates/pinch64-core/src/reference/native_tests/hot_backedge.rs)
+use two linked nodes. Check five passes in one generated entry, including the
+final untaken branch. Verify the accumulated sum, dirty counters, internal
+waits and earlier passes on a watched store or a cold first load. A refusal
+after progress is a side exit. Only calls with no retirements count as empty.
+Bound the passes by an event and an instruction budget separately. A store in
+the slot must return to dispatch with its interlock still due. Exercise both
+branch polarities and the maximum pass count in the backend and core tests.
 
 When a whole loop cannot compile, the native engine can still execute
 eight or more consecutive integer register writes before a load. Check

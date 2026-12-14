@@ -231,9 +231,10 @@ the boundary expands enough that generated bindings would remove manual code.
   context synchronously. The handler receives a tag, guest address and an
   initialized 64-bit scratch value. The call must never unwind. Only scalar
   results and a completion flag return to generated code. Neither guest values
-  nor handler results provide host addresses. A scalar entry argument selects
-  whether to run a terminal branch and slot. One 32-bit result carries the
-  completed count and sampled condition, including a refused slot.
+  nor handler results provide host addresses. A scalar entry argument bounds
+  complete passes through a terminal branch and slot. Zero stops before the
+  pair. One 32-bit result carries earlier complete passes, the final prefix
+  length and the sampled condition, including a refused slot.
   The direct Cranelift family uses published commit
   `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`; native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,

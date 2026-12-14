@@ -21,6 +21,8 @@ mod conditional;
 mod halfword_copy;
 #[path = "native_tests/halfword_scan.rs"]
 mod halfword_scan;
+#[path = "native_tests/hot_backedge.rs"]
+mod hot_backedge;
 #[path = "native_tests/hot_block.rs"]
 mod hot_block;
 #[path = "native_tests/indexed.rs"]
