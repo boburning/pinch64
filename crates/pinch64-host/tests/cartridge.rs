@@ -459,26 +459,62 @@ fn byte_swapped_dump_has_the_same_identity() {
 
 #[test]
 fn fields_follow_the_ntsc_video_clock() {
+    let video = Guest::default().video();
+    let after_h_sync = video.code.iter().position(|&op| op == 0xad09_001c).unwrap() + 1;
+    check_ntsc_field_clock(video, after_h_sync);
+
+    // Allow multiple blank line starts between H_SYNC and CTRL,
+    // independent of the IPL3's alignment to the first horizontal edge.
+    let mut delayed = Guest::default().video();
+    delayed.code.splice(
+        after_h_sync..after_h_sync,
+        [
+            0x340b_1000, // ori t3, zero, 4096
+            0x256b_ffff, // addiu t3, t3, -1
+            0x1560_fffe, // bnez t3, -2
+            0,
+        ],
+    );
+    check_ntsc_field_clock(delayed, after_h_sync);
+}
+
+fn check_ntsc_field_clock(guest: Guest, after_h_sync: usize) {
     // Ceiling conversion from 48,681,818 Hz video clocks to 93.75 MHz ticks.
     let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
-    // The blank VI checks its control register every 0x800 clocks, so line 1
-    // starts at such a check. Line 1 lasts H_SYNC_LEAP's 0xc15 clocks, later
-    // lines H_SYNC + 1; V_VIDEO starts at half-line 37, so line 18 begins the
-    // image, and a progressive field is 263 lines.
+    // Measure only the two CPU store ticks on a copy of the boot state.
+    // The actual host session runs uninterrupted from the handoff.
+    let after_ctrl = guest.code.len();
+    let mut session = guest.idle().boot();
+    let mut probe = Machine::new(VirtualAddress(0));
+    probe.restore_owned(session.machine().snapshot());
+    let mut remaining = CARTRIDGE_FIELD_BUDGET;
+    let [programmed, activated] = [after_h_sync, after_ctrl].map(|word| {
+        let pc = 0xffff_ffff_8000_0000 + u64::from(SEGMENT) + 4 * word as u64;
+        let stop = probe.run(RunRequest {
+            stop_at: Some(VirtualAddress(pc)),
+            instruction_budget: remaining,
+            event_at: None,
+        });
+        assert_eq!(stop.exit, ExecutionExit::ReachedPc);
+        remaining -= stop.retired;
+        probe.observe_cpu().time.ticks()
+    });
+    // H_SYNC changes the length of lines starting at the next blank
+    // check. CTRL starts line 1 on the first eligible edge, which may
+    // be that same check. The in-progress interval keeps its old length.
+    let edge = (1..)
+        .map(|n| n * 0x800)
+        .find(|&clocks| ticks(clocks) >= programmed)
+        .unwrap();
+    let line_one = (edge..)
+        .step_by(3094)
+        .find(|&clocks| ticks(clocks) >= activated)
+        .unwrap();
+    // Line 1 uses H_SYNC_LEAP. Half-line 37 selects line 18.
     const TO_IMAGE: u64 = 3093 + 16 * 3094;
     const FIELD: u64 = 3093 + 262 * 3094;
-    let mut session = Guest::default().video().idle().boot();
-    assert_eq!(
-        session.run_field(ControllerState::default()),
-        CartridgeField::Field
-    );
-    let first = session_ticks(&session);
-    let start = (1..)
-        .map(|check| check * 0x800 + TO_IMAGE)
-        .find(|&clocks| ticks(clocks) >= first)
-        .unwrap();
-    assert_eq!(ticks(start), first);
-    for field in 1..4 {
+    let start = line_one + TO_IMAGE;
+    for field in 0..4 {
         assert_eq!(
             session.run_field(ControllerState::default()),
             CartridgeField::Field
