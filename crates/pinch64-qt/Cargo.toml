@@ -11,6 +11,8 @@ description = "Rust session adapter for the Qt Quick standalone player"
 # headless and libretro artifacts have no Qt build input.
 player = ["dep:pinch64-core", "dep:pinch64-host", "dep:pinch64-sdl", "dep:sdl3", "pinch64-host/rdp", "pinch64-host/archive-content"]
 
+native-cpu = ["player", "pinch64-host/native-cpu"]
+
 [dependencies]
 pinch64-core = { path = "../pinch64-core", optional = true }
 pinch64-host = { path = "../pinch64-host", optional = true }

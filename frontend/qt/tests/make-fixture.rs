@@ -39,7 +39,16 @@ fn main() {
     assert_eq!(PCM % 8, 0);
     assert_eq!((4 * PCM_FRAMES) % 8, 0);
     assert_ne!((PCM + 4 * PCM_FRAMES) % 0x2000, 0);
-    let mut code = count_sram(0xc00);
+    // Retire generated code before the first save write in native CPU builds.
+    // The countdown uses one cached instruction line and only t0, which
+    // count_sram overwrites before using it.
+    let mut code = vec![
+        0x2408_0200, // addiu t0, zero, 512
+        0x2508_ffff, // loop: addiu t0, t0, -1
+        0x1500_fffe, // bnez t0, loop
+        0,
+    ];
+    code.extend(count_sram(0xc00));
     let increment_pak = count_pak(0, PAK_FRAMES, PAK_REPLY);
     code.extend_from_slice(&increment_pak);
     // The pinned libdragon compatibility loader leaves installed memory

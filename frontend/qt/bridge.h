@@ -53,6 +53,16 @@ struct PinchAudioHealth {
     PinchPullHealth pulls;
     std::uint64_t lowAtStepStart;
 };
+struct PinchNativeCpu {
+    std::uint64_t retired;
+    std::uint64_t referenceRetired;
+    std::uint64_t entries;
+    std::uint64_t zeroRetirementEntries;
+    std::uint64_t compiledRegions;
+    std::uint64_t compiledBytes;
+    std::uint64_t compilationNs;
+};
+
 struct PinchPacingHealth {
     std::uint64_t requests;
     std::uint64_t lateRequests;
@@ -105,6 +115,8 @@ struct PinchView {
     bool audioUnavailable;
     PinchAudioHealth audioHealth;
     PinchPacingHealth pacingHealth;
+    bool nativeCpuEnabled;
+    PinchNativeCpu nativeCpu;
     std::uint64_t windowGuestNs;
     std::uint64_t windowWorkNs;
     bool sustainedOverBudget;
