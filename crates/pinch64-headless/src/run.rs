@@ -667,17 +667,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
 
-    let sd_card_report = if options.sd_card.is_some() {
-        match crate::sd_card::report(session.machine(), options.sd_card_out) {
-            Ok(report) => Some(report),
-            Err(error) => {
-                problems.push(error);
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let sd_card_report = options
+        .sd_card
+        .map(|_| crate::sd_card::report(session.machine(), options.sd_card_out));
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
     let state_digest = lower_hex(&session.machine().state_digest());
     // A halted session runs no further, so the machine is where it stopped.
@@ -832,8 +824,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 println!("Expansion Pak installed");
             }
             if let Some(card) = &sd_card_report {
-                println!("SD card written sectors {}", card.written_sectors);
-                println!("SD card SHA-256 {}", card.sha256);
+                card.print();
             }
             if options.hardware.is_viewer {
                 println!("IS-Viewer bytes {}", output.bytes.len());
@@ -903,10 +894,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 json["execution"] = crate::result::native_execution(cpu.stats());
             }
             if let Some(card) = &sd_card_report {
-                json["sd_card"] = serde_json::json!({
-                    "written_sectors": card.written_sectors,
-                    "sha256": card.sha256,
-                });
+                json["sd_card"] = card.json();
             }
             if options.hardware.eeprom_mode == pinch64_core::EepromMode::Buffered {
                 json["buffered_eeprom"] = true.into();
@@ -923,6 +911,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             println!("{json}");
         }
+    }
+    if let Some(error) = sd_card_report.and_then(crate::sd_card::Report::export_error) {
+        problems.push(error);
     }
     if let Some(text) = options.until_output
         && !found_output

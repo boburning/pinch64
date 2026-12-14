@@ -483,13 +483,18 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
 
 `--sd-card FILE` attaches a SummerCart64 board with that raw disk image in
 its SD slot. The file is only read. The report gives the number of sectors
-the guest wrote and the SHA-256 of the image with them applied (`sd_card`
-in JSON). `--sd-card-out NEW` writes that image to a file that must not
-exist yet. Boot refuses an existing destination before running, including
-a dangling symbolic link or the input itself.
-The output is written whatever ends the run, including an unsupported stop
-that can leave the guest's filesystem half updated; a failed write removes
-the partial file.
+whose final bytes differ from the mounted image and the SHA-256 of the
+resulting image (`sd_card` in JSON). `--sd-card-out NEW` writes that image
+to a file that must not exist yet. Boot refuses an existing destination
+before running, including a dangling symbolic link or the input itself.
+Both `cartridge boot` and `cartridge run` attempt the export even after
+an unsupported stop that can leave the guest's filesystem half updated.
+When you request an export, check `sd_card.written` for its outcome.
+If creation, writing or syncing fails after execution, the command exits
+with status 1, reports the local error on stderr and tries to remove any
+partial file it created. The guest report still includes the sector count
+and digest of the resulting in-memory image. Without `--sd-card-out`,
+the report omits `written`.
 The board is covered by the `cartridge_sc64` core tests and the headless
 `cli` test. A libdragon program using `debug_init_sdfs("sd:/", -1)` can
 read and write files on a FAT image this way, alone or after
@@ -842,7 +847,8 @@ a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
 an unconfirmed `--scanout` export because there was no scanout or a write
 or sync failed (`scanout_written` is `false`), a requested `--pak-out`
-with `written` set to `false`, or a `--save-out` file that
+with `written` set to `false`, an SD export with `sd_card.written` set to
+`false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
 (`save_written` is `false`); the reason is also written to stderr.
 
@@ -898,7 +904,8 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 (`null` without EEPROM, otherwise `{writes_accepted, writes_busy, reads_busy}`),
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
-them applied) with `--sd-card`. Opt-in native runs include the
+them applied, and `written` when export was requested) with `--sd-card`.
+Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
