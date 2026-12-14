@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Execute short integer loops with an uncached halfword store at the backedge.
+//! Execute short integer loops with an uncached halfword or doubleword store at the backedge.
 //! Decode only resident instructions after observing a taken backedge.
 //! An iteration can read cache hits but must not change either cache.
 //! Keep its registers private until the final store is known to succeed.
@@ -25,7 +25,6 @@ enum Load {
 // KSEG0, kernel mode and cached access were checked at instruction
 // fetch. These direct loads cannot fault, fill a line or touch the bus.
 fn evaluate(body: &[Operation], machine: &Machine, layout: ri::RdramMap) -> Option<[u64; 32]> {
-    let cache = machine.dcache.as_ref()?;
     let mut gpr = machine.cpu.gpr;
     for op in body {
         match *op {
@@ -42,7 +41,7 @@ fn evaluate(body: &[Operation], machine: &Machine, layout: ri::RdramMap) -> Opti
                 }
                 let physical = address.direct_physical(true)?;
                 layout.range(physical, size as usize)?;
-                let line = cache.hit(address, physical)?;
+                let line = machine.dcache.as_ref()?.hit(address, physical)?;
                 gpr[out] = match load {
                     Load::Byte => u64::from(line.read::<1>(physical)[0]),
                     Load::Halfword => u64::from(u16::from_be_bytes(line.read(physical))),
@@ -55,7 +54,7 @@ fn evaluate(body: &[Operation], machine: &Machine, layout: ri::RdramMap) -> Opti
 }
 
 // One decoded body per run request. Include the immediate successor
-// of the body (SH or branch) for the final load interlock.
+// of the body (store or branch) for the final load interlock.
 #[derive(Default)]
 pub(super) struct Cache {
     words: Vec<u32>,
@@ -72,11 +71,11 @@ impl Machine {
         cache: &mut Cache,
     ) -> Option<u64> {
         let start = self.cpu.pc;
-        // Up to 22 operations, an optional pre-branch SH, branch and slot.
+        // Up to 22 operations, an optional pre-branch store, branch and slot.
         let bytes = edge.branch_pc.0.checked_sub(start.0)?;
         if start != edge.resume_pc
             || self.cpu.delay_slot.is_some()
-            || !(16..=(MAX_BODY_WORDS as u64 + 1) * 4).contains(&bytes)
+            || !(12..=(MAX_BODY_WORDS as u64 + 1) * 4).contains(&bytes)
             || !start.is_kseg0()
             || request.stop_at.is_some()
         {
@@ -89,13 +88,14 @@ impl Machine {
         let slot_word = self.cached_kernel_instruction(slot)?;
         // Screen other backedges before reading the entire loop.
         let before_branch = match slot_word >> 26 {
-            0x29 if bytes <= MAX_BODY_WORDS as u64 * 4 => false,
-            0x09 if bytes >= 20 => {
+            0x29 if (16..=MAX_BODY_WORDS as u64 * 4).contains(&bytes) => false,
+            0x09 => {
                 let last = VirtualAddress(edge.branch_pc.0 - 4);
-                if self.cached_kernel_instruction(last)? >> 26 != 0x29 {
-                    return None;
+                match self.cached_kernel_instruction(last)? >> 26 {
+                    0x29 if bytes >= 20 => true,
+                    0x3f => true,
+                    _ => return None,
                 }
-                true
             }
             _ => return None,
         };
@@ -146,10 +146,15 @@ impl Machine {
             source,
             base,
             displacement,
-            width: DataWidth::Halfword,
+            width,
         } = IntegerOp::lower(store, Some(cop0))?.0
         else {
             return None;
+        };
+        let size = match width {
+            DataWidth::Halfword => 2,
+            DataWidth::Doubleword => 8,
+            _ => return None,
         };
         let Action::Branch {
             condition,
@@ -224,31 +229,32 @@ impl Machine {
             let Some(physical) = addr.kseg1_physical() else {
                 break;
             };
-            if !physical.0.is_multiple_of(2) {
+            if !physical.0.is_multiple_of(size as u32) {
                 break;
             }
-            let Some(range) = layout.range(physical, 2) else {
+            let Some(range) = layout.range(physical, size) else {
                 break;
             };
             let taken = (condition.evaluate(&gpr) != 0) == take_when_true;
             let next = elapsed + length + waits + u64::from(pending);
             if update.is_some() {
-                // SH issues two ticks earlier. Its admission debt must fit
+                // The store issues two ticks earlier. Its admission debt must fit
                 // before the branch. Sample both operands before the slot.
                 let mut buffer = self.store_buffer;
-                let wait = buffer.post(now.ticks() + next - 3, 2);
+                let wait = buffer.post(now.ticks() + next - 3, size);
                 if u64::from(wait) > room - next {
                     break;
                 }
                 self.store_buffer = buffer;
                 elapsed = next + u64::from(wait);
             } else {
-                pending = self.store_buffer.post(now.ticks() + next - 1, 2);
+                pending = self.store_buffer.post(now.ticks() + next - 1, size);
                 elapsed = next;
             }
             // KSEG1 bypasses cached aliases, even dirty ones. Publish
-            // hidden bits and row changes just as an ordinary SH does.
-            self.ram[range.clone()].copy_from_slice(&(source.evaluate(&gpr) as u16).to_be_bytes());
+            // hidden bits and row changes just as an ordinary store does.
+            let value = source.evaluate(&gpr).to_be_bytes();
+            self.ram[range.clone()].copy_from_slice(&value[8 - size..]);
             self.finish_uncached_store(range);
             if let Some((out, expression)) = &update {
                 gpr[*out] = expression.evaluate(&gpr);
