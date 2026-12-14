@@ -93,6 +93,22 @@ void press(QQuickItem *button)
     action->doAction(QAccessibleActionInterface::pressAction());
 }
 
+void verifyRecoveryDescriptions(QQuickWindow *window, QQuickItem *cancel, QQuickItem *replace,
+                                const QString &identity, const QString &warningStart)
+{
+    const auto *warning = item(window, "recoveryConfirmationWarning");
+    QVERIFY(warning);
+    const auto warningText = warning->property("text").toString();
+    QVERIFY(warningText.startsWith(warningStart));
+    for (auto *button : {cancel, replace}) {
+        const auto *accessible = QAccessible::queryAccessibleInterface(button);
+        QVERIFY(accessible);
+        const auto description = accessible->text(QAccessible::Description);
+        QVERIFY2(description.contains(identity), qPrintable(button->objectName() + QStringLiteral(": ") + description));
+        QVERIFY2(description.contains(warningText), qPrintable(button->objectName() + QStringLiteral(": ") + description));
+    }
+}
+
 // Compare the five useful bits of each channel to the fixture's fill colors.
 QString rgb5(const QColor &color)
 {
@@ -3197,6 +3213,8 @@ void Workflow::copyAndEndAfterFailedReturn()
     QCOMPARE(player.recoverySourcePath(), QDir::toNativeSeparators(exported));
     QCOMPARE(player.recoveryDestinationPath(), QDir::toNativeSeparators(cardPath));
     QTRY_VERIFY(replace->isEnabled());
+    verifyRecoveryDescriptions(window, cancel, replace, QStringLiteral("Card 1"),
+                               QStringLiteral("This restores the entire Controller Pak"));
     press(replace);
     QTRY_COMPARE(player.pending(), PlayerModel::None);
     QCOMPARE(readBytes(cardPath), expectedCard);
@@ -3276,6 +3294,8 @@ void Workflow::copyAndEndAfterFailedReturn()
         QVERIFY(destination);
         QTRY_COMPARE(destination->property("text").toString(),
                      QStringLiteral("Missing Controller Pak\n") + QDir::toNativeSeparators(cardPath));
+        verifyRecoveryDescriptions(window, cancel, replace, QStringLiteral("Card 1"),
+                                   QStringLiteral("This card is missing."));
         QVERIFY(!QFile::exists(cardPath));
         if (restoreMissing)
             QTRY_VERIFY(replace->isEnabled());
@@ -3490,7 +3510,7 @@ void Workflow::createControllerCards()
         QVERIFY(action->width() <= action->parentItem()->width());
         QVERIFY(action->height() >= action->property("implicitContentHeight").toReal());
     }
-    const auto choosePrevious = [&](bool keyboard) {
+    const auto choosePrevious = [&](bool keyboard, bool missing = false) {
         QVERIFY(restorePicker->setProperty("selectedFile", QUrl::fromLocalFile(retained)));
         if (keyboard)
             QTest::keyClick(window, Qt::Key_Return);
@@ -3511,6 +3531,9 @@ void Workflow::createControllerCards()
         QTRY_COMPARE(card->property("text").toString(), QStringLiteral("Game card for Free64Doom v0.23"));
         QVERIFY(destination->property("text").toString().contains(QDir::toNativeSeparators(active)));
         QVERIFY(source->property("text").toString().contains(QDir::toNativeSeparators(retained)));
+        verifyRecoveryDescriptions(window, cancel, replace, QStringLiteral("Game card for Free64Doom v0.23"),
+                                   missing ? QStringLiteral("This card is missing.")
+                                           : QStringLiteral("This restores the entire Controller Pak"));
         for (auto *button : {cancel, replace})
             QTRY_VERIFY(window->contentItem()->boundingRect().contains(button->mapRectToScene(button->boundingRect())));
     };
@@ -3556,7 +3579,7 @@ void Workflow::createControllerCards()
     // Restore a missing game card directly from its own retained history.
     QVERIFY(QFile::remove(active));
     for (auto *action : {cancel, replace}) {
-        choosePrevious(false);
+        choosePrevious(false, true);
         QVERIFY(player.restoringMissingCard());
         QVERIFY(!QFile::exists(active));
         QTRY_VERIFY(action->isEnabled());
@@ -3844,6 +3867,8 @@ void Workflow::importRecoverySave()
         QVERIFY(from && to);
         QVERIFY(from->property("text").toString().contains(QDir::toNativeSeparators(source.fileName())));
         QVERIFY(to->property("text").toString().contains(nativeSavePath));
+        verifyRecoveryDescriptions(window, cancel, replace, fixture.fileName(),
+                                   QStringLiteral("If the saves differ"));
         QCOMPARE(readBytes(source.fileName()), original);
         QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
     };

@@ -588,6 +588,7 @@ ApplicationWindow {
         id: recoveryConfirmDialog
         objectName: "recoveryConfirmDialog"
         readonly property bool restoringCard: window.player.recoveringCard
+        readonly property string decisionDescription: recoveryTarget.text + "\n" + recoveryConfirmationWarning.text
         parent: Overlay.overlay
         palette: window.contentItem.palette
         anchors.centerIn: parent
@@ -667,6 +668,7 @@ ApplicationWindow {
                     Accessible.role: Accessible.Paragraph
                 }
                 Basic.Label {
+                    id: recoveryTarget
                     objectName: recoveryConfirmDialog.restoringCard ? "recoveryConfirmationCard" : "recoveryConfirmationGame"
                     Layout.fillWidth: true
                     text: recoveryConfirmDialog.restoringCard ? window.player.recoveryCardName
@@ -728,6 +730,7 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                     primary: true
                     text: qsTr("Cancel")
+                    Accessible.description: recoveryConfirmDialog.decisionDescription
                     Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
                     Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
                     onClicked: recoveryConfirmDialog.close()
@@ -741,7 +744,7 @@ ApplicationWindow {
                     enabled: recoveryConfirmDialog.opened && window.player.pending === PlayerModel.ConfirmingRecovery
                         && !recoveryConfirmationGuard.active
                     text: recoveryConfirmDialog.restoringCard ? qsTr("Restore whole card") : qsTr("Replace cartridge save")
-                    Accessible.description: recoveryConfirmationWarning.text
+                    Accessible.description: recoveryConfirmDialog.decisionDescription
                     Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
                     Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
                     Keys.onSpacePressed: event => { event.accepted = event.isAutoRepeat }
