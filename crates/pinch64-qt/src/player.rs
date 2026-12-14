@@ -2563,6 +2563,8 @@ fn content_problem(error: content::Error) -> Problem {
 }
 
 #[cfg(test)]
+mod center_tests;
+#[cfg(test)]
 mod presence_tests;
 #[cfg(test)]
 mod progress_tests;
@@ -3369,7 +3371,8 @@ mod tests {
             &sdl3::hint::Hint::Override,
         ));
         let buffer = Arc::new(AudioBuffer::default());
-        let mut io = check_disconnect_pause(DesktopIo::new().unwrap());
+        let io = center_tests::check_center(DesktopIo::new().unwrap());
+        let mut io = check_disconnect_pause(io);
         check_gameplay_stick_range(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);

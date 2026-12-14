@@ -92,3 +92,39 @@ impl Player {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn off_center_axes_preserve_both_endpoints_before_port_response() {
+        for raw in i8::MIN..=i8::MAX {
+            assert_eq!(axis(raw, 0), raw);
+        }
+        for center in -24..=24 {
+            assert_eq!(axis(center, center), 0);
+            assert_eq!(axis(-127, center), -127);
+            assert_eq!(axis(127, center), 127);
+            for raw in i8::MIN..i8::MAX {
+                assert!(axis(raw, center) <= axis(raw + 1, center));
+            }
+        }
+        let guest = |x, y| {
+            let pad = ControllerState {
+                x: axis(x, 19),
+                y: axis(y, -19),
+                buttons: 0,
+            };
+            let state = StickSettings::default().gameplay(0, pad, ControllerState::default());
+            [state.x, state.y]
+        };
+        assert_eq!(guest(19, -19), [0, 0]);
+        // Half of either remaining span rounds to 64 before the 12-unit dead zone.
+        assert_eq!(guest(73, -19), [38, 0]);
+        assert_eq!(guest(-54, -19), [-38, 0]);
+        assert_eq!(guest(19, i8::MIN), [0, -85]);
+        assert_eq!(guest(127, -128), [60, -60]);
+        assert_eq!(guest(-128, 127), [-60, 60]);
+    }
+}

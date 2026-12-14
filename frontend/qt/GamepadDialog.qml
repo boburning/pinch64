@@ -20,8 +20,10 @@ Dialog {
         qsTr("Right stick left"), qsTr("Right stick right"), qsTr("Right face button"), qsTr("Top face button"),
         qsTr("Right trigger")]
     property int selectedPort: -1
+    property real selectedRevision: 0
     property int selectedAction: -1
     property bool confirmingReset: false
+    property bool centerCaptured: false
     property int deadZone: 12
     property int fullTravel: 127
     property var currentSources: []
@@ -30,6 +32,8 @@ Dialog {
     readonly property bool choosingSource: selectedAction >= 0
     readonly property bool choosingAction: !choosingPort && !choosingSource && !confirmingReset
     readonly property bool canEdit: player.phase === PlayerModel.Paused && player.pending === PlayerModel.None
+    readonly property string connectedPad: choosingPort ? "" : player.gamepadNames[selectedPort]
+    readonly property bool showCenter: choosingAction && connectedPad.length > 0
 
     objectName: "gamepadDialog"
     title: qsTr("Gamepad controls")
@@ -46,13 +50,14 @@ Dialog {
         selectedPort = -1
         selectedAction = -1
         confirmingReset = false
+        centerCaptured = false
         currentSources = []
         feedback = ""
         scroll.viewport.contentY = 0
     }
 
     function actions() {
-        const buttons = [deadButton, travelButton, resetStickButton]
+        const buttons = [captureCenterButton, clearCenterButton, deadButton, travelButton, resetStickButton]
         for (let i = 0; i < choices.count; ++i) {
             const button = choices.itemAt(i)
             if (button)
@@ -77,6 +82,35 @@ Dialog {
             backButton.forceActiveFocus(Qt.TabFocusReason)
     }
 
+    function leavePort() {
+        const port = selectedPort
+        selectedPort = -1
+        selectedAction = -1
+        confirmingReset = false
+        centerCaptured = false
+        currentSources = []
+        Qt.callLater(focusChoice, port)
+    }
+
+    function refreshCenter() {
+        const clearFocused = clearCenterButton.activeFocus
+        centerCaptured = connectedPad.length > 0 && player.hasStickCenter(selectedPort)
+        if (clearFocused && !centerCaptured && captureCenterButton.enabled)
+            captureCenterButton.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    function changeCenter(reset: bool) {
+        if (!canEdit || !showCenter || selectedRevision !== player.gamepadRevision || (reset && !centerCaptured))
+            return
+        const error = player.centerStick(selectedPort, selectedRevision, reset)
+        // Polling during the request can invalidate this selection.
+        if (choosingPort)
+            return
+        feedback = error || (reset ? qsTr("Left stick center correction cleared.")
+            : qsTr("Left stick center captured for %1.").arg(connectedPad))
+        Qt.callLater(revealFocusedChoice)
+    }
+
     function refreshStick() {
         deadZone = player.stickValue(selectedPort, false)
         fullTravel = player.stickValue(selectedPort, true)
@@ -97,10 +131,14 @@ Dialog {
         if (!canEdit)
             return
         if (choosingPort) {
+            selectedRevision = player.gamepadRevision
             selectedPort = index
+            feedback = player.padWarning
+            refreshCenter()
             refreshStick()
             refreshSources()
-            deadButton.forceActiveFocus(Qt.TabFocusReason)
+            const first = showCenter ? captureCenterButton : deadButton
+            first.forceActiveFocus(Qt.TabFocusReason)
         } else if (choosingAction) {
             selectedAction = index
             Qt.callLater(focusChoice, currentSources[index])
@@ -127,10 +165,22 @@ Dialog {
             selectedAction = -1
             Qt.callLater(focusChoice, action)
         } else {
-            const port = selectedPort
             feedback = ""
-            selectedPort = -1
-            Qt.callLater(focusChoice, port)
+            leavePort()
+        }
+    }
+
+    Connections {
+        target: editor.player
+        function onGamepadsChanged() {
+            if (!editor.opened || editor.choosingPort)
+                return
+            if (editor.selectedRevision !== editor.player.gamepadRevision) {
+                editor.leavePort()
+                editor.feedback = qsTr("Gamepad assignments changed. Choose a controller again.")
+            } else {
+                editor.refreshCenter()
+            }
         }
     }
 
@@ -202,12 +252,44 @@ Dialog {
                 spacing: Theme.space
 
                 Label {
+                    id: centerHint
                     Layout.fillWidth: true
-                    text: editor.choosingPort ? qsTr("Stick settings and buttons are saved per controller seat.")
+                    visible: editor.showCenter
+                    text: qsTr("Release the left stick before capturing its center. The correction follows %1 until it disconnects or the game ends.")
+                        .arg(editor.connectedPad)
+                    textFormat: Text.PlainText
+                    color: Theme.secondary
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                MenuButton {
+                    id: captureCenterButton
+                    objectName: "captureStickCenter"
+                    Layout.fillWidth: true
+                    visible: editor.showCenter
+                    enabled: editor.canEdit
+                    text: editor.centerCaptured ? qsTr("Recapture left stick center") : qsTr("Capture left stick center")
+                    wrapMode: Text.Wrap
+                    Accessible.description: centerHint.text
+                    onClicked: editor.changeCenter(false)
+                }
+                MenuButton {
+                    id: clearCenterButton
+                    objectName: "clearStickCenter"
+                    Layout.fillWidth: true
+                    visible: editor.showCenter
+                    enabled: editor.canEdit && editor.centerCaptured
+                    text: qsTr("Clear left stick center correction")
+                    wrapMode: Text.Wrap
+                    onClicked: editor.changeCenter(true)
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: editor.choosingPort ? qsTr("Dead zone, full-tilt travel, and buttons are saved per controller seat.")
                         : editor.confirmingReset ? qsTr("Restore all gamepad buttons for this controller to their defaults?")
                         : editor.choosingSource ? qsTr("Choose a gamepad control for N64 %1. Choosing one in use swaps the bindings.")
                             .arg(editor.actionNames[editor.selectedAction])
-                        : qsTr("Increase the dead zone for drift. Reduce the travel needed for full tilt if your stick falls short.")
+                        : qsTr("Dead zone and full-tilt travel are saved for this controller seat. Increase the dead zone for drift. Reduce the travel needed for full tilt if your stick falls short.")
                     color: Theme.secondary
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.Paragraph
@@ -238,7 +320,8 @@ Dialog {
                     Layout.fillWidth: true
                     visible: editor.choosingAction
                     enabled: editor.canEdit
-                    text: qsTr("Restore default stick settings")
+                    text: qsTr("Restore dead zone and travel defaults")
+                    wrapMode: Text.Wrap
                     onClicked: editor.changeStick(12, 127)
                 }
                 Repeater {
