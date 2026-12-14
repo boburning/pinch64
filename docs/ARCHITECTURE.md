@@ -3098,6 +3098,8 @@ flags (one byte each), the image's SHA-256, the number of written sectors
 ascending order.
 The CPU stall model then appends `CPST`, a zero, the owed stall ticks
 (BE u32), and the prior COP1 result register (one byte, 0–31 or 255 for none).
+Only a pending Count writeback appends `CTWB`, a zero, and the destination
+register (one byte, 1–31).
 
 ### Cartridge SI, EEPROM and Controller Pak
 
