@@ -1421,3 +1421,170 @@ fn every_command_class_that_accesses_rdram_needs_a_renderer() {
         }
     }
 }
+
+/// Compare the raw MI.DP edge for matched pairs of upload lists. Keep the
+/// image, tile, LoadSyncs, list length and polling loop identical. This
+/// exercises the DPC interface only, without depending on rendered pixels.
+fn upload_count(load: [u32; 2], width: u32, repeats: usize) -> u64 {
+    let mut p = Program::new();
+    let line = if load[0] == 0x3400_0000 { width / 4 } else { 0 };
+    let mut list = vec![
+        [0x3d10_0000 | (width - 1), 0x0002_8800], // aligned RGBA16
+        [0x3510_0000 | (line << 9), 0x0700_0000], // tile 7
+    ];
+    for _ in 0..repeats {
+        list.extend([[0x2600_0000, 0], load]);
+    }
+    list.push(SYNC_FULL);
+    p.commands(T0, 0x1000, &list);
+    p.store(T1, 0, 0x1000);
+    p.store(T1, 4, 0x1000 + list.len() as u32 * 8);
+    let setup = p.words.len();
+    p.words.extend([
+        0x8d4b_0008, // lw t3, MI_INTR(t2)
+        0x316b_0020, // andi t3, t3, DP
+        0x1160_fffd, // beqz t3, poll
+        0,
+    ]);
+    let mut machine = p.machine();
+    assert_eq!(
+        run(&mut machine, setup).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let start = machine.observe_cpu().time.ticks();
+    let request = RunRequest {
+        stop_at: Some(VirtualAddress(ENTRY.0 + p.words.len() as u64 * 4)),
+        instruction_budget: 100_000,
+        event_at: None,
+    };
+    assert_eq!(machine.run(request).exit, ExecutionExit::ReachedPc);
+    (machine.observe_cpu().time.ticks() - start) / 2
+}
+
+#[test]
+fn texture_upload_cost_is_visible_at_raw_dp() {
+    // Accu64 8dd51ed7 docs/qualification/rdp-texture.md, signed Count
+    // brackets for the load-minus-control arms, not total list times.
+    let control = upload_count([0, 0], 1, 16);
+    for (bytes, dxt, counts) in [
+        (128, 1024, 659..=1274),    // Short width-one RGBA16 LoadBlock
+        (512, 512, 2651..=2884),    // #1128, 512-byte holdout
+        (2048, 256, 10355..=10549), // #1408, aligned control
+        (4096, 128, 20556..=20966), // #1408, aligned
+        (4096, 256, 20599..=20985),
+    ] {
+        let load = [0x3300_0000, 0x0700_0000 | ((bytes / 2 - 1) << 12) | dxt];
+        let added = upload_count(load, 1, 16).checked_sub(control).unwrap();
+        assert!(counts.contains(&added), "{bytes} bytes added {added} Count");
+    }
+}
+
+#[test]
+fn tiled_uploads_pay_for_extra_rows_at_equal_payload() {
+    // N64Research ac4def44, 1_parallel_fix/4_rdp_timing_v3/hardware/
+    // rdp_timing_005.txt, VI-off Count min/max across 5 NTSC runs.
+    // Subtract the latest block from earliest tile and vice versa.
+    for (w, h, dxt, extra) in [
+        (8, 8, 1024, 1503 - 675..=1539 - 639),
+        (16, 16, 512, 2960 - 1602..=2997 - 1575),
+        (32, 32, 256, 6543 - 5463..=6570 - 5418),
+        (64, 32, 128, 11628 - 10566..=11655 - 10485),
+    ] {
+        let tile = [0x3400_0000, 0x0700_0000 | ((w - 1) << 14) | ((h - 1) << 2)];
+        let block = [0x3300_0000, 0x0700_0000 | ((w * h - 1) << 12) | dxt];
+        let added = upload_count(tile, w, 8)
+            .checked_sub(upload_count(block, w, 8))
+            .unwrap();
+        assert!(extra.contains(&added), "{w}x{h} tiled added {added} Count");
+    }
+}
+
+#[test]
+fn full_sync_waits_only_for_preceding_work_across_stores_and_restore() {
+    let mut p = Program::new();
+    let load = [0x3300_0000, 0x0703_f400]; // 128 bytes
+    p.commands(
+        T0,
+        0x1000,
+        &[
+            [0x3d10_0000, 0x2800],
+            [0x3510_0000, 0x0700_0000],
+            load,
+            SYNC_FULL,
+            SYNC_FULL,
+            load,
+            SYNC_FULL,
+        ],
+    );
+    p.store(T1, 0, 0x1000);
+    p.store(T1, 4, 0x1018);
+    let start = p.words.len() - 1;
+    // Subsequent END finishes the first task and submits a second. The
+    // duplicate SyncFull has no extra work. Acknowledge before either edge.
+    p.store(T1, 4, 0x1038);
+    let cursor = p.lw(T1, 8);
+    p.store(T2, 0, 0x800);
+    let split = p.words.len();
+
+    // In this no-stall profile, the END sample starts service. The two
+    // 128-byte blocks use the nominal 112 ticks each, including time
+    // elapsed between stores. Check both sides of each edge.
+    p.words.resize(start + 111, 0);
+    let before = p.lw(T2, 8);
+    let first = p.lw(T2, 8);
+    let running = p.lw(T1, 12);
+    p.store(T2, 0, 0x800);
+    p.store(T1, 12, 1 << 7); // Clear PIPE counter while still running.
+    let cleared_at = p.words.len() - 1;
+    p.words.resize(start + 223, 0);
+    let between = p.lw(T2, 8);
+    let second = p.lw(T2, 8);
+    let done = p.lw(T1, 12);
+    let elapsed = p.lw(T1, 0x18);
+    p.store(T2, 0, 0x800);
+    let acknowledged = p.lw(T2, 8);
+    let stopped = p.lw(T1, 0x18);
+
+    let mut machine = p.machine();
+    assert_eq!(
+        run(&mut machine, split).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    machine.take_rdp_commands();
+    let mut restored = p.machine();
+    let state = pinch64_core::Snapshot::from_bytes(&machine.snapshot_bytes(), &restored).unwrap();
+    restored.restore(&state);
+    assert_eq!(machine.state_digest(), restored.state_digest());
+    let remaining = p.words.len() - split;
+    assert_eq!(
+        run(&mut machine, remaining).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    assert_eq!(
+        restored
+            .run_integer_ir(RunRequest {
+                instruction_budget: remaining as u64,
+                stop_at: None,
+                event_at: None,
+            })
+            .run
+            .exit,
+        ExecutionExit::BudgetExhausted
+    );
+    assert_eq!(machine.state_digest(), restored.state_digest());
+    for (register, expected) in [
+        (cursor, 0x1038),
+        (before, 0),
+        (first, 0x20),
+        (running, STATUS_RUNNING),
+        (between, 0),
+        (second, 0x20),
+        (done, STATUS_CBUF_READY),
+        (acknowledged, 0),
+    ] {
+        assert_eq!(reg(&machine, register), expected, "r{register}");
+    }
+    let clocks = ((start + 224) * 2 / 3) - (cleared_at * 2 / 3);
+    assert_eq!(reg(&machine, elapsed), clocks as u32);
+    assert_eq!(reg(&machine, stopped), clocks as u32);
+}

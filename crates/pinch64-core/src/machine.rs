@@ -156,9 +156,9 @@ pub struct Machine {
     /// Scratch within one step: committed to `cpu_stall` only when the
     /// instruction retires, so it is never encoded.
     pub(crate) stall_accrued: u32,
-    /// No SI, AI, VI or PI advance is due before this tick unless a CPU
-    /// access reprograms a device. Derived scheduling state: never encoded,
-    /// and reset to 0 (recompute) at every access that can change a device.
+    /// No SI, AI, VI, DP or PI advance is due before this tick unless a CPU
+    /// or RSP access reprograms a device. Derived, never encoded. DPC writes
+    /// can bring this forward, other programming forces a recomputation.
     pub(crate) device_deadline: u64,
     /// Derived SI, AI, VI and PI interrupt bits between register writes and
     /// scheduled device advances. Rebuilt at each run request and never encoded.
