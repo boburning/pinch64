@@ -69,7 +69,10 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(int reconnectPort READ reconnectPort NOTIFY reconnectPortChanged)
     Q_PROPERTY(quint32 movingGamepadSticks READ movingGamepadSticks NOTIFY gamepadActivityChanged)
     Q_PROPERTY(bool hasState READ hasState NOTIFY statusChanged)
+    Q_PROPERTY(bool recoveryFailed READ recoveryFailed NOTIFY statusChanged)
     Q_PROPERTY(bool selectingSave READ selectingSave NOTIFY statusChanged)
+    Q_PROPERTY(QString recoverySourcePath READ recoverySourcePath NOTIFY statusChanged)
+    Q_PROPERTY(QString recoveryDestinationPath READ recoveryDestinationPath NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryFeedback READ recoveryFeedback NOTIFY statusChanged)
     Q_PROPERTY(QString copyFeedback READ copyFeedback NOTIFY statusChanged)
     Q_PROPERTY(bool pakBusy READ pakBusy NOTIFY statusChanged)
@@ -91,9 +94,10 @@ public:
     Q_ENUM(Card)
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)
-    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing, ChangingPak, CopyingSaves, Recovering, Restarting };
+    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing,
+                   ChangingPak, CopyingSaves, Recovering, Restarting, ConfirmingRecovery };
     Q_ENUM(Pending)
-    enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl };
+    enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl, ScrollUp, ScrollDown };
     Q_ENUM(MenuCommand)
     enum ReportSave { ReportSaved, ReportNeedsJson, ReportAlreadyExists, ReportWriteError };
     Q_ENUM(ReportSave)
@@ -158,7 +162,13 @@ public:
     QVariantList cardNotes() const;
     QStringList cardSpace() const;
     QList<int> installedPaks() const;
+    bool recoveryFailed() const
+    {
+        return m_view.recovery != NoRecovery && m_view.recovery != Selecting && m_view.recovery != Imported;
+    }
     bool selectingSave() const { return m_view.recovery == Selecting; }
+    QString recoverySourcePath() const { return m_recoverySourcePath; }
+    QString recoveryDestinationPath() const;
     QString recoveryFeedback() const;
     QString copyFeedback() const;
     Q_INVOKABLE bool copySaves(const QUrl &folder, bool endAfterCopy);
@@ -189,6 +199,7 @@ public:
     Q_INVOKABLE void openPaused(const QUrl &file);
     Q_INVOKABLE bool recoverSave(const QUrl &game, const QUrl &source);
     Q_INVOKABLE void selectGame(int row);
+    Q_INVOKABLE void confirmRecovery();
     Q_INVOKABLE void cancelOpen();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void resume();
@@ -229,7 +240,7 @@ private:
     static constexpr std::uint32_t GameCardBit = 1u << 6;
     static constexpr std::uint32_t GameCardOwnerBit = 1u << 7;
     QString sessionProblem() const;
-    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse };
+    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse, Changed };
     bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused, bool buffered = false);
     void poll(bool serviceIo);
     static void scheduleFrame(void *context) noexcept;
@@ -245,6 +256,7 @@ private:
     QString m_profile;
     QString m_brand;
     QString m_gameName;
+    QString m_recoverySourcePath;
     QStringList m_archiveGames;
     QTimer m_poll;
     QImage m_frame;

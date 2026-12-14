@@ -167,6 +167,7 @@ void pinch_player_destroy(PinchPlayer *);
 bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile, PinchText recovery,
                        bool startPaused, bool buffered, std::uint64_t cardSerial);
 bool pinch_player_select_game(PinchPlayer *, std::size_t row);
+bool pinch_player_confirm_recovery(PinchPlayer *);
 bool pinch_player_cancel_open(PinchPlayer *);
 void pinch_player_archive_labels(const PinchPlayer *, void *context, void (*receive)(void *, PinchText));
 void pinch_player_pause_on_disconnect(PinchPlayer *, bool enabled);

@@ -160,7 +160,7 @@ ApplicationWindow {
 
     function restoreFocus() {
         if (!focusRestorePending || !gameView.windowFocused || pickingFile || pauseCovered
-            || archiveDialog.visible || busy)
+            || archiveDialog.visible || recoveryConfirmDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
         const target = preferred && preferred.visible && preferred.enabled ? preferred
@@ -214,7 +214,10 @@ ApplicationWindow {
             return
         if (home) {
             closeAfterReturn = false
-            close()
+            // Keep a failed or unconfirmed publication visible, even if
+            // close was requested while the worker held the writer.
+            if (!player.recoveryFailed)
+                close()
         } else if (player.returnFailed || player.saveProgramming) {
             closeAfterReturn = false
         } else {
@@ -231,7 +234,8 @@ ApplicationWindow {
             return
         }
         closeAfterReturn = true
-        if (player.pending === PlayerModel.Opening || player.pending === PlayerModel.Choosing) {
+        if (player.pending === PlayerModel.Opening || player.pending === PlayerModel.Choosing
+            || player.pending === PlayerModel.ConfirmingRecovery) {
             player.cancelOpen()
         } else if (!busy) {
             player.endSession()
@@ -263,6 +267,15 @@ ApplicationWindow {
                 archiveDialog.open()
             else if (archiveDialog.visible)
                 archiveDialog.close()
+            if (player.pending === PlayerModel.ConfirmingRecovery) {
+                // Close may have been requested while the worker checked
+                // the save. A newly available choice is still cancellable.
+                if (window.closeAfterReturn)
+                    Qt.callLater(player.cancelOpen)
+                else
+                    recoveryConfirmDialog.open()
+            } else if (recoveryConfirmDialog.visible)
+                recoveryConfirmDialog.close()
             if (!window.busy) {
                 window.requestFocusRestore()
                 Qt.callLater(window.completeClose)
@@ -276,6 +289,10 @@ ApplicationWindow {
                 return
             if (player.pending === PlayerModel.Choosing && archiveDialog.opened) {
                 archiveDialog.controllerCommand(command)
+                return
+            }
+            if (player.pending === PlayerModel.ConfirmingRecovery && recoveryConfirmDialog.opened) {
+                recoveryConfirmDialog.controllerCommand(command)
                 return
             }
             if (window.busy)
@@ -361,7 +378,7 @@ ApplicationWindow {
     FileDialog {
         id: recoveryGamePicker
         objectName: "recoveryGamePicker"
-        title: qsTr("Choose the matching game to import without replacing saves")
+        title: qsTr("Choose the matching game for the save")
         nameFilters: gamePicker.nameFilters
         acceptLabel: qsTr("Import save")
         onAccepted: {
@@ -514,6 +531,161 @@ ApplicationWindow {
                     enabled: archiveList.currentIndex >= 0
                     DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                     onClicked: player.selectGame(archiveList.currentIndex)
+                }
+            }
+        }
+    }
+
+    Basic.Dialog {
+        id: recoveryConfirmDialog
+        objectName: "recoveryConfirmDialog"
+        parent: Overlay.overlay
+        palette: window.contentItem.palette
+        anchors.centerIn: parent
+        width: Math.min(580, window.width - 4 * Theme.space)
+        height: Math.min(implicitHeight, window.height - 4 * Theme.space)
+        title: qsTr("Replace cartridge save?")
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        onAboutToShow: recoveryConfirmationGuard.start()
+        onOpened: {
+            recoveryDetails.viewport.contentY = 0
+            cancelRecoveryButton.forceActiveFocus(Qt.TabFocusReason)
+        }
+        onClosed: {
+            recoveryConfirmationGuard.stop()
+            if (player.pending === PlayerModel.ConfirmingRecovery) {
+                window.focusRestoreTarget = importSaveButton
+                player.cancelOpen()
+            }
+            window.requestFocusRestore()
+        }
+
+        function controllerCommand(command) {
+            if (command === PlayerModel.TogglePause)
+                close()
+            else if (command === PlayerModel.ScrollUp || command === PlayerModel.ScrollDown)
+                recoveryDetails.scrollPage(command === PlayerModel.ScrollUp ? -1 : 1)
+            else
+                window.navigateActions(command, [cancelRecoveryButton, replaceRecoveryButton])
+        }
+
+        // Block a double-click or queued activation from the game selection.
+        ConfirmationTimer {
+            id: recoveryConfirmationGuard
+            interval: Application.styleHints.mouseDoubleClickInterval
+            singleShot: true
+            timerType: Qt.PreciseTimer
+        }
+
+        Overlay.modal: Rectangle { color: "#9e100d15" }
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.controlLine
+            radius: 2 * Theme.corner
+        }
+        contentItem: ScrollView {
+            id: recoveryDetails
+            objectName: "recoveryDetails"
+            function scrollPage(direction) {
+                const end = Math.max(0, viewport.contentHeight - viewport.height)
+                viewport.contentY = Math.max(0, Math.min(end, viewport.contentY + direction * viewport.height * 0.75))
+            }
+            readonly property Flickable viewport: contentItem as Flickable
+            clip: true
+            implicitHeight: contentHeight
+            contentWidth: availableWidth
+            contentHeight: recoveryDetailsContent.implicitHeight
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+            ColumnLayout {
+                id: recoveryDetailsContent
+                x: Theme.space / 2
+                width: recoveryDetails.contentWidth - 2 * Theme.space
+                spacing: Theme.space
+                Label {
+                    id: recoveryConfirmationWarning
+                    objectName: "recoveryConfirmationWarning"
+                    Layout.fillWidth: true
+                    text: qsTr("If the saves differ, Pinch64 will keep the stored save as a previous copy. Your selected copy stays in place.")
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                Label {
+                    objectName: "recoveryConfirmationGame"
+                    Layout.fillWidth: true
+                    text: qsTr("Game\n%1").arg(player.gameName)
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    objectName: "recoveryConfirmationSource"
+                    Layout.fillWidth: true
+                    text: qsTr("Selected save copy\n%1").arg(player.recoverySourcePath)
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    objectName: "recoveryConfirmationDestination"
+                    Layout.fillWidth: true
+                    text: qsTr("Stored cartridge save\n%1").arg(player.recoveryDestinationPath)
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+
+        footer: ColumnLayout {
+            spacing: Theme.space
+            Keys.onUpPressed: recoveryDetails.scrollPage(-1)
+            Keys.onDownPressed: recoveryDetails.scrollPage(1)
+
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: 2 * Theme.space
+                Layout.rightMargin: 2 * Theme.space
+                visible: player.controllerPauseAvailable
+                text: qsTr("Up/down to scroll · Left/right to choose · Back to cancel")
+                color: Theme.secondary
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 2 * Theme.space
+                Layout.rightMargin: 2 * Theme.space
+                Layout.bottomMargin: 2 * Theme.space
+                spacing: Theme.space
+                PlayerButton {
+                    id: cancelRecoveryButton
+                    objectName: "cancelRecoveryButton"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    primary: true
+                    text: qsTr("Cancel")
+                    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+                    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+                    onClicked: recoveryConfirmDialog.close()
+                }
+                PlayerButton {
+                    id: replaceRecoveryButton
+                    objectName: "replaceRecoveryButton"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    enabled: recoveryConfirmDialog.opened && player.pending === PlayerModel.ConfirmingRecovery
+                        && !recoveryConfirmationGuard.active
+                    text: qsTr("Replace cartridge save")
+                    Accessible.description: recoveryConfirmationWarning.text
+                    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+                    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+                    Keys.onSpacePressed: event => { event.accepted = event.isAutoRepeat }
+                    onClicked: if (enabled) player.confirmRecovery()
                 }
             }
         }
@@ -1203,7 +1375,7 @@ ApplicationWindow {
                                     id: importSaveButton
                                     objectName: "importSaveButton"
                                     text: qsTr("Import cartridge save…")
-                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. Existing saves are kept.")
+                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. Pinch64 asks before replacing a stored save.")
                                     enabled: window.canOpen
                                     onClicked: {
                                         window.setupFeedback = ""

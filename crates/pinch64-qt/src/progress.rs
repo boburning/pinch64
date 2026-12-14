@@ -65,9 +65,23 @@ pub(crate) enum ImportError {
     Unconfirmed(u8),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Bind the decision to both files and the exact completion evidence. The
+/// destination name includes the normalized image digest. No lock is held
+/// while the player decides.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Replacement {
+    source: PathBuf,
+    destination: PathBuf,
+    selected_sha256: String,
+    stored_sha256: String,
+    receipt: Option<Box<receipt::Verified>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum RecoveryError {
     Invalid,
+    Confirm(Replacement),
+    Changed,
     Occupied,
     InUse,
     Storage,
@@ -282,15 +296,16 @@ fn install_card(profile: &Path, source: Option<&Path>, bytes: &[u8]) -> Result<u
     Err(ImportError::Full)
 }
 
-/// Recover the selected game's cartridge save from a completed copy or retained generation.
-pub(crate) fn recover_cartridge(
+/// Validate the copy before creating any profile files. Repeat under the
+/// writer locks for an occupied destination, including on confirmation.
+fn read_recovery(
     profile: &Path,
     game: &Path,
     image: &CartridgeImage,
+    paths: &SavePaths,
     source: &Path,
-) -> Result<(), RecoveryError> {
-    let capacity = image.save_capacity().ok_or(RecoveryError::Invalid)?;
-    let paths = SavePaths::cartridge(profile, image);
+    capacity: usize,
+) -> Result<(Vec<u8>, Option<receipt::Verified>), RecoveryError> {
     if !source.is_absolute()
         || !fs::symlink_metadata(source)
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == capacity as u64)
@@ -310,63 +325,120 @@ pub(crate) fn recover_cartridge(
         let directory = source.parent().ok_or(RecoveryError::Invalid)?;
         if directory.file_name() != paths.data.with_added_extension("previous").file_name()
             || !fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
+            || source != source.with_file_name(pinch64_host::previous_save_name(&bytes))
         {
             return Err(RecoveryError::Invalid);
         }
         None
     };
 
-    match fs::symlink_metadata(&paths.data) {
-        Ok(_) => return Err(RecoveryError::Occupied),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(RecoveryError::Storage),
-    }
-
     let cards: [_; PORTS] = std::array::from_fn(|card| SavePaths::pak(profile, card));
-    let mut protected = vec![("cartridge image", game)];
-    protected.extend(cards.iter().flat_map(|paths| {
-        [
-            ("Controller Pak", paths.data.as_path()),
-            ("Controller Pak lock", paths.lock.as_path()),
-        ]
-        .into_iter()
-        .filter(|(_, path)| fs::metadata(path).is_ok_and(|metadata| metadata.is_file()))
-    }));
-    let lock_path = ("cartridge save lock", paths.lock.as_path());
+    let game_card = SavePaths::game_card(profile, image);
+    let binding = game_card.data.with_extension("owner");
+    let clock = SavePaths::clock(profile, image);
+    let mut protected = vec![
+        ("cartridge image", game),
+        ("game card binding", binding.as_path()),
+    ];
+    for media in cards.iter().chain([&game_card, &clock]) {
+        protected.push(("other progress", &media.data));
+        protected.push(("other progress lock", &media.lock));
+    }
+    let outputs = [
+        ("cartridge save lock", paths.lock.as_path()),
+        ("cartridge save", paths.data.as_path()),
+    ];
+    check_output_paths(&protected, &outputs).map_err(|_| RecoveryError::Storage)?;
+    protected.extend(outputs);
     let mut recovery_files = vec![("recovery save", source)];
     if let Some(receipt) = &receipt {
-        recovery_files.push(("completion receipt", receipt));
+        recovery_files.push(("completion receipt", receipt.path.as_path()));
     }
-    check_output_paths(&protected, &[lock_path]).map_err(|_| RecoveryError::Storage)?;
-    protected.push(lock_path);
     check_output_paths(&protected, &recovery_files).map_err(|_| RecoveryError::Invalid)?;
+    Ok((bytes, receipt))
+}
 
-    if receipt.is_none()
-        && source != source.with_file_name(pinch64_host::previous_save_name(&bytes))
-    {
-        return Err(RecoveryError::Invalid);
+fn recovery_lock_error(error: io::Error) -> RecoveryError {
+    if error.kind() == io::ErrorKind::WouldBlock {
+        RecoveryError::InUse
+    } else {
+        RecoveryError::Storage
     }
-    let _lock = paths.open_lock().map_err(|error| {
-        if error.kind() == io::ErrorKind::WouldBlock {
-            RecoveryError::InUse
-        } else if fs::symlink_metadata(&paths.data).is_ok() {
-            RecoveryError::Occupied
-        } else {
-            RecoveryError::Storage
+}
+
+/// Recover the selected game's cartridge save from a completed copy or retained generation.
+pub(crate) fn recover_cartridge(
+    profile: &Path,
+    game: &Path,
+    image: &CartridgeImage,
+    source: &Path,
+    confirmed: Option<&Replacement>,
+) -> Result<(), RecoveryError> {
+    let capacity = image.save_capacity().ok_or(RecoveryError::Invalid)?;
+    let paths = SavePaths::cartridge(profile, image);
+    let occupied = match fs::symlink_metadata(&paths.data) {
+        Ok(meta) if meta.is_file() && meta.len() == capacity as u64 => true,
+        Ok(_) if confirmed.is_some() => return Err(RecoveryError::Changed),
+        Ok(_) => return Err(RecoveryError::Occupied),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if confirmed.is_some() {
+                return Err(RecoveryError::Changed);
+            }
+            false
         }
-    })?;
-    #[cfg(unix)]
-    sync_media_directory_entry(&paths.data).map_err(|_| RecoveryError::Storage)?;
-    match create_owned_state(&paths.data, &bytes) {
+        Err(_) => return Err(RecoveryError::Storage),
+    };
+    let read = || read_recovery(profile, game, image, &paths, source, capacity);
+    let (bytes, _) = read()?;
+    let _lock = paths.open_lock().map_err(recovery_lock_error)?;
+    let result = if occupied {
+        // Match SaveFile::sync's exclusion of other local writers, including
+        // the SDL desktop. Never fall through to creation on a stale choice.
+        #[cfg(any(target_os = "linux", windows))]
+        let _publication =
+            pinch64_host::lock_save_target(&paths.data).map_err(recovery_lock_error)?;
+        let (bytes, receipt) = read()?;
+        let stored = read_file(&paths.data, capacity).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::InvalidData => RecoveryError::Changed,
+            _ => RecoveryError::Storage,
+        })?;
+        if stored.len() != capacity {
+            return Err(RecoveryError::Changed);
+        }
+        let choice = Replacement {
+            source: fs::canonicalize(source).map_err(|_| RecoveryError::Invalid)?,
+            destination: fs::canonicalize(&paths.data).map_err(|_| RecoveryError::Changed)?,
+            selected_sha256: pinch64_host::sha256_hex(&bytes),
+            stored_sha256: pinch64_host::sha256_hex(&stored),
+            receipt: receipt.map(Box::new),
+        };
+        match confirmed {
+            None => return Err(RecoveryError::Confirm(choice)),
+            Some(expected) if *expected != choice => return Err(RecoveryError::Changed),
+            Some(_) => {}
+        }
+        // The selected file may itself be the oldest retained generation.
+        SaveHistory::for_mounted_media(&paths.data, &bytes).write(
+            &paths.data,
+            &bytes,
+            Some(&stored),
+        )
+    } else {
+        #[cfg(unix)]
+        sync_media_directory_entry(&paths.data).map_err(|_| RecoveryError::Storage)?;
+        create_owned_state(&paths.data, &bytes)
+    };
+    match result {
         Ok(()) => Ok(()),
         Err(WriteStateError::DirectorySync(_)) => Err(RecoveryError::Unconfirmed),
         Err(WriteStateError::BeforeReplacement(error))
-            if error.kind() == io::ErrorKind::AlreadyExists
+            if !occupied
+                && error.kind() == io::ErrorKind::AlreadyExists
                 && fs::symlink_metadata(&paths.data).is_ok() =>
         {
             Err(RecoveryError::Occupied)
         }
-        Err(WriteStateError::BeforeReplacement(_)) => Err(RecoveryError::Storage),
+        Err(WriteStateError::BeforeReplacement(error)) => Err(recovery_lock_error(error)),
     }
 }
 
@@ -1188,6 +1260,7 @@ mod tests {
     mod interruption;
     #[cfg(unix)]
     mod profile_sync;
+    mod recovery;
     mod write_status;
     use super::*;
     use crate::guest;
@@ -1561,19 +1634,19 @@ mod tests {
         );
         fs::copy(&source, &disguised).unwrap();
         assert_eq!(
-            recover_cartridge(&profile, &other, &different, &disguised),
+            recover_cartridge(&profile, &other, &different, &disguised, None),
             Err(RecoveryError::Invalid)
         );
         let mut damaged = expected;
         damaged[123] ^= 1;
         fs::write(&source, damaged).unwrap();
         assert_eq!(
-            recover_cartridge(&profile, &alternate, &image, &source),
+            recover_cartridge(&profile, &alternate, &image, &source, None),
             Err(RecoveryError::Invalid)
         );
         assert!(!profile.exists());
         fs::write(&source, expected).unwrap();
-        recover_cartridge(&profile, &alternate, &image, &source).unwrap();
+        recover_cartridge(&profile, &alternate, &image, &source, None).unwrap();
         let (session, _) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
         assert_eq!(session.save(), Some(expected.as_slice()));
         assert_eq!(fs::read(&ordinary).unwrap(), expected);
@@ -1596,7 +1669,7 @@ mod tests {
         let expected = [0x43; 32 * 1024];
         fs::write(&source, expected).unwrap();
 
-        let recover = |source: &Path| recover_cartridge(&profile, &game, &image, source);
+        let recover = |source: &Path| recover_cartridge(&profile, &game, &image, source, None);
         let invalid = Err(RecoveryError::Invalid);
         assert_eq!(recover(&source), invalid);
         fs::write(&receipt, b"incomplete").unwrap();
@@ -1609,13 +1682,19 @@ mod tests {
         other_rom[0x20] ^= 1;
         fs::write(&other_image, other_rom).unwrap();
         assert_eq!(
-            recover_cartridge(&profile, &other_image, &open_image(&other_image), &source),
+            recover_cartridge(
+                &profile,
+                &other_image,
+                &open_image(&other_image),
+                &source,
+                None
+            ),
             invalid
         );
         let no_save = scratch.0.join("no-save.z64");
         fs::write(&no_save, cartridge_bytes(0)).unwrap();
         assert_eq!(
-            recover_cartridge(&profile, &no_save, &open_image(&no_save), &source),
+            recover_cartridge(&profile, &no_save, &open_image(&no_save), &source, None),
             invalid
         );
         assert_eq!(fs::read(&source).unwrap(), expected);
@@ -1644,7 +1723,7 @@ mod tests {
     }
 
     #[test]
-    fn cartridge_recovery_refuses_an_active_owner_and_any_existing_destination() {
+    fn cartridge_recovery_refuses_an_active_owner_and_invalid_destinations() {
         let scratch = scratch("recover-occupied");
         let profile = scratch.0.join("profile");
         let game = scratch.0.join("game.z64");
@@ -1657,7 +1736,7 @@ mod tests {
         let expected = [0x63; 32 * 1024];
         fs::write(&source, expected).unwrap();
         fs::write(copy.join("complete"), []).unwrap();
-        let recover = || recover_cartridge(&profile, &game, &image, &source);
+        let recover = || recover_cartridge(&profile, &game, &image, &source, None);
         let occupied = Err(RecoveryError::Occupied);
 
         let (_, owner) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
@@ -1701,7 +1780,7 @@ mod tests {
         let source = copy.join(paths.data.file_name().unwrap());
         let receipt = copy.join("complete");
         fs::write(&receipt, []).unwrap();
-        let recover = || recover_cartridge(&profile, &game, &image, &source);
+        let recover = || recover_cartridge(&profile, &game, &image, &source, None);
         let invalid = Err(RecoveryError::Invalid);
 
         fs::hard_link(&game, &source).unwrap();

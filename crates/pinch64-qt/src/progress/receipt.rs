@@ -85,16 +85,28 @@ fn regular(path: &Path) -> io::Result<bool> {
     }
 }
 
-pub(super) fn verify(source: &Path, bytes: &[u8]) -> Option<PathBuf> {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Verified {
+    pub(super) path: PathBuf,
+    content: Vec<u8>,
+}
+
+pub(super) fn verify(source: &Path, bytes: &[u8]) -> Option<Verified> {
     let receipt = source.with_file_name(NAME);
     let legacy = source.with_file_name("complete");
     match (regular(&receipt).ok()?, regular(&legacy).ok()?) {
         (true, false) => {
             let content = read_file(&receipt, LIMIT).ok()?;
             matches_copy(std::str::from_utf8(&content).ok()?, source, bytes)?;
-            Some(receipt)
+            Some(Verified {
+                path: receipt,
+                content,
+            })
         }
-        (false, true) if read_file(&legacy, 0).is_ok() => Some(legacy),
+        (false, true) if read_file(&legacy, 0).is_ok() => Some(Verified {
+            path: legacy,
+            content: Vec::new(),
+        }),
         _ => None,
     }
 }
