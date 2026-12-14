@@ -19,6 +19,8 @@ import argparse
 import hashlib
 import json
 import os
+from pathlib import Path
+import platform
 import re
 import signal
 import subprocess
@@ -29,6 +31,115 @@ REPOSITORY = "https://github.com/thelemmy/nemu64-test"
 REVISION = "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c"
 SUMMARY = "Finished in"
 ROM = "target/mips-nintendo64-none/release/n64-systemtest.z64"
+PATCH = Path(__file__).with_name("skip.patch")
+
+
+def sha256_file(path):
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def git_source(args):
+    """Identify the files actually built, including staged and untracked edits."""
+    def git(*command):
+        result = run_command(
+            ["git", *command], cwd=args.nemu_dir,
+            phase="checking ROM source", timeout=30,
+        )
+        if result.returncode:
+            sys.exit(f"cannot check ROM source: {result.stderr}")
+        return result.stdout
+
+    revision = git("rev-parse", "HEAD").strip()
+    if revision != REVISION:
+        sys.exit(f"{args.nemu_dir} is at {revision}, not the pinned {REVISION}")
+    # A digest of the intended patch alone does not show that it was applied.
+    git("apply", "--reverse", "--check", str(PATCH.resolve()))
+    names = git("ls-files", "--cached", "--others", "--exclude-standard", "-z")
+    digest = hashlib.sha256()
+    for name in sorted(set(names.rstrip("\0").split("\0"))):
+        path = Path(args.nemu_dir, name)
+        if not name or "\ufffd" in name or path.is_symlink():
+            sys.exit("ROM source needs regular files with UTF-8 paths")
+        if path.exists() and not path.is_file():
+            sys.exit(f"unsupported ROM source entry: {name}")
+        entry = [name, sha256_file(path) if path.exists() else None,
+                 path.stat().st_mode & 0o111 if path.exists() else None]
+        digest.update(json.dumps(entry, ensure_ascii=True).encode("ascii") + b"\n")
+    return digest.hexdigest()
+
+
+def run_identity(args):
+    # Hash relevant overrides, never publish environment values or host names.
+    overrides = {
+        name: hashlib.sha256(value.encode()).hexdigest()
+        for name, value in sorted(os.environ.items())
+        if name in {"CARGO_HOME", "CARGO_ENCODED_RUSTFLAGS", "RUSTUP_HOME",
+                    "RUSTUP_TOOLCHAIN", "RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER",
+                    "RUSTC_WORKSPACE_WRAPPER"}
+        or name.startswith(("CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_",
+                            "PINCH64_", "PARALLEL_RDP_", "VK_", "MESA_",
+                            "LP_", "LD_", "DYLD_"))
+    }
+    try:
+        return {
+            "pinch64_sha256": sha256_file(args.pinch64),
+            "pinch64_source": args.pinch64_source,
+            "source_provenance": "caller-supplied" if args.pinch64_source else "unavailable",
+            "nemu64_revision": REVISION,
+            "nemu64_source_sha256": git_source(args),
+            "skip_patch_sha256": sha256_file(PATCH),
+            "walker_sha256": sha256_file(__file__),
+            "options": {"fields": args.fields, "render": args.render, "engine": args.engine},
+            "host": {"os": platform.system(), "arch": platform.machine(), "release": platform.release()},
+            "environment_sha256": overrides,
+        }
+    except OSError as error:
+        sys.exit(f"cannot identify walk inputs: {error}")
+
+
+def check_identity(args, expected):
+    if run_identity(args) != expected:
+        sys.exit("walk inputs changed; keep these results and start a fresh output directory")
+
+
+def write_json(path, value):
+    """Do not leave a truncated resume record after interruption."""
+    descriptor, temporary = tempfile.mkstemp(dir=Path(path).parent, prefix=".walk-")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            json.dump(value, file, indent=1)
+            file.write("\n")
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def load_skips(path, identity):
+    try:
+        with open(path, encoding="utf-8") as file:
+            record = json.load(file)
+        if (not isinstance(record, dict)
+                or record.get("format") != "pinch64-nemu64-skips"
+                or record.get("version") != 1
+                or record.get("identity") != identity):
+            raise ValueError("legacy or incompatible run identity")
+        skips = record["skips"]
+        if not isinstance(skips, dict) or any(
+            not isinstance(name, str) or not name or "\n" in name or "\r" in name
+            or not isinstance(reason, str) or not reason
+            for name, reason in skips.items()
+        ):
+            raise ValueError("malformed skip entries")
+        return skips
+    except (OSError, ValueError, KeyError) as error:
+        sys.exit(f"cannot resume: {error}; keep these results and start a fresh output directory")
+
+
+def save_skips(path, identity, skips):
+    write_json(path, {"format": "pinch64-nemu64-skips", "version": 1,
+                      "identity": identity, "skips": skips})
 
 
 def stop_command(process):
@@ -141,6 +252,8 @@ def run_rom(args, skips):
     ]
     if args.render:
         command.append("--render")
+    if args.engine == "native":
+        command.extend(["--engine", "native"])
     process = run_command(command, phase="running Pinch64", timeout=args.run_timeout)
     try:
         report = json.loads(process.stdout)
@@ -274,6 +387,10 @@ def main():
     parser.add_argument("--run-timeout", type=positive_seconds, default=300)
     parser.add_argument("--fields", type=int, default=6000)
     parser.add_argument("--no-render", dest="render", action="store_false")
+    parser.add_argument("--engine", choices=("reference", "native"), default="reference",
+                        help="native requires a native-cpu build; report actual coverage separately")
+    parser.add_argument("--pinch64-source", metavar="COMMIT",
+                        help="caller-supplied source commit of the staged executable; not inferred")
     parser.add_argument(
         "--resume", action="store_true",
         help="start from the skips recorded in OUT_DIR/skips.json",
@@ -282,27 +399,26 @@ def main():
 
     if args.fields <= 0:
         parser.error("--fields must be positive")
-
-    revision = run_command(
-        ["git", "rev-parse", "HEAD"], cwd=args.nemu_dir,
-        phase="checking ROM revision", timeout=30,
-    )
-    if revision.returncode:
-        sys.exit(f"cannot check ROM revision: {revision.stderr}")
-    revision = revision.stdout.strip()
-    if revision != REVISION:
-        sys.exit(f"{args.nemu_dir} is at {revision}, not the pinned {REVISION}")
+    if args.pinch64_source and not re.fullmatch(r"[0-9a-f]{40}", args.pinch64_source):
+        parser.error("--pinch64-source must be a full lowercase Git commit")
+    args.pinch64 = os.path.abspath(args.pinch64)
+    args.nemu_dir = os.path.abspath(args.nemu_dir)
+    identity = run_identity(args)
 
     os.makedirs(args.out_dir, exist_ok=True)
     skips_path = os.path.join(args.out_dir, "skips.json")
     skips = {}
     if args.resume:
-        with open(skips_path) as file:
-            skips = json.load(file)
-    elif os.path.exists(skips_path):
-        os.remove(skips_path)
+        skips = load_skips(skips_path, identity)
+    elif any(os.path.exists(os.path.join(args.out_dir, name)) for name in
+             ("skips.json", "baseline.json", "output.txt", "report.json")):
+        sys.exit("walk results already exist; use --resume or a fresh output directory")
+    save_skips(skips_path, identity, skips)
     while True:
+        check_identity(args, identity)
         command, report = run_rom(args, skips)
+        check_identity(args, identity)
+        write_json(os.path.join(args.out_dir, "report.json"), report)
         output = report["is_viewer"]["output"]
         started = re.findall(r"^(Running|Skipping) (.*)\.\.\.$", output, re.M)
         print(
@@ -322,19 +438,25 @@ def main():
         reason = describe(report, args.fields)
         print(f"blocked {started[-1][1]}: {reason}", flush=True)
         skips[started[-1][1]] = reason
-        with open(skips_path, "w") as file:
-            json.dump(skips, file, indent=1)
+        save_skips(skips_path, identity, skips)
 
     tests = results(output, skips)
     summary = re.search(r"^Finished in .*$", output, re.M)[0]
-    patch = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skip.patch")
     baseline = {
         "format": "pinch64-nemu64-baseline",
-        "version": 1,
+        "version": 2,
+        "identity": identity,
+        "observed": {
+            "pinch64_version": report.get("pinch64_version"),
+            "host": report.get("host"),
+            "renderer": report.get("renderer"),
+            "execution": report.get("execution"),
+            "cartridge_sha256": report.get("cartridge_sha256"),
+        },
         "nemu64_test": {
             "repository": REPOSITORY,
             "revision": REVISION,
-            "skip_patch_sha256": hashlib.sha256(open(patch, "rb").read()).hexdigest(),
+            "skip_patch_sha256": identity["skip_patch_sha256"],
         },
         "command": ["pinch64"] + [
             "ROM.z64" if part.endswith(".z64") else part for part in command
@@ -342,9 +464,7 @@ def main():
         "summary": summary,
         "tests": tests,
     }
-    with open(os.path.join(args.out_dir, "baseline.json"), "w") as file:
-        json.dump(baseline, file, indent=1)
-        file.write("\n")
+    write_json(os.path.join(args.out_dir, "baseline.json"), baseline)
     counts = {}
     for test in baseline["tests"]:
         counts[test["status"]] = counts.get(test["status"], 0) + 1

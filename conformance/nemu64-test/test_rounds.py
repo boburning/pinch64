@@ -35,14 +35,16 @@ class RoundTests(unittest.TestCase):
             argv = ["walk.py", root, "pinch64", root, "--fields", "2",
                     "--build-timeout", "10", "--run-timeout", "20"]
             with patch.object(sys, "argv", argv), patch.object(
-                walk, "run_command", side_effect=[result(walk.REVISION), *commands]
+                walk, "run_identity", return_value={"skip_patch_sha256": "test"}
+            ), patch.object(
+                walk, "run_command", side_effect=commands
             ) as run, self.assertRaisesRegex(SystemExit, expected):
                 walk.main()
-            self.assertEqual(run.call_args_list[1].kwargs["timeout"], 10)
-            self.assertEqual(run.call_args_list[2].kwargs["timeout"], 20)
+            self.assertEqual(run.call_args_list[0].kwargs["timeout"], 10)
+            self.assertEqual(run.call_args_list[1].kwargs["timeout"], 20)
             self.assertFalse((out / "baseline.json").exists())
             path = out / "skips.json"
-            skips = json.loads(path.read_text()) if path.exists() else {}
+            skips = json.loads(path.read_text())["skips"] if path.exists() else {}
             return skips, (out / "output.txt").read_text()
 
     def test_skips_cannot_repeat_or_overwrite_the_original_stop(self):

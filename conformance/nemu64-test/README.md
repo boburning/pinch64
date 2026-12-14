@@ -12,7 +12,7 @@ visible.
 
 | File | Contents |
 | --- | --- |
-| [`baseline.json`](baseline.json) | `pinch64-nemu64-baseline` v1: the pinned ROM revision, the skip patch digest, the command, the ROM's own summary line, and `tests[]` in ROM order. |
+| [`baseline.json`](baseline.json) | Historical `pinch64-nemu64-baseline` v1: the pinned ROM revision, skip patch digest, command, ROM summary and `tests[]` in ROM order. New walks write v2 with the input identity and final-round observations described below. |
 | [`walk.py`](walk.py) | The runner (Python 3 standard library only). |
 | [`skip.patch`](skip.patch) | A 14-line runner hook for the pinned ROM source. |
 
@@ -67,13 +67,23 @@ git -C /tmp/nemu64-test checkout 9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c
 git -C /tmp/nemu64-test apply "$PWD/conformance/nemu64-test/skip.patch"
 cargo build --locked --release -p pinch64-headless --features rdp
 python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-walk
-diff conformance/nemu64-test/baseline.json /tmp/nemu64-walk/baseline.json
 ```
 
-Use a fresh output directory for each walk. Each readable report updates
+Compare the ordered `tests` arrays to the checked-in baseline; v2's input
+identity and the guest-time summary are separate observations, not values to
+copy from the historical run. Pass `--engine native` for a build with
+`native-cpu`; this uses the production option directly. Use the actual staged
+executable, not a forwarding script whose digest cannot identify its target.
+Bare executable names refer to files in the current directory, not `PATH`.
+
+Use a fresh output directory outside the ROM source checkout for each walk.
+Existing walk outputs are refused unless `--resume` is explicit; a failed
+fresh run cannot leave an older baseline looking like its result. Each readable report updates
 `output.txt` with the ROM's IS-Viewer text before checking the outcome.
 A failed rebuild or host timeout leaves that last report available.
-`skips.json` records attributed guest stops, including exhausted field
+`report.json` retains the last validated, unchanged-input production report,
+including the exact ROM digest and any actual execution counters. Its scope is
+that round. `skips.json` records attributed guest stops, including exhausted field
 budgets. Running a test already in the skip set ends the walk with a
 no-progress error. Build failures, malformed reports, renderer errors and
 host timeouts do not add guest skips. Only a completed walk produces a
@@ -88,10 +98,38 @@ the new process group. Windows requests tree termination with taskkill
 and falls back to stopping the leader. Windows cleanup and detached
 descendants remain unqualified.
 
-`--resume` starts from that `skips.json`, so an
-interrupted walk can continue, and a finished one can be parsed again in one
-round. Resume only with the same Pinch64 binary: a newer one may no longer
-stop at a recorded test, so a refresh is always a full walk.
+`--resume` starts from a versioned `skips.json`, so an interrupted walk can
+continue, and a finished one can be parsed again in one round. The record binds
+skips to executable content, the pinned revision and actual tracked/nonignored
+ROM source files, the applied skip patch, walker content, guest field/render/engine
+options, host OS/architecture/release and hashed compiler/renderer overrides.
+The patch must pass a reverse-application check. Source edits beyond the patch
+are fingerprinted, not certified as upstream expectations. Use the documented
+pin and patch for baseline refreshes. Ignored build output is excluded.
+
+A changed binary, source, patch, relevant override or option refuses resume
+before executing the ROM or changing existing output. Inputs are checked again
+around each round before publishing skips or a baseline. Host deadlines may
+change because host timeouts never become guest skips. Legacy bare skip maps
+cannot establish identity and are refused; preserve them and start a fresh
+directory. Do not copy their skips into a new run. Resume records are replaced
+atomically so an interrupted write cannot truncate the previous record.
+
+New baseline v2 records contain `identity` and `observed`. Executable SHA-256
+identifies the staged build. `--pinch64-source FULL_COMMIT` may associate the
+source used to build that copy; it is labeled **caller-supplied**, never inferred
+from the working checkout or filename. Without it source is explicitly
+unavailable. `observed` copies final-round version, host, renderer, native
+execution counters and ROM digest from the production report. A missing field
+is `null`, not zero; reference runs currently omit native counters. Requested
+native execution does not establish substantial generated coverage. The full
+last-round report remains available for inspection.
+
+These fingerprints prevent accidental mixing of the recorded inputs. They are
+not a hermetic-build attestation: keep the documented toolchain, dependencies,
+external Cargo configuration, Vulkan driver and any other unreported inputs
+fixed. A driver or build-tool change needs a fresh walk. Hashes of selected
+override values avoid publishing local paths; credentials are not collected.
 
 `baseline.json` is a dated record for the Pinch64 source commit named under
 [Current result](#current-result). When a change
@@ -103,7 +141,8 @@ the next refresh.
 ## Current result
 
 The walk used the RDRAM register load change for #387 at `e6ee62b019ae041e3183393818ad769435703229`,
-which merges `main` `e815958`.
+which merges `main` `e815958`. This v1 record predates enforced run identity;
+it has not been relabeled with metadata from a later build.
 
 - 1,038 tests pass, none fail, and 2 are blocked. That is 1,040 entries, in which seven names appear twice.
 - The ROM reports `Failed 0 of 4635 tests`. Every test that runs passes, so the gaps are all in the blocked list.
