@@ -4,7 +4,7 @@ use std::{num::NonZeroU32, time::Instant};
 
 use pinch64_native::{CompiledLoop, ExitSlot, Loop, LoopExit, Operation, SideExit};
 
-use super::OperatingMode;
+use super::{OperatingMode, poll::Producer};
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
 use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, cpu_stall, dcache};
 
@@ -14,7 +14,6 @@ mod conditional;
 mod fill;
 mod indexed;
 mod leaf;
-mod poll;
 mod stream;
 
 /// Process-local generated code for the opt-in CPU diagnostic. No entry points
@@ -93,28 +92,6 @@ struct Region {
 struct AccessTiming {
     internal: u32,
     trailing: Option<Producer>,
-}
-
-#[derive(Clone, Copy)]
-enum Producer {
-    Load(usize),
-    CachedStore,
-}
-
-impl Producer {
-    /// Within a guarded line or stream both data operations are cached.
-    /// The last store instead needs the live address at the selected PC.
-    fn internal_wait(self, word: u32) -> u32 {
-        match self {
-            Self::Load(reg) if cpu_stall::GprRead::Load.interlocks(word, reg) => {
-                cpu_stall::READ_INTERLOCK
-            }
-            Self::CachedStore if cpu_stall::data_transfer(word >> 26).is_some() => {
-                cpu_stall::DATA_CACHE_BUSY
-            }
-            _ => 0,
-        }
-    }
 }
 
 impl AccessTiming {
@@ -232,7 +209,7 @@ impl Machine {
         }
         if caller_len > MAX_INSTRUCTIONS as u64 {
             engine.stats.unsupported_region += 1;
-            return self.skip_cached_poll(request, caller_len, available);
+            return None;
         }
         let cache_slot = ((start.0 >> 2) as usize) % REGION_SLOTS;
         let region_slot = &mut engine.regions[cache_slot];
