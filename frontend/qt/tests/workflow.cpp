@@ -3450,6 +3450,10 @@ void Workflow::createControllerCards()
     auto *cancel = item(window, "cancelRecoveryButton");
     auto *replace = item(window, "replaceRecoveryButton");
     QVERIFY(restore && restorePicker && confirm && cancel && replace);
+    for (auto *action : {restore, importCard}) {
+        QVERIFY(action->width() <= action->parentItem()->width());
+        QVERIFY(action->height() >= action->property("implicitContentHeight").toReal());
+    }
     const auto choosePrevious = [&](bool keyboard) {
         QVERIFY(restorePicker->setProperty("selectedFile", QUrl::fromLocalFile(retained)));
         if (keyboard)

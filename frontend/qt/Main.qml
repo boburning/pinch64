@@ -1416,6 +1416,8 @@ ApplicationWindow {
                                 }
                                 HomeButton {
                                     id: restoreCardButton
+                                    width: Math.min(implicitWidth, parent.width)
+                                    wrapMode: Text.Wrap
                                     objectName: "restoreCardButton"
                                     text: qsTr("Restore previous card…")
                                     Accessible.description: qsTr("Choose a .mpk from Copy saves or a .raw from this card’s history. Review the original slot before replacing every save on the card.")
@@ -1427,6 +1429,8 @@ ApplicationWindow {
                                 }
                                 HomeButton {
                                     id: importCardButton
+                                    width: Math.min(implicitWidth, parent.width)
+                                    wrapMode: Text.Wrap
                                     objectName: "importCardButton"
                                     text: qsTr("Import card to free slot…")
                                     Accessible.description: qsTr("Copy a card immediately. The player can use a different free slot. To keep the original slot, choose Restore previous card.")
