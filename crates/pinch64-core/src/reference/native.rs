@@ -21,9 +21,9 @@ mod stream;
 #[derive(Default)]
 pub struct NativeCpu {
     regions: [Option<CachedRegion>; REGION_SLOTS],
-    // Keep five displaced regions across collisions with loops
+    // Keep six displaced regions across collisions with loops
     // that cannot compile. All entries require the same live guards.
-    displaced: [Option<CachedRegion>; 5],
+    displaced: [Option<CachedRegion>; 6],
     stats: NativeCpuStats,
 }
 
@@ -289,7 +289,7 @@ impl Machine {
                 let (caller, leaf) = words.split_at(caller_len as usize);
                 leaf::decode(caller, start, leaf, entry, cop0)
             } else {
-                decode_loop(words, start, end, cop0)
+                decode_loop(words, start, end, cop0).or_else(|| register_prefix(words, start, cop0))
             };
             let plan = decoded.map_or(Plan::Unsupported, |region| {
                 region.compile(&mut engine.stats, words, cop0)
@@ -886,6 +886,60 @@ fn extract_cache_walk(ops: &mut Vec<IntegerOp>, slot: u32) -> Option<RegionData>
         base,
         next_line,
         discard_hits: next_line.is_some() && operation == 0x11,
+    })
+}
+
+/// A loop with a computed lookup can spend most of its time forming the
+/// address. Leave the load and all subsequent effects to ordinary execution.
+fn register_prefix(
+    words: &[u32],
+    start: VirtualAddress,
+    cop0: &super::Cop0,
+) -> Option<DecodedLoop> {
+    let mut operations = Vec::new();
+    for &word in words {
+        match IntegerOp::lower(word, Some(cop0))?.0 {
+            Action::Write { output, expression } => operations.push(Operation::Write {
+                output,
+                expression: lower_expression(expression),
+            }),
+            Action::Load { .. } => break,
+            _ => return None,
+        }
+    }
+    // Require at least a line of register work to amortize a single entry.
+    let count = operations.len();
+    if count < crate::icache::LINE_BYTES / 4 || count == words.len() {
+        return None;
+    }
+    let always = Expression::Value(Operand::Constant(1));
+    let exit = SideExit {
+        operation: count - 1,
+        condition: lower_expression(always),
+        take_when_true: true,
+        slot: ExitSlot::Always,
+    };
+    // The unconditional exit commits the final write. The loop's own
+    // branch and slot are unreachable, so no whole iteration is counted.
+    operations.push(Operation::Write {
+        output: 0,
+        expression: lower_expression(always),
+    });
+    Some(DecodedLoop {
+        annul_head_slot: false,
+        operations,
+        condition: always,
+        take_when_true: false,
+        data: RegionData::None,
+        side_exits: vec![(
+            exit,
+            PrefixExit {
+                annuls_slot: false,
+                retired: count as u8,
+                reads: 0,
+                target: VirtualAddress(start.0 + 4 * count as u64),
+            },
+        )],
     })
 }
 

@@ -23,6 +23,8 @@ mod indexed;
 mod poll;
 #[path = "receive_service_tests.rs"]
 mod receive_service_tests;
+#[path = "native_tests/register_prefix.rs"]
+mod register_prefix;
 #[path = "native_tests/word_scan.rs"]
 mod word_scan;
 

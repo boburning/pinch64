@@ -1181,6 +1181,15 @@ retirement counts, delayed branch continuation, timer exception state, changed
 instructions, active SP DMA, CPU-clocked RSP effects and continuation after
 restore with ordinary execution.
 
+When a whole loop cannot compile, the native engine can still execute
+eight or more consecutive integer register writes before a load. Check
+that one entry increments `side_exits` and `native_retired` without a
+completed iteration or generated memory access. Compare register values,
+guest time and the PC at the load with ordinary stepping. A fault there
+must use the load's address and PC. An interior stop must prevent the
+entry. The existing budget, event and instruction checks still cover the
+whole loop.
+
 The reference and mixed engines share a skip for long cached polls.
 Compare them with integer IR and single-retirement reference requests.
 Check that a warm cached LW loop with a call and overlapping stack writes
