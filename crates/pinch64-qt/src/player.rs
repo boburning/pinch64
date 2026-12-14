@@ -1151,7 +1151,10 @@ impl Player {
             // The worker may retire this device before the next GUI poll.
             output.vulkan = VulkanDevice::default();
         }
-        drop(output);
+        // The worker can prepare the game concurrently, but needs this lock
+        // to publish Playing. Keep it until the first device attempt finishes
+        // so a slow open cannot discard the opening fields of guest audio.
+        // SDL playback callbacks use only the separate audio buffer.
         if let Some(io) = &mut self.sdl {
             io.reconnect_port = None;
         }
@@ -1171,6 +1174,7 @@ impl Player {
                 }
             }
         }
+        drop(output);
         self.sampled_menu = None;
         self.reserve_menu_buttons = entering_game;
         self.set_keys(0, false, self.window_focused);
@@ -2398,7 +2402,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     continue;
                 }
                 match result {
-                    Ok(((session, game_ports, usage), start_paused)) => {
+                    Ok(((mut session, game_ports, usage), start_paused)) => {
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
@@ -2421,6 +2425,8 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                             output.retire_frame(&session.session);
                             output.phase = Phase::Paused;
                         } else {
+                            // Time spent waiting for the device is not guest lag.
+                            session.pacer = Pacer::new(60.0);
                             output.phase = Phase::Playing;
                         }
                         active = Some(session);
