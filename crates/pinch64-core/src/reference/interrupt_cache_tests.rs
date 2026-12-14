@@ -22,7 +22,7 @@ fn vi_acknowledgement_changes_the_line_without_moving_the_next_deadline() {
     machine.cpu.time = first_line;
     machine.advance_devices(first_line);
     assert!(machine.cached_rcp_interrupt_requested());
-    let next_line = machine.device_deadline;
+    let next_line = machine.device_deadlines.next;
 
     // Acknowledge in this request, without reaching the next line or restarting.
     machine
@@ -36,7 +36,7 @@ fn vi_acknowledgement_changes_the_line_without_moving_the_next_deadline() {
     let next_tick = first_line.checked_next().unwrap();
     machine.cpu.time = next_tick;
     machine.advance_devices(next_tick);
-    assert_eq!(machine.device_deadline, next_line);
+    assert_eq!(machine.device_deadlines.next, next_line);
     assert!(!machine.cached_rcp_interrupt_requested());
 }
 
@@ -56,4 +56,70 @@ fn rsp_break_asserts_the_interrupt_between_scheduled_device_events() {
     let (rsp, mut dpc) = machine.rsp_with_dpc().unwrap();
     rsp.cpu_clock_tick(&mut dpc).unwrap();
     assert!(machine.cached_rcp_interrupt_requested());
+}
+
+#[test]
+fn rsp_texture_sync_bounds_cached_work_even_when_a_video_read_is_due_first() {
+    use crate::{RdpOutput, dp::Dpc, rsp::DpcPort, sp_memory::SpLocalMemory};
+
+    // As in boot/tests/vi_reads.rs, line 1 starts at NTSC clock 2048.
+    // Groups 2 and 3 fall at dots 140 and 172 (ticks 5023 and 5269).
+    // The 64-texel 16-bit LoadBlock takes 112 ticks in the qualified
+    // transfer case. Put FullSync before, on and after group 2.
+    for (start, sync, following) in [(4700, 4812, 5023), (4911, 5023, 5269), (5000, 5112, 5269)] {
+        let mut machine = Machine::new(VirtualAddress(0));
+        let mut vi = Vi::cartridge(false);
+        for (reg, value) in [
+            (1, 0x1000),
+            (2, 320),
+            (6, 525),
+            (7, 3093),
+            (8, 3093),
+            (9, 0x006c_02ec),
+            (10, 0x0002_0008),
+            (12, 0x200),
+            (13, 0x400),
+            (0, 2),
+        ] {
+            vi.write(reg, value);
+        }
+        vi.advance(3944, true);
+        assert_eq!(vi.next_service_tick(), 5023);
+        assert_eq!(vi.next_line_tick(), 9901);
+        machine.vi = Some(vi);
+        machine.rsp = Some(Rsp::default());
+        machine.dp = Some(Dpc::default());
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        machine.cpu.time = GuestTime::from_ticks(start);
+        machine.device_deadlines = machine.next_device_deadlines();
+        assert_eq!(machine.device_deadlines.next, 5023);
+        assert_eq!(machine.device_deadlines.idle, 9901);
+
+        for (dst, command) in machine.ram.as_chunks_mut::<8>().0.iter_mut().zip([
+            0x3d10_0000_0000_1000_u64,
+            0x3300_0000_0703_f400,
+            0x2900_0000_0000_0000,
+        ]) {
+            dst.copy_from_slice(&command.to_be_bytes());
+        }
+        let (_, mut port) = machine.rsp_with_dpc().unwrap();
+        assert!(port.write(4, 24, &SpLocalMemory::default(), [None; 2]));
+        assert_eq!(machine.take_rdp_commands().unwrap().commands.len(), 3);
+        machine.complete_rdp(&[]).unwrap(); // No draw or RDRAM writes.
+        assert_eq!(machine.device_deadlines.next, sync.min(5023));
+        assert_eq!(machine.device_deadlines.idle, sync);
+
+        machine.cpu.time = GuestTime::from_ticks(sync - 1);
+        machine.finish_idle_video();
+        assert!(!machine.dp.as_ref().unwrap().interrupt_pending());
+        assert_eq!(machine.device_deadlines.next, sync);
+        machine.cpu.time = GuestTime::from_ticks(sync);
+        machine.advance_devices(machine.cpu.time);
+        assert!(machine.dp.as_ref().unwrap().interrupt_pending());
+        assert_eq!(machine.device_deadlines.next, following);
+        assert_eq!(machine.device_deadlines.idle, 9901);
+        machine.reschedule_devices();
+        assert_eq!(machine.device_deadlines.next, 0);
+        assert_eq!(machine.device_deadlines.idle, 0);
+    }
 }

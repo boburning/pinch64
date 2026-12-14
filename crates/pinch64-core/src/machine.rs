@@ -119,6 +119,17 @@ pub(crate) struct HiLo {
     pub(crate) lo: u64,
 }
 
+/// Derived until the next device advance or register write. Both bounds
+/// start at zero so the first tick rebuilds them from guest state.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DeviceDeadlines {
+    /// First scheduled service, including individual VI read groups.
+    pub(crate) next: u64,
+    /// First service other than a VI read. Only an interval proven free
+    /// of RDRAM traffic can consume the intervening reads at its end.
+    pub(crate) idle: u64,
+}
+
 /// Instance-owned guest state for diagnostic and cartridge execution.
 pub struct Machine {
     pub(crate) cpu: CpuObservation,
@@ -156,10 +167,8 @@ pub struct Machine {
     /// Scratch within one step: committed to `cpu_stall` only when the
     /// instruction retires, so it is never encoded.
     pub(crate) stall_accrued: u32,
-    /// No SI, AI, VI, DP or PI advance is due before this tick unless a CPU
-    /// or RSP access reprograms a device. Derived, never encoded. DPC writes
-    /// can bring this forward, other programming forces a recomputation.
-    pub(crate) device_deadline: u64,
+    /// Derived from SI, AI, VI, DP and PI. Never encoded.
+    pub(crate) device_deadlines: DeviceDeadlines,
     /// Derived SI, AI, VI and PI interrupt bits between register writes and
     /// scheduled device advances. Rebuilt at each run request and never encoded.
     pub(crate) scheduled_device_interrupts: Option<u8>,
@@ -245,7 +254,7 @@ impl Machine {
             dirty_refill: crate::cpu_stall::DirtyRefill::default(),
             index_writeback: crate::cpu_stall::IndexWriteback::default(),
             stall_accrued: 0,
-            device_deadline: 0,
+            device_deadlines: DeviceDeadlines::default(),
             scheduled_device_interrupts: None,
             idle_hint: false,
             eeprom_activity: Default::default(),

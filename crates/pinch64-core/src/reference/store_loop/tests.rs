@@ -615,9 +615,9 @@ fn cached_store_loop_stops_before_a_device_tick_even_without_an_interrupt() {
     // The seventh SH would retire exactly on the next RGBA16 group.
     machine.cpu.time = GuestTime::from_ticks(read - 7 * CLOCKS);
     machine.vi = Some(vi);
-    machine.device_deadline = machine.next_device_deadline();
-    assert_eq!(machine.device_deadline, read);
-    assert!(machine.idle_device_deadline() > read);
+    machine.device_deadlines = machine.next_device_deadlines();
+    assert_eq!(machine.device_deadlines.next, read);
+    assert!(machine.device_deadlines.idle > read);
     let mut reference = copy(&machine);
     assert_eq!(
         machine.run_store_loop(&budget(128), 0, EDGE, &mut Cache::default()),

@@ -214,7 +214,7 @@ fn substitute_empty_receive(machine: &mut Machine, run: RunRequest) -> Option<u6
     }
 
     let now = machine.cpu.time;
-    let mut deadline = machine.device_deadline.min(cop0.next_timer_tick(now));
+    let mut deadline = machine.device_deadlines.next.min(cop0.next_timer_tick(now));
     if let Some(at) = run.event_at {
         deadline = deadline.min(at.ticks());
     }

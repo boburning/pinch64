@@ -405,14 +405,16 @@ Also check a cached successor, an event and restore inside a page
 change, and a word read after a store slot frees but service continues.
 
 For VI effects run
-`cargo test --locked -p pinch64-core --features native-cpu --lib -- vi_reads cached_poll`.
+`cargo test --locked -p pinch64-core --features native-cpu --lib -- vi_reads cached_poll rsp_texture_sync_bounds`.
 Compare the [closed horizontal window](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1068-L1110)
 with passing and empty vertical windows in both banks. Check the first
 and next dependent word separately. Cross a bank during a line, stop
 on either side of the request, and restore after an RDP submission on
 the same tick. Compare cached polls and generated arithmetic and store
-loops with ordinary execution across requests. Run both cached and
-uncached VI timing groups in
+loops with ordinary execution across requests. Have the RSP schedule a
+texture completion before, on and after a VI read. Check that cached work
+stops before completion even when the read comes first and the next line
+is still distant. Run both cached and uncached VI timing groups in
 nemu64-test. The measured [paced bursts](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1250-L1283)
 remain an independent limit on claims of contention accuracy.
 

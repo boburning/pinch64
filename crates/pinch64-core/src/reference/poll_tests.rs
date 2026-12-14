@@ -219,7 +219,7 @@ fn cached_poll_delivers_compare_after_the_store_interlock() {
 #[test]
 fn cached_poll_leaves_a_stop_inside_the_callee_to_reference() {
     let mut candidate = warm_poll(poll_program());
-    candidate.device_deadline = candidate.next_device_deadline();
+    candidate.device_deadlines = candidate.next_device_deadlines();
     let mut reference = copy(&candidate);
     let start = candidate.cpu.time.ticks();
     let request = RunRequest {
@@ -241,7 +241,7 @@ fn cached_poll_leaves_a_stop_inside_the_callee_to_reference() {
 }
 
 fn check_refusal(machine: &mut Machine, case: &str) {
-    machine.device_deadline = machine.next_device_deadline();
+    machine.device_deadlines = machine.next_device_deadlines();
     let digest = machine.state_digest();
     assert_eq!(machine.cached_poll_cost(&budget(500), 500), None, "{case}");
     assert_eq!(machine.skip_idle_loop(&budget(500), 0), 0, "{case}");

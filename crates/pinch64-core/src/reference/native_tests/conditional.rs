@@ -137,7 +137,7 @@ fn native_conditional_lookup_charges_a_table_delay_only_on_the_lookup_path() {
     let mut native = NativeCpu::default();
     for (bound, retired, clocks, result) in [(8, 17, 23, 0x91f0), (4, 11, 12, 1)] {
         let mut machine = copy(&warm);
-        machine.device_deadline = machine.next_device_deadline();
+        machine.device_deadlines = machine.next_device_deadlines();
         machine.cpu.gpr[5] = bound;
         let start = machine.cpu.time.ticks();
         let mut reference = copy(&machine);

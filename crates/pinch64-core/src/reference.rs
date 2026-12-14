@@ -657,7 +657,7 @@ impl Machine {
         if let Some(cop0) = self.cop0.as_mut() {
             cop0.advance(time, retirement);
         }
-        if time.ticks() < self.device_deadline {
+        if time.ticks() < self.device_deadlines.next {
             debug_assert!(
                 !self.any_device_due(time),
                 "a device became due before its scheduled deadline at {time:?}"
@@ -675,7 +675,7 @@ impl Machine {
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
         }
-        if time.ticks() < self.device_deadline {
+        if time.ticks() < self.device_deadlines.next {
             if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
                 let layout = self
                     .ri
@@ -771,39 +771,20 @@ impl Machine {
                 ri.video_read(address.0 as usize);
             }
         }
-        self.device_deadline = self.next_device_deadline();
+        self.device_deadlines = self.next_device_deadlines();
         self.scheduled_device_interrupts = None;
     }
 
-    /// The earliest tick at which SI, AI, VI, DP or PI can be due while no CPU
-    /// or RSP access reprograms them. M1 direct-load devices are always advanced.
-    fn next_device_deadline(&mut self) -> u64 {
-        let video = self.vi.as_ref().map(crate::vi::Vi::next_service_tick);
-        self.device_deadline_with_vi(video)
-    }
-
-    /// Only for a proven interval with no RDRAM transfers. A VI read
-    /// changes row history, but no timer, cache contents or MMIO value.
-    fn idle_device_deadline(&mut self) -> u64 {
-        if let Some(vi) = &self.vi
-            && vi.next_line_tick() > self.device_deadline
-            && vi.next_service_tick() == self.device_deadline
-        {
-            self.device_deadline_with_vi(Some(vi.next_line_tick()))
-        } else {
-            self.device_deadline
-        }
-    }
-
-    fn device_deadline_with_vi(&mut self, video: Option<u64>) -> u64 {
+    /// Only the VI service differs between ordinary ticks and intervals
+    /// with no RDRAM traffic. Inspect the other devices once for both.
+    fn next_device_deadlines(&mut self) -> crate::machine::DeviceDeadlines {
         if self.devices.is_some() {
-            return 0;
+            return crate::machine::DeviceDeadlines::default();
         }
-        [
+        let due = [
             self.dp.as_ref().and_then(crate::dp::Dpc::next_due),
             self.cartridge_si.as_ref().and_then(Si::next_due),
             self.cartridge_ai.as_mut().and_then(Ai::next_due),
-            video,
             self.pi
                 .as_ref()
                 .filter(|_| self.cartridge.is_some())
@@ -812,14 +793,24 @@ impl Machine {
         .into_iter()
         .flatten()
         .min()
-        .unwrap_or(u64::MAX)
+        .unwrap_or(u64::MAX);
+        crate::machine::DeviceDeadlines {
+            next: self
+                .vi
+                .as_ref()
+                .map_or(due, |vi| due.min(vi.next_service_tick())),
+            idle: self
+                .vi
+                .as_ref()
+                .map_or(due, |vi| due.min(vi.next_line_tick())),
+        }
     }
 
     /// The committed interval ends before any line boundary or DMA.
     /// Consume its VI reads even if a request boundary stops us here.
     fn finish_idle_video(&mut self) {
         let now = self.cpu.time;
-        if now.ticks() < self.device_deadline {
+        if now.ticks() < self.device_deadlines.next {
             return;
         }
         let vi = self.vi.as_mut().expect("VI request during idle");
@@ -836,7 +827,9 @@ impl Machine {
                 ri.video_read(address.0 as usize);
             }
         }
-        self.device_deadline = self.next_device_deadline();
+        // No other service could have advanced inside this interval.
+        debug_assert!(now.ticks() < self.device_deadlines.idle);
+        self.device_deadlines.next = vi.next_service_tick().min(self.device_deadlines.idle);
     }
 
     /// Whole cached idle iterations change only time and Random.
@@ -851,7 +844,7 @@ impl Machine {
         let leading = self.rsp_lead.ahead_of(now);
         debug_assert!(!self.rsp_or_dma_active() || leading);
         // Recomputed after the latest full tick; zero means not yet known.
-        if self.device_deadline == 0
+        if self.device_deadlines.next == 0
             || self.devices.is_some()
             || self.cpu.delay_slot.is_some()
             || self.rdp_output_pending()
@@ -861,7 +854,7 @@ impl Machine {
         {
             return 0;
         }
-        let device_limit = self.idle_device_deadline();
+        let device_limit = self.device_deadlines.idle;
         let Some(cop0) = self.cop0.as_ref() else {
             return 0;
         };
@@ -978,7 +971,7 @@ impl Machine {
     ) -> Result<bool, ExecutionExit> {
         debug_assert!(pending >= 2);
         // Recomputed after the latest full tick; zero means not yet known.
-        if self.device_deadline == 0 {
+        if self.device_deadlines.next == 0 {
             return Ok(false);
         }
         let local_rsp = self.rsp_or_dma_active();
@@ -994,7 +987,7 @@ impl Machine {
         }
         let now = self.cpu.time;
         // Stall ticks leave Random, so only the timer limits COP0.
-        let mut limit = self.device_deadline.min(
+        let mut limit = self.device_deadlines.next.min(
             self.cop0
                 .as_ref()
                 .map_or(u64::MAX, |cop0| cop0.next_timer_tick(now)),
@@ -1221,7 +1214,7 @@ impl Machine {
         };
         let now = self.cpu.time;
         let rcp_interrupt_observable = cop0.rcp_interrupt_observable();
-        let mut limit = self.device_deadline.min(cop0.next_timer_tick(now));
+        let mut limit = self.device_deadlines.next.min(cop0.next_timer_tick(now));
         if let Some(at) = request.event_at {
             limit = limit.min(at.ticks());
         }
@@ -1268,7 +1261,7 @@ impl Machine {
             match self.advance_rsp_clock() {
                 Err(exit) => return (idle.retired(elapsed), Some(exit)),
                 Ok(true)
-                    if self.device_deadline < limit
+                    if self.device_deadlines.next < limit
                         || self.rdp_output_pending()
                         || rcp_interrupt_observable && self.rcp_interrupt_requested() =>
                 {
@@ -1357,7 +1350,7 @@ impl Machine {
     /// Any CPU access that can reprogram DP, SI, AI, VI or PI calls this, so
     /// the next tick recomputes the device deadline.
     fn reschedule_devices(&mut self) {
-        self.device_deadline = 0;
+        self.device_deadlines = Default::default();
         self.scheduled_device_interrupts = None;
     }
 
@@ -2905,7 +2898,7 @@ impl Machine {
         }
         // Register reads borrow SI, AI, VI and PI immutably, so they cannot
         // move the device deadline. The RI and RSP changes on these paths do
-        // not feed `next_device_deadline`.
+        // not feed `next_device_deadlines`.
         if access == Access::Load
             && layout.unanswered(physical, 4)
             && !self.mi_repeat_active()

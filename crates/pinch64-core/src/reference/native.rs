@@ -200,7 +200,7 @@ impl Machine {
         let caller_len = end.0.checked_sub(start.0)? / 4;
         // A resident loop may span VI reads. Tighten the bound below
         // before a region that can issue uncached stores.
-        let device_limit = self.idle_device_deadline();
+        let device_limit = self.device_deadlines.idle;
         let cop0 = self.cop0.as_ref()?;
         if !start.0.is_multiple_of(4) || cop0.address_mode().0 != OperatingMode::Kernel {
             engine.stats.instruction_view += 1;
@@ -384,7 +384,8 @@ impl Machine {
                     return None;
                 }
                 ticks.min(
-                    self.device_deadline
+                    self.device_deadlines
+                        .next
                         .saturating_sub(now.ticks().saturating_add(1)),
                 )
             }
