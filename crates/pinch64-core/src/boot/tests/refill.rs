@@ -129,6 +129,100 @@ fn a_second_cold_word_remembers_the_page_across_a_long_gap_and_restore() {
 }
 
 #[test]
+fn uncached_prime_selects_the_page_for_the_next_word_or_fill() {
+    // Accu64 46be29eb #1473 and RAP1. A warm register-only delay
+    // separates the prime and the four-instruction dependent LW bracket.
+    for (prime, target, laps, expected) in [
+        (0x1a_240c, UNCACHED_CODE + 0x1a_2000, 2731, 17..=18),
+        (0x1a_1c0c, UNCACHED_CODE + 0x1a_2000, 2731, 21..=22),
+        (0x2a_1c0c, UNCACHED_CODE + 0x1a_2000, 2731, 17..=18),
+        (0x1d_2180, CACHED_CODE + 0x1d_2300, 128, 18..=19),
+        (0x1d_2180, CACHED_CODE + 0x1d_4300, 128, 22..=22),
+    ] {
+        let mut m = stall_probe(
+            CACHED_CODE,
+            &[
+                0xbe74_0020, // Fill I before the prime
+                0x8c89_0000, // lw t1, 0(a0)
+                0x392a_5e37, // xori t2, t1, 0x5e37
+                0x24c6_ffff, // addiu a2, a2, -1
+                0x14c0_fffe, // bnez a2, -2
+                0,
+                0x4008_4800, // mfc0 t0, Count
+                0x8ca9_0000, // lw t1, 0(a1)
+                0x392a_5e37, // xori t2, t1, 0x5e37
+                0x4003_4800, // mfc0 v1, Count
+            ],
+        );
+        m.cpu.gpr[19] = CACHED_CODE;
+        m.cpu.gpr[4..7].copy_from_slice(&[UNCACHED_CODE + prime, target, laps]);
+        m.ram[prime as usize + 3] = 0x51;
+        m.ram[(target as usize & 0x7f_ffff) + 3] = 0xf2;
+        assert_eq!(run_probe(&mut m, 3).retired, 3);
+        assert_eq!(m.cpu.gpr[10], 0x5e66);
+        let count = 3 * laps + 4;
+        assert_eq!(run_probe(&mut m, count).retired, count);
+        assert_eq!(m.cpu.gpr[10], 0x5ec5);
+        let elapsed = (m.cpu.gpr[3] as u32).wrapping_sub(m.cpu.gpr[8] as u32);
+        assert!(
+            expected.contains(&elapsed),
+            "{prime:x} to {target:x}: {elapsed}"
+        );
+    }
+}
+
+#[test]
+fn a_page_change_survives_an_event_and_restore_without_rereading_the_word() {
+    let mut m = stall_probe(
+        CACHED_CODE,
+        &[
+            0,
+            0x8c88_0000, // lw t0, 0(a0)
+            0x9c89_0800, // lwu t1, 0x800(a0)
+            0x8c8a_0810, // lw t2, 0x810(a0)
+            0x8c8b_0000, // lw t3, 0(a0)
+            0,
+        ],
+    );
+    m.cpu.gpr[4] = UNCACHED_CODE + 0x10_0000;
+    m.ram[0x10_0800] = 0x81;
+    m.ram[0x10_0813] = 0x75;
+    assert_eq!(run_probe(&mut m, 3).retired, 3);
+    assert_eq!(pending_stall(&m), 39);
+    let at = crate::GuestTime::from_ticks(m.cpu.time.ticks() + 11);
+    let mut request = RunRequest {
+        instruction_budget: 2,
+        event_at: Some(at),
+        stop_at: None,
+    };
+    let stop = m.run(request);
+    assert_eq!(stop.retired, 0);
+    assert_eq!(stop.exit, ExecutionExit::EventDue { at });
+    m.ram[0x10_0800] = 0x22;
+    let saved = Snapshot::from_bytes(&m.snapshot_bytes(), &m).unwrap();
+    request.event_at = None;
+    let report = m.run(request);
+    assert_eq!(report.retired, 2);
+    assert_eq!(m.cpu.gpr[9], 0x8100_0000);
+    assert_eq!(m.cpu.gpr[10], 0x75);
+    assert_eq!(m.cpu.time.ticks() - at.ticks(), 28 + 32 + 1);
+    assert_eq!(pending_stall(&m), 39);
+    let expected = m.state_digest();
+    m.restore(&saved);
+    assert_eq!(m.run_integer_ir(request).run, report);
+    assert_eq!(m.state_digest(), expected);
+    #[cfg(feature = "native-cpu")]
+    {
+        m.restore_owned(saved);
+        assert_eq!(
+            m.run_native(request, &mut crate::NativeCpu::default()),
+            report
+        );
+        assert_eq!(m.state_digest(), expected);
+    }
+}
+
+#[test]
 fn a_four_instruction_walk_preserves_clean_and_invalid_refill_timing() {
     // Accu64 #700–702. Each index starts invalid, resident, or holding
     // a clean line 8 KiB away. One crossing, 128 cold lines, no load use.
@@ -337,6 +431,7 @@ fn only_a_competing_transfer_in_the_same_bank_displaces_a_read_row() {
         (0x8d00_1200, true),  // resident LW, other row
         (0x8d00_1240, false), // cold LW, other row
         (0x8d20_1240, true),  // cold LW, other bank
+        (0x8d40_0340, true),  // uncached LW, same page
         (0x8d40_1240, false), // uncached LW
         (0x9140_1240, false), // uncached LBU
         (0xad40_1240, false), // uncached SW

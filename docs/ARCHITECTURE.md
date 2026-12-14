@@ -2125,7 +2125,7 @@ retires owes stall ticks for its accesses:
 | Base uncached fetch, load or unbuffered store | 38 |
 | Uncached fetch from idle SP DMEM or IMEM | 29 |
 | Uncached load from idle SP DMEM or IMEM | 27, plus one for immediate integer use |
-| Uncached LW, LWU or LWC1 from installed RDRAM without pending store service | 31, plus any integer load interlock |
+| Uncached LW, LWU or LWC1 from installed RDRAM without pending store service | 39 on a known row change, 31 otherwise, plus any integer load interlock |
 | Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 48 |
 | Explicit instruction-cache Fill (CACHE 0x14) | 44 |
@@ -2208,12 +2208,13 @@ Other store widths and mixed sequences are inferred. A dense four-word
 store walk can run one Count long over the [last 56 lines](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1362-L1385).
 The picture-line estimate for loads does not apply to stores.
 
-Remember the most recent demand fill or replacement writeback in each [1 MiB bank](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro04/04-03.html)
+Remember the most recent demand fill, idle uncached word read or
+replacement writeback in each [1 MiB bank](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro04/04-03.html)
 by [2 KiB row](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302#Bank_Status_Tracking).
 Use installed backing offsets and exclude chip responses above the
 eight tracked MiB. [Intervening hot loads](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1882-L1910)
-preserve the advantage. It persists through the [longest tested gap](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1181-L1218)
-of 125–126 Count. Apply no idle expiry. Save and hash the history,
+preserve the advantage. It persists through a [125–126 Count gap](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1181-L1218).
+Apply no idle expiry. Save and hash the history,
 including during the first fill's stall. Restore displaced history
 on a refused fetch along with the instruction line.
 
@@ -2292,16 +2293,26 @@ of [Accu64 #918](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c6848
 measured [1,058–1,101 Count](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c68480bb044a0002dbca/docs/landing-reference.txt#L40-L45)
 for 64 dependent LW. With five other clocks the minimum is consistent
 with 33 per load. Use the existing one-clock resident consumer interlock
-for these integer reads. Infer the same service for LWU and LWC1. Keep
-the prior base and wait while buffered stores are still in service.
-Linked, merge and other widths retain their previous costs.
+for these integer reads.
+
+The [Accu64 #1473 dependent LW](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/memory.md#L1096-L1109)
+scores 17–18 Count on a primed page and 21–22 after a prime on an
+adjacent page. Charge eight more CPU clocks on a known page change.
+An idle word read also primes the next cache fill. In the
+[RAP1 age sweep](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L2365-L2400)
+a cold cached LW on that page takes 3–4 Count less than one on another
+page in the same bank after an uncached LW. Infer the same service for
+LWU and LWC1. Retain the 38-clock base stall and any wait while buffered
+stores are still in service, even after a slot frees. These reads leave
+the row unknown. Linked, merge and other widths retain their prior costs.
 
 This is a quiet-bus estimate. The
 [VI-on probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L288-L332)
 expects 36 clocks in the same 1 MiB region as the display and 32
 elsewhere. [Accu64 #1509](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c68480bb044a0002dbca/docs/qualification/memory.md#L1068-L1110)
 finds a first-load delay that need not repeat on subsequent reads.
-Row history and VI contention remain unmodeled.
+VI reads do not yet change the remembered row. Exact service after
+a dirty eviction and competing bus traffic remain unqualified.
 
 The [VR4300 write buffer](https://hack64.net/docs/VR43XX.pdf#page=120)
 has four entries. A successful uncached store to installed RDRAM with

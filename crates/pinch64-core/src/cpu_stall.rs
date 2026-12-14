@@ -106,7 +106,15 @@ pub(crate) const INTEGER_FAULT: u32 = 6 - 1;
 
 /// Idle uncached RDRAM word read. Pinned nemu64-test measures a
 /// 32-PClock median with VI disabled, including the issue clock.
-pub(crate) const RDRAM_WORD_READ: u32 = 32 - 1;
+/// Accu64 #1473: a dependent LW takes 17–18 Count on the primed
+/// page and 21–22 after a prime on the adjacent page.
+pub(crate) fn rdram_word_read(row: Option<RowAccess>) -> u32 {
+    match row {
+        Some(RowAccess::Change | RowAccess::ChangeAfterWriteBack) => 40 - 1,
+        _ => 32 - 1,
+    }
+}
+
 /// Base uncached interlock outside buffered stores (CEN64 `MEMORY_WORD_DELAY`).
 /// An idle ROM data read can take longer under the live PI domain timing.
 pub(crate) const UNCACHED_ACCESS: u32 = 38;

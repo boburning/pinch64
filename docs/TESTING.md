@@ -368,6 +368,14 @@ issue separations, the old and new pages after a long gap, and restore
 during service with a newer marker in backing RAM. Run the `remapped_victim`
 filter too for the fallback path.
 
+For uncached words run
+`cargo test --locked -p pinch64-core --features native-cpu --lib -- refill store_buffer`.
+Hold an uncached word address fixed and prime the same page, the
+preceding page or another bank before a register-only delay. Compare
+the dependent Count bracket with the [uncached dwell probe](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/memory.md#L1096-L1109).
+Also check a cached successor, an event and restore inside a page
+change, and a word read after a store slot frees but service continues.
+
 For the data cache busy interlock run
 `cargo test --locked -p pinch64-core --features native-cpu --lib -- store_busy native_slot_store native_adjacent_store native_halfword_copy native_indexed_stream`.
 Keep one NOP between operations in the spaced control and the same

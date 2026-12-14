@@ -59,6 +59,22 @@ fn uncached_word_reads_pay_for_service_and_a_resident_consumer() {
 }
 
 #[test]
+fn a_free_store_slot_does_not_mean_word_reads_are_idle() {
+    // Six clocks free the first slot, but the SW is still in service.
+    for (gap, owed) in [(5, 38), (16, 31)] {
+        let mut words = vec![SW];
+        words.resize(1 + gap, 0);
+        words.extend([0x8e62_0040, 0]); // lw v0, 64(s3)
+        let mut m = warmed(&words);
+        m.ram[START + 67] = 0x35;
+        let n = (gap + 2) as u64;
+        assert_eq!(run_probe(&mut m, n).retired, n);
+        assert_eq!(m.cpu.gpr[2], 0x35);
+        assert_eq!(pending_stall(&m), owed);
+    }
+}
+
+#[test]
 fn up_to_four_stores_of_each_width_issue_in_consecutive_clocks() {
     // nemu64-test 9a8b9f7d UncachedWriteBufferTest repeats one address.
     for store in [0xa275_0000, 0xa675_0000, SW, 0xfe75_0000] {

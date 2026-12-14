@@ -2685,10 +2685,20 @@ impl Machine {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
             self.publish_before_access(&range, Access::Load)?;
-            if access == Access::Load {
-                self.charge_stall(self.store_buffer.read_wait(self.cpu.time.ticks()));
-                if let Some(ri) = &mut self.ri {
-                    ri.forget_read_row(range.start);
+            if access == Access::Load && self.cpu_stall.is_some() {
+                let now = self.cpu.time.ticks();
+                if self.store_buffer.idle(now) {
+                    let row = self
+                        .ri
+                        .as_mut()
+                        .and_then(|ri| ri.read_fill(physical, range.start));
+                    self.stall_accrued += cpu_stall::rdram_word_read(row);
+                } else {
+                    self.stall_accrued +=
+                        cpu_stall::UNCACHED_ACCESS + self.store_buffer.read_wait(now);
+                    if let Some(ri) = &mut self.ri {
+                        ri.forget_read_row(range.start);
+                    }
                 }
             }
             let mut bytes = [0; 4];
@@ -3673,13 +3683,13 @@ impl Machine {
         let mapped = self.transfer_address(address, width, access)?;
         self.check_data_watch(address, mapped.physical, access)?;
         let mapped = self.memory_lane(address, mapped, width, access)?;
-        // Successful stores select their timing at the destination.
-        if access == Access::Load && !mapped.cached {
-            if self.idle_rdram_word(mapped.physical, width) {
-                self.charge_stall(cpu_stall::RDRAM_WORD_READ);
-            } else {
-                self.charge_base_read(mapped.physical);
-            }
+        // Successful stores and RDRAM word reads select their timing
+        // at the destination, after any required publication.
+        if access == Access::Load
+            && !mapped.cached
+            && (width != 4 || self.rdram_range(mapped.physical, width).is_none())
+        {
+            self.charge_base_read(mapped.physical);
         }
         Ok(mapped)
     }
