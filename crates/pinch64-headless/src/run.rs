@@ -10,6 +10,8 @@
 
 mod paks;
 pub use paks::PakOptions;
+mod objective;
+pub use objective::{MemoryObjective, parse_memory_objective};
 
 use crate::Format;
 use crate::result::{Outcome, hex32, hex64, lower_hex, stop_reason};
@@ -73,6 +75,7 @@ pub struct RunOptions<'a> {
     pub controller_polls: bool,
     pub cpu_exceptions: bool,
     pub memory: &'a [MemoryRange],
+    pub until_memory: Option<&'a MemoryObjective>,
     pub vi_memory: Option<u32>,
     pub scanout: Option<&'a PathBuf>,
     /// The save board's committed bytes at boot.
@@ -462,6 +465,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut last = None;
     let mut output = IsViewerOutput::default();
     let mut found_output = false;
+    let mut memory_sample = None;
     // Every captured frame of the run, in order, for the whole-run digest.
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
@@ -584,7 +588,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             vi_memory,
             audio,
         });
-        if halt.is_some() || found_output {
+        memory_sample = options
+            .until_memory
+            .map(|objective| objective.sample(&session, index + 1, halt.is_some()));
+        if halt.is_some()
+            || found_output
+            || memory_sample
+                .as_ref()
+                .is_some_and(|sample| sample.finished())
+        {
             break;
         }
     }
@@ -602,6 +614,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         })
         .collect();
     let mut problems = Vec::new();
+    let memory_objective =
+        options
+            .until_memory
+            .zip(memory_sample.as_ref())
+            .map(|(objective, sample)| {
+                if sample.status() != "matched" {
+                    problems.push(format!("--until-memory: {}", sample.status()));
+                }
+                objective.json(sample)
+            });
     if options.vi_memory.is_some() {
         let mut probes = fields
             .iter()
@@ -694,6 +716,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             match &device {
                 Some(device) => println!("Renderer paraLLEl-RDP: {device}"),
                 None => println!("Renderer none"),
+            }
+            if let Some(objective) = &memory_objective {
+                println!("Memory objective {objective}");
             }
             for (index, field) in fields.iter().enumerate() {
                 let mut line = format!(
@@ -888,6 +913,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             });
             if paks.iter().any(Option::is_some) {
                 json["paks"] = serde_json::json!(paks);
+            }
+            if let Some(objective) = memory_objective {
+                json["memory_objective"] = objective;
             }
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {

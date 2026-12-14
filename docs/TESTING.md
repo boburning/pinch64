@@ -586,6 +586,50 @@ whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
 
+For a scripted gameplay objective with a known RAM witness, add
+`--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
+specified counter occupies four big-endian bytes at physical `0xc00`, wait
+for value 1 with:
+
+```sh
+pinch64 cartridge run --fields 600 --input play.script --save start.sav \
+  --until-memory 0xc00:00000001 --format json IMAGE.z64
+```
+
+The address uses the same decimal or `0x` notation as `--memory`. `HEX` is
+1–64 literal bytes in memory order, with no `0x` prefix. This bound keeps the
+optional comparison and report small; it is not a guest-memory limit.
+The comparison uses the same device-visible RDRAM view, without a guest
+load or advancing time. It happens **after each request**, including a
+`no_field` request, and can miss a transient marker between boundaries.
+It does not stop at an exact instruction, qualify a game-produced frame,
+or replace evidence that the selected marker represents meaningful progress.
+
+The optional `memory_objective` JSON member reports the `physical` address,
+`expected` and `actual` lowercase hex bytes (`actual: null` if unobservable), `matched`,
+`after_request` (counted from 1) and `ticks`. Its `status` is `matched`,
+`budget_exhausted`, `halted` or `unobservable`. Only `matched` can succeed,
+subject to the existing output checks. A halt fails even if the bytes also
+match. The `--fields` value is the maximum request budget; the report still
+contains the actual requests performed. The command refuses simultaneous
+`--until-output` and `--until-memory` rather than choosing an implicit AND/OR
+condition. Input scripts must cover the full requested budget, as before.
+Text mode prints the same object after `Memory objective`.
+
+The authored SRAM counter regression exercises this through the production
+command: erased SRAM counts to 0, a diagnostic export boots a second scripted
+session, and that session counts to 1. The wrong-marker control exhausts its
+budget and fails. Reproduce it without a renderer or private content:
+
+```sh
+cargo --config profile.test.opt-level=1 test --locked -p pinch64-headless \
+  --test cartridge_run memory_
+```
+
+That proves the scoped guest progression and diagnostic cold chain. An
+export does not establish the ordinary player's save durability; continue
+to inspect `save.busy` and use the owning persistence workflow for that claim.
+
 To locate the first request that differs from a desktop recording, add
 `--replay-trace` to the matching headless replay. Use the same cartridge,
 starting media, input script, renderer, Vulkan device and request count.
@@ -692,6 +736,7 @@ does not establish that the game issued every intended write.
 
 The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
+an unmatched or unobservable `--until-memory` objective,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
 a `--scanout` file that was not written, because no field was scanned out

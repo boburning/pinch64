@@ -1167,6 +1167,203 @@ fn sram_with(word: u32) -> Vec<u8> {
 }
 
 #[test]
+fn a_memory_objective_carries_progress_into_a_cold_scripted_run() {
+    let scratch = Scratch::new("memory-objective-save");
+    let rom = scratch.file("counter.z64", &sram_counter_image());
+    let first = scratch.0.join("first.sav");
+    let second = scratch.0.join("second.sav");
+    let program = sha256_hex(&sram_counter_image());
+    let blank = scratch.file(
+        "blank.script",
+        format!("program {program}\nstart boot\n0 0x0 0 0\nend 16\n").as_bytes(),
+    );
+    // The guest reads erased SRAM (-1), increments it to zero, writes it
+    // through PI DMA and only then starts VI. The first request observes
+    // that completed guest operation, rather than counting 16 requests.
+    let (output, first_run) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "16",
+            "--until-memory",
+            "0xc00:00000000",
+            "--input",
+            blank.to_str().unwrap(),
+            "--save-out",
+            first.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{first_run}");
+    assert_eq!(first_run["fields"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        first_run["memory_objective"],
+        serde_json::json!({
+            "physical": "0x00000C00", "expected": "00000000", "actual": "00000000",
+            "matched": true, "status": "matched", "after_request": 1,
+            "ticks": first_run["fields"][0]["ticks"],
+        })
+    );
+    assert_eq!(first_run["save"]["busy"], false);
+    assert_eq!(std::fs::read(&first).unwrap(), sram_with(0));
+
+    let seed = sha256_hex(&sram_with(0));
+    let resumed = scratch.file(
+        "resumed.script",
+        format!("program {program}\nstart boot save {seed}\n0 0x0 0 0\nend 16\n").as_bytes(),
+    );
+    let (output, mut cold) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "16",
+            "--until-memory",
+            "3072:00000001",
+            "--input",
+            resumed.to_str().unwrap(),
+            "--save",
+            first.to_str().unwrap(),
+            "--save-out",
+            second.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{cold}");
+    assert_eq!(cold["fields"].as_array().unwrap().len(), 1);
+    assert_eq!(cold["memory_objective"]["actual"], "00000001");
+    assert_eq!(cold["memory_objective"]["status"], "matched");
+    assert_eq!(cold["save"]["busy"], false);
+    assert_eq!(
+        std::fs::read(&first).unwrap(),
+        sram_with(0),
+        "input is untouched"
+    );
+    assert_eq!(std::fs::read(&second).unwrap(), sram_with(1));
+
+    // Observing the marker must not advance the machine or change any of
+    // the existing report: compare an ordinary one-request run from seed 0.
+    let check = scratch.0.join("check.sav");
+    let (output, ordinary) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--input",
+            resumed.to_str().unwrap(),
+            "--save",
+            first.to_str().unwrap(),
+            "--save-out",
+            check.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{ordinary}");
+    cold.as_object_mut().unwrap().remove("memory_objective");
+    cold["requested_fields"] = 1.into();
+    assert_eq!(cold, ordinary);
+    assert_eq!(std::fs::read(check).unwrap(), sram_with(1));
+}
+
+#[test]
+fn a_memory_objective_fails_for_an_unmet_or_unobservable_marker() {
+    let scratch = Scratch::new("memory-objective-failure");
+    let rom = scratch.file("counter.z64", &sram_counter_image());
+    for (marker, status, requests, actual) in [
+        (
+            "0xc00:00000001",
+            "budget_exhausted",
+            2,
+            serde_json::json!("00000000"),
+        ),
+        // PI status is not side-effect-free RDRAM; never issue a guest MMIO read.
+        ("0x04600010:00000000", "unobservable", 1, Value::Null),
+    ] {
+        let (output, json) = run_json(&rom, &["--fields", "2", "--until-memory", marker]);
+        assert_eq!(output.status.code(), Some(1), "{json}");
+        assert_eq!(json["memory_objective"]["status"], status);
+        assert_eq!(json["memory_objective"]["actual"], actual);
+        assert_eq!(json["memory_objective"]["matched"], false);
+        assert_eq!(json["memory_objective"]["after_request"], requests);
+        assert_eq!(json["fields"].as_array().unwrap().len(), requests);
+        assert!(String::from_utf8_lossy(&output.stderr).contains(status));
+    }
+}
+
+#[test]
+fn a_matching_memory_marker_does_not_hide_a_halt() {
+    let scratch = Scratch::new("memory-objective-halt");
+    let rom = scratch.file("rect.z64", &rectangle_image());
+    // The CPU fills green before the unsupported DPC_END write, so the
+    // witness exists. That does not turn a halted request into success.
+    let (output, json) = run_json(&rom, &["--fields", "2", "--until-memory", "0x100000:07C1"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(json["memory_objective"]["expected"], "07c1");
+    assert_eq!(json["memory_objective"]["actual"], "07c1");
+    assert_eq!(json["memory_objective"]["matched"], true);
+    assert_eq!(json["memory_objective"]["status"], "halted");
+    assert_eq!(json["memory_objective"]["after_request"], 1);
+    assert_eq!(json["halt"]["kind"], "unsupported_address");
+}
+
+#[test]
+fn memory_objective_usage_is_bounded_and_unambiguous() {
+    let scratch = Scratch::new("memory-objective-usage");
+    let rom = scratch.file("counter.z64", &sram_counter_image());
+    let overlong = format!("0xc00:{}", "00".repeat(65));
+    for marker in [
+        "0xc00",
+        "0xc00:",
+        "0xc00:0",
+        "0xc00:xx",
+        "0xc00:0x00",
+        "0xffffffff:0000",
+        &overlong,
+    ] {
+        let output = pinch64(&[
+            "cartridge",
+            "run",
+            "--fields",
+            "1",
+            "--until-memory",
+            marker,
+            rom.to_str().unwrap(),
+        ]);
+        assert_eq!(output.status.code(), Some(2), "{marker}");
+        assert!(output.stdout.is_empty());
+    }
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--until-memory",
+        "0xc00:00",
+        "--is-viewer",
+        "--until-output",
+        "done",
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot be used"));
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "8",
+        "--until-memory",
+        "0xc00:00000000",
+        rom.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let objective: Value = serde_json::from_str(
+        text.lines()
+            .find_map(|line| line.strip_prefix("Memory objective "))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(objective["status"], "matched");
+    assert_eq!(objective["after_request"], 1);
+}
+
+#[test]
 fn save_output_distinguishes_a_pending_flash_erase_from_committed_bytes() {
     let scratch = Scratch::new("busy-flash");
     let mut code = video();
