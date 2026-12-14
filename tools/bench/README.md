@@ -95,6 +95,13 @@ and match the reported hashes to the recorded build hashes. A changed
 executable, timeout, failed invocation, or different guest report exits nonzero
 and leaves no summary on stdout. Choose a host timeout for the workload.
 
+A differing common report includes one JSON Pointer and bounded, escaped
+baseline/current values on stderr, for example `/fields/1/audio/sha256`.
+Object keys are checked in sorted order and arrays in index order; missing
+values remain distinct from `null`. This locates an observation already in the
+reports, not the first incorrect guest instruction or earliest guest-time
+difference. Truncated values and paths are marked explicitly.
+
 This command compares builds of the same reference workload. Builds must emit
 equivalent version 2 JSON cartridge reports with positive guest-time progress.
 For reference/native comparisons, use the
