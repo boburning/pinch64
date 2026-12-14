@@ -111,6 +111,11 @@ extern "C" fn pinch_player_select_game(player: &mut Player, row: usize) -> bool 
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_confirm_recovery(player: &mut Player) -> bool {
+    player.request(Action::ConfirmRecovery)
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_cancel_open(player: &mut Player) -> bool {
     player.cancel_open()
 }

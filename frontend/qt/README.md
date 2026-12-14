@@ -717,9 +717,9 @@ that slot’s own folder tries it before any lower-numbered free slot.
 Check the card number after import. To start fresh instead, close the
 player and move the entire recovery folder somewhere safe first.
 
-Before recovery, close both players. Copy any active file and the entire
-`.previous` folder somewhere safe. Keep the original folder and file
-names. For a cartridge, use **Import cartridge save…** as described below.
+Before recovery, end sessions using the same progress. For longer retention,
+back up the active file and its entire `.previous` folder. Keep the original
+folder and file names. For a cartridge, use **Import cartridge save…** as described below.
 For a card, use **Import card…** and select a previous `pinch64-*.raw` file.
 The player checks the SHA-256 against the filename in the `.mpk.previous`
 folder.
@@ -752,8 +752,7 @@ ends the session without retrying the profile write. Home shows the new
 folder number. Keep that folder safe. Opening the game again still uses
 the profile files. This action does not preserve temporary states.
 
-To bring a cartridge save back, end all sessions using the game. Keep a
-backup of any existing profile save and move it out of the profile first.
+To bring a cartridge save back, end all sessions using the game.
 On Home, choose **Game setup → Import cartridge save…**. Select the original
 `.sav` from a completed copy or the `.raw` in the saved
 `<canonical-image-sha256>.sav.previous` folder. Then select the matching
@@ -768,10 +767,21 @@ or a save renamed for a different game. For a previous generation the
 player checks the enclosing folder name and the SHA-256 of the save
 bytes against the raw filename. Use trusted copies. Checksums detect
 accidental changes but cannot authenticate a file or its origin.
-Import never replaces an existing save. If the destination exists, Home shows
-its path for the selected game, including a game chosen from a ZIP. Close all
-players and verify the file before moving it. If the save is locked before
-the file exists, end the other session and retry.
+
+If the destination is empty, import creates the save. If it contains a
+regular save of the expected size, **Replace cartridge save?** shows the
+game, selected copy and stored save path. Check which progress you want.
+The digest in the path identifies the game. It cannot tell which copy
+has better progress. Choose **Cancel** to leave both files alone, or
+**Replace cartridge save** to keep the selected file and restore its bytes.
+The player retains different displaced bytes in the save’s `.previous`
+folder before replacing the stored file. Recovery copies rotate during
+later saves. A folder or a file of the wrong size blocks this action.
+
+The player checks the game again, including the chosen ZIP entry, and
+checks both saves and the copy receipt if present under the writer locks.
+If a file changed, review the files and select the copy and game again.
+If another session owns the save, end it and retry the import.
 Import uses the profile save lock and
 requires hard link support just like card import. Keep the copy if storage
 confirmation fails and check the profile before playing.

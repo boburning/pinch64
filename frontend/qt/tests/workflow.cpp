@@ -3533,24 +3533,96 @@ void Workflow::importRecoverySave()
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QTRY_VERIFY(importSave->isVisible());
 
+    // A valid occupied save requires a separate decision. Cancel is the
+    // default, even when the game was selected from a multi-member ZIP.
+    auto *confirm = window->findChild<QObject *>(QStringLiteral("recoveryConfirmDialog"));
+    auto *cancel = item(window, "cancelRecoveryButton");
+    auto *replace = item(window, "replaceRecoveryButton");
+    QVERIFY(confirm && cancel && replace);
+    const auto checkChoice = [&] {
+        QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+        QTRY_VERIFY(confirm->property("opened").toBool() && cancel->hasActiveFocus());
+        QCOMPARE(player.phase(), PlayerModel::Home);
+        const auto *from = item(window, "recoveryConfirmationSource");
+        const auto *to = item(window, "recoveryConfirmationDestination");
+        QVERIFY(from && to);
+        QVERIFY(from->property("text").toString().contains(QDir::toNativeSeparators(source.fileName())));
+        QVERIFY(to->property("text").toString().contains(nativeSavePath));
+        QCOMPARE(readBytes(source.fileName()), original);
+        QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
+    };
     selectRecoveryGame(fixture);
-    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("This game already")));
-    QCOMPARE(player.phase(), PlayerModel::Home);
-    QTRY_VERIFY(notice->isVisible());
-    const auto feedback = notice->property("text").toString();
-    QCOMPARE(feedback, player.recoveryFeedback());
-    QVERIFY(feedback.contains(QStringLiteral("move"), Qt::CaseInsensitive));
-    QVERIFY(feedback.split(QLatin1Char('\n')).contains(nativeSavePath));
+    checkChoice();
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(!confirm->property("visible").toBool());
     QCOMPARE(readBytes(savePath), advanced);
+    QVERIFY(player.recoveryFeedback().isEmpty());
+
+    // A concurrent edit after the choice appears invalidates the decision.
+    selectRecoveryGame(fixture);
+    checkChoice();
+    auto competing = advanced;
+    competing[3] = 0x51;
+    QFile edited(savePath);
+    QVERIFY(edited.open(QIODevice::WriteOnly));
+    QCOMPARE(edited.write(competing), competing.size());
+    edited.close();
+    QTRY_VERIFY(replace->isEnabled());
+    press(replace);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(player.recoveryFeedback().contains(QStringLiteral("changed"), Qt::CaseInsensitive));
+    QCOMPARE(readBytes(savePath), competing);
+
+    // Acquire the writer only after the user has chosen both files.
+    selectRecoveryGame(fixture);
+    checkChoice();
+    {
+        PlayerModel owner(profile.path(), {});
+        QVERIFY(owner.ready());
+        owner.openPaused(fixture);
+        QTRY_COMPARE_WITH_TIMEOUT(owner.phase(), PlayerModel::Paused, 15000);
+        QTRY_VERIFY(replace->isEnabled());
+        press(replace);
+        QTRY_VERIFY(player.recoveryFeedback().contains(QStringLiteral("in use"), Qt::CaseInsensitive));
+        QCOMPARE(readBytes(savePath), competing);
+        owner.endSession();
+        QTRY_COMPARE(owner.phase(), PlayerModel::Home);
+    }
+
+    selectRecoveryGame(archive);
+    QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
+    QTRY_VERIFY(chooser->property("visible").toBool() && archiveGames->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(archiveGames->property("currentIndex").toInt(), 1);
+    press(item(window, "openArchiveGame"));
+    checkChoice();
+    QTRY_VERIFY(replace->isEnabled());
+    press(replace);
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
+    const QDir history(savePath + QStringLiteral(".previous"));
+    const auto retained = [&](const QByteArray &bytes) {
+        const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+        return history.filePath(QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(hash)));
+    };
+    QCOMPARE(readBytes(retained(competing)), competing);
+    QCOMPARE(readBytes(savePath), original);
     QCOMPARE(readBytes(source.fileName()), original);
     QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
 
-    // Use the generation created by the guest above. Keep the advanced
-    // version separately and import through the same two picker actions.
-    const QDir history(savePath + QStringLiteral(".previous"));
-    const auto copies = history.entryList({QStringLiteral("*.raw")}, QDir::Files);
-    QCOMPARE(copies.size(), 1);
-    source.setFileName(history.filePath(copies.first()));
+    // A fresh machine must increment the recovered 42 to 43, not 81 to 82.
+    player.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QTRY_COMPARE(readBytes(savePath), advanced);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(item(window, "returnButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+
+    // Exercise the separate missing-save path with the guest's retained copy.
+    source.setFileName(retained(original));
     QCOMPARE(readBytes(source.fileName()), original);
     const auto kept = recovery.filePath(QStringLiteral("kept.sav"));
     QVERIFY(QFile::rename(savePath, kept));

@@ -57,6 +57,7 @@ enum Pending {
     CopyingSaves,
     Recovering,
     Restarting,
+    ConfirmingRecovery,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -71,6 +72,7 @@ enum Recovery {
     Storage,
     Unconfirmed,
     InUse,
+    Changed,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -346,6 +348,7 @@ fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
 pub(crate) enum Action {
     Open(OpenGame),
     Select(usize),
+    ConfirmRecovery,
     CancelChoice,
     Pause,
     Resume,
@@ -857,7 +860,7 @@ impl Player {
                 self.exchange.cancel_open.store(true, Ordering::Relaxed);
                 true
             }
-            Pending::Choosing => {
+            Pending::Choosing | Pending::ConfirmingRecovery => {
                 drop(output);
                 self.request(Action::CancelChoice)
             }
@@ -1040,7 +1043,14 @@ impl Player {
                 self.exchange.cancel_open.store(false, Ordering::Relaxed);
                 Pending::Opening
             }
-            (Action::CancelChoice, Phase::Home, Pending::Choosing) => {
+            (Action::ConfirmRecovery, Phase::Home, Pending::ConfirmingRecovery) => {
+                Pending::Recovering
+            }
+            (
+                Action::CancelChoice,
+                Phase::Home,
+                Pending::Choosing | Pending::ConfirmingRecovery,
+            ) => {
                 self.exchange.cancel_open.store(true, Ordering::Relaxed);
                 Pending::Opening
             }
@@ -1185,7 +1195,9 @@ impl Player {
         let context = match (phase, pending) {
             (Phase::Playing, Pending::None) => Some(ControllerMenu::Game),
             (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
-            (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
+            (Phase::Home, Pending::Choosing | Pending::ConfirmingRecovery) => {
+                Some(ControllerMenu::Archive)
+            }
             _ => None,
         };
         // Edges belong to the same focused menu as the previous service poll.
@@ -1194,7 +1206,7 @@ impl Player {
         let ready = std::mem::replace(&mut self.sampled_menu, settled) == settled;
         let reserve_buttons = self.reserve_menu_buttons
             || matches!(phase, Phase::Paused | Phase::Interrupted)
-            || pending == Pending::Choosing;
+            || matches!(pending, Pending::Choosing | Pending::ConfirmingRecovery);
         if matches!(phase, Phase::Playing | Phase::Home) && pending == Pending::None {
             self.reserve_menu_buttons = false;
         }
@@ -2103,10 +2115,61 @@ fn pause_for_paks(output: &mut Output, remaining: &mut u8, idle: bool) -> bool {
     true
 }
 
+// Never keep a writer or an open game file while waiting for a choice.
+// Reopen the same member and bind confirmation to its canonical game.
+struct RecoveryChoice {
+    request: OpenGame,
+    row: Option<usize>,
+    digest: [u8; 32],
+    replacement: crate::progress::Replacement,
+}
+
+impl RecoveryChoice {
+    fn commit(self, cancel: &AtomicBool) -> Result<(), crate::progress::RecoveryError> {
+        use crate::progress::{RecoveryError, recover_cartridge};
+        let image = match (content::open(&self.request.game, cancel), self.row) {
+            (Ok(Content::Ready(image)), None) => image,
+            (Ok(Content::Choose(archive)), Some(row)) => archive
+                .select(row, cancel)
+                .map_err(|_| RecoveryError::Changed)?,
+            _ => return Err(RecoveryError::Changed),
+        };
+        if image.sha256() != self.digest {
+            return Err(RecoveryError::Changed);
+        }
+        recover_cartridge(
+            &self.request.profile,
+            &self.request.game,
+            &image,
+            self.request.recovery.as_deref().expect("selected save"),
+            Some(&self.replacement),
+        )
+    }
+}
+
+fn recovery_result(digest: [u8; 32], result: Result<(), crate::progress::RecoveryError>) -> Output {
+    use crate::progress::RecoveryError;
+    let recovery = match result {
+        Ok(()) => Recovery::Imported,
+        Err(RecoveryError::Invalid) => Recovery::Invalid,
+        Err(RecoveryError::Occupied) => Recovery::Occupied,
+        Err(RecoveryError::Changed | RecoveryError::Confirm(_)) => Recovery::Changed,
+        Err(RecoveryError::InUse) => Recovery::InUse,
+        Err(RecoveryError::Storage) => Recovery::Storage,
+        Err(RecoveryError::Unconfirmed) => Recovery::Unconfirmed,
+    };
+    Output {
+        recovery,
+        save_digest: digest,
+        ..Output::default()
+    }
+}
+
 fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameReady) {
     let mut active: Option<Active> = None;
     let mut pak_wait = 0;
     let mut choice: Option<(OpenGame, ArchiveChoices)> = None;
+    let mut recovery_choice: Option<RecoveryChoice> = None;
     let mut deadline = Instant::now();
     loop {
         let phase = exchange.output.lock().unwrap().phase;
@@ -2153,7 +2216,14 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
         };
         pak_wait = 0;
         match action {
+            Action::ConfirmRecovery => {
+                let selected = recovery_choice.take().expect("a replacement is pending");
+                let digest = selected.digest;
+                let result = selected.commit(&exchange.cancel_open);
+                *exchange.output.lock().unwrap() = recovery_result(digest, result);
+            }
             action @ (Action::Open(_) | Action::Select(_) | Action::CancelChoice) => {
+                let mut member = None;
                 let prepared = match action {
                     Action::Open(request) => {
                         match content::open(&request.game, &exchange.cancel_open) {
@@ -2176,6 +2246,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         }
                     }
                     Action::Select(row) => {
+                        member = Some(row);
                         let (request, archive) =
                             choice.take().expect("an archive choice is pending");
                         archive
@@ -2185,13 +2256,17 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     }
                     Action::CancelChoice => {
                         choice = None;
+                        recovery_choice = None;
                         Err(Problem::None)
                     }
                     _ => unreachable!(),
                 };
-                if let Ok((request, image)) = &prepared
-                    && let Some(source) = &request.recovery
+                if prepared
+                    .as_ref()
+                    .is_ok_and(|(request, _)| request.recovery.is_some())
                 {
+                    let (request, image) = prepared.expect("checked recovery request");
+                    let source = request.recovery.as_deref().expect("selected save");
                     // Serialize the last cancellable point with cancel_open.
                     // Once committed to importing, never hide the outcome.
                     {
@@ -2203,20 +2278,26 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.pending = Pending::Recovering;
                     }
                     use crate::progress::{RecoveryError, recover_cartridge};
-                    let recovery =
-                        match recover_cartridge(&request.profile, &request.game, image, source) {
-                            Ok(()) => Recovery::Imported,
-                            Err(RecoveryError::Invalid) => Recovery::Invalid,
-                            Err(RecoveryError::Occupied) => Recovery::Occupied,
-                            Err(RecoveryError::InUse) => Recovery::InUse,
-                            Err(RecoveryError::Storage) => Recovery::Storage,
-                            Err(RecoveryError::Unconfirmed) => Recovery::Unconfirmed,
-                        };
-                    *exchange.output.lock().unwrap() = Output {
-                        recovery,
-                        save_digest: image.sha256(),
-                        ..Output::default()
+                    let digest = image.sha256();
+                    let result =
+                        recover_cartridge(&request.profile, &request.game, &image, source, None);
+                    let output = if let Err(RecoveryError::Confirm(replacement)) = result {
+                        recovery_choice = Some(RecoveryChoice {
+                            request,
+                            row: member,
+                            digest,
+                            replacement,
+                        });
+                        Output {
+                            pending: Pending::ConfirmingRecovery,
+                            recovery: Recovery::Selecting,
+                            save_digest: digest,
+                            ..Output::default()
+                        }
+                    } else {
+                        recovery_result(digest, result)
                     };
+                    *exchange.output.lock().unwrap() = output;
                     continue;
                 }
                 let mut digest = [0; 32];

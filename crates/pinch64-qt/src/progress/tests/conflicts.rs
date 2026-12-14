@@ -430,7 +430,7 @@ fn previous_cartridge_import_checks_game_digest_and_contents_before_cold_boot() 
         "pinch64-{}.raw",
         pinch64_host::sha256_hex(&expected)
     ));
-    let recover = |file: &Path| recover_cartridge(&profile, &game, &image, file);
+    let recover = |file: &Path| recover_cartridge(&profile, &game, &image, file, None);
     let invalid = Err(RecoveryError::Invalid);
     fs::write(&source, [0x52; 32 * 1024]).unwrap();
     assert_eq!(recover(&source), invalid);
@@ -450,7 +450,7 @@ fn previous_cartridge_import_checks_game_digest_and_contents_before_cold_boot() 
     assert!(!profile.exists());
 
     recover(&source).unwrap();
-    assert_eq!(recover(&source), Err(RecoveryError::Occupied));
+    assert!(matches!(recover(&source), Err(RecoveryError::Confirm(_))));
     let (session, _) = boot(&game, &profile, LaunchHardware::default(), NO_PAKS).unwrap();
     assert_eq!(session.save(), Some(expected.as_slice()));
     assert_eq!(fs::read(source).unwrap(), expected);
@@ -475,7 +475,7 @@ fn missing_cartridge_save_with_history_requires_explicit_recovery() {
     assert!(!path.exists());
     assert_eq!(fs::read(&source).unwrap(), expected);
 
-    recover_cartridge(&profile, &game, &image, &source).unwrap();
+    recover_cartridge(&profile, &game, &image, &source, None).unwrap();
     let (session, _progress) = open().unwrap();
     assert_eq!(session.save(), Some(expected.as_slice()));
     assert_eq!(fs::read(&path).unwrap(), expected);

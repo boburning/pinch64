@@ -571,10 +571,16 @@ bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source, bool s
                            startPaused, buffered, cardSerial))
         return false;
     m_gameName = file.fileName();
+    m_recoverySourcePath = QDir::toNativeSeparators(QString::fromUtf8(source));
     emit openRequested();
     emit statusChanged();
     request(true);
     return true;
+}
+
+QString PlayerModel::recoveryDestinationPath() const
+{
+    return QDir::toNativeSeparators(savePath());
 }
 
 QString PlayerModel::recoveryFeedback() const
@@ -587,8 +593,12 @@ QString PlayerModel::recoveryFeedback() const
                   "If this is your save file, back it up and move it outside the profile before importing.\n%1")
             .arg(QDir::toNativeSeparators(savePath()));
     case InUse: return tr("This game’s save is in use. End other sessions and retry the import.");
+    case Changed:
+        return tr("The game or save files changed after selection. Choose Import cartridge save… again, "
+                  "then select the save copy and game to review the replacement.");
     case Storage: return tr("Couldn’t import the cartridge save. Check that the profile is writable and supports hard links.");
-    case Unconfirmed: return tr("The save was created, but storage confirmation failed. Keep your copy and check the profile before playing.");
+    case Unconfirmed:
+        return tr("Pinch64 couldn’t confirm that the imported save was stored. Keep your copy and check the profile before playing.");
     default: return {};
     }
 }
@@ -601,6 +611,11 @@ void PlayerModel::selectGame(int row)
         emit statusChanged();
         request(true);
     }
+}
+
+void PlayerModel::confirmRecovery()
+{
+    request(m_player && pending() == ConfirmingRecovery && pinch_player_confirm_recovery(m_player.get()));
 }
 
 void PlayerModel::cancelOpen()
@@ -1099,6 +1114,9 @@ void PlayerModel::poll(bool serviceIo)
         self->m_frameChanged = true;
     });
     const bool quit = m_view.quitRequested;
+    const bool recoverySourceCleared = !selectingSave() && !m_recoverySourcePath.isEmpty();
+    if (recoverySourceCleared)
+        m_recoverySourcePath.clear();
     if (phase() == Home && pending() == None) {
         // SDL retains its signal handlers and controller assignments after
         // Return. Pump at low frequency until the next game request.
@@ -1131,7 +1149,8 @@ void PlayerModel::poll(bool serviceIo)
         emit reconnectPortChanged();
     if (m_view.movingGamepadSticks != old.movingGamepadSticks)
         emit gamepadActivityChanged();
-    if (m_view.recovery != old.recovery || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
+    if (recoverySourceCleared || m_view.recovery != old.recovery
+        || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || std::memcmp(m_view.saveDigest, old.saveDigest, sizeof m_view.saveDigest) != 0
         || m_view.bufferedEeprom != old.bufferedEeprom
         || eepromWriteRejected() != (old.eepromWritesBusy != 0)
