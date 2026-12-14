@@ -3,8 +3,8 @@
 use crate::cartridge::ParallelSave;
 use crate::cop0::{Cop0, Cop0Move, OperatingMode};
 use crate::cop1::{
-    Computation, Cop1, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind,
-    Cop1Unary,
+    Computation, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind,
+    Cop1Unary, TransferResult,
 };
 use crate::cpu_stall;
 use crate::dcache::{self, DataLine};
@@ -1926,50 +1926,27 @@ impl Machine {
             return Self::reserved_instruction(instruction);
         }
         let full = cop0.full_fpr_width();
-        let register = transfer.register;
         let gpr = transfer.gpr;
-        match transfer.kind {
-            Cop1TransferKind::ReadWord => {
-                self.write_register(gpr, sign_extend_word(self.cop1.read_word(register, full)));
-            }
-            Cop1TransferKind::ReadDoubleword => {
-                self.write_register(gpr, self.cop1.read_doubleword(register, full));
-            }
-            Cop1TransferKind::ReadControl => {
-                let value = if register == 0 {
-                    Cop1::IMPLEMENTATION
+        match transfer.execute(&mut self.cop1, full, self.cpu.gpr[gpr]) {
+            TransferResult::Read(value) => self.write_register(gpr, value),
+            TransferResult::Written => {}
+            TransferResult::Exception => {
+                // The pinned CTC1 cycle probes observe the following move's
+                // coprocessor in Cause.CE. Inspect only a resident word,
+                // without issuing the move or triggering a second fault.
+                let ce = if self.cpu_stall.is_some() && self.cpu.delay_slot.is_none() {
+                    match self
+                        .cached_kernel_instruction(self.successor_pc())
+                        .map(|word| word & 0xffe0_07ff)
+                    {
+                        Some(0x4400_0000) => 1,                       // MFC1
+                        Some(0x4800_0000) if cop0.cop2_usable() => 2, // MFC2
+                        _ => 0,
+                    }
                 } else {
-                    self.cop1.fcsr()
+                    0
                 };
-                self.write_register(gpr, sign_extend_word(value));
-            }
-            Cop1TransferKind::WriteWord => {
-                self.cop1
-                    .write_word(register, full, self.cpu.gpr[gpr] as u32);
-            }
-            Cop1TransferKind::WriteDoubleword => {
-                self.cop1
-                    .write_doubleword(register, full, self.cpu.gpr[gpr]);
-            }
-            Cop1TransferKind::WriteControl => {
-                if register == 31 && self.cop1.write_fcsr(self.cpu.gpr[gpr] as u32) {
-                    // The pinned CTC1 cycle probes observe the following move's
-                    // coprocessor in Cause.CE. Inspect only a resident word,
-                    // without issuing the move or triggering a second fault.
-                    let ce = if self.cpu_stall.is_some() && self.cpu.delay_slot.is_none() {
-                        match self
-                            .cached_kernel_instruction(self.successor_pc())
-                            .map(|word| word & 0xffe0_07ff)
-                        {
-                            Some(0x4400_0000) => 1,                       // MFC1
-                            Some(0x4800_0000) if cop0.cop2_usable() => 2, // MFC2
-                            _ => 0,
-                        }
-                    } else {
-                        0
-                    };
-                    return Self::floating_point_exception(ce);
-                }
+                return Self::floating_point_exception(ce);
             }
         }
         InstructionFlow::Sequential
