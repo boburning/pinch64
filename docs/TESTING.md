@@ -1090,6 +1090,15 @@ instructions, active SP DMA, CPU-clocked RSP effects and continuation after
 restore with ordinary execution.
 
 The native diagnostic discovers short loops that already took a backward edge.
+For an otherwise unsupported loop of at most 25 words, a run of at least
+16 nontrapping register writes before a load can execute as a single prefix.
+Reserve the entire observed loop and recheck every instruction as usual.
+Only the prefix advances guest time and Random in generated code. Resume
+ordinary execution at the load. Count no generated iteration or memory
+access. Check a one-short caller budget, a fault on that first load, and
+changed code before and after I-cache invalidation with
+`cargo test --locked -p pinch64-core --features native-cpu --lib native_register_prefix`.
+
 Register-only loops can leave through a forward, non-link, non-likely branch
 with its delay slot committed and its exact prefix retired. A loop with a
 likely backedge can also take this exit and read cached words in one line.

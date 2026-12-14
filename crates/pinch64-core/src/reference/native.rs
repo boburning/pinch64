@@ -8,7 +8,7 @@ use super::OperatingMode;
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
 use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, cpu_stall, dcache};
 
-const MAX_INSTRUCTIONS: usize = 24;
+const MAX_INSTRUCTIONS: usize = 25;
 const REGION_SLOTS: usize = 32;
 mod conditional;
 mod fill;
@@ -21,9 +21,9 @@ mod stream;
 #[derive(Default)]
 pub struct NativeCpu {
     regions: [Option<CachedRegion>; REGION_SLOTS],
-    // Keep five displaced regions across collisions with loops
+    // Keep eight displaced regions across collisions with loops
     // that cannot compile. All entries require the same live guards.
-    displaced: [Option<CachedRegion>; 5],
+    displaced: [Option<CachedRegion>; 8],
     stats: NativeCpuStats,
 }
 
@@ -111,6 +111,7 @@ impl LoadTiming {
 }
 
 enum RegionData {
+    RegisterPrefix(usize),
     None,
     Line(CacheLine),
     Scan(stream::Scan),
@@ -277,7 +278,7 @@ impl Machine {
                 let (caller, leaf) = words.split_at(caller_len as usize);
                 leaf::decode(caller, start, leaf, entry, cop0)
             } else {
-                decode_loop(words, start, end, cop0)
+                decode_loop(words, start, end, cop0).or_else(|| register_prefix(words, cop0))
             };
             let plan = decoded.map_or(Plan::Unsupported, |region| {
                 region.compile(&mut engine.stats, words, cop0)
@@ -551,6 +552,18 @@ impl Machine {
                     .code
                     .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
             }
+            RegionData::RegisterPrefix(len) => {
+                let progress = region.code.run(
+                    &mut self.cpu.gpr,
+                    &mut [0; dcache::LINE_BYTES],
+                    0,
+                    NonZeroU32::MIN,
+                );
+                debug_assert_eq!(progress.exit, LoopExit::Fallthrough);
+                let count = *len as u64;
+                self.cpu.pc = VirtualAddress(start.0 + 4 * count);
+                return Some(self.finish_native(engine, count, 0, 0));
+            }
             RegionData::None => {
                 region
                     .code
@@ -645,6 +658,17 @@ impl Machine {
             });
             self.cpu.pc = VirtualAddress(end.0 - 4);
         }
+        Some(self.finish_native(engine, count, stalls, iterations))
+    }
+
+    fn finish_native(
+        &mut self,
+        engine: &mut NativeCpu,
+        count: u64,
+        stalls: u64,
+        iterations: u64,
+    ) -> u64 {
+        let now = self.cpu.time;
         // Random advances only on retirement. Guest time also includes
         // stalls. The next due tick still uses step().
         self.cop0
@@ -664,7 +688,7 @@ impl Machine {
         engine.stats.zero_retirement_entries += u64::from(count == 0);
         engine.stats.iterations += iterations;
         engine.stats.retired += count;
-        Some(count)
+        count
     }
 
     // Neither hit operation changes state on a miss. No other instruction
@@ -722,7 +746,11 @@ impl DecodedLoop {
         } else {
             (words, 0)
         };
-        let loads = LoadTiming::for_path(path, cop0);
+        let loads = if matches!(self.data, RegionData::RegisterPrefix(_)) {
+            LoadTiming::default()
+        } else {
+            LoadTiming::for_path(path, cop0)
+        };
         let prefixes = prefixes
             .into_iter()
             .enumerate()
@@ -757,6 +785,41 @@ impl DecodedLoop {
             code,
         }))
     }
+}
+
+// A long address calculation can be useful even when its memory accesses
+// cannot be batched. Leave the load and every following word to step().
+fn register_prefix(words: &[u32], cop0: &super::Cop0) -> Option<DecodedLoop> {
+    // Keep short sequences on the ordinary path. The measured loops do
+    // more than two instruction cache lines of work before the first load.
+    const MIN_WRITES: usize = 2 * crate::icache::LINE_BYTES / 4;
+    if words.len() <= MIN_WRITES {
+        return None;
+    }
+    let mut operations = Vec::new();
+    for &word in words {
+        match IntegerOp::lower(word, Some(cop0))?.0 {
+            Action::Write { output, expression } => operations.push(Operation::Write {
+                output,
+                expression: lower_expression(expression),
+            }),
+            Action::Load { .. } => break,
+            _ => return None,
+        }
+    }
+    if operations.len() < MIN_WRITES || operations.len() == words.len() {
+        return None;
+    }
+    // A constant fallthrough runs the last write unconditionally and
+    // returns without executing a guest branch or completing an iteration.
+    Some(DecodedLoop {
+        data: RegionData::RegisterPrefix(operations.len()),
+        operations,
+        condition: Expression::Value(Operand::Constant(0)),
+        take_when_true: true,
+        annul_head_slot: false,
+        side_exits: Vec::new(),
+    })
 }
 
 fn decode_loop(

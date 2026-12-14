@@ -466,7 +466,7 @@ impl Machine {
             InstructionFlow::Sequential => match self.cpu.delay_slot {
                 Some(slot) => {
                     // Probe self-branches, status and Count waits, and padded
-                    // loops beyond the native 24-word region limit.
+                    // loops beyond the native 25-word region limit.
                     self.idle_hint = match slot.branch_pc.0.wrapping_sub(slot.resume_pc.0) {
                         8 => instruction == 0 || instruction >> 26 == 0x37, // status poll
                         0 | 12 | 96..=256 => instruction == 0,

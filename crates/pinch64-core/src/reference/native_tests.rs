@@ -19,6 +19,8 @@ mod halfword_scan;
 mod indexed;
 #[path = "receive_service_tests.rs"]
 mod receive_service_tests;
+#[path = "native_tests/register_prefix.rs"]
+mod register_prefix;
 
 const LOOP_PC: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0420);
 const BRANCH_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
