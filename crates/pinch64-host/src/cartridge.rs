@@ -247,7 +247,8 @@ impl AutoPak {
     }
 
     /// Check for a different note the game could mistake for its own save.
-    /// Call after validating the card with [crate::can_auto_mount_controller_pak].
+    /// This checks directory bytes alone, even in a mid-save checkpoint.
+    /// Before mounting at boot, also check [crate::can_auto_mount_controller_pak].
     pub fn has_save_note_collision(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
         // Free64Doom compares only the WAD stem before deleting the first
         // match. See HARDWARE_RESEARCH.md, Free64Doom v0.23. Check every

@@ -109,6 +109,14 @@ the cartridge clock. Other refusals keep a generic warning. The frontend
 controls visibility.
 Reported runahead, rollback and managed loads do not request this warning.
 
+If Auto mounted the Controller Pak for Free64Doom v0.23, a state made
+with a manually inserted card can bring in a conflicting FREEDOOM note.
+Pinch64 refuses that state even with save protection disabled. It checks
+note names and codes without requiring a finished card format in the middle
+of a save. A successful live Pak swap is manual. To override Auto at boot,
+back up the save file and state, choose **memory** and reset before loading.
+The next game save may replace the other note.
+
 Back up important states before upgrading. RetroArch with automatic state
 saving enabled can replace the auto-state on exit even after a failed load.
 Cartridge saves and Controller Pak data are separate from that file.
