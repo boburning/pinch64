@@ -113,6 +113,7 @@ impl LoadTiming {
 enum RegionData {
     None,
     Line(CacheLine),
+    Scan(stream::Scan),
     CacheMiss {
         base: usize,
     },
@@ -514,6 +515,15 @@ impl Machine {
                 engine.stats.writes += u64::from(data.writes) * u64::from(progress.iterations);
                 progress
             }
+            RegionData::Scan(scan) => {
+                let Some(progress) = scan.run(self, &region.code, limit) else {
+                    engine.stats.data_guard += 1;
+                    return None;
+                };
+                // Every partial exit precedes the load.
+                engine.stats.halfword_reads += u64::from(progress.iterations);
+                progress
+            }
             RegionData::CacheMiss { base } => {
                 let Some(limit) = self.cache_miss_prefix(self.cpu.gpr[*base], limit) else {
                     engine.stats.data_guard += 1;
@@ -815,12 +825,10 @@ fn decode_loop(
     // Other slots replay from the branch. On fallthrough the slot is
     // annulled, so neither path changes the loop's data guards.
     // A likely backedge can also end an ordinary straight-line body.
-    // Only a paired head annuls a slot on the continuing path.
-    let annul_head_slot = likely
-        && matches!(
-            operations.first(),
-            Some(IntegerOp(Action::Branch { likely: true, .. }))
-        );
+    let annul_head_slot = matches!(
+        operations.first(),
+        Some(IntegerOp(Action::Branch { likely: true, .. }))
+    );
     if annul_head_slot {
         if body.len() < 2 {
             return None;
@@ -894,6 +902,9 @@ fn decode_loop(
             target: VirtualAddress(target),
         };
         side_exits.push((branch, prefix));
+    }
+    if annul_head_slot && !likely {
+        return stream::Scan::decode(operations, condition, take_when_true, side_exits);
     }
     let fill = if !side_exits.is_empty() {
         None

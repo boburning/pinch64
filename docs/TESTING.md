@@ -1178,6 +1178,17 @@ and both coordinate updates retire. Check the pending delay slot on
 both branch outcomes. The store executes outside generated code, including
 its cache stalls or a fault attributed to the branch.
 
+For an unsigned halfword scan with a leading branch-likely and ordinary
+backedge, check that only a completed iteration reads a halfword. Require a
+single ADDIU by two before LHU and no other change to the source pointer.
+The first address uses the sign-extended word result. End the batch at the
+last aligned halfword in the live cached KSEG0 source line. On a forward
+exit, retire the forward slot but skip the load. On a taken head, replay
+the branch and its slot through ordinary execution, including any fault.
+Count the annul clock only on the continuing head path. Check the ordinary
+backedge slot on both outcomes and compare the register, time and cache
+state against reference and integer IR.
+
 For a signed halfword copy, check aligned cached KSEG0 lines on both
 pointers. After LH and two scalar updates, both pointers advance by two.
 The ordinary branch slot stores at the previous destination on both

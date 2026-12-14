@@ -13,6 +13,8 @@ mod chain;
 mod conditional;
 #[path = "native_tests/halfword_copy.rs"]
 mod halfword_copy;
+#[path = "native_tests/halfword_scan.rs"]
+mod halfword_scan;
 #[path = "native_tests/indexed.rs"]
 mod indexed;
 #[path = "receive_service_tests.rs"]

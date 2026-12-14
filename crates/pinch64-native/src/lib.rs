@@ -85,6 +85,11 @@ pub enum Operation {
         output: usize,
         index: usize,
     },
+    /// As LoadSignedHalfword, with zero extension.
+    LoadUnsignedHalfword {
+        output: usize,
+        index: usize,
+    },
     /// Store the low halfword in big-endian order at the previous even
     /// offset within the data line, wrapping at the start of the line.
     StorePreviousHalfword {
@@ -189,6 +194,7 @@ impl CompiledLoop {
                     continue;
                 }
                 Operation::LoadByte { output, index }
+                | Operation::LoadUnsignedHalfword { output, index }
                 | Operation::LoadSignedHalfword { output, index } => {
                     validate_operand(Operand::Register(index))?;
                     data_span = LINE_BYTES;
@@ -693,12 +699,18 @@ fn emit_operation(
             builder.ins().store(memory, byte, address, 0);
             return;
         }
-        Operation::LoadSignedHalfword { output, index } => {
+        Operation::LoadUnsignedHalfword { output, index }
+        | Operation::LoadSignedHalfword { output, index } => {
             let index = builder.use_var(registers[index]);
             let address = emit_line_address(builder, source_line, index, HALFWORD_INDEX_MASK);
             let halfword = builder.ins().load(types::I16, memory, address, 0);
             let halfword = big_endian(builder, halfword);
-            (output, builder.ins().sextend(types::I64, halfword))
+            let value = if matches!(operation, Operation::LoadUnsignedHalfword { .. }) {
+                builder.ins().uextend(types::I64, halfword)
+            } else {
+                builder.ins().sextend(types::I64, halfword)
+            };
+            (output, value)
         }
         Operation::StorePreviousHalfword { source, index } => {
             let index = builder.use_var(registers[index]);
@@ -904,10 +916,16 @@ mod tests {
     #[test]
     fn halfword_accesses_stay_within_unaligned_line_slices() {
         let block = CompiledLoop::compile(Loop {
-            body: &[Operation::LoadSignedHalfword {
-                output: 2,
-                index: 1,
-            }],
+            body: &[
+                Operation::LoadSignedHalfword {
+                    output: 2,
+                    index: 1,
+                },
+                Operation::LoadUnsignedHalfword {
+                    output: 4,
+                    index: 1,
+                },
+            ],
             condition: Expression::Value(Operand::Immediate(0)),
             take_when_true: true,
             delay_slot: Operation::StorePreviousHalfword {
@@ -944,6 +962,7 @@ mod tests {
             expected[15..17].copy_from_slice(&[0xfe, 0xdc]);
             assert_eq!(data.0, expected);
             assert_eq!(registers[2], 0xffff_ffff_ffff_fedc);
+            assert_eq!(registers[4], 0xfedc);
         }
     }
 

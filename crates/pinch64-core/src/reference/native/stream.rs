@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Ordered byte stores and byte or halfword copies within live cache lines.
+//! Ordered stores, copies and scans within live cache lines.
 
 use super::*;
 use pinch64_native::LoopProgress;
@@ -302,5 +302,96 @@ impl Stream {
             Some(bytes) => code.run_with_source_line(&mut machine.cpu.gpr, output, &bytes, limit),
             None => code.run(&mut machine.cpu.gpr, output, 0, limit),
         })
+    }
+}
+
+/// Read one unsigned halfword per complete iteration. A taken leading
+/// branch replays from its own PC, including the original delay slot.
+pub(super) struct Scan {
+    source: usize,
+}
+
+impl Scan {
+    pub(super) fn decode(
+        operations: Vec<IntegerOp>,
+        condition: Expression,
+        take_when_true: bool,
+        side_exits: Vec<(SideExit, PrefixExit)>,
+    ) -> Option<DecodedLoop> {
+        let load = operations
+            .iter()
+            .position(|op| matches!(op.0, Action::Load { .. }))?;
+        // No register slot on the taken head, no load on either exit
+        // and no load in the backedge slot.
+        if side_exits.first()?.1.retired != 0
+            || load <= side_exits.last()?.0.operation
+            || load + 1 == operations.len()
+        {
+            return None;
+        }
+        let Action::Load {
+            base: Operand::Register(source),
+            ..
+        } = operations[load].0
+        else {
+            return None;
+        };
+        let mut advanced = false;
+        let mut lowered = Vec::with_capacity(operations.len());
+        for (i, op) in operations.into_iter().enumerate() {
+            lowered.push(match op.0 {
+                Action::Write { output, expression } if output != source => Operation::Write {
+                    output,
+                    expression: lower_expression(expression),
+                },
+                Action::Write { .. } if !advanced && i < load => {
+                    advanced = true;
+                    increment(op, source, Width::Halfword)?
+                }
+                Action::Load {
+                    output,
+                    displacement: 0,
+                    width: DataWidth::Halfword,
+                    unsigned: true,
+                    ..
+                } if advanced && i == load && output != source => Operation::LoadUnsignedHalfword {
+                    output,
+                    index: source,
+                },
+                _ => return None,
+            });
+        }
+        Some(DecodedLoop {
+            annul_head_slot: true,
+            operations: lowered,
+            condition,
+            take_when_true,
+            data: RegionData::Scan(Self { source }),
+            side_exits,
+        })
+    }
+
+    pub(super) fn run(
+        &self,
+        machine: &mut Machine,
+        code: &CompiledLoop,
+        limit: NonZeroU32,
+    ) -> Option<LoopProgress> {
+        let cop0 = machine.cop0.as_ref()?;
+        if cop0.watch_lo & 3 != 0 || machine.mi_repeat_active() || machine.mi_upper_active() {
+            return None;
+        }
+        // ADDIU sign-extends its word result before the first LHU.
+        let first = (machine.cpu.gpr[self.source] as u32).wrapping_add(2);
+        let address = VirtualAddress(super::super::sign_extend_word(first));
+        if !address.is_kseg0() || !address.0.is_multiple_of(2) {
+            return None;
+        }
+        let physical = Machine::cached_kernel_physical(cop0, address, Access::Load)?;
+        let room = dcache::LINE_BYTES - physical.0 as usize % dcache::LINE_BYTES;
+        machine.rdram_range(physical, room)?;
+        let limit = limit.min(NonZeroU32::new((room / 2) as u32)?);
+        let line = machine.dcache.as_mut()?.hit_mut(address, physical)?;
+        Some(code.run(&mut machine.cpu.gpr, line.native_bytes(false), 0, limit))
     }
 }
