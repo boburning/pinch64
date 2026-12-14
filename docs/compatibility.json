@@ -826,6 +826,27 @@
             "https://github.com/boburning/pinch64/issues/40#issuecomment-7665356075"
           ],
           "compared_with": "blob-frost-8m"
+        },
+        {
+          "id": "blob-triangle-rejection-8m",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "014282ec672b599738eaa79b25baf40e74ae6b06",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp with --rdp-draws and a separate CXD4 instruction replay",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, neutral controller on port 1, no Paks, erased EEPROM.",
+          "scenario": "Check whether any enemy sphere triangles clear the RSP vertex rejection test during 110 requests.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The RSP rejected all 124,416 enemy triangles in 108 complete passes before they could reach the renderer. The player sphere passed the same test. A separate interpreter reproduced the branch decisions.",
+          "limits": "The replay used the issued instructions, device inputs and bytes from a color store that CXD4 declined. It supports a clipping explanation. The cause and console behavior remain unconfirmed.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7711617841",
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7711578613"
+          ],
+          "compared_with": "blob-enemy-visibility-8m"
         }
       ]
     },
