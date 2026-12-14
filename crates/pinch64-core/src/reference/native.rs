@@ -120,8 +120,10 @@ enum RegionData {
     None,
     Line(CacheLine),
     Scan(stream::Scan),
-    CacheMiss {
+    CacheWalk {
         base: usize,
+        next_line: Option<usize>,
+        discard_hits: bool,
     },
     Conditional(conditional::Lookup),
     Stream(stream::Stream),
@@ -337,7 +339,7 @@ impl Machine {
             RegionData::None
             | RegionData::Line(_)
             | RegionData::Scan(_)
-            | RegionData::CacheMiss { .. }
+            | RegionData::CacheWalk { .. }
             | RegionData::Stream(_)
             | RegionData::ReadOnly { .. } => ticks,
         };
@@ -567,14 +569,44 @@ impl Machine {
                 engine.stats.halfword_reads += u64::from(progress.iterations);
                 progress
             }
-            RegionData::CacheMiss { base } => {
-                let Some(limit) = self.cache_miss_prefix(self.cpu.gpr[*base], limit) else {
+            RegionData::CacheWalk {
+                base,
+                next_line,
+                discard_hits,
+            } => {
+                let start = self.cpu.gpr[*base];
+                // A separate cursor increments before CACHE. The ordinary
+                // branch slot copies it to the base on every iteration.
+                let stride = if let Some(cursor) = next_line {
+                    if self.cpu.gpr[*cursor] != start {
+                        engine.stats.data_guard += 1;
+                        return None;
+                    }
+                    16
+                } else {
+                    4
+                };
+                let Some(limit) = self.cache_walk_limit(start, limit, stride, *discard_hits) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                region
-                    .code
-                    .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
+                let progress =
+                    region
+                        .code
+                        .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit);
+                // Hit Invalidate D only clears validity. No instruction
+                // in this walk can observe any intermediate cache state.
+                // Commit only iterations that ran, including fallthrough.
+                if *discard_hits && let Some(cache) = self.dcache.as_mut() {
+                    for i in 0..progress.iterations {
+                        let address = VirtualAddress(start + u64::from(i * stride));
+                        let physical = address.direct_physical(true).expect("guarded KSEG0 page");
+                        if let Some(line) = cache.hit_mut(address, physical) {
+                            line.invalidate();
+                        }
+                    }
+                }
+                progress
             }
             RegionData::None => {
                 region
@@ -696,21 +728,29 @@ impl Machine {
         Some(count)
     }
 
-    // Neither hit operation changes state on a miss. No other instruction
-    // in this loop touches the D-cache. Leave the first hit (including any
-    // publication, writeback and stalls) to the ordinary instruction path.
-    fn cache_miss_prefix(&mut self, start: u64, limit: NonZeroU32) -> Option<NonZeroU32> {
-        if !start.is_multiple_of(4)
+    // Keep any hit that can write back, publish or stall on the
+    // ordinary instruction path. The word walk also stops on any hit.
+    fn cache_walk_limit(
+        &mut self,
+        start: u64,
+        limit: NonZeroU32,
+        stride: u32,
+        discard_hits: bool,
+    ) -> Option<NonZeroU32> {
+        if !start.is_multiple_of(u64::from(stride))
             || !self.cached_kseg0(VirtualAddress(start))
             || self.mi_repeat_active()
         {
             return None;
         }
         // Stay on one direct-mapped page so ADDIU remains linear.
-        let bound = limit.get().min((4096 - (start as u32 & 4095)) / 4);
+        let bound = limit.get().min((4096 - (start as u32 & 4095)) / stride);
+        if discard_hits {
+            return NonZeroU32::new(bound);
+        }
         let mut count = 0;
         while count < bound {
-            let address = VirtualAddress(start + u64::from(count) * 4);
+            let address = VirtualAddress(start + u64::from(count * stride));
             let physical = address.direct_physical(true)?;
             if self
                 .dcache
@@ -722,7 +762,7 @@ impl Machine {
             }
             let remaining =
                 dcache::LINE_BYTES as u32 - address.0 as u32 % dcache::LINE_BYTES as u32;
-            count = bound.min(count + remaining / 4);
+            count = bound.min(count + remaining / stride);
         }
         NonZeroU32::new(count)
     }
@@ -792,6 +832,59 @@ impl DecodedLoop {
     }
 }
 
+// Compile the cursor update, branch and slot. The host handles
+// CACHE effects separately. All four guest instructions retire.
+fn extract_cache_walk(ops: &mut Vec<IntegerOp>, slot: u32) -> Option<RegionData> {
+    use Action::{Cache, Write};
+    use Expression::{Binary as Bin, Value};
+    use Operand::{Constant as C, Register as R};
+
+    let [first, second, delay] = ops.as_slice() else {
+        return None;
+    };
+    let (cache, increment, index) = if slot == 0 {
+        (first, second, 0)
+    } else {
+        (second, first, 1)
+    };
+    let Cache {
+        base: R(base),
+        displacement: 0,
+        operation: operation @ (0x11 | 0x15),
+    } = cache.0
+    else {
+        return None;
+    };
+    let Write {
+        output,
+        expression: Bin(Binary::WordAdd, R(input), C(step)),
+    } = increment.0
+    else {
+        return None;
+    };
+    if input != output {
+        return None;
+    }
+    let next_line = match (index, step, &delay.0) {
+        (0, 4, _) if input == base => None,
+        (
+            1,
+            16,
+            Write {
+                output: dst,
+                expression: Value(R(src)),
+            },
+        ) if input != base && *dst == base && *src == input => Some(input),
+        _ => return None,
+    };
+    ops.remove(index);
+    Some(RegionData::CacheWalk {
+        base,
+        next_line,
+        discard_hits: next_line.is_some() && operation == 0x11,
+    })
+}
+
 fn decode_loop(
     words: &[u32],
     start: VirtualAddress,
@@ -824,28 +917,10 @@ fn decode_loop(
         .chain([slot])
         .map(|word| IntegerOp::lower(*word, Some(cop0)))
         .collect::<Option<Vec<_>>>()?;
-    // Compile only the pointer update and control flow. The entry guard
-    // proves that each omitted CACHE is a miss. All four words retire.
-    let cache_miss = if !likely
-        && *slot == 0
-        && let [cache, increment, _] = operations.as_slice()
-        && let Action::Cache {
-            base: Operand::Register(base),
-            displacement: 0,
-            operation: 0x11 | 0x15,
-        } = cache.0
-        && let Action::Write {
-            output,
-            expression:
-                Expression::Binary(Binary::WordAdd, Operand::Register(input), Operand::Constant(4)),
-        } = increment.0
-        && input == base
-        && output == base
-    {
-        operations.remove(0);
-        Some(base)
-    } else {
+    let cache_miss = if likely {
         None
+    } else {
+        extract_cache_walk(&mut operations, *slot)
     };
     let mut side_exits = Vec::new();
     if !likely && indexed::starts_lookup(&operations) {
@@ -1028,8 +1103,8 @@ fn decode_loop(
     {
         side_exits[0].0.slot = ExitSlot::Rejoin;
     }
-    let data = if let Some(base) = cache_miss {
-        RegionData::CacheMiss { base }
+    let data = if let Some(walk) = cache_miss {
+        walk
     } else if let Some(fill) = fill {
         RegionData::Fill(fill)
     } else if let Some(base) = base_register {

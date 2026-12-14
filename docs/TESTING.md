@@ -1242,6 +1242,15 @@ the first matching line or the end of the aligned cached KSEG0 page.
 Compare a dirty hit against ordinary execution through the stall and
 restart. Only the writeback form should change RDRAM.
 
+Also test a line-aligned walk that increments a separate cursor by
+16 before CACHE and copies it to the base in the ordinary branch slot.
+Require equal pointers on entry and stop within the current 4 KiB page.
+A writeback hit must return to ordinary execution before the increment.
+For Hit Invalidate D, check that every completed iteration discards a
+matching line without publishing dirty data. Limit the budget just
+before a dirty hit and let a second run fall through on that hit with
+budget left. Check both pointers, the next PC, cache contents and RDRAM.
+
 For a forward byte copy with an unsigned byte load, advancing source,
 byte store, register update and ordinary backedge advancing the destination
 in its slot, check both live cache hits. Also check the register update
