@@ -82,7 +82,7 @@ fn store_looks_only_at_a_resident_successor_with_a_cached_data_access() {
     assert_eq!(run_probe(&mut m, 8).retired, 8);
     assert_eq!(pending_stall(&m), 0);
     assert_eq!(run_probe(&mut m, 1).retired, 1);
-    assert_eq!(pending_stall(&m), 48); // fetch miss
+    assert_eq!(pending_stall(&m), 44); // fetch miss
 }
 
 #[test]

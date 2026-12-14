@@ -66,7 +66,7 @@ fn boot_conditional_lookup() -> Machine {
     assert_eq!(machine.observe_cpu().pc, HEAD);
     // The slot fetched a new I-cache line. Reach the same boundary as
     // run_native, which drains pending stalls before entering a region.
-    let ready = machine.cpu.time.ticks() + 48;
+    let ready = machine.cpu.time.ticks() + 44;
     let wait = super::RunRequest {
         event_at: Some(super::GuestTime::from_ticks(ready)),
         ..budget(1)

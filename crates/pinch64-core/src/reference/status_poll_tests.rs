@@ -260,7 +260,8 @@ fn pi_status_poll_delivers_dma_interrupt_after_the_current_stall() {
 
 #[test]
 fn si_status_poll_observes_upload_completion_in_a_load_stall() {
-    let words = [0x8c62_0018u32, 0x3042_0003, 0x1440_fffd, 0, 0];
+    // Four leading NOPs keep the last busy read at the transfer edge.
+    let words = [0, 0, 0, 0, 0x8c62_0018u32, 0x3042_0003, 0x1440_fffd, 0];
     let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
     let mut candidate =
         Machine::load_kernel_test_program(PhysicalAddress(0x1000), ENTRY, &program).unwrap();
@@ -281,7 +282,7 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
     let mut control = Machine::new(ENTRY);
     control.restore(&candidate.snapshot());
 
-    // 48 cold fetch ticks and 144 polls of 42 ticks put the next LW
+    // 44 cold fetch ticks, four NOPs and 144 polls of 42 ticks put the next LW
     // one tick before the 4065 RCP-clock transfer completes.
     let at = GuestTime::from_ticks(6098);
     check_run(
@@ -292,7 +293,7 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
             ..request(600)
         },
         ExecutionExit::EventDue { at },
-        577,
+        581,
     );
     assert_eq!(candidate.cpu.gpr[2], 1);
     assert_eq!(candidate.cpu_stall.unwrap().pending, 37);
@@ -305,7 +306,7 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
         &mut candidate,
         &mut control,
         RunRequest {
-            stop_at: Some(VirtualAddress(ENTRY.0 + 16)),
+            stop_at: Some(VirtualAddress(ENTRY.0 + 32)),
             ..request(10)
         },
         ExecutionExit::ReachedPc,

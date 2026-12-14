@@ -19,7 +19,7 @@ pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 pub(crate) const COP0_WRITE: u32 = 2 - 1;
 
 /// One extra clock for an immediate GPR dependency after MFC0/DMFC0,
-/// an integer load from cache or idle SP, or an idle RDRAM word load.
+/// an integer load from cache or idle SP, or a DPC or idle RDRAM word load.
 /// NEC 4.6.5 places it beyond a D-cache miss.
 pub(crate) const READ_INTERLOCK: u32 = 1;
 
@@ -130,9 +130,9 @@ pub(crate) const PIF_RAM_LOAD: u32 = 2_000 - 1;
 /// Accu64 #1528: each additional explicit Fill I costs 22 Count
 /// over the NOP loop. The fixed burst overhead remains unmodeled.
 pub(crate) const EXPLICIT_INSTRUCTION_FILL: u32 = 44;
-/// One instruction-cache line fill on a fetch miss (CEN64
-/// `ICACHE_ACCESS_DELAY`, 50 - 2).
-pub(crate) const INSTRUCTION_LINE_FILL: u32 = 48;
+/// Accu64 ID 39: branching into a cold line adds about 22 Count
+/// at every word offset. #1524 finds the same cost on self-invalidation.
+pub(crate) const INSTRUCTION_LINE_FILL: u32 = 44;
 /// Accu64 #1524 measures 2,300 Count for a warm four-instruction
 /// loop over 511 other indices. (2 * 2,300 - 1) / 511 = 9 clocks
 /// per lap, including the four issue clocks.
@@ -140,10 +140,16 @@ pub(crate) const INSTRUCTION_INDEX_INVALIDATE: u32 = 9 - 4;
 
 /// Admit on the nearest RCP edge, then resume on or after return.
 /// Only the phase within a three-CPU-clock period matters.
-fn refill_ticks(now: u64, rcp_clocks: u32) -> u32 {
+fn rcp_service_ticks(now: u64, rcp_clocks: u32) -> u32 {
     let phase = (now % 3) as u32;
     let admission = (phase * 2 + 1) / 3;
     ((admission + rcp_clocks) * 3).div_ceil(2) - phase
+}
+
+/// Accu64 #1531. A dependent DPC_CURRENT read adds 22–23 CPU
+/// clocks over a register copy. Allow one for the load interlock.
+pub(crate) fn dpc_word_read(now: u64) -> u32 {
+    rcp_service_ticks(now, 14)
 }
 
 const ROW_HIT_RCP: u32 = 22;
@@ -162,12 +168,12 @@ pub(crate) fn load_fill(
     // The interleaved walks fill invalid indices. For an actual change
     // with a clean victim retain the nemu64-test conflict calibration.
     let service = match row {
-        Some(RowAccess::Hit) => wait + refill_ticks(admission, ROW_HIT_RCP),
+        Some(RowAccess::Hit) => wait + rcp_service_ticks(admission, ROW_HIT_RCP),
         // At 26 Count separation #1362 measures 32 Count including
         // the wait. At 34 Count and after a long gap it takes 24 Count.
         // The four-clock warm bracket leaves a floor of 44 extra clocks.
         Some(RowAccess::ChangeAfterWriteBack) => (wait + 41).max(2 * 24 - 4),
-        Some(RowAccess::Change) if !replacing => wait + refill_ticks(admission, 27),
+        Some(RowAccess::Change) if !replacing => wait + rcp_service_ticks(admission, 27),
         _ => wait + 41,
     };
     service + u32::from(picture_line)
@@ -178,7 +184,7 @@ pub(crate) fn load_fill(
 /// RCP ticks than loads on the same row.
 pub(crate) fn clean_store_fill(now: u64, row: Option<RowAccess>) -> u32 {
     if row == Some(RowAccess::Hit) {
-        refill_ticks(now, 25)
+        rcp_service_ticks(now, 25)
     } else {
         ISOLATED_STORE_FILL
     }
