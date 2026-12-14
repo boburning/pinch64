@@ -153,7 +153,7 @@ the boundary expands enough that generated bindings would remove manual code.
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
-| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
+| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop` | Snapshot state types (D31); typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
@@ -225,6 +225,13 @@ the boundary expands enough that generated bindings would remove manual code.
 - **Opt-in CPU compilation.** `pinch64-native` uses Cranelift's module for
   allocation, linking, finalization and executable-memory release. Pinch64
   owns the generated function's signature and borrowed register/cache inputs.
+  For straight-line blocks, Cranelift's platform calling convention, indirect
+  calls and explicit stack slots let the core approve each resident data access
+  at its actual address. The generated entry borrows a transfer handler and
+  context synchronously. The handler receives a tag, guest address and an
+  initialized 64-bit scratch value. The call must never unwind. Only scalar
+  results and a completion flag return to generated code. Neither guest values
+  nor handler results provide host addresses.
   The direct Cranelift family uses published commit
   `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`; native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,

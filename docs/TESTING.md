@@ -1204,6 +1204,19 @@ retirement counts, delayed branch continuation, timer exception state, changed
 instructions, active SP DMA, CPU-clocked RSP effects and continuation after
 restore with ordinary execution.
 
+The [hot block tests](../crates/pinch64-core/src/reference/native_tests/hot_block.rs)
+cover straight-line code selected after an ordinary branch slot or a multi-clock
+stall. Use the [ring workload](../tools/bench/README.md) for load-dependent
+addresses. Check generated retirements and transfers separately from loop
+iterations. Block entries can publish a complete prefix without executing a
+backedge. At a refused transfer, compare the PC, registers, dirty bytes, elapsed
+clocks and outstanding interlock with stepping. The refused transfer is still
+due. After a successful store, the next cached load must see the new value.
+Exercise signed and unsigned widths, reads into register zero, watchpoints,
+changed and missing instructions, exception delivery, DMA and exact deadline
+edges. The [backend tests](../crates/pinch64-native/src/block.rs) also refuse
+each transfer in turn and check which registers and handler calls are visible.
+
 When a whole loop cannot compile, the native engine can still execute
 eight or more consecutive integer register writes before a load. Check
 that one entry increments `side_exits` and `native_retired` without a

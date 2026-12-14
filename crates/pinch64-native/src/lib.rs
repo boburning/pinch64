@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compiles a validated, bounded integer loop on a borrowed register file and
-//! optional data-cache line, with a separate read-only line for indexed loads
-//! when needed. There are no callbacks, guest pointers or persistent entry points.
+//! Compiles integer loops and blocks on borrowed register files. Loops may
+//! borrow cache lines directly. Blocks resolve each data access through a
+//! synchronous host transfer. No guest value supplies a host pointer.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -14,6 +14,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Module, default_libcall_names};
 
+pub mod block;
 pub mod rsp;
 
 const LINE_BYTES: usize = 16;
@@ -185,8 +186,8 @@ struct Allocation(Option<JITModule>);
 impl Drop for Allocation {
     fn drop(&mut self) {
         if let Some(module) = self.0.take() {
-            // SAFETY: Entry points never leave CompiledLoop. Its synchronous
-            // call borrows that owner, so no code can be executing during Drop.
+            // SAFETY: Entry points never leave their owners. Each synchronous
+            // call borrows its owner, so no code can be executing during Drop.
             unsafe { module.free_memory() };
         }
     }
@@ -336,21 +337,7 @@ impl CompiledLoop {
             .block_params(entry_block)
             .try_into()
             .expect("signature");
-        let variables: [Variable; STATE_WORDS] = std::array::from_fn(|index| {
-            let variable = builder.declare_var(types::I64);
-            let value = if index == 0 || (index >= REGISTER_COUNT && !uses_hi_lo) {
-                builder.ins().iconst(types::I64, 0)
-            } else {
-                builder.ins().load(
-                    types::I64,
-                    MemFlagsData::trusted(),
-                    registers,
-                    (index * 8) as i32,
-                )
-            };
-            builder.def_var(variable, value);
-            variable
-        });
+        let variables = register_variables(&mut builder, registers, uses_hi_lo);
         let count = builder.declare_var(types::I32);
         let zero = builder.ins().iconst(types::I32, 0);
         builder.def_var(count, zero);
@@ -468,18 +455,7 @@ impl CompiledLoop {
         builder.ins().return_(&[result]);
         builder.seal_all_blocks();
         builder.finalize(target);
-        module
-            .define_function(id, &mut context)
-            .map_err(|error| error.to_string())?;
-        module
-            .finalize_definitions()
-            .map_err(|error| error.to_string())?;
-        let code_bytes = context
-            .compiled_code()
-            .expect("defined function")
-            .code_buffer()
-            .len();
-        let address = module.get_finalized_function(id);
+        let (address, code_bytes) = finish_code(module, id, &mut context)?;
         // SAFETY: This finalized function has exactly the Entry signature
         // using the native platform ABI. Allocation owns it for all calls.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
@@ -598,6 +574,48 @@ impl CompiledLoop {
             extra_slots: (result >> 40) as u32,
         }
     }
+}
+
+fn register_variables(
+    builder: &mut FunctionBuilder<'_>,
+    registers: Value,
+    uses_hi_lo: bool,
+) -> [Variable; STATE_WORDS] {
+    std::array::from_fn(|index| {
+        let variable = builder.declare_var(types::I64);
+        let value = if index == 0 || (index >= REGISTER_COUNT && !uses_hi_lo) {
+            builder.ins().iconst(types::I64, 0)
+        } else {
+            builder.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                registers,
+                (index * 8) as i32,
+            )
+        };
+        builder.def_var(variable, value);
+        variable
+    })
+}
+
+fn finish_code(
+    module: &mut JITModule,
+    id: cranelift_module::FuncId,
+    context: &mut cranelift_codegen::Context,
+) -> Result<(*const u8, usize), String> {
+    module
+        .define_function(id, context)
+        .map_err(|error| error.to_string())?;
+    module
+        .finalize_definitions()
+        .map_err(|error| error.to_string())?;
+    let code_bytes = context
+        .compiled_code()
+        .expect("defined function")
+        .code_buffer()
+        .len();
+    let address = module.get_finalized_function(id);
+    Ok((address, code_bytes))
 }
 
 fn validate_offset(offset: u8) -> Result<usize, &'static str> {

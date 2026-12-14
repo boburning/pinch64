@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Hot straight-line work split at a control transfer or an unhandled effect.
+
+use super::{
+    Action, Binary, DataWidth, Expression, IntegerOp, Machine, NativeCpu, NativeCpuStats, Operand,
+    OperatingMode, Producer, RunRequest, VirtualAddress, cpu_stall, lower_expression,
+    lower_operand,
+};
+use crate::{cop0::Cop0, dcache::DataCache};
+use pinch64_native::block::{CompiledBlock, Step};
+use std::time::Instant;
+
+// Per-engine host budgets. Profiling recurring dispatch PCs favored waiting
+// for thousands of visits over compiling many short-lived prefixes. A full
+// cache keeps its compiled sites. Other code can always return to stepping.
+const SLOTS: usize = 8192;
+const HOT: u16 = 4096;
+const MAX_BLOCKS: usize = 256;
+const MAX_EMPTY_ENTRIES: u8 = 8;
+const RETRY_INTERVAL: u8 = 64;
+const MIN_WORDS: usize = 6;
+const MAX_WORDS: usize = 24;
+
+#[derive(Default)]
+pub(super) struct Cache {
+    sites: Vec<Site>,
+    attempts: usize,
+}
+
+#[derive(Default)]
+struct Site {
+    pc: u64,
+    hits: u16,
+    misses: u8,
+    pause: u8,
+    block: Option<Box<Block>>,
+}
+
+struct Block {
+    words: Box<[u32]>,
+    // At every possible exit, retain the waits already paid inside
+    // the prefix and the final access that can interlock its successor.
+    timing: Box<[(u32, Option<Producer>)]>,
+    code: CompiledBlock,
+}
+
+impl Cache {
+    fn site(&mut self, pc: VirtualAddress) -> Option<(&mut Site, &mut usize)> {
+        if self.sites.is_empty() {
+            self.sites.resize_with(SLOTS, Site::default);
+        }
+        let hash = (pc.0 >> 2) ^ (pc.0 >> 15);
+        let site = &mut self.sites[hash as usize % SLOTS];
+        if site.block.is_some() {
+            if site.pc != pc.0 {
+                return None;
+            }
+            if site.pause != 0 {
+                site.pause -= 1;
+                return None;
+            }
+            return Some((site, &mut self.attempts));
+        }
+        if self.attempts == MAX_BLOCKS {
+            return None;
+        }
+        if site.pc != pc.0 {
+            *site = Site {
+                pc: pc.0,
+                ..Site::default()
+            };
+        }
+        // Unsupported or temporarily unavailable sites get another
+        // discovery attempt after a full counter cycle.
+        site.hits = site.hits.wrapping_add(1);
+        (site.hits == HOT).then_some((site, &mut self.attempts))
+    }
+}
+
+fn decode(word: u32, cop0: &Cop0) -> Option<(Step, Option<Producer>)> {
+    let address = |base, displacement: i16| {
+        lower_expression(Expression::Binary(
+            Binary::DoublewordAdd,
+            base,
+            Operand::Constant(i64::from(displacement) as u64),
+        ))
+    };
+    let tag = word >> 26;
+    Some(match IntegerOp::lower(word, Some(cop0))?.0 {
+        Action::Write { output, expression } => (
+            Step::Write {
+                output,
+                expression: lower_expression(expression),
+            },
+            None,
+        ),
+        Action::Load {
+            output,
+            base,
+            displacement,
+            width,
+            ..
+        } if !matches!(width, DataWidth::Doubleword) => (
+            Step::Load {
+                output,
+                address: address(base, displacement),
+                tag,
+            },
+            (output != 0).then_some(Producer::Load(output)),
+        ),
+        Action::Store {
+            source,
+            base,
+            displacement,
+            width,
+        } if !matches!(width, DataWidth::Doubleword) => (
+            Step::Store {
+                source: lower_operand(source),
+                address: address(base, displacement),
+                tag,
+            },
+            Some(Producer::CachedStore),
+        ),
+        _ => return None,
+    })
+}
+
+fn discover(
+    machine: &Machine,
+    stats: &mut NativeCpuStats,
+    attempts: &mut usize,
+) -> Option<Box<Block>> {
+    let cop0 = machine.cop0.as_ref()?;
+    let pc = machine.cpu.pc;
+    let mut words = Vec::new();
+    let mut steps = Vec::new();
+    let mut timing = Vec::new();
+    let mut clocks = 0;
+    let mut previous: Option<Producer> = None;
+    for i in 0..MAX_WORDS {
+        let at = VirtualAddress(pc.0 + i as u64 * 4);
+        let Some(word) = machine.cached_kernel_instruction(at) else {
+            break;
+        };
+        let Some((step, producer)) = decode(word, cop0) else {
+            break;
+        };
+        clocks += previous.map_or(0, |p| p.internal_wait(word));
+        words.push(word);
+        steps.push(step);
+        timing.push((clocks, producer));
+        previous = producer;
+    }
+    if words.len() < MIN_WORDS {
+        return None;
+    }
+    *attempts += 1;
+    let started = Instant::now();
+    let code = CompiledBlock::compile(&steps);
+    stats.compilation_ns += started.elapsed().as_nanos();
+    let Ok(code) = code else {
+        stats.compile_failure += 1;
+        return None;
+    };
+    stats.compiled_regions += 1;
+    stats.compiled_bytes += code.code_bytes() as u64;
+    Some(Box::new(Block {
+        words: words.into(),
+        timing: timing.into(),
+        code,
+    }))
+}
+
+struct Memory<'a> {
+    cop0: &'a Cop0,
+    cache: &'a mut DataCache,
+    stats: &'a mut NativeCpuStats,
+    ram: usize,
+}
+
+impl Memory<'_> {
+    // Called synchronously by generated code. Until all checks pass,
+    // leave data, cache state and transfer counters untouched. In
+    // particular, a miss must take the ordinary fill and visibility path.
+    fn access(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
+        let address = VirtualAddress(raw);
+        let (access, alignment) = cpu_stall::data_transfer(opcode)?;
+        if !address.is_kseg0() || !raw.is_multiple_of(alignment) {
+            return None;
+        }
+        let physical = address.direct_physical(true)?;
+        if physical.0 as usize >= self.ram || self.cop0.watch_matches(physical, access) {
+            return None;
+        }
+        let line = self.cache.hit_mut(address, physical)?;
+        let stats = &mut self.stats;
+        let result = match opcode {
+            0x20 | 0x24 => {
+                stats.byte_reads += 1;
+                let [byte] = line.read(physical);
+                if opcode == 0x20 {
+                    byte as i8 as i64 as u64
+                } else {
+                    u64::from(byte)
+                }
+            }
+            0x21 | 0x25 => {
+                stats.halfword_reads += 1;
+                let half = u16::from_be_bytes(line.read(physical));
+                if opcode == 0x21 {
+                    half as i16 as i64 as u64
+                } else {
+                    u64::from(half)
+                }
+            }
+            0x23 | 0x27 => {
+                stats.reads += 1;
+                let word = u32::from_be_bytes(line.read(physical));
+                if opcode == 0x23 {
+                    word as i32 as i64 as u64
+                } else {
+                    u64::from(word)
+                }
+            }
+            0x28 | 0x29 | 0x2b => {
+                let width = match opcode {
+                    0x28 => {
+                        stats.byte_writes += 1;
+                        1
+                    }
+                    0x29 => {
+                        stats.halfword_writes += 1;
+                        2
+                    }
+                    _ => {
+                        stats.writes += 1;
+                        4
+                    }
+                };
+                line.write(physical, &value.to_be_bytes()[8 - width..]);
+                0
+            }
+            _ => return None,
+        };
+        Some(result)
+    }
+}
+
+impl Machine {
+    pub(in crate::reference) fn run_native_block(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+        engine: &mut NativeCpu,
+    ) -> Option<u64> {
+        let pc = self.cpu.pc;
+        let (site, attempts) = engine.blocks.site(pc)?;
+        let stats = &mut engine.stats;
+        let ticks = self.native_tick_limit(request)?;
+        if !pc.is_kseg0()
+            || !pc.0.is_multiple_of(4)
+            || self.cpu_stall.is_some_and(|s| s.invalidated_fetch)
+            || self.mi_repeat_active()
+            || self.mi_upper_active()
+            || self.devices.is_some()
+        {
+            return None;
+        }
+        let cop0 = self.cop0.as_ref()?;
+        if cop0.address_mode().0 != OperatingMode::Kernel || !cop0.cached_kseg0() {
+            return None;
+        }
+        if site.block.is_none() {
+            site.block = discover(self, stats, attempts);
+            return None;
+        }
+        let block = site.block.as_ref()?;
+        let count = block.words.len();
+        let elapsed = count as u64 + u64::from(block.timing[count - 1].0);
+        let end = pc.0 + count as u64 * 4;
+        if ticks < elapsed
+            || request.instruction_budget - retired < count as u64
+            || request.stop_at.is_some_and(|p| (pc.0..end).contains(&p.0))
+        {
+            stats.observation_boundary += 1;
+            return None;
+        }
+        let mut live = [0; MAX_WORDS];
+        if self.cached_kernel_words(pc, &mut live[..count]).is_none() {
+            stats.instruction_view += 1;
+            return None;
+        }
+        if live[..count] != *block.words {
+            stats.changed_code += 1;
+            *site = Site::default();
+            return None;
+        }
+        let mut memory = Memory {
+            cop0,
+            cache: self.dcache.as_mut()?,
+            stats,
+            ram: self.ram.len(),
+        };
+        let completed = block.code.run(&mut self.cpu.gpr, |tag, address, value| {
+            memory.access(tag, address, value)
+        });
+        stats.entries += 1;
+        if completed < count {
+            stats.data_guard += 1;
+            stats.side_exits += 1;
+        }
+        if completed == 0 {
+            stats.zero_retirement_entries += 1;
+            site.misses += 1;
+            if site.misses == MAX_EMPTY_ENTRIES {
+                site.pause = RETRY_INTERVAL;
+                site.misses = 0;
+            }
+            return None;
+        }
+        site.misses = 0;
+        let (internal, producer) = block.timing[completed - 1];
+        let completed = completed as u64;
+        stats.retired += completed;
+        self.cpu.pc = VirtualAddress(pc.0 + completed * 4);
+        let stalls = if self.cpu_stall.is_some() {
+            if let Some(producer) = producer {
+                self.leave_native_interlock(producer);
+            }
+            u64::from(internal)
+        } else {
+            0
+        };
+        debug_assert!(completed + stalls <= ticks);
+        self.advance_native_time(completed, stalls);
+        Some(completed)
+    }
+}

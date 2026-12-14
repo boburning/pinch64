@@ -119,6 +119,8 @@ impl Machine {
         #[cfg(feature = "native-cpu")] mut native: Option<&mut native::NativeCpu>,
     ) -> IntegerIrReport {
         let mut observed_edge = None;
+        #[cfg(feature = "native-cpu")]
+        let mut block_start = false;
         let mut store_loop_cache = store_loop::Cache::default();
         let mut retired = 0;
         let mut ir_retired = 0;
@@ -231,6 +233,19 @@ impl Machine {
                 observed_edge = next_edge;
                 continue;
             }
+            #[cfg(feature = "native-cpu")]
+            if NATIVE
+                && std::mem::take(&mut block_start)
+                && self.cpu.delay_slot.is_none()
+                && let Some(count) = self.run_native_block(
+                    &request,
+                    retired,
+                    native.as_deref_mut().expect("native engine"),
+                )
+            {
+                retired += count;
+                continue;
+            }
             if !NATIVE
                 && let Some(edge) = observed_edge.take()
                 && let Some(count) =
@@ -244,6 +259,13 @@ impl Machine {
                 Ok(used_ir) => {
                     retired += 1;
                     ir_retired += u64::from(used_ir);
+                    #[cfg(feature = "native-cpu")]
+                    if NATIVE {
+                        // Count recurring branch targets and successors of
+                        // longer stalls without probing every ordinary PC.
+                        block_start = prior_slot.is_some()
+                            || self.cpu_stall.is_some_and(|stall| stall.pending >= 2);
+                    }
                     if !INTEGER_IR {
                         observed_edge = prior_slot.filter(|slot| {
                             self.cpu.delay_slot.is_none()
