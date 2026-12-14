@@ -1428,6 +1428,88 @@ mod tests {
     }
 
     #[test]
+    fn explicit_fill_publishes_once_before_a_resumable_stall() {
+        // Jump to the newly filled line after the service window.
+        let mut machine = stall_probe(CACHED_CODE, &[0, 0xbd14_0000, 0x0120_0008, 0]);
+        machine.cpu.gpr[8] = CACHED_CODE + 0x1000;
+        machine.cpu.gpr[9] = CACHED_CODE + 0x1000;
+        machine.ram[0x1000..0x1004].copy_from_slice(&0x3402_1234u32.to_be_bytes());
+        assert_eq!(run_probe(&mut machine, 2).retired, 2);
+        let start = machine.cpu.time.ticks();
+        // A new memory value must not become visible through the I-cache.
+        machine.ram[0x1000..0x1004].fill(0);
+        let at = crate::GuestTime::from_ticks(start + 17);
+        assert_eq!(
+            machine.run(RunRequest {
+                instruction_budget: 3,
+                event_at: Some(at),
+                stop_at: None,
+            }),
+            RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired: 0
+            }
+        );
+        assert_eq!(pending_stall(&machine), 27);
+        let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        assert_eq!(run_probe(&mut machine, 3).retired, 3);
+        assert_eq!(machine.cpu.time.ticks(), start + 44 + 3);
+        assert_eq!(machine.cpu.gpr[2], 0x1234);
+        assert_eq!(pending_stall(&machine), 0);
+        let expected = machine.state_digest();
+        machine.restore(&saved);
+        let report = machine.run_integer_ir(RunRequest {
+            instruction_budget: 3,
+            event_at: None,
+            stop_at: None,
+        });
+        assert_eq!(report.ir_retired, 3);
+        assert_eq!(machine.state_digest(), expected);
+    }
+
+    #[test]
+    fn explicit_instruction_cache_fill_has_a_22_count_marginal_cost() {
+        // Accu64 probe 1528 (7f80f1d7) measured lower bands that rise by 24
+        // Count per Fill and 2 per NOP iteration on two cold NTSC hardware
+        // boots. Compare the slopes to leave the fixed entry cost unconstrained.
+        for stride in [0u32, 32] {
+            let elapsed = |fills: u32, operation| {
+                let program = [
+                    0,
+                    0,
+                    0x4008_4800,          // mfc0 t0, Count
+                    operation,            // cache 0x14, 0(t2) or nop
+                    0x256b_ffff,          // addiu t3, t3, -1
+                    0x1560_fffd,          // bnez t3, operation
+                    0x254a_0000 | stride, // addiu t2, t2, stride
+                    0x4009_4800,          // mfc0 t1, Count
+                ];
+                let mut machine = stall_probe(CACHED_CODE, &program);
+                let target = CACHED_CODE + 0x1000;
+                machine.cpu.gpr[10] = target;
+                machine.cpu.gpr[11] = u64::from(fills);
+                // Warm the code line before the opening Count read.
+                assert_eq!(run_probe(&mut machine, 2).retired, 2);
+                let budget = u64::from(fills) * 4 + 2;
+                assert_eq!(run_probe(&mut machine, budget).retired, budget);
+                assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 32));
+                let gpr = &machine.cpu.gpr;
+                assert_eq!(gpr[10], target + u64::from(stride) * u64::from(fills));
+                i64::from((gpr[9] as u32).wrapping_sub(gpr[8] as u32))
+            };
+            let excess = |fills| elapsed(fills, 0xbd54_0000) - elapsed(fills, 0);
+            let single_fill = excess(1);
+            for fills in [2, 4, 8] {
+                assert_eq!(
+                    excess(fills) - single_fill,
+                    22 * i64::from(fills - 1),
+                    "{fills} fills, target stride {stride}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn cached_integer_load_interlocks_match_the_pinned_addiu_pairs() {
         // nemu64-test 9a8b9f7d, CPURegisterDependency. Every producer
         // below has both an immediate consumer and an unrelated control.
