@@ -28,6 +28,19 @@ mod register_prefix;
 #[path = "native_tests/word_scan.rs"]
 mod word_scan;
 
+impl Machine {
+    fn try_native_loop(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+        edge: DelaySlot,
+        engine: &mut NativeCpu,
+    ) -> Option<u64> {
+        self.run_native_region(request, retired, edge, engine)
+            .map(|(count, _)| count)
+    }
+}
+
 const LOOP_PC: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0420);
 const BRANCH_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
 const SLOT_PC: VirtualAddress = VirtualAddress(LOOP_PC.0 + 20);
@@ -543,7 +556,7 @@ fn boot_conditional_halfword_fill(seed: u8) -> Machine {
         0x2465_0004,                   // addiu a1, v1, 4 (exclusive end)
         0x2409_a567,                   // addiu t1, zero, -23193
         0x2402_0000 | u32::from(seed), // addiu v0, zero, seed
-        0,                             // early exit target
+        0x2508_0001,                   // early exit target: addiu t0, t0, 1
         0,
         0,
     ];
@@ -557,6 +570,26 @@ fn boot_conditional_halfword_fill(seed: u8) -> Machine {
         .fill(LOOP_PC, PhysicalAddress(0x420), line);
     seed_halfword_fill(&mut machine);
     machine
+}
+
+#[test]
+fn native_conditional_halfword_fill_reenters_the_enclosing_loop_after_an_immediate_exit() {
+    let mut machine = boot_conditional_halfword_fill(0x80);
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    // One stepped store shifts out the only set bit. The next four
+    // instructions exit without SH. The enclosing seven-word loop then
+    // repeats twice, testing that same zero byte without another store.
+    let request = budget(8 + 4 + 2 * 7);
+    let expected = reference.run_integer_ir(request).run;
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    let stats = native.stats();
+    assert_eq!(stats.side_exits, 1, "{stats:?}");
+    assert_eq!(stats.halfword_writes, 0, "{stats:?}");
+    assert_eq!(stats.retired, 4 + 2 * 7, "{stats:?}");
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 - 12));
+    assert_eq!(machine.cpu.gpr[3], CONDITIONAL_FILL_BASE + 2);
+    assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
 #[test]

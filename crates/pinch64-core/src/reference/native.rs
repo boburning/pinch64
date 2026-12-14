@@ -160,13 +160,13 @@ struct PrefixExit {
 }
 
 impl Machine {
-    pub(super) fn try_native_loop(
+    pub(super) fn run_native_region(
         &mut self,
         request: &RunRequest,
         retired: u64,
         edge: DelaySlot,
         engine: &mut NativeCpu,
-    ) -> Option<u64> {
+    ) -> Option<(u64, Option<DelaySlot>)> {
         debug_assert!(self.cpu_stall.is_none_or(|stall| stall.pending == 0));
         // Generated accesses cannot replay a leading RSP or advance
         // active RSP clocks and DMA during aggregate retirement.
@@ -689,6 +689,7 @@ impl Machine {
             let partial = matches!(progress.exit, LoopExit::SideExit(index) if index != 0);
             stalls += iterations + u64::from(partial) - taken_slots;
         }
+        let mut observed_edge = None;
         self.cpu.pc = match progress.exit {
             LoopExit::BackEdge => start,
             LoopExit::Fallthrough => end,
@@ -707,6 +708,16 @@ impl Machine {
                 count += u64::from(prefix.retired);
                 engine.stats.reads += u64::from(prefix.reads);
                 engine.stats.side_exits += 1;
+                // A conditional fill can return to an enclosing loop. Its
+                // ordinary branch and slot both retired. Offer that edge
+                // to the dispatcher just as a stepped slot would, after
+                // the usual stop, event and instruction-view checks.
+                if matches!(region.data, RegionData::Fill(_)) && prefix.target.0 < start.0 {
+                    observed_edge = Some(DelaySlot {
+                        branch_pc: VirtualAddress(start.0 + 4 * (u64::from(prefix.retired) - 2)),
+                        resume_pc: prefix.target,
+                    });
+                }
                 prefix.target
             }
         };
@@ -756,7 +767,7 @@ impl Machine {
         engine.stats.zero_retirement_entries += u64::from(count == 0);
         engine.stats.iterations += iterations;
         engine.stats.retired += count;
-        Some(count)
+        Some((count, observed_edge))
     }
 
     // Keep any hit that can write back, publish or stall on the

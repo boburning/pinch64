@@ -1301,6 +1301,8 @@ register writes and leave the store value and pointer unchanged.
 Check that an early exit executes its slot but issues no store or
 increment for that iteration. Compare complete iterations against the
 reference at the original store issue clocks, including a full buffer.
+A completed backward side exit can identify an enclosing loop. The dispatcher
+rechecks stops, events and instruction visibility before entering it.
 
 Leave any iteration that straddles a page or deadline to ordinary execution.
 Generated code computes the register effects and iteration count. The native runner writes the completed prefix, including
