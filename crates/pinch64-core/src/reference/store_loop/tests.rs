@@ -304,6 +304,161 @@ fn cached_store_loop_finishes_a_prebranch_store_before_an_aliasing_slot() {
     assert_eq!(batch.cpu_stall.unwrap().pending, 0);
 }
 
+const DOUBLEWORD_LAP: u64 = 5;
+const DOUBLEWORD_LAPS: u64 = 7;
+const DOUBLEWORD_EDGE: DelaySlot = DelaySlot {
+    branch_pc: VirtualAddress(LOOP.0 + 12),
+    resume_pc: LOOP,
+};
+const DOUBLEWORD_BYTES: [u8; 8] = [0x89, 0x67, 0x45, 0x23, 0x10, 0xfe, 0xdc, 0xba];
+
+fn warm_doubleword_fill() -> Machine {
+    let program: Vec<_> = [
+        0x2463_0001u32, // loop: addiu v1, v1, 1
+        0x0066_282a,    // slt a1, v1, a2
+        0xfc44_0000,    // sd a0, 0(v0)
+        0x14a0_fffc,    // bne a1, zero, loop
+        0x2442_0008,    // addiu v0, v0, 8
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut machine =
+        Machine::load_kernel_test_program(PhysicalAddress(0x420), LOOP, &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1;
+    machine.cpu_stall = Some(Default::default());
+    machine.cpu.gpr[2] = UNCACHED_DESTINATION + 0x100;
+    machine.cpu.gpr[4] = 0x8967_4523_10fe_dcba;
+    machine.cpu.gpr[6] = DOUBLEWORD_LAPS;
+    assert_eq!(
+        machine.run_integer_ir(budget(DOUBLEWORD_LAP)).run.retired,
+        DOUBLEWORD_LAP
+    );
+    assert_eq!(machine.cpu.pc, LOOP);
+
+    machine.cpu.gpr[2] = UNCACHED_DESTINATION;
+    machine.cpu.gpr[3] = 0;
+    machine.store_buffer = Default::default();
+    let destination = DESTINATION.0 as usize;
+    machine.ram[destination - 8..destination + 8 * (DOUBLEWORD_LAPS as usize + 1)].fill(0x55);
+    machine
+}
+
+#[test]
+fn cached_store_loop_batches_a_prebranch_doubleword_fill_through_the_final_slot() {
+    let mut batch = warm_doubleword_fill();
+    let mut reference = copy(&batch);
+    let start = batch.cpu.time.ticks();
+    let request = budget(DOUBLEWORD_LAPS * DOUBLEWORD_LAP);
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: request.instruction_budget,
+    };
+    assert_eq!(batch.run(request), expected);
+    assert_eq!(reference.run_integer_ir(request).run, expected);
+    assert_eq!(batch.state_digest(), reference.state_digest());
+    assert_eq!(batch.cpu.pc, VirtualAddress(LOOP.0 + 20));
+    assert_eq!(batch.cpu.gpr[2], UNCACHED_DESTINATION + 8 * DOUBLEWORD_LAPS);
+    assert_eq!(batch.cpu.gpr[3], DOUBLEWORD_LAPS);
+    assert_eq!(batch.cpu_stall.unwrap().pending, 0);
+    // The sixth and seventh SD owe one and thirteen ticks. Ordinary
+    // dispatch skips only waits of at least two ticks.
+    assert_eq!(batch.cpu.time.ticks(), start + 49);
+    assert_eq!(batch.stall_ticks_skipped(), 14);
+    let mut bytes = vec![0x55; 8];
+    bytes.extend(DOUBLEWORD_BYTES.repeat(DOUBLEWORD_LAPS as usize));
+    bytes.extend([0x55; 8]);
+    assert_eq!(
+        batch.observe_bytes(PhysicalAddress(DESTINATION.0 - 8), bytes.len()),
+        Some(bytes.as_slice())
+    );
+}
+
+#[test]
+fn cached_store_loop_resumes_after_an_event_in_doubleword_admission_debt() {
+    let mut batch = warm_doubleword_fill();
+    let start = batch.cpu.time.ticks();
+    for tick in start - 5..start - 1 {
+        assert_eq!(batch.store_buffer.post(tick, 8), 0);
+    }
+    let mut reference = copy(&batch);
+    let at = GuestTime::from_ticks(start + 32);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(DOUBLEWORD_LAPS * DOUBLEWORD_LAP)
+    };
+    // The first two laps take 6 and 18 clocks. The third store issues
+    // at +26 and owes 13 clocks, so only its scalar prefix fits.
+    assert_eq!(
+        batch.run_store_loop(&request, 0, DOUBLEWORD_EDGE, &mut Cache::default()),
+        Some(2 * DOUBLEWORD_LAP)
+    );
+    assert_eq!(batch.cpu.time.ticks(), start + 24);
+    assert_eq!(
+        batch.run(request),
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 3,
+        }
+    );
+    assert_eq!(
+        reference.run_integer_ir(request).run,
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 2 * DOUBLEWORD_LAP + 3,
+        }
+    );
+    assert_eq!(batch.state_digest(), reference.state_digest());
+    assert_eq!(batch.cpu.pc, DOUBLEWORD_EDGE.branch_pc);
+    assert_eq!(batch.cpu.gpr[2], UNCACHED_DESTINATION + 16);
+    assert_eq!(batch.cpu_stall.unwrap().pending, 8);
+    assert_eq!(
+        batch.observe_bytes(PhysicalAddress(DESTINATION.0 + 16), 8),
+        Some(&DOUBLEWORD_BYTES[..])
+    );
+    assert_eq!(
+        batch.observe_bytes(PhysicalAddress(DESTINATION.0 + 24), 8),
+        Some(&[0x55; 8][..])
+    );
+
+    let finish = budget((DOUBLEWORD_LAPS - 2) * DOUBLEWORD_LAP - 3);
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: finish.instruction_budget,
+    };
+    assert_eq!(batch.run(finish), expected);
+    assert_eq!(reference.run_integer_ir(finish).run, expected);
+    assert_eq!(batch.state_digest(), reference.state_digest());
+    assert_eq!(batch.cpu.time.ticks(), start + 114);
+    assert_eq!(batch.cpu.pc, VirtualAddress(LOOP.0 + 20));
+}
+
+#[test]
+fn cached_store_loop_leaves_a_four_byte_aligned_doubleword_to_the_store_exception() {
+    let mut batch = warm_doubleword_fill();
+    let address = VirtualAddress(UNCACHED_DESTINATION + 4);
+    batch.cpu.gpr[2] = address.0;
+    let mut reference = copy(&batch);
+    let before = batch.state_digest();
+    let request = budget(DOUBLEWORD_LAPS * DOUBLEWORD_LAP);
+    assert_eq!(
+        batch.run_store_loop(&request, 0, DOUBLEWORD_EDGE, &mut Cache::default()),
+        None
+    );
+    assert_eq!(batch.state_digest(), before);
+    let expected = RunReport {
+        exit: ExecutionExit::AddressErrorDelivered {
+            address,
+            access: Access::Store,
+        },
+        retired: 2,
+    };
+    assert_eq!(batch.run(request), expected);
+    assert_eq!(reference.run_integer_ir(request).run, expected);
+    assert_eq!(batch.state_digest(), reference.state_digest());
+    assert_eq!(batch.observe_bytes(DESTINATION, 16), Some(&[0x55; 16][..]));
+}
+
 #[test]
 fn cached_store_loop_leaves_a_lookup_miss_after_a_committed_slot() {
     let mut batch = warm_loop(false);
