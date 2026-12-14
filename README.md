@@ -1,146 +1,82 @@
 # Pinch64
 
-A Rust N64 emulator being built around dependable defaults, deterministic guest
-execution, and one shared core for desktop, Android, libretro, and headless tools.
+A Nintendo 64 emulator built in Rust, working toward dependable play and a
+shared foundation for emulation, recompilation and native execution.
 
-The long-term goal is shared Pinch64-owned emulation, program analysis,
-recompilation and native execution technology. Knowledge recovered from games
-should improve the common compiler and diagnostics; native experiments should
-contribute reusable behavior and evidence back to the machine.
+**Early development.** Windows and Linux are the first complete desktop
+targets. Follow the current build instructions and recorded evidence when
+trying a development build; broader compatibility and release qualification
+remain active work.
 
-| Interface | Implemented path |
+[Project website](https://boburning.github.io/pinch64/) ·
+[Downloads](https://boburning.github.io/pinch64/#downloads) ·
+[Tested compatibility](https://boburning.github.io/pinch64/#compatibility) ·
+[Current work](https://github.com/users/boburning/projects/3) ·
+[Contributing](CONTRIBUTING.md)
+
+## Try or develop Pinch64
+
+| What you want to do | Start here |
 | --- | --- |
-| [Qt standalone](frontend/qt/README.md) | Load a local cartridge, play, pause/resume, end the session and save ordinary cartridge progress on the tested Linux and Windows configurations. |
-| [SDL desktop diagnostic](crates/pinch64-desktop/README.md) | Exercise covered cartridge sessions, input, renderer, audio and diagnostic control. |
-| [Libretro core](crates/pinch64-libretro/README.md) | Exercise covered cartridge sessions through the frontend's callbacks and save memory. |
-| [Android diagnostic](android/README.md) | Run the M1 diagnostic through the Kotlin/JNI APK. |
-| [Headless diagnostics](docs/TESTING.md#headless-cartridge-field-runs) | Run public cases, bounded authenticated boot and renderer-backed field checks. |
+| Build the standalone player | [Qt player setup and controls](frontend/qt/README.md) |
+| Exercise the libretro core | [Libretro guide](crates/pinch64-libretro/README.md) |
+| Run a small public diagnostic | [Headless setup](docs/DEVELOPMENT.md#bootstrap-and-build-inputs) |
+| Use desktop diagnostic tools | [SDL desktop guide](crates/pinch64-desktop/README.md) |
+| Work on the Android diagnostic | [Android guide](android/README.md) |
+| Understand what has been tested | [Compatibility evidence](https://boburning.github.io/pinch64/#compatibility) and [host verification scope](docs/TESTING.md#current-host-verification-scope) |
 
-See [host verification scope](docs/TESTING.md#current-host-verification-scope)
-and [Qt evidence](docs/TESTING.md#frontend-integration-qualification) for the
-tested boundaries.
+The [release list](https://github.com/boburning/pinch64/releases) owns published
+versions and packages. The website derives download availability from those
+releases and compatibility observations from the
+[repository inventory](docs/compatibility.json). Each observation belongs to its
+recorded build, host and scenario; a refreshed page does not retest a game.
 
-[Project board](https://github.com/users/boburning/projects/3) ·
-[Implementation issues](https://github.com/boburning/pinch64/issues) ·
-[Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
+## What we are building toward
 
-## The intended experience
+**Dependable defaults.** Open a supported image and play with coherent graphics,
+audio, controls and saves. Qualified automatic choices should make routine play
+straightforward while keeping useful options inspectable and reversible.
 
-Open a supported N64 image and play with dependable graphics, audio, controls,
-saves, and restoration. Pinch64 should choose the hardware configuration and
-qualified execution paths without asking players to select CPU engines, RSP
-implementations, graphics plugins, or timing workarounds.
+**Progress worth protecting.** Saves, restoration and recovery should preserve
+player progress and make failures understandable. Offline operation, no account
+requirement, no automatic telemetry and deliberate diagnostic export are part
+of the approved product scope.
 
-Automatic decisions are a product principle alongside accuracy, performance,
-preservation, privacy, portability and maintainability. Pinch64 should also
-choose usable controls and presentation, protect progress, and explain
-available options. Apply qualified defaults offline and let players inspect,
-override or restore Auto where they own the choice.
-[Automation roadmap](docs/PRODUCT_ROADMAP.md#automatic-player-experience)
+**Shared execution technology.** One instance-owned machine underpins the
+reference CPU/RSP, executable semantic IR and accelerated execution. Program
+analysis, recompilation and native experiments should improve reusable
+technology across games. Running a cartridge will not require a decompilation
+or a separately compiled port. Generalized whole-game execution is a long-term
+research objective; see the [execution strategy](docs/EXECUTION_STRATEGY.md)
+for its capability levels and open questions.
 
-The machine will execute ordinary cartridge programs and arbitrary RSP microcode.
-Running a game will not require a decompilation or a separately compiled port.
-Offline operation, no account requirement, no automatic telemetry, and deliberate
-diagnostic export are part of the approved scope.
+The [product roadmap](docs/PRODUCT_ROADMAP.md) explains the intended experience
+and expansion. The [implementation plan](docs/IMPLEMENTATION_PLAN.md) owns
+milestone scope, and [Project #3](https://github.com/users/boburning/projects/3)
+owns live priorities, dependencies and acceptance.
 
-Windows and Linux are the first complete desktop targets, with a first-class
-libretro core. Routine development, review, and merge can use applicable execution
-evidence from capable authorized local/cloud runners without access to the owner's
-PC. That PC remains the current hardware-specific product/performance reference.
-Preserve ARM64/Android portability early; unverified product-device qualification
-remains pending without blocking the qualified PC path. Steam
-Deck testing is optional, and H700/RK3566 are possible future targets, with no
-device availability or support claim assumed. See [host verification scope](docs/TESTING.md#current-host-verification-scope).
+## Help improve it
 
-[Android development on the PC](docs/TESTING.md#optional-android-development-on-the-pc)
-is documented as an optional roadmap route. Android Studio/AVD setup and the
-owner's available Xiaomi phones add optional testing opportunities without
-creating new milestone or PC-release requirements.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md). Check current claims before taking
+work from the Project. Useful contributions include focused implementation,
+reproducible bug reports, testing a documented workflow on a specified host,
+and improvements to setup instructions.
 
-## Engineering direction
+[Report a problem](https://github.com/boburning/pinch64/issues/new?template=bug_report.yml)
+with the exact build, operating system, relevant hardware and settings, expected
+behavior and steps to reproduce. Identify game content by revision or hash;
+keep game images, personal saves and private diagnostics out of public reports.
 
-- One instance-owned Rust machine with explicit guest state, guest time, memory
-  visibility, and resumable operations.
-- Reference CPU/RSP behavior and executable semantic IR underpin acceleration.
-  Cranelift is the selected first CPU native backend.
-- paraLLEl-RDP and its existing shaders as the initial renderer. Retain
-  paraLLEl-RSP as a comparator under D18.
-- Qt Quick/QML for the [standalone player](frontend/qt/README.md), shared Rust
-  application/session services, and a narrow native presentation boundary. Retain useful SDL3 services
-  and the existing desktop/Android diagnostics; qualify shared QML for Android.
-- Optional compiled-code reuse and known-code preparation after native execution
-  qualifies, using the same semantics and code-lifetime owner as demand JIT.
-- Scoped decompilation-assisted analysis and native specialization, plus an
-  early authored native-service experiment. Later native-game delivery must
-  demonstrate shared implementation across games and qualify its runtime contract.
-- Automatic performance and quality control using qualified host-side controls.
-  It preserves guest timing and correctness, respects manual choices, and uses
-  startup-only settings where live transitions are not qualified.
+## Engineering and credits
 
-The machine, reference CPU/RSP, executable CPU IR, paraLLEl-RDP, Qt player and
-diagnostic adapters exist in early form. Headless and SDL cartridge diagnostics can
-[opt into guarded native CPU execution](docs/TESTING.md#opt-in-cranelift-cpu-diagnostic)
-on supported hosts. Production native qualification, persistent code reuse,
-native services and automatic quality control remain roadmap work.
-See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
-[frontend delivery plan](docs/FRONTEND.md), and
-[full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
+The [documentation index](docs/README.md) routes developers to the architecture,
+accepted decisions, testing contracts and specialist tools.
+[AGENTS.md](AGENTS.md) is the shared entry point for development agents.
 
-Pinch64 aims to support documented software-visible N64 hardware over time,
-including regional and third-party peripherals and modern homebrew devices.
-The [hardware inventory](docs/PERIPHERALS.md) records current capabilities,
-research gaps and which devices can share a protocol or host mapping.
+Pinch64 uses paraLLEl-RDP as its initial renderer, Cranelift as its first CPU
+native backend, Qt Quick for the standalone player and SDL services where
+appropriate. The [dependency guide](docs/DEPENDENCIES.md) records the selected
+versions, upstream work, provenance and distribution requirements.
 
-## Roadmap
-
-The [approved plan](docs/IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
-defines milestone scope and work packages. GitHub Issues and the linked Project
-own assignment, dependencies, evidence, and current status.
-
-| Milestone | Intended outcome |
-| --- | --- |
-| M0 | Contracts, small workspace, deterministic diagnostics, and measurement |
-| M1 | PC desktop/libretro diagnostics and early portable host boundaries |
-| M2 | Coherent machine and reproducible gameplay |
-| M3 | Qualified accelerated execution and rendering |
-| M4 | Complete desktop/libretro workflows, followed by Android |
-| M5 | Compatibility evidence, performance qualification, and packages |
-| M6 | Optional execution/native research, player tools, standalone netplay and hardware expansion |
-
-M3 includes two optional cache/preparation evaluations. Optional rewind/runahead
-and M6 work do not block beta. Four-port local play belongs to the beta path. [Multiplayer delivery](docs/MULTIPLAYER.md) also defines when frontend-owned online play can qualify. Full Android product qualification applies to
-the Android release. Current milestones advance on their relevant PC-qualified
-behavior; unverified hosts do not block that path. The [milestone exit criteria](docs/IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
-define the evidence required. The [product roadmap](docs/PRODUCT_ROADMAP.md)
-links the measured outcomes and phased expansion.
-
-The [unified execution sequence](docs/IMPLEMENTATION_PLAN.md#unified-execution-delivery)
-allows analysis and bounded native-service research to begin on usable slices.
-M6 is an acceptance phase, not a requirement to wait for every M5 issue or the
-first release. Optional cache, analysis and native-runtime experiments add no
-beta gate.
-
-### Current focus
-
-See [Project #3](https://github.com/users/boburning/projects/3) for active slices
-and ready work. The plan's [unified execution sequence](docs/IMPLEMENTATION_PLAN.md#unified-execution-delivery)
-explains how gameplay and acceleration work build on the same machine contract.
-
-## Development
-
-Start with [CONTRIBUTING.md](CONTRIBUTING.md), the [task index](docs/README.md),
-and the [shared agent instructions](AGENTS.md). Use the same documented setup
-and checks on capable local and cloud runners.
-
-From a fresh checkout with Rustup and the platform linker available, run
-`cargo build --locked -p pinch64-headless` and
-`cargo run --locked -p pinch64-headless -- --version`. See the
-[setup and checks](docs/DEVELOPMENT.md#bootstrap-and-build-inputs) for native
-prerequisites, required CI commands, and the ARM64 cross-build.
-
-## License and provenance
-
-Original Pinch64 code is licensed under **GPL-3.0-or-later**. See
-[COPYING.md](COPYING.md) and [LICENSE](LICENSE). Third-party material retains its
-own notices and terms. Games, proprietary firmware, and private user data do not
-belong in the public repository or test fixtures.
+Original Pinch64 code is **GPL-3.0-or-later**; third-party material keeps its own
+notices and terms. See [COPYING.md](COPYING.md) and [LICENSE](LICENSE).

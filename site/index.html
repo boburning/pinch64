@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#f6f0e6" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#1c1920" media="(prefers-color-scheme: dark)">
+    <meta name="description" content="Pinch64 is a Nintendo 64 emulator built in Rust. Explore build options, recorded compatibility evidence, and ways to contribute.">
+    <title>Pinch64 — Nintendo 64 emulator</title>
+    <link rel="stylesheet" href="./style.css">
+    <script src="./app.js" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip-link" href="#content">Skip to content</a>
+    <header class="site-header wrap">
+      <a class="wordmark" href="#top" aria-label="Pinch64 home">Pinch<span>64</span></a>
+      <nav aria-label="Main navigation">
+        <a href="#downloads">Try Pinch64</a>
+        <a href="#compatibility">Compatibility</a>
+        <a href="#development">Contribute</a>
+        <a href="https://github.com/boburning/pinch64">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="content" tabindex="-1">
+      <section class="hero wrap" aria-labelledby="intro-heading">
+        <div class="hero-main">
+          <h1 id="intro-heading">Nintendo 64 emulation,<br>built in Rust.</h1>
+          <p class="intro">Pinch64 is working toward dependable play and a shared foundation for emulation, recompilation, and native execution.</p>
+          <div class="actions">
+            <a class="button" href="#downloads">Try Pinch64</a>
+            <a class="text-action" href="#compatibility">See what has been tested</a>
+          </div>
+        </div>
+        <aside class="project-stage" aria-labelledby="stage-heading">
+          <h2 id="stage-heading">Early development</h2>
+          <p>Windows and Linux are the first desktop targets. Capabilities and limits are recorded against the builds that were tested.</p>
+          <a href="https://github.com/boburning/pinch64/blob/main/docs/TESTING.md#current-host-verification-scope">Understand the current scope</a>
+        </aside>
+      </section>
+
+      <section id="downloads" class="downloads-section section" aria-labelledby="downloads-heading">
+        <div class="wrap section-columns">
+          <div class="section-intro">
+            <h2 id="downloads-heading">Try Pinch64</h2>
+            <p>Find a published package or follow the build guide. Each release carries its own requirements and limitations.</p>
+            <a href="https://github.com/boburning/pinch64/releases">All releases on GitHub</a>
+          </div>
+          <div class="download-content">
+            @@DOWNLOADS@@
+          </div>
+        </div>
+      </section>
+
+      <section id="compatibility" class="section wrap" aria-labelledby="compatibility-heading">
+        <div class="section-heading">
+          <h2 id="compatibility-heading">What has been tested</h2>
+          <p>Explore recorded observations of specific game revisions, builds, and scenarios. Every result keeps its original scope, including what remains unverified.</p>
+          <a href="https://github.com/boburning/pinch64/blob/main/docs/TESTING.md#compatibility-evidence-levels">How to read the evidence</a>
+        </div>
+
+        <form id="compatibility-filters" class="filters" role="search" aria-label="Filter compatibility records" hidden>
+          <div class="search-field">
+            <label for="game-search">Find a game</label>
+            <input id="game-search" name="game" type="search" placeholder="Title, revision or region" autocomplete="off" spellcheck="false" aria-controls="compatibility-records">
+          </div>
+          <div>
+            <label for="evidence-level">Evidence level</label>
+            <select id="evidence-level" name="level" aria-controls="compatibility-records">
+              <option value="">All levels</option>
+            </select>
+          </div>
+          <div>
+            <label for="evidence-outcome">Observation outcome</label>
+            <select id="evidence-outcome" name="outcome" aria-controls="compatibility-records">
+              <option value="">All outcomes</option>
+            </select>
+          </div>
+          <button id="clear-filters" class="button secondary" type="button" disabled>Clear filters</button>
+        </form>
+        <p id="filter-summary" class="filter-summary" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+
+        <div id="compatibility-records">
+          @@COMPATIBILITY@@
+        </div>
+        <div id="filter-empty" class="filter-empty" hidden>
+          <h3>No matching records</h3>
+          <p>Try a different title, evidence level, or outcome.</p>
+          <button id="empty-clear-filters" class="button secondary" type="button">Clear filters</button>
+        </div>
+        <noscript><p class="reading-note">All recorded observations are shown. Open a scenario to read its result, tested build, and limitations.</p></noscript>
+      </section>
+
+      <section id="development" class="development-section section" aria-labelledby="development-heading">
+        <div class="wrap section-columns">
+          <div class="section-intro">
+            <h2 id="development-heading">Help shape what comes next.</h2>
+            <p>The goal is to open a local game and play with sensible defaults, dependable saves, and no required account.</p>
+            <p>The long-term work brings program analysis, recompilation, and native execution onto the same foundation. Follow the <a href="https://github.com/boburning/pinch64/blob/main/docs/PRODUCT_ROADMAP.md">product roadmap</a> and <a href="https://github.com/boburning/pinch64/blob/main/docs/EXECUTION_STRATEGY.md">execution strategy</a>.</p>
+          </div>
+          <ul class="link-list">
+            <li>
+              <a href="https://github.com/users/boburning/projects/3">Find current work</a>
+              <p>Priorities, ownership, and available tasks live in Project #3.</p>
+            </li>
+            <li>
+              <a href="https://github.com/boburning/pinch64/blob/main/CONTRIBUTING.md">Start contributing</a>
+              <p>Set up a checkout, choose a focused task, and understand the review process.</p>
+            </li>
+            <li>
+              <a href="https://github.com/boburning/pinch64/issues/new?template=bug_report.yml">Report a problem</a>
+              <p>Include the build, your setup, and steps to reproduce. Check <a href="https://github.com/boburning/pinch64/issues?q=is%3Aissue%20is%3Aopen%20label%3Abug">known problems</a> first.</p>
+            </li>
+            <li>
+              <a href="https://github.com/boburning/pinch64/blob/main/docs/README.md">Explore the documentation</a>
+              <p>Find build instructions, architecture, diagnostics, and the evidence behind decisions.</p>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer wrap">
+      <div class="footer-intro">
+        <a class="wordmark" href="#top">Pinch<span>64</span></a>
+        <p>Original code is <a href="https://github.com/boburning/pinch64/blob/main/COPYING.md">GPL-3.0-or-later</a>. Third-party software retains its own terms. See <a href="https://github.com/boburning/pinch64/blob/main/docs/DEPENDENCIES.md">dependencies and credits</a>.</p>
+        <a href="https://github.com/boburning/pinch64/tree/@@SOURCE_REVISION@@">View this source snapshot</a>
+      </div>
+      <div class="snapshot">
+        @@REFRESH@@
+      </div>
+    </footer>
+  </body>
+</html>
