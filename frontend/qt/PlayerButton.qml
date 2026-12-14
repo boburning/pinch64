@@ -5,6 +5,7 @@ import QtQuick.Controls.Basic
 Button {
     id: control
     property bool primary: false
+    property alias wrapMode: label.wrapMode
     implicitHeight: Math.max(42, implicitContentHeight + topPadding + bottomPadding)
     leftPadding: 2 * Theme.space
     rightPadding: 2 * Theme.space
@@ -16,6 +17,7 @@ Button {
     font.weight: Font.DemiBold
 
     contentItem: Text {
+        id: label
         text: control.text
         font: control.font
         color: !control.enabled ? Theme.secondary : control.primary ? Theme.actionText : Theme.text
