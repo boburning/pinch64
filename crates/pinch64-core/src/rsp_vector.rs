@@ -222,6 +222,12 @@ impl VectorUnit {
         address: u32,
         width: usize,
     ) {
+        // An even element and two bytes replace one complete lane. DMEM
+        // still handles unaligned addresses and wrapping at the bank end.
+        if width == 2 && first.is_multiple_of(2) {
+            self.registers[register][first / 2] = u16::from_be_bytes(memory.read_dmem(address));
+            return;
+        }
         let count = width.min(16 - first);
         let mut vector = self.register_bytes(register);
         for (index, byte) in vector[first..first + count].iter_mut().enumerate() {
@@ -238,6 +244,12 @@ impl VectorUnit {
         address: u32,
         width: usize,
     ) {
+        if width == 2 && first.is_multiple_of(2) {
+            // Right stores can start past byte 15 and wrap in the register.
+            let lane = self.registers[register][(first & 15) / 2];
+            memory.write_dmem(address, &lane.to_be_bytes());
+            return;
+        }
         let vector = self.register_bytes(register);
         let bytes: [u8; 16] = std::array::from_fn(|index| vector[(first + index) & 15]);
         memory.write_dmem(address, &bytes[..width]);
