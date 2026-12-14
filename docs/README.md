@@ -18,6 +18,7 @@ owns adoption and provenance. Run commands from the linked adapter or tool guide
 | Review or deliver a change | [Accepted policy and instruction trust](DEVELOPMENT.md#instruction-trust-and-policy-changes), [independent review](DEVELOPMENT.md#independent-review), [CI and guarded merge](DEVELOPMENT.md#ci-and-merge-contract), [post-merge verification](DEVELOPMENT.md#complete-a-merged-pr) |
 | Change dependencies, fixtures, or generated inputs | [Selection and reuse](DEPENDENCIES.md#agent-workflow), [update triage](DEPENDENCIES.md#triage-and-ownership), [provenance](DEPENDENCIES.md#versions-provenance-and-patches) |
 | Use or maintain specialist agent workflows | [Skill boundaries, discovery and maintenance](SKILLS.md) |
+| Revisit measured development and CI costs | [December 13 engineering-efficiency assessment and dispositions](audits/2026-12-13-engineering-efficiency.md) |
 
 ## Build and verify
 
