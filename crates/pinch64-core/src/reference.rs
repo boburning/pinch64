@@ -2119,7 +2119,10 @@ impl Machine {
             }
             DataWidth::Doubleword => u64::from_be_bytes(self.read_data(address, mapped)?),
         };
-        if cached || (SpLocalMemory::in_cpu_aperture(physical) && !self.rsp_or_dma_active()) {
+        if cached
+            || self.idle_rdram_word(physical, bytes)
+            || (SpLocalMemory::in_cpu_aperture(physical) && !self.rsp_or_dma_active())
+        {
             self.charge_load_interlock(output);
         }
         Ok(value)
@@ -3506,9 +3509,22 @@ impl Machine {
         let mapped = self.memory_lane(address, mapped, width, access)?;
         // Successful stores select their timing at the destination.
         if access == Access::Load && !mapped.cached {
-            self.charge_base_read(mapped.physical);
+            if self.idle_rdram_word(mapped.physical, width) {
+                self.charge_stall(cpu_stall::RDRAM_WORD_READ);
+            } else {
+                self.charge_base_read(mapped.physical);
+            }
         }
         Ok(mapped)
+    }
+
+    fn idle_rdram_word(&self, physical: PhysicalAddress, width: usize) -> bool {
+        // Preserve the separately measured load after buffered stores,
+        // including the tail after the final slot becomes available.
+        width == 4
+            && self.cpu_stall.is_some()
+            && self.rdram_range(physical, width).is_some()
+            && self.store_buffer.idle(self.cpu.time.ticks())
     }
 
     fn charge_base_read(&mut self, physical: PhysicalAddress) {

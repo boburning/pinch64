@@ -1893,7 +1893,7 @@ and [arithmetic, logical and shift pairs](https://github.com/thelemmy/nemu64-tes
 exercise the encoded fields. A match on both fields costs one tick in
 total. A load to GPR zero or a match only on rd costs none. This model
 is limited to supported encodings. Uncached data needs separate timing
-evidence, available below for idle SP local memory.
+evidence, available below for idle SP local memory and RDRAM words.
 
 In COP0-enabled CPU profiles, LUI accepts an extra rs. MFHI and MFLO
 accept extra rs and rt fields, and MTHI and MTLO accept extra rt and rd
@@ -2087,6 +2087,7 @@ retires owes stall ticks for its accesses:
 | Base uncached fetch, load or unbuffered store | 38 |
 | Uncached fetch from idle SP DMEM or IMEM | 29 |
 | Uncached load from idle SP DMEM or IMEM | 27, plus one for immediate integer use |
+| Uncached LW, LWU or LWC1 from installed RDRAM without pending store service | 31, plus any integer load interlock |
 | Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 48 |
 | Explicit instruction-cache Fill (CACHE 0x14) | 44 |
@@ -2157,6 +2158,24 @@ The comparison isolates the CACHE cost. Using the earlier operand for
 OR and the retained Count for SUBU distinguishes the four and three
 Count NOP controls. Two subsequent uncached stores and SYNC add
 only one or two Count, as on the console.
+
+For an uncached LW to installed RDRAM, the
+[pinned VI-off probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L339-L381)
+expects a median of 32 clocks including issue, with no consumer.
+[Accu64 #918](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c68480bb044a0002dbca/src/memory_programs.S#L136-L165)
+measured [1,058–1,101 Count](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c68480bb044a0002dbca/docs/landing-reference.txt#L40-L45)
+for 64 dependent LW. With five other clocks the minimum is consistent
+with 33 per load. Use the existing one-clock resident consumer interlock
+for these integer reads. Infer the same service for LWU and LWC1. Keep
+the prior base and wait while buffered stores are still in service.
+Linked, merge and other widths retain their previous costs.
+
+This is a quiet-bus estimate. The
+[VI-on probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L288-L332)
+expects 36 clocks in the same 1 MiB region as the display and 32
+elsewhere. [Accu64 #1509](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c68480bb044a0002dbca/docs/qualification/memory.md#L1068-L1110)
+finds a first-load delay that need not repeat on subsequent reads.
+Row history and VI contention remain unmodeled.
 
 The [VR4300 write buffer](https://hack64.net/docs/VR43XX.pdf#page=120)
 has four entries. A successful uncached store to installed RDRAM with

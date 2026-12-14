@@ -82,6 +82,9 @@ pub(crate) const EARLY_EXCEPTION: u32 = 5 - 1;
 /// The opening Count read and call less the harness adjustment contribute one.
 pub(crate) const INTEGER_FAULT: u32 = 6 - 1;
 
+/// Idle uncached RDRAM word read. Pinned nemu64-test measures a
+/// 32-PClock median with VI disabled, including the issue clock.
+pub(crate) const RDRAM_WORD_READ: u32 = 32 - 1;
 /// Base uncached interlock outside buffered stores (CEN64 `MEMORY_WORD_DELAY`).
 /// An idle ROM data read can take longer under the live PI domain timing.
 pub(crate) const UNCACHED_ACCESS: u32 = 38;
@@ -184,6 +187,10 @@ impl StoreBuffer {
 
     fn wait(end: u8) -> u32 {
         u32::from(end.saturating_sub(Self::OVERLAP).div_ceil(2))
+    }
+
+    pub(crate) fn idle(self, now: u64) -> bool {
+        self.remaining(now)[3] == 0
     }
 
     pub(crate) fn read_wait(self, now: u64) -> u32 {
