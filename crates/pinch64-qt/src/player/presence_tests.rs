@@ -52,9 +52,9 @@ fn guest_distinguishes_empty_ports_from_neutral_controllers() {
         y: 0,
     };
     let active = InputSample {
-        sticks: Default::default(),
         keyboard: held,
         gamepads: [None, None, Some(held), None],
+        ..InputSample::default()
     };
     // A missing controller sets No Device in the receive-length byte and
     // leaves the reply buffer alone. A neutral controller writes four zeros.

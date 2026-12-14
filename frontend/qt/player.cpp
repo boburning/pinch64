@@ -269,6 +269,20 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("requested_wait_ns"), qint64(pacing.requestedWaitNs)},
             {QStringLiteral("elapsed_wait_ns"), qint64(pacing.elapsedWaitNs)},
         });
+        const auto sampling = [](const PinchInputSampling &source) {
+            return QJsonObject{
+                {QStringLiteral("samples"), qint64(source.samples)},
+                {QStringLiteral("superseded"), qint64(source.superseded)},
+                {QStringLiteral("last_request"), qint64(source.lastRequest)},
+                {QStringLiteral("last_wait_ns"), qint64(source.lastWaitNs)},
+                {QStringLiteral("max_wait_ns"), qint64(source.maxWaitNs)},
+                {QStringLiteral("total_wait_ns"), qint64(source.totalWaitNs)},
+            };
+        };
+        session.insert(QStringLiteral("input_sampling"), QJsonObject{
+            {QStringLiteral("keyboard"), sampling(m_view.keyboardSampling)},
+            {QStringLiteral("gamepads"), sampling(m_view.gamepadSampling)},
+        });
         if (m_view.windowGuestNs != 0) {
             session.insert(QStringLiteral("worker_window"), QJsonObject{
                 {QStringLiteral("guest_ns"), qint64(m_view.windowGuestNs)},
