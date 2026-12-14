@@ -591,7 +591,7 @@ pub(crate) struct Cartridge {
     // Keep the boot recommendation separate from effective slots. The
     // frontend can finish loading SRAM after a pre-run reset or snapshot.
     auto_cards: [bool; PORTS],
-    card_warning: Option<&'static CStr>,
+    card_warning: Option<(usize, &'static CStr)>,
     /// Effective slots, independent of requested options during a swap.
     pak: [PakChoice; PORTS],
     pending_paks: [Option<PakChoice>; PORTS],
@@ -904,7 +904,7 @@ impl Cartridge {
             };
             *choice =
                 if let Some(reason) = auto_card_warning(self.session.cartridge_sha256(), bytes) {
-                    self.card_warning = Some(reason);
+                    self.card_warning = Some((port, reason));
                     PakChoice::Empty
                 } else {
                     PakChoice::Memory
@@ -1066,6 +1066,20 @@ impl Cartridge {
                 }
                 Err(host::PakChangeError::Busy) => self.pending_paks[port] = Some(next),
                 Err(_) => notice = Some(c"Pak unchanged. Reset to apply the selected Pak."),
+            }
+        }
+        // A frontend may override Auto between boot/reset and this run.
+        // Report the slot after applying its updates, including any queued
+        // insertion that can still take effect on a later SI boundary.
+        if let Some((port, warning)) = self.card_warning.take() {
+            match (self.pak[port], self.pending_paks[port]) {
+                (PakChoice::Empty, None) => return Some(warning),
+                (PakChoice::Memory, _) => {
+                    return Some(
+                        c"Controller Pak inserted manually. The game may erase saves on this card.",
+                    );
+                }
+                _ => {}
             }
         }
         notice
@@ -1791,8 +1805,7 @@ pub unsafe extern "C" fn retro_run() {
                 }
                 let before = cartridge.pak;
                 let requested = updated_paks.unwrap_or(cartridge.pending_paks);
-                let change_notice = cartridge.change_paks(updated_paks);
-                pak_notice = cartridge.card_warning.take().or(change_notice);
+                pak_notice = cartridge.change_paks(updated_paks);
                 if log.is_some()
                     && (updated_paks.is_some() || before != cartridge.pak || pak_notice.is_some())
                 {
@@ -3109,6 +3122,40 @@ mod tests {
         card[0x318] = 0x31;
         card[0x101] ^= 1;
         assert!(warning(&card).contains("format"));
+    }
+
+    #[test]
+    fn a_manual_override_before_the_first_run_supersedes_the_auto_warning() {
+        use PakChoice::{Empty, Memory, Rumble};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        for choice in [Memory, Rumble] {
+            let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+            let mut cart = Cartridge::new(session, [Empty; PORTS], None, false);
+            let choices = [Memory, Empty, Empty, Empty];
+            cart.select_auto_cards([PakRequest::Auto; PORTS], choices);
+            let mut damaged = fresh_card(0);
+            damaged[..256].fill(0);
+            cart.save_memory.publish_pak(0, &damaged);
+            cart.adopt_memory(Some(choices));
+            assert_eq!(cart.pak[0], Empty);
+            assert!(cart.card_warning.is_some());
+            cart.started = true;
+            let notice = cart.change_paks(Some([Some(choice), None, None, None]));
+            assert_eq!(cart.pak[0], choice);
+            if choice == Memory {
+                assert!(
+                    notice
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .contains("inserted manually")
+                );
+                assert_eq!(cart.session.controller_pak(), Some(damaged.as_ref()));
+            } else {
+                assert_eq!(notice, None);
+            }
+            assert_eq!(cart.change_paks(None), None);
+        }
     }
 
     #[test]
