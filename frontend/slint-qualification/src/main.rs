@@ -74,6 +74,7 @@ unsafe extern "C" {
         recovery: Text,
         paused: bool,
         buffered: bool,
+        card_serial: u64,
     ) -> bool;
     fn pinch_player_pause(player: *mut c_void) -> bool;
     fn pinch_player_resume(player: *mut c_void) -> bool;
@@ -210,6 +211,10 @@ impl Engine {
     fn open(&mut self, path: &str) -> bool {
         self.opened = Instant::now();
         self.first_frame = None;
+        // Supply the same fresh card identity input as the Qt player.
+        let Ok(serial) = getrandom::u64() else {
+            return false;
+        };
         let accepted = unsafe {
             pinch_player_open(
                 self.player,
@@ -218,6 +223,7 @@ impl Engine {
                 Text::from(""),
                 false,
                 false,
+                serial,
             )
         };
         self.accepted_opens += u64::from(accepted);
@@ -739,6 +745,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )))?;
     }
     let ui = QualificationWindow::new()?;
+    #[cfg(feature = "native-gpu")]
+    if !headless {
+        let result = ui.window().set_rendering_notifier(|state, api| {
+            if let (
+                slint::RenderingState::RenderingSetup,
+                slint::GraphicsAPI::WGPU30 { device, .. },
+            ) = (state, api)
+            {
+                eprintln!("Slint UI WGPU30: {:?}", device.adapter_info());
+            }
+        });
+        if result.is_err() {
+            eprintln!("No rendering notifier available. GPU selection unverified.");
+        }
+    }
     ui.set_cartridge(cartridge.into());
     let engine = Rc::new(RefCell::new(Engine::new(
         &ui,
