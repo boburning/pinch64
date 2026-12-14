@@ -783,8 +783,12 @@ current progress elsewhere. Choose a trusted local folder and confirm
 exported one. Cancellation or failure leaves the session open. Success
 ends the session without retrying the profile write. Home shows the new
 folder number. Keep that folder safe. Opening the game again still uses
-the profile files. To recover an exported card in its occupied slot, use
-**Game setup → Restore previous card…**. Recover the cartridge separately.
+the profile files. To recover an exported card in its original slot, use
+**Game setup → Restore previous card…**. A verified export can also restore
+a missing file there, even with no other slots free. Check the missing
+card’s path before confirming. If a card appears there in the meantime,
+the restore stops. A dedicated card still needs its original binding.
+Recover the cartridge separately.
 This action does not preserve temporary states.
 
 To bring a cartridge save back, end all sessions using the game.

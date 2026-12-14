@@ -630,7 +630,9 @@ ApplicationWindow {
                     id: recoveryConfirmationWarning
                     objectName: "recoveryConfirmationWarning"
                     Layout.fillWidth: true
-                    text: recoveryConfirmDialog.restoringCard
+                    text: window.player.restoringMissingCard
+                        ? qsTr("This card is missing. Pinch64 will restore the whole card at the path below. Your selected copy and previous versions stay in place.")
+                        : recoveryConfirmDialog.restoringCard
                         ? qsTr("This restores the entire Controller Pak, including saves for every game on it. If the copies differ, Pinch64 will keep the stored card as a previous copy. Your selected copy stays in place.")
                         : qsTr("If the saves differ, Pinch64 will keep the stored save as a previous copy. Your selected copy stays in place.")
                     color: Theme.text
@@ -659,7 +661,9 @@ ApplicationWindow {
                 Basic.Label {
                     objectName: "recoveryConfirmationDestination"
                     Layout.fillWidth: true
-                    text: recoveryConfirmDialog.restoringCard
+                    text: window.player.restoringMissingCard
+                        ? qsTr("Missing Controller Pak\n%1").arg(window.player.recoveryDestinationPath)
+                        : recoveryConfirmDialog.restoringCard
                         ? qsTr("Stored Controller Pak\n%1").arg(window.player.recoveryDestinationPath)
                         : qsTr("Stored cartridge save\n%1").arg(window.player.recoveryDestinationPath)
                     textFormat: Text.PlainText
