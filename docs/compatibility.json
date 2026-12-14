@@ -1036,6 +1036,44 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7694449198"
           ],
           "compared_with": "juicin-pal-ranked-timed"
+        },
+        {
+          "id": "juicin-pal-ranked-libretro",
+          "origin": "project",
+          "build": "edd9aec037a4d05fb0277217b8a049cb12f98afd",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "libretro rdp, standalone C frontend",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Buffered writes, ten synthetic scores from 1000 down to 100 and a patterned tail in combined save RAM.",
+          "scenario": "Repeat the headless ranked route for 4800 calls. Restart in a fresh process from exported save RAM for 400 calls. Compare each video callback with the headless request at the same index.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The core reported PAL and updated 50 Hz to 49.920178 Hz at call 18. Each run started with nine black placeholders. All 4791 and 391 subsequent images respectively matched headless. The new 300 at rank 8 survived restart. All bytes beyond the 512-byte EEPROM stayed intact.",
+          "limits": "Software video callbacks. The comparison covers nonempty scanouts and exported bytes. No host pacing or listening check.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7694869803"
+          ],
+          "compared_with": "juicin-pal-ranked-buffered"
+        },
+        {
+          "id": "juicin-pal-ranked-retroarch",
+          "origin": "project",
+          "build": "edd9aec037a4d05fb0277217b8a049cb12f98afd",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "libretro rdp, RetroArch 1.20.0 b2ceb50, Xvfb",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Port 1 connected, no Paks. Buffered writes, ten synthetic scores from 1000 down to 100 and a patterned tail in combined save RAM.",
+          "scenario": "Replay the ranked input with frontend Vulkan, exit normally and reopen the saved file for the startup sequence. Repeat startup on a copy with the GL frontend.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The table showed 300 at rank 8, then 300 and 200. Both Vulkan processes exported the same 296960 bytes as the C frontend. GL startup retained the file and the final 640 by 288 image matched headless.",
+          "limits": "Playback endpoints and closed files only. No internal input trace. Audio was disabled. No physical GPU or pacing qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7694869803"
+          ],
+          "compared_with": "juicin-pal-ranked-libretro"
         }
       ]
     },
