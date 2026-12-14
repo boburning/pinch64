@@ -111,6 +111,12 @@ pub(super) fn verify(source: &Path, bytes: &[u8]) -> Option<Verified> {
     }
 }
 
+/// The legacy empty marker does not bind a card name to its bytes. Only a
+/// digest receipt can identify an exported replacement for an occupied card.
+pub(super) fn verify_replacement(source: &Path, bytes: &[u8]) -> Option<Verified> {
+    verify(source, bytes).filter(|verified| !verified.content.is_empty())
+}
+
 pub(super) fn check_card(source: &Path, bytes: &[u8]) -> Result<(), ImportError> {
     // The picker can reach an incomplete copy or retained generation
     // through a directory shortcut. Check both names before taking a slot.

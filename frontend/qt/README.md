@@ -556,8 +556,9 @@ before restoring a matching pair. If the owner file changes during play,
 restore that original file before retrying or use **Copy saves and end**.
 If only the active card is missing, use **Import card…**
 to select a verified generation in its original `.mpk.previous` folder.
-If the player restores this game’s card, reopen with Auto. A raw card
-from **Copy saves** goes into a free numbered slot. Whenever import
+If the player restores this game’s card, reopen with Auto. **Import card…**
+puts an exported card into a free numbered slot. To replace an occupied
+card from **Copy saves**, use **Restore previous card…**. Whenever import
 reports a card number, choose **No accessory** in Game setup and open
 paused to insert that card. Check the contents before letting the game
 write to it.
@@ -732,23 +733,32 @@ back up the active file and its entire `.previous` folder. Keep the original
 folder and file names. For a cartridge, use **Import cartridge save…** as described below.
 For a missing card or a separate copy, use **Import card…**. To replace
 an existing card, choose **Game setup → Restore previous card…** instead.
-In this profile’s `paks` folder, open the card’s `.mpk.previous` folder
-and select a `pinch64-*.raw` file. For example, use
-`controller-2.mpk.previous` for card 2. The player checks the folder,
-file size and SHA-256 in the filename.
+Choose the source for the card you want to replace.
+
+- For a previous version, open the card’s `.mpk.previous` folder in this
+  profile’s `paks` folder and select a `pinch64-*.raw` file. For example,
+  use `controller-2.mpk.previous` for card 2. The player checks the folder,
+  file size and SHA-256 in the filename.
+- For **Copy saves** or **Copy saves and end**, open the `Pinch64-copy-N`
+  folder and select the original `.mpk` file. Keep `complete.sha256`
+  beside it. The player verifies the card using this receipt and checks
+  the entire receipt again when you confirm. Older copies with an empty
+  `complete` marker can only be imported into a free slot. A numbered
+  filename identifies the slot, so check that this profile uses that
+  slot for the card you want to replace.
 
 Review the card and both paths. **Cancel** leaves the card untouched.
 **Restore whole card** replaces every game’s data on the card. A numbered
 card is restored byte for byte, even if the selected copy is damaged.
 For a dedicated game card, both versions must match the existing owner
 and pass the automatic mount checks. The player retains the selected copy
-and the displaced bytes in the same history folder. Later saves rotate
+in place and the displaced bytes in the card’s history folder. Later saves rotate
 that history. Controller assignments stay in place, even with all four
 slots full. If a writer is busy or either file changed, end other sessions
 and select the copy again.
 
-For **This game’s card**, keep the matching `.owner` file in place. Choose
-a recovery file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.
+For **This game’s card**, keep the matching `.owner` file in place. For
+a missing card, choose a recovery file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.
 If the active card is missing, the player can restore the original card
 even when all four numbered slots are full. It checks the game digest,
 card ID and card format under the game card lock. After **Restored this
@@ -773,7 +783,9 @@ current progress elsewhere. Choose a trusted local folder and confirm
 exported one. Cancellation or failure leaves the session open. Success
 ends the session without retrying the profile write. Home shows the new
 folder number. Keep that folder safe. Opening the game again still uses
-the profile files. This action does not preserve temporary states.
+the profile files. To recover an exported card in its occupied slot, use
+**Game setup → Restore previous card…**. Recover the cartridge separately.
+This action does not preserve temporary states.
 
 To bring a cartridge save back, end all sessions using the game.
 On Home, choose **Game setup → Import cartridge save…**. Select the original

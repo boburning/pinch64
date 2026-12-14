@@ -367,13 +367,13 @@ ApplicationWindow {
     FileDialog {
         id: restoreCardPicker
         objectName: "restoreCardPicker"
-        title: qsTr("Choose a previous Controller Pak from this profile")
+        title: qsTr("Choose a Controller Pak from Copy saves or this profile’s history")
         currentFolder: window.player.profileCardFolder
-        nameFilters: [qsTr("Previous Controller Paks (pinch64-*.raw)")]
+        nameFilters: [qsTr("Controller Pak copies (*.mpk pinch64-*.raw)")]
         acceptLabel: qsTr("Review restore")
         onAccepted: {
             if (!window.player.recoverCard(selectedFile)) {
-                window.setupFeedback = qsTr("Choose a local previous card from this profile.")
+                window.setupFeedback = qsTr("Choose a local card from Copy saves or this profile’s history.")
                 window.focusRestoreTarget = restoreCardButton
             }
             window.requestFocusRestore()
@@ -1430,7 +1430,7 @@ ApplicationWindow {
                                     id: restoreCardButton
                                     objectName: "restoreCardButton"
                                     text: qsTr("Restore previous card…")
-                                    Accessible.description: qsTr("Choose a .raw copy from the card’s .mpk.previous folder. Restoring it replaces every save on that card.")
+                                    Accessible.description: qsTr("Choose a .mpk from Copy saves or a .raw from the card’s .mpk.previous folder. Restoring it replaces every save on that card.")
                                     enabled: window.canOpen
                                     onClicked: {
                                         window.setupFeedback = ""
