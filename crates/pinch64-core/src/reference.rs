@@ -287,6 +287,7 @@ impl Machine {
         self.cpu.delay_slot = None;
         if let Some(stall) = self.cpu_stall.as_mut() {
             stall.cop1_result = None;
+            stall.count_writeback = None;
         }
     }
 
@@ -302,6 +303,7 @@ impl Machine {
         let pc = self.cpu.pc;
         let (instruction, replaced_line) = self.fetch_instruction(pc)?;
         let prior_slot = self.cpu.delay_slot;
+        let count_writeback = self.cpu_stall.and_then(|stall| stall.count_writeback);
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
         let mut used_ir = false;
         let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.as_ref())
@@ -498,6 +500,13 @@ impl Machine {
         self.cpu.delay_slot = delay_slot;
         self.cpu.time = time;
         if let Some(stall) = self.cpu_stall.as_mut() {
+            if let Some(register) = count_writeback {
+                // The ALU has read the earlier operand. Only schedule this
+                // for consumers that leave the MFC0 destination intact.
+                let value = &mut self.cpu.gpr[usize::from(register)];
+                *value = sign_extend_word((*value as u32).wrapping_add(1));
+                stall.count_writeback = None;
+            }
             stall.retire(instruction, self.stall_accrued);
         }
         if DRAW_PENDING || !self.rdp_output_pending() {
@@ -1407,17 +1416,22 @@ impl Machine {
     }
 
     /// The instruction after a delay slot is at the branch's resume PC.
-    fn charge_read_interlock(&mut self, source: cpu_stall::GprRead, gpr: usize) {
+    fn interlocked_consumer(&self, source: cpu_stall::GprRead, gpr: usize) -> Option<u32> {
         if self.cpu_stall.is_none() || gpr == 0 {
-            return;
+            return None;
         }
         let pc = self.cpu.delay_slot.map_or_else(
             || VirtualAddress(self.cpu.pc.0.wrapping_add(4)),
             |slot| slot.resume_pc,
         );
+        self.cached_kernel_instruction(pc)
+            .filter(|&word| source.interlocks(word, gpr))
+    }
+
+    fn charge_load_interlock(&mut self, gpr: usize) {
         if self
-            .cached_kernel_instruction(pc)
-            .is_some_and(|word| source.interlocks(word, gpr))
+            .interlocked_consumer(cpu_stall::GprRead::Load, gpr)
+            .is_some()
         {
             self.charge_stall(cpu_stall::READ_INTERLOCK);
         }
@@ -1472,8 +1486,24 @@ impl Machine {
                     .map(sign_extend_word)
             }
             .ok_or(unsupported)?;
+            let count_advances = !transfer.doubleword
+                && transfer.register == 9
+                && cop0.ticks_until_count(time, 1) == 1;
             self.write_register(gpr, value);
-            self.charge_read_interlock(cpu_stall::GprRead::Cop0, gpr);
+            if let Some(word) = self.interlocked_consumer(cpu_stall::GprRead::Cop0, gpr) {
+                self.charge_stall(cpu_stall::READ_INTERLOCK);
+                // Accu64 #1361. The immediate ALU sees the issue sample,
+                // but a surviving MFC0 destination reflects the next tick.
+                // Register ALU operations write rd and immediates write rt.
+                let output = if word >> 26 == 0 {
+                    word >> 11
+                } else {
+                    word >> 16
+                } & 31;
+                if count_advances && output != gpr as u32 {
+                    self.cpu_stall.as_mut().expect("timed read").count_writeback = Some(gpr as u8);
+                }
+            }
         }
         Ok(InstructionFlow::Sequential)
     }
@@ -2036,7 +2066,7 @@ impl Machine {
             DataWidth::Doubleword => u64::from_be_bytes(self.read_data(address, mapped)?),
         };
         if cached {
-            self.charge_read_interlock(cpu_stall::GprRead::Load, output);
+            self.charge_load_interlock(output);
         }
         Ok(value)
     }
@@ -2804,7 +2834,7 @@ impl Machine {
             let cached = mapped.cached;
             self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
             if cached {
-                self.charge_read_interlock(cpu_stall::GprRead::Load, register);
+                self.charge_load_interlock(register);
             }
             let value = u64::from_be_bytes(bytes);
             self.write_register(
@@ -3176,7 +3206,7 @@ impl Machine {
                 cop0.ll_addr = ll_addr;
                 cop0.ll_bit = true;
                 if cached {
-                    self.charge_read_interlock(cpu_stall::GprRead::Load, register);
+                    self.charge_load_interlock(register);
                 }
                 value
             }
