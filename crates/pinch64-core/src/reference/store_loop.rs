@@ -25,6 +25,7 @@ enum Load {
 // KSEG0, kernel mode and cached access were checked at instruction
 // fetch. These direct loads cannot fault, fill a line or touch the bus.
 fn evaluate(body: &[Operation], machine: &Machine, layout: ri::RdramMap) -> Option<[u64; 32]> {
+    let cache = machine.dcache.as_ref();
     let mut gpr = machine.cpu.gpr;
     for op in body {
         match *op {
@@ -41,7 +42,7 @@ fn evaluate(body: &[Operation], machine: &Machine, layout: ri::RdramMap) -> Opti
                 }
                 let physical = address.direct_physical(true)?;
                 layout.range(physical, size as usize)?;
-                let line = machine.dcache.as_ref()?.hit(address, physical)?;
+                let line = cache?.hit(address, physical)?;
                 gpr[out] = match load {
                     Load::Byte => u64::from(line.read::<1>(physical)[0]),
                     Load::Halfword => u64::from(u16::from_be_bytes(line.read(physical))),
@@ -253,8 +254,13 @@ impl Machine {
             }
             // KSEG1 bypasses cached aliases, even dirty ones. Publish
             // hidden bits and row changes just as an ordinary store does.
-            let value = source.evaluate(&gpr).to_be_bytes();
-            self.ram[range.clone()].copy_from_slice(&value[8 - size..]);
+            let value = source.evaluate(&gpr);
+            let destination = &mut self.ram[range.clone()];
+            if size == 2 {
+                destination.copy_from_slice(&(value as u16).to_be_bytes());
+            } else {
+                destination.copy_from_slice(&value.to_be_bytes());
+            }
             self.finish_uncached_store(range);
             if let Some((out, expression)) = &update {
                 gpr[*out] = expression.evaluate(&gpr);
