@@ -537,16 +537,23 @@ impl Machine {
 
     /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves
     /// can submit RDP commands, which the next loop iteration holds for.
+    #[inline]
     fn advance_rsp_clock(&mut self) -> Result<bool, ExecutionExit> {
-        let time = self.cpu.time;
-        if self.rsp_lead.covers(time) {
+        if self.rsp_lead.covers(self.cpu.time)
+            || !self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::cpu_clock_active)
+        {
             return Ok(false);
         }
-        if self
-            .rsp
-            .as_ref()
-            .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
-        {
+        self.advance_active_rsp_clock()
+    }
+
+    // Keep cadence and bus setup off the halted RSP path.
+    #[inline(never)]
+    fn advance_active_rsp_clock(&mut self) -> Result<bool, ExecutionExit> {
+        if crate::rsp::Rsp::cpu_clock_phase(self.cpu.time) {
             if self.start_rsp_lead() {
                 return Ok(true);
             }

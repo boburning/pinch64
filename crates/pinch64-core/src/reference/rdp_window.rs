@@ -122,10 +122,8 @@ impl Machine {
                 dirty.start = dirty.start.min(start);
                 dirty.end = dirty.end.max(end);
             }
-            if self
-                .rsp
-                .as_ref()
-                .is_some_and(|rsp| rsp.cpu_clock_tick_due(next_tick))
+            if self.rsp.as_ref().is_some_and(Rsp::cpu_clock_active)
+                && Rsp::cpu_clock_phase(next_tick)
                 && let Some((rsp, bus)) = self.rsp_with_dpc()
                 && (rsp
                     .cpu_clock_tick(&mut DrawDpc {
