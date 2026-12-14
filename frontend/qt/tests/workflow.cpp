@@ -264,7 +264,7 @@ void Workflow::compactArchiveChoice()
     auto *games = item(window, "archiveGames");
     QVERIFY(dialog && games);
     const QString path = QStringLiteral("Controller Test for Nintendo 64 - Revision %1 - Gameplay Edition with Audio.z64");
-    const QString tall = QStringLiteral("Long Path For Calibration Test ").repeated(7)
+    const QString tall = QString(220, QLatin1Char('W'))
         + QStringLiteral(" - Revision 4.z64");
     QVERIFY(games->setProperty("model", QStringList{path.arg(1), path.arg(2), path.arg(3), tall, path.arg(5)}));
     QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
@@ -291,7 +291,7 @@ void Workflow::compactArchiveChoice()
     QVERIFY(label);
     const auto nameRect = [&] { return label->mapRectToItem(games, label->boundingRect()); };
     QTRY_VERIFY(nameRect().top() >= -0.5);
-    QVERIFY(nameRect().bottom() > games->height());
+    QTRY_VERIFY(nameRect().bottom() > games->height());
     for (int i = 0; i < 20 && nameRect().bottom() > games->height(); ++i) {
         const auto before = nameRect().bottom();
         QVERIFY(QMetaObject::invokeMethod(dialog, "controllerCommand", Q_ARG(QVariant, int(PlayerModel::NextControl))));

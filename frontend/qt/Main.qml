@@ -528,11 +528,11 @@ ApplicationWindow {
                     const top = currentItem.y
                     const bottom = top + currentItem.height - height
                     if (forward && contentY < bottom - 0.5) {
-                        contentY = Math.min(bottom, contentY + height / 2)
+                        contentY = Math.max(top, Math.min(bottom, contentY + height / 2))
                         return
                     }
                     if (!forward && contentY > top + 0.5) {
-                        contentY = Math.max(top, contentY - height / 2)
+                        contentY = Math.min(bottom, Math.max(top, contentY - height / 2))
                         return
                     }
                 }
