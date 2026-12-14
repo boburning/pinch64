@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Execute short integer loops with an uncached halfword or doubleword store at the backedge.
+//! Execute short integer loops ending in a cached byte or uncached halfword or doubleword store.
 //! Decode only resident instructions after observing a taken backedge.
-//! An iteration can read cache hits but must not change either cache.
+//! Each iteration may read resident data and dirty a resident byte without replacing a line.
 //! Keep its registers private until the final store is known to succeed.
 
 use super::*;
@@ -88,21 +88,42 @@ impl Machine {
         }
         let slot_word = self.cached_kernel_instruction(slot)?;
         // Screen other backedges before reading the entire loop.
-        let before_branch = match slot_word >> 26 {
-            0x29 if (16..=MAX_BODY_WORDS as u64 * 4).contains(&bytes) => false,
+        match slot_word >> 26 {
+            0x29 if (16..=MAX_BODY_WORDS as u64 * 4).contains(&bytes) => {}
             0x09 => {
                 let last = VirtualAddress(edge.branch_pc.0 - 4);
                 match self.cached_kernel_instruction(last)? >> 26 {
-                    0x29 if bytes >= 20 => true,
-                    0x3f => true,
+                    0x28 => {
+                        return self
+                            .run_store_body::<true>(request, retired, edge, cache, slot_word);
+                    }
+                    0x29 if bytes >= 20 => {}
+                    0x3f => {}
                     _ => return None,
                 }
             }
             _ => return None,
         };
+        self.run_store_body::<false>(request, retired, edge, cache, slot_word)
+    }
+
+    // Select the cache path once per backedge. Keeping the two store paths
+    // in one inner loop slows down the existing uncached fills.
+    #[inline(always)]
+    fn run_store_body<const CACHED_BYTE: bool>(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+        edge: DelaySlot,
+        cache: &mut Cache,
+        slot_word: u32,
+    ) -> Option<u64> {
+        let start = self.cpu.pc;
+        let bytes = edge.branch_pc.0 - start.0;
+        let slot = VirtualAddress(edge.branch_pc.0 + 4);
         let now = self.cpu.time;
         let cop0 = self.cop0.as_ref()?;
-        // The store touches RAM. Even VI reads that cannot interrupt
+        // An uncached store touches RAM. Even VI reads that cannot interrupt
         // the CPU can change page timing and must run in order.
         let limit = self
             .device_deadlines
@@ -131,7 +152,7 @@ impl Machine {
         let words = &mut live[..=bytes as usize / 4];
         self.cached_kernel_words(start, words)?;
         let (&branch, instructions) = words.split_last()?;
-        let (instructions, store, update) = if before_branch {
+        let (instructions, store, update) = if slot_word >> 26 == 0x09 {
             let (&store, body) = instructions.split_last()?;
             let Action::Write { output, expression } = IntegerOp::lower(slot_word, Some(cop0))?.0
             else {
@@ -154,8 +175,9 @@ impl Machine {
             return None;
         };
         let size = match width {
-            DataWidth::Halfword => 2,
-            DataWidth::Doubleword => 8,
+            DataWidth::Byte if CACHED_BYTE && update.is_some() => 1,
+            DataWidth::Halfword if !CACHED_BYTE => 2,
+            DataWidth::Doubleword if !CACHED_BYTE => 8,
             _ => return None,
         };
         let Action::Branch {
@@ -228,7 +250,11 @@ impl Machine {
                 base.evaluate(&gpr)
                     .wrapping_add_signed(i64::from(displacement)),
             );
-            let Some(physical) = addr.kseg1_physical() else {
+            let Some(physical) = (if CACHED_BYTE {
+                addr.direct_physical(true).filter(|_| addr.is_kseg0())
+            } else {
+                addr.kseg1_physical()
+            }) else {
                 break;
             };
             if !physical.0.is_multiple_of(size as u32) {
@@ -239,30 +265,44 @@ impl Machine {
             };
             let taken = (condition.evaluate(&gpr) != 0) == take_when_true;
             let next = elapsed + length + waits + u64::from(pending);
-            if update.is_some() {
-                // The store issues two ticks earlier. Its admission debt must fit
-                // before the branch. Sample both operands before the slot.
-                let mut buffer = self.store_buffer;
-                let wait = buffer.post(now.ticks() + next - 3, size);
-                if u64::from(wait) > room - next {
+            if CACHED_BYTE {
+                // SB is followed by a branch, so there is no store interlock.
+                // A later iteration may load the byte we dirty here.
+                let Some(line) = self
+                    .dcache
+                    .as_mut()
+                    .and_then(|cache| cache.hit_mut(addr, physical))
+                else {
                     break;
-                }
-                self.store_buffer = buffer;
-                elapsed = next + u64::from(wait);
-            } else {
-                pending = self.store_buffer.post(now.ticks() + next - 1, size);
+                };
+                line.write(physical, &[source.evaluate(&gpr) as u8]);
                 elapsed = next;
-            }
-            // KSEG1 bypasses cached aliases, even dirty ones. Publish
-            // hidden bits and row changes just as an ordinary store does.
-            let value = source.evaluate(&gpr);
-            let destination = &mut self.ram[range.clone()];
-            if size == 2 {
-                destination.copy_from_slice(&(value as u16).to_be_bytes());
             } else {
-                destination.copy_from_slice(&value.to_be_bytes());
+                if update.is_some() {
+                    // The store issues two ticks earlier. Its admission debt must fit
+                    // before the branch. Sample both operands before the slot.
+                    let mut buffer = self.store_buffer;
+                    let wait = buffer.post(now.ticks() + next - 3, size);
+                    if u64::from(wait) > room - next {
+                        break;
+                    }
+                    self.store_buffer = buffer;
+                    elapsed = next + u64::from(wait);
+                } else {
+                    pending = self.store_buffer.post(now.ticks() + next - 1, size);
+                    elapsed = next;
+                }
+                // KSEG1 bypasses cached aliases, even dirty ones. Publish
+                // hidden bits and row changes just as an ordinary store does.
+                let value = source.evaluate(&gpr);
+                let destination = &mut self.ram[range.clone()];
+                if size == 2 {
+                    destination.copy_from_slice(&(value as u16).to_be_bytes());
+                } else {
+                    destination.copy_from_slice(&value.to_be_bytes());
+                }
+                self.finish_uncached_store(range);
             }
-            self.finish_uncached_store(range);
             if let Some((out, expression)) = &update {
                 gpr[*out] = expression.evaluate(&gpr);
             }
