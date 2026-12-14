@@ -258,8 +258,7 @@ fn pi_status_poll_delivers_dma_interrupt_after_the_current_stall() {
     assert_eq!(pi_status(&candidate), 8);
 }
 
-#[test]
-fn si_status_poll_observes_upload_completion_in_a_load_stall() {
+fn si_poll() -> Machine {
     // Four leading NOPs keep the last busy read at the transfer edge.
     let words = [0, 0, 0, 0, 0x8c62_0018u32, 0x3042_0003, 0x1440_fffd, 0];
     let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
@@ -279,6 +278,12 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
         true
     ));
     candidate.cartridge_si = Some(si);
+    candidate
+}
+
+#[test]
+fn si_status_poll_observes_upload_completion_in_a_load_stall() {
+    let mut candidate = si_poll();
     let mut control = Machine::new(ENTRY);
     control.restore(&candidate.snapshot());
 
@@ -316,34 +321,38 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
     assert_eq!(candidate.cpu.gpr[2], 0);
 }
 
+fn poll_len(machine: &Machine, stop_at: Option<VirtualAddress>) -> Option<u64> {
+    machine.fixed_status_poll_len(
+        machine.cop0.as_ref().unwrap(),
+        &RunRequest {
+            stop_at,
+            ..request(100)
+        },
+    )
+}
+
 #[test]
 fn pi_status_poll_requires_stable_registers_and_unobserved_instructions() {
     let mut machine = pi_poll();
     machine.cpu.gpr[2] = 1;
-    let accepts = |m: &Machine, stop_at| {
-        m.fixed_status_poll(
-            m.cop0.as_ref().unwrap(),
-            &RunRequest {
-                stop_at,
-                ..request(100)
-            },
-        )
-    };
-    assert!(accepts(&machine, None));
+    assert_eq!(poll_len(&machine, None), Some(4));
     for offset in [0, 4, 8, 12] {
-        assert!(!accepts(&machine, Some(VirtualAddress(LOOP.0 + offset))));
+        assert_eq!(
+            poll_len(&machine, Some(VirtualAddress(LOOP.0 + offset))),
+            None
+        );
     }
     machine.cpu.gpr[31] ^= 1;
-    assert!(!accepts(&machine, None));
+    assert_eq!(poll_len(&machine, None), None);
     machine.cpu.gpr[31] ^= 1;
     machine.cpu.gpr[29] += 1;
-    assert!(!accepts(&machine, None));
+    assert_eq!(poll_len(&machine, None), None);
     machine.cpu.gpr[29] -= 1;
     machine.cpu.gpr[2] = 0;
-    assert!(!accepts(&machine, None));
+    assert_eq!(poll_len(&machine, None), None);
     machine.cpu.gpr[2] = 1;
     machine.cop0.as_mut().unwrap().watch_lo = 2;
-    assert!(!accepts(&machine, None));
+    assert_eq!(poll_len(&machine, None), None);
 }
 
 #[test]
@@ -409,22 +418,179 @@ fn vi_current_poll_resamples_after_line_and_field_transitions() {
 #[test]
 fn vi_current_poll_requires_a_taken_fixed_point_and_nop_slot() {
     let mut machine = vi_poll(1, 0);
-    let accepts = |m: &Machine, stop_at| {
-        m.fixed_status_poll(
-            m.cop0.as_ref().unwrap(),
-            &RunRequest {
-                stop_at,
-                ..request(100)
-            },
-        )
-    };
-    assert!(accepts(&machine, None));
-    assert!(!accepts(&machine, Some(VirtualAddress(LOOP.0 + 12))));
-    assert!(!accepts(&vi_poll(0, 0), None)); // Target already reached.
-    assert!(!accepts(&vi_poll(1, 0x2484_0001), None)); // addiu a0, a0, 1
+    assert_eq!(poll_len(&machine, None), Some(4));
+    assert_eq!(poll_len(&machine, Some(VirtualAddress(LOOP.0 + 12))), None);
+    assert_eq!(poll_len(&vi_poll(0, 0), None), None); // Target already reached.
+    assert_eq!(poll_len(&vi_poll(1, 0x2484_0001), None), None); // addiu a0, a0, 1
     machine.cpu.gpr[2] |= 1 << 32;
-    assert!(!accepts(&machine, None));
+    assert_eq!(poll_len(&machine, None), None);
     machine.cpu.gpr[2] = 1;
     machine.cpu.gpr[3] = 0xffff_ffff_8440_0000; // Cached alias of VI_BASE.
-    assert!(!accepts(&machine, None));
+    assert_eq!(poll_len(&machine, None), None);
+}
+
+fn ai_poll(slot: u32) -> Machine {
+    let words = [
+        0,           // warm the I-cache line
+        0x8c62_000c, // lw v0, AI_STATUS(v1)
+        0x0440_fffe, // bltz v0, -2
+        slot,
+    ];
+    let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    let mut machine =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), ENTRY, &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1;
+    machine.cpu.gpr[3] = 0xffff_ffff_a450_0000;
+    machine.cartridge = Some(test_cartridge());
+    assert_eq!(machine.run_integer_ir(request(1)).run.retired, 1);
+    machine.cpu_stall = Some(Default::default());
+    let mut ai = Ai::cartridge(false);
+    for (offset, value) in [(0x10, 511), (0x14, 15), (8, 1), (4, 8), (4, 8)] {
+        assert!(ai.write(offset, value, 1, machine.rdram_map()));
+    }
+    machine.cartridge_ai = Some(ai);
+    machine
+}
+
+fn start_local_rsp(machine: &mut Machine, words: &[u32]) {
+    let mut rsp = crate::rsp::Rsp::default();
+    rsp.enable_cpu_clock();
+    for (i, &word) in words.iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+    }
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    machine.rsp = Some(rsp);
+}
+
+// addiu at,at,1; j 0; nop. Count every trip around the loop.
+const RSP_COUNTER: [u32; 3] = [0x2421_0001, 0x0800_0000, 0];
+
+#[test]
+fn full_ai_poll_resamples_after_the_last_stereo_frame() {
+    for running in [false, true] {
+        let mut candidate = ai_poll(0);
+        if running {
+            start_local_rsp(&mut candidate, &RSP_COUNTER);
+        }
+        let mut control = Machine::new(ENTRY);
+        control.restore(&candidate.snapshot());
+
+        // Start at tick 2. The second stereo frame after 1024 NTSC
+        // clocks drains the first buffer, four ticks into LW number 49.
+        let at = GuestTime::from_ticks(2 + (1024_u64 * 93_750_000).div_ceil(48_681_818));
+        check_run(
+            &mut candidate,
+            &mut control,
+            RunRequest {
+                event_at: Some(at),
+                ..request(200)
+            },
+            ExecutionExit::EventDue { at },
+            48 * 3 + 1,
+        );
+        assert_eq!(candidate.cpu.time, at);
+        assert_eq!(candidate.cpu.pc, POLL_TEST);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, 34);
+        assert_eq!(candidate.cpu.gpr[2], 0xffff_ffff_c310_0001);
+        assert_eq!(
+            candidate.cartridge_ai.as_ref().unwrap().read(12),
+            Some(0x4310_0000)
+        );
+        check_run(
+            &mut candidate,
+            &mut control,
+            RunRequest {
+                stop_at: Some(VirtualAddress(LOOP.0 + 12)),
+                ..request(10)
+            },
+            ExecutionExit::ReachedPc,
+            5,
+        );
+        assert_eq!(candidate.cpu.time.ticks(), 1 + 50 * 41);
+        assert_eq!(candidate.cpu.gpr[2], 0x4310_0000);
+        assert_eq!(control.idle_ticks_skipped(), 0);
+        assert!(candidate.idle_ticks_skipped() > 0, "running RSP: {running}");
+    }
+}
+
+#[test]
+fn status_load_stalls_consume_the_local_rsp_lead() {
+    // PI includes a cached load in its slot. SI has four NOPs and
+    // 44 cold fetch clocks. Each taken poll costs 4 + 38 clocks.
+    for (mut candidate, prefix, retired) in [
+        (pi_poll(), 0, 17),
+        (si_poll(), 48, 21),
+        (vi_poll(1, 0), 0, 17),
+    ] {
+        start_local_rsp(&mut candidate, &RSP_COUNTER);
+        let mut control = Machine::new(ENTRY);
+        control.restore(&candidate.snapshot());
+        let at = GuestTime::from_ticks(candidate.cpu.time.ticks() + prefix + 4 * 42 + 9);
+        check_run(
+            &mut candidate,
+            &mut control,
+            RunRequest {
+                event_at: Some(at),
+                ..request(100)
+            },
+            ExecutionExit::EventDue { at },
+            retired,
+        );
+        assert!(candidate.idle_ticks_skipped() > 0);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, 30);
+    }
+}
+
+#[test]
+fn full_ai_poll_leaves_the_first_external_rsp_issue_to_its_tick() {
+    // At CPU tick 135 the RSP issues its 90th instruction, BREAK.
+    // LW number four sampled the full FIFO at tick 125.
+    let mut microcode = [0; 90];
+    microcode[89] = 0x0d;
+    for tick in [134, 135, 160] {
+        let mut candidate = ai_poll(0);
+        start_local_rsp(&mut candidate, &microcode);
+        let mut control = Machine::new(ENTRY);
+        control.restore(&candidate.snapshot());
+        let at = GuestTime::from_ticks(tick);
+        check_run(
+            &mut candidate,
+            &mut control,
+            RunRequest {
+                event_at: Some(at),
+                ..request(40)
+            },
+            ExecutionExit::EventDue { at },
+            10,
+        );
+        assert!(candidate.idle_ticks_skipped() > 0);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, (163 - tick) as u32);
+        assert_eq!(
+            candidate.rsp.as_ref().unwrap().cpu_clock_idle(),
+            tick >= 135
+        );
+    }
+}
+
+#[test]
+fn full_ai_poll_requires_the_exact_signed_load_and_unobserved_nop_slot() {
+    let mut machine = ai_poll(0);
+    // A positive, zero-extended status cannot stand in for LW.
+    machine.cpu.gpr[2] = 0xc310_0001;
+    assert_eq!(poll_len(&machine, None), None);
+    machine.cpu.gpr[2] = 0xffff_ffff_c310_0000; // Stale low bit.
+    assert_eq!(poll_len(&machine, None), None);
+    machine.cpu.gpr[2] = 0xffff_ffff_c310_0001;
+    assert_eq!(poll_len(&machine, None), Some(3));
+    for offset in [0, 4, 8] {
+        assert_eq!(
+            poll_len(&machine, Some(VirtualAddress(LOOP.0 + offset))),
+            None
+        );
+    }
+    machine.cpu.gpr[3] = 0xffff_ffff_8450_0000; // Cached alias.
+    assert_eq!(poll_len(&machine, None), None);
+    let mut changing = ai_poll(0x2484_0001); // addiu a0,a0,1
+    changing.cpu.gpr[2] = 0xffff_ffff_c310_0001;
+    assert_eq!(poll_len(&changing, None), None);
 }
