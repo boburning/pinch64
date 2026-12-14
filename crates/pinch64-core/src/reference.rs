@@ -300,7 +300,10 @@ impl Machine {
             .checked_next()
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
-        let (instruction, replaced_line) = self.fetch_instruction(pc)?;
+        // Keep the rollback slot in place. Returning it with the word can
+        // copy a whole instruction line even on a cache hit.
+        let mut replaced_line = None;
+        let instruction = self.fetch_instruction(pc, &mut replaced_line)?;
         let prior_slot = self.cpu.delay_slot;
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
         let mut used_ir = false;
@@ -429,13 +432,12 @@ impl Machine {
         } else {
             self.execute(instruction)
         };
-        if let Some(line) = replaced_line
-            && matches!(
-                flow,
-                Err(ExecutionExit::UnsupportedInstruction { .. }
-                    | ExecutionExit::UnsupportedAddress { .. }
-                    | ExecutionExit::RdpOutputPending)
-            )
+        if matches!(
+            flow,
+            Err(ExecutionExit::UnsupportedInstruction { .. }
+                | ExecutionExit::UnsupportedAddress { .. }
+                | ExecutionExit::RdpOutputPending)
+        ) && let Some(line) = replaced_line
         {
             self.icache
                 .as_mut()
@@ -2411,7 +2413,8 @@ impl Machine {
     fn fetch_instruction(
         &mut self,
         address: VirtualAddress,
-    ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
+        replaced_line: &mut Option<InstructionLine>,
+    ) -> Result<u32, ExecutionExit> {
         // Aligned kernel KSEG0 bypasses the TLB and never reverses
         // byte lanes. A resident line needs no bus access or stall.
         if address.0.is_multiple_of(4)
@@ -2426,31 +2429,30 @@ impl Machine {
                 .as_ref()
                 .and_then(|cache| cache.read(address, physical))
         {
-            return Ok((word, None));
+            return Ok(word);
         }
-        self.fetch_translated_instruction(address)
+        self.fetch_translated_instruction(address, replaced_line)
     }
 
     fn fetch_translated_instruction(
         &mut self,
         address: VirtualAddress,
-    ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
+        replaced_line: &mut Option<InstructionLine>,
+    ) -> Result<u32, ExecutionExit> {
         let access = Access::Fetch;
         let mapped = self.access_address(address, 4, access)?;
         let TranslatedAddress { physical, cached } =
             self.memory_lane(address, mapped, 4, access)?;
         if !cached {
             self.charge_stall(cpu_stall::UNCACHED_ACCESS);
-            return self
-                .read_uncached_word(address, physical, access)
-                .map(|word| (word, None));
+            return self.read_uncached_word(address, physical, access);
         }
         if let Some(word) = self
             .icache
             .as_ref()
             .and_then(|cache| cache.read(address, physical))
         {
-            return Ok((word, None));
+            return Ok(word);
         }
         let range = self.instruction_line_range(address, physical, access)?;
         self.publish_before_access(&range, Access::Load)?;
@@ -2462,7 +2464,8 @@ impl Machine {
             .icache
             .get_or_insert_with(Box::default)
             .fill(address, physical, data);
-        Ok((word, Some(previous)))
+        *replaced_line = Some(previous);
+        Ok(word)
     }
 
     fn instruction_line_range(
