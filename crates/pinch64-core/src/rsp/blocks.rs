@@ -35,21 +35,26 @@ const MIN_WORDS: usize = 2;
 /// compiled code reach this many, to bound host memory.
 const MAX_ENTRIES: usize = 4096;
 
-/// Host counters, not guest state.
+/// Cumulative host work in local RSP windows, including any run-ahead.
+/// Neither block clocks nor segment calls measure guest retirement coverage.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Stats {
+pub struct RspBlockStats {
+    /// Whether local windows currently permit block execution.
+    pub enabled: bool,
+    /// Calls into generated scalar code. A block can make zero or more.
+    pub segment_calls: u64,
     /// Block runs.
-    pub(crate) runs: u64,
+    pub runs: u64,
     /// RSP clocks those runs covered.
-    pub(crate) clocks: u64,
+    pub clocks: u64,
     /// Entries built, including those that only record a refusal.
-    pub(crate) builds: u64,
-    /// Code compiled. Pipeline variants of a block share its code.
-    pub(crate) compiled: u64,
+    pub builds: u64,
+    /// Plans compiled, including ones with no scalar segment. Pipeline variants share a plan.
+    pub compiled: u64,
     /// Words blocks ran through the vector unit or the interpreter.
-    pub(crate) interpreted: u64,
+    pub interpreted: u64,
     /// Times the cache was discarded at its size bound.
-    pub(crate) flushes: u64,
+    pub flushes: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -111,11 +116,10 @@ struct Code {
 
 /// Entries and code by entry PC.
 pub(crate) struct Blocks {
-    enabled: bool,
     entries: Vec<Vec<Entry>>,
     code: Vec<Vec<Code>>,
     count: usize,
-    stats: Stats,
+    stats: RspBlockStats,
 }
 
 impl Default for Blocks {
@@ -123,21 +127,23 @@ impl Default for Blocks {
     /// that clocks a local window also runs blocks.
     fn default() -> Self {
         Self {
-            enabled: cfg!(test),
             entries: Vec::new(),
             code: Vec::new(),
             count: 0,
-            stats: Stats::default(),
+            stats: RspBlockStats {
+                enabled: cfg!(test),
+                ..Default::default()
+            },
         }
     }
 }
 
 impl Blocks {
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
-        if self.enabled == enabled {
+        if self.stats.enabled == enabled {
             return;
         }
-        self.enabled = enabled;
+        self.stats.enabled = enabled;
         if !enabled {
             self.clear();
         }
@@ -146,14 +152,12 @@ impl Blocks {
     /// No blocks: the single-issue interpreter, as a test reference.
     #[cfg(test)]
     pub(crate) fn interpreter() -> Self {
-        Self {
-            enabled: false,
-            ..Self::default()
-        }
+        let mut blocks = Self::default();
+        blocks.set_enabled(false);
+        blocks
     }
 
-    #[cfg(test)]
-    pub(crate) fn stats(&self) -> Stats {
+    pub(crate) fn stats(&self) -> RspBlockStats {
         self.stats
     }
 
@@ -503,7 +507,7 @@ impl Rsp {
     pub(super) fn try_block(&mut self, blocks: &mut Blocks, available: u64) -> Option<u64> {
         debug_assert!(self.resume_pc.is_none() && !self.taken_slot);
         debug_assert!(may_start(self.memory.instruction(self.pc)));
-        if !blocks.enabled || available < MIN_WORDS as u64 {
+        if !blocks.stats.enabled || available < MIN_WORDS as u64 {
             return None;
         }
         let index = usize::from(self.pc >> 2);
@@ -550,6 +554,7 @@ impl Rsp {
         for step in &plan.steps {
             match step {
                 Step::Native(segment) => {
+                    blocks.stats.segment_calls += 1;
                     outcome = plan
                         .code
                         .run(*segment, &mut self.registers, self.memory.dmem_mut());

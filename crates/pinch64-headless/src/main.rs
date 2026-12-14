@@ -119,6 +119,10 @@ enum CartridgeAction {
         #[cfg(feature = "native-cpu")]
         #[arg(long)]
         require_native_retirement: bool,
+        /// Report local RSP block work and generated scalar segment calls.
+        #[cfg(feature = "native-rsp")]
+        #[arg(long)]
+        rsp_block_stats: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -370,6 +374,8 @@ fn main() -> ExitCode {
                     engine,
                     #[cfg(feature = "native-cpu")]
                     require_native_retirement,
+                    #[cfg(feature = "native-rsp")]
+                    rsp_block_stats,
                     render,
                     rdp_draws,
                     replay_trace,
@@ -398,6 +404,8 @@ fn main() -> ExitCode {
                     native_cpu: matches!(engine, FieldEngine::Native),
                     #[cfg(feature = "native-cpu")]
                     require_native_retirement,
+                    #[cfg(feature = "native-rsp")]
+                    rsp_block_stats,
                     render,
                     rdp_draws,
                     replay_trace,

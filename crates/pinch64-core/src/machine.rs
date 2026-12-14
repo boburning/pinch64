@@ -289,6 +289,13 @@ impl Machine {
         self.rsp_blocks.set_enabled(enabled);
     }
 
+    /// Inspect host RSP block work without advancing the guest. Disabling
+    /// blocks discards generated code but retains the counters.
+    #[cfg(feature = "native-rsp")]
+    pub fn rsp_block_stats(&self) -> crate::RspBlockStats {
+        self.rsp_blocks.stats()
+    }
+
     /// The CPU's explicit fields at the current instruction boundary.
     pub fn observe_cpu(&self) -> CpuObservation {
         self.cpu

@@ -1536,6 +1536,26 @@ exits alone fail with status 1 and keep the report. Other requirements still
 apply. A pass permits ordinary fallback and establishes no minimum coverage
 fraction or speed. Omit the flag to measure fallback-only workloads.
 
+For RSP execution, build headless with `native-rsp` and pass
+`--rsp-block-stats` to `cartridge run`. Compare separate processes with
+`PINCH64_NATIVE_RSP=0` and `1` on the [rsp cartridge](../tools/bench/README.md).
+Check that the guest reports agree after removing the optional top-level
+`rsp_blocks` object. Text mode prints the same object after `RSP blocks`.
+
+- `enabled` reports the runtime switch. Require positive `segment_calls`
+  to establish that generated RSP scalar code ran. A block can call
+  several segments or consist entirely of interpreted operations.
+- `runs` and `clocks` count block executions and the RSP clocks covered,
+  including pipeline waits. `interpreted_words` counts words handled by
+  the vector unit or interpreter **inside** those runs.
+- `builds` counts timing entries including refusals, `compiled` counts
+  compiled plans shared across pipeline variants, and `flushes` counts
+  cache size resets.
+
+These totals include local run-ahead. They provide no retirement fraction
+or count of fallback outside blocks. Keep them separate from CPU execution
+statistics and omit the flag for ordinary benchmark comparisons.
+
 To exercise real renderer output and generated CPU work in the same session,
 initialize the pinned renderer and run the directed headless fixture on a
 Vulkan device:
