@@ -602,11 +602,9 @@ fn boot_cartridge(
             break;
         }
     }
-    let sd_card_report = if sd_card.is_some() {
-        Some(sd_card::report(&machine, sd_card_out.as_deref())?)
-    } else {
-        None
-    };
+    let sd_card_report = sd_card
+        .as_ref()
+        .map(|_| sd_card::report(&machine, sd_card_out.as_deref()));
     let stop_at = limits.stop_at;
     let pc = result::hex64(machine.observe_cpu().pc.0);
     let state_digest = result::lower_hex(&machine.state_digest());
@@ -631,8 +629,7 @@ fn boot_cartridge(
                 println!("Engine native: {:?}", cpu.stats());
             }
             if let Some(card) = &sd_card_report {
-                println!("SD card written sectors {}", card.written_sectors);
-                println!("SD card SHA-256 {}", card.sha256);
+                card.print();
             }
             if is_viewer {
                 println!("IS-Viewer bytes {}", output.bytes.len());
@@ -665,10 +662,7 @@ fn boot_cartridge(
                 json["execution"] = result::native_execution(cpu.stats());
             }
             if let Some(card) = &sd_card_report {
-                json["sd_card"] = serde_json::json!({
-                    "written_sectors": card.written_sectors,
-                    "sha256": card.sha256,
-                });
+                json["sd_card"] = card.json();
             }
             if is_viewer {
                 json["is_viewer"] = serde_json::json!({
@@ -682,6 +676,9 @@ fn boot_cartridge(
             }
             println!("{json}");
         }
+    }
+    if let Some(error) = sd_card_report.and_then(sd_card::Report::export_error) {
+        return Err(error);
     }
     let completed = match report.exit {
         _ if limits.until_output.is_some() => found_output,

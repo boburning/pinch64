@@ -487,9 +487,14 @@ the guest wrote and the SHA-256 of the image with them applied (`sd_card`
 in JSON). `--sd-card-out NEW` writes that image to a file that must not
 exist yet. Boot refuses an existing destination before running, including
 a dangling symbolic link or the input itself.
-The output is written whatever ends the run, including an unsupported stop
-that can leave the guest's filesystem half updated; a failed write removes
-the partial file.
+Both `cartridge boot` and `cartridge run` attempt the export even after
+an unsupported stop that can leave the guest's filesystem half updated.
+When you request an export, check `sd_card.written` for its outcome.
+If creation, writing or syncing fails after execution, the command exits
+with status 1, reports the local error on stderr and tries to remove any
+partial file it created. The guest report still includes the sector count
+and digest of the resulting in-memory image. Without `--sd-card-out`,
+the report omits `written`.
 The board is covered by the `cartridge_sc64` core tests and the headless
 `cli` test. A libdragon program using `debug_init_sdfs("sd:/", -1)` can
 read and write files on a FAT image this way, alone or after
@@ -898,7 +903,8 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 (`null` without EEPROM, otherwise `{writes_accepted, writes_busy, reads_busy}`),
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
-them applied) with `--sd-card`. Opt-in native runs include the
+them applied, and `written` when export was requested) with `--sd-card`.
+Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
