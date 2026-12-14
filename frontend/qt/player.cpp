@@ -916,7 +916,13 @@ bool PlayerModel::pakBusy() const
 
 QString PlayerModel::pakFeedback() const
 {
-    switch (PakResult(m_view.pakResult)) {
+    const auto result = PakResult(m_view.pakResult);
+    const int port = cardFormatRisk();
+    if (port && (result == PakResult::Inserted || result == PakResult::Removed || result == PakResult::Busy)) {
+        return tr("The game may erase saves on Card %1 on controller %2. Close Paks to review the warning.")
+            .arg(cards().value(port - 1)).arg(port);
+    }
+    switch (result) {
     case PakResult::Removed:
         return guestTicks() == 0 ? tr("Pak removed. You can insert another Pak before starting the game.")
                                  : tr("Pak removed. Resume so the game can detect the empty slot.");
