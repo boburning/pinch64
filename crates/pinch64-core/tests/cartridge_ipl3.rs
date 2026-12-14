@@ -1856,7 +1856,38 @@ fn native_field_start_survives_a_same_tick_rsp_submission() {
     check_field_submission(|machine, budget| machine.run_native_to_vi_field(budget, &mut engine));
 }
 
-fn boot_field_submission(horizontal: u32, countdown: u16) -> Machine {
+// Record the two stores at retirement, before paying their uncached stalls.
+fn vi_store_ticks(machine: &mut Machine, after: [VirtualAddress; 2]) -> [u64; 2] {
+    let mut remaining = 2_000_000;
+    after.map(|pc| {
+        let report = machine.run(RunRequest {
+            stop_at: Some(pc),
+            instruction_budget: remaining,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+        remaining -= report.retired;
+        machine.observe_cpu().time.ticks()
+    })
+}
+
+fn first_active_line(
+    [programmed, activated]: [u64; 2],
+    period: u64,
+    ticks: impl Fn(u64) -> u64,
+) -> u64 {
+    // H_SYNC applies to blank lines too, starting at the next edge.
+    let edge = (1..)
+        .map(|n| n * 0x800)
+        .find(|&clocks| ticks(clocks) >= programmed)
+        .unwrap();
+    (0..)
+        .map(|n| edge + n * period)
+        .find(|&clocks| ticks(clocks) >= activated)
+        .unwrap()
+}
+
+fn boot_field_submission(horizontal: u32, countdown: u16) -> (Machine, [u64; 2]) {
     const SEGMENT: u64 = 0xffff_ffff_8000_2400;
     // The CPU-clocked RSP submits after the VI has advanced for that tick.
     let rsp = [
@@ -1895,6 +1926,9 @@ fn boot_field_submission(horizontal: u32, countdown: u16) -> Machine {
         0xad0c_0018, // VI_V_SYNC
         0x340c_0000 | horizontal,
         0xad0c_001c, // VI_H_SYNC
+    ]);
+    let after_h_sync = VirtualAddress(SEGMENT + 4 * payload.len() as u64);
+    payload.extend([
         0xad0c_0020, // VI_H_SYNC_LEAP, low selected lane
         0x3c0c_0025,
         0x358c_01ff,
@@ -1918,17 +1952,8 @@ fn boot_field_submission(horizontal: u32, countdown: u16) -> Machine {
     let mut machine =
         Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
     assert!(machine.set_rdp_output(RdpOutput::Host));
-    assert_eq!(
-        machine
-            .run(RunRequest {
-                stop_at: Some(after_activation),
-                instruction_budget: 2_000_000,
-                event_at: None,
-            })
-            .exit,
-        ExecutionExit::ReachedPc
-    );
-    machine
+    let stores = vi_store_ticks(&mut machine, [after_h_sync, after_activation]);
+    (machine, stores)
 }
 
 fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunReport>) {
@@ -1936,12 +1961,9 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
     // Sample only the boot phase. The payload length and instruction
     // addresses stay fixed, so changing two immediates must leave the
     // VI activation time unchanged. No RSP result enters the calculation.
-    let activated = boot_field_submission(3093, 0).observe_cpu().time.ticks();
+    let (_, stores) = boot_field_submission(3093, 0);
+    let activated = stores[1];
     let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
-    let first_line = (1..)
-        .map(|step| step * 0x800)
-        .find(|&clocks| ticks(clocks) >= activated)
-        .unwrap();
 
     // VI_CTRL owes 38 clocks. Six instructions through CLR_HALT,
     // including the final branch and slot, and one 48-clock I-cache
@@ -1950,7 +1972,7 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
     // +11 (issue offsets 0, 2, 3, 5, 6, 8, 9, 11).
     let earliest_release = activated + 38 + 6 + 48;
     // Line 1 takes the leap value, other lines take H_SYNC + 1.
-    let field = |h: u64| first_line + h + 16 * (h + 1);
+    let field = |h: u64| first_active_line(stores, h + 1, ticks) + h + 16 * (h + 1);
     let horizontal = (3060..=3120)
         .find(|&h| {
             let release = ticks(field(h)) - 11;
@@ -1960,8 +1982,9 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
     let field_clocks = field(horizontal);
     let first_field = GuestTime::from_ticks(ticks(field_clocks));
     let countdown = (first_field.ticks() - 11 - earliest_release) / 2;
-    let mut machine = boot_field_submission(horizontal as u32, u16::try_from(countdown).unwrap());
-    assert_eq!(machine.observe_cpu().time.ticks(), activated);
+    let (mut machine, actual) =
+        boot_field_submission(horizontal as u32, u16::try_from(countdown).unwrap());
+    assert_eq!(actual, stores);
     assert_ne!(
         first_field.ticks() % 3,
         1,
@@ -2001,6 +2024,7 @@ fn check_field_submission(mut run: impl FnMut(&mut Machine, u64) -> Option<RunRe
 
 #[test]
 fn production_ipl3_guest_video_fields_follow_the_destination_clock() {
+    const SEGMENT: u64 = 0xffff_ffff_8000_2400;
     // Libdragon `vi_ntsc_p` and `vi_pal_p` (src/vi.h at e356bf3f): VI_BURST,
     // V_SYNC, H_SYNC, H_SYNC_LEAP, H_VIDEO, V_VIDEO and V_BURST.
     const NTSC: [u32; 7] = [
@@ -2064,25 +2088,17 @@ fn production_ipl3_guest_video_fields_follow_the_destination_clock() {
             0x3409_3002, // ori t1, zero, pixel advance 3 | 16-bit
             0xad09_0000, // sw t1, VI_CTRL
         ]);
-        let idle = VirtualAddress(0xffff_ffff_8000_2400 + 4 * payload.len() as u64);
+        let h_sync = payload.iter().position(|&op| op == 0xad09_001c).unwrap();
+        let after_h_sync = VirtualAddress(SEGMENT + 4 * (h_sync + 1) as u64);
+        let idle = VirtualAddress(SEGMENT + 4 * payload.len() as u64);
         payload.extend([0x1000_ffff, 0]); // idle: beq zero, zero, idle
         let mut rom = production_ipl3_rom(&payload);
         rom[0x3e] = destination;
         let image = CartridgeImage::from_bytes(rom).unwrap();
         let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
-        let report = machine.run(RunRequest {
-            stop_at: Some(idle),
-            instruction_budget: 2_000_000,
-            event_at: None,
-        });
-        assert_eq!(report.exit, ExecutionExit::ReachedPc);
-        // The VI has been blank since the handoff. Its first 0x800-clock
-        // check at or after the VI_CTRL store starts line 1.
-        let activated = machine.observe_cpu().time.ticks();
-        let first_line = (1..)
-            .map(|step| step * 0x800)
-            .find(|&clocks| ticks(clocks, clock_hz) >= activated)
-            .unwrap();
+        let stores = vi_store_ticks(&mut machine, [after_h_sync, idle]);
+        let period = u64::from(preset[2] & 0xfff) + 1;
+        let first_line = first_active_line(stores, period, |clocks| ticks(clocks, clock_hz));
         let image_start = first_line + to_image;
         for start in [image_start, image_start + field] {
             let report = machine.run_to_field(u64::MAX).unwrap();
